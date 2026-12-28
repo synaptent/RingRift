@@ -1,5 +1,6 @@
 import { render } from '@testing-library/react';
 import { FlatSpace, FlatStack } from '../../../src/client/components/board/flatPieces';
+import { signPath, ToyStack } from '../../../src/client/components/board/toyPieces';
 
 const draw = (piece: React.ReactElement) => render(<svg>{piece}</svg>).container;
 
@@ -60,5 +61,22 @@ describe('Lattice pieces', () => {
       'var(--color-p2)',
     ]);
     expect(svg.querySelector('text')).toHaveTextContent('3');
+  });
+});
+
+describe('Approachable pieces', () => {
+  it('gives a face to the top ring only, whatever the height of the stack', () => {
+    const eyes = (rings: number[]) =>
+      draw(<ToyStack x={0} y={0} rings={rings} base={4} step={17} />).querySelectorAll(
+        'circle[fill="#1d2440"]'
+      );
+    expect(eyes([1])).toHaveLength(2);
+    expect(eyes([1, 2, 2, 1])).toHaveLength(2);
+  });
+
+  it('gives every player a sign of their own', () => {
+    const signs = [1, 2, 3, 4].map((player) => signPath(player, 0, 0, 10));
+    expect(new Set(signs).size).toBe(4);
+    for (const sign of signs) expect(sign).not.toMatch(/NaN|undefined/);
   });
 });

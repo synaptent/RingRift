@@ -44,66 +44,102 @@
   font-display: swap;
 }
 
-/* --- Approachable: Tabletop with less on the table. A plain chequered board, thin rings,
-   striped ground, one typeface and quiet dark panels. --- */
+/* --- Approachable: Tabletop as a toy. A meadow under the sky, fat rings with a rim like a
+   sticker, and a sign for every player. The light background is its day, the dark its night. --- */
 
 html[data-look='approachable'] {
-  --font-display: 'Figtree', system-ui, sans-serif;
+  --radius-lg: 0.9rem;
+  --radius-xl: 1.15rem;
+  --radius-2xl: 1.6rem;
 
-  --color-ground: #2f222e;
-  --color-deep: #22171f;
-  --color-raised: #42303f;
-  --color-line: #6b5265;
-  --color-ink: #fbf1e4;
-  --color-soft: #cdbcc4;
-  --color-accent: #e8704e;
-  --color-accent-hover: #f0835f;
-  --color-accent-edge: #9c3f22;
-  --color-on-accent: #24100a;
-  --color-track: #4b3a48;
+  --color-ground: #26366c;
+  --color-deep: #1b2855;
+  --color-raised: #374987;
+  --color-line: #6d81c2;
+  --color-ink: #fffaea;
+  --color-soft: #cad4f3;
+  --color-accent: #ffb142;
+  --color-accent-hover: #ffc164;
+  --color-accent-edge: #cf7716;
+  --color-on-accent: #3a2100;
+  --color-track: #46589a;
   --color-rim: transparent;
+  --color-sticker: #fffdf2;
 
-  --color-wood: #dcab71;
-  --color-wood-light: #e0b47c;
-  --color-wood-deep: #c79257;
-  --color-wood-edge: #8a5d31;
-  --color-cell: #d9ab73;
-  --color-cell-edge: #9c6d3a;
-  --color-cell-shade: #b88650;
-  --color-on-wood: #2a1a12;
-  --color-mark: #fff3c9;
+  --color-wood: #a5cb72;
+  --color-wood-light: #b1d680;
+  --color-wood-deep: #97c064;
+  --color-wood-edge: #8a5c33;
+  --color-cell: #62a045;
+  --color-cell-edge: #538b39;
+  --color-cell-shade: #477a30;
+  --color-on-wood: #203a17;
+  --color-mark: #fffdf0;
 
-  --color-p1: #e4623f;
-  --color-p1-side: #a8432a;
-  --color-p1-shine: #f29a80;
-  --color-p1-hole: #3d170c;
-  --color-on-p1: #24100a;
-  --color-p2: #4db6a4;
-  --color-p2-side: #267063;
-  --color-p2-shine: #94d8cb;
-  --color-p2-hole: #0f322c;
-  --color-on-p2: #0c2b26;
-  --color-p3: #f2cd58;
-  --color-p3-side: #a37a17;
-  --color-p3-shine: #fbe6a4;
-  --color-p3-hole: #4a3605;
-  --color-on-p3: #2a1a12;
-  --color-p4: #7f74d6;
-  --color-p4-side: #473d92;
-  --color-p4-shine: #b9b2f0;
-  --color-p4-hole: #1f1949;
-  --color-on-p4: #100c2c;
+  --color-p1: #f2624e;
+  --color-p1-side: #c83c2c;
+  --color-p1-shine: #ffa798;
+  --color-p1-hole: #6f1a10;
+  --color-on-p1: #2b0703;
+  --color-p2: #4a92ea;
+  --color-p2-side: #2460b0;
+  --color-p2-shine: #a5cffc;
+  --color-p2-hole: #103566;
+  --color-on-p2: #051830;
+  --color-p3: #ffcb3a;
+  --color-p3-side: #cf9410;
+  --color-p3-shine: #ffeaa3;
+  --color-p3-hole: #6d4a02;
+  --color-on-p3: #2e1f00;
+  --color-p4: #a77be6;
+  --color-p4-side: #7147b3;
+  --color-p4-shine: #dac4fb;
+  --color-p4-hole: #371a66;
+  --color-on-p4: #180633;
 }
 
 html.light[data-look='approachable'] {
-  --color-ground: #fcf7f4;
-  --color-deep: #f1e5e1;
-  --color-raised: #f3e9e7;
-  --color-line: #c9afb6;
-  --color-plan: var(--color-line);
-  --color-ink: #2f222e;
-  --color-soft: #64505f;
-  --color-track: #ddcbcd;
+  --color-ground: #dcf1fd;
+  --color-deep: #bfe3fa;
+  --color-raised: #ffffff;
+  --color-line: #86b3d3;
+  --color-plan: #7dba50;
+
+  --color-wood: #c5e08a;
+  --color-wood-light: #d3ea9e;
+  --color-wood-deep: #b9d97b;
+  --color-wood-edge: #a8713a;
+  --color-cell: #7dba50;
+  --color-cell-edge: #6aa341;
+  --color-cell-shade: #5c9338;
+  --color-ink: #222c55;
+  --color-soft: #465279;
+  --color-track: #dcecf7;
+}
+
+html[data-look='approachable'] .board-space:not(.rounded-full) {
+  border-radius: 18%;
+}
+
+/* The meadow rises in two hills into the sky of the section above it. */
+html[data-look='approachable'] .meadow {
+  position: relative;
+}
+
+html[data-look='approachable'] .meadow::before,
+html[data-look='approachable'] .meadow::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 calc(100% - 1px);
+  height: clamp(1.5rem, 4vw, 3.5rem);
+  background: var(--color-wood);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 10' preserveAspectRatio='none'%3E%3Cpath d='M0 10V6C14 0 30 0 46 6S78 12 100 3V10z'/%3E%3C/svg%3E")
+    center / 100% 100% no-repeat;
+}
+
+html[data-look='approachable'] .meadow::before {
+  background: var(--color-cell);
+  transform: scaleX(-1);
 }
 
 /* --- Poster: a printed game board. Flat rings, square corners, big type. --- */
@@ -506,10 +542,10 @@ html[data-look]:not([data-look='tabletop']) {
   --color-sky-950: color-mix(in oklab, var(--color-line) 15%, var(--color-ground));
 }
 
-/* Coral writing is hard to read on pale panels, so there it is darker than a coral button. */
+/* Orange writing is hard to read on pale panels, so there it is darker than an orange button. */
 html.light[data-look='approachable'] {
-  --color-emerald-300: #8c3115;
-  --color-emerald-400: #9a3718;
+  --color-emerald-300: #964000;
+  --color-emerald-400: #9f4500;
 }
 
 /* Dark Poster's panels are a mid blue, so buttons go darker and status colours paler to stay
@@ -529,6 +565,12 @@ html[data-look='poster']:not(.light) {
 /* The same for dark Lattice, whose page is a mid gray. */
 html[data-look='lattice']:not(.light) {
   --color-slate-700: color-mix(in oklab, var(--color-line) 30%, var(--color-raised));
+  --color-red-300: #ffccd4;
+  --color-red-400: #ffbdc7;
+}
+
+/* And for Approachable's night. */
+html[data-look='approachable']:not(.light) {
   --color-red-300: #ffccd4;
   --color-red-400: #ffbdc7;
 }
@@ -684,9 +726,9 @@ html[data-look='chart'] .game-table-guide {
   border-radius: var(--radius-2xl);
 }
 
-/* Approachable: the instructions stand on a quiet panel, like the scores. */
+/* Approachable: the instructions stand on a card. */
 html[data-look='approachable'] .game-table-guide {
-  background: var(--color-deep);
+  background: var(--color-raised);
   border-radius: var(--radius-2xl);
 }
 

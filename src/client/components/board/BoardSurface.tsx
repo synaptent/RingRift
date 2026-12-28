@@ -9,7 +9,7 @@ export const viewBoxOf = ({ view }: BoardLayout): string =>
 
 const SLAB_CORNERS: Record<Look, number> = {
   tabletop: 26,
-  approachable: 18,
+  approachable: 40,
   poster: 0,
   chart: 0,
   notebook: 16,
@@ -64,7 +64,7 @@ function Slab({ layout }: { layout: BoardLayout }) {
           <stop offset="1" stopColor="var(--color-wood-deep)" />
         </linearGradient>
       </defs>
-      {!flat && shape(SLAB_EDGE + 12, '#1a0d16', 0.45)}
+      {!flat && shape(SLAB_EDGE + 12, '#1a0d16', look === 'approachable' ? 0.22 : 0.45)}
       {!flat && shape(SLAB_EDGE, 'var(--color-wood-edge)')}
       {shape(0, face)}
     </>

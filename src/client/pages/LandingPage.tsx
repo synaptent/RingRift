@@ -58,7 +58,7 @@ export default function LandingPage() {
           <TurnSteps />
         </section>
 
-        <section className={`${BAND} bg-wood py-16 text-on-wood`}>
+        <section className={`${BAND} meadow bg-wood py-16 text-on-wood`}>
           <h2 className={`${BAND_TITLE} mb-7`}>Three ways to win</h2>
           <ul className="mb-6 grid gap-9 md:grid-cols-3">
             {WAYS_TO_WIN.map(({ n, text }) => (

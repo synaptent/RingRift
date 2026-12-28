@@ -31,7 +31,7 @@ import { formatPosition } from '../../shared/engine/notation';
 
 const lookRingNames: Record<Look, readonly [string, string]> = {
   tabletop: ['orange', 'teal'],
-  approachable: ['orange', 'teal'],
+  approachable: ['red', 'blue'],
   poster: ['blue', 'yellow'],
   chart: ['plum', 'blue'],
   notebook: ['blue', 'rust'],

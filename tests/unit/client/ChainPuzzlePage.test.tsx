@@ -170,7 +170,7 @@ describe('puzzle loading', () => {
       ['chart', 2, 'blue'],
       ['notebook', 1, 'blue'],
       ['notebook', 2, 'rust'],
-      ['approachable', 1, 'orange'],
+      ['approachable', 1, 'red'],
       ['lattice', 1, 'black'],
       ['lattice', 2, 'white'],
       ['original', 1, 'green'],

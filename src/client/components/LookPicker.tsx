@@ -25,38 +25,41 @@ const SAMPLES: Record<Look, ReactNode> = {
   ),
   approachable: (
     <>
-      <rect width="96" height="56" fill="#2a1d29" />
-      <rect x="6" y="6" width="84" height="46" rx="5" fill="#8a5d31" />
-      <rect x="6" y="5" width="84" height="44" rx="5" fill="#dcb07a" />
-      {[0, 1, 2, 3].map((x) =>
-        [0, 1].map((y) => (
-          <rect
-            key={`${x}${y}`}
-            x={10 + x * 19}
-            y={8 + y * 19}
-            width="19"
-            height="19"
-            fill={(x + y) % 2 ? '#b88650' : '#dbb07b'}
-          />
-        ))
-      )}
-      <path d="M48 27h19v19H48z" fill="#2f8576" />
-      <path d="M48 33l6-6M48 43L64 27M53 46l14-14M63 46l4-4" stroke="#23685c" strokeWidth="2.5" />
-      {[22, 18, 14].map((y) => (
-        <ellipse
-          key={y}
-          cx="38.5"
-          cy={y}
-          rx="8"
-          ry="3.6"
-          fill="#e4623f"
-          stroke="#54200f"
-          strokeWidth="1"
-        />
+      <rect width="96" height="56" fill="#bfe3fa" />
+      <rect x="8" y="12" width="80" height="38" rx="9" fill="#a8713a" />
+      <rect x="8" y="8" width="80" height="38" rx="9" fill="#c5e08a" />
+      {[20, 48, 76].map((x) => (
+        <rect key={x} x={x - 12} y="15" width="24" height="24" rx="5" fill="#86bf57" />
       ))}
-      <ellipse cx="38.5" cy="14" rx="3" ry="1.4" fill="#54200f" />
-      <ellipse cx="76.5" cy="38" rx="8" ry="3.6" fill="#4db6a4" stroke="#12463d" />
-      <ellipse cx="76.5" cy="38" rx="3" ry="1.4" fill="#12463d" />
+      {[
+        [20, 24, '#c83c2c', '#f2624e', '#6f1a10'],
+        [76, 24, '#2460b0', '#4a92ea', '#103566'],
+      ].map(([x, y, side, face, hole]) => (
+        <g key={x} transform={`translate(${x} ${y})`}>
+          <path
+            d="M-10 0a10 5 0 0 1 20 0v5a10 5 0 0 1 -20 0z"
+            fill={String(side)}
+            stroke="#fffdf2"
+            strokeWidth="3"
+            paintOrder="stroke"
+          />
+          <ellipse rx="10" ry="5" fill={String(face)} />
+          <ellipse rx="4" ry="2" fill={String(hole)} />
+          <path d="M-3 7.2h0M3 7.2h0" stroke="#fff" strokeWidth="3.6" strokeLinecap="round" />
+          <path
+            d="M-2.8 7.4h0M2.8 7.4h0"
+            stroke="#1d2440"
+            strokeWidth="1.9"
+            strokeLinecap="round"
+          />
+        </g>
+      ))}
+      <g fill="#f2624e" stroke="#fffdf2" strokeWidth="1.6" paintOrder="stroke">
+        {[0, 72, 144, 216, 288].map((turn) => (
+          <circle key={turn} cx="48" cy="23.6" r="2.9" transform={`rotate(${turn} 48 27)`} />
+        ))}
+      </g>
+      <circle cx="48" cy="27" r="2.2" fill="#ffe28a" />
     </>
   ),
   poster: (

@@ -2,7 +2,8 @@ import React from 'react';
 import { isFlatLook, useLook, type StandingLook } from '../../contexts/ThemeContext';
 import type { ColorVisionMode } from '../../utils/playerTheme';
 import { FlatMarker, FlatSelected, FlatSpace, FlatStack, FlatTarget } from './flatPieces';
-import { hexPoints, hexTone, pieceColors, stripes } from './pieceShapes';
+import { hexPoints, hexTone, pieceColors } from './pieceShapes';
+import { ToyMarker, ToyRing, ToySpace, ToyStack } from './toyPieces';
 
 export { hexPoints, pieceColors } from './pieceShapes';
 
@@ -10,19 +11,18 @@ export { hexPoints, pieceColors } from './pieceShapes';
  * The pieces, drawn in SVG. One unit is one hundredth of a space's width, so the
  * same drawing serves a board space, an illustration and a score panel.
  *
- * This file holds the drawings of the looks seen from the front of a table: Tabletop,
- * with thick turned rings, and Approachable, with thin ones on a plain chequered board. The
- * other looks see the board from above: flatPieces.tsx.
+ * This file holds the drawings of Tabletop, seen from the front of a table. So is
+ * Approachable, its toy version: toyPieces.tsx. The other looks see the board from above:
+ * flatPieces.tsx.
  */
 
 const RING_W = 33;
 
-/** How thick a ring is, how far apart two rings of a stack lie, and where the lowest one sits. */
-const RINGS: Record<StandingLook, { thick: number; step: number; tallest: number; base: number }> =
-  {
-    tabletop: { thick: 14, step: 15, tallest: 75, base: 9 },
-    approachable: { thick: 7, step: 10, tallest: 52, base: 19 },
-  };
+/** How far apart two rings of a stack lie, and where the lowest one sits. */
+const STACKS: Record<StandingLook, { step: number; tallest: number; base: number }> = {
+  tabletop: { step: 15, tallest: 75, base: 9 },
+  approachable: { step: 17, tallest: 76, base: 4 },
+};
 
 export function RingArt({
   x = 0,
@@ -36,42 +36,28 @@ export function RingArt({
   mode?: ColorVisionMode | undefined;
 }) {
   const c = pieceColors(player, mode);
-  const thin = useLook() === 'approachable';
+  if (useLook() === 'approachable') {
+    return <ToyRing x={x} y={y} player={player} mode={mode} face={false} />;
+  }
   const w = RING_W;
-  const h = w * (thin ? 0.42 : 0.5);
-  const t = RINGS[thin ? 'approachable' : 'tabletop'].thick;
+  const h = w * 0.5;
+  const t = 14;
   return (
     <g>
       <path
         d={`M${x - w} ${y}v${t}a${w} ${h} 0 0 0 ${2 * w} 0v${-t}z`}
         fill={c.side}
         stroke={c.hole}
-        strokeWidth={thin ? 1.6 : 1}
+        strokeWidth={1}
       />
-      <ellipse
-        cx={x}
-        cy={y}
-        rx={w}
-        ry={h}
-        fill={c.face}
-        stroke={thin ? c.hole : 'none'}
-        strokeWidth={1.6}
+      <ellipse cx={x} cy={y} rx={w} ry={h} fill={c.face} />
+      <path
+        d={`M${x - w + 3} ${y - 1}a${w - 3} ${h - 2} 0 0 1 ${2 * w - 6} 0`}
+        fill="none"
+        stroke={c.shine}
+        strokeWidth={3}
       />
-      {!thin && (
-        <path
-          d={`M${x - w + 3} ${y - 1}a${w - 3} ${h - 2} 0 0 1 ${2 * w - 6} 0`}
-          fill="none"
-          stroke={c.shine}
-          strokeWidth={3}
-        />
-      )}
-      <ellipse
-        cx={x}
-        cy={thin ? y : y + 1}
-        rx={w * (thin ? 0.4 : 0.46)}
-        ry={h * (thin ? 0.4 : 0.46)}
-        fill={c.hole}
-      />
+      <ellipse cx={x} cy={y + 1} rx={w * 0.46} ry={h * 0.46} fill={c.hole} />
     </g>
   );
 }
@@ -94,21 +80,23 @@ export function StackArt({
   if (isFlatLook(look)) {
     return <FlatStack x={x} y={y} look={look} mode={mode} rings={rings} showHeight={showHeight} />;
   }
-  const { step: apart, tallest, base: foot } = RINGS[look];
+  const { step: apart, tallest, base: foot } = STACKS[look];
   const base = y + foot;
   // Tall stacks close up.
   const step = Math.min(apart, tallest / Math.max(1, rings.length - 1));
   const top = base - (rings.length - 1) * step;
   return (
     <g>
-      {look === 'tabletop' ? (
-        <ellipse cx={x + 5} cy={y + 22} rx={40} ry={21} fill="#4a230e" opacity={0.35} />
+      {look === 'approachable' ? (
+        <ToyStack x={x} y={y} mode={mode} rings={rings} base={base} step={step} />
       ) : (
-        <ellipse cx={x} cy={base + 11} rx={37} ry={14} fill="#4a230e" opacity={0.28} />
+        <>
+          <ellipse cx={x + 5} cy={y + 22} rx={40} ry={21} fill="#4a230e" opacity={0.35} />
+          {[...rings].reverse().map((player, i) => (
+            <RingArt key={i} x={x} y={base - i * step} player={player} mode={mode} />
+          ))}
+        </>
       )}
-      {[...rings].reverse().map((player, i) => (
-        <RingArt key={i} x={x} y={base - i * step} player={player} mode={mode} />
-      ))}
       {showHeight && rings.length > 1 && <HeightBadge x={x + 32} y={top - 15} n={rings.length} />}
     </g>
   );
@@ -151,7 +139,7 @@ export function MarkerArt({
   }
   const c = pieceColors(player, mode);
   if (look === 'approachable') {
-    return <circle cx={x} cy={y} r={14} fill={c.face} stroke={c.hole} strokeWidth={2.5} />;
+    return <ToyMarker x={x} y={y} mode={mode} player={player} />;
   }
   return (
     <g>
@@ -177,48 +165,6 @@ interface SpaceArtProps {
   dark?: boolean | undefined;
 }
 
-/**
- * A space of the Approachable board: flat, in one of the board's tones. Claimed ground is
- * darker than its owner's pieces and striped, so it cannot be taken for a piece.
- */
-function PlainSpace({
-  x,
-  y,
-  owner,
-  mode,
-  hex,
-  tone,
-}: Omit<SpaceArtProps, 'dark'> & { hex: boolean; tone: string }) {
-  const shape = (fill: string, stroke: string) =>
-    hex ? (
-      <polygon points={hexPoints(x, y, 57)} fill={fill} stroke={stroke} strokeWidth={2} />
-    ) : (
-      <rect
-        x={x - 49.5}
-        y={y - 49.5}
-        width={99}
-        height={99}
-        rx={3}
-        fill={fill}
-        stroke={stroke}
-        strokeWidth={2}
-      />
-    );
-  if (!owner) {
-    return shape(
-      `color-mix(in oklab, var(--color-cell-shade) ${tone}, var(--color-cell))`,
-      'var(--color-cell-edge)'
-    );
-  }
-  const c = pieceColors(owner, mode);
-  return (
-    <g>
-      {shape(`color-mix(in oklab, ${c.face} 55%, ${c.side})`, c.side)}
-      <path d={stripes(x, y, hex, owner, 20)} stroke={c.side} strokeWidth={8} opacity={0.55} />
-    </g>
-  );
-}
-
 /** One wooden space, or one that a player has claimed. */
 export function HexSpaceArt({ x, y, owner, mode }: SpaceArtProps) {
   const look = useLook();
@@ -227,9 +173,7 @@ export function HexSpaceArt({ x, y, owner, mode }: SpaceArtProps) {
   }
   const tone = hexTone(x, y);
   if (look === 'approachable') {
-    return (
-      <PlainSpace x={x} y={y} mode={mode} owner={owner} hex tone={['0%', '50%', '100%'][tone]} />
-    );
+    return <ToySpace x={x} y={y} mode={mode} owner={owner} hex tone={100 - tone * 22} />;
   }
   if (owner) {
     const c = pieceColors(owner, mode);
@@ -265,9 +209,7 @@ export function SquareSpaceArt({ x, y, owner, mode, dark }: SpaceArtProps) {
     return <FlatSpace x={x} y={y} look={look} mode={mode} owner={owner} dark={dark} hex={false} />;
   }
   if (look === 'approachable') {
-    return (
-      <PlainSpace x={x} y={y} mode={mode} owner={owner} hex={false} tone={dark ? '100%' : '0%'} />
-    );
+    return <ToySpace x={x} y={y} mode={mode} owner={owner} hex={false} tone={dark ? 100 : 74} />;
   }
   if (owner) {
     const c = pieceColors(owner, mode);
