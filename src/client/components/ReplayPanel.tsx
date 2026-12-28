@@ -1,5 +1,5 @@
-import { useState, useEffect, useLayoutEffect, useCallback, useId, useRef } from 'react';
-import { isReplayPage, recordedReason } from '../utils/completedGames';
+import { useState, useEffect, useLayoutEffect, useCallback, useId, useMemo, useRef } from 'react';
+import { countIdPrefixes, isReplayPage, recordedReason } from '../utils/completedGames';
 import { isTerminalReplayStatus, readWithDeadline, replayReadMessage } from '../utils/replayRead';
 import { isSidebarPlaybackBlocked, shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
 import { schedulePlaybackStep } from '../utils/playbackTimer';
@@ -67,6 +67,21 @@ const MIN_DELAY_MS = 200;
 // Helpers
 // ═════════════════════════════════════════════════════════════════════════════
 
+// The history route can fall back to game_completed when the draw category
+// wasn't stored. A stalemate won on tiebreaks still has a winner.
+function replayEnding(game: GameSummary) {
+  const reason = recordedReason(game);
+  const isReplayDraw =
+    (reason === 'draw' || reason === 'game_completed') &&
+    game.outcomeAvailable !== false &&
+    !game.winnerId &&
+    game.winnerSeat == null;
+  return {
+    terminationReason: reason === 'draw' && !isReplayDraw ? null : reason,
+    isReplayDraw,
+  };
+}
+
 /**
  * Map a backend GameSummary into the generic ReplayGameMetadata shape expected by
  * the shared GameList component.
@@ -75,7 +90,7 @@ const MIN_DELAY_MS = 200;
  */
 function mapSummaryToReplayMetadata(summary: GameSummary): ReplayGameMetadata {
   const numPlayers = summary.numPlayers ?? summary.playerCount;
-  const terminationReason = recordedReason(summary);
+  const { terminationReason } = replayEnding(summary);
 
   return {
     gameId: summary.id,
@@ -181,15 +196,10 @@ function applyFilters(games: GameSummary[], filters: ReplayGameQueryParams): Gam
 
     if (filters.termination_reason) {
       const filter = outcomeFilter(filters.termination_reason);
-      const reason = outcomeFilter(recordedReason(game));
-      if (filter === 'draw') {
-        if (
-          (game.outcome ?? game.resultReason) !== 'draw' ||
-          game.winnerId ||
-          game.winnerSeat != null
-        )
-          return false;
-      } else if (reason !== filter) return false;
+      const { terminationReason, isReplayDraw } = replayEnding(game);
+      if (filter === 'draw' ? !isReplayDraw : outcomeFilter(terminationReason) !== filter) {
+        return false;
+      }
     }
 
     if (filters.source && game.source !== filters.source) {
@@ -321,6 +331,11 @@ function AccountReplayPanel({
     offset: 0,
   });
   const [userGames, setUserGames] = useState<GameSummary[]>([]);
+  // A playback step or filter change should not rescan every loaded ID.
+  const idPrefixCounts = useMemo(
+    () => countIdPrefixes(userGames.map((game) => game.id)),
+    [userGames]
+  );
   const [isLoadingGames, setIsLoadingGames] = useState(true);
   const [gamesError, setGamesError] = useState<{ offset: number; message: string } | null>(null);
   const [staleRecording, setStaleRecording] = useState<string | null>(null);
@@ -1072,6 +1087,7 @@ function AccountReplayPanel({
                   {/* Game list */}
                   <GameList
                     games={refreshing ? [] : listGames}
+                    idPrefixCounts={idPrefixCounts}
                     selectedGameId={selectedGameId}
                     selectedGameRef={selectedGameRef}
                     onSelectGame={handleSelectGame}

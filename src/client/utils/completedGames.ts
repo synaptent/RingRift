@@ -110,8 +110,20 @@ export function historyResult(game: RecordedResult, userId: string) {
   return recordedReason(game) === 'abandonment' ? 'Abandoned' : 'Draw';
 }
 
+// Imported games can share a prefix and have identical board and result details.
+export function countIdPrefixes(ids: readonly string[]) {
+  const counts = new Map<string, number>();
+  for (const id of ids) {
+    const prefix = id.slice(0, 8);
+    counts.set(prefix, (counts.get(prefix) ?? 0) + 1);
+  }
+  return counts;
+}
+
 export function historyDate(value: unknown) {
   if (typeof value !== 'string' || !value) return null;
   const date = new Date(value);
-  return Number.isFinite(date.getTime()) ? date : null;
+  // userGamesRoute substitutes the Unix epoch when createdAt is unreadable.
+  const timestamp = date.getTime();
+  return Number.isFinite(timestamp) && timestamp !== 0 ? date : null;
 }
