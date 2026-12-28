@@ -562,11 +562,35 @@ export const SandboxGameHost: React.FC = () => {
 
   const [launchStage, setLaunchStage] = useState<LaunchStage>(null);
   const [startingPreset, setStartingPreset] = useState(false);
+  const setupFields = useRef<HTMLFieldSetElement>(null);
+  const setupTrigger = useRef<HTMLButtonElement | null>(null);
+  const cancelCheck = useRef<HTMLButtonElement>(null);
+  const transferredFocus = useRef<HTMLButtonElement | null>(null);
   const updateLaunchStage = useCallback((stage: LaunchStage) => {
+    // A disabled fieldset drops keyboard focus before the next layout effect.
+    if (stage === 'checking') {
+      const active = document.activeElement;
+      setupTrigger.current =
+        active instanceof HTMLButtonElement && setupFields.current?.contains(active)
+          ? active
+          : null;
+    }
     setLaunchStage(stage);
     if (!stage) setStartingPreset(false);
   }, []);
   const launch = useGameLaunch(updateLaunchStage);
+
+  React.useLayoutEffect(() => {
+    transferredFocus.current = null;
+    const trigger = setupTrigger.current;
+    if (!launchStage) setupTrigger.current = null;
+    if (!trigger || !setupFields.current?.contains(trigger)) return;
+    if (document.activeElement !== document.body && document.activeElement !== trigger) return;
+    if (launchStage === 'creating') return;
+    const target = launchStage === 'checking' ? cancelCheck.current : trigger;
+    transferredFocus.current = target;
+    target?.focus();
+  }, [launchStage]);
 
   const pendingFork = useRef<{ position: GameState; signal: AbortSignal } | null>(null);
   const checkScenario = useCallback(
@@ -2672,6 +2696,7 @@ export const SandboxGameHost: React.FC = () => {
       {launchStage === 'checking' && (
         <button
           type="button"
+          ref={cancelCheck}
           onClick={launch.cancel}
           className="shrink-0 rounded-lg border border-slate-500 px-3 py-2.5 font-medium hover:bg-slate-800 focus-visible:ring-2 focus-visible:ring-emerald-400"
         >
@@ -2681,14 +2706,28 @@ export const SandboxGameHost: React.FC = () => {
     </div>
   );
 
+  // A held Enter or a Space release belongs to the old button. Accept the
+  // first fresh press on the new one, leaving other setup controls alone.
+  const guardSetupPress = (event: React.KeyboardEvent) => {
+    if (event.target !== transferredFocus.current) return;
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    if (event.type === 'keyup' || event.repeat) event.preventDefault();
+    else transferredFocus.current = null;
+  };
+
   // Pre-game setup view
   if (!isConfigured || !sandboxEngine) {
     return (
-      <div className="min-h-screen bg-ground text-ink">
+      <div
+        onKeyDownCapture={guardSetupPress}
+        onKeyUpCapture={guardSetupPress}
+        className="min-h-screen bg-ground text-ink"
+      >
         <SiteNav />
         <main id="main-content">
           <fieldset
             className="m-0 min-w-0 border-0 px-4 py-6 sm:px-6"
+            ref={setupFields}
             disabled={!!launchStage}
             aria-busy={!!launchStage}
           >

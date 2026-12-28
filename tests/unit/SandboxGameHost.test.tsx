@@ -1343,6 +1343,81 @@ describe('SandboxGameHost', () => {
     expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
   });
 
+  describe('setup opponent check focus', () => {
+    function begin(guided = false) {
+      let decline!: () => void;
+      jest.mocked(checkOpponents).mockReturnValueOnce(
+        new Promise<null>((resolve) => {
+          decline = () => resolve(null);
+        })
+      );
+      render(
+        <MemoryRouter initialEntries={['/sandbox']}>
+          <button type="button">Leave setup</button>
+          <SandboxGameHost />
+        </MemoryRouter>
+      );
+      const start = screen.getByRole('button', {
+        name: guided ? 'Start the guided game' : 'Start game',
+      });
+      start.focus();
+      fireEvent.click(start);
+      const cancel = screen.getByRole('button', { name: 'Cancel check' });
+      return { start, cancel, decline };
+    }
+
+    it('hands keyboard focus to Cancel check and returns it to the enabled start button', async () => {
+      const { start, cancel, decline } = begin();
+      expect(start).toBeDisabled();
+      expect(cancel).toHaveFocus();
+      expect(fireEvent.keyDown(cancel, { key: 'Enter', repeat: true })).toBe(false);
+      fireEvent.click(cancel);
+      expect(start).toBeEnabled();
+      expect(start).toHaveFocus();
+      expect(fireEvent.keyDown(start, { key: 'Enter', repeat: true })).toBe(false);
+      await act(async () => {
+        decline();
+      });
+      expect(start).toHaveFocus();
+    });
+
+    it('returns to the selected guided game when the player declines an alternative', async () => {
+      const { start, cancel, decline } = begin(true);
+      cancel.focus();
+      await act(async () => {
+        decline();
+      });
+      expect(start).toBeEnabled();
+      expect(start).toHaveFocus();
+      expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+    });
+
+    it('does not retry when Space pressed on Cancel check is released after the check ends', async () => {
+      const user = userEvent.setup();
+      const { start, decline } = begin();
+      await user.keyboard('[Space>]');
+      await act(async () => {
+        decline();
+      });
+      expect(start).toHaveFocus();
+      await user.keyboard('[/Space]');
+      expect(checkOpponents).toHaveBeenCalledTimes(1);
+      jest.mocked(checkOpponents).mockResolvedValueOnce(null);
+      await user.keyboard('[Space]');
+      expect(checkOpponents).toHaveBeenCalledTimes(2);
+    });
+
+    it('leaves focus outside setup when the player has moved on', async () => {
+      const { decline } = begin();
+      const outside = screen.getByRole('button', { name: 'Leave setup' });
+      outside.focus();
+      await act(async () => {
+        decline();
+      });
+      expect(outside).toHaveFocus();
+    });
+  });
+
   it('lets the player cancel a pending check and start again before it returns', async () => {
     let finish!: (mode: 'service') => void;
     const late = new Promise<'service'>((resolve) => {
