@@ -8,9 +8,7 @@ import pytest
 from scripts import check_canonical_phase_history as history
 
 
-def test_missing_database_is_rejected_without_creating_it(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_missing_database_is_rejected_without_creating_it(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     db = tmp_path / "missing" / "games.db"
     assert not db.parent.exists()
 
@@ -22,6 +20,13 @@ def test_missing_database_is_rejected_without_creating_it(
 
     assert (status, db.parent.exists(), db.exists()) == (2, False, False)
     assert str(db) in capsys.readouterr().err
+
+
+def test_directory_is_not_a_database(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        history.main(["--db", str(tmp_path)])
+    assert exc.value.code == 2
+    assert str(tmp_path) in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
