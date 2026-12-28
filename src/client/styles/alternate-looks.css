@@ -732,12 +732,12 @@ html[data-look='approachable'] .game-table-guide {
   border-radius: var(--radius-2xl);
 }
 
-/* Original: panels are slate cards with a thin edge. */
 /* The button's green is too dark to mark spaces in a small picture on a dark panel. */
 html[data-look='original']:not(.light) rect[data-marked] {
   fill: var(--color-p1);
 }
 
+/* Original: panels are slate cards with a thin edge. */
 html[data-look='original'] .player-panel {
   background: var(--color-raised);
 }
