@@ -9,12 +9,22 @@ import {
   deleteCustomScenario,
   filterScenarios,
 } from '../sandbox/scenarioLoader';
-import { importScenarioFromFile, exportScenarioToFile } from '../sandbox/statePersistence';
+import {
+  importScenarioFromFile,
+  exportScenarioToFile,
+  exportDamagedScenarioList,
+} from '../sandbox/statePersistence';
 import { Dialog } from './ui/Dialog';
 import { StatusBanner } from './ui/StatusBanner';
 import { Button } from './ui/Button';
 
 type TabType = 'curated' | 'vectors' | 'custom';
+
+interface ImportedPreview {
+  id: string;
+  sequence: number;
+  scenario: LoadableScenario | null;
+}
 
 export interface ScenarioPickerModalProps {
   isOpen: boolean;
@@ -42,8 +52,11 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
   }>({ curated: [], vectors: [], custom: [] });
   // Imported files belong to this picker session, even when their IDs
   // overlap a saved position. Only device saves can write through Delete.
-  const [previews, setPreviews] = useState<LoadableScenario[]>([]);
+  const [imports, setImports] = useState<ImportedPreview[]>([]);
+  const previews = imports.flatMap(({ scenario }) => (scenario ? [scenario] : []));
+  const [deleteConflict, setDeleteConflict] = useState<LoadableScenario | null>(null);
   const [deviceIssue, setDeviceIssue] = useState<DeviceSaveIssue | null>(null);
+  const [downloadFailed, setDownloadFailed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
@@ -54,7 +67,9 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const readDeviceSaves = useCallback(() => {
+    setDeleteConflict(null);
     setDeviceIssue(null);
+    setDownloadFailed(false);
     return loadCustomScenarios(setDeviceIssue);
   }, []);
 
@@ -70,7 +85,7 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
     let cancelled = false;
     const loadCatalog = async () => {
       setLoading(true);
-      setPreviews([]);
+      setImports([]);
       setImportError(null);
       setError(null);
       try {
@@ -101,13 +116,23 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
 
   const handleDelete = (scenario: LoadableScenario) => {
     if (previews.includes(scenario)) {
-      setPreviews((prev) => prev.filter((card) => card !== scenario));
+      // Drop the position, but remember which read it superseded until
+      // the picker closes. An older read must not bring it back.
+      setImports((prev) =>
+        prev.map((entry) => (entry.scenario === scenario ? { ...entry, scenario: null } : entry))
+      );
       return;
     }
-    if (!deleteCustomScenario(scenario.id)) {
+    const result = deleteCustomScenario(scenario);
+    if (result === 'changed') {
+      setDeleteConflict(scenario);
+      return;
+    }
+    if (!result) {
       setError('Could not delete this scenario. Check browser storage access and try again.');
       return;
     }
+    if (deleteConflict === scenario) setDeleteConflict(null);
     setError(null);
     setScenarios((prev) => ({
       ...prev,
@@ -139,9 +164,14 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
         setSearchQuery('');
         setCategoryFilter('all');
       }
-      setPreviews((prev) => {
-        if (!latest && prev.some((card) => card.id === scenario.id)) return prev;
-        return [scenario, ...prev.filter((card) => card.id !== scenario.id)];
+      // Keep the newest successful choice per ID and the last file chosen
+      // at the top, regardless of which file finished reading first.
+      setImports((prev) => {
+        const { id } = scenario;
+        if (prev.some((entry) => entry.id === id && entry.sequence > sequence)) return prev;
+        return [{ id, sequence, scenario }, ...prev.filter((entry) => entry.id !== id)].sort(
+          (a, b) => b.sequence - a.sequence
+        );
       });
     } catch (err) {
       if (fileInputRef.current !== input || sequence !== importSequence.current) return;
@@ -285,24 +315,66 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
         </div>
       )}
 
-      {activeTab === 'custom' && deviceIssue && (
+      {activeTab === 'custom' && deleteConflict && (
         <StatusBanner
           variant="warning"
           role="alert"
           actions={
             <Button type="button" variant="secondary" size="sm" onClick={retryDeviceSaves}>
-              Retry device saves
+              Refresh saved positions
             </Button>
           }
         >
-          {deviceIssue === 'partial'
-            ? 'Could not read some saved scenarios on this device. They are still in storage.'
-            : 'Could not read saved scenarios on this device. Check browser storage access before saving again.'}
+          <span className="break-words">{deleteConflict.name}</span> changed or was removed. Nothing
+          was deleted. You can export the copy shown here before refreshing.
         </StatusBanner>
       )}
 
       {/* Scenario List */}
       <div className="flex-1 overflow-y-auto p-4">
+        {activeTab === 'custom' && deviceIssue && (
+          <StatusBanner
+            className="mb-3"
+            variant="warning"
+            role="alert"
+            actions={
+              <Button type="button" variant="secondary" size="sm" onClick={retryDeviceSaves}>
+                Retry device saves
+              </Button>
+            }
+          >
+            {typeof deviceIssue === 'object' ? (
+              <>
+                <p>Could not read a saved list. The original text is still on this device.</p>
+                {developerToolsEnabled ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      try {
+                        exportDamagedScenarioList(deviceIssue.damagedList);
+                        setDownloadFailed(false);
+                      } catch {
+                        setDownloadFailed(true);
+                      }
+                    }}
+                  >
+                    Download damaged list
+                  </Button>
+                ) : (
+                  <p>Turn on developer tools to download a copy.</p>
+                )}
+                {downloadFailed && <p>Could not download the damaged list. Try again.</p>}
+              </>
+            ) : deviceIssue === 'partial' ? (
+              'Could not read some saved scenarios on this device. They are still in storage.'
+            ) : (
+              'Could not read saved scenarios on this device. Check browser storage access before saving again.'
+            )}
+          </StatusBanner>
+        )}
+
         {loading && activeTab !== 'custom' ? (
           <div className="text-center text-slate-400 py-8">Loading scenarios...</div>
         ) : activeTab === 'custom' &&

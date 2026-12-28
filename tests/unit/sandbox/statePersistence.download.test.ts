@@ -1,4 +1,5 @@
 import {
+  exportDamagedScenarioList,
   exportGameStateToFile,
   exportScenarioToFile,
   importScenarioFromFile,
@@ -42,6 +43,22 @@ describe('file-only scenario export', () => {
     URL.createObjectURL = oldCreate;
     URL.revokeObjectURL = oldRevoke;
     localStorage.removeItem(key);
+  });
+
+  it('downloads damaged text verbatim as a plain file, never as a playable position', async () => {
+    const raw = '  [{"name":"Rings ⚪"},\n  {"id": ';
+    exportDamagedScenarioList(raw);
+    expect(download).toHaveBeenCalledWith('ringrift_damaged_scenarios.txt');
+    const blob = createURL.mock.calls[0][0];
+    expect(blob.type).toBe('text/plain');
+    const text = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(blob);
+    });
+    expect(text).toBe(raw);
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:scenario');
   });
 
   it('downloads when local saves cannot be written', () => {

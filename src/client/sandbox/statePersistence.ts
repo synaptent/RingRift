@@ -125,7 +125,8 @@ export function saveCurrentGameState(
   return scenario;
 }
 
-function buildScenario(gameState: GameState, metadata: SavedGameMetadata): LoadableScenario {
+/** Build the same snapshot for a device save or an independent file download. */
+export function buildScenario(gameState: GameState, metadata: SavedGameMetadata): LoadableScenario {
   const serializedState = getSerializedState(gameState);
   const id = generateScenarioId();
 
@@ -170,7 +171,15 @@ export function exportScenarioToFile(scenario: LoadableScenario): void {
       .replace(/^_|_$/g, '') || 'scenario';
   const filename = `ringrift_scenario_${safeName}.json`;
 
-  // Create download link and trigger click
+  downloadScenarioFile(blob, filename);
+}
+
+/** The original text may be truncated or an unknown format. Never import it automatically. */
+export function exportDamagedScenarioList(text: string): void {
+  downloadScenarioFile(new Blob([text], { type: 'text/plain' }), 'ringrift_damaged_scenarios.txt');
+}
+
+function downloadScenarioFile(blob: Blob, filename: string): void {
   const a = document.createElement('a');
   a.download = filename;
   const url = URL.createObjectURL(blob);

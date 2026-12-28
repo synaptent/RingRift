@@ -363,6 +363,51 @@ describe('scenarioLoader', () => {
         expect(scenarios.map((s) => s.id)).toEqual(['a', 'b', 'c']);
       });
 
+      it.each([
+        '[{"id":"first","name":"Endgame"},\n{"id":"second"',
+        ' {"id":"single","state":{"turn":3}} ',
+        '"old format"',
+        'null',
+      ])('keeps the original list through save, replacement and deletion (#%#)', (raw) => {
+        const key = CUSTOM_SCENARIOS_STORAGE_KEY;
+        localStorageMock.setItem(key, raw);
+        localStorageMock.setItem.mockClear();
+        const issue = jest.fn();
+        expect(loadCustomScenarios(issue)).toEqual([]);
+        expect(localStorageMock.setItem).not.toHaveBeenCalled();
+
+        saveCustomScenario(createMockScenario('first'));
+        expect(localStorageMock.setItem).toHaveBeenCalledTimes(1);
+        const fresh = JSON.parse(localStorageMock.getItem(key) ?? 'null');
+        expect(fresh).toEqual([expect.objectContaining({ id: 'first' }), { damagedList: raw }]);
+        saveCustomScenario(createMockScenario('first'));
+        expect(loadCustomScenarios(issue).map((s) => s.id)).toEqual(['first']);
+        expect(deleteCustomScenario('first')).toBe(true);
+        expect(loadCustomScenarios(issue)).toEqual([]);
+        expect(issue.mock.calls).toEqual([
+          [{ damagedList: raw }],
+          [{ damagedList: raw }],
+          [{ damagedList: raw }],
+        ]);
+        expect(localStorageMock.getItem(key)).toBe(JSON.stringify([{ damagedList: raw }]));
+      });
+
+      it('preserves the only copy if the new save and damaged text do not fit', () => {
+        const key = CUSTOM_SCENARIOS_STORAGE_KEY;
+        const truncated = '[{"id":"previous"';
+        localStorageMock.setItem(key, truncated);
+        const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+          localStorageMock.setItem.mockImplementationOnce(() => {
+            throw new Error('Quota exceeded');
+          });
+          expect(() => saveCustomScenario(createMockScenario('new'))).toThrow(/failed to save/i);
+          expect(localStorageMock.getItem(key)).toBe(truncated);
+        } finally {
+          error.mockRestore();
+        }
+      });
+
       it('should let saveCustomScenario succeed after a corrupted value', () => {
         localStorageMock.setItem(CUSTOM_SCENARIOS_STORAGE_KEY, '{"oops":true}');
 

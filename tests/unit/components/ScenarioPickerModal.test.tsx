@@ -20,6 +20,7 @@ jest.mock('../../../src/client/sandbox/scenarioLoader', () => ({
 // Mock statePersistence module
 jest.mock('../../../src/client/sandbox/statePersistence', () => ({
   importScenarioFromFile: jest.fn(),
+  exportDamagedScenarioList: jest.fn(),
   exportScenarioToFile: jest.fn(),
 }));
 
@@ -412,6 +413,55 @@ describe('ScenarioPickerModal', () => {
       expect(screen.queryByText('Earlier file')).toBeNull();
     });
 
+    it('keeps the most recently chosen file first for Load when an older read finishes', async () => {
+      const { user, choose, finish } = await startImport();
+      const latest = createMockScenario('latest', 'Latest file');
+      jest.mocked(statePersistence.importScenarioFromFile).mockResolvedValueOnce(latest);
+      choose('latest.json');
+      expect(await screen.findByText('Latest file')).toBeVisible();
+      await act(async () => finish());
+      expect(screen.getByText('Earlier file')).toBeVisible();
+      await user.click(screen.getAllByRole('button', { name: 'Load' })[0]);
+      expect(mockOnSelectScenario).toHaveBeenCalledWith(latest);
+    });
+
+    it('does not restore a removed preview from an older read, but allows reimport', async () => {
+      const { user, choose, finish } = await startImport();
+      const revised = createMockScenario('previous', 'Revised file');
+      jest.mocked(statePersistence.importScenarioFromFile).mockResolvedValueOnce(revised);
+      choose('revised.json');
+      expect(await screen.findByText('Revised file')).toBeVisible();
+      await user.click(screen.getByRole('button', { name: 'Remove' }));
+      await act(async () => finish());
+      expect(screen.queryByText('Earlier file')).toBeNull();
+      expect(screen.queryByText('Revised file')).toBeNull();
+      expect(screen.getByText('My Saved Game')).toBeVisible();
+      expect(mockDeleteCustomScenario).not.toHaveBeenCalled();
+      jest.mocked(statePersistence.importScenarioFromFile).mockResolvedValueOnce(revised);
+      choose('revised.json');
+      expect(await screen.findByText('Revised file')).toBeVisible();
+    });
+
+    it('applies a revision even when a different file was selected more recently', async () => {
+      const { choose, finish } = await startImport();
+      await act(async () => finish());
+      let revise!: (scenario: LoadableScenario) => void;
+      const revision = new Promise<LoadableScenario>((resolve) => {
+        revise = resolve;
+      });
+      jest
+        .mocked(statePersistence.importScenarioFromFile)
+        .mockReturnValueOnce(revision)
+        .mockResolvedValueOnce(createMockScenario('latest', 'Latest file'));
+      choose('revised.json');
+      choose('latest.json');
+      expect(await screen.findByText('Latest file')).toBeVisible();
+      await act(async () => revise(createMockScenario('previous', 'Revised file')));
+      expect(screen.queryByText('Earlier file')).toBeNull();
+      expect(screen.getByText('Revised file')).toBeVisible();
+      expect(screen.getByText('Latest file')).toBeVisible();
+    });
+
     it('leaves a different tab selected after a file finishes', async () => {
       const { user, finish } = await startImport();
       await user.click(screen.getByText(/Test Scenarios/));
@@ -455,7 +505,9 @@ describe('ScenarioPickerModal', () => {
       expect(screen.getByText('Saved copy')).toBeVisible();
       expect(screen.getByText(/My Scenarios/)).toHaveTextContent('(1)');
       await user.click(screen.getByRole('button', { name: 'Delete' }));
-      expect(mockDeleteCustomScenario).toHaveBeenCalledWith('previous');
+      expect(mockDeleteCustomScenario).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'previous', name: 'Saved copy' })
+      );
     });
 
     it('does not require a storage write to discard a temporary file', async () => {
@@ -610,6 +662,176 @@ describe('ScenarioPickerModal', () => {
       }
     );
 
+    it('keeps recovery downloads behind the same developer controls as other exports', async () => {
+      const storage = jest.requireActual<typeof scenarioLoader>(
+        '../../../src/client/sandbox/scenarioLoader'
+      );
+      const key = CUSTOM_SCENARIOS_STORAGE_KEY;
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        localStorage.setItem(key, '[{"name":"Original board"');
+        mockLoadCustomScenarios.mockImplementation(storage.loadCustomScenarios);
+        const { user } = await renderOpenModal();
+        await user.click(screen.getByText(/My Scenarios/));
+        expect(screen.getByRole('alert')).toHaveTextContent(/developer tools/i);
+        expect(screen.queryByText(/Original board/)).toBeNull();
+        expect(screen.queryByText('Download damaged list')).toBeNull();
+        expect(statePersistence.exportDamagedScenarioList).not.toHaveBeenCalled();
+      } finally {
+        localStorage.removeItem(key);
+        warn.mockRestore();
+      }
+    });
+
+    it('offers the original damaged list without including later saves or loading a game', async () => {
+      const storage = jest.requireActual<typeof scenarioLoader>(
+        '../../../src/client/sandbox/scenarioLoader'
+      );
+      const download = statePersistence.exportDamagedScenarioList as jest.Mock;
+      const key = CUSTOM_SCENARIOS_STORAGE_KEY;
+      const raw = JSON.stringify(mockCustomScenarios).slice(0, -1);
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        localStorage.setItem(key, raw);
+        mockLoadCustomScenarios.mockImplementation(storage.loadCustomScenarios);
+        const { user } = await renderOpenModal({ developerToolsEnabled: true });
+        await user.click(screen.getByText(/My Scenarios/));
+        expect(download).not.toHaveBeenCalled();
+        const exportOld = () => screen.getByRole('button', { name: 'Download damaged list' });
+        await user.click(exportOld());
+        expect(download).toHaveBeenCalledWith(raw);
+        expect(localStorage.getItem(key)).toBe(raw);
+
+        storage.saveCustomScenario(createMockScenario('new', 'Fresh board', 'custom'));
+        const saved = localStorage.getItem(key);
+        await user.click(screen.getByRole('button', { name: /retry device saves/i }));
+        expect(screen.getByText('Fresh board')).toBeVisible();
+        expect(screen.queryByText('My Saved Game')).toBeNull();
+        download.mockImplementationOnce(() => {
+          throw new Error('Blocked');
+        });
+        await user.click(exportOld());
+        expect(screen.getByText(/could not download the damaged list/i)).toBeVisible();
+        await user.click(exportOld());
+        expect(download.mock.calls).toEqual([[raw], [raw], [raw]]);
+        expect(screen.queryByText(/could not download the damaged list/i)).toBeNull();
+        expect(mockOnSelectScenario).not.toHaveBeenCalled();
+        expect(localStorage.getItem(key)).toBe(saved);
+
+        localStorage.setItem(key, JSON.stringify(mockCustomScenarios));
+        await user.click(screen.getByRole('button', { name: /retry device saves/i }));
+        expect(screen.queryByText('Download damaged list')).toBeNull();
+        expect(screen.getByText('My Saved Game')).toBeVisible();
+      } finally {
+        localStorage.removeItem(key);
+        warn.mockRestore();
+      }
+    });
+
+    it.each<[string, Record<string, unknown>]>([
+      ['a different board under the same label', { state: { currentPlayer: 2 } }],
+      ['a revised description', { description: 'Try the other direction' }],
+      ['different opening history', { opening: { currentPlayer: 2 } }],
+      ['a now unreadable card', { tags: null }],
+    ])('keeps a replacement with the same ID when Delete sees %s', async (_case, patch) => {
+      const storage = jest.requireActual<typeof scenarioLoader>(
+        '../../../src/client/sandbox/scenarioLoader'
+      );
+      const key = CUSTOM_SCENARIOS_STORAGE_KEY;
+      const stored = mockCustomScenarios[0];
+      const newer = JSON.stringify([{ ...stored, ...patch }]);
+      const write = jest.spyOn(Storage.prototype, 'setItem');
+      try {
+        localStorage.setItem(key, JSON.stringify([stored]));
+        mockLoadCustomScenarios.mockImplementation(storage.loadCustomScenarios);
+        mockDeleteCustomScenario.mockImplementation(storage.deleteCustomScenario);
+        const { user } = await renderOpenModal({ developerToolsEnabled: true });
+        await user.click(screen.getByText(/My Scenarios/));
+        localStorage.setItem(key, newer);
+        write.mockClear();
+        await user.click(screen.getByRole('button', { name: 'Delete' }));
+        expect(write).not.toHaveBeenCalled();
+        expect(localStorage.getItem(key)).toBe(newer);
+        expect(screen.getByRole('alert')).toHaveTextContent(/nothing was deleted/i);
+        await user.click(screen.getByRole('button', { name: 'Export' }));
+        expect(mockExportScenarioToFile).toHaveBeenCalledWith(expect.objectContaining(stored));
+        await user.click(screen.getByRole('button', { name: 'Refresh saved positions' }));
+        expect(screen.queryByText(/nothing was deleted/i)).toBeNull();
+        expect(mockLoadCuratedScenarios).toHaveBeenCalledTimes(1);
+        expect(mockLoadVectorScenarios).toHaveBeenCalledTimes(1);
+        if ('tags' in patch) {
+          expect(screen.getByRole('alert')).toHaveTextContent(/could not read/i);
+          expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+        } else {
+          await user.click(screen.getByRole('button', { name: 'Export' }));
+          expect(mockExportScenarioToFile).toHaveBeenLastCalledWith(expect.objectContaining(patch));
+          await user.click(screen.getByRole('button', { name: 'Delete' }));
+          expect(storage.loadCustomScenarios()).toEqual([]);
+        }
+      } finally {
+        write.mockRestore();
+        localStorage.removeItem(key);
+      }
+    });
+
+    it('keeps a preview and lets the player export a card removed in another tab', async () => {
+      const storage = jest.requireActual<typeof scenarioLoader>(
+        '../../../src/client/sandbox/scenarioLoader'
+      );
+      const key = CUSTOM_SCENARIOS_STORAGE_KEY;
+      try {
+        localStorage.setItem(key, JSON.stringify(mockCustomScenarios));
+        mockLoadCustomScenarios.mockImplementation(storage.loadCustomScenarios);
+        mockDeleteCustomScenario.mockImplementation(storage.deleteCustomScenario);
+        const { user, finish } = await startImport();
+        await act(async () => finish());
+        localStorage.removeItem(key);
+        await user.click(screen.getByRole('button', { name: 'Delete' }));
+        expect(localStorage.getItem(key)).toBeNull();
+        expect(screen.getByRole('alert')).toHaveTextContent('My Saved Game');
+        await user.click(screen.getAllByRole('button', { name: 'Export' })[1]);
+        expect(mockExportScenarioToFile).toHaveBeenCalledWith(
+          expect.objectContaining(mockCustomScenarios[0])
+        );
+        await user.click(screen.getByRole('button', { name: 'Refresh saved positions' }));
+        expect(screen.queryByText('My Saved Game')).toBeNull();
+        expect(screen.getByText('Earlier file')).toBeVisible();
+        expect(mockOnClose).not.toHaveBeenCalled();
+      } finally {
+        localStorage.removeItem(key);
+      }
+    });
+
+    it('deletes only the chosen card after display repairs and an unrelated save', async () => {
+      const storage = jest.requireActual<typeof scenarioLoader>(
+        '../../../src/client/sandbox/scenarioLoader'
+      );
+      const key = CUSTOM_SCENARIOS_STORAGE_KEY;
+      const original = { ...mockCustomScenarios[0], description: null, tags: [false, 'legacy'] };
+      const added = createMockScenario('second', 'Second position', 'custom');
+      try {
+        localStorage.setItem(key, JSON.stringify([original]));
+        mockLoadCustomScenarios.mockImplementation(storage.loadCustomScenarios);
+        mockDeleteCustomScenario.mockImplementation(storage.deleteCustomScenario);
+        const { user } = await renderOpenModal({ developerToolsEnabled: true });
+        await user.click(screen.getByText(/My Scenarios/));
+        // This replacement renders identically because both descriptions need repair.
+        const revised = JSON.stringify([added, { ...original, description: { old: 'Study' } }]);
+        localStorage.setItem(key, revised);
+        await user.click(screen.getByRole('button', { name: 'Delete' }));
+        expect(localStorage.getItem(key)).toBe(revised);
+        expect(screen.getByRole('alert')).toHaveTextContent(/nothing was deleted/i);
+
+        localStorage.setItem(key, JSON.stringify([added, original]));
+        await user.click(screen.getByRole('button', { name: 'Delete' }));
+        expect(localStorage.getItem(key)).toBe(JSON.stringify([added]));
+        expect(screen.queryByText(/nothing was deleted/i)).toBeNull();
+        expect(screen.queryByText('My Saved Game')).toBeNull();
+      } finally {
+        localStorage.removeItem(key);
+      }
+    });
+
     it('corrupt delete keeps the real stored card and error until retry succeeds', async () => {
       const storage = jest.requireActual<typeof scenarioLoader>(
         '../../../src/client/sandbox/scenarioLoader'
@@ -651,7 +873,10 @@ describe('ScenarioPickerModal', () => {
       expect(mockOnClose).not.toHaveBeenCalled();
 
       await user.click(screen.getByRole('button', { name: 'Delete' }));
-      expect(mockDeleteCustomScenario.mock.calls).toEqual([['custom-1'], ['custom-1']]);
+      expect(mockDeleteCustomScenario.mock.calls).toEqual([
+        [mockCustomScenarios[0]],
+        [mockCustomScenarios[0]],
+      ]);
       expect(screen.queryByText('My Saved Game')).not.toBeInTheDocument();
       expect(screen.queryByText(/could not delete/i)).not.toBeInTheDocument();
     });
@@ -667,7 +892,7 @@ describe('ScenarioPickerModal', () => {
 
       await user.click(screen.getByRole('button', { name: 'Delete' }));
 
-      expect(mockDeleteCustomScenario).toHaveBeenCalledWith('custom-1');
+      expect(mockDeleteCustomScenario).toHaveBeenCalledWith(mockCustomScenarios[0]);
       expect(screen.queryByText('My Saved Game')).not.toBeInTheDocument();
     });
 
