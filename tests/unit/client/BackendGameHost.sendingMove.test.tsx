@@ -197,6 +197,22 @@ describe('the turn guide while a move is on its way to the server', () => {
     }
   });
 
+  it('keeps the stack that has to move picked when it is pressed again', () => {
+    const { sent } = mustMove();
+    press(from);
+    expect(guide()).toHaveTextContent('Now move 2 or more spaces');
+    press(landing);
+    expect(sent).toHaveBeenCalledTimes(1);
+  });
+
+  it('still puts back a stack the player picked freely', () => {
+    open({}, [slide(from, landing), slide({ x: 6, y: 6 }, { x: 6, y: 4 })]);
+    press(from);
+    expect(guide()).toHaveTextContent('Now move 2 or more spaces');
+    press(from);
+    expect(guide()).toHaveTextContent('Your turn: pick a stack');
+  });
+
   it('still says when a stack really cannot move', () => {
     const pass = { id: 'pass', type: 'no_placement_action', player: 1, to: from } as Move;
     const { game, snapshot } = open({ currentPhase: 'ring_placement' }, [
