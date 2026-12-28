@@ -27,6 +27,16 @@ interface Recording {
 
 export class RecordingError extends Error {}
 
+function restoreRecordedWin(state: GameState, record: Recording): GameState {
+  if (!record.completed || !isLastPlayerWithRings(state, record.winner)) return state;
+  return {
+    ...state,
+    gameStatus: 'completed',
+    currentPhase: 'game_over',
+    winner: state.currentPlayer,
+  };
+}
+
 /**
  * Replay a closed recording from its supplied starting position. The DB row
  * index can start at zero or one. Action numbers always start at one. Never
@@ -124,12 +134,12 @@ export function replayRecordedActions(
     } catch {
       throw new RecordingError('Recording has an invalid action at step ' + (i + 1) + '.');
     }
+    // The sandbox builds its snapshots and history here. Restore an older
+    // last-player win before it saves the final frame, never on a prefix.
+    if (i + 1 === totalMoves) state = restoreRecordedWin(state, record);
     visit?.(before, move, state);
   }
-  if (count === totalMoves && record.completed && isLastPlayerWithRings(state, record.winner)) {
-    const winner = state.currentPlayer;
-    state = { ...state, gameStatus: 'completed', currentPhase: 'game_over', winner };
-  }
+  if (totalMoves === 0) state = restoreRecordedWin(state, record);
   if (
     count === totalMoves &&
     (record.completed || record.winner != null) &&
