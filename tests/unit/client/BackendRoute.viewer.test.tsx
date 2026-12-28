@@ -52,7 +52,7 @@ jest.mock('../../../src/client/pages/LoginPage', () => ({ __esModule: true, defa
 function route(path = '/spectate/room') {
   return (
     <MemoryRouter initialEntries={[path]}>
-      <GameProvider>
+      <GameProvider viewerId={mockViewer}>
         <App />
       </GameProvider>
     </MemoryRouter>
@@ -68,9 +68,11 @@ function transport() {
   mockOpen.mockReturnValueOnce(socket);
   return socket;
 }
+const tokenFor = (userId: string, version = 1) =>
+  'h.' + btoa(JSON.stringify({ userId, version })) + '.s';
 function viewer(id: string | null) {
   mockViewer = id;
-  if (id) localStorage.setItem('token', 'test-' + id);
+  if (id) localStorage.setItem('token', tokenFor(id));
   else localStorage.removeItem('token');
 }
 
@@ -149,7 +151,7 @@ it.each(['/game/room', '/spectate/room'])(
   'replaces the socket and chat on a viewer change at %s',
   async (path) => {
     const { view, original } = await openRoom(path);
-    localStorage.setItem('token', 'renewed');
+    localStorage.setItem('token', tokenFor('first', 2));
     view.rerender(route(path));
     expect(original.disconnect).not.toHaveBeenCalled();
     expect(screen.getByTestId('room')).toHaveTextContent('earlier message');
@@ -159,7 +161,7 @@ it.each(['/game/room', '/spectate/room'])(
     view.rerender(route(path));
     await waitFor(() => expect(mockOpen).toHaveBeenCalledTimes(2));
     expect(original.disconnect).toHaveBeenCalledTimes(1);
-    expect(mockOpen.mock.calls[1][1].auth).toEqual({ token: 'test-second' });
+    expect(mockOpen.mock.calls[1][1].auth).toEqual({ token: tokenFor('second') });
     expectCleanFrames('second', 'room');
     expect(screen.getByTestId('room')).not.toHaveTextContent('earlier message');
     act(() => {
@@ -244,3 +246,27 @@ it('preserves the board, chat and draft during a same-viewer reconnect', async (
   expect(rejoin).toHaveBeenCalledTimes(1);
   expect(original.listenerCount('chat_message')).toBe(1);
 });
+
+it.each(['/game/room', '/spectate/room'])(
+  'retires the socket before the storage event reaches %s',
+  async (path) => {
+    const { original, view } = await openRoom(path);
+    localStorage.setItem('token', tokenFor('second'));
+    act(() => {
+      original.io.emit('reconnect_attempt', 1);
+      original.emit('chat_message', {
+        sender: 'one',
+        text: 'prior event',
+        timestamp: new Date().toISOString(),
+      });
+    });
+    expect(original.disconnect).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('room')).not.toHaveTextContent('prior event');
+    viewer('second');
+    transport();
+    view.rerender(route(path));
+    await waitFor(() => expect(mockOpen).toHaveBeenCalledTimes(2));
+    expectCleanFrames('second', 'room');
+    expect(mockOpen.mock.calls[1][1].auth).toEqual({ token: tokenFor('second') });
+  }
+);
