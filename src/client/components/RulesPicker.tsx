@@ -1,5 +1,6 @@
 import { useId } from 'react';
 import type { BoardType } from '../../shared/types/game';
+import { getEffectiveRingsPerPlayer } from '../../shared/engine/rulesConfig';
 import {
   canJoinEdges,
   rulesForNewGame,
@@ -81,17 +82,21 @@ export function RulesPicker({
   boardType,
   numPlayers,
   value = {},
+  online = false,
   onChange,
 }: {
   boardType: BoardType;
   numPlayers: number;
   value?: RulesChoice | undefined;
+  /** Online games do not have joined edges. */
+  online?: boolean;
   onChange: (rules: RulesChoice) => void;
 }) {
   const other = otherClaim(boardType);
   const id = rulesId(value, boardType);
   const rules = rulesForNewGame(boardType, numPlayers, value);
-  const edges = canJoinEdges(boardType, numPlayers) ? value.edges : undefined;
+  const joinable = !online && canJoinEdges(boardType, numPlayers);
+  const edges = joinable ? value.edges : undefined;
   return (
     <div className="space-y-6">
       <Choices<RulesId>
@@ -110,7 +115,7 @@ export function RulesPicker({
           )
         }
       />
-      {canJoinEdges(boardType, numPlayers) && id !== 'classic' && (
+      {joinable && id !== 'classic' && (
         <Choices
           title="Board edges"
           value={edges ?? 'normal'}
@@ -127,12 +132,15 @@ export function RulesPicker({
         />
       )}
       <ul className="list-disc space-y-1 pl-5" aria-live="polite">
-        <li>Each player has {rules.ringsPerPlayer ?? 'the usual number of'} rings.</li>
+        <li>Each player has {getEffectiveRingsPerPlayer(boardType, rules)} rings.</li>
         {rules.scoring && (
           <li>
             Points for a turn are the rings you took out times the stacks you control when it ends.{' '}
             {rules.pointsTarget} points win.
           </li>
+        )}
+        {rules.territoryClaim && (
+          <li>You may claim territory only if you still control a stack after paying.</li>
         )}
         {rules.boardEdges && (
           <>
