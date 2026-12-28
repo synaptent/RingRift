@@ -10,7 +10,7 @@ from app.ai.game_state_utils import victory_progress_for_player
 from app.ai.gpu_batch_state import BatchGameState
 from app.ai.heuristic_ai import HeuristicAI
 from app.ai.tt_key import tt_key
-from app.main import _line_reward_prefers_elimination
+from app.ai.line_reward import line_reward_prefers_elimination
 from app.models import AIConfig, BoardType, GamePhase, GameState, Move, Position, RingStack
 from app.rules.default_engine import DefaultRulesEngine
 from app.rules.mutable_state import MutableGameState
@@ -87,9 +87,9 @@ def test_the_heuristic_plays_with_and_without_its_light_states(light, monkeypatc
 def test_a_line_reward_is_weighed_in_points():
     ahead_in_points = _state((12, 10), (1, 9))
     ahead_in_points.current_phase = GamePhase.LINE_PROCESSING
-    assert _line_reward_prefers_elimination(ahead_in_points, 1)
+    assert line_reward_prefers_elimination(ahead_in_points, 1)
     behind = _state((10, 12), (9, 1))
     behind.current_phase = GamePhase.LINE_PROCESSING
-    assert not _line_reward_prefers_elimination(behind, 1)
+    assert not line_reward_prefers_elimination(behind, 1)
     behind.turn_points = behind.turn_points.model_copy(update={"points": (46, 47)})  # one ring times two stacks wins
-    assert _line_reward_prefers_elimination(behind, 1)
+    assert line_reward_prefers_elimination(behind, 1)

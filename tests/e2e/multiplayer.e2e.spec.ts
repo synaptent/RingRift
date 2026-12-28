@@ -386,7 +386,7 @@ test.describe('Multiplayer Game E2E', () => {
         for (const page of [player1Page, player2Page]) {
           await new GamePage(page).openMore();
           const help = page.getByTestId('victory-conditions-help');
-          for (const way of ['Rings out', 'Territory', 'Last one moving']) {
+          for (const way of ['Points', 'Territory', 'Last one moving']) {
             await expect(help.getByText(way, { exact: true })).toBeVisible();
           }
         }

@@ -85,6 +85,7 @@ from .ai.serving_checkpoint import QUARANTINED, checkpoint_digest, checksum_matc
 from .board_manager import BoardManager
 from .errors import NetworkRequiredError
 from .game_engine import GameEngine
+from .ai.line_reward import line_reward_prefers_elimination
 from .models import (
     AIConfig,
     AIType,
@@ -111,7 +112,6 @@ from .models import (
 from .models.core import WireGameState
 from .routes import include_all_routes
 from .rules.default_engine import DefaultRulesEngine
-from .rules.multiplier_scoring import points_now, points_target, uses_multiplier_scoring
 from .utils.torch_utils import LinkedModelCorruptionError, ModelCorruptionError
 
 # Configure logging
@@ -2628,38 +2628,6 @@ def _choice_distance(
     return abs(ax - bx) + abs(ay - by)
 
 
-def _line_reward_prefers_elimination(
-    game_state: GameState | None,
-    player_number: int,
-) -> bool:
-    """Option 1 eliminates one of the player's rings, credited to the player
-    toward ring victory. Take it when that elimination wins the game or the
-    player already leads in eliminated rings (points with multiplier scoring);
-    otherwise keep the rings (Option 2). Without a game state there is nothing to judge by."""
-    if game_state is None:
-        return False
-    me = next(
-        (p for p in game_state.players if p.player_number == player_number),
-        None,
-    )
-    if me is None:
-        return False
-    if uses_multiplier_scoring(game_state):
-        points = {p.player_number: points_now(game_state, p.player_number) for p in game_state.players}
-        mine = points.pop(player_number)
-        stacks = sum(s.controlling_player == player_number for s in game_state.board.stacks.values())
-        return mine + stacks >= points_target(game_state) or mine > max(points.values(), default=mine)
-    threshold = getattr(game_state, "victory_threshold", None)
-    if threshold and me.eliminated_rings + 1 >= threshold:
-        return True
-    others = [
-        p.eliminated_rings
-        for p in game_state.players
-        if p.player_number != player_number
-    ]
-    return bool(others) and me.eliminated_rings > max(others)
-
-
 @app.post(
     "/ai/choice/line_reward_option",
     response_model=LineRewardChoiceResponse,
@@ -2669,7 +2637,7 @@ async def choose_line_reward_option(request: LineRewardChoiceRequest):
 
     Option 1 (collapse all, eliminate one of the player's rings) is chosen
     when the game state shows that elimination wins the game or the player
-    leads in eliminated rings (see ``_line_reward_prefers_elimination``).
+    leads in eliminated rings (see ``line_reward_prefers_elimination``).
     Otherwise this keeps the TypeScript AIInteractionHandler heuristic:
     Option 2 (minimum collapse, no elimination) when available, else the
     first option. The TS server currently sends no game state, so without
@@ -2684,7 +2652,7 @@ async def choose_line_reward_option(request: LineRewardChoiceRequest):
             selected = LineRewardChoiceOption.OPTION_2
         elif (
             LineRewardChoiceOption.OPTION_1 in request.options
-            and _line_reward_prefers_elimination(
+            and line_reward_prefers_elimination(
                 request.game_state, request.player_number
             )
         ):

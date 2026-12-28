@@ -84,11 +84,11 @@ def ring_progress(state: GameState | MutableGameState, player: Player | MutableP
     return points_now(state, player.player_number) * state.victory_threshold / points_target(state)
 
 
-def won_by_rings(state: GameState | MutableGameState, winner: int) -> bool:
+def won_by_rings(state: GameState | MutableGameState, winner: int, rings_out: int | None = None) -> bool:
     """Whether a finished game ended by eliminated rings or, with multiplier scoring, by points."""
     if uses_multiplier_scoring(state):
         return points_winner(state) == winner and territory_winner(state) is None
-    return _rings_out(state, winner) >= state.victory_threshold
+    return (_rings_out(state, winner) if rings_out is None else rings_out) >= state.victory_threshold
 
 
 def points_winner(state: GameState | MutableGameState) -> int | None:
