@@ -64,7 +64,10 @@ describe('LobbyPage', () => {
     jest.clearAllMocks();
     (gameApi.getGames as jest.Mock).mockReset().mockResolvedValue({ games: [] });
     (gameApi.getUserGames as jest.Mock).mockReset().mockResolvedValue({ games: [] });
-    localStorage.setItem('token', btoa(JSON.stringify({ userId: 'test-user' })));
+    localStorage.setItem(
+      'token',
+      'header.' + btoa(JSON.stringify({ userId: 'test-user' })) + '.sig'
+    );
   });
 
   afterEach(() => {
@@ -316,7 +319,12 @@ describe('LobbyPage', () => {
         await act(async () => confirm());
         expect(mockNavigate).not.toHaveBeenCalled();
         expect((gameApi.joinGame as jest.Mock).mock.calls).toEqual(
-          outcome.startsWith('new ') ? [['late'], ['other']] : [['late']]
+          outcome.startsWith('new ')
+            ? [
+                ['late', 'test-user'],
+                ['other', 'test-user'],
+              ]
+            : [['late', 'test-user']]
         );
         const recovered = outcome !== 'rejected' && outcome !== 'departed';
         expect(gameApi.getUserGames).toHaveBeenCalledTimes(before + Number(recovered));
@@ -402,7 +410,9 @@ describe('LobbyPage', () => {
     expect(screen.queryByRole('button', { name: 'Join Game' })).toBeNull();
     expect(screen.queryByRole('button', { name: /Copy the invite link/ })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Leave game' }));
-    await waitFor(() => expect(gameApi.leaveGame).toHaveBeenCalledWith('game-1', 'waiting'));
+    await waitFor(() =>
+      expect(gameApi.leaveGame).toHaveBeenCalledWith('game-1', 'waiting', 'test-user')
+    );
   });
 
   it('refreshes a transferred host and does not restore a started game from a late response', async () => {
@@ -1007,7 +1017,7 @@ describe('LobbyPage', () => {
       fireEvent.click(joinButton);
 
       await waitFor(() => {
-        expect(gameApi.joinGame).toHaveBeenCalledWith('game-1');
+        expect(gameApi.joinGame).toHaveBeenCalledWith('game-1', 'test-user');
         expect(mockNavigate).toHaveBeenCalledWith('/game/game-1');
       });
     });

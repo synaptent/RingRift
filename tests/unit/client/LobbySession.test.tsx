@@ -1,0 +1,231 @@
+import '@testing-library/jest-dom';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import LobbyPage from '../../../src/client/pages/LobbyPage';
+import api from '../../../src/client/services/api';
+import { prepareAIRequest } from '../../../src/client/utils/aiOpponent';
+import { storeDifficultyCalibrationSession } from '../../../src/client/utils/difficultyCalibrationTelemetry';
+
+// Hold React on the viewer shown when they clicked. A different tab can
+// replace the token before the browser delivers its storage event here.
+jest.mock('../../../src/client/contexts/AuthContext', () => ({
+  useAuth: () => ({ user: { id: 'first', rating: 1400 } }),
+}));
+jest.mock('../../../src/client/utils/aiOpponent', () => ({ prepareAIRequest: jest.fn() }));
+jest.mock('../../../src/client/utils/difficultyCalibrationTelemetry', () => ({
+  storeDifficultyCalibrationSession: jest.fn(),
+  sendDifficultyCalibrationEvent: jest.fn(),
+}));
+jest.mock('../../../src/client/hooks/useMatchmaking', () => ({ useMatchmaking: () => ({}) }));
+jest.mock('../../../src/client/components/AILevelAvailability', () => ({
+  AILevelAvailability: () => null,
+}));
+const mockRemove = jest.fn();
+const mockRefresh = jest.fn();
+jest.mock('../../../src/client/hooks/useLobbyGames', () => ({
+  useLobbyGames: () => ({
+    activeGames: [],
+    availableGames: ['open', 'mine'].map((id) => ({
+      id,
+      status: 'waiting',
+      boardType: 'square8',
+      maxPlayers: 2,
+      player1: { id: id === 'mine' ? 'first' : 'host', username: 'Host' },
+      createdAt: '2026-12-01T00:00:00Z',
+    })),
+    isLoadingGames: false,
+    fetchAvailableGames: mockRefresh,
+    removeGame: mockRemove,
+  }),
+}));
+
+const first = 'header.' + btoa(JSON.stringify({ userId: 'first' })) + '.initial';
+const second = 'header.' + btoa(JSON.stringify({ userId: 'second' })) + '.other';
+const original = api.defaults.adapter;
+const requests: unknown[] = [];
+const switchAccount = () => localStorage.setItem('token', second);
+
+function respond(afterSend?: () => void) {
+  api.defaults.adapter = async (config) => {
+    requests.push([config.url, config.headers.Authorization]);
+    afterSend?.();
+    return {
+      config,
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      data: { success: true, data: { game: { id: 'open' } } },
+    };
+  };
+}
+beforeEach(() => {
+  jest.clearAllMocks();
+  requests.length = 0;
+  localStorage.setItem('token', first);
+  respond();
+  render(
+    <MemoryRouter initialEntries={['/lobby']}>
+      <Routes>
+        <Route path="/lobby" element={<LobbyPage />} />
+        <Route path="/game/:id" element={<div>Game screen</div>} />
+      </Routes>
+    </MemoryRouter>
+  );
+});
+afterEach(() => {
+  if (original === undefined) delete api.defaults.adapter;
+  else api.defaults.adapter = original;
+  localStorage.removeItem('token');
+});
+
+it('rechecks a custom game when the viewer changes between opening and submitting the form', async () => {
+  fireEvent.click(screen.getByRole('button', { name: '+ Create Game' }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Play vs AI' }));
+  switchAccount();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Create Game' }));
+  });
+  expect(requests).toEqual([]);
+  expect(screen.queryByText('Game screen')).toBeNull();
+  expect(screen.getByText(/sign-in changed/i)).toBeVisible();
+});
+
+it('ignores an old seat after Axios observed a different session and the first player returned', async () => {
+  respond();
+  const send = api.defaults.adapter as import('axios').AxiosAdapter;
+  api.defaults.adapter = async (config) => {
+    const reply = await send(config);
+    if (config.method === 'post') {
+      switchAccount();
+      await api.get('/users/profile');
+      localStorage.setItem('token', first);
+    }
+    return reply;
+  };
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Join Game' }));
+  });
+  expect(requests).toEqual([
+    ['/games/open/join', 'Bearer ' + first],
+    ['/users/profile', 'Bearer ' + second],
+  ]);
+  expect(screen.queryByText('Game screen')).toBeNull();
+  expect(screen.getByText(/sign-in changed/i)).toBeVisible();
+});
+
+it.each(['Join Game', 'Cancel'])(
+  'does not refresh another player’s private rooms when %s times out',
+  async (label) => {
+    jest.useFakeTimers();
+    const send = api.defaults.adapter as import('axios').AxiosAdapter;
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    api.defaults.adapter = async (config) => {
+      const response = await send(config);
+      await pending;
+      return response;
+    };
+    try {
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: label }));
+      });
+      expect(requests).toHaveLength(1);
+      switchAccount();
+      await act(async () => jest.advanceTimersByTimeAsync(30_000));
+      expect(screen.getByRole('alert')).toHaveTextContent(/could not confirm/i);
+      expect(mockRefresh).not.toHaveBeenCalled();
+      await act(async () => finish());
+      expect(mockRefresh).not.toHaveBeenCalled();
+      expect(mockRemove).not.toHaveBeenCalled();
+      expect(screen.queryByText('Game screen')).toBeNull();
+    } finally {
+      finish();
+      jest.useRealTimers();
+    }
+  }
+);
+
+describe.each([
+  ['Join Game', '/games/open/join'],
+  ['Cancel', '/games/mine/leave'],
+  ['Quick game', '/games'],
+  ['Guided intro', '/games'],
+])('viewer ownership of %s', (label, url) => {
+  async function click() {
+    const button =
+      label === 'Guided intro'
+        ? screen.getByTestId('guided-intro-button')
+        : screen.getByRole('button', { name: label === 'Quick game' ? /^Easy D2/ : label });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+  }
+
+  function expectStopped() {
+    expect(screen.queryByText('Game screen')).toBeNull();
+    expect(mockRemove).not.toHaveBeenCalled();
+    expect(mockRefresh).not.toHaveBeenCalled();
+    expect(storeDifficultyCalibrationSession).not.toHaveBeenCalled();
+    expect(screen.getByText(/sign-in changed/i)).toBeVisible();
+  }
+
+  it('does not send a different account’s request, even after opponent preparation', async () => {
+    if (url === '/games')
+      jest.mocked(prepareAIRequest).mockImplementationOnce(async () => switchAccount());
+    else switchAccount();
+    await click();
+    expect(requests).toEqual([]);
+    expectStopped();
+  });
+
+  it('does not post after another tab signs out', async () => {
+    localStorage.removeItem('token');
+    await click();
+    expect(requests).toEqual([]);
+    expectStopped();
+  });
+
+  it('checks again when Axios attaches credentials to the queued write', async () => {
+    const interceptor = api.interceptors.request.use((config) => {
+      switchAccount();
+      return config;
+    });
+    try {
+      await click();
+      expect(requests).toEqual([]);
+      expectStopped();
+    } finally {
+      api.interceptors.request.eject(interceptor);
+    }
+  });
+
+  it('ignores a successful response after switching accounts', async () => {
+    respond(switchAccount);
+    await click();
+    expect(requests).toEqual([[url, 'Bearer ' + first]]);
+    expectStopped();
+  });
+
+  it('keeps a late failure from the old account out of the current lobby', async () => {
+    respond(() => {
+      switchAccount();
+      throw new Error('Previous account failure');
+    });
+    await click();
+    expect(requests).toEqual([[url, 'Bearer ' + first]]);
+    expect(screen.queryByText(/previous account failure/i)).toBeNull();
+    expectStopped();
+  });
+
+  it('accepts a renewal for the same player without repeating the write', async () => {
+    respond(() => localStorage.setItem('token', first.replace('initial', 'renewed')));
+    await click();
+    expect(requests).toEqual([[url, 'Bearer ' + first]]);
+    if (label === 'Cancel') expect(mockRemove).toHaveBeenCalledWith('mine');
+    else expect(screen.getByText('Game screen')).toBeVisible();
+    if (label === 'Guided intro')
+      expect(storeDifficultyCalibrationSession).toHaveBeenCalledTimes(1);
+  });
+});

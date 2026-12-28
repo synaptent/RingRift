@@ -66,9 +66,11 @@ const join = (id = 'alpha') => room(id).getByRole('button', { name: 'Join Game' 
 
 beforeEach(() => {
   jest.resetAllMocks();
+  localStorage.setItem('token', 'header.' + btoa(JSON.stringify({ userId: 'viewer' })) + '.sig');
   (gameApi.joinGame as jest.Mock).mockResolvedValue({ id: 'alpha' });
 });
 afterEach(() => {
+  localStorage.removeItem('token');
   jest.useRealTimers();
 });
 
@@ -97,7 +99,7 @@ it.each(['connecting', 'queued', 'matched'])(
     await act(async () => {
       fireEvent.click(join());
     });
-    expect((gameApi.joinGame as jest.Mock).mock.calls).toEqual([['alpha']]);
+    expect((gameApi.joinGame as jest.Mock).mock.calls).toEqual([['alpha', 'viewer']]);
     expect(mockNavigate.mock.calls).toEqual([['/game/alpha']]);
   }
 );
@@ -115,7 +117,7 @@ it('blocks a second seat and an already open search form until a failed join set
   fireEvent.click(join('beta'));
   fireEvent.click(button('Start Searching'));
   expect(socket.emit).not.toHaveBeenCalled();
-  expect((gameApi.joinGame as jest.Mock).mock.calls).toEqual([['alpha']]);
+  expect((gameApi.joinGame as jest.Mock).mock.calls).toEqual([['alpha', 'viewer']]);
   expect(screen.getByTestId('guided-intro-button')).toBeDisabled();
   expect(join()).toBeDisabled();
 
@@ -144,7 +146,7 @@ it('recovers from an unconfirmed seat without retrying or following a late succe
   expect(button('Find Match')).toBeEnabled();
   await act(async () => resolve());
   expect(mockNavigate).not.toHaveBeenCalled();
-  expect((gameApi.joinGame as jest.Mock).mock.calls).toEqual([['alpha']]);
+  expect((gameApi.joinGame as jest.Mock).mock.calls).toEqual([['alpha', 'viewer']]);
 });
 
 it('submits once even if two public cards fire before the disabled state renders', async () => {
@@ -155,7 +157,7 @@ it('submits once even if two public cards fire before the disabled state renders
     first.click();
     second.click();
   });
-  expect((gameApi.joinGame as jest.Mock).mock.calls).toEqual([['alpha']]);
+  expect((gameApi.joinGame as jest.Mock).mock.calls).toEqual([['alpha', 'viewer']]);
   expect(mockNavigate.mock.calls).toEqual([['/game/alpha']]);
 });
 
@@ -230,6 +232,6 @@ it('allows a public seat again after an explicit negative queue status', async (
   await act(async () => {
     fireEvent.click(join());
   });
-  expect((gameApi.joinGame as jest.Mock).mock.calls).toEqual([['alpha']]);
+  expect((gameApi.joinGame as jest.Mock).mock.calls).toEqual([['alpha', 'viewer']]);
   expect(mockNavigate.mock.calls).toEqual([['/game/alpha']]);
 });

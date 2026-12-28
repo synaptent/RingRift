@@ -8,6 +8,7 @@ import { useNavigate } from 'react-router-dom';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useLobbyGames } from '../hooks/useLobbyGames';
 import { gameApi } from '../services/api';
+import { storedAccount } from '../utils/tokenAccount';
 import { BoardType, CreateGameRequest, Game } from '../../shared/types/game';
 import LoadingSpinner from '../components/LoadingSpinner';
 import { Button } from '../components/ui/Button';
@@ -535,6 +536,11 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
   const currentUserId = user?.id ?? '';
   const { availableGames, activeGames, isLoadingGames, fetchAvailableGames, removeGame } =
     useLobbyGames(currentUserId);
+  // The seat deadline can fire before either the response or a storage event.
+  // Refreshing also requests this player's private waiting rooms.
+  const refreshSeats = () => {
+    if (currentUserId && storedAccount() === currentUserId) void fetchAvailableGames();
+  };
   const [showFindMatchForm, setShowFindMatchForm] = useState(false);
   const [matchmakingBoardType, setMatchmakingBoardType] = useState<BoardType>('square8');
   // C2 persona selection applied to AI quick-play games. Single persona
@@ -631,7 +637,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
 
     await prepareAIRequest(payload, signal);
     if (signal.aborted) return;
-    const game = await gameApi.createGame(payload);
+    const game = await gameApi.createGame(payload, currentUserId);
     if (signal.aborted) return;
 
     if (isCalibration) {
@@ -726,14 +732,14 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
       try {
         // Only stop waiting locally. A lost response may follow a committed
         // seat, so refresh the lobby without posting again or leaving it.
-        request = gameApi.joinGame(gameId);
+        request = gameApi.joinGame(gameId, currentUserId);
         await Promise.race([request, stopWaiting]);
         if (!signal.aborted) navigate(`/game/${gameId}`);
       } catch (error: unknown) {
         if (signal.aborted) return;
         const notice = { message: extractErrorMessage(error, 'Failed to join game') };
         setJoinError(notice);
-        fetchAvailableGames();
+        refreshSeats();
         if (error === timeout && request) {
           // The first refresh can beat the server commit. Recover the seat even
           // without a socket, but never navigate or erase a newer error.
@@ -741,7 +747,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
             () => {
               if (!lobbyActive.current) return;
               setJoinError((current) => (current === notice ? null : current));
-              fetchAvailableGames();
+              refreshSeats();
             },
             () => {
               // A late rejection adds no seat to recover.
@@ -778,25 +784,25 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
     const timer = setTimeout(() => {
       if (!finish()) return;
       setJoinError(notice);
-      void fetchAvailableGames();
+      refreshSeats();
     }, SEAT_CONFIRMATION_MS);
     pending.set(gameId, timer);
     setLeavingRooms(new Set(pending.keys()));
     setJoinError(null);
     try {
-      await gameApi.leaveGame(gameId, 'waiting');
+      await gameApi.leaveGame(gameId, 'waiting', currentUserId);
       if (!lobbyActive.current) return;
       if (finish()) {
         removeGame(gameId);
       } else {
         // After the deadline the seat may already have been reclaimed.
         setJoinError((current) => (current === notice ? null : current));
-        void fetchAvailableGames();
+        refreshSeats();
       }
     } catch (error: unknown) {
       if (!finish()) return;
       setJoinError({ message: extractErrorMessage(error, 'Failed to leave game') });
-      void fetchAvailableGames();
+      refreshSeats();
     }
   };
 
@@ -835,7 +841,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
         };
         await prepareAIRequest(payload, signal);
         if (signal.aborted) return;
-        const game = await gameApi.createGame(payload);
+        const game = await gameApi.createGame(payload, currentUserId);
         if (!signal.aborted) navigate(`/game/${game.id}`);
       } catch (error: unknown) {
         if (!signal.aborted) setError(extractErrorMessage(error, 'Failed to start AI game'));
