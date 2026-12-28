@@ -883,6 +883,29 @@ describe('GameHistoryPanel', () => {
     });
   });
 
+  it.each([
+    [{ scoring: 'multiplier', pointsTarget: 24 }, 'Points (target 24)'],
+    [{ scoring: 'multiplier', pointsTarget: 144 }, 'Points (target 144)'],
+    [{ scoring: 'multiplier', pointsTarget: 0 }, 'Points'],
+    [{ scoring: 'multiplier', pointsTarget: 2.5 }, 'Points'],
+    [{ scoring: 'multiplier' }, 'Points'],
+    [{ pointsTarget: 48 }, 'Ring Elimination'],
+  ] as const)('uses the saved scoring rule for a ring result with %j', async (options, label) => {
+    const rulesOptions = { swapRuleEnabled: false, ...options };
+    mockGetGameHistory.mockResolvedValueOnce({
+      gameId: 'game-terminal',
+      moves: [createMove()],
+      totalMoves: 1,
+      rulesOptions,
+      result: { reason: 'ring_elimination', winner: 2 },
+    });
+
+    render(<GameHistoryPanel gameId="game-terminal" />);
+
+    expect(await screen.findByText(`Result: ${label}`)).toBeVisible();
+    expect(screen.getByText('Won by player 2')).toBeVisible();
+  });
+
   it('shows only the winning seat when a legacy draw category lacks the tiebreak reason', async () => {
     mockGetGameHistory.mockResolvedValue({
       gameId: 'game-terminal',

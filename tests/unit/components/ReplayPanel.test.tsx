@@ -895,11 +895,14 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       ['timeout', 2, 'P2 won · timeout', 'timeout'],
       ['last_player_standing', 1, 'P1 won · last player standing', 'lps'],
       ['territory_control', 1, 'P1 won · territory control', 'territory'],
+      ['ring_elimination', 1, 'P1 won · ring elimination', 'ring_elimination'],
+      ['ring_elimination', 1, 'P1 won · Points (target 48)', 'ring_elimination', 48],
+      ['territory_control', 1, 'P1 won · territory control', 'territory', 48],
       ['resignation', 2, 'P2 won · resignation', 'old_import'],
       [undefined, null, 'Result unavailable', 'timeout'],
     ] as const)(
       'displays %s with winner %s using the hosted adapter',
-      async (reason, winner, label, outcome) => {
+      async (...[reason, winner, label, outcome, target]) => {
         const { adaptHistoryToGameRecord } = jest.requireActual<
           typeof import('../../../src/client/services/ReplayService')
         >('../../../src/client/services/ReplayService');
@@ -928,6 +931,7 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
           gameId: 'game-1',
           moves,
           totalMoves: moves.length,
+          ...(target && { rulesOptions: { scoring: 'multiplier', pointsTarget: target } }),
           result: reason ? { reason, winner } : undefined,
         });
         mockGetGameDetails.mockResolvedValueOnce({
