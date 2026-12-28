@@ -1,6 +1,7 @@
 """Exercise the integrity checker as a CLI with synthetic SQLite files."""
 
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -108,3 +109,20 @@ def test_file_removed_before_open_is_not_recreated(tmp_path, monkeypatch):
     report = checker.check_database_integrity(str(path))
     assert not path.exists()
     assert report.issues[0].issue_type == "check_failed"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows forbids stars in filenames")
+def test_literal_star_does_not_hide_corrupt_siblings(tmp_path):
+    replay(tmp_path / "*.db")
+    (tmp_path / "bad.db").write_bytes(b"not a database" * 100)
+    report = run(tmp_path, "*.db", expected=1)
+    assert [item["path"] for item in report["databases"]] == ["*.db", "bad.db"]
+    assert report["summary"]["clean"] == report["summary"]["with_issues"] == 1
+
+
+def test_all_also_checks_named_inputs(tmp_path):
+    (tmp_path / "data").mkdir()
+    replay(tmp_path / "data" / "games" / "good.db")
+    report = run(tmp_path, "--all", "missing.db", expected=1)
+    assert report["summary"]["clean"] == report["summary"]["with_issues"] == 1
+    assert report["databases"][-1]["path"] == "missing.db"

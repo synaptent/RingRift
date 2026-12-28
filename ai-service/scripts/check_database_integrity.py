@@ -217,14 +217,11 @@ def main():
     args = parser.parse_args()
 
     # Collect databases to check
-    db_paths: list[str] = []
-
-    if args.all:
-        db_paths = find_all_databases()
-    elif args.databases:
+    db_paths = find_all_databases() if args.all else []
+    if args.databases:
         for pattern in args.databases:
             path = Path(pattern)
-            if "*" not in pattern or path.exists():
+            if "*" not in pattern:
                 db_paths.append(pattern)
                 continue
             # Path.glob requires a relative pattern. Keep an unmatched request
@@ -232,7 +229,7 @@ def main():
             base = Path(path.anchor)
             matches = sorted(str(p) for p in base.glob(str(path.relative_to(base))))
             db_paths.extend(matches or [pattern])
-    else:
+    elif not args.all:
         parser.print_help()
         sys.exit(1)
 
