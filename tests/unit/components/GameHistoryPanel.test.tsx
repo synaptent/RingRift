@@ -689,6 +689,19 @@ describe('GameHistoryPanel', () => {
       }
     );
 
+    it('withdraws the points target as well as the winner when the accounts disagree', async () => {
+      mockGetGameHistory.mockResolvedValueOnce({
+        ...legacyHistory({ reason: 'ring_elimination', winner: 1 }),
+        rulesOptions: { swapRuleEnabled: true, scoring: 'multiplier', pointsTarget: 24 },
+      });
+      mockGetGameDetails.mockResolvedValueOnce(won(2));
+      render(<GameHistoryPanel gameId="game-1" />);
+      expect(await screen.findByText('Result: Points (target 24)')).toBeVisible();
+      fireEvent.click(screen.getByTestId('open-replay-button'));
+      expect(await screen.findByText('Result: Unconfirmed')).toBeVisible();
+      expect(screen.queryByText(/Points|Won by player /)).toBeNull();
+    });
+
     it.each(['wrong account', 'abandoned'] as const)(
       'withdraws a reported winner on %s until a corrected retry succeeds',
       async (problem) => {

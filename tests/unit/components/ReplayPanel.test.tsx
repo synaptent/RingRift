@@ -900,6 +900,7 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       ['territory_control', 1, 'P1 won · territory control', 'territory', 48],
       ['resignation', 2, 'P2 won · resignation', 'old_import'],
       [undefined, null, 'Result unavailable', 'timeout'],
+      [undefined, null, 'Result unavailable', 'ring_elimination', 48],
     ] as const)(
       'displays %s with winner %s using the hosted adapter',
       async (...[reason, winner, label, outcome, target]) => {
