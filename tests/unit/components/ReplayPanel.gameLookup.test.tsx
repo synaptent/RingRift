@@ -624,6 +624,112 @@ describe('completed game browser', () => {
       expect(list).toHaveBeenCalledTimes(2);
     });
 
+    it.each([
+      ['board', { boardType: 'square8' }, true],
+      ['length', { moveCount: 6 }, true],
+      ['source withdrawn', { sourceAvailable: false }, true],
+      ['source whitespace only', { source: ' online_game ' }, false],
+      ['filtered out', { playerCount: 1 }, true],
+      ['winner name only', { winnerName: 'Renamed' }, false],
+      ['winner', { winnerSeat: 2 }, true],
+      ['ending', { resultReason: 'timeout' }, true],
+      ['unchanged', {}, false],
+    ] as const)(
+      'rechecks a selected row on a later overlapping page (%s)',
+      async (_, change, changed) => {
+        const first = batch(0, 101);
+        const game = first.games[0];
+        game.moveCount = 0;
+        game.source = 'online_game';
+        game.sourceAvailable = true;
+        const next = batch(100, 101);
+        next.games[0] = { ...game, ...change };
+        list.mockResolvedValueOnce(first);
+        const finish = pending();
+        const history = jest.mocked(gameApi.getGameHistory);
+        const details = jest.mocked(gameApi.getGameDetails);
+        let release!: () => void;
+        const wait = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const recording = {
+          gameId: game.id,
+          moves: [],
+          totalMoves: 0,
+          result: { reason: 'abandonment' as const },
+        };
+        const original = {
+          ...game,
+          isRated: false,
+          allowSpectators: false,
+          updatedAt: game.createdAt,
+          players: [{ id: 'player', username: 'First', rating: 1200 }],
+        };
+        history.mockReturnValueOnce(wait.then(() => recording));
+        details.mockReturnValueOnce(wait.then(() => original));
+        render(panel());
+        await screen.findByText(game.id);
+        await loadMore();
+        if ('playerCount' in change) {
+          fireEvent.change(screen.getByLabelText('Filter by player count'), {
+            target: { value: '2' },
+          });
+        }
+        fireEvent.click(screen.getByText(game.id));
+        expect(screen.getByText(/Preparing replay/)).toBeVisible();
+        screen.getByRole('button', { name: 'Cancel loading replay' }).focus();
+        await act(async () => finish(next));
+        expect(history.mock.calls[0][1]?.aborted).toBe(changed);
+        expect(details.mock.calls[0][1]?.aborted).toBe(changed);
+        await act(async () => release());
+        expect(screen.queryByText(/Preparing replay/)).toBeNull();
+        if (changed) {
+          expect(props.onReplayModeChange).not.toHaveBeenCalledWith(true);
+          expect(props.onStateChange).not.toHaveBeenCalledWith(expect.anything());
+          expect(screen.getByRole('alert')).toHaveTextContent(/recording changed/i);
+          if ('playerCount' in change) {
+            expect(screen.queryByText(game.id)).toBeNull();
+            expect(screen.getByRole('button', { name: /Game Replay/ })).toHaveFocus();
+          } else {
+            expect(screen.getByText(game.id).closest('button')).toHaveFocus();
+          }
+          if ('moveCount' in change) expect(screen.getByText('6 moves')).toBeVisible();
+          if ('boardType' in change) {
+            history.mockResolvedValueOnce(recording);
+            details.mockResolvedValueOnce({ ...original, ...change });
+            await act(async () => {
+              fireEvent.click(screen.getByText(game.id));
+            });
+            expect(screen.queryByRole('alert')).toBeNull();
+            expect(props.onStateChange).toHaveBeenCalledWith(expect.objectContaining(change));
+          }
+        } else {
+          expect(props.onReplayModeChange).toHaveBeenCalledWith(true);
+        }
+        expect(list).toHaveBeenCalledTimes(2);
+      }
+    );
+
+    it('keeps a filtered list usable when an overlapping correction removes the final page', async () => {
+      const first = batch(0, 101);
+      for (const game of first.games.slice(0, 11)) game.boardType = 'square8';
+      const next = batch(100, 101);
+      next.games[0].id = 'g10';
+      list.mockResolvedValueOnce(first).mockResolvedValueOnce(next);
+      render(panel());
+      await screen.findByText('g0');
+      fireEvent.change(screen.getByLabelText('Filter by board type'), {
+        target: { value: 'square8' },
+      });
+      fireEvent.click(screen.getByLabelText('Next page'));
+      expect(screen.getByText('g10')).toBeVisible();
+      await loadMore();
+      expect(screen.getByLabelText('Filter by board type')).toHaveValue('square8');
+      expect(screen.getByText('g0')).toBeVisible();
+      expect(screen.queryByText('g10')).toBeNull();
+      expect(screen.getByText('1–10 of 10')).toBeVisible();
+    });
+
     it('deduplicates overlapping pages but advances by the raw page size', async () => {
       const overlap = batch(100, 201);
       overlap.games[0].id = 'g99';
