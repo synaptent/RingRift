@@ -66,9 +66,11 @@ const join = (id = 'alpha') => room(id).getByRole('button', { name: 'Join Game' 
 
 beforeEach(() => {
   jest.resetAllMocks();
+  localStorage.setItem('token', 'header.' + btoa(JSON.stringify({ userId: 'viewer' })) + '.sig');
   (gameApi.joinGame as jest.Mock).mockResolvedValue({ id: 'alpha' });
 });
 afterEach(() => {
+  localStorage.removeItem('token');
   jest.useRealTimers();
 });
 
