@@ -1,0 +1,125 @@
+"""Model fixtures exercise review wiring without downloading or claiming trained weights."""
+
+import numpy as np
+import pytest
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+
+from app.ai.inference_evidence import record_cnn_forward, record_fallback
+from app.ai.neural_net import encode_move_for_board, get_policy_size_for_board
+from app.models import BoardType, Move, MoveType, Position
+from app.routes import game_review, include_all_routes
+from app.training.initial_state import create_initial_state
+
+
+def placement(x, player=1):
+    return Move(id="fixture", player=player, type=MoveType.PLACE_RING,
+                to=Position(x=x, y=1), placement_count=1)
+
+
+def request():
+    return game_review.ReviewRequest(
+        board="square8", rules="classic-2p-no-swap", moves=[placement(1)]
+    )
+
+
+def test_private_and_unfinished(monkeypatch):
+    app = FastAPI()
+    include_all_routes(app)
+    body = request().model_dump(mode="json", by_alias=True)
+    assert TestClient(app).post("/ai/review", json=body).status_code == 403
+    monkeypatch.setattr(game_review, "_load", lambda board: pytest.fail("loaded for active game"))
+    with pytest.raises(HTTPException) as error:
+        game_review.review(request())
+    assert error.value.status_code == 422
+
+
+def test_complete_recording_is_required_before_inference(monkeypatch):
+    import random
+
+    from app.game_engine import GameEngine
+    from app.models import GameStatus
+    from app.rules.default_engine import DefaultRulesEngine
+
+    rules = DefaultRulesEngine()
+    state = create_initial_state().model_copy(update={"rules_options": {"swapRuleEnabled": False}})
+    moves = []
+    rng = random.Random(42)
+    while state.game_status == GameStatus.ACTIVE and len(moves) < 512:
+        move = rng.choice(rules.get_valid_moves(state, state.current_player))
+        moves.append(move)
+        state = GameEngine.apply_move(state, move, trace_mode=True)
+    assert state.game_status == GameStatus.COMPLETED
+    body = game_review.ReviewRequest(board="square8", rules="classic-2p-no-swap", moves=moves)
+    decisions, winner = game_review._replay(body)
+    assert len(decisions) == len(moves)
+    assert winner == state.winner
+
+    def missing(board):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(game_review, "_load", missing)
+    with pytest.raises(HTTPException) as error:
+        game_review.review(body)
+    assert error.value.status_code == 503
+
+
+class Network:
+    device = "cpu"
+    history_length = 1
+
+    def __init__(self, scores, fallback=False):
+        self.scores = scores
+        self.fallback = fallback
+        self.batches = []
+
+    def _extract_features(self, state):
+        return np.full((1, 8, 8), state.current_player), np.zeros(20)
+
+    def evaluate_batch(self, states, tensor_input, globals_input):
+        count = len(states)
+        self.batches.append(tensor_input)
+        record_cnn_forward(count)
+        if self.fallback:
+            record_fallback()
+        policy = np.zeros((count, get_policy_size_for_board(BoardType.SQUARE8)))
+        policy[:, encode_move_for_board(placement(2), states[0].board)] = 1
+        return [self.scores.pop(0) for _ in states], policy
+
+
+def decision(player=1):
+    state = create_initial_state().model_copy(update={"current_player": player})
+    played = placement(1, player)
+    return state, [played, placement(2, player)], played
+
+
+def test_drop_uses_movers_seat_and_only_a_unique_alternative():
+    net = Network([0.75, -0.25, 0.125])
+    first, second, last = decision(), decision(2), decision(2)
+    result = game_review._trace(net, [first, second, last], 1)
+    assert result["values"] == [[0.75, -0.75], [0.25, -0.25], [-0.125, 0.125], [1, -1]]
+    assert [(d["step"], d["player"], d["drop"]) for d in result["drops"]] == [
+        (3, 2, 1.125), (1, 1, 0.5),
+    ]
+    assert result["drops"][0]["preferred"]["to"]["x"] == 2
+    state, legal, played = first
+    for choices in [[played], legal + [played]]:
+        assert not game_review._trace(Network([0.5]), [(state, choices, played)], 2)["drops"]
+
+
+def test_carries_frames_across_batches_and_returns_at_most_three_drops():
+    net = Network([0.875 - i / 16 for i in range(17)])
+    result = game_review._trace(net, [decision()] * 17, 2)
+    assert len(result["drops"]) == 3
+    assert len(net.batches) == 2
+    assert net.batches[0][0, 1, 0, 0] == 0
+    assert net.batches[1][0, 1, 0, 0] == 1
+
+
+@pytest.mark.parametrize("score,fallback", [(float("nan"), False), (2, False), (0, True)])
+def test_no_fallback_trace(monkeypatch, score, fallback):
+    monkeypatch.setattr(game_review, "_replay", lambda request: ([decision()], 1))
+    monkeypatch.setattr(game_review, "_load", lambda board: Network([score], fallback))
+    with pytest.raises(HTTPException) as error:
+        game_review.review(request())
+    assert error.value.status_code == 503
