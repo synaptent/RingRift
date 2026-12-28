@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
@@ -103,7 +105,7 @@ def test_scan_databases_delete_bad_dbs_true_refuses_before_scanning(tmp_path: Pa
     assert _read_game_ids(bad_db) == {"b1", "b2"}
 
 
-def test_mixed_scan_leaves_unrelated_inputs_untouched(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_mixed_scan_leaves_unrelated_inputs_untouched(tmp_path: Path) -> None:
     from app.db import GameReplayDB
     from app.game_engine import GameEngine
     from app.models import BoardType, MoveType
@@ -142,23 +144,31 @@ def test_mixed_scan_leaves_unrelated_inputs_untouched(tmp_path: Path, capsys: py
         )
 
     registry = tmp_path / "registry.json"
-    sources = [{"path": p.stem, "training_sources": [str(p)]} for p in (good, bad, empty, notes)]
+    model = tmp_path / "synthetic.pth"
+    model.write_bytes(b"keep")
+    sources = [{"path": str(model), "training_sources": [str(p)]} for p in (good, bad, empty, notes)]
     registry.write_text(json.dumps(sources), encoding="utf-8")
-    with patch.object(scan_canonical_phase_dbs.os, "remove") as remove:
-        rc = scan_canonical_phase_dbs.main(
-            ["--root", str(tmp_path), "--model-registry", str(registry), "--delete-bad-models"]
-        )
-    captured = capsys.readouterr()
-    output = json.loads(captured.out)
+    # Capture everything the real CLI emits, independently of setup imports and logs.
+    result = subprocess.run(
+        [
+            sys.executable, "-m", "scripts.scan_canonical_phase_dbs",
+            "--root", str(tmp_path), "--model-registry", str(registry), "--delete-bad-models",
+        ],
+        cwd=Path(scan_canonical_phase_dbs.__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert result.returncode == 2, result.stderr
+    output = json.loads(result.stdout)
     report = output["databases"]
-    assert [m["path"] for m in output["models"]["bad_models"]] == [bad.stem]
-    assert "Skipped model deletion" in captured.err
-    remove.assert_not_called()
+    assert [m["training_sources"] for m in output["models"]["bad_models"]] == [[str(bad)]]
+    assert "Skipped model deletion" in result.stderr
+    assert model.read_bytes() == b"keep"
     assert (empty.stat().st_size, notes.read_bytes() == before) == (0, True)
     assert report["ok_databases"] == [str(good)]
     assert report["bad_databases"] == [str(bad)]
     assert report["input_errors"] == [str(empty), str(notes)]
-    assert rc == 2
 
 
 def test_unreadable_matches_do_not_pass_as_empty_replays(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
