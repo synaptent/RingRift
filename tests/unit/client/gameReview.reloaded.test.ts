@@ -1,5 +1,6 @@
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
 import { loadSandboxReview } from '../../../src/client/services/gameReview';
+import { rulesForNewGame } from '../../../src/shared/engine/standardRules';
 
 async function finishAfterReload(boardType: 'square8' | 'hex8', numPlayers: number) {
   const playerKinds = Array(numPlayers).fill('human');
@@ -158,9 +159,14 @@ it('reviews the original placement under the new live scenario id', async () => 
   expect(JSON.stringify(opening)).toEqual(before);
 });
 
-it.each(['square8', 'hex8'] as const)(
-  'replays a %s position played to a board result after reload',
-  async (boardType) => {
+it.each([
+  ['square8', false],
+  ['hex8', false],
+  ['square8', true],
+  ['hex8', true],
+] as const)(
+  'replays a %s position played to a board result after reload (multiplier %s)',
+  async (boardType, multiplier) => {
     const playerKinds: 'human'[] = ['human', 'human'];
     const interactionHandler = {
       requestChoice: jest.fn().mockImplementation(async (choice) => ({
@@ -172,7 +178,12 @@ it.each(['square8', 'hex8'] as const)(
     };
     const create = () =>
       new ClientSandboxEngine({
-        config: { boardType, numPlayers: 2, playerKinds },
+        config: {
+          boardType,
+          numPlayers: 2,
+          playerKinds,
+          ...(multiplier && { rulesOptions: rulesForNewGame(boardType, 2) }),
+        },
         interactionHandler,
       });
     let game = create();
@@ -200,15 +211,22 @@ it.each(['square8', 'hex8'] as const)(
     const end = game.getGameState();
     expect(end.gameStatus).toBe('completed');
     expect(end.moveHistory.length).toBeGreaterThan(end.history.length);
-    const review = await loadSandboxReview(
-      end,
-      (i) => game.getStateAtMoveIndex(i),
-      game.getVictoryResult()
-    );
+    const frame = (i: number) => game.getStateAtMoveIndex(i);
+    const result = game.getVictoryResult();
+    const review = await loadSandboxReview(end, frame, result);
     expect(review.stateAt?.(end.moveHistory.length)).toMatchObject({
       gameStatus: 'completed',
       winner: end.winner,
     });
     expect(review.clockEnding).toBeUndefined();
+    if (multiplier) {
+      const score = end.turnPoints;
+      if (!score) throw new Error('Expected multiplier points after reload');
+      expect(review.stateAt?.(end.moveHistory.length)?.turnPoints).toEqual(score);
+      const changed = { ...score, points: [score.points[0], score.points[1] + 1] };
+      await expect(
+        loadSandboxReview({ ...end, turnPoints: changed }, frame, result)
+      ).rejects.toThrow(/recorded/);
+    }
   }
 );

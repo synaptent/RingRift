@@ -1,8 +1,25 @@
-import type { BoardState, GameResult, GameState, Move } from '../../shared/types/game';
+import {
+  BOARD_CONFIGS,
+  type BoardState,
+  type GameResult,
+  type GameState,
+  type Move,
+} from '../../shared/types/game';
 import { getGuestGame, type LocalGameRecord } from './LocalGameStorage';
 import { readStoredMove } from '../../shared/replay/storedMove';
-import { fingerprintGameState, summarizeBoard } from '../../shared/engine/core';
+import {
+  computeTerritoryVictoryMinimum,
+  fingerprintGameState,
+  summarizeBoard,
+} from '../../shared/engine/core';
 import { moveMatchKey } from '../../shared/engine/serviceMove';
+import { getEffectiveRingsPerPlayer } from '../../shared/engine/rulesConfig';
+import { LPS_DEFAULT_REQUIRED_ROUNDS } from '../../shared/engine/lpsTracking';
+import {
+  pointsOf,
+  pointsTarget,
+  usesMultiplierScoring,
+} from '../../shared/engine/multiplierScoring';
 import { scorePosition } from '../../shared/engine/finalScore';
 import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
 import { playsOnAfterDeparture, recordsDepartures } from '../../shared/engine/departures';
@@ -261,6 +278,64 @@ export async function loadOnlineReview(
   };
 }
 
+// Match VictoryAggregate.getTerritoryVictoryMinimum for saves that predate
+// the per-player minimum. Keep a deliberately lowered legacy threshold.
+function territoryMinimum(state: GameState): number {
+  if (state.territoryVictoryMinimum != null) return state.territoryVictoryMinimum;
+  const spaces = BOARD_CONFIGS[state.boardType].totalSpaces;
+  const derived = computeTerritoryVictoryMinimum(spaces, state.players.length);
+  return Math.min(derived, state.territoryVictoryThreshold ?? derived);
+}
+
+// Compare the saved rules with their historical defaults. A legal move sequence
+// can produce the same board under different victory conditions.
+function sameReplayRules(opening: GameState, end: GameState): boolean {
+  const a = opening.rulesOptions;
+  const b = end.rulesOptions;
+  const openingRounds = a?.lpsRoundsRequired ?? LPS_DEFAULT_REQUIRED_ROUNDS;
+  const closingRounds = b?.lpsRoundsRequired ?? LPS_DEFAULT_REQUIRED_ROUNDS;
+  const optional = [
+    'turnProtocol',
+    'departureProtocol',
+    'scoring',
+    'territoryClaim',
+    'boardEdges',
+    'territoryJoins',
+  ] as const;
+  return (
+    optional.every((key) => (a?.[key] ?? null) === (b?.[key] ?? null)) &&
+    (a?.swapRuleEnabled ?? false) === (b?.swapRuleEnabled ?? false) &&
+    getEffectiveRingsPerPlayer(opening.boardType, a) ===
+      getEffectiveRingsPerPlayer(end.boardType, b) &&
+    territoryMinimum(opening) === territoryMinimum(end) &&
+    (usesMultiplierScoring(opening)
+      ? pointsTarget(opening) === pointsTarget(end)
+      : opening.victoryThreshold === end.victoryThreshold) &&
+    openingRounds === closingRounds &&
+    (opening.lpsRoundsRequired ?? openingRounds) === (end.lpsRoundsRequired ?? closingRounds)
+  );
+}
+
+// scorePosition covers territory and rings, but multiplier points depend on
+// which stacks survived each turn. Compare those totals by seat.
+function sameReplayPoints(replayed: GameState, saved: GameState): boolean {
+  if (!usesMultiplierScoring(replayed)) return true;
+  const expected = pointsOf(replayed);
+  // A timeout before the first move has no score yet. A partial score is invalid.
+  const recorded = saved.turnPoints === undefined ? pointsOf(saved) : saved.turnPoints?.points;
+  return (
+    Array.isArray(expected) &&
+    expected.length === replayed.players.length &&
+    Array.isArray(recorded) &&
+    recorded.length === expected.length &&
+    replayed.players.every(({ playerNumber }, i) => {
+      // Each score array follows its own players array, as in pointsWinner.
+      const seat = saved.players.findIndex((player) => player.playerNumber === playerNumber);
+      return seat >= 0 && Number.isFinite(expected[i]) && expected[i] === recorded[seat];
+    })
+  );
+}
+
 /** Recheck a private browser recording before displaying even its first board. */
 export async function loadGuestReview(id: string): Promise<GameReview> {
   const stored = await getGuestGame(id);
@@ -315,8 +390,7 @@ function replayRecording(
     ) ||
     opening.boardType !== metadata.boardType ||
     opening.boardType !== end.boardType ||
-    // Replay uses the opening to decide whether a departure needs a recorded move.
-    opening.rulesOptions?.departureProtocol !== end.rulesOptions?.departureProtocol ||
+    !sameReplayRules(opening, end) ||
     opening.id !== end.id ||
     end.gameStatus !== 'completed' ||
     (metadata.winnerPlayerNumber ?? undefined) !== end.winner
@@ -374,6 +448,7 @@ function replayRecording(
   );
   if (
     !sameBoard(final.board, end.board) ||
+    !sameReplayPoints(final, end) ||
     final.players.some(
       (player) =>
         !end.players.some(
