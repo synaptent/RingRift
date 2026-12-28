@@ -94,7 +94,7 @@ describe('SelfPlayBrowser edge cases', () => {
 
   it('falls back cleanly instead of rendering "Invalid Date" or negative/NaN durations', async () => {
     setupFetch(
-      { createdAt: 'not-a-valid-iso-date', durationMs: -5000 },
+      { createdAt: 'not-a-valid-iso-date', durationMs: -5000, totalMoves: 0 },
       { createdAt: 'not-a-valid-iso-date', durationMs: -5000 }
     );
     const onSelectGame = jest.fn<void, [LoadableScenario]>();
@@ -114,7 +114,7 @@ describe('SelfPlayBrowser edge cases', () => {
     expect(scenario.description).toContain('unknown duration');
   });
 
-  it('sanitizes invalid move timestamps, negative/non-finite thinkTime, and missing detail.moves', async () => {
+  it('sanitizes invalid move timestamps and negative/non-finite thinkTime', async () => {
     setupFetch(
       {},
       {
@@ -159,19 +159,22 @@ describe('SelfPlayBrowser edge cases', () => {
     expect(normalizedMove?.thinkTime).toBe(0);
   });
 
-  it('does not crash when detail.moves is missing or null in a recording response', async () => {
-    setupFetch({}, { moves: undefined });
-    const onSelectGame = jest.fn<void, [LoadableScenario]>();
-    const onClose = jest.fn();
+  it.each([undefined, null])(
+    'allows a zero-action recording when detail.moves is %s',
+    async (moves) => {
+      setupFetch({ totalMoves: 0, winner: null, completedAt: null }, { moves });
+      const onSelectGame = jest.fn<void, [LoadableScenario]>();
+      const onClose = jest.fn();
 
-    render(<SelfPlayBrowser isOpen={true} onClose={onClose} onSelectGame={onSelectGame} />);
-    const loadButton = await screen.findByRole('button', { name: 'Load' });
-    fireEvent.click(loadButton);
+      render(<SelfPlayBrowser isOpen={true} onClose={onClose} onSelectGame={onSelectGame} />);
+      const loadButton = await screen.findByRole('button', { name: 'Load' });
+      fireEvent.click(loadButton);
 
-    await waitFor(() => expect(onSelectGame).toHaveBeenCalledTimes(1));
-    const scenario = onSelectGame.mock.calls[0][0];
-    expect(scenario.selfPlayMeta?.rows).toEqual([]);
-    expect(scenario.selfPlayMeta?.moves).toEqual([]);
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
+      await waitFor(() => expect(onSelectGame).toHaveBeenCalledTimes(1));
+      const scenario = onSelectGame.mock.calls[0][0];
+      expect(scenario.selfPlayMeta?.rows).toEqual([]);
+      expect(scenario.selfPlayMeta?.moves).toEqual([]);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    }
+  );
 });

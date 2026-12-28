@@ -21,6 +21,16 @@ function game(gameId: string) {
   };
 }
 
+function action(moveNumber: number) {
+  return {
+    moveNumber,
+    phase: 'ring_placement',
+    moveType: 'place_ring',
+    player: 1,
+    move: { type: 'place_ring', player: 1, moveNumber, to: { x: 1, y: 2 } },
+  };
+}
+
 function pending() {
   let finish!: (response: Response) => void;
   // Resolve even after cancellation to exercise clients that ignore the signal.
@@ -279,7 +289,13 @@ describe('SelfPlayBrowser request ownership', () => {
       expect(screen.getByText('Next')).toBeDisabled();
       choose(0);
       expect(latest().url).toContain('/selfplay/games/game-100?db=one');
-      await latest().reply({ success: true, game: page[100] });
+      await latest().reply({
+        success: true,
+        game: {
+          ...page[100],
+          moves: Array.from({ length: page[100].totalMoves }, (_, index) => action(index + 1)),
+        },
+      });
       expect(select).toHaveBeenCalledWith(expect.objectContaining({ id: 'selfplay-game-100' }));
     });
 
@@ -340,7 +356,181 @@ describe('SelfPlayBrowser request ownership', () => {
     });
   });
 
+  describe('unreadable archive lists', () => {
+    it.each([
+      ['missing list', { success: true }],
+      ['invalid path', { success: true, databases: [{ ...archives.databases[0], path: '' }] }],
+      ['error object', { success: false, error: { message: 'unavailable' } }],
+      ['false success', { ...archives, success: 'false' }],
+    ])('retries discovery without picking a database after %s', async (_, payload) => {
+      const { latest, requests } = browser();
+      await latest().reply(payload);
+      expect(requests).toHaveLength(1);
+      expect(screen.queryByText('No databases found')).toBeNull();
+      expect(screen.getByText('Failed to load databases')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(latest().url).toBe(requests[0].url);
+      await latest().reply(archives);
+      await latest().reply(games);
+      expect(screen.getByRole('cell', { name: 'first' })).toBeVisible();
+    });
+
+    it.each([
+      ['non-list games', { success: true, games: {} }],
+      ['missing ID', { success: true, games: [game(' ')] }],
+      ['invalid result', { success: true, games: [{ ...game('bad'), winner: 3 }] }],
+      ['structured failure', { success: false, error: { message: 'unavailable' } }],
+    ])(
+      'keeps the query and retries instead of showing an empty archive for %s',
+      async (_, body) => {
+        const { latest, select } = await withList();
+        const page = latest().url;
+        await latest().reply(body);
+        expect(screen.getByText('Failed to load games')).toBeVisible();
+        expect(screen.queryByText(/No games match/)).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Load' })).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        expect(latest().url).toBe(page);
+        await latest().reply({ success: true, games: [] });
+        expect(screen.getByText(/No games match/)).toBeVisible();
+        expect(select).not.toHaveBeenCalled();
+      }
+    );
+
+    it('can skip a full page of unreadable rows without consuming the next game', async () => {
+      const { latest } = await withList();
+      const next = game('next-game');
+      await latest().reply({ success: true, games: [...Array(100).fill(null), next] });
+      expect(screen.getByText(/some games could not be displayed/i)).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Load' })).toBeNull();
+      expect(screen.queryByText(/No games match/)).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+      expect(latest().url).toContain('offset=100');
+      await latest().reply({ success: true, games: [next] });
+      expect(screen.getByRole('cell', { name: 'next-game' })).toBeVisible();
+    });
+
+    it('keeps readable archives and recordings without shifting the next page into this one', async () => {
+      const { latest, select, close } = browser();
+      await latest().reply({ success: true, databases: [null, archives.databases[1]] });
+      expect(screen.getByText(/some databases could not be displayed/i)).toBeVisible();
+      expect(latest().url).toContain('db=two');
+      const rows = Array.from({ length: 101 }, (_, index) => game('row-' + index));
+      await latest().reply({
+        success: true,
+        games: [null, { ...rows[1], source: {} }, ...rows.slice(2)],
+      });
+      expect(screen.getByText(/some games could not be displayed/i)).toBeVisible();
+      expect(screen.getByText('row-2', { selector: 'td' })).toBeVisible();
+      expect(screen.queryByText('row-100')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+      expect(latest().url).toContain('offset=100');
+      await latest().reply({ success: true, games: [rows[100]] });
+      expect(screen.queryByText(/some games could not be displayed/i)).toBeNull();
+      choose(0);
+      expect(latest().url).toContain('/selfplay/games/row-100?db=two');
+      await latest().reply({ success: true, game: rows[100] });
+      expect(select).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('recording integrity', () => {
+    it.each([
+      ['shorter history', { totalMoves: 0, moves: [] }],
+      ['longer history', { totalMoves: 2, moves: [action(1), action(2)] }],
+      ['different winner', { winner: 2 }],
+      ['winner erased', { winner: null }],
+      ['completion revoked', { completed: false }],
+    ])('checks a finished recording for conflicts (%s)', async (_, change) => {
+      const { latest, select, close } = await withList();
+      const selected = { ...game('done'), totalMoves: 1, winner: 1, completed: true };
+      await latest().reply({ success: true, games: [selected] });
+      choose(0);
+      await latest().reply({
+        success: true,
+        game: { ...selected, moves: [action(1)], ...change },
+      });
+      expect(select).not.toHaveBeenCalled();
+      expect(close).not.toHaveBeenCalled();
+      expect(screen.getByText(/recording has changed/i)).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(latest().url).toContain('/selfplay/games?');
+      await latest().reply({ success: true, games: [game('updated')] });
+      expect(screen.getByRole('cell', { name: 'updated' })).toBeVisible();
+      expect(screen.queryByText(/recording has changed/i)).toBeNull();
+    });
+
+    it('does not assign a new winner to a completed winnerless selection', async () => {
+      const { latest, select, close } = await withList();
+      const selected = { ...game('done'), completedAt: finished };
+      await latest().reply({ success: true, games: [selected] });
+      choose(0);
+      await latest().reply({ success: true, game: { ...selected, winner: 1 } });
+      expect(select).not.toHaveBeenCalled();
+      expect(close).not.toHaveBeenCalled();
+      expect(screen.getByText(/recording has changed/i)).toBeVisible();
+    });
+
+    it.each([
+      ['an unfinished recording that lost actions', false, 2],
+      ['an unknown result that now skips the terminal check', null, 1],
+    ] as const)('refreshes the list for %s', async (_, completed, totalMoves) => {
+      const { latest, select, close } = await withList();
+      const selected = { ...game('older'), totalMoves, completed };
+      await latest().reply({ success: true, games: [selected] });
+      choose(0);
+      await latest().reply({
+        success: true,
+        game: { ...selected, completed: false, totalMoves: 1, moves: [action(1)] },
+      });
+      expect(screen.getByText(/recording has changed/i)).toBeVisible();
+      expect(select).not.toHaveBeenCalled();
+      expect(close).not.toHaveBeenCalled();
+    });
+
+    it('allows an unfinished game to advance and finish between requests', async () => {
+      const { latest, select, close } = await withList();
+      const selected = { ...game('active'), completed: false, completedAt: finished };
+      await latest().reply({ success: true, games: [selected] });
+      choose(0);
+      await latest().reply({
+        success: true,
+        game: { ...selected, totalMoves: 1, moves: [action(1)], completed: true, winner: 2 },
+      });
+      expect(select.mock.calls[0][0].selfPlayMeta).toMatchObject({
+        completed: true,
+        winner: 2,
+        totalMoves: 1,
+      });
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['absent actions', undefined],
+      ['null actions', null],
+      ['non-list actions', {}],
+      ['missing action', []],
+      ['extra action', [action(1), action(2)]],
+      ['empty row', [{}]],
+      ['blank action type', [{ ...action(1), move: { type: ' ' } }]],
+    ])('keeps the picker open for %s and retries the recording', async (_, moves) => {
+      const { latest, select, close } = await withList();
+      const selected = { ...game('first'), totalMoves: 1, completedAt: finished, winner: 1 };
+      await latest().reply({ success: true, games: [selected] });
+      choose(0);
+      const detail = latest();
+      await detail.reply({ success: true, game: { ...selected, moves } });
+      expect(select).not.toHaveBeenCalled();
+      expect(close).not.toHaveBeenCalled();
+      expect(screen.getByText(/missing or extra actions/i)).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(latest().url).toBe(detail.url);
+      await latest().reply({ success: true, game: { ...selected, moves: [action(1)] } });
+      expect(select).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+
     it.each([
       ['missing state', { initialState: null }, /starting position/i],
       ['text state', { initialState: 'invalid' }, /starting position/i],
@@ -348,6 +538,9 @@ describe('SelfPlayBrowser request ownership', () => {
       ['different game', { gameId: 'second' }, /selected game/i],
       ['different board', { boardType: 'hex8' }, /selected game/i],
       ['different seats', { numPlayers: 3 }, /selected game/i],
+      ['unknown winning seat', { winner: 3 }, /recording details/i],
+      ['invalid status', { completed: 'false' }, /recording details/i],
+      ['object tag', { source: {} }, /recording details/i],
     ] as const)(
       'keeps the browser open on %s and lets the player retry',
       async (_, fields, message) => {
