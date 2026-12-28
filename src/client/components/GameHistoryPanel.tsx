@@ -438,7 +438,8 @@ export function GameHistoryPanel({
   // Commit the selected step and its board together. A passive rebuild briefly
   // pairs the new move with the previous position.
   const position = useMemo(() => {
-    if (!replayRecord || !replayOpen) return null;
+    // Hiding the board keeps its checked result in the history banner.
+    if (!replayRecord) return null;
     const index = isViewingHistory ? currentMoveIndex : replayRecord.moves.length;
     try {
       const state = reconstructStateAtMove(replayRecord, index);
@@ -455,7 +456,7 @@ export function GameHistoryPanel({
             : 'Failed to reconstruct game state for replay.',
       };
     }
-  }, [replayRecord, replayOpen, currentMoveIndex, isViewingHistory]);
+  }, [replayRecord, currentMoveIndex, isViewingHistory]);
 
   useEffect(() => {
     if (position?.message) {
@@ -464,6 +465,13 @@ export function GameHistoryPanel({
   }, [position]);
 
   const replayGameState = position?.state;
+  // Older histories can omit the seat. Only a replay that opens successfully
+  // can recover it from the winning account, including after a swap.
+  const result = history?.result;
+  const winner =
+    result?.winner === undefined && replayGameState ? replayRecord?.winner : result?.winner;
+  const unconfirmedDraw =
+    result?.reason === 'draw' && result.winner === undefined && !replayGameState;
   const replayError = wrongBoard
     ? 'The replay board does not match this game.'
     : (metadataError ?? position?.message);
@@ -604,17 +612,15 @@ export function GameHistoryPanel({
           aria-label="Move history"
         >
           {/* Terminal result summary, when available */}
-          {history?.result && !loading && !error && (
+          {result && !loading && !error && (
             <div className="flex flex-wrap items-center justify-between gap-x-3 border-b border-line/50 px-3 py-2">
               {/* Older saves can group a decided game under draw without the tiebreak reason. */}
-              {(history.result.reason !== 'draw' || history.result.winner == null) && (
+              {(result.reason !== 'draw' || winner == null) && (
                 <span className="font-bold">
-                  Result: {formatVictoryReason(history.result.reason)}
+                  Result: {unconfirmedDraw ? 'Unconfirmed' : formatVictoryReason(result.reason)}
                 </span>
               )}
-              {history.result.winner != null && (
-                <span className="text-soft">Won by player {history.result.winner}</span>
-              )}
+              {winner != null && <span className="text-soft">Won by player {winner}</span>}
             </div>
           )}
 
