@@ -852,7 +852,7 @@ describe('useGameStateAnnouncements', () => {
       ({ phase, previousPhase }: { phase: string; previousPhase: string | undefined }) =>
         useGameStateAnnouncements({
           phase,
-          previousPhase,
+          ...(previousPhase !== undefined && { previousPhase }),
           phaseDescription: 'Move your pieces',
           announce: mockAnnounce,
         }),
@@ -988,6 +988,34 @@ describe('useGameStateAnnouncements', () => {
   });
 
   describe('game end announcements', () => {
+    it('announces late points evidence even after the original message has been consumed', () => {
+      const { result, rerender } = renderHook(
+        (confirmed: boolean) => {
+          const controls = useGameAnnouncements();
+          useGameStateAnnouncements({
+            isGameOver: true,
+            winnerName: 'Alice',
+            isWinner: true,
+            victoryCondition: 'ring_elimination',
+            scoreEnding: confirmed ? 'points' : 'unconfirmed',
+            announce: controls.announce,
+          });
+          return controls;
+        },
+        { initialProps: false }
+      );
+      const original = result.current.queue[0];
+      expect(original.message).toBe('Victory! You won the game!');
+      act(() => result.current.removeAnnouncement(original.id));
+      rerender(false);
+      expect(result.current.queue).toHaveLength(0);
+      rerender(true);
+      rerender(true);
+      expect(result.current.queue.map((item) => item.message)).toEqual([
+        'Victory! You won the game on points!',
+      ]);
+    });
+
     it('announces a changed winner once when a completed board is corrected', () => {
       const announce = jest.fn();
       const { rerender } = renderHook(
