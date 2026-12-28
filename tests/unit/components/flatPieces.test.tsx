@@ -38,3 +38,29 @@ describe('Notebook pieces', () => {
     }
   });
 });
+
+describe('Lattice pieces', () => {
+  it('gives every player shapes of their own shade, with no space drawn under them', () => {
+    const empty = draw(<FlatSpace x={0} y={0} look="lattice" hex={false} />);
+    expect(empty.querySelectorAll('circle')).toHaveLength(1);
+    expect(empty.querySelector('rect, path, polygon')).toBeNull();
+
+    const claimed = draw(<FlatSpace x={0} y={0} look="lattice" owner={2} hex={false} />);
+    const pixels = [...claimed.querySelectorAll('rect')];
+    expect(pixels).toHaveLength(16);
+    expect(new Set(pixels.map((p) => p.getAttribute('fill')))).toEqual(
+      new Set(['var(--color-p2)'])
+    );
+  });
+
+  it('shows the rings of a stack from the top one outwards in, and its height', () => {
+    const svg = draw(<FlatStack x={0} y={0} look="lattice" rings={[1, 2, 2]} showHeight />);
+    const shades = [...svg.querySelectorAll('g > circle[stroke^="var(--color-p"]')];
+    expect(shades.map((c) => c.getAttribute('stroke'))).toEqual([
+      'var(--color-p1)',
+      'var(--color-p2)',
+      'var(--color-p2)',
+    ]);
+    expect(svg.querySelector('text')).toHaveTextContent('3');
+  });
+});

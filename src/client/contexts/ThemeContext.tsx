@@ -3,8 +3,22 @@ import { createContext, useCallback, useContext, useLayoutEffect, useRef, useSta
 export type Theme = 'dark' | 'light';
 
 /** Tabletop is the standard look. The styles are in styles/looks.css and alternate-looks.css. */
-export const LOOKS = ['tabletop', 'poster', 'chart', 'notebook'] as const;
+export const LOOKS = [
+  'tabletop',
+  'approachable',
+  'poster',
+  'chart',
+  'notebook',
+  'lattice',
+  'original',
+] as const;
 export type Look = (typeof LOOKS)[number];
+
+/** Looks that show the board from the front of a table. The others see it from straight above. */
+export type StandingLook = 'tabletop' | 'approachable';
+export type FlatLook = Exclude<Look, StandingLook>;
+export const isFlatLook = (look: Look): look is FlatLook =>
+  look !== 'tabletop' && look !== 'approachable';
 
 interface ThemeContextValue {
   theme: Theme;

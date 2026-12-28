@@ -1,97 +1,55 @@
-import { useLook } from '../../contexts/ThemeContext';
-import { HexSpaceArt, MarkerArt, StackArt } from '../board/pieces';
+import { LastMoveTrace } from '../board/BoardPaths';
+import { BoardSurface, viewBoxOf } from '../board/BoardSurface';
+import { createBoardLayout } from '../board/geometry';
+import { MarkerArt, StackArt } from '../board/pieces';
 
-const ROW = 50 * Math.sqrt(3);
-const place = (q: number, r: number): [number, number] => [(q + r / 2) * 100, r * ROW];
+/** A game for two on the 8×8 board, some way in, drawn by the parts that draw a real one. */
+const LAYOUT = createBoardLayout('square8', 8);
 
-/** A small hex board in the middle of a game. Stacks list their rings top first. */
+/** Stacks list their rings top first. */
 const STACKS: ReadonlyArray<[number, number, number[]]> = [
-  [-1, -3, [1, 1, 1, 2]],
-  [-1, -1, [2, 1]],
-  [0, 3, [1, 2]],
-  [1, 2, [2]],
+  [3, 0, [2]],
+  [1, 2, [2, 2, 1, 1]],
+  [0, 4, [1]],
+  [5, 4, [1, 1, 2]],
+  [4, 6, [1, 2]],
+  [6, 6, [2, 2]],
 ];
 const MARKERS: ReadonlyArray<[number, number, number]> = [
-  [3, -4, 1],
-  [0, -2, 2],
-  [0, -1, 1],
-  [3, -1, 1],
-  [-4, 0, 1],
-  [-3, 1, 2],
-  [-1, 1, 2],
-  [3, 1, 2],
-  [-4, 2, 1],
-  [-3, 2, 1],
-  [-3, 3, 2],
+  [2, 1, 1],
+  [4, 1, 2],
+  [5, 2, 2],
+  [2, 3, 2],
+  [6, 3, 2],
+  [5, 7, 1],
+  [7, 5, 1],
 ];
-const GROUND: Record<string, number> = {
-  '2,-4': 1,
-  '-2,-2': 1,
-  '-1,-2': 2,
-  '0,0': 1,
-  '1,0': 1,
-  '2,0': 1,
-  '3,0': 1,
-  '4,0': 1,
-};
-
-const SPACES: Array<[number, number]> = [];
-for (let r = -4; r <= 4; r++) {
-  for (let q = Math.max(-4, -4 - r); q <= Math.min(4, 4 - r); q++) SPACES.push([q, r]);
-}
-
-const EDGE = Array.from({ length: 6 }, (_, i) => {
-  const a = (Math.PI / 3) * i;
-  return `${(Math.cos(a) * 510).toFixed(0)},${(Math.sin(a) * 470).toFixed(0)}`;
-}).join(' ');
+const GROUND: ReadonlyMap<string, number> = new Map([
+  ...['0,7', '1,6', '2,5', '3,4'].map((key): [string, number] => [key, 1]),
+  ...['5,0', '6,0', '7,0', '6,1', '7,1', '7,2'].map((key): [string, number] => [key, 2]),
+]);
+/** The stack of three has just moved three spaces, and left its marker where it stood. */
+const LAST_MOVE = [
+  { x: 2, y: 1 },
+  { x: 5, y: 4 },
+];
 
 export function HeroBoardIllustration({ className }: { className?: string }) {
-  const flat = useLook() !== 'tabletop';
-  const slab = { strokeWidth: 30, strokeLinejoin: 'round' as const };
+  const { view } = LAYOUT;
   return (
-    <svg
-      viewBox={`-545 ${-ROW * 4 - 170} 1090 ${ROW * 8 + 345}`}
-      className={className}
-      aria-hidden="true"
-    >
-      <defs>
-        <linearGradient id="hero-wood" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="var(--color-wood-light)" />
-          <stop offset="1" stopColor="var(--color-wood-deep)" />
-        </linearGradient>
-      </defs>
-      {!flat && (
-        <>
-          <polygon
-            points={EDGE}
-            transform="translate(8 26)"
-            fill="#1a0d16"
-            stroke="#1a0d16"
-            opacity={0.55}
-            {...slab}
-          />
-          <polygon
-            points={EDGE}
-            transform="translate(0 13)"
-            fill="var(--color-wood-edge)"
-            stroke="var(--color-wood-edge)"
-            {...slab}
-          />
-        </>
-      )}
-      <polygon points={EDGE} fill="url(#hero-wood)" stroke="url(#hero-wood)" {...slab} />
-      {SPACES.map(([q, r]) => {
-        const [x, y] = place(q, r);
-        return <HexSpaceArt key={`${q},${r}`} x={x} y={y} owner={GROUND[`${q},${r}`]} />;
-      })}
-      {MARKERS.map(([q, r, player]) => {
-        const [x, y] = place(q, r);
-        return <MarkerArt key={`${q},${r}`} x={x} y={y} player={player} />;
-      })}
-      {STACKS.map(([q, r, rings]) => {
-        const [x, y] = place(q, r);
-        return <StackArt key={`${q},${r}`} x={x} y={y} rings={rings} />;
-      })}
-    </svg>
+    <div className={className} aria-hidden="true">
+      <div className="relative" style={{ aspectRatio: `${view.width} / ${view.height}` }}>
+        <BoardSurface layout={LAYOUT} owners={GROUND} mode="normal" showLines={false} />
+        <LastMoveTrace layout={LAYOUT} path={LAST_MOVE} />
+        <svg viewBox={viewBoxOf(LAYOUT)} className="absolute inset-0 h-full w-full">
+          {MARKERS.map(([x, y, player]) => (
+            <MarkerArt key={`${x},${y}`} x={x * 100} y={y * 100} player={player} />
+          ))}
+          {STACKS.map(([x, y, rings]) => (
+            <StackArt key={`${x},${y}`} x={x * 100} y={y * 100} rings={rings} />
+          ))}
+        </svg>
+      </div>
+    </div>
   );
 }

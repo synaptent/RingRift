@@ -1161,7 +1161,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
                 fontFamily="var(--font-display)"
                 fontWeight={600}
                 fontSize={25}
-                fill="var(--color-on-wood)"
+                fill={
+                  owner && colorVisionMode === 'normal'
+                    ? `var(--color-on-ground-${owner}, var(--color-on-space, var(--color-on-wood)))`
+                    : 'var(--color-on-space, var(--color-on-wood))'
+                }
                 data-coordinate="space"
               >
                 {spaceName}

@@ -45,13 +45,13 @@
   --color-rim: transparent;
 
   /* The wooden board */
-  --color-wood: #dca568;
-  --color-wood-light: #e9b87c;
-  --color-wood-deep: #cf9150;
-  --color-wood-edge: #8a5426;
-  --color-cell: #bf8243;
-  --color-cell-edge: #a86c31;
-  --color-cell-shade: #9a5f28;
+  --color-wood: #e6b67c;
+  --color-wood-light: #f1cb98;
+  --color-wood-deep: #dca467;
+  --color-wood-edge: #8f5a2c;
+  --color-cell: #c98f52;
+  --color-cell-edge: #a87240;
+  --color-cell-shade: #a56c36;
   --color-on-wood: #33180c;
   --color-mark: #fff6e0;
 
@@ -113,6 +113,16 @@
   --color-sky-800: #165652;
   --color-sky-900: #134340;
   --color-sky-950: #0c2b29;
+
+  /* Some older parts of the app say gray where they mean slate. */
+  --color-gray-200: var(--color-slate-200);
+  --color-gray-300: var(--color-slate-300);
+  --color-gray-400: var(--color-slate-400);
+  --color-gray-500: var(--color-slate-500);
+  --color-gray-600: var(--color-slate-600);
+  --color-gray-700: var(--color-slate-700);
+  --color-gray-800: var(--color-slate-800);
+  --color-gray-900: var(--color-slate-900);
 
   /* Errors lean to crimson so they are not mistaken for the coral accent. */
   --color-red-50: #fff0f3;

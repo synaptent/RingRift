@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import clsx from 'clsx';
 import { useAuth } from '../contexts/AuthContext';
+import { ThemeButton } from './game/ThemeButton';
 import { SettingsModal } from './SettingsModal';
 import { BrandMark } from './ui/BrandMark';
 import { Button } from './ui/Button';
@@ -23,16 +24,6 @@ const MEMBER_LINKS = [
   { to: '/history', label: 'History' },
   { to: '/profile', label: 'Profile' },
 ];
-
-function SettingsIcon() {
-  return (
-    <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-      <path strokeLinecap="round" d="M4 7h9m5 0h2M4 17h2m5 0h9" />
-      <circle cx="15.5" cy="7" r="2.5" />
-      <circle cx="8.5" cy="17" r="2.5" />
-    </svg>
-  );
-}
 
 /** The bar at the top of every page, for guests and signed-in players alike. */
 export function SiteNav() {
@@ -102,15 +93,7 @@ export function SiteNav() {
           </div>
 
           <div className="ml-auto flex items-center gap-2 sm:gap-3">
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-soft hover:bg-raised hover:text-ink"
-              aria-label="Open settings"
-              title="Settings (Ctrl+,)"
-            >
-              <SettingsIcon />
-            </button>
+            <ThemeButton compact onOpen={() => setSettingsOpen(true)} />
 
             {user ? (
               <>

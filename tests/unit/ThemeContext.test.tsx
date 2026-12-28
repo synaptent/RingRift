@@ -74,6 +74,21 @@ describe('saved theme', () => {
     expect(mount().result.current.look).toBe('chart');
   });
 
+  it.each([
+    ['Approachable', 'approachable'],
+    ['Lattice', 'lattice'],
+    ['Original', 'original'],
+  ])('offers the %s look', (name, look) => {
+    render(
+      <ThemeProvider>
+        <ThemeSettingsPanel />
+      </ThemeProvider>
+    );
+    fireEvent.click(screen.getByRole('radio', { name }));
+    expect(root.dataset.look).toBe(look);
+    expect(localStorage.getItem('ringrift:look')).toBe(look);
+  });
+
   it('mounts without writes under StrictMode', () => {
     const write = jest.spyOn(Storage.prototype, 'setItem');
     render(

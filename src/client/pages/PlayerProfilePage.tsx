@@ -141,7 +141,7 @@ function PublicPlayerProfile({ userId }: { userId: string }) {
 
   if (error || !profile) {
     return (
-      <div className="container mx-auto px-4 py-8 max-w-4xl">
+      <div className="mx-auto max-w-4xl pt-2 pb-10">
         <div className="bg-red-900/30 border border-red-700 rounded-xl p-6 text-center">
           <p role="alert" className="text-red-400 mb-4">
             {error || 'Player not found'}
@@ -159,7 +159,7 @@ function PublicPlayerProfile({ userId }: { userId: string }) {
           </Button>
           <Link
             to="/leaderboard"
-            className="block w-fit mx-auto mt-4 text-sm text-sky-400 hover:text-sky-300 underline"
+            className="block w-fit mx-auto mt-4 text-base text-sky-400 hover:text-sky-300 underline"
           >
             Back to Leaderboard
           </Link>
@@ -173,15 +173,17 @@ function PublicPlayerProfile({ userId }: { userId: string }) {
   const withheld = recentGames.length < profile.recentGames.length;
 
   return (
-    <div className="container mx-auto px-4 py-8 max-w-4xl space-y-6">
+    <div className="mx-auto max-w-4xl space-y-6 pt-2 pb-10">
       {/* Header */}
       <header className="flex items-center gap-4">
         <div className="w-14 h-14 rounded-full bg-slate-700 flex items-center justify-center text-2xl font-bold text-emerald-400">
           {user.username.charAt(0).toUpperCase()}
         </div>
         <div>
-          <h1 className="text-2xl font-bold text-ink">{user.username}</h1>
-          <p className="text-sm text-slate-400">
+          <h1 className="mb-2 text-4xl leading-none font-extrabold break-words sm:text-5xl">
+            {user.username}
+          </h1>
+          <p className="text-base text-soft">
             Member since {new Date(user.memberSince).toLocaleDateString()}
           </p>
         </div>
@@ -202,8 +204,8 @@ function PublicPlayerProfile({ userId }: { userId: string }) {
 
       {/* Rating history chart */}
       {ratingHistory.length > 1 && (
-        <section className="bg-slate-800 rounded-xl border border-slate-700 p-5">
-          <h2 className="text-lg font-semibold text-ink mb-4">Rating History</h2>
+        <section className="bg-raised rounded-2xl border-2 border-transparent p-5">
+          <h2 className="text-2xl font-bold text-ink mb-4">Rating History</h2>
           <RatingHistoryChart
             history={ratingHistory.map((e) => ({
               date: e.date,
@@ -217,12 +219,12 @@ function PublicPlayerProfile({ userId }: { userId: string }) {
       )}
 
       {/* Recent games */}
-      <section className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden">
+      <section className="bg-raised rounded-2xl border-2 border-transparent overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-700">
-          <h2 className="text-lg font-semibold text-ink">Recent Games</h2>
+          <h2 className="text-2xl font-bold text-ink">Recent Games</h2>
         </div>
         {profile.recentGamesAvailable === false || recentGames.length === 0 ? (
-          <div className="px-5 py-8 text-center text-slate-400">
+          <div className="px-5 py-8 text-center text-soft">
             {profile.recentGamesAvailable === false || withheld
               ? 'Recent games are unavailable.'
               : 'No public games to show.'}
@@ -230,7 +232,7 @@ function PublicPlayerProfile({ userId }: { userId: string }) {
         ) : (
           <div className="divide-y divide-slate-700">
             {withheld && (
-              <p className="px-5 py-3 text-sm text-slate-400">Some recent games are unavailable.</p>
+              <p className="px-5 py-3 text-base text-soft">Some recent games are unavailable.</p>
             )}
             {recentGames.map((game) => {
               // The same result as history, home and the player's own profile.
@@ -247,34 +249,32 @@ function PublicPlayerProfile({ userId }: { userId: string }) {
                 >
                   <div className="flex items-center gap-3">
                     {result === 'Unavailable' || result === 'Abandoned' ? (
-                      <span className="text-xs text-slate-400">
+                      <span className="text-sm text-soft">
                         {result === 'Abandoned' ? result : 'Result unavailable'}
                       </span>
                     ) : (
                       <span
-                        className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-bold ${
+                        className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-sm font-bold ${
                           result === 'Win'
-                            ? 'bg-emerald-500/20 text-emerald-400'
+                            ? 'bg-ground text-emerald-400'
                             : result === 'Draw'
-                              ? 'bg-slate-500/20 text-slate-400'
-                              : 'bg-red-500/20 text-red-400'
+                              ? 'bg-ground text-soft'
+                              : 'bg-ground text-red-400'
                         }`}
                       >
                         {result[0]}
                       </span>
                     )}
                     <div>
-                      <span className="text-sm text-ink">
+                      <span className="text-base text-ink">
                         {BOARD_LABELS[game.boardType] || game.boardType}
                       </span>
                       {opponents.length > 0 && (
-                        <span className="text-xs text-slate-500 ml-2">
-                          vs {opponents.join(', ')}
-                        </span>
+                        <span className="text-sm text-soft ml-2">vs {opponents.join(', ')}</span>
                       )}
                     </div>
                   </div>
-                  <span className="text-xs text-slate-500">
+                  <span className="text-sm text-soft">
                     {game.endedAt ? new Date(game.endedAt).toLocaleDateString() : ''}
                   </span>
                 </div>
@@ -285,7 +285,7 @@ function PublicPlayerProfile({ userId }: { userId: string }) {
       </section>
 
       <div className="text-center">
-        <Link to="/leaderboard" className="text-sm text-sky-400 hover:text-sky-300 underline">
+        <Link to="/leaderboard" className="text-base text-sky-400 hover:text-sky-300 underline">
           Back to Leaderboard
         </Link>
       </div>
@@ -305,10 +305,10 @@ function StatCard({
   accent?: boolean;
 }) {
   return (
-    <div className="bg-slate-800 rounded-xl border border-slate-700 p-4 text-center">
-      <p className="text-xs uppercase tracking-wide text-slate-400 mb-1">{label}</p>
+    <div className="bg-raised rounded-2xl border-2 border-transparent p-4 text-center">
+      <p className="text-sm text-soft mb-1">{label}</p>
       <p className={`text-xl font-bold ${accent ? 'text-emerald-400' : 'text-ink'}`}>{value}</p>
-      {subtitle && <p className="text-xs text-slate-500 mt-0.5">{subtitle}</p>}
+      {subtitle && <p className="text-sm text-soft mt-0.5">{subtitle}</p>}
     </div>
   );
 }

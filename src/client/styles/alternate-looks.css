@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Poster, Chart and Notebook, the looks a player can choose instead of Tabletop.
+   The looks a player can choose instead of Tabletop.
 
    Each supplies its own values for the variables in looks.css, by night and by
    day. The colours of the first two players were measured against the board, so
@@ -42,6 +42,68 @@
   src: url('../assets/fonts/alegreya-sans-latin-900-normal.woff2') format('woff2');
   font-weight: 800 900;
   font-display: swap;
+}
+
+/* --- Approachable: Tabletop with less on the table. A plain chequered board, thin rings,
+   striped ground, one typeface and quiet dark panels. --- */
+
+html[data-look='approachable'] {
+  --font-display: 'Figtree', system-ui, sans-serif;
+
+  --color-ground: #2f222e;
+  --color-deep: #22171f;
+  --color-raised: #42303f;
+  --color-line: #6b5265;
+  --color-ink: #fbf1e4;
+  --color-soft: #cdbcc4;
+  --color-accent: #e8704e;
+  --color-accent-hover: #f0835f;
+  --color-accent-edge: #9c3f22;
+  --color-on-accent: #24100a;
+  --color-track: #4b3a48;
+  --color-rim: transparent;
+
+  --color-wood: #dcab71;
+  --color-wood-light: #e0b47c;
+  --color-wood-deep: #c79257;
+  --color-wood-edge: #8a5d31;
+  --color-cell: #d9ab73;
+  --color-cell-edge: #9c6d3a;
+  --color-cell-shade: #b88650;
+  --color-on-wood: #2a1a12;
+  --color-mark: #fff3c9;
+
+  --color-p1: #e4623f;
+  --color-p1-side: #a8432a;
+  --color-p1-shine: #f29a80;
+  --color-p1-hole: #3d170c;
+  --color-on-p1: #24100a;
+  --color-p2: #4db6a4;
+  --color-p2-side: #267063;
+  --color-p2-shine: #94d8cb;
+  --color-p2-hole: #0f322c;
+  --color-on-p2: #0c2b26;
+  --color-p3: #f2cd58;
+  --color-p3-side: #a37a17;
+  --color-p3-shine: #fbe6a4;
+  --color-p3-hole: #4a3605;
+  --color-on-p3: #2a1a12;
+  --color-p4: #7f74d6;
+  --color-p4-side: #473d92;
+  --color-p4-shine: #b9b2f0;
+  --color-p4-hole: #1f1949;
+  --color-on-p4: #100c2c;
+}
+
+html.light[data-look='approachable'] {
+  --color-ground: #fcf7f4;
+  --color-deep: #f1e5e1;
+  --color-raised: #f3e9e7;
+  --color-line: #c9afb6;
+  --color-plan: var(--color-line);
+  --color-ink: #2f222e;
+  --color-soft: #64505f;
+  --color-track: #ddcbcd;
 }
 
 /* --- Poster: a printed game board. Flat rings, square corners, big type. --- */
@@ -254,8 +316,159 @@ html.light[data-look='notebook'] {
   --color-rim: transparent;
 }
 
+/* --- Lattice: no board at all. Points, faint lines, and black and white on gray. --- */
+
+html[data-look='lattice'] {
+  --font-sans: 'Albert Sans', system-ui, sans-serif;
+  --font-display: ui-monospace, 'SF Mono', 'Cascadia Mono', Menlo, Consolas, monospace;
+
+  --radius-sm: 0;
+  --radius-md: 0;
+  --radius-lg: 0;
+  --radius-xl: 0;
+  --radius-2xl: 0;
+  --radius-3xl: 0;
+
+  --color-ground: #3a3a3a;
+  --color-deep: #2b2b2b;
+  --color-raised: #494949;
+  --color-line: #949494;
+  --color-ink: #f4f4f4;
+  --color-soft: #d0d0d0;
+  --color-accent: #f4f4f4;
+  --color-accent-hover: #ffffff;
+  --color-accent-edge: #9c9c9c;
+  --color-on-accent: #111111;
+  --color-track: #646464;
+  --color-rim: var(--color-ink);
+
+  /* There is no wood. Bands that lie on it elsewhere are a plain gray here. */
+  --color-wood: #505050;
+  --color-wood-light: #5c5c5c;
+  --color-wood-deep: #505050;
+  --color-wood-edge: #505050;
+  --color-cell: var(--color-ground);
+  --color-cell-edge: var(--color-line);
+  --color-cell-shade: var(--color-ground);
+  --color-on-wood: var(--color-ink);
+  --color-mark: var(--color-ink);
+  --color-plan: #b8b8b8;
+
+  --color-p1: #000000;
+  --color-p1-side: #000000;
+  --color-p1-shine: #555555;
+  --color-p1-hole: #000000;
+  --color-on-p1: #ffffff;
+  --color-p2: #ffffff;
+  --color-p2-side: #c4c4c4;
+  --color-p2-shine: #ffffff;
+  --color-p2-hole: #8a8a8a;
+  --color-on-p2: #000000;
+  --color-p3: #858585;
+  --color-p3-side: #5a5a5a;
+  --color-p3-shine: #a3a3a3;
+  --color-p3-hole: #3d3d3d;
+  --color-on-p3: #000000;
+  --color-p4: #c4c4c4;
+  --color-p4-side: #969696;
+  --color-p4-shine: #e0e0e0;
+  --color-p4-hole: #5a5a5a;
+  --color-on-p4: #000000;
+
+  --color-edge-1: #a8a8a8;
+  --color-edge-2: #111111;
+  --color-edge-3: #111111;
+  --color-edge-4: #111111;
+}
+
+html.light[data-look='lattice'] {
+  --color-ground: #cbcbcb;
+  --color-deep: #bababa;
+  --color-raised: #dedede;
+  --color-line: #858585;
+  --color-plan: #7d7d7d;
+  --color-ink: #111111;
+  --color-soft: #3b3b3b;
+  --color-accent: #111111;
+  --color-accent-hover: #333333;
+  --color-accent-edge: #6b6b6b;
+  --color-on-accent: #ffffff;
+  --color-track: #a6a6a6;
+  --color-wood: #b4b4b4;
+  --color-wood-light: #a6a6a6;
+  --color-wood-deep: #b4b4b4;
+  --color-wood-edge: #b4b4b4;
+  --color-edge-1: #111111;
+}
+
+/* --- Original: RingRift as it first looked. Night-blue slate, green and sky, a pale board. --- */
+
+html[data-look='original'] {
+  --font-sans:
+    'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Helvetica Neue', sans-serif;
+  --font-display: var(--font-sans);
+
+  --color-ground: #020617;
+  --color-deep: #0b1222;
+  --color-raised: #131c30;
+  --color-line: #3b4a61;
+  --color-ink: #f1f5f9;
+  --color-soft: #a7b4c6;
+  --color-accent: #047857;
+  --color-accent-hover: #05876a;
+  --color-accent-edge: #034d3a;
+  --color-on-accent: #ffffff;
+  --color-track: #334155;
+  --color-rim: transparent;
+
+  --color-wood: #1e293b;
+  --color-wood-light: #1e293b;
+  --color-wood-deep: #1e293b;
+  --color-wood-edge: #0f172a;
+  --color-cell: #f1f5f9;
+  --color-cell-edge: #64748b;
+  --color-cell-shade: #cbd5e1;
+  --color-on-wood: #e2e8f0;
+  --color-grid: #334155;
+  --color-on-space: #334155;
+  --color-mark: #065f46;
+  --color-pick: #34d399;
+
+  --color-p1: #34d399;
+  --color-p1-side: #0b7a5a;
+  --color-p1-shine: #a7f3d0;
+  --color-p1-hole: #064e3b;
+  --color-on-p1: #022c22;
+  --color-p2: #0ea5e9;
+  --color-p2-side: #0369a1;
+  --color-p2-shine: #7dd3fc;
+  --color-p2-hole: #0c4a6e;
+  --color-on-p2: #082f49;
+  --color-p3: #fbbf24;
+  --color-p3-side: #b45309;
+  --color-p3-shine: #fde68a;
+  --color-p3-hole: #78350f;
+  --color-on-p3: #451a03;
+  --color-p4: #e879f9;
+  --color-p4-side: #a21caf;
+  --color-p4-shine: #f5d0fe;
+  --color-p4-hole: #701a75;
+  --color-on-p4: #4a044e;
+}
+
+html.light[data-look='original'] {
+  --color-ground: #ffffff;
+  --color-deep: #f1f5f9;
+  --color-raised: #f1f5f9;
+  --color-line: #a3b1c4;
+  --color-plan: var(--color-line);
+  --color-ink: #0f172a;
+  --color-soft: #475569;
+  --color-track: #cbd5e1;
+}
+
 /* The app's older colour names follow from the ones above. */
-html:is([data-look='poster'], [data-look='chart'], [data-look='notebook']) {
+html[data-look]:not([data-look='tabletop']) {
   --color-slate-50: var(--color-ink);
   --color-slate-100: var(--color-ink);
   --color-slate-200: color-mix(in oklab, var(--color-ink) 60%, var(--color-soft));
@@ -293,6 +506,12 @@ html:is([data-look='poster'], [data-look='chart'], [data-look='notebook']) {
   --color-sky-950: color-mix(in oklab, var(--color-line) 15%, var(--color-ground));
 }
 
+/* Coral writing is hard to read on pale panels, so there it is darker than a coral button. */
+html.light[data-look='approachable'] {
+  --color-emerald-300: #8c3115;
+  --color-emerald-400: #9a3718;
+}
+
 /* Dark Poster's panels are a mid blue, so buttons go darker and status colours paler to stay
    readable on them. */
 html[data-look='poster']:not(.light) {
@@ -308,7 +527,7 @@ html[data-look='poster']:not(.light) {
 }
 
 @layer base {
-  html:is([data-look='poster'], [data-look='chart'], [data-look='notebook']) :focus-visible {
+  html[data-look]:not([data-look='tabletop'], [data-look='approachable']) :focus-visible {
     outline-color: var(--color-ink);
   }
 
@@ -339,8 +558,89 @@ html:is([data-look='poster'], [data-look='chart'], [data-look='notebook'])
   box-shadow: 0 0 0 4px #fff;
 }
 
+/* The first site wrote in a brighter green than it pressed. */
+html[data-look='original']:not(.light) {
+  --color-plan: #cbd5e1;
+  --color-emerald-200: #a7f3d0;
+  --color-emerald-300: #6ee7b7;
+  --color-emerald-400: #34d399;
+  --color-emerald-500: #10b981;
+}
+
+/* The names of the spaces stand clear of the lines drawn across them. */
+html[data-look='original'] [data-coordinate='space'] {
+  paint-order: stroke;
+  stroke: var(--color-cell);
+  stroke-width: 9px;
+}
+
+/* A space on offer is lit in pale green, so the pieces on it still show. */
+html[data-look='original'] .landing-space::before {
+  --tone: #10b981;
+  --fill: 26%;
+}
+
+/* A point is round, so everything that marks one is too. Its dotted circle is mark enough. */
+html[data-look='lattice'] .board-space {
+  border-radius: 50%;
+}
+
+html[data-look='lattice'] .landing-space:not(.decision-pulse-capture)::before {
+  content: none;
+}
+
+/* A name stands beside its point, clear of the lines. */
+html[data-look='lattice'] [data-coordinate='space'] {
+  font-size: 20px;
+  paint-order: stroke;
+  stroke: var(--color-ground);
+  stroke-width: 12px;
+}
+
+html[data-look='lattice'] .game-table-guide {
+  background: var(--color-raised);
+}
+
+html[data-look='lattice'] :is(h1, h2) {
+  font-weight: 700;
+  letter-spacing: -0.045em;
+}
+
+/* Status colours too. Only errors keep theirs. */
+html[data-look='lattice'] {
+  --color-amber-300: var(--color-ink);
+  --color-amber-400: var(--color-ink);
+  --color-orange-400: var(--color-ink);
+  --color-green-300: var(--color-ink);
+  --color-green-400: var(--color-ink);
+  --color-yellow-400: var(--color-ink);
+}
+
+html[data-look='original'] .board-space:focus-visible {
+  outline-color: #0f172a;
+  box-shadow: 0 0 0 4px #fff;
+}
+
+/* The frame is dark here, so marks on a pale space need the dark ink of their own. */
+html[data-look='original'] .capture-target-pulse::before {
+  --tone: #0f172a;
+}
+
+/* The night sky the first site stood under: a little green, a little blue. */
+html[data-look='original']:not(.light) .bg-ground.min-h-screen {
+  background-image:
+    linear-gradient(135deg, rgb(4 47 46 / 55%), transparent 45%),
+    linear-gradient(315deg, rgb(8 47 73 / 55%), transparent 45%);
+  background-attachment: fixed;
+}
+
+/* Dark ink makes a heavy mark on a pale board, so the spaces on offer are only tinted. */
+html:is([data-look='poster'], [data-look='chart'], [data-look='notebook']) .landing-space::before {
+  --fill: 10%;
+}
+
 /* Where a jump lands is white, like every other space on offer. */
-html:is([data-look='poster'], [data-look='chart'], [data-look='notebook'])
+html[data-look]:not([data-look='tabletop'], [data-look='approachable'], [data-look='lattice'])
   .decision-pulse-capture::before {
   background: rgb(255 255 255 / 75%);
 }
@@ -377,11 +677,36 @@ html[data-look='chart'] .game-table-guide {
   border-radius: var(--radius-2xl);
 }
 
+/* Approachable: the instructions stand on a quiet panel, like the scores. */
+html[data-look='approachable'] .game-table-guide {
+  background: var(--color-deep);
+  border-radius: var(--radius-2xl);
+}
+
+/* Original: panels are slate cards with a thin edge. */
+html[data-look='original'] .player-panel {
+  background: var(--color-raised);
+}
+
+html[data-look='original'] .game-table-guide {
+  background: var(--color-raised);
+  border-radius: var(--radius-2xl);
+  box-shadow: inset 0 0 0 1px var(--color-line);
+}
+
 /* Notebook: headings as in a book. Not in a layer, so that this wins over a bold class. */
 html[data-look='notebook'] :is(h1, h2) {
   font-family: Georgia, 'Times New Roman', serif;
   font-weight: 500;
   letter-spacing: -0.03em;
+}
+
+/* Names of spaces on ground as dark or as bright as its owner's pieces. */
+html:is([data-look='poster'], [data-look='chart']) {
+  --color-on-ground-1: var(--color-on-p1);
+  --color-on-ground-2: var(--color-on-p2);
+  --color-on-ground-3: var(--color-on-p3);
+  --color-on-ground-4: var(--color-on-p4);
 }
 
 /* Paper on paper: a thin line shows where a choice ends. */
@@ -427,12 +752,12 @@ html.light[data-look='chart'] {
   --color-slate-700: var(--color-deep);
 }
 
-html:is([data-look='poster'], [data-look='chart'], [data-look='notebook']) .game-table-guide {
+html[data-look]:not([data-look='tabletop']) .game-table-guide {
   padding: 0.75rem 1rem;
 }
 
 @media (min-width: 64rem) {
-  html:is([data-look='poster'], [data-look='chart'], [data-look='notebook']) .game-table-guide {
+  html[data-look]:not([data-look='tabletop']) .game-table-guide {
     align-self: stretch;
     padding: 1.5rem;
   }

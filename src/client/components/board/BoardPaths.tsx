@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { positionToString, type Position } from '../../../shared/types/game';
-import { useLook } from '../../contexts/ThemeContext';
+import { isFlatLook, useLook } from '../../contexts/ThemeContext';
 import type { ColorVisionMode } from '../../utils/playerTheme';
 import type { BoardLayout, BoardSpaceLayout } from './geometry';
 import { viewBoxOf } from './BoardSurface';
@@ -19,7 +19,7 @@ export function LastMoveTrace({
   layout: BoardLayout;
   path: readonly Position[];
 }) {
-  const flat = useLook() !== 'tabletop';
+  const flat = isFlatLook(useLook());
   const places = placesOf(layout, path);
   const end = places[places.length - 1];
   if (!end) return null;

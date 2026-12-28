@@ -3,8 +3,17 @@ import clsx from 'clsx';
 import { SettingsModal } from '../SettingsModal';
 import { Button } from '../ui/Button';
 
-/** Opens the settings, which start with the look and the background. */
-export function ThemeButton({ compact = false }: { compact?: boolean }) {
+/**
+ * Opens the settings, which start with the look and the background. A page that
+ * shows the settings itself passes `onOpen`.
+ */
+export function ThemeButton({
+  compact = false,
+  onOpen,
+}: {
+  compact?: boolean;
+  onOpen?: () => void;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -14,7 +23,7 @@ export function ThemeButton({ compact = false }: { compact?: boolean }) {
         className={clsx('min-h-11! min-w-11!', compact && 'max-sm:px-0!')}
         aria-label="Change the theme"
         title="Theme and settings"
-        onClick={() => setOpen(true)}
+        onClick={onOpen ?? (() => setOpen(true))}
       >
         <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" aria-hidden="true">
           <path

@@ -23,7 +23,7 @@ import {
 import { logRulesUxEvent, newOverlaySessionId } from '../utils/rulesUxTelemetry';
 import type { GameEndExplanation } from '../../shared/engine/gameEndExplanation';
 import { useAccessibility } from '../contexts/AccessibilityContext';
-import { useLook } from '../contexts/ThemeContext';
+import { isFlatLook, useLook } from '../contexts/ThemeContext';
 import type { GameReviewLoader } from '../services/gameReview';
 import { msToDisplaySeconds } from '../utils/countdown';
 import { GameReviewDialog } from './GameReviewDialog';
@@ -143,7 +143,7 @@ function WinnersStack({
   mode: ColorVisionMode;
 }) {
   const look = useLook();
-  if (look !== 'tabletop') {
+  if (isFlatLook(look)) {
     return (
       <svg viewBox="-50 -50 100 100" className="w-24 shrink-0 sm:w-28" aria-hidden="true">
         <g className={drop ? 'result-ring-drop' : undefined}>

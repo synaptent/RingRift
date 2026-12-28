@@ -29,7 +29,6 @@ import { AIPersonaPicker, personasFeatureEnabled } from '../components/AIPersona
 import { useGameLaunch } from '../hooks/useGameLaunch';
 import { prepareAIRequest } from '../utils/aiOpponent';
 import { type PersonaId } from '../config/aiQuickPlay';
-import { BrandMark } from '../components/ui/BrandMark';
 
 interface FormState {
   boardType: BoardType;
@@ -126,7 +125,7 @@ function GameCard({
   return (
     <div
       data-testid={`lobby-game-${game.id}`}
-      className="bg-slate-800/70 rounded-xl shadow-md p-4 hover:shadow-lg transition-all border border-slate-700 hover:border-emerald-500/50"
+      className="bg-raised rounded-2xl p-4 transition-all border-2 border-transparent hover:border-line"
     >
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
@@ -134,38 +133,34 @@ function GameCard({
             {`${game.player1?.username?.trim() || 'Unknown'}'s Game`}
           </h4>
           {game.isRated && (
-            <span className="px-2 py-0.5 bg-purple-500/20 text-purple-300 text-xs rounded border border-purple-500/30">
-              Rated
-            </span>
+            <span className="rounded-lg bg-ground px-2 py-0.5 text-soft">Rated</span>
           )}
           {game.status === 'active' && (
-            <span className="px-2 py-0.5 bg-green-500/20 text-green-300 text-xs rounded border border-green-500/30">
-              In Progress
-            </span>
+            <span className="rounded-lg bg-ground px-2 py-0.5 text-soft">In Progress</span>
           )}
         </div>
 
-        <div className="text-sm text-slate-400">
+        <div className="text-base text-soft">
           {playerCount}/{game.maxPlayers} players
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-2 text-sm text-slate-400 mb-3">
+      <div className="grid grid-cols-2 gap-2 text-base text-soft mb-3">
         <div>
-          <span className="font-medium text-slate-300">Board:</span>{' '}
-          <span className="text-slate-400">{boardNames[game.boardType]}</span>
+          <span className="font-medium text-ink">Board:</span>{' '}
+          <span className="text-soft">{boardNames[game.boardType]}</span>
         </div>
         {game.timeControl && (
           <div>
-            <span className="font-medium text-slate-300">Time:</span>{' '}
-            <span className="text-slate-400">
+            <span className="font-medium text-ink">Time:</span>{' '}
+            <span className="text-soft">
               {Math.floor(game.timeControl.initialTime / 60)}m +{game.timeControl.increment}s
             </span>
           </div>
         )}
         <div>
-          <span className="font-medium text-slate-300">Rating:</span>{' '}
-          <span className="text-slate-400">{game.player1?.rating ?? '?'}</span>
+          <span className="font-medium text-ink">Rating:</span>{' '}
+          <span className="text-soft">{game.player1?.rating ?? '?'}</span>
         </div>
       </div>
 
@@ -233,14 +228,14 @@ function LobbyFilters({
   onFilterChange: (filters: LobbyFilters) => void;
 }) {
   return (
-    <div className="bg-slate-800/70 rounded-xl shadow-md p-4 space-y-4 border border-slate-700 sticky top-4">
+    <div className="bg-raised rounded-2xl p-4 space-y-4 border-2 border-transparent sticky top-4">
       <h3 className="font-semibold text-lg text-ink">Filters</h3>
 
       {/* Board Type Filter */}
       <div>
         <label
           htmlFor="lobby-filter-board-type"
-          className="block text-sm font-medium text-slate-300 mb-1"
+          className="block text-base font-medium text-ink mb-1"
         >
           Board Type
         </label>
@@ -266,7 +261,7 @@ function LobbyFilters({
       <div>
         <label
           htmlFor="lobby-filter-game-type"
-          className="block text-sm font-medium text-slate-300 mb-1"
+          className="block text-base font-medium text-ink mb-1"
         >
           Game Type
         </label>
@@ -290,7 +285,7 @@ function LobbyFilters({
       <div>
         <label
           htmlFor="lobby-filter-player-count"
-          className="block text-sm font-medium text-slate-300 mb-1"
+          className="block text-base font-medium text-ink mb-1"
         >
           Players
         </label>
@@ -313,16 +308,13 @@ function LobbyFilters({
 
       {/* Search */}
       <div>
-        <label
-          htmlFor="lobby-filter-search"
-          className="block text-sm font-medium text-slate-300 mb-1"
-        >
+        <label htmlFor="lobby-filter-search" className="block text-base font-medium text-ink mb-1">
           Search
         </label>
         <input
           id="lobby-filter-search"
           type="text"
-          className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+          className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-base text-ink placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500"
           placeholder="Creator name or game ID..."
           value={filters.searchTerm ?? ''}
           onChange={(e) =>
@@ -348,7 +340,7 @@ function LobbyFilters({
           }
           className="mr-2 rounded border-slate-600 bg-slate-900 text-emerald-600 focus:ring-emerald-500"
         />
-        <label htmlFor="show-in-progress" className="text-sm text-slate-300">
+        <label htmlFor="show-in-progress" className="text-base text-ink">
           Show games in progress
         </label>
       </div>
@@ -376,7 +368,7 @@ function SortControls({
 }) {
   return (
     <div className="flex items-center gap-2">
-      <span className="text-sm text-slate-400">Sort by:</span>
+      <span className="text-base text-soft">Sort by:</span>
       <Select
         value={sortBy}
         onChange={(e) => onSortChange(e.target.value as SortOption)}
@@ -403,10 +395,9 @@ function EmptyLobby({
 }) {
   if (hasFilters) {
     return (
-      <div className="text-center py-16 bg-slate-800/40 rounded-xl border border-slate-700">
-        <div className="text-6xl mb-4">🔍</div>
-        <h3 className="text-xl font-semibold text-slate-200 mb-2">No games match your filters</h3>
-        <p className="text-slate-400 mb-4">Try adjusting your filters or create a new game</p>
+      <div className="text-center py-16 bg-raised rounded-2xl border-2 border-transparent">
+        <h3 className="text-xl font-semibold text-ink mb-2">No games match your filters</h3>
+        <p className="text-soft mb-4">Try adjusting your filters or create a new game</p>
         <Button type="button" onClick={onClearFilters}>
           Clear Filters
         </Button>
@@ -415,10 +406,9 @@ function EmptyLobby({
   }
 
   return (
-    <div className="text-center py-16 bg-slate-800/40 rounded-xl border border-slate-700">
-      <div className="text-6xl mb-4">🎮</div>
-      <h3 className="text-xl font-semibold text-slate-200 mb-2">No games available</h3>
-      <p className="text-slate-400 mb-4">Be the first to create a game!</p>
+    <div className="text-center py-16 bg-raised rounded-2xl border-2 border-transparent">
+      <h3 className="text-xl font-semibold text-ink mb-2">No games available</h3>
+      <p className="text-soft mb-4">Be the first to create a game!</p>
       <Button type="button" onClick={onCreate}>
         Create Game
       </Button>
@@ -881,20 +871,18 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
     Boolean(filters.showInProgress);
 
   return (
-    <div className="container mx-auto px-4 py-8 space-y-6">
+    <div className="space-y-6 pt-2 pb-10">
       <header className="flex flex-col gap-4 lg:flex-row lg:justify-between lg:items-center">
         <div>
-          <h1 className="text-3xl font-bold tracking-tight text-slate-50 flex items-center gap-2">
-            <BrandMark className="w-8 h-8" title="RingRift" />
+          <h1 className="mb-2 text-4xl leading-none font-extrabold break-words sm:text-5xl">
             Game Lobby
           </h1>
-          <p className="text-sm text-slate-400 mt-1">Find and join games in real-time</p>
+          <p className="text-base text-soft mt-1">Find and join games in real-time</p>
         </div>
         <div className="flex flex-col gap-2 lg:items-end">
-          <p className="text-xs text-slate-400 lg:text-right lg:max-w-md">
-            New to RingRift?{' '}
-            <span className="font-semibold text-slate-200">Guided Intro vs AI</span> starts an easy
-            8x8 game against a gentle AI and contributes to difficulty calibration.
+          <p className="text-sm text-soft lg:text-right lg:max-w-md">
+            New to RingRift? <span className="font-semibold text-ink">Guided Intro vs AI</span>{' '}
+            starts an easy 8x8 game against a gentle AI and contributes to difficulty calibration.
           </p>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 lg:flex lg:items-center lg:gap-3">
             <Button
@@ -947,7 +935,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
       {matchmakingError && <InlineAlert variant="error">{matchmakingError}</InlineAlert>}
 
       {connectingToQueue && (
-        <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-slate-300">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-base text-ink">
           <p role="status">Waiting for matchmaking confirmation…</p>
           <Button type="button" variant="ghost" size="sm" onClick={leaveQueue}>
             Cancel search
@@ -955,11 +943,11 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
         </div>
       )}
       {inQueue && !matchFound && (
-        <p className="text-sm text-slate-300">Cancel the search to start a different game.</p>
+        <p className="text-base text-ink">Cancel the search to start a different game.</p>
       )}
       {isJoining && <p role="status">Waiting for seat confirmation…</p>}
       {isSubmitting && (
-        <p className="text-sm text-emerald-200" role="status">
+        <p className="text-base text-emerald-200" role="status">
           {showCreateForm && !hasAI
             ? 'Creating game…'
             : 'Checking opponent availability and preparing your game…'}
@@ -969,9 +957,9 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
 
       {/* Find Match Form */}
       {showFindMatchForm && !inQueue && (
-        <section className="bg-slate-800/70 rounded-2xl border border-slate-700 p-6 shadow-xl">
-          <h2 className="text-xl font-semibold text-ink mb-4">Find a Match</h2>
-          <p className="text-sm text-slate-300 mb-6">
+        <section className="bg-raised rounded-2xl border-2 border-transparent p-6">
+          <h2 className="text-2xl font-bold text-ink mb-4">Find a Match</h2>
+          <p className="text-base text-ink mb-6">
             Find an opponent of similar skill for a rated game. Each player starts with 5 to 30
             minutes and no increment.
           </p>
@@ -980,7 +968,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
             <div>
               <label
                 htmlFor="matchmaking-board"
-                className="block text-sm font-medium mb-1 text-slate-100"
+                className="block text-base font-medium mb-1 text-ink"
               >
                 Board Type
               </label>
@@ -1009,9 +997,9 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
       )}
 
       {showCreateForm ? (
-        <section className="bg-slate-800/70 rounded-2xl border border-slate-700 p-6 shadow-xl">
-          <h2 className="text-xl font-semibold text-ink mb-4">Create Backend Game</h2>
-          <p className="text-sm text-slate-300 mb-6">
+        <section className="bg-raised rounded-2xl border-2 border-transparent p-6">
+          <h2 className="text-2xl font-bold text-ink mb-4">Create Backend Game</h2>
+          <p className="text-base text-ink mb-6">
             Choose board size, time control, and optional AI opponents. This creates a server-side
             game.
           </p>
@@ -1024,7 +1012,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                 <div>
                   <label
                     htmlFor="create-boardType"
-                    className="block text-sm font-medium mb-1 text-slate-100"
+                    className="block text-base font-medium mb-1 text-ink"
                   >
                     Board type
                   </label>
@@ -1044,7 +1032,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                 <div>
                   <label
                     htmlFor="create-maxPlayers"
-                    className="block text-sm font-medium mb-1 text-slate-100"
+                    className="block text-base font-medium mb-1 text-ink"
                   >
                     Max players
                   </label>
@@ -1060,7 +1048,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                       </option>
                     ))}
                   </Select>
-                  <p className="mt-1 text-[11px] text-slate-400">
+                  <p className="mt-1 text-sm text-soft">
                     {form.maxPlayers === 2 && '2-player: Pure strategy, no politics'}
                     {form.maxPlayers === 3 && '3-player: Moderate politics, dynamic alliances'}
                     {form.maxPlayers === 4 && '4-player: High politics, kingmaking possible'}
@@ -1070,7 +1058,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                 <div>
                   <label
                     htmlFor="create-timeControlType"
-                    className="block text-sm font-medium mb-1 text-slate-100"
+                    className="block text-base font-medium mb-1 text-ink"
                   >
                     Time control
                   </label>
@@ -1094,7 +1082,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                       min={60}
                       max={7200}
                       inputMode="numeric"
-                      className="w-28 px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      className="w-28 px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-base text-ink focus:outline-none focus:ring-2 focus:ring-emerald-500"
                       value={form.initialTime}
                       onChange={(e) => handleChange('initialTime', Number(e.target.value))}
                       title="Initial time in seconds"
@@ -1105,7 +1093,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                       min={0}
                       max={60}
                       inputMode="numeric"
-                      className="w-24 px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      className="w-24 px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-base text-ink focus:outline-none focus:ring-2 focus:ring-emerald-500"
                       value={form.increment}
                       onChange={(e) => handleChange('increment', Number(e.target.value))}
                       title="Increment in seconds per move"
@@ -1115,7 +1103,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                 </div>
 
                 <div className="flex flex-col justify-center gap-2">
-                  <label className="inline-flex items-center text-sm text-slate-100">
+                  <label className="inline-flex items-center text-base text-ink">
                     <input
                       type="checkbox"
                       className="mr-2 rounded border-slate-600 bg-slate-900 text-emerald-600 focus:ring-emerald-500"
@@ -1125,7 +1113,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                     />
                     Rated game
                   </label>
-                  <label className="inline-flex items-center text-sm text-slate-100">
+                  <label className="inline-flex items-center text-base text-ink">
                     <input
                       type="checkbox"
                       className="mr-2 rounded border-slate-600 bg-slate-900 text-emerald-600 focus:ring-emerald-500"
@@ -1136,7 +1124,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                   </label>
                   {form.maxPlayers === 2 && (
                     <label
-                      className="inline-flex items-center text-sm text-slate-100"
+                      className="inline-flex items-center text-base text-ink"
                       title="Pie rule: After Player 1's first turn, Player 2 may swap sides"
                     >
                       <input
@@ -1153,17 +1141,17 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
 
               <div className="mt-4 border-t border-slate-700 pt-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-sm font-semibold text-slate-100">AI opponent</h3>
+                  <h3 className="text-base font-semibold text-ink">AI opponent</h3>
                   <button
                     type="button"
-                    className="text-xs text-slate-300 hover:text-emerald-300 underline underline-offset-2"
+                    className="text-sm text-ink hover:text-emerald-300 underline underline-offset-2"
                     onClick={() => setShowDifficultyInfo(true)}
                   >
                     About difficulty levels
                   </button>
                 </div>
-                <div className="flex flex-col sm:flex-row sm:items-center gap-3 text-sm">
-                  <label className="inline-flex items-center gap-2 text-slate-100">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-3 text-base">
+                  <label className="inline-flex items-center gap-2 text-ink">
                     <input
                       type="checkbox"
                       className="rounded border-slate-600 bg-slate-900 text-emerald-600 focus:ring-emerald-500"
@@ -1173,14 +1161,14 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                     />
                     <span>Play vs AI</span>
                   </label>
-                  <p className="text-xs text-slate-400">
+                  <p className="text-sm text-soft">
                     {form.aiCount > 0 || form.isCalibrationGame
                       ? 'AI games are unrated. Higher levels may take longer to move.'
                       : 'Only human players will join.'}
                   </p>
                 </div>
-                <div className="flex flex-col sm:flex-row sm:items-center gap-3 text-sm">
-                  <label className="inline-flex items-center gap-2 text-slate-100">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-3 text-base">
+                  <label className="inline-flex items-center gap-2 text-ink">
                     <input
                       type="checkbox"
                       className="rounded border-slate-600 bg-slate-900 text-emerald-600 focus:ring-emerald-500"
@@ -1201,7 +1189,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                     />
                     <span>Contribute to AI difficulty calibration (Square-8 vs AI)</span>
                   </label>
-                  <p className="text-xs text-slate-400">
+                  <p className="text-sm text-soft">
                     Calibration games are unrated, 2-player Square-8 vs AI at a canonical tier (D2,
                     D4, D6, or D8).
                   </p>
@@ -1211,7 +1199,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                     <div>
                       <label
                         htmlFor="create-aiDifficulty"
-                        className="block text-sm font-medium mb-1 text-slate-100"
+                        className="block text-base font-medium mb-1 text-ink"
                       >
                         AI difficulty
                       </label>
@@ -1233,15 +1221,13 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                       calibration={form.isCalibrationGame}
                     />
                     {selectedDifficultyDescriptor && (
-                      <div className="text-xs text-slate-300 space-y-1">
-                        <div className="font-semibold text-slate-100">
+                      <div className="text-sm text-ink space-y-1">
+                        <div className="font-semibold text-ink">
                           {selectedDifficultyDescriptor.name}{' '}
-                          <span className="text-slate-400">
-                            (D{selectedDifficultyDescriptor.id})
-                          </span>
+                          <span className="text-soft">(D{selectedDifficultyDescriptor.id})</span>
                         </div>
                         <p>{selectedDifficultyDescriptor.shortDescription}</p>
-                        <p className="text-slate-400">
+                        <p className="text-soft">
                           {selectedDifficultyDescriptor.recommendedAudience}
                         </p>
                       </div>
@@ -1264,14 +1250,14 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
             initialFocusRef={difficultyInfoCloseButtonRef}
             overlayClassName="z-40 items-center justify-center"
             backdropClassName="bg-slate-950/80"
-            className="max-w-xl w-full mx-4 rounded-2xl bg-slate-900 border border-slate-700 shadow-xl p-4 space-y-3"
+            className="max-w-xl w-full mx-4 rounded-2xl bg-slate-900 border border-slate-700 p-4 space-y-3"
           >
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h3 id="difficulty-info-title" className="text-lg font-semibold text-ink">
                   About AI difficulty levels
                 </h3>
-                <p id="difficulty-info-description" className="text-xs text-slate-300">
+                <p id="difficulty-info-description" className="text-sm text-ink">
                   Methods and model availability vary by board and player count. Tiers D2, D4, D6,
                   and D8 are the main anchors for voluntary two-player Square 8×8 calibration games.
                   Human ratings are still unknown.
@@ -1281,7 +1267,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                 ref={difficultyInfoCloseButtonRef}
                 type="button"
                 onClick={() => setShowDifficultyInfo(false)}
-                className="ml-2 text-slate-400 hover:text-slate-100"
+                className="ml-2 text-soft hover:text-slate-100"
                 aria-label="Close difficulty information"
               >
                 ✕
@@ -1291,20 +1277,18 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
               {DIFFICULTY_DESCRIPTORS.map((descriptor) => (
                 <div
                   key={descriptor.id}
-                  className="p-2 rounded-xl border border-slate-700 bg-slate-800/60 text-xs text-slate-200"
+                  className="p-2 rounded-2xl border-2 border-transparent bg-raised text-sm text-ink"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="font-semibold text-slate-100">
-                      {descriptor.name} <span className="text-slate-400">(D{descriptor.id})</span>
+                    <div className="font-semibold text-ink">
+                      {descriptor.name} <span className="text-soft">(D{descriptor.id})</span>
                     </div>
-                    <span className="text-[10px] text-slate-400">
-                      {descriptor.recommendedAudience}
-                    </span>
+                    <span className="text-sm text-soft">{descriptor.recommendedAudience}</span>
                   </div>
-                  <p className="mt-1 text-slate-200">{descriptor.detailedDescription}</p>
+                  <p className="mt-1 text-ink">{descriptor.detailedDescription}</p>
                 </div>
               ))}
-              <div className="pt-2 border-t border-slate-700 text-[11px] text-slate-400">
+              <div className="pt-2 border-t border-slate-700 text-sm text-soft">
                 Experimental tiers D9–D10 may take longer per decision. A higher number does not
                 guarantee a stronger opponent.
               </div>
@@ -1314,10 +1298,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
       ) : (
         <div className="space-y-6">
           {activeGames.length > 0 && (
-            <section
-              aria-labelledby="active-heading"
-              className="rounded-xl border border-slate-700 bg-slate-900/70 p-4"
-            >
+            <section aria-labelledby="active-heading" className="rounded-xl bg-ground p-4">
               <h2 id="active-heading" className="text-lg font-semibold text-ink">
                 Games in progress
               </h2>
@@ -1327,10 +1308,10 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                     key={game.id}
                     className="flex flex-wrap items-center justify-between gap-2 py-3"
                   >
-                    <div className="text-sm text-slate-100">
+                    <div className="text-base text-ink">
                       {boardNames[game.boardType]} · {game.playerCount} players · {game.moveCount}{' '}
                       actions
-                      <div className="text-xs text-slate-400">
+                      <div className="text-sm text-soft">
                         {game.isRated ? 'Rated' : 'Unrated'} · {formatCreatedAt(game.createdAt)}
                       </div>
                     </div>
@@ -1373,9 +1354,9 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
 
             {/* Games List */}
             <div className="lg:col-span-3">
-              <h2 className="text-lg font-semibold text-ink mb-4">Open Games (Multiplayer)</h2>
+              <h2 className="text-2xl font-bold text-ink mb-4">Open Games (Multiplayer)</h2>
               <div className="flex justify-between items-center mb-4">
-                <div className="text-slate-400 text-sm">
+                <div className="text-soft text-base">
                   {filteredGames.length} game
                   {filteredGames.length !== 1 ? 's' : ''} available
                 </div>

@@ -1,5 +1,5 @@
 import React, { useId, useMemo } from 'react';
-import { useLook } from '../../contexts/ThemeContext';
+import { isFlatLook, useLook, type Look } from '../../contexts/ThemeContext';
 import type { ColorVisionMode } from '../../utils/playerTheme';
 import { HEX_ROW, SLAB_EDGE, neighbourLines, type BoardLayout } from './geometry';
 import { HexSpaceArt, SquareSpaceArt } from './pieces';
@@ -7,10 +7,20 @@ import { HexSpaceArt, SquareSpaceArt } from './pieces';
 export const viewBoxOf = ({ view }: BoardLayout): string =>
   `${view.x} ${view.y} ${view.width} ${view.height}`;
 
+const SLAB_CORNERS: Record<Look, number> = {
+  tabletop: 26,
+  approachable: 18,
+  poster: 0,
+  chart: 0,
+  notebook: 16,
+  lattice: 0,
+  original: 12,
+};
+
 /** The slab the spaces are cut into, lying on the table. */
 function Slab({ layout }: { layout: BoardLayout }) {
   const look = useLook();
-  const flat = look !== 'tabletop';
+  const flat = isFlatLook(look);
   const wood = `wood-${useId()}`;
   const face = `url(#${CSS_SAFE(wood)})`;
   const shape = (dy: number, fill: string, opacity = 1) => {
@@ -40,7 +50,7 @@ function Slab({ layout }: { layout: BoardLayout }) {
         y={-50 - frame + dy}
         width={side}
         height={side}
-        rx={look === 'notebook' ? 16 : flat ? 0 : 26}
+        rx={SLAB_CORNERS[look]}
         fill={fill}
         opacity={opacity}
       />
@@ -64,6 +74,14 @@ function Slab({ layout }: { layout: BoardLayout }) {
 /** useId puts characters in its result that a url(#…) reference cannot hold. */
 const CSS_SAFE = (id: string) => id.replace(/[^\w-]/g, '');
 
+/** The heavier points that help the eye count, as on a Go board. */
+function isStarPoint({ hex, extent }: BoardLayout, { x, y }: { x: number; y: number }): boolean {
+  if (hex) return x === 0 && y === 0;
+  const near = extent > 10 ? 3 : 2;
+  const middle = (extent - 1) / 2;
+  return [x, y].every((n) => n === near || n === middle || n === extent - 1 - near);
+}
+
 export interface EdgeLabels {
   files: string[];
   ranks: string[];
@@ -81,7 +99,12 @@ export interface BoardSurfaceProps {
 /** Everything under the pieces: the slab, the spaces, claimed ground and labels. */
 export const BoardSurface = React.memo(
   function BoardSurface({ layout, owners, mode, showLines, edgeLabels }: BoardSurfaceProps) {
-    const lines = useMemo(() => (showLines ? neighbourLines(layout) : []), [showLines, layout]);
+    // Lattice has no spaces to see, only points, so it always shows the ways between them.
+    const lattice = useLook() === 'lattice';
+    const lines = useMemo(
+      () => (showLines || lattice ? neighbourLines(layout) : []),
+      [showLines, lattice, layout]
+    );
     const Space = layout.hex ? HexSpaceArt : SquareSpaceArt;
     const last = (layout.extent - 1) * 100;
     const labelSize = layout.extent > 10 ? 46 : 27;
@@ -93,7 +116,35 @@ export const BoardSurface = React.memo(
         aria-hidden="true"
         data-testid="board-surface"
       >
-        <Slab layout={layout} />
+        {lattice ? (
+          <g stroke="var(--color-ink)" data-testid="lattice-lines">
+            {lines.map(({ key, from, to }) => {
+              const slanting = !layout.hex && from.x !== to.x && from.y !== to.y;
+              const rim =
+                !layout.hex &&
+                ((from.x === to.x && (from.x === 0 || from.x === last)) ||
+                  (from.y === to.y && (from.y === 0 || from.y === last)));
+              return (
+                <line
+                  key={key}
+                  x1={from.x}
+                  y1={from.y}
+                  x2={to.x}
+                  y2={to.y}
+                  strokeWidth={rim ? 4 : slanting ? 1.5 : 2}
+                  opacity={rim ? 0.75 : slanting ? 0.14 : 0.4}
+                />
+              );
+            })}
+            {layout.spaces
+              .filter(({ key, position }) => isStarPoint(layout, position) && !owners.has(key))
+              .map(({ key, x, y }) => (
+                <circle key={key} cx={x} cy={y} r={8} fill="var(--color-ink)" stroke="none" />
+              ))}
+          </g>
+        ) : (
+          <Slab layout={layout} />
+        )}
         {layout.spaces.map(({ key, position, x, y }) => (
           <Space
             key={key}
@@ -134,13 +185,24 @@ export const BoardSurface = React.memo(
             ))}
           </g>
         )}
-        {showLines && (
-          <g data-testid="movement-grid" stroke="var(--color-on-wood)" opacity={0.38}>
+        {showLines && !lattice && (
+          <g
+            data-testid="movement-grid"
+            stroke="var(--color-grid, var(--color-on-wood))"
+            opacity={0.38}
+          >
             {lines.map(({ key, from, to }) => (
               <line key={key} x1={from.x} y1={from.y} x2={to.x} y2={to.y} strokeWidth={3} />
             ))}
             {layout.spaces.map(({ key, x, y }) => (
-              <circle key={key} cx={x} cy={y} r={5} fill="var(--color-on-wood)" stroke="none" />
+              <circle
+                key={key}
+                cx={x}
+                cy={y}
+                r={5}
+                fill="var(--color-grid, var(--color-on-wood))"
+                stroke="none"
+              />
             ))}
           </g>
         )}

@@ -1,12 +1,7 @@
 import { AILevelAvailability } from './AILevelAvailability';
 import React, { useState } from 'react';
 import { BoardType } from '../../shared/types/game';
-import {
-  AIQuickPlayOption,
-  TIER_COLORS,
-  getOptionsForConfig,
-  DifficultyTier,
-} from '../config/aiQuickPlay';
+import { AIQuickPlayOption, getOptionsForConfig, DifficultyTier } from '../config/aiQuickPlay';
 
 interface AIQuickPlayPanelProps {
   onStartGame: (option: AIQuickPlayOption) => void;
@@ -29,24 +24,16 @@ function DifficultyCard({
   onClick: () => void;
   disabled: boolean;
 }) {
-  const colors = TIER_COLORS[option.difficultyTier];
-
   return (
     <button
       type="button"
       onClick={onClick}
       disabled={disabled}
-      className={`
-        min-w-0 break-words p-2 sm:p-4 rounded-xl border-2 ${colors.border} ${colors.bg}
-        transition-all duration-200 text-left
-        hover:scale-[1.02] hover:shadow-lg
-        focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2 focus:ring-offset-slate-900
-        disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:scale-100
-      `}
+      className="min-w-0 rounded-xl border-2 border-line bg-ground p-3 text-left break-words hover:border-accent disabled:cursor-not-allowed disabled:opacity-50 sm:p-4"
     >
-      <div className={`font-semibold ${colors.text}`}>{option.displayName}</div>
-      <div className="text-xs text-slate-400 mt-1">D{option.difficulty}</div>
-      <div className="text-xs text-slate-300 mt-2">{option.description}</div>
+      <span className="block font-display text-lg font-bold">{option.displayName}</span>
+      <span className="block text-soft">D{option.difficulty}</span>
+      <span className="mt-1 block text-soft">{option.description}</span>
     </button>
   );
 }
@@ -64,20 +51,18 @@ export function AIQuickPlayPanel({ onStartGame, isLoading }: AIQuickPlayPanelPro
   );
 
   return (
-    <div className="bg-slate-800/70 rounded-xl p-3 sm:p-6 border border-emerald-500/30 shadow-lg">
+    <div className="rounded-2xl bg-raised p-4 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-        <h2 className="text-xl font-semibold text-ink flex items-center gap-2">
+        <h2 className="flex items-center gap-3 text-2xl font-bold text-ink">
           Play vs AI
-          <span className="text-xs px-2 py-0.5 bg-emerald-500/20 text-emerald-300 rounded-full border border-emerald-500/30">
-            Unrated
-          </span>
+          <span className="font-sans text-base font-normal text-soft">Unrated</span>
         </h2>
-        <p className="text-xs text-slate-400">Choose a level to check availability.</p>
+        <p className="text-soft">Choose a level to check availability.</p>
       </div>
 
       {/* Board selector - card grid */}
       <div className="mb-4">
-        <p className="text-xs uppercase tracking-wide text-slate-400 mb-2">Board</p>
+        <p className="mb-2 font-display font-bold">Board</p>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {BOARD_OPTIONS.map((opt) => (
             <button
@@ -86,14 +71,14 @@ export function AIQuickPlayPanel({ onStartGame, isLoading }: AIQuickPlayPanelPro
               onClick={() => setSelectedBoard(opt.value)}
               disabled={isLoading}
               aria-pressed={selectedBoard === opt.value}
-              className={`p-3 text-left rounded-xl border transition ${
+              className={`rounded-xl border-2 bg-ground p-3 text-left ${
                 selectedBoard === opt.value
-                  ? 'border-emerald-400 bg-emerald-900/20 text-ink'
-                  : 'border-slate-600 bg-slate-900/60 text-slate-200 hover:border-slate-400'
+                  ? 'border-accent'
+                  : 'border-transparent hover:border-line'
               }`}
             >
-              <p className="font-semibold text-sm">{opt.label}</p>
-              <p className="text-[10px] text-slate-400">{opt.subtitle}</p>
+              <p className="font-display font-bold">{opt.label}</p>
+              <p className="text-soft">{opt.subtitle}</p>
             </button>
           ))}
         </div>
@@ -101,7 +86,7 @@ export function AIQuickPlayPanel({ onStartGame, isLoading }: AIQuickPlayPanelPro
 
       {/* Player count selector - pill buttons */}
       <div className="mb-6">
-        <p className="text-xs uppercase tracking-wide text-slate-400 mb-2">Players</p>
+        <p className="mb-2 font-display font-bold">Players</p>
         <div className="flex flex-wrap gap-2">
           {[2, 3, 4].map((count) => (
             <button
@@ -110,10 +95,8 @@ export function AIQuickPlayPanel({ onStartGame, isLoading }: AIQuickPlayPanelPro
               onClick={() => setSelectedPlayers(count)}
               disabled={isLoading}
               aria-pressed={selectedPlayers === count}
-              className={`px-4 py-2 rounded-full border transition text-sm ${
-                selectedPlayers === count
-                  ? 'border-emerald-400 text-emerald-200 bg-emerald-900/30'
-                  : 'border-slate-600 text-slate-300 hover:border-slate-400'
+              className={`min-h-11 rounded-xl border-2 bg-ground px-4 font-display font-bold ${
+                selectedPlayers === count ? 'border-accent' : 'border-transparent hover:border-line'
               }`}
             >
               1v{count - 1} AI
@@ -124,7 +107,7 @@ export function AIQuickPlayPanel({ onStartGame, isLoading }: AIQuickPlayPanelPro
 
       {/* Difficulty cards */}
       <div className="mb-2">
-        <p className="text-xs uppercase tracking-wide text-slate-400 mb-2">Difficulty</p>
+        <p className="mb-2 font-display font-bold">Difficulty</p>
       </div>
       <div className="grid grid-cols-2 md:grid-cols-4 gap-2 sm:gap-3">
         {sortedOptions.map((option) => (
@@ -138,7 +121,7 @@ export function AIQuickPlayPanel({ onStartGame, isLoading }: AIQuickPlayPanelPro
       </div>
 
       <AILevelAvailability board={selectedBoard} players={selectedPlayers} />
-      <p className="mt-4 text-xs text-slate-500 text-center">
+      <p className="mt-4 text-soft">
         AI games are unrated. Actual strength varies by board and player count.
       </p>
     </div>

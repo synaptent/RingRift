@@ -1,3 +1,4 @@
+import { BackgroundPicker, LookPicker } from '../components/LookPicker';
 import { SiteNav } from '../components/SiteNav';
 import { HeroBoardIllustration } from '../components/landing/HeroBoardIllustration';
 import { TurnSteps } from '../components/landing/TurnSteps';
@@ -6,9 +7,12 @@ import { useDocumentTitle } from '../hooks/useDocumentTitle';
 
 const WAYS_TO_WIN = [
   { n: 18, text: 'rings knocked out of the game' },
-  { n: 31, text: 'of the 61 spaces are your ground' },
+  { n: 33, text: 'of the 64 spaces are your ground' },
   { n: 3, text: 'rounds as the only player who can still move' },
 ];
+
+const BAND = 'px-[max(1rem,4vw)]';
+const BAND_TITLE = 'text-[clamp(1.75rem,3vw,2.6rem)] leading-tight font-bold';
 
 export default function LandingPage() {
   useDocumentTitle();
@@ -16,12 +20,14 @@ export default function LandingPage() {
     <div className="min-h-screen bg-ground text-ink">
       <SiteNav />
       <main id="main-content">
-        <section className="grid items-center overflow-hidden md:min-h-[640px] md:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] md:gap-6 md:pl-[max(1rem,4vw)]">
-          <div className="z-10 grid gap-4 px-4 pt-4 md:gap-6 md:px-0 md:py-8">
-            <h1 className="text-[clamp(2.4rem,4.8vw,4.25rem)] leading-none font-extrabold">
+        <section
+          className={`${BAND} grid items-center gap-x-12 gap-y-8 pt-2 pb-8 md:grid-cols-[minmax(0,1fr)_minmax(0,min(33.5rem,46vw))]`}
+        >
+          <div className="grid gap-4 md:gap-6">
+            <h1 className="text-[clamp(2.4rem,4.8vw,4.5rem)] leading-none font-extrabold">
               A board game about what you leave behind
             </h1>
-            <p className="max-w-[34ch] text-lg text-soft sm:max-w-[42ch] md:text-[1.2rem]">
+            <p className="max-w-[42ch] text-lg text-soft md:text-[1.2rem]">
               Stack your rings and jump your rival’s. Every move drops a marker. Join the markers up
               and that ground is yours for good.
             </p>
@@ -35,22 +41,25 @@ export default function LandingPage() {
             </div>
             <p className="text-soft">Free. You don’t need an account to play the computer.</p>
           </div>
-          <div>
-            <HeroBoardIllustration className="mt-4 -mb-8 -ml-[8%] w-[116%] max-w-none -rotate-[7deg] md:my-0 md:ml-[2%] md:w-[118%]" />
-          </div>
+          <HeroBoardIllustration className="mx-auto w-full max-w-xl" />
         </section>
 
-        <section className="bg-deep px-[max(1rem,4vw)] py-16">
-          <h2 className="mb-7 text-[clamp(1.75rem,3vw,2.6rem)] leading-tight font-bold">
-            How a turn goes
-          </h2>
+        <section className={`${BAND} grid gap-4 pb-14 lg:grid-cols-[minmax(0,1fr)_auto] lg:gap-8`}>
+          <LookPicker
+            legend="Choose how your board looks"
+            legendClassName="mb-3 font-display text-xl font-bold"
+            className="grid-cols-2 sm:grid-cols-4 lg:grid-cols-7"
+          />
+          <BackgroundPicker legendClassName="mb-3 font-display text-xl font-bold" />
+        </section>
+
+        <section className={`${BAND} bg-deep py-16`}>
+          <h2 className={`${BAND_TITLE} mb-7`}>How a turn goes</h2>
           <TurnSteps />
         </section>
 
-        <section className="bg-wood px-[max(1rem,4vw)] py-16 text-on-wood">
-          <h2 className="mb-7 text-[clamp(1.75rem,3vw,2.6rem)] leading-tight font-bold">
-            Three ways to win
-          </h2>
+        <section className={`${BAND} bg-wood py-16 text-on-wood`}>
+          <h2 className={`${BAND_TITLE} mb-7`}>Three ways to win</h2>
           <ul className="mb-6 grid gap-9 md:grid-cols-3">
             {WAYS_TO_WIN.map(({ n, text }) => (
               <li key={n}>
@@ -59,10 +68,10 @@ export default function LandingPage() {
               </li>
             ))}
           </ul>
-          <p>Numbers for two players on the small hex board.</p>
+          <p>Numbers for two players on the 8×8 board.</p>
         </section>
 
-        <section className="flex flex-wrap items-center gap-x-8 gap-y-4 px-[max(1rem,4vw)] py-14">
+        <section className={`${BAND} flex flex-wrap items-center gap-x-8 gap-y-4 py-14`}>
           <h2 className="text-[clamp(1.5rem,2.4vw,2rem)] font-bold">
             The first game explains itself
           </h2>

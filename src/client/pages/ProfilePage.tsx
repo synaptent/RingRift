@@ -292,16 +292,16 @@ function AccountProfile({
   const progressKnown = !gamesLoadFailed && unconfirmed.length === 0;
 
   return (
-    <div className="container mx-auto px-4 py-8 max-w-4xl">
+    <div className="mx-auto max-w-4xl pt-6 pb-10">
       {/* Profile header + stats */}
-      <div className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden mb-6">
+      <div className="bg-raised rounded-2xl border-2 border-transparent overflow-hidden mb-6">
         <div className="p-6 md:p-8">
           <div className="flex justify-between items-start mb-6">
             <div>
-              <h1 className="text-3xl font-bold text-ink mb-2">
+              <h1 className="mb-2 text-4xl leading-none font-extrabold break-words sm:text-5xl">
                 {isEditing ? 'Edit Profile' : profile.username}
               </h1>
-              <p className="text-slate-400">
+              <p className="text-soft">
                 Member since {historyDate(profile.createdAt)?.toLocaleDateString() ?? 'Unknown'}
               </p>
             </div>
@@ -317,7 +317,7 @@ function AccountProfile({
               <div>
                 <label
                   htmlFor="profile-username"
-                  className="block text-sm font-medium text-slate-300 mb-1"
+                  className="block text-base font-medium text-ink mb-1"
                 >
                   Username
                 </label>
@@ -354,26 +354,22 @@ function AccountProfile({
           ) : (
             <>
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                <div className="p-4 bg-slate-900/50 rounded-lg border border-slate-700">
-                  <div className="text-slate-400 text-xs uppercase tracking-wider mb-1">Rating</div>
+                <div className="p-4 bg-ground rounded-xl">
+                  <div className="text-soft text-sm mb-1">Rating</div>
                   <div className="text-2xl font-bold text-emerald-400" data-testid="profile-rating">
                     {profile.rating}
                   </div>
                 </div>
-                <div className="p-4 bg-slate-900/50 rounded-lg border border-slate-700">
-                  <div className="text-slate-400 text-xs uppercase tracking-wider mb-1">
-                    Games Played
-                  </div>
+                <div className="p-4 bg-ground rounded-xl">
+                  <div className="text-soft text-sm mb-1">Games Played</div>
                   <div className="text-2xl font-bold text-ink">{profile.gamesPlayed}</div>
                 </div>
-                <div className="p-4 bg-slate-900/50 rounded-lg border border-slate-700">
-                  <div className="text-slate-400 text-xs uppercase tracking-wider mb-1">Wins</div>
+                <div className="p-4 bg-ground rounded-xl">
+                  <div className="text-soft text-sm mb-1">Wins</div>
                   <div className="text-2xl font-bold text-ink">{profile.gamesWon}</div>
                 </div>
-                <div className="p-4 bg-slate-900/50 rounded-lg border border-slate-700">
-                  <div className="text-slate-400 text-xs uppercase tracking-wider mb-1">
-                    Win Rate
-                  </div>
+                <div className="p-4 bg-ground rounded-xl">
+                  <div className="text-soft text-sm mb-1">Win Rate</div>
                   <div className="text-2xl font-bold text-ink">
                     {typeof profile.gamesPlayed === 'number' &&
                     Number.isFinite(profile.gamesPlayed) &&
@@ -389,7 +385,7 @@ function AccountProfile({
               {/* Rating History Chart */}
               <div className="mt-6">
                 {ratingHistory === null ? (
-                  <p className="text-red-400 text-sm" role="alert">
+                  <p className="text-red-400 text-base" role="alert">
                     Could not load rating history
                   </p>
                 ) : (
@@ -403,21 +399,21 @@ function AccountProfile({
 
       {/* Per-board stats */}
       {gamesLoadFailed && (
-        <div className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden mb-6">
+        <div className="bg-raised rounded-2xl border-2 border-transparent overflow-hidden mb-6">
           <div className="p-6">
-            <h2 className="text-lg font-bold text-ink mb-4">Stats by Board</h2>
-            <p className="text-red-400 text-sm" role="alert">
+            <h2 className="text-2xl font-bold text-ink mb-4">Stats by Board</h2>
+            <p className="text-red-400 text-base" role="alert">
               Could not load games
             </p>
           </div>
         </div>
       )}
       {!gamesLoadFailed && boardStats.length > 0 && (
-        <div className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden mb-6">
+        <div className="bg-raised rounded-2xl border-2 border-transparent overflow-hidden mb-6">
           <div className="p-6">
-            <h2 className="text-lg font-bold text-ink mb-4">Stats by Board</h2>
+            <h2 className="text-2xl font-bold text-ink mb-4">Stats by Board</h2>
             {partialHistory && (
-              <p className="text-sm text-slate-400 mb-4">
+              <p className="text-base text-soft mb-4">
                 {hasKnownTotal
                   ? `Based on your most recent ${allGames.length} of ${pagination.total} completed games.`
                   : 'Based on your most recent completed games only.'}
@@ -428,26 +424,23 @@ function AccountProfile({
                 const losses = bs.played - bs.won - bs.drawn - bs.unknown;
                 const counts = `${bs.won}W / ${bs.drawn ? bs.drawn + 'D / ' : ''}${losses}L`;
                 return (
-                  <div
-                    key={bs.boardType}
-                    className="p-3 bg-slate-900/50 rounded-lg border border-slate-700"
-                  >
-                    <div className="text-slate-300 text-sm font-medium mb-2">{bs.label}</div>
+                  <div key={bs.boardType} className="p-3 bg-ground rounded-xl">
+                    <div className="text-ink text-base font-medium mb-2">{bs.label}</div>
                     <div className="flex items-baseline gap-2">
                       <span className="text-lg font-bold text-ink">{bs.played}</span>
-                      <span className="text-xs text-slate-500">games</span>
+                      <span className="text-sm text-soft">games</span>
                     </div>
                     <div className="flex items-baseline gap-2 mt-1">
                       {bs.unknown > 0 ? (
-                        <span className="text-xs text-slate-500">
+                        <span className="text-sm text-soft">
                           {counts} / {bs.unknown} unknown
                         </span>
                       ) : (
                         <>
-                          <span className="text-sm font-semibold text-emerald-400">
+                          <span className="text-base font-semibold text-emerald-400">
                             {Math.round((bs.won / bs.played) * 100)}%
                           </span>
-                          <span className="text-xs text-slate-500">win ({counts})</span>
+                          <span className="text-sm text-soft">win ({counts})</span>
                         </>
                       )}
                     </div>
@@ -460,12 +453,12 @@ function AccountProfile({
       )}
 
       {/* Achievements */}
-      <div className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden mb-6">
+      <div className="bg-raised rounded-2xl border-2 border-transparent overflow-hidden mb-6">
         <div className="p-6">
           <div className="flex items-center justify-between mb-4">
-            <h2 className="text-lg font-bold text-ink">Achievements</h2>
+            <h2 className="text-2xl font-bold text-ink">Achievements</h2>
             {progressKnown && (
-              <span className="text-sm text-slate-400">
+              <span className="text-base text-soft">
                 {achievements.length}/{totalAchievements}
               </span>
             )}
@@ -482,20 +475,20 @@ function AccountProfile({
           )}
 
           {gamesLoadFailed && (
-            <p className="text-red-400 text-sm mb-3" role="alert">
+            <p className="text-red-400 text-base mb-3" role="alert">
               Could not load games
             </p>
           )}
 
           {unconfirmed.length > 0 && (
-            <p className="text-sm text-slate-400 mb-3">
+            <p className="text-base text-soft mb-3">
               Older games may confirm {unconfirmed.map((def) => def.name).join(' and ')}.
             </p>
           )}
 
           {achievements.length === 0 ? (
             progressKnown && (
-              <p className="text-slate-500 text-sm text-center py-4">
+              <p className="text-soft text-base text-center py-4">
                 Play games to unlock achievements!
               </p>
             )
@@ -507,11 +500,11 @@ function AccountProfile({
                     <span className="text-xl" role="img" aria-label={a.name}>
                       {a.icon}
                     </span>
-                    <span className="text-sm font-semibold text-ink truncate">{a.name}</span>
+                    <span className="text-base font-semibold text-ink truncate">{a.name}</span>
                   </div>
-                  <p className="text-xs text-slate-400 leading-snug">{a.description}</p>
+                  <p className="text-sm text-soft leading-snug">{a.description}</p>
                   <span
-                    className={`text-[10px] font-semibold uppercase tracking-wider mt-1.5 inline-block ${RARITY_TEXT[a.rarity]}`}
+                    className={`text-sm font-semibold mt-1.5 inline-block ${RARITY_TEXT[a.rarity]}`}
                   >
                     {a.rarity}
                   </span>
@@ -523,22 +516,19 @@ function AccountProfile({
           {/* Locked achievements preview */}
           {!gamesLoadFailed && locked.length > 0 && (
             <div className="mt-4 pt-4 border-t border-slate-700">
-              <p className="text-sm text-soft mb-2">Locked</p>
+              <p className="text-base text-soft mb-2">Locked</p>
               <div className="flex flex-wrap gap-2">
                 {locked.slice(0, 6).map((def) => (
-                  <div
-                    key={def.id}
-                    className="px-3 py-2 rounded-lg border border-slate-700/50 bg-slate-900/30"
-                  >
+                  <div key={def.id} className="px-3 py-2 rounded-xl bg-ground">
                     <div className="flex items-center gap-1.5">
                       <span className="text-base grayscale opacity-50">{def.icon}</span>
-                      <span className="text-sm text-soft">{def.name}</span>
+                      <span className="text-base text-soft">{def.name}</span>
                     </div>
                   </div>
                 ))}
                 {locked.length > 6 && (
                   <div className="px-3 py-2 flex items-center">
-                    <span className="text-sm text-soft">+{locked.length - 6} more</span>
+                    <span className="text-base text-soft">+{locked.length - 6} more</span>
                   </div>
                 )}
               </div>
@@ -549,11 +539,11 @@ function AccountProfile({
 
       {/* Recent Games */}
       <div className="flex items-center justify-between mb-4">
-        <h2 className="text-xl font-bold text-ink">Recent Games</h2>
+        <h2 className="text-2xl font-bold text-ink">Recent Games</h2>
         {allGames.length > 0 && (
           <Link
             to="/history"
-            className="text-sm text-emerald-400 hover:text-emerald-300 transition-colors"
+            className="text-base text-emerald-400 hover:text-emerald-300 transition-colors"
           >
             View All Games
           </Link>
@@ -561,13 +551,13 @@ function AccountProfile({
       </div>
       {gamesLoadFailed ? (
         <div
-          className="text-center py-8 text-red-400 bg-slate-800/50 rounded-xl border border-slate-700"
+          className="text-center py-8 text-red-400 bg-raised rounded-2xl border-2 border-transparent"
           role="alert"
         >
           Could not load games
         </div>
       ) : recentGames.length === 0 ? (
-        <div className="text-center py-8 text-slate-500 bg-slate-800/50 rounded-xl border border-slate-700">
+        <div className="text-center py-8 text-soft bg-raised rounded-2xl border-2 border-transparent">
           No games played yet
         </div>
       ) : (
@@ -584,39 +574,37 @@ function AccountProfile({
             return (
               <div
                 key={game.id}
-                className="p-4 bg-slate-800 rounded-lg border border-slate-700 flex items-center justify-between hover:border-slate-600 transition-colors"
+                className="p-4 bg-raised rounded-2xl border-2 border-transparent flex items-center justify-between hover:border-line transition-colors"
               >
                 <div>
                   <div className="flex items-center gap-2 mb-1">
                     <span
-                      className={`text-sm font-bold ${
+                      className={`text-base font-bold ${
                         result === 'Victory'
                           ? 'text-emerald-400'
                           : result === 'Defeat'
                             ? 'text-red-400'
-                            : 'text-slate-400'
+                            : 'text-soft'
                       }`}
                     >
                       {result}
                     </span>
-                    <span className="text-slate-500 text-xs">•</span>
-                    <span className="text-slate-300 text-sm">
+                    <span className="text-ink text-base">
                       {BOARD_LABELS[game.boardType] ?? game.boardType}
                     </span>
                     {reasonLabel && (
                       <>
-                        <span className="text-slate-500 text-xs">•</span>
-                        <span className="text-slate-400 text-xs">{reasonLabel}</span>
+                        <span className="text-soft text-sm">{reasonLabel}</span>
                       </>
                     )}
                   </div>
-                  <div className="text-xs text-slate-500">
+                  <div className="text-sm text-soft">
                     {historyDate(game.createdAt)?.toLocaleDateString() ?? 'Date unavailable'}
                   </div>
                 </div>
                 <Link
                   to={`/game/${game.id}`}
-                  className="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-ink text-xs font-medium rounded transition-colors"
+                  className="ml-3 inline-flex min-h-11 shrink-0 items-center rounded-xl bg-slate-700 px-4 font-display font-bold text-ink hover:bg-slate-600"
                 >
                   View Game
                 </Link>

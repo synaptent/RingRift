@@ -39,3 +39,38 @@ export function hexPoints(x: number, y: number, r: number): string {
     return `${(x + r * Math.cos(a)).toFixed(1)},${(y + r * Math.sin(a)).toFixed(1)}`;
   }).join(' ');
 }
+
+/** One of three tones, so that no two neighbours on a hex board share one. */
+export function hexTone(x: number, y: number): 0 | 1 | 2 {
+  const row = Math.round(y / (50 * Math.sqrt(3)));
+  const column = Math.round(x / 100 - row / 2);
+  return ((((column - row) % 3) + 3) % 3) as 0 | 1 | 2;
+}
+
+/**
+ * Stripes across a claimed space, slanting a different way for each player, so
+ * that the owner shows without the colour.
+ */
+export function stripes(x: number, y: number, hex: boolean, player: number, gap = 14): string {
+  const corners = hex
+    ? hexPoints(x, y, 54.5)
+        .split(' ')
+        .map((p) => p.split(',').map(Number) as [number, number])
+    : [-47.5, 47.5].flatMap((dx) => [dx, -dx].map((dy): [number, number] => [x + dx, y + dy]));
+  const angle = [-45, 45, 0, 90][(player - 1) % 4] * (Math.PI / 180);
+  const [nx, ny] = [-Math.sin(angle), Math.cos(angle)];
+  const across = corners.map(([px, py]) => px * nx + py * ny);
+  let path = '';
+  for (let at = Math.min(...across) + gap / 2; at < Math.max(...across); at += gap) {
+    const ends: string[] = [];
+    corners.forEach(([px, py], i) => {
+      const j = (i + 1) % corners.length;
+      if (across[i] < at === across[j] < at) return;
+      const t = (at - across[i]) / (across[j] - across[i]);
+      const [qx, qy] = corners[j];
+      ends.push(`${(px + t * (qx - px)).toFixed(1)} ${(py + t * (qy - py)).toFixed(1)}`);
+    });
+    path += `M${ends.join('L')}`;
+  }
+  return path;
+}

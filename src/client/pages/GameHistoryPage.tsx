@@ -100,7 +100,7 @@ function HistoryDownloads({
           type="button"
           aria-describedby={partial ? scopeId : undefined}
           onClick={() => onDownload('csv')}
-          className="text-xs text-slate-400 hover:text-slate-200 px-2 py-1 rounded border border-slate-700 hover:border-slate-600 transition-colors"
+          className="text-sm text-soft hover:text-slate-200 px-2 py-1 rounded border border-slate-700 hover:border-slate-600 transition-colors"
         >
           CSV
         </button>
@@ -108,18 +108,18 @@ function HistoryDownloads({
           type="button"
           aria-describedby={partial ? scopeId : undefined}
           onClick={() => onDownload('json')}
-          className="text-xs text-slate-400 hover:text-slate-200 px-2 py-1 rounded border border-slate-700 hover:border-slate-600 transition-colors"
+          className="text-sm text-soft hover:text-slate-200 px-2 py-1 rounded border border-slate-700 hover:border-slate-600 transition-colors"
         >
           JSON
         </button>
       </div>
       {partial && (
-        <p id={scopeId} className="mt-1 text-xs text-slate-300">
+        <p id={scopeId} className="mt-1 text-sm text-ink">
           Downloads include only {games.length} of {total} games.
         </p>
       )}
       {error && (
-        <p role="alert" className="mt-1 text-xs text-red-400">
+        <p role="alert" className="mt-1 text-sm text-red-400">
           {error}
         </p>
       )}
@@ -236,9 +236,11 @@ function AccountHistory({ userId }: { userId: string }) {
   }
 
   return (
-    <div className="container mx-auto px-4 py-8 max-w-4xl">
+    <div className="mx-auto max-w-4xl pt-2 pb-10">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
-        <h1 className="text-2xl font-bold text-ink">Game History</h1>
+        <h1 className="mb-2 text-4xl leading-none font-extrabold break-words sm:text-5xl">
+          Game History
+        </h1>
         <div className="flex items-center gap-3">
           {!error && filtered.length > 0 && (
             <HistoryDownloads
@@ -251,7 +253,7 @@ function AccountHistory({ userId }: { userId: string }) {
           )}
           <Link
             to="/profile"
-            className="text-sm text-slate-400 hover:text-slate-200 transition-colors"
+            className="text-base text-soft hover:text-slate-200 transition-colors"
           >
             Back to Profile
           </Link>
@@ -263,7 +265,7 @@ function AccountHistory({ userId }: { userId: string }) {
         <select
           value={boardFilter}
           onChange={(e) => setBoardFilter(e.target.value as BoardType | 'all')}
-          className="bg-slate-800 border border-slate-700 text-slate-200 text-sm rounded-lg px-3 py-2 focus:outline-none focus:border-emerald-500"
+          className="min-h-11 rounded-xl border-2 border-slate-600 bg-slate-900 px-3 py-2 text-base text-ink focus:outline-none focus:ring-2 focus:ring-emerald-500"
         >
           <option value="all">All Boards</option>
           <option value="square8">Square 8x8</option>
@@ -275,7 +277,7 @@ function AccountHistory({ userId }: { userId: string }) {
         <select
           value={resultFilter}
           onChange={(e) => setResultFilter(e.target.value as ResultFilter)}
-          className="bg-slate-800 border border-slate-700 text-slate-200 text-sm rounded-lg px-3 py-2 focus:outline-none focus:border-emerald-500"
+          className="min-h-11 rounded-xl border-2 border-slate-600 bg-slate-900 px-3 py-2 text-base text-ink focus:outline-none focus:ring-2 focus:ring-emerald-500"
         >
           <option value="all">All Results</option>
           <option value="wins">Wins</option>
@@ -286,7 +288,7 @@ function AccountHistory({ userId }: { userId: string }) {
         </select>
 
         {!error && (
-          <span className="ml-auto text-sm text-slate-500 self-center">{total} total games</span>
+          <span className="ml-auto text-base text-soft self-center">{total} total games</span>
         )}
       </div>
 
@@ -296,16 +298,12 @@ function AccountHistory({ userId }: { userId: string }) {
           <button
             type="button"
             onClick={() => setAttempt((previous) => previous + 1)}
-            className="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg text-sm transition-colors"
+            className="min-h-11 rounded-xl bg-slate-700 px-4 py-2 font-display font-bold text-ink hover:bg-slate-600"
           >
             Try Again
           </button>
           {offset > 0 && (
-            <button
-              type="button"
-              onClick={() => setOffset(0)}
-              className="ml-3 text-slate-300 underline"
-            >
+            <button type="button" onClick={() => setOffset(0)} className="ml-3 text-ink underline">
               Back to first page
             </button>
           )}
@@ -313,7 +311,7 @@ function AccountHistory({ userId }: { userId: string }) {
       ) : (
         <>
           {filtered.length === 0 && (
-            <div className="text-center py-12 text-slate-500 bg-slate-800/50 rounded-xl border border-slate-700">
+            <div className="text-center py-12 text-soft bg-raised rounded-2xl border-2 border-transparent">
               {games.length === 0
                 ? 'No completed games yet'
                 : totalPages > 1
@@ -338,43 +336,40 @@ function AccountHistory({ userId }: { userId: string }) {
               return (
                 <div
                   key={game.id}
-                  className="p-4 bg-slate-800 rounded-lg border border-slate-700 flex items-center justify-between hover:border-slate-600 transition-colors"
+                  className="p-4 bg-raised rounded-2xl border-2 border-transparent flex items-center justify-between hover:border-line transition-colors"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2 mb-1 flex-wrap">
+                    <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 mb-1">
                       <span
-                        className={`text-sm font-bold ${
-                          isWin ? 'text-emerald-400' : isLoss ? 'text-red-400' : 'text-slate-400'
+                        className={`text-base font-bold ${
+                          isWin ? 'text-emerald-400' : isLoss ? 'text-red-400' : 'text-soft'
                         }`}
                       >
                         {isWin ? 'Victory' : isLoss ? 'Defeat' : result}
                       </span>
-                      <span className="text-slate-500 text-xs">|</span>
-                      <span className="text-slate-300 text-sm">
+                      <span className="text-ink text-base">
                         {BOARD_LABELS[game.boardType] ?? game.boardType}
                       </span>
-                      <span className="text-slate-500 text-xs">|</span>
-                      <span className="text-slate-400 text-xs">
+                      <span className="text-soft text-sm">
                         {game.playerCount ?? game.maxPlayers}p
                       </span>
                       {reasonLabel && (
                         <>
-                          <span className="text-slate-500 text-xs">|</span>
-                          <span className="text-slate-400 text-xs">{reasonLabel}</span>
+                          <span className="text-soft text-sm">{reasonLabel}</span>
                         </>
                       )}
                     </div>
-                    <div className="flex items-center gap-3 text-xs text-slate-500">
+                    <div className="flex items-center gap-3 text-sm text-soft">
                       <span>
                         {historyDate(game.createdAt)?.toLocaleDateString() ?? 'Date unavailable'}
                       </span>
                       <span>{game.moveCount} moves</span>
-                      {game.isRated && <span className="text-amber-500/70 font-medium">Rated</span>}
+                      {game.isRated && <span className="text-amber-400 font-medium">Rated</span>}
                     </div>
                   </div>
                   <Link
                     to={`/game/${game.id}`}
-                    className="ml-3 px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-ink text-xs font-medium rounded transition-colors flex-shrink-0"
+                    className="ml-3 inline-flex min-h-11 shrink-0 items-center rounded-xl bg-slate-700 px-4 font-display font-bold text-ink hover:bg-slate-600"
                   >
                     View
                   </Link>
@@ -390,18 +385,18 @@ function AccountHistory({ userId }: { userId: string }) {
                 type="button"
                 disabled={offset === 0}
                 onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
-                className="px-3 py-1.5 text-sm bg-slate-800 border border-slate-700 rounded text-slate-300 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                className="min-h-11 rounded-xl bg-slate-700 px-4 font-display font-bold text-ink hover:bg-slate-600 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
               >
                 Previous
               </button>
-              <span className="text-sm text-slate-400">
+              <span className="text-base text-soft">
                 Page {currentPage} of {totalPages}
               </span>
               <button
                 type="button"
                 disabled={offset + PAGE_SIZE >= total}
                 onClick={() => setOffset(offset + PAGE_SIZE)}
-                className="px-3 py-1.5 text-sm bg-slate-800 border border-slate-700 rounded text-slate-300 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                className="min-h-11 rounded-xl bg-slate-700 px-4 font-display font-bold text-ink hover:bg-slate-600 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
               >
                 Next
               </button>
