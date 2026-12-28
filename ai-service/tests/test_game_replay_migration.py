@@ -9,6 +9,7 @@ Tests the migration from v1 to v2 schema, including:
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import tempfile
 from contextlib import closing
@@ -22,6 +23,8 @@ from app.db.game_replay import (
     SCHEMA_VERSION,
     GameReplayDB,
 )
+from app.db.move_data_validator import MoveDataValidator
+from app.db.replay_serialization import UnreadableMovesError
 from app.models import (
     BoardState,
     BoardType,
@@ -333,23 +336,95 @@ class TestV1ToV2Migration:
         with closing(sqlite3.connect(path)) as conn:
             assert conn.execute("PRAGMA schema_version").fetchone() == schema
 
-    def test_v15_skips_move_index_for_inline_storage(self, tmp_path, caplog, monkeypatch):
-        # Isolate the index step. The v18 feature migration needs a separate move table.
-        monkeypatch.setattr("app.db.game_replay.SCHEMA_VERSION", 15)
+    @pytest.mark.parametrize("version", [1, 9, 10, 14, 17, 18])
+    def test_inline_moves_survive_upgrade_and_reopen(self, tmp_path, caplog, version):
         path = tmp_path / "experimental_inline.db"
+        moves = create_test_moves(2)
+        payload = json.dumps([move.model_dump(mode="json", by_alias=True) for move in moves])
         with closing(sqlite3.connect(path)) as conn:
             conn.executescript("""
-                CREATE TABLE games (game_id TEXT, board_type TEXT, num_players INTEGER,
+                CREATE TABLE games (game_id TEXT PRIMARY KEY, board_type TEXT, num_players INTEGER,
                                     game_status TEXT, total_moves INTEGER, moves TEXT);
+                INSERT INTO games VALUES ('bad', 'square8', 2, 'active', 2, 'broken');
+            """)
+            if version != 1:
+                conn.execute("CREATE TABLE schema_metadata (key TEXT PRIMARY KEY, value TEXT)")
+                conn.execute("INSERT INTO schema_metadata VALUES ('schema_version', ?)", (str(version),))
+            conn.execute("INSERT INTO games VALUES ('good', 'square8', 2, 'active', 2, ?)", (payload,))
+            conn.commit()
+
+        for _ in range(2):
+            with GameReplayDB(str(path)) as db:
+                # Historical reads allow the default opening. Strict reads still require a saved one.
+                initial = db.get_initial_state("good")
+                assert initial is not None and initial.board.type == BoardType.SQUARE8
+                assert db.get_initial_state("good", allow_default=False) is None
+                assert db.get_moves("good") == moves
+                assert db.get_moves("good", start=1) == moves[1:]
+                assert db.get_moves_batch(["good", "bad"]) == {"good": moves}
+                with pytest.raises(UnreadableMovesError):
+                    db.get_moves("bad")
+                assert db.get_move_heuristics("good", 0) is None
+                assert db.get_game_heuristics_batch("good") == {}
+                assert not db.has_heuristics("good")
+
+        # A new empty move table would hide these inline games from the validator.
+        validation = MoveDataValidator.validate_database(path, min_moves=2)
+        assert (validation.valid_count, validation.invalid_count) == (1, 1)
+        assert not validation.has_game_moves_table
+        assert "Could not create idx_moves_lookup" not in caplog.text
+        with closing(sqlite3.connect(path)) as conn:
+            version_row = conn.execute("SELECT value FROM schema_metadata WHERE key='schema_version'").fetchone()
+            assert version_row == (str(SCHEMA_VERSION),)
+            assert conn.execute("SELECT moves FROM games ORDER BY game_id").fetchall() == [("broken",), (payload,)]
+            assert not conn.execute("PRAGMA index_info(idx_moves_lookup)").fetchall()
+
+    @pytest.mark.parametrize(
+        ("layout", "message"),
+        [("neither", "game_moves"), ("view", "view"), ("write failure", "write failed")],
+    )
+    def test_invalid_move_storage_or_failed_upgrade_rolls_back(self, tmp_path, layout, message):
+        path = tmp_path / "experimental_invalid.db"
+        with closing(sqlite3.connect(path)) as conn:
+            conn.executescript("""
+                CREATE TABLE games (game_id TEXT PRIMARY KEY, board_type TEXT, num_players INTEGER,
+                                    game_status TEXT, total_moves INTEGER);
+                INSERT INTO games VALUES ('keep', 'square8', 2, 'active', 0);
                 CREATE TABLE schema_metadata (key TEXT PRIMARY KEY, value TEXT);
                 INSERT INTO schema_metadata VALUES ('schema_version', '14');
             """)
-        with GameReplayDB(str(path)):
-            pass
-        assert "Could not create idx_moves_lookup" not in caplog.text
+            if layout != "neither":
+                conn.execute("ALTER TABLE games ADD COLUMN moves TEXT DEFAULT '[]'")
+            if layout == "view":
+                conn.execute("CREATE VIEW game_moves AS SELECT game_id FROM games")
+            if layout == "write failure":
+                conn.execute("""
+                    CREATE TRIGGER fail_version BEFORE INSERT ON schema_metadata
+                    WHEN NEW.value = '18' BEGIN SELECT RAISE(ABORT, 'write failed'); END
+                """)
+            before = list(conn.iterdump())
+        with pytest.raises(sqlite3.DatabaseError, match=message):
+            GameReplayDB(str(path))
         with closing(sqlite3.connect(path)) as conn:
-            assert conn.execute("SELECT value FROM schema_metadata WHERE key='schema_version'").fetchone() == ("15",)
-            assert not conn.execute("PRAGMA index_info(idx_moves_lookup)").fetchall()
+            assert list(conn.iterdump()) == before
+
+    def test_inline_column_does_not_mask_normalized_move_data(self, tmp_path):
+        path = tmp_path / "experimental_mixed.db"
+        self.create_v1_database(str(path))
+        move = create_test_move()
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute("ALTER TABLE games ADD COLUMN moves TEXT DEFAULT 'broken'")
+            conn.execute("UPDATE game_moves SET move_json = ?", (move.model_dump_json(by_alias=True),))
+            conn.commit()
+        with GameReplayDB(str(path)) as db:
+            assert db.get_moves("test-v1-game") == [move]
+        with closing(sqlite3.connect(path)) as conn:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(game_moves)")}
+            assert {"move_probs", "search_stats_json", "heuristic_features"} <= columns
+            conn.execute("UPDATE game_moves SET heuristic_features = ?", (bytes(4),))
+            conn.commit()
+        with GameReplayDB(str(path)) as db:
+            assert db.has_heuristics("test-v1-game")
 
     def test_preserves_existing_data_after_migration(self, tmp_path: Path):
         """Migration should preserve existing game data."""

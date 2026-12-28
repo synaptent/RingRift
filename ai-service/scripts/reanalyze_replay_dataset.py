@@ -19,6 +19,7 @@ import numpy as np
 
 from app.ai.neural_net import INVALID_MOVE_INDEX, NeuralNetAI, encode_move_for_board
 from app.db import GameReplayDB
+from app.db.move_data_validator import MoveDataValidator
 from app.models import AIConfig, BoardType, GameState, Move
 from app.training.encoding import get_encoder_for_board_type
 from scripts.export_replay_dataset import (
@@ -175,6 +176,8 @@ def reanalyze_replay_dataset(
     if policy_target not in {"mcts_visits", "descent_softmax"}:
         raise ValueError("policy_target must be mcts_visits or descent_softmax")
 
+    # Legacy inline moves are inspectable, but must never supply training targets.
+    MoveDataValidator.require_normalized_moves(db_path)
     db = GameReplayDB(db_path)
     encoder = _build_encoder(board_type, nn_model_id, feature_version=feature_version)
 
@@ -223,6 +226,7 @@ def reanalyze_replay_dataset(
     query_filters: dict[str, Any] = {
         "board_type": board_type,
         "num_players": num_players,
+        "require_moves": True,
     }
     if require_completed:
         query_filters["termination_reason"] = "env_done_flag"

@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -313,11 +314,26 @@ class MoveDataValidator:
             conn.close()
 
     @staticmethod
-    def has_game_moves_table(conn: sqlite3.Connection) -> bool:
-        """Check if database has the game_moves table.
+    def require_normalized_moves(db_path: Path | str) -> None:
+        """Reject replay-only sources before opening them for merge or distillation.
 
-        Databases without this table are "metadata-only" and cannot be used
-        for training since they contain no move data.
+        Check the two layouts read by get_moves_batch. Otherwise even a placeholder
+        game_moves table can send the reader to the legacy games.moves fallback.
+        This is a storage check, not a substitute for checking the games themselves.
+        """
+        uri = Path(db_path).absolute().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as conn:
+            if MoveDataValidator.has_game_moves_table(conn):
+                columns = {row[1] for row in conn.execute("PRAGMA table_info(game_moves)")}
+                if {"game_id", "move_number"} <= columns and (
+                    "move_json" in columns or {"player", "move_type", "position_q", "position_r"} <= columns
+                ):
+                    return
+        raise ValueError(f"{db_path} needs normalized game_moves rows. Inline moves are for replay inspection only.")
+
+    @staticmethod
+    def has_game_moves_table(conn: sqlite3.Connection) -> bool:
+        """Check for the game_moves table, independent of any inline moves.
 
         Args:
             conn: SQLite connection

@@ -8,6 +8,7 @@ Merging strategy
 ----------------
 
 - For each source DB:
+  - Require normalized game_moves storage. Legacy inline moves are replay-only.
   - Iterate over games via GameReplayDB.iterate_games(), which yields:
     (game_meta, initial_state, moves).
   - Reconstruct the final state using get_state_at_move(game_id, total_moves-1)
@@ -82,6 +83,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.coordination.canonical_schema import is_canonical
 from app.db import GameReplayDB
+from app.db.move_data_validator import MoveDataValidator
 from app.models import GameState, Move
 
 # Merge state tracking file
@@ -201,13 +203,26 @@ def _merge_single_db(
             If provided, games with IDs in this set will be skipped (dedupe).
             New game_ids will be added to this set.
     """
+    MoveDataValidator.require_normalized_moves(src_path)
     src_db = GameReplayDB(src_path)
     stats = {"total": 0, "merged": 0, "skipped_conflict": 0, "skipped_dedupe": 0, "errors": 0}
     src_label = os.path.basename(src_path)
 
     try:
-        # Without a limit of its own, iterate_games() stops after 10,000 games
-        for game_meta, initial_state, moves in src_db.iterate_games(limit=sys.maxsize):
+        if "moves" in (src_db._schema_columns or set()):
+            with src_db._get_conn() as conn:
+                omitted = conn.execute("""
+                    SELECT COUNT(*) FROM games WHERE moves IS NOT NULL
+                      AND NOT EXISTS (SELECT 1 FROM game_moves m WHERE m.game_id = games.game_id)
+                """).fetchone()[0]
+            if omitted:
+                print(
+                    f"[merge_game_dbs] WARNING: Skipped {omitted} game(s) with inline moves only in {src_label}",
+                    file=sys.stderr,
+                )
+        # Even in a mixed database the batch reader can fall back to inline
+        # moves per game. Keep only normalized rows and lift the 10,000 limit.
+        for game_meta, initial_state, moves in src_db.iterate_games(limit=sys.maxsize, require_moves=True):
             stats["total"] += 1
             original_game_id = game_meta.get("game_id")
             if not original_game_id:
@@ -381,6 +396,14 @@ def main() -> None:
             f"{args.output} is a canonical database. Games only get in there through the replay check, "
             "which this program doesn't run. Use scripts/consolidate_selfplay.py or the consolidation daemons"
         )
+
+    # Check the whole batch before creating an output or copying the first game.
+    try:
+        for src in args.db:
+            if os.path.exists(src):
+                MoveDataValidator.require_normalized_moves(src)
+    except (ValueError, sqlite3.Error) as exc:
+        parser.error(str(exc))
 
     # Ensure output directory exists
     out_dir = os.path.dirname(args.output)

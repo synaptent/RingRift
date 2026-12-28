@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sqlite3
 import sys
 from collections import Counter
 from collections.abc import Iterator
@@ -84,6 +85,7 @@ from app.ai.nnue import (
     get_feature_dim,
 )
 from app.db import GameReplayDB
+from app.db.move_data_validator import MoveDataValidator
 from app.models import BoardType, GameState
 from app.training.checked_games import add_option, game_problem, marked_games
 
@@ -230,13 +232,15 @@ class DistillationDataset(IterableDataset):
                 logger.warning(f"Database not found: {db_path}")
                 continue
 
+            # Skipping replay checks never opts into legacy inline recordings.
+            MoveDataValidator.require_normalized_moves(db_path)
             try:
                 db = GameReplayDB(db_path)
                 left_out: Counter[str] = Counter()
                 with db._get_conn() as conn:
                     marked = marked_games(conn)
                 for game_meta, initial_state, moves in db.iterate_games(
-                    board_type=self.config.board_type
+                    board_type=self.config.board_type, require_moves=True
                 ):
                     if positions_yielded >= self.max_positions:
                         break
@@ -531,26 +535,22 @@ def save_nnue_checkpoint(
 # =============================================================================
 
 def count_available_positions(db_paths: list[str], board_type: BoardType) -> int:
-    """Count total available positions across databases."""
+    """Estimate available positions from completed games with normalized moves."""
     total = 0
     for db_path in db_paths:
         if not os.path.exists(db_path):
             continue
+        MoveDataValidator.require_normalized_moves(db_path)
         try:
-            GameReplayDB(db_path)
-            # Count completed games
-            import sqlite3
-            conn = sqlite3.connect(db_path)
-            cursor = conn.cursor()
-            cursor.execute("""
-                SELECT SUM(total_moves) FROM games
-                WHERE game_status = 'completed'
-                  AND board_type = ?
-            """, (board_type.value.lower(),))
-            result = cursor.fetchone()
+            with GameReplayDB(db_path) as db, db._get_conn() as conn:
+                result = conn.execute("""
+                    SELECT SUM(total_moves) FROM games
+                    WHERE game_status = 'completed'
+                      AND board_type = ?
+                      AND EXISTS (SELECT 1 FROM game_moves m WHERE m.game_id = games.game_id)
+                """, (board_type.value.lower(),)).fetchone()
             if result and result[0]:
                 total += int(result[0])
-            conn.close()
         except Exception as e:
             logger.warning(f"Error counting positions in {db_path}: {e}")
     return total
@@ -684,7 +684,10 @@ def main() -> None:
     logger.info(f"Databases: {args.db}")
 
     # Check available positions
-    available = count_available_positions(args.db, board_type)
+    try:
+        available = count_available_positions(args.db, board_type)
+    except (ValueError, sqlite3.Error) as exc:
+        parser.error(str(exc))
     logger.info(f"Available positions in databases: {available}")
 
     if available < args.num_positions:

@@ -60,6 +60,129 @@ def _game_ids(path):
     return sorted(row[0] for row in _run_sql(path, "SELECT game_id FROM games"))
 
 
+def _move_to_inline(path, game_id):
+    moves = _run_sql(path, "SELECT move_json FROM game_moves WHERE game_id = ? ORDER BY move_number", game_id)
+    _run_sql(path, "ALTER TABLE games ADD COLUMN moves TEXT")
+    payload = json.dumps([json.loads(move) for (move,) in moves])
+    _run_sql(path, "UPDATE games SET game_status = 'completed'")
+    _run_sql(path, "UPDATE games SET moves = ? WHERE game_id = ?", payload, game_id)
+    _run_sql(path, "DELETE FROM game_moves WHERE game_id = ?", game_id)
+
+
+@pytest.fixture
+def inline_db(tmp_path):
+    """An older, readable recording with no normalized move rows."""
+    path = _make_db(tmp_path / "experimental_inline #1.db", ["old"])
+    _move_to_inline(path, "old")
+    _run_sql(path, "DROP TABLE game_moves")
+    _run_sql(path, "UPDATE schema_metadata SET value = '17' WHERE key = 'schema_version'")
+    return path
+
+
+def test_merge_rejects_inline_before_copying_any_source(tmp_path, inline_db, monkeypatch, capsys):
+    good = _make_db(tmp_path / "experimental_good.db", ["new"])
+    output = tmp_path / "experimental_merged.db"
+    monkeypatch.setattr(
+        sys, "argv", ["merge", "--db", str(good), "--db", str(inline_db), "--output", str(output)]
+    )
+    with pytest.raises(SystemExit) as refused:
+        merge_game_dbs.main()
+    assert refused.value.code == 2
+    assert "game_moves" in capsys.readouterr().err
+    assert not output.exists()
+    assert _run_sql(inline_db, "SELECT value FROM schema_metadata WHERE key = 'schema_version'") == [("17",)]
+
+
+def test_inline_cannot_be_copied_through_direct_merge(tmp_path, inline_db):
+    with GameReplayDB(str(tmp_path / "experimental_destination.db")) as dest:
+        with pytest.raises(ValueError, match="game_moves"):
+            merge_game_dbs._merge_single_db(dest, str(inline_db), store_history_entries=False, compress_states=False)
+        assert dest.get_game_metadata("old") is None
+
+
+@pytest.mark.parametrize("placeholder", [False, True])
+def test_distillation_does_not_count_inline_positions(inline_db, placeholder):
+    from scripts import distill_to_nnue
+
+    if placeholder:
+        # An unrecognized table would make the replay reader fall back to games.moves.
+        _run_sql(inline_db, "CREATE TABLE game_moves (game_id TEXT, move_number INTEGER)")
+    with pytest.raises(ValueError, match="game_moves"):
+        distill_to_nnue.count_available_positions([str(inline_db)], BoardType.SQUARE8)
+
+
+@pytest.mark.parametrize("allow_unchecked", [False, True])
+def test_distillation_refuses_inline_even_when_skipping_replay_checks(inline_db, monkeypatch, allow_unchecked):
+    from scripts import distill_to_nnue as distill
+
+    monkeypatch.setattr(distill, "game_problem", lambda *_: None)
+    monkeypatch.setattr(distill.DistillationDataset, "_sample_from_game", lambda *args: iter(["sample"]))
+    dataset = distill.DistillationDataset(
+        [str(inline_db)], None, distill.DistillationConfig(min_game_length=5), allow_unchecked_games=allow_unchecked
+    )
+    with pytest.raises(ValueError, match="game_moves"):
+        list(dataset)
+
+
+def test_distillation_dry_run_rejects_inline_before_loading_models(inline_db, monkeypatch, capsys):
+    from scripts import distill_to_nnue
+
+    args = ["distill", "--nn-model", "unused", "--db", str(inline_db), "--output", "unused"]
+    monkeypatch.setattr(sys, "argv", [*args, "--dry-run", "--allow-noncanonical", "--device", "cpu"])
+    with pytest.raises(SystemExit) as refused:
+        distill_to_nnue.main()
+    assert refused.value.code == 2
+    assert "game_moves" in capsys.readouterr().err
+    assert _run_sql(inline_db, "SELECT value FROM schema_metadata WHERE key = 'schema_version'") == [("17",)]
+
+
+@pytest.mark.parametrize("normalized", [[], ["good"]])
+def test_mixed_layout_only_uses_games_with_normalized_rows(tmp_path, monkeypatch, normalized, capsys):
+    from scripts import distill_to_nnue as distill
+
+    source = _make_db(tmp_path / "experimental_mixed.db", ["old", *normalized])
+    _move_to_inline(source, "old")
+    _run_sql(source, "UPDATE games SET moves = 'broken' WHERE game_id = 'good'")
+    paths = [str(source)]
+    available = distill.count_available_positions(paths, BoardType.SQUARE8)
+    monkeypatch.setattr(
+        distill.DistillationDataset, "_sample_from_game", lambda self, db, game_id, *_: iter([game_id])
+    )
+    config = distill.DistillationConfig(min_game_length=5)
+    sampled = list(distill.DistillationDataset(paths, None, config, allow_unchecked_games=True))
+    output = tmp_path / "experimental_merged.db"
+    with GameReplayDB(str(output)) as dest:
+        merge_game_dbs._merge_single_db(dest, str(source), store_history_entries=False, compress_states=False)
+    assert (available, sampled, _game_ids(output)) == (8 * len(normalized), normalized, normalized)
+    assert "Skipped 1 game(s) with inline moves only" in capsys.readouterr().err
+
+
+def test_reanalysis_rejects_inline_before_loading_an_encoder(inline_db, tmp_path, monkeypatch):
+    from scripts import reanalyze_replay_dataset as reanalysis
+
+    output = tmp_path / "experimental_unused.npz"
+    monkeypatch.setattr(reanalysis, "_build_encoder", lambda *a, **kw: pytest.fail("started the encoder"))
+    with pytest.raises(ValueError, match="game_moves"):
+        reanalysis.reanalyze_replay_dataset(str(inline_db), BoardType.SQUARE8, 2, str(output))
+    assert not output.exists()
+    assert _run_sql(inline_db, "SELECT value FROM schema_metadata WHERE key = 'schema_version'") == [("17",)]
+
+
+def test_reanalysis_reads_only_normalized_games_in_mixed_sources(tmp_path, monkeypatch):
+    from scripts import reanalyze_replay_dataset as reanalysis
+
+    source = _make_db(tmp_path / "experimental_reanalysis.db", ["old", "normalized"])
+    _move_to_inline(source, "old")
+    output = tmp_path / "experimental_unused.npz"
+    seen = []
+    # Stop before any policy search, feature generation or training data write.
+    monkeypatch.setattr(reanalysis, "_build_encoder", lambda *a, **kw: None)
+    monkeypatch.setattr(GameReplayDB, "get_state_at_move", lambda self, game_id, _: seen.append(game_id))
+    reanalysis.reanalyze_replay_dataset(str(source), BoardType.SQUARE8, 2, str(output))
+    assert seen == ["normalized"]
+    assert not output.exists()
+
+
 def _break_first_placement(path, game_id):
     """Take away the position of a ring placement, the damage that the cleanup looks for."""
     move_number, move_json = _run_sql(

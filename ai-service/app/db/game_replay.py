@@ -1009,42 +1009,32 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         self._set_schema_version(conn, 9)
         logger.info("Migration to v9 complete")
 
-    def _migrate_v9_to_v10(self, conn: sqlite3.Connection) -> None:
-        """Migrate from schema v9 to v10.
-
-        Adds:
-        - move_probs column to game_moves table for storing soft policy targets
-          from MCTS search (JSON: {"move_key": probability, ...})
-        """
-        logger.info("Migrating schema from v9 to v10")
-
-        # Add move_probs column to game_moves
+    @staticmethod
+    def _add_move_column(conn: sqlite3.Connection, statement: str) -> None:
+        # Legacy JSON replays can store every move in games.moves. Creating
+        # an empty game_moves table would hide them from MoveDataValidator.
+        # Only that layout may omit the per-move columns.
+        if not conn.execute("PRAGMA table_info(game_moves)").fetchone():
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(games)")}
+            if {"game_id", "board_type", "num_players", "moves"} <= columns and conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='games'"
+            ).fetchone():
+                return
         try:
-            conn.execute("ALTER TABLE game_moves ADD COLUMN move_probs TEXT")
+            conn.execute(statement)
         except sqlite3.OperationalError as e:
             if "duplicate column name" not in str(e).lower():
                 raise
 
+    def _migrate_v9_to_v10(self, conn: sqlite3.Connection) -> None:
+        """Store soft MCTS policy targets as JSON mapping moves to probabilities."""
+        self._add_move_column(conn, "ALTER TABLE game_moves ADD COLUMN move_probs TEXT")
         self._set_schema_version(conn, 10)
         logger.info("Migration to v10 complete")
 
     def _migrate_v10_to_v11(self, conn: sqlite3.Connection) -> None:
-        """Migrate from schema v10 to v11.
-
-        Adds:
-        - search_stats_json column to game_moves table for storing rich
-          search statistics (Q-values, visit counts, uncertainty, etc.)
-          for auxiliary training targets.
-        """
-        logger.info("Migrating schema from v10 to v11")
-
-        # Add search_stats_json column to game_moves
-        try:
-            conn.execute("ALTER TABLE game_moves ADD COLUMN search_stats_json TEXT")
-        except sqlite3.OperationalError as e:
-            if "duplicate column name" not in str(e).lower():
-                raise
-
+        """Store Q-values, visits and uncertainty for auxiliary training targets."""
+        self._add_move_column(conn, "ALTER TABLE game_moves ADD COLUMN search_stats_json TEXT")
         self._set_schema_version(conn, 11)
         logger.info("Migration to v11 complete")
 
@@ -1334,20 +1324,10 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         """
         logger.info("Migrating schema from v17 to v18")
 
-        # Add heuristic_features column to game_moves
-        try:
-            conn.execute("""
-                ALTER TABLE game_moves ADD COLUMN heuristic_features BLOB
-            """)
-            logger.info("Added heuristic_features column to game_moves")
-        except sqlite3.OperationalError as e:
-            if "duplicate column name" in str(e).lower():
-                logger.info("heuristic_features column already exists, skipping")
-            else:
-                raise
+        self._add_move_column(conn, "ALTER TABLE game_moves ADD COLUMN heuristic_features BLOB")
 
         self._set_schema_version(conn, 18)
-        logger.info("Migration to v18 complete - heuristic_features column added")
+        logger.info("Migration to v18 complete")
 
     # =========================================================================
     # Write Operations
@@ -1632,8 +1612,8 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
             if game_meta is None:
                 return None
 
-            # Import here to avoid circular dependency
-            from app.training.generate_data import create_initial_state
+            # The legacy fallback needs only the board factory, not the training stack.
+            from app.training.initial_state import create_initial_state
 
             board_type_str = game_meta["board_type"]
             num_players = game_meta["num_players"]
@@ -1819,6 +1799,10 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
                 (features_blob, game_id, move_number),
             )
 
+    @property
+    def _inline_moves_only(self) -> bool:
+        return not self._game_moves_columns and "moves" in (self._schema_columns or set())
+
     def get_move_heuristics(
         self,
         game_id: str,
@@ -1833,6 +1817,8 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         Returns:
             numpy float32 array of heuristic features, or None if not stored
         """
+        if self._inline_moves_only:
+            return None
         import numpy as np
 
         with self._get_conn() as conn:
@@ -1862,6 +1848,8 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
             Dict mapping move_number -> numpy float32 array of heuristic features.
             Only includes moves with stored heuristics.
         """
+        if self._inline_moves_only:
+            return {}
         import numpy as np
 
         result: dict[int, np.ndarray] = {}
@@ -1893,6 +1881,8 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         Returns:
             True if at least one move has stored heuristics
         """
+        if self._inline_moves_only:
+            return False
         with self._get_conn() as conn:
             row = conn.execute(
                 """
