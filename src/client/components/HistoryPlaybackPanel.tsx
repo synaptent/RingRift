@@ -223,6 +223,8 @@ export function HistoryPlaybackPanel({
           handleJumpToStart();
           break;
         case 'End':
+          // After the sandbox returns to live play, a held End must not exit again.
+          if (!isViewingHistory) return;
           e.preventDefault();
           handleJumpToEnd();
           break;

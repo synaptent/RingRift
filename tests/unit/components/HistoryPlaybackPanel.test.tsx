@@ -308,6 +308,7 @@ describe('HistoryPlaybackPanel', () => {
             {...defaultProps}
             reviewOnly={reviewOnly}
             currentMoveIndex={step}
+            isViewingHistory={reviewOnly || step < defaultProps.totalMoves}
             onMoveIndexChange={(next) => {
               defaultProps.onMoveIndexChange(next);
               setStep(next);
@@ -322,6 +323,27 @@ describe('HistoryPlaybackPanel', () => {
       play();
       tick(100);
     }
+
+    it('returns from board controls and exits history only once on a held End key', () => {
+      startPlayback(9);
+      const opener = screen.getByLabelText('Pause');
+      opener.focus();
+      const help = render(<BoardControlsOverlay mode="sandbox" onClose={jest.fn()} />);
+      const close = screen.getByLabelText('Close board controls');
+      expect(close).toHaveFocus();
+      fireEvent.keyDown(close, { key: 'End' });
+      tick(200);
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      help.unmount();
+      expect(screen.getByLabelText('Play')).toHaveFocus();
+
+      fireEvent.keyDown(opener, { key: 'End' });
+      expect(screen.getByLabelText('Jump to end')).toBeDisabled();
+      fireEvent.keyDown(opener, { key: 'End', repeat: true });
+      tick(1000);
+      expect(defaultProps.onExitHistoryView).toHaveBeenCalledTimes(1);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[10]]);
+    });
 
     it('does not return the sandbox to live play behind a dialog', () => {
       startPlayback(9);
