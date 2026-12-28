@@ -6,6 +6,61 @@ import { moveToMoveRecord } from '../../../src/shared/types/gameRecord';
 import { games, toRecord } from '../../utils/differentialRecords';
 
 describe('completed sandbox review', () => {
+  it('rejects an unsupported or inconsistent opening clock ending', async () => {
+    const engine = new ClientSandboxEngine({
+      config: { boardType: 'hex8', numPlayers: 2, playerKinds: ['human', 'ai'] },
+      interactionHandler: { requestChoice: jest.fn() },
+    });
+    const frame = (step: number) => engine.getStateAtMoveIndex(step);
+    expect(engine.forfeitOnTime(1)).toBe(true);
+    const game = engine.getGameState();
+    const result = engine.getVictoryResult();
+    if (!result) throw new Error('Expected a timeout');
+    await expect(loadSandboxReview(game, frame)).rejects.toThrow();
+    await expect(loadSandboxReview(game, frame, { ...result, reason: 'draw' })).rejects.toThrow();
+    await expect(loadSandboxReview(game, frame, { ...result, winner: 1 })).rejects.toThrow();
+    await expect(loadSandboxReview({ ...game, currentPlayer: 2 }, frame, result)).rejects.toThrow();
+    await expect(
+      loadSandboxReview(game, () => ({ ...game, currentPlayer: 2 }), result)
+    ).rejects.toThrow();
+    await expect(loadSandboxReview(game, () => null, result)).rejects.toThrow();
+  });
+
+  it.each(['winner', 'clock', 'snapshot', 'phase', 'computer'])(
+    'rejects a conflicting %s after a placement followed by a timeout',
+    async (conflict) => {
+      const engine = new ClientSandboxEngine({
+        config: { boardType: 'square8', numPlayers: 2, playerKinds: ['human', 'human'] },
+        interactionHandler: { requestChoice: jest.fn() },
+      });
+      expect(await engine.tryPlaceRings({ x: 3, y: 3 }, 1)).toBe(true);
+      expect(engine.forfeitOnTime(1)).toBe(true);
+      const game = engine.getGameState();
+      const result = engine.getVictoryResult();
+      if (!result) throw new Error('Expected a timeout');
+      const frame = (step: number) => {
+        const state = engine.getStateAtMoveIndex(step);
+        return state && step === 1 && conflict === 'snapshot'
+          ? { ...state, currentPlayer: 2 }
+          : state;
+      };
+      await expect(
+        loadSandboxReview(
+          {
+            ...game,
+            ...(conflict === 'clock' && { currentPlayer: 2 }),
+            ...(conflict === 'phase' && { currentPhase: 'movement' as const }),
+            ...(conflict === 'computer' && {
+              players: game.players.map((p) => ({ ...p, type: 'ai' as const })),
+            }),
+          },
+          frame,
+          conflict === 'winner' ? { ...result, winner: 1 } : result
+        )
+      ).rejects.toThrow();
+    }
+  );
+
   it('shows a game for three in which two clocks ran out', async () => {
     const engine = new ClientSandboxEngine({
       config: { boardType: 'square8', numPlayers: 3, playerKinds: ['human', 'human', 'human'] },
@@ -17,7 +72,12 @@ describe('completed sandbox review', () => {
     expect(engine.forfeitOnTime(2)).toBe(true);
     const game = engine.getGameState();
     expect(game).toMatchObject({ gameStatus: 'completed', winner: 3 });
-    const review = await loadSandboxReview(game, (step) => engine.getStateAtMoveIndex(step));
+    const review = await loadSandboxReview(
+      game,
+      (step) => engine.getStateAtMoveIndex(step),
+      engine.getVictoryResult()
+    );
+    expect(review.clockEnding).toBeUndefined();
     expect(review.moves.map((m) => m.type)).toEqual([
       'place_ring',
       'timeout',

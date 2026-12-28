@@ -1,5 +1,5 @@
 import { WaitingRoom } from '../components/backend/WaitingRoom';
-import { loadOnlineReview } from '../services/gameReview';
+import { canOfferReview, loadOnlineReview } from '../services/gameReview';
 import { isFinalBoard } from '../services/GameConnection';
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -1137,7 +1137,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
           // verify the last move or the final position of this recording.
           victoryState &&
           gameId === routeGameId &&
-          gameState.moveHistory.length &&
+          canOfferReview(gameState, victoryState) &&
           isFinalBoard(gameState)
             ? (signal) =>
                 loadOnlineReview(

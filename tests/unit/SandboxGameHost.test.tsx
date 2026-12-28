@@ -230,6 +230,7 @@ describe('SandboxGameHost', () => {
       engine.getGameState.mockReturnValue({
         ...active,
         gameStatus: 'completed',
+        ...(reason === 'timeout' && { currentPhase: 'game_over' as const, winner }),
         moveHistory: history ? [{ ...createTestMove(), type: 'place_ring' }] : [],
       });
       engine.getVictoryResult.mockReturnValue(result);
@@ -291,6 +292,30 @@ describe('SandboxGameHost', () => {
           ending.isWinner ?? false
         )
       ).toBe(expected);
+    });
+
+    it('reviews the result when the opening clock expires without a move', async () => {
+      finishGame(['human', 'ai'], 1, 2, 'timeout');
+      const engine = sandboxValue.sandboxEngine;
+      engine.getStateAtMoveIndex = (step: number) => (step === 0 ? engine.getGameState() : null);
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Review game' }));
+      });
+      expect(screen.getByTestId('review-step')).toHaveTextContent(
+        'Player 1 ran out of time before the first move. Player 2 won.'
+      );
+    });
+
+    it('does not offer an empty review for an unrelated ending', () => {
+      finishGame(['human', 'ai'], 1, 2, 'ring_elimination');
+      expect(screen.queryByRole('button', { name: 'Review game' })).toBeNull();
+    });
+
+    it('requires the departure moves when a multiplayer game records timeouts', () => {
+      finishGame(['human', 'human', 'human'], 3, 3, 'timeout', undefined, {
+        departureProtocol: 'play-on-v1',
+      });
+      expect(screen.queryByRole('button', { name: 'Review game' })).toBeNull();
     });
 
     describe('preset links from a finished game', () => {

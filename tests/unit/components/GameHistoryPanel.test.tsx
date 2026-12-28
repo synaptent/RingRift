@@ -95,6 +95,158 @@ describe('GameHistoryPanel', () => {
       return { state, placed, load: (signal?: AbortSignal) => loadOnlineReview(state, signal) };
     }
 
+    it.each(['square8', 'hex8'] as const)(
+      'reviews a hosted %s opening timeout',
+      async (boardType) => {
+        const { loadOnlineReview } = await import('../../../src/client/services/gameReview');
+        const { createTestGameState } = await import('../../utils/fixtures');
+        const game = createTestGameState({
+          id: 'game-1',
+          boardType,
+          currentPlayer: 1,
+          gameStatus: 'completed',
+          winner: 2,
+        });
+        mockGetGameHistory.mockResolvedValue({
+          gameId: game.id,
+          moves: [],
+          totalMoves: 0,
+          result: { winner: 2, reason: 'timeout' },
+        });
+        const details = createGameDetails({ boardType, moveCount: 0 });
+        mockGetGameDetails.mockResolvedValue(details);
+        const load = () => loadOnlineReview(game, undefined, 'timeout');
+        const review = await load();
+        expect(review.moves).toHaveLength(0);
+        expect(review.boardAt(0)?.type).toBe(boardType);
+        expect(review.boardAt(1)).toBeNull();
+        expect(review.clockEnding).toEqual({ expiredSeat: 1, winner: 2 });
+
+        await expect(loadOnlineReview({ ...game, currentPlayer: 2 })).rejects.toThrow();
+        await expect(loadOnlineReview({ ...game, gameStatus: 'active' })).rejects.toThrow();
+        mockGetGameDetails.mockResolvedValueOnce({ ...details, status: 'active' });
+        await expect(load()).rejects.toThrow();
+        mockGetGameDetails.mockResolvedValueOnce({ ...details, moveCount: 1 });
+        await expect(load()).rejects.toThrow();
+        mockGetGameHistory.mockResolvedValueOnce({
+          gameId: game.id,
+          moves: [],
+          totalMoves: 0,
+          result: { winner: 2, reason: 'resignation' },
+        });
+        await expect(loadOnlineReview(game)).rejects.toThrow();
+      }
+    );
+
+    it('identifies the hosted clock after a placement and rejects a win by the expired seat', async () => {
+      const { state, load } = await fixture();
+      state.currentPlayer = 1;
+      state.winner = 2;
+      const history = {
+        gameId: state.id,
+        moves: [createMove()],
+        totalMoves: 1,
+        result: { winner: 2, reason: 'timeout' as const },
+      };
+      mockGetGameHistory.mockResolvedValue(history);
+      const review = await load();
+      expect(review.moves).toHaveLength(1);
+      expect(review.clockEnding).toEqual({ expiredSeat: 1, winner: 2 });
+      state.winner = 1;
+      mockGetGameHistory.mockResolvedValue({
+        ...history,
+        result: { winner: 1, reason: 'timeout' },
+      });
+      await expect(load()).rejects.toThrow(/clock/i);
+    });
+
+    it('checks the winning seat in an older three-player game without recorded departures', async () => {
+      const { state, load } = await fixture();
+      const { createTestPlayer } = await import('../../utils/fixtures');
+      state.players.push(createTestPlayer(3));
+      state.maxPlayers = 3;
+      state.currentPlayer = 1;
+      const details = createGameDetails({ maxPlayers: 3, moveCount: 1 });
+      details.players.push({ id: 'player-3', username: 'Three', rating: 1500 });
+      mockGetGameDetails.mockResolvedValue(details);
+      const savedWinner = (winner: number) => {
+        state.winner = winner;
+        mockGetGameHistory.mockResolvedValue({
+          gameId: state.id,
+          moves: [createMove()],
+          totalMoves: 1,
+          result: { winner, reason: 'timeout' },
+        });
+      };
+      savedWinner(3);
+      await expect(load()).rejects.toThrow(/clock/i);
+      savedWinner(2);
+      expect((await load()).clockEnding).toEqual({ expiredSeat: 1, winner: 2 });
+    });
+
+    it.each(['computer', 'live board', 'unfinished record'])(
+      'rejects a hosted timeout after placement with a conflicting %s',
+      async (conflict) => {
+        const { state, load } = await fixture();
+        state.currentPlayer = 1;
+        state.winner = 2;
+        if (conflict === 'computer') state.players[0].type = 'ai';
+        if (conflict === 'live board') state.gameStatus = 'active';
+        if (conflict === 'unfinished record') {
+          mockGetGameDetails.mockResolvedValue(
+            createGameDetails({ status: 'active', moveCount: 1 })
+          );
+        }
+        mockGetGameHistory.mockResolvedValue({
+          gameId: state.id,
+          moves: [createMove()],
+          totalMoves: 1,
+          result: { winner: 2, reason: 'timeout' },
+        });
+        await expect(load()).rejects.toThrow();
+      }
+    );
+
+    it('does not repeat recorded departures as a timeout for the surviving seat', async () => {
+      const { ClientSandboxEngine } =
+        await import('../../../src/client/sandbox/ClientSandboxEngine');
+      const { loadOnlineReview } = await import('../../../src/client/services/gameReview');
+      const engine = new ClientSandboxEngine({
+        config: { boardType: 'square8', numPlayers: 3, playerKinds: ['human', 'human', 'human'] },
+        interactionHandler: { requestChoice: jest.fn() },
+      });
+      expect(engine.forfeitOnTime(1)).toBe(true);
+      expect(engine.forfeitOnTime(2)).toBe(true);
+      const game = engine.getGameState();
+      const moves = game.moveHistory.map((move) =>
+        createMove({
+          playerId: game.players[move.player - 1].id,
+          moveNumber: move.moveNumber,
+          moveType: move.type,
+          moveData: { ...move },
+        })
+      );
+      mockGetGameHistory.mockResolvedValue({
+        gameId: game.id,
+        moves,
+        totalMoves: moves.length,
+        rulesOptions: { departureProtocol: 'play-on-v1' },
+        result: { winner: 3, reason: 'timeout' },
+      });
+      mockGetGameDetails.mockResolvedValue(
+        createGameDetails({
+          id: game.id,
+          maxPlayers: 3,
+          moveCount: moves.length,
+          players: game.players.map(({ id, username }) => ({ id, username, rating: 1500 })),
+        })
+      );
+      const review = await loadOnlineReview(game, undefined, 'timeout');
+      expect(review.moves.map((move) => move.type)).toEqual(['timeout', 'timeout']);
+      expect(review.clockEnding).toBeUndefined();
+      await expect(loadOnlineReview({ ...game, rulesOptions: {} })).rejects.toThrow(/clock/i);
+    });
+
     it('checks how the room ended even when the board, moves and winner agree', async () => {
       const { state } = await fixture();
       const { loadOnlineReview } = await import('../../../src/client/services/gameReview');

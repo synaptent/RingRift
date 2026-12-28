@@ -24,7 +24,7 @@
 import { scenarioPositionError } from '../sandbox/scenarioValidation';
 import { prepareRecordedPlayback } from '../sandbox/recordedPlayback';
 import { RecordingError } from '../../shared/replay/recordedActions';
-import { loadSandboxReview } from '../services/gameReview';
+import { canOfferReview, loadSandboxReview } from '../services/gameReview';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
@@ -2814,7 +2814,7 @@ export const SandboxGameHost: React.FC = () => {
           key={sandboxGameState.id}
           viewModel={sandboxVictoryViewModel}
           onReview={
-            sandboxEngine && sandboxGameState.moveHistory.length
+            sandboxEngine && canOfferReview(sandboxGameState, sandboxVictoryResult)
               ? () =>
                   loadSandboxReview(
                     sandboxGameState,

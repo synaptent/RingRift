@@ -237,6 +237,60 @@ it('answers a refreshed line prompt only on the replacement socket after Retry',
   expect(screen.queryByRole('option')).not.toBeInTheDocument();
 });
 
+it('reviews a hosted opening timeout only after the final board and an explicit click', async () => {
+  const { game, socket, gameId } = openReturningGame();
+  const timestamp = new Date().toISOString();
+  const result = { winner: 2, reason: 'timeout' as const };
+  const history = jest.spyOn(gameApi, 'getGameHistory').mockResolvedValue({
+    gameId,
+    moves: [],
+    totalMoves: 0,
+    result,
+  });
+  jest.spyOn(gameApi, 'getGameDetails').mockResolvedValue({
+    id: gameId,
+    status: 'completed',
+    boardType: game.boardType,
+    maxPlayers: game.players.length,
+    isRated: false,
+    allowSpectators: true,
+    players: game.players.map(({ id, username }) => ({ id, username, rating: 1500 })),
+    winner: null,
+    moveCount: 0,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    startedAt: timestamp,
+    endedAt: timestamp,
+  });
+  act(() => {
+    const finalScore = { ringsEliminated: {}, territorySpaces: {}, ringsRemaining: {} };
+    socket.emit('game_over', {
+      type: 'game_over',
+      data: { gameId, gameResult: { ...result, finalScore } },
+      timestamp,
+    });
+  });
+  const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 });
+  expect(within(dialog).queryByRole('button', { name: 'Review game' })).toBeNull();
+  act(() => {
+    const gameState = {
+      ...game,
+      currentPlayer: 1,
+      winner: 2,
+      gameStatus: 'completed',
+      currentPhase: 'game_over',
+      board: serializeBoardState(game.board),
+    };
+    socket.emit('game_state', { type: 'game_update', data: { gameId, gameState }, timestamp });
+  });
+  expect(history).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Review game' }));
+  expect(await screen.findByTestId('review-step')).toHaveTextContent(
+    'Player 1 ran out of time before the first move. Player 2 won.'
+  );
+  expect(history).toHaveBeenCalledTimes(1);
+});
+
 function reviewRoom() {
   const { gameId, socket } = openReturningGame();
   const game = createTestGameState({ id: gameId, numPlayers: 3, currentPlayer: 2 });
