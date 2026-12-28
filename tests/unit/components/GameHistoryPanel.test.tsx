@@ -670,6 +670,13 @@ describe('GameHistoryPanel', () => {
         expect(screen.queryByText(/Won by player /)).not.toBeInTheDocument();
         expect(beforeReplay).toBeNull();
         expect(screen.getByText('Result: Unconfirmed')).toBeVisible();
+        // The remaining move rows expand details only. A legal prefix must
+        // not unlock playback or confirm the rejected final result.
+        expect(screen.queryByTestId('move-history')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByText('1.'));
+        expect(screen.getByText(/Replay unavailable/)).toBeVisible();
+        expect(screen.getByText('Result: Unconfirmed')).toBeVisible();
+        expect(screen.queryByText(/Won by player /)).not.toBeInTheDocument();
         fireEvent.click(open);
         expect(screen.queryByText(/Won by player /)).not.toBeInTheDocument();
         expect(screen.getByText('Result: Unconfirmed')).toBeVisible();
