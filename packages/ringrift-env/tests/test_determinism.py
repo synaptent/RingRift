@@ -25,11 +25,17 @@ def test_same_seed_same_trajectory():
 
 def test_env_import_is_torch_free():
     """The core environment must not require torch (see package README)."""
+    import subprocess
     import sys
 
-    heavy = [m for m in ("torch", "torchvision") if m in sys.modules]
-    # If the test session itself imported torch elsewhere this is
-    # inconclusive rather than failing — but in the package's own test
-    # run it guards the lightweight-install contract.
-    if not heavy:
-        assert True
+    # Simulate a rules-only user even if pytest itself has torch installed.
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            "import sys; sys.modules['torch'] = sys.modules['torchvision'] = None; "
+            "from ringrift_env import RingRiftAECEnv; RingRiftAECEnv().reset(seed=42)",
+        ],
+        check=True,
+    )

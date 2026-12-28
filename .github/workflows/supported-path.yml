@@ -17,6 +17,9 @@ on:
       - 'docs/REPOSITORY_MAP.md'
       - 'docs/INDEX.md'
       - 'docs/start-here/**'
+      - 'packages/ringrift-env/**'
+      - 'ai-service/app/training/env.py'
+      - 'ai-service/app/training/env_mixins/**'
       - 'docs/data/results_snapshot.json'
       - 'docs/data/results_evidence_manifest.json'
       - 'docs/data/reviewer_surface_manifest.json'
@@ -115,6 +118,26 @@ jobs:
         with:
           python-version: '3.11'
           extra-index-url: ''
+
+      - name: Verify the standalone ringrift-env install on package changes
+        shell: bash
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- packages/ringrift-env .github/workflows/supported-path.yml \
+              ai-service/app/training/env.py ai-service/app/training/env_mixins; then
+            echo "No environment package or workflow changes."
+            exit 0
+          fi
+          python -m venv "$RUNNER_TEMP/ringrift-env"
+          py="$RUNNER_TEMP/ringrift-env/bin/python"
+          "$py" -I -m pip install -e packages/ringrift-env
+          "$py" -I - <<'PY'
+          from importlib.util import find_spec
+          from ringrift_env import RingRiftAECEnv
+          assert find_spec("torch") is None and find_spec("torchvision") is None
+          RingRiftAECEnv().reset(seed=42)
+          PY
+          "$py" -I -m pip install -e 'packages/ringrift-env[test]'
+          "$py" -I -m pytest -v packages/ringrift-env/tests
 
       - name: Check code health against the first parent
         run: |

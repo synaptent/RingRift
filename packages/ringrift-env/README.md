@@ -72,7 +72,11 @@ print(env.infos)     # winner, victory_reason, move_count
   chosen by the tie-break ladder (RR-CANON-R173), and is scored like any other win.
 - **Termination vs truncation**: rules-engine game end (ring elimination,
   territory control, last-player-standing, structural stalemate) sets
-  `terminations`; hitting `max_moves` sets `truncations`.
+  `terminations`. Omit `max_moves` for a full game. An explicit cap counts
+  engine moves, including automatic phase records, not just calls to `step`.
+  The engine finishes the current step's bookkeeping before checking the cap,
+  so the reported move count can exceed it. A cutoff without a game result
+  sets `truncations`, not a win or draw.
 - **Determinism**: identical seeds + identical policies ⇒ identical
   trajectories. The engine has no internal randomness.
 - **Action indices**: indices below `canonical_action_space_size` are

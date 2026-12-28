@@ -127,6 +127,8 @@ class RingRiftAECEnv:
                 board_type=board_type,
                 num_players=num_players,
                 max_moves=max_moves,
+                # In this API an explicit cap requests a partial rollout, not a full game.
+                allow_early_cutoff=max_moves is not None,
             )
         )
         self.rng: np.random.Generator = np.random.default_rng()
