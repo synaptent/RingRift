@@ -7,6 +7,9 @@ Import directly from app.core.zobrist:
 
 Scheduled for removal: Q2 2026
 """
+
+raise ImportError("Archived RingRift module. Use app.core.zobrist instead.")
+
 import warnings
 
 # Issue deprecation warning on import

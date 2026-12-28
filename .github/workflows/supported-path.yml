@@ -60,6 +60,8 @@ on:
       - 'tests/unit/verifySearchPair.test.ts'
       - 'tests/fixtures/search-qualification/pairs/**'
       - 'ai-service/scripts/minimal_alphazero_loop.py'
+      - 'ai-service/scripts/audit_import_graph.py'
+      - 'ai-service/archive/retired_app/**'
       - 'ai-service/scripts/check_python_dependency_audit.py'
       - 'ai-service/scripts/deploy_minimal_loops.sh'
       - 'ai-service/scripts/fleet_health_check.py'
@@ -117,6 +119,17 @@ jobs:
         run: |
           python -m pytest -q tests/scripts/test_code_health.py
           npm run quality:check -- --base HEAD^1
+
+      - name: Report AI import candidates when the package changes
+        shell: bash
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- ai-service/app ai-service/archive/retired_app ai-service/scripts/audit_import_graph.py; then
+            echo "No package changes; skipping the import report."
+            exit 0
+          fi
+          # Include nested imports. Only report inbound edges, not cycles or a dead-code count.
+          python ai-service/scripts/audit_import_graph.py --report zero-inbound --include-local-imports --max-depth 0 --json |
+            jq -r '"Zero inbound (including entry points): \(.summary.zero_inbound_count)", .zero_inbound[].module'
 
       - name: Run supported path checks
         run: npm run test:fast

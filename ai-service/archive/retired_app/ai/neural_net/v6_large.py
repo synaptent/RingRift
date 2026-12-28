@@ -17,6 +17,8 @@ Migration:
 This redirect module will be removed in Q2 2026.
 """
 
+raise ImportError("Archived RingRift module. Use app.ai.neural_net.v5_heavy_large instead.")
+
 import warnings
 
 warnings.warn(

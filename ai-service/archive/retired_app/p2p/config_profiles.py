@@ -31,6 +31,8 @@ Expected impact: Simpler configuration, fewer misconfigurations.
 
 from __future__ import annotations
 
+raise ImportError("Archived RingRift module. See docs/architecture/APP_IMPORT_AUDIT.md.")
+
 import os
 from dataclasses import dataclass
 from enum import Enum

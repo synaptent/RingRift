@@ -30,6 +30,8 @@ January 2026: Created to consolidate 17+ duplicated board type parsing patterns.
 
 from __future__ import annotations
 
+raise ImportError("Archived RingRift module. See docs/architecture/APP_IMPORT_AUDIT.md.")
+
 import re
 from typing import NamedTuple
 

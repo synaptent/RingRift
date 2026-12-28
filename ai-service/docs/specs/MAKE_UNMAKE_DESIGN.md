@@ -1047,7 +1047,7 @@ The pattern is now enabled by default via `AIConfig.use_incremental_search`.
 - [`ai-service/app/game_engine/__init__.py`](../../app/game_engine/__init__.py) - Current apply_move implementation
 - [`ai-service/app/ai/minimax_ai.py`](../../app/ai/minimax_ai.py) - Primary consumer (lines 137-141 bottleneck)
 - [`ai-service/app/ai/mcts_ai.py`](../../app/ai/mcts_ai.py) - Secondary consumer
-- [`ai-service/app/ai/zobrist.py`](../../app/ai/zobrist.py) - Zobrist hash implementation
+- [`ai-service/app/core/zobrist.py`](../../app/core/zobrist.py) - Zobrist hash implementation
 - [`ai-service/AI_IMPROVEMENT_PLAN.md`](../../AI_IMPROVEMENT_PLAN.md) - Overall AI improvement roadmap
 - [`ai-service/scripts/benchmark_make_unmake.py`](../../scripts/benchmark_make_unmake.py) - Benchmark script
 - [`ai-service/tests/test_benchmark_make_unmake.py`](../../tests/test_benchmark_make_unmake.py) - Benchmark tests

@@ -8,6 +8,9 @@ Mar 24, 2026: Created after discovering 10/12 canonical models were near-random
 despite 171 training iterations. A simple "beats random" contract would have
 caught this within 1 hour.
 """
+
+raise ImportError("Archived RingRift module. See docs/architecture/APP_IMPORT_AUDIT.md.")
+
 import logging
 import os
 import time

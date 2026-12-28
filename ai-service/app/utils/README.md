@@ -21,7 +21,6 @@ Reusable utility modules for the RingRift AI service. This package provides foun
    - [LoggingUtils](#loggingutils)
 5. [Rate Limiting](#rate-limiting)
    - [RateLimit](#ratelimit)
-   - [LoadThrottle](#loadthrottle)
 6. [Other Utilities](#other-utilities)
 7. [Configuration](#configuration)
 8. [Usage Examples](#usage-examples)
@@ -50,9 +49,9 @@ The utils package provides cross-cutting utilities used throughout the AI servic
 │   └──────────────┘  └──────────────┘  └──────────────┘             │
 │                                                                     │
 │   ┌──────────────┐  ┌──────────────┐  ┌──────────────┐             │
-│   │  RateLimit   │  │ LoadThrottle │  │ FileUtils    │             │
+│   │  RateLimit   │  │   JSONUtils  │  │ FileUtils    │             │
 │   │              │  │              │  │              │             │
-│   │ API limits   │  │ CPU throttle │  │ Safe I/O     │             │
+│   │ API limits   │  │ JSON helpers │  │ Safe I/O     │             │
 │   └──────────────┘  └──────────────┘  └──────────────┘             │
 │                                                                     │
 └─────────────────────────────────────────────────────────────────────┘
@@ -602,33 +601,6 @@ async def api_call(endpoint: str):
     ...
 ```
 
-### LoadThrottle
-
-CPU load-based throttling for batch operations.
-
-**File**: `load_throttle.py` (~250 lines)
-
-```python
-from app.utils.load_throttle import (
-    LoadThrottle,
-    throttle_if_busy,
-)
-```
-
-#### Usage
-
-```python
-from app.utils.load_throttle import LoadThrottle
-
-# Create throttle (max 80% CPU)
-throttle = LoadThrottle(max_cpu_percent=80)
-
-# In processing loop
-for item in items:
-    throttle.wait_if_busy()  # Sleeps if CPU too high
-    process(item)
-```
-
 ---
 
 ## Other Utilities
@@ -906,7 +878,6 @@ for db_info in dbs:
 | `rate_limit.py`        | 300   | Rate limiting                |
 | `optional_imports.py`  | 300   | Optional dependencies        |
 | `canonical_naming.py`  | 250   | Board type naming            |
-| `load_throttle.py`     | 250   | CPU throttling               |
 | `assertions.py`        | 250   | Runtime assertions           |
 | `result.py`            | 250   | Result type                  |
 | `secrets.py`           | 250   | Secrets handling             |

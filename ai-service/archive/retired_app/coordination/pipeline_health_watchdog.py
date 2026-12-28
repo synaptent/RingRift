@@ -9,6 +9,9 @@ Mar 24, 2026: Created to detect "pipeline cycling garbage" — the state where
 selfplay/training runs continuously but produces no quality improvement. The
 Feb-Mar 2026 regression ran 171 iterations without detection.
 """
+
+raise ImportError("Archived RingRift module. See docs/architecture/APP_IMPORT_AUDIT.md.")
+
 import logging
 import time
 from typing import Optional
