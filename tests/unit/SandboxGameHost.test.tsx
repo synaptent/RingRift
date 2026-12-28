@@ -311,6 +311,13 @@ describe('SandboxGameHost', () => {
       expect(screen.queryByRole('button', { name: 'Review game' })).toBeNull();
     });
 
+    it('requires the departure moves when a multiplayer game records timeouts', () => {
+      finishGame(['human', 'human', 'human'], 3, 3, 'timeout', undefined, {
+        departureProtocol: 'play-on-v1',
+      });
+      expect(screen.queryByRole('button', { name: 'Review game' })).toBeNull();
+    });
+
     describe('preset links from a finished game', () => {
       function openPreset(preset: string) {
         const previous = finishGame(['human', 'ai'], 1, 1);

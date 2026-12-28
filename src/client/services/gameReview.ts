@@ -26,6 +26,14 @@ export interface GameReview {
   source?: NotationSource;
 }
 
+/** An opening timeout can leave a finished game with no actions to step through. */
+export function canOfferReview(
+  game: GameState,
+  result?: Pick<GameResult, 'reason'> | null
+): boolean {
+  return game.moveHistory.length > 0 || (result?.reason === 'timeout' && !recordsDepartures(game));
+}
+
 // With recorded departures the last action already describes the clock and
 // the turn may have advanced. Otherwise the human to move ran out of time.
 function reviewClock(game: GameState, winner: number | undefined): GameReview['clockEnding'] {
