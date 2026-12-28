@@ -138,6 +138,12 @@ def is_production(path: Path) -> bool:
     return not any(path.is_relative_to(prefix) for prefix in canonical_roots)
 
 
+def production_lines(path: Path, lines: list[str]) -> int | None:
+    if not is_production(path) or any(GENERATED_HEADER.search(line) for line in lines[:5]):
+        return None
+    return len(lines)
+
+
 def measure(root: Path, paths: list[Path]) -> dict:
     markers = []
     sizes = []
@@ -147,8 +153,9 @@ def measure(root: Path, paths: list[Path]) -> dict:
             continue
         lines = (root / path).read_text(encoding="utf-8").splitlines()
         if not test:
-            if not any(GENERATED_HEADER.search(line) for line in lines[:5]):
-                sizes.append({"path": path.as_posix(), "lines": len(lines)})
+            size = production_lines(path, lines)
+            if size is not None:
+                sizes.append({"path": path.as_posix(), "lines": size})
             continue
         pattern = PY_MARKER if path.suffix == ".py" else JS_MARKER
         for number, line in enumerate(lines, start=1):
