@@ -26,8 +26,9 @@ from collections import Counter
 from app.ai import fast_turn_search as fts
 from app.ai.turn_tactics import _moves_for
 from app.game_engine import GameEngine
-from app.models import BoardType, GamePhase, GameState, GameStatus, MoveType
+from app.models import BoardType, GamePhase, GameState, GameStatus, MoveType, TurnPoints
 from app.rules.lps_counts import LpsCount
+from app.rules.multiplier_scoring import points_of, won_by_rings
 
 _HISTORY_FIELDS = ("last_type", "last_player", "streak_player", "streak_recovery", "streak_change",
                    "last_actor", "pending_region", "must_move", "chain_at")
@@ -54,6 +55,7 @@ def engine_view(state: GameState) -> dict:
                 state.lps_consecutive_exclusive_player),
         "lps counts": fts.lps_counts(state),
         "evidence": [tuple(r) for r in state.turn_evidence or []],
+        "points": (points_of(state), state.turn_points.rings_at_turn_start if state.turn_points else 0),
     }
     if not done:
         chain = state.chain_capture_state
@@ -87,6 +89,7 @@ def core_view(kind: BoardType, s: fts.RtState) -> dict:
         "lps counts": [(c.seat, tuple((p, bool(real)) for p, real in c.turns[:c.n]), c.rounds, c.player or None,
                         bool(c.spent)) for c in s.lps[:s.n_lps]],
         "evidence": [tuple(s.rows[i]) for i in range(s.n_rows)],
+        "points": (tuple(s.points), s.ring_start),
     }
     if not s.completed:
         view["must"] = keys[s.must_move] if s.must_move >= 0 else None
@@ -118,9 +121,8 @@ def core_details(move: fts.RtMove) -> tuple:
 
 
 def how_it_ended(before: GameState, after: GameState) -> str:
-    w = after.players[after.winner - 1]
-    if w.eliminated_rings >= after.victory_threshold:
-        return "elimination"
+    if won_by_rings(after, after.winner):
+        return "points" if after.turn_points else "elimination"
     from app.rules.core import get_state_territory_victory_minimum
 
     land = Counter(after.board.collapsed_spaces.values())
@@ -294,14 +296,26 @@ class Comparison:
 
 # ------------------------------------------------------------------ positions
 
-def start(board: BoardType, rng: random.Random | None = None, explicit: bool = False) -> GameState:
-    """An opening position. With ``rng``, sometimes a short game that reaches endings sooner."""
+def start(board: BoardType, rng: random.Random | None = None, explicit: bool = False, points: bool = False) -> GameState:
+    """An opening position. With ``rng``, sometimes a short game that reaches endings sooner.
+
+    ``points``: multiplier scoring, and by chance the claim rule and other ring counts.
+    """
     from app.training.initial_state import create_initial_state
 
     state = create_initial_state(board, 2)
     options = {"swapRuleEnabled": False}
     if explicit:
         options.update(turnProtocol="explicit-v2", lpsRoundsRequired=state.lps_rounds_required)
+    if points:
+        chance = rng or random.Random(0)
+        options.update(scoring="multiplier", pointsTarget=chance.choice([6, 12, 36, 48]))
+        if chance.random() < 0.6:
+            options["territoryClaim"] = "keep-a-stack"
+        if chance.random() < 0.5:
+            options["ringsPerPlayer"] = 24
+            for player in state.players:
+                player.rings_in_hand = 24
     state.rules_options = options
     if rng is not None and rng.random() < 0.6:
         hands = rng.choice([(2, 2), (3, 3), (4, 4), (6, 6), (2, 6), (6, 2), (1, 4), (9, 9)])
@@ -313,11 +327,11 @@ def start(board: BoardType, rng: random.Random | None = None, explicit: bool = F
     return state
 
 
-def random_board(board: BoardType, rng: random.Random, explicit: bool = False) -> GameState:
+def random_board(board: BoardType, rng: random.Random, explicit: bool = False, points: bool = False) -> GameState:
     """A made-up position, not necessarily reachable, aimed at the rules random play rarely meets."""
     from app.models import ChainCaptureState, MarkerInfo, Move, Position, RingStack
 
-    state = start(board, None, explicit)
+    state = start(board, rng if points else None, explicit, points)
     cells = [Position(x=x, y=y, z=z) for x, y, z in fts._BOARDS[board][2]]
     at = {(p.x, p.y): p for p in cells}
     aim = rng.choice(["any", "recovery", "lines", "bare", "stuck", "territory", "last player", "tie"])
@@ -455,6 +469,12 @@ def random_board(board: BoardType, rng: random.Random, explicit: bool = False) -
         state.lps_exclusive_player_for_completed_round = rng.choice([None, 1, 2])
     state.victory_threshold = rng.choice([4, 6, 18, 40])
     state.territory_victory_minimum = rng.choice([None, 20, 60])
+    if points and rng.random() < 0.9:  # without them the engine starts from none
+        out = next(p.eliminated_rings for p in state.players if p.player_number == mover)
+        state.turn_points = TurnPoints(
+            points=tuple(rng.randrange(state.rules_options["pointsTarget"]) for _ in state.players),
+            ringsAtTurnStart=0 if phase == GamePhase.RING_PLACEMENT and out == 0 else rng.randint(0, out),
+        )
     state.zobrist_hash = None
     # Through JSON, as the service receives it.
     return GameState.model_validate(state.model_dump(mode="json", by_alias=True))
@@ -551,6 +571,7 @@ def main() -> None:
     parser.add_argument("--node-limit", type=int, default=20000)
     parser.add_argument("--ordered", action="store_true")
     parser.add_argument("--explicit", action="store_true")
+    parser.add_argument("--points", action="store_true", help="multiplier scoring and the claim rule")
     parser.add_argument("--library", default=str(fts.LIBRARY))
     parser.add_argument("--out")
     args = parser.parse_args()
@@ -561,12 +582,12 @@ def main() -> None:
         for seed in args.seeds:
             rng = random.Random(f"{args.board}-{seed}")
             compare.count["games"] += 1
-            play(compare, start(BoardType(args.board), rng, args.explicit), rng, args.limit, args.steps)
+            play(compare, start(BoardType(args.board), rng, args.explicit, args.points), rng, args.limit, args.steps)
     elif args.mode == "boards":
         for seed in args.seeds:
             rng = random.Random(f"{args.board}-board-{seed}-{args.explicit}")
             compare.count["made-up positions"] += 1
-            play(compare, random_board(BoardType(args.board), rng, args.explicit), rng, args.limit, min(args.steps, 30))
+            play(compare, random_board(BoardType(args.board), rng, args.explicit, args.points), rng, args.limit, min(args.steps, 30))
     else:
         with open(args.path) as lines:
             for i, text in enumerate(lines):

@@ -25,6 +25,7 @@ from typing import Any
 from .inference_evidence import checked_values, record_fallback, record_no_search
 from .legal_priors import project_policy, uniform_prior
 from ..models import AIConfig, BoardType, GamePhase, GameState, Move, MoveType
+from ..rules.multiplier_scoring import uses_multiplier_scoring
 from ..rules.mutable_state import MutableGameState
 from ..utils.memory_config import MemoryConfig
 from .base import BaseAI
@@ -1819,7 +1820,7 @@ class DescentAI(BaseAI):
             for pid, ps in state.players.items()
             if pid != self.player_number
         ]
-        if num_players <= 2:
+        if num_players <= 2 and not uses_multiplier_scoring(state):
             opp_elim = sum(opp_elims)
             return (my_elim - opp_elim) * 0.05
         else:
@@ -1890,7 +1891,7 @@ class DescentAI(BaseAI):
 
         if not self.neural_net:
             # Try GPU batch heuristic if available
-            if self.gpu_heuristic is not None and len(game_states) >= 4:
+            if self.gpu_heuristic is not None and len(game_states) >= 4 and not uses_multiplier_scoring(game_states[0]):
                 try:
                     return self._gpu_batch_heuristic_eval(game_states)
                 except (RuntimeError, ValueError, AttributeError):
@@ -2193,6 +2194,11 @@ class DescentAI(BaseAI):
                 logger.debug("Heuristic evaluation failed, using simple fallback: %s", e)
 
         # Simple material difference fallback
+        if uses_multiplier_scoring(game_state):
+            others = [p.player_number for p in game_state.players if p.player_number != self.player_number]
+            return victory_progress_for_player(game_state, self.player_number) - max(
+                (victory_progress_for_player(game_state, pid) for pid in others), default=0.0
+            )
         my_elim = game_state.board.eliminated_rings.get(
             str(self.player_number),
             0,

@@ -19,6 +19,7 @@ from app.rules.core import (
     get_territory_victory_threshold,
     get_victory_threshold,
 )
+from app.rules.multiplier_scoring import points_now, points_target, uses_multiplier_scoring
 
 
 def _is_positive_int(val: Any) -> bool:
@@ -144,7 +145,8 @@ def victory_progress_for_player(state: Any, player_number: int) -> float:
     """Estimate how close a player is to winning by any canonical path.
 
     We treat "victory progress" as the maximum of:
-      - ring-elimination progress (eliminated_rings / victory_threshold)
+      - ring-elimination progress (eliminated_rings / victory_threshold, or with
+        multiplier scoring points / target)
       - territory-control progress (spaces held / spaces needed to win; with 3 or 4
         players see _multiplayer_territory)
       - LPS proximity (exclusive-action streak nearing 3 consecutive rounds)
@@ -204,6 +206,8 @@ def _victory_progress(state: Any, player_number: int, *, half_board_goal: bool =
         )
 
     elim_progress = float(eliminated) / float(victory_threshold)
+    if uses_multiplier_scoring(state):
+        elim_progress = points_now(state, player_number) / points_target(state)
     terr_progress = float(territory) / float(territory_threshold)
     # Clamp for safety (synthetic states / legacy data can exceed thresholds).
     elim_progress = max(0.0, min(1.0, elim_progress))

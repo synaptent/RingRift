@@ -5,6 +5,7 @@ Mirrors src/shared/engine/core.ts
 from __future__ import annotations
 
 
+from collections import Counter
 from collections.abc import Sequence
 from typing import NamedTuple, Protocol
 
@@ -240,6 +241,26 @@ def get_state_territory_victory_minimum(state) -> int:
     # taking the smaller keeps deliberately lowered thresholds (custom or test
     # states) and fixes 3-4 player games.
     return min(derived, legacy) if isinstance(legacy, int) else derived
+
+
+def territory_winner(state: GameState) -> int | None:
+    """The player who wins by territory (RR-CANON-R062-v2): the minimum, and more than all others together.
+
+    A seat that left cannot win, but its territory still counts against the others.
+    """
+    from app.rules.recorded_departure import departed_seats
+
+    minimum = get_state_territory_victory_minimum(state)
+    if len(state.board.collapsed_spaces) < minimum:
+        return None
+    counts = Counter(state.board.collapsed_spaces.values())
+    departures = departed_seats(state)
+    for player in state.players:
+        own = counts[player.player_number]
+        others = sum(counts[p.player_number] for p in state.players) - own
+        if player.player_number not in departures and own >= minimum and own > others:
+            return player.player_number
+    return None
 
 
 def get_territory_victory_threshold(board_type: BoardType) -> int:
@@ -561,6 +582,10 @@ def legacy_game_fingerprint(state: GameState) -> str:
         left = [f"{m.player}-{m.type.value}" for m in state.move_history if m.type.value in ("resign", "timeout")]
         if left:
             meta += ":left:" + ",".join(left)
+    scoring = (getattr(state, "rules_options", None) or {}).get("scoring")
+    if scoring and state.turn_points:
+        points = ",".join(map(str, state.turn_points.points))
+        meta += f":{scoring}:{points}:{state.turn_points.rings_at_turn_start}"
 
     return "#".join(
         [

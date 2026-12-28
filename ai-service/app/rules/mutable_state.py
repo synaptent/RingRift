@@ -21,6 +21,7 @@ from __future__ import annotations
 
 
 import logging
+import math
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -46,8 +47,10 @@ from app.models import (
     RingStack,
     Territory,
     TimeControl,
+    TurnPoints,
 )
 from app.rules.core import get_effective_line_length
+from app.rules.multiplier_scoring import points_target, uses_multiplier_scoring
 from app.rules.recorded_departure import departed_seats
 
 # =============================================================================
@@ -283,6 +286,7 @@ class MoveUndo:
     prev_player: int = 0
     prev_chain_capture_state: ChainCaptureState | None = None
     prev_pending_line_reward_elimination: bool = False
+    prev_turn_points: TurnPoints | None = None
     prev_must_move_from_stack_key: str | None = None
     prev_game_status: GameStatus | None = None
     prev_winner: int | None = None
@@ -446,6 +450,7 @@ class MutableGameState:
         self._chain_capture_state: ChainCaptureState | None = None
         self._pending_line_reward_elimination = False
         self._rules_options: dict[str, object] | None = None
+        self._turn_points: TurnPoints | None = None  # replaced on change, never edited in place
         self._departed: frozenset[int] = frozenset()  # seats that left cannot win (R185)
         self._must_move_from_stack_key: str | None = None
 
@@ -522,6 +527,7 @@ class MutableGameState:
         mutable._chain_capture_state = state.chain_capture_state
         mutable._pending_line_reward_elimination = state.pending_line_reward_elimination
         mutable._rules_options = None if state.rules_options is None else dict(state.rules_options)
+        mutable._turn_points = state.turn_points
         mutable._departed = frozenset(departed_seats(state))
         mutable._must_move_from_stack_key = state.must_move_from_stack_key
 
@@ -603,6 +609,7 @@ class MutableGameState:
         clone._chain_capture_state = self._chain_capture_state
         clone._pending_line_reward_elimination = self._pending_line_reward_elimination
         clone._rules_options = None if self._rules_options is None else dict(self._rules_options)
+        clone._turn_points = self._turn_points
         clone._departed = self._departed
         clone._must_move_from_stack_key = self._must_move_from_stack_key
 
@@ -717,6 +724,7 @@ class MutableGameState:
             chainCaptureState=self._chain_capture_state,
             pendingLineRewardElimination=self._pending_line_reward_elimination,
             rulesOptions=self._rules_options,
+            turnPoints=self._turn_points,
             mustMoveFromStackKey=self._must_move_from_stack_key,
             zobristHash=self._zobrist_hash,
             lpsRoundIndex=self._lps_round_index,
@@ -824,6 +832,16 @@ class MutableGameState:
     def chain_capture_state(self) -> ChainCaptureState | None:
         """Current chain capture state."""
         return self._chain_capture_state
+
+    @property
+    def rules_options(self) -> dict[str, object] | None:
+        """Options of this game, if any."""
+        return self._rules_options
+
+    @property
+    def turn_points(self) -> TurnPoints | None:
+        """Points with multiplier scoring."""
+        return self._turn_points
 
     @property
     def must_move_from_stack_key(self) -> str | None:
@@ -964,6 +982,7 @@ class MutableGameState:
         undo.prev_player = self._active_player
         undo.prev_chain_capture_state = self._chain_capture_state
         undo.prev_pending_line_reward_elimination = self._pending_line_reward_elimination
+        undo.prev_turn_points = self._turn_points
         undo.prev_must_move_from_stack_key = self._must_move_from_stack_key
         undo.prev_total_rings_eliminated = self._total_rings_eliminated
         undo.prev_game_status = self._game_status
@@ -991,6 +1010,11 @@ class MutableGameState:
         phase_hash = self._zobrist.get_phase_hash(self._phase.value)
         self._zobrist_hash ^= player_hash
         self._zobrist_hash ^= phase_hash
+
+        if self._turn_points is None and uses_multiplier_scoring(self):
+            self._turn_points = TurnPoints(
+                points=(0,) * len(self._players), ringsAtTurnStart=self._players[move.player].eliminated_rings
+            )
 
         # Dispatch to move-type-specific handler
         if move.type == MoveType.PLACE_RING:
@@ -1048,6 +1072,8 @@ class MutableGameState:
 
         # Update phase (simplified for search)
         self._update_phase_for_search(move)
+        if self._turn_points is not None:
+            self._score_move(move)
 
         # Add new phase/player to hash
         player_hash = self._zobrist.get_player_hash(self._active_player)
@@ -1114,6 +1140,7 @@ class MutableGameState:
         self._active_player = undo.prev_player
         self._chain_capture_state = undo.prev_chain_capture_state
         self._pending_line_reward_elimination = undo.prev_pending_line_reward_elimination
+        self._turn_points = undo.prev_turn_points
         self._must_move_from_stack_key = undo.prev_must_move_from_stack_key
         self._game_status = undo.prev_game_status or GameStatus.ACTIVE
         self._winner = undo.prev_winner
@@ -1519,6 +1546,28 @@ class MutableGameState:
             # Skip recovery preserves buried rings, ends turn (per RR-CANON-R115)
             self._end_turn_for_search()
 
+    def _score_move(self, move: Move) -> None:
+        """Points of a finished turn, as in ``app.rules.multiplier_scoring.score_move``."""
+        if (
+            self._game_status == GameStatus.ACTIVE
+            and self._active_player == move.player
+            and self._phase != GamePhase.RING_PLACEMENT
+        ):
+            return
+        known = self._turn_points
+        points = dict(zip(sorted(self._players), known.points, strict=True))
+        if move.type != MoveType.FORCED_ELIMINATION:
+            stacks = sum(s.controlling_player == move.player for s in self._stacks.values())
+            rings = self._players[move.player].eliminated_rings - known.rings_at_turn_start
+            points[move.player] += rings * stacks
+        self._turn_points = TurnPoints(
+            points=tuple(points.values()),
+            ringsAtTurnStart=self._players[self._active_player].eliminated_rings,
+        )
+        if points[move.player] >= points_target(self) and self._territory_winner() is None:
+            self._winner = move.player
+            self._game_status = GameStatus.COMPLETED
+
     def _end_turn_for_search(self) -> None:
         """End turn for search - rotate to next non-eliminated player."""
         # Check for victory before rotating
@@ -1651,7 +1700,7 @@ class MutableGameState:
         from continuing past valid endpoints in the search tree.
 
         Victory conditions checked (in order, matching VictoryAggregate.ts):
-        1. Ring elimination threshold (RR-CANON-R061)
+        1. Ring elimination threshold (RR-CANON-R061), not with multiplier scoring
         2. Territory victory (RR-CANON-R062-v2)
         3. Bare-board stalemate (RR-CANON-R173), when nobody can place
 
@@ -1662,33 +1711,19 @@ class MutableGameState:
             True if game is over, False otherwise.
         """
         # 1. Ring Elimination Victory (RR-CANON-R061)
+        ring_threshold = math.inf if uses_multiplier_scoring(self) else self._victory_threshold
         for ps in self._players.values():
-            if ps.eliminated_rings >= self._victory_threshold and ps.player_number not in self._departed:
+            if ps.eliminated_rings >= ring_threshold and ps.player_number not in self._departed:
                 self._winner = ps.player_number
                 self._game_status = GameStatus.COMPLETED
                 return True
 
         # 2. Territory Victory (RR-CANON-R062-v2)
-        # Victory requires BOTH:
-        #   a) Territory >= territory_victory_minimum (floor(totalSpaces/numPlayers) + 1)
-        #   b) Territory > sum of all opponent territories
-        if self._collapsed:
-            territory_counts: dict[int, int] = {}
-            for p_id in self._collapsed.values():
-                territory_counts[p_id] = territory_counts.get(p_id, 0) + 1
-
-            territory_minimum = self._state_territory_minimum()
-
-            for pn, player_territory in territory_counts.items():
-                if player_territory < territory_minimum or pn in self._departed:
-                    continue
-                opponent_territory = sum(
-                    tc for op, tc in territory_counts.items() if op != pn
-                )
-                if player_territory > opponent_territory:
-                    self._winner = pn
-                    self._game_status = GameStatus.COMPLETED
-                    return True
+        leader = self._territory_winner()
+        if leader is not None:
+            self._winner = leader
+            self._game_status = GameStatus.COMPLETED
+            return True
 
         if self._stacks:
             return False
@@ -1702,6 +1737,19 @@ class MutableGameState:
         self._winner = self._resolve_stalemate_tiebreak()
         self._game_status = GameStatus.COMPLETED
         return True
+
+    def _territory_winner(self) -> int | None:
+        """The seat with territory >= the minimum and more than all others together."""
+        if not self._collapsed:
+            return None
+        territory_counts = Counter(self._collapsed.values())
+        territory_minimum = self._state_territory_minimum()
+        for pn, player_territory in territory_counts.items():
+            if player_territory < territory_minimum or pn in self._departed:
+                continue
+            if player_territory > len(self._collapsed) - player_territory:
+                return pn
+        return None
 
     def _state_territory_minimum(self) -> int:
         """Same value as ``core.get_state_territory_victory_minimum``."""

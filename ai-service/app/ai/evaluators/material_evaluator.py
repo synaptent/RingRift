@@ -25,6 +25,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Optional
 
+from ...rules.multiplier_scoring import ring_progress
+
 if TYPE_CHECKING:
     from ...models import GameState
 
@@ -377,11 +379,11 @@ class MaterialEvaluator:
             opp_count = 0
             for p in state.players:
                 if p.player_number != player_idx:
-                    opp_eliminated += p.eliminated_rings
+                    opp_eliminated += ring_progress(state, p)
                     opp_count += 1
             opp_eliminated_avg = opp_eliminated / max(1, opp_count)
             result.eliminated_rings = (
-                (my_player.eliminated_rings - opp_eliminated_avg) *
+                (ring_progress(state, my_player) - opp_eliminated_avg) *
                 self.weights.eliminated_rings
             )
 
@@ -538,7 +540,7 @@ class MaterialEvaluator:
         if not my_player:
             return 0.0
         
-        return my_player.eliminated_rings * self.weights.eliminated_rings
+        return ring_progress(state, my_player) * self.weights.eliminated_rings
     
     def evaluate_marker_count(
         self,

@@ -93,6 +93,41 @@ def test_made_up_positions_match_the_engine(core, board):
         assert compare.count[name], name
 
 
+@pytest.mark.parametrize("board", BOARDS)
+def test_points_and_the_claim_rule_match_the_engine(core, board):
+    compare = tsc.Comparison(core)
+    for seed in range(8):
+        rng = random.Random(seed)
+        tsc.play(compare, tsc.start(board, rng, explicit=seed % 5 == 4, points=True), rng, limit=6, steps=500)
+    for seed in range(400):
+        rng = random.Random(seed)
+        tsc.play(compare, tsc.random_board(board, rng, explicit=seed % 6 == 5, points=True), rng, limit=5, steps=8)
+    _same(compare)
+    for name in ("ended by points", "ended by territory", "ended by last player standing", "move forced_elimination",
+                 "elimination for territory", "elimination for recovery"):
+        assert compare.count[name], name
+
+
+@pytest.mark.parametrize("board", BOARDS)
+def test_the_core_does_differ_when_it_is_not_told_the_options(core, board, monkeypatch):
+    encode = fts.encode
+
+    def without(option):
+        def encoded(state):
+            out = encode(state)
+            setattr(out, option, 0)
+            return out
+        return encoded
+
+    for option in ("points_target", "keep_stack"):
+        monkeypatch.setattr(fts, "encode", without(option))
+        compare = tsc.Comparison(core)
+        for seed in range(300):
+            rng = random.Random(seed)
+            tsc.play(compare, tsc.random_board(board, rng, points=True), rng, limit=5, steps=8)
+        assert compare.differences, option
+
+
 @pytest.mark.parametrize("ordered", [False, True])
 @pytest.mark.parametrize("name", ["square8_2p_whole_turn_win.json", "square8_2p_turn_safety.json"])
 def test_whole_turn_verdicts_match_the_python_search(core, name, ordered):
@@ -200,7 +235,7 @@ def _stack(rings, cap):
 
 
 @pytest.mark.parametrize("change", [
-    lambda s: s.rules_options.update(ringsPerPlayer=20),
+    lambda s: s.rules_options.update(boardEdges="torus"),
     lambda s: s.rules_options.update(departureProtocol="r185-v1"),
     lambda s: s.rules_options.update(somethingNew=True),
     lambda s: setattr(s.board, "size", 9),

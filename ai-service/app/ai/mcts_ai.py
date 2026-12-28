@@ -40,6 +40,7 @@ from .mcts_work import current_work
 from .turn_budget import active_deadline, decision_expired
 from ..models import AIConfig, BoardType, GameState, Move, MoveType
 from ..rules.legacy.move_type_aliases import convert_legacy_move_type
+from ..rules.multiplier_scoring import uses_multiplier_scoring
 from ..rules.mutable_state import MoveUndo, MutableGameState
 from ..utils.memory_config import MemoryConfig
 from ..utils.torch_utils import ModelCorruptionError
@@ -1117,6 +1118,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
             return False
         if (
             a.rules_options != b.rules_options
+            or a.turn_points != b.turn_points
             or a.pending_line_reward_elimination != b.pending_line_reward_elimination
             or a.lps_rounds_required != b.lps_rounds_required
             or a.victory_threshold != b.victory_threshold
@@ -2823,7 +2825,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         immutable = state.to_immutable()
 
         # GPU evaluation path
-        if self._gpu_available and self._gpu_evaluator is not None:
+        if self._gpu_available and self._gpu_evaluator is not None and not uses_multiplier_scoring(state):
             try:
                 from .hybrid_gpu import batch_game_states_to_gpu
 
