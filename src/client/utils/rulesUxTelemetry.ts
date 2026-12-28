@@ -411,7 +411,7 @@ export const ONBOARDING_COPY: OnboardingCopy = {
       id: 'onboarding.victory.elimination',
       title: 'Points',
       // UX_RULES_COPY_SPEC.md §3.1 – TeachingOverlay victory topic – elimination
-      body: 'Win by reaching the points target. A turn scores the rings you eliminated in it times the stacks you control when it ends. With more players the target is higher. Eliminated rings are permanently removed; captured rings you carry in stacks do not count.',
+      body: 'Win by reaching the points target. A turn scores the rings you eliminated in it times the stacks you control when it ends. With three or four players the target is lower. Eliminated rings are permanently removed; captured rings you carry in stacks do not count.',
     },
     {
       id: 'onboarding.victory.territory',

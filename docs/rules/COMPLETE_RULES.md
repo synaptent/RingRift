@@ -2167,9 +2167,9 @@ A19: Yes, RingRift can be played with 2, 3, or 4 players, though 3 players is th
 
 • 2 Players: The game retains most core mechanics but loses some of the alliance dynamics. Each player uses 72 rings in the 19×19 version and 24 rings in the 8×8/hex8 version. The points target is 144 for 19×19, 48 for 8×8 and 56 for hex8.
 
-• 3 Players: This is the preferred player count, using 72 rings per player in the 19×19 version (18 in the 8×8/hex8 version). The points target is 192 for 19×19 and 30 for 8×8 and hex8.
+• 3 Players: This is the preferred player count, using 72 rings per player in the 19×19 version (18 in the 8×8/hex8 version). The points target is 96 for 19×19 and 30 for 8×8 and hex8.
 
-• 4 Players: The 19×19 version can accommodate 4 players, each using 72 rings (288 total). The points target is 240 for 19×19 and 30 for 8×8 and hex8. Four-player games create the richest alliance dynamics and strategic depth, but with longer playtimes.
+• 4 Players: The 19×19 version can accommodate 4 players, each using 72 rings (288 total). The points target is 96 for 19×19 and 30 for 8×8 and hex8. Four-player games create the richest alliance dynamics and strategic depth, but with longer playtimes.
 
 Regardless of player count, the core mechanics remain the same, and victory can also be achieved through territory control (meeting the dual-condition rule in Section 13.2) or by Last Player Standing (Section 13.3).
 
