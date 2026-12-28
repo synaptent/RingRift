@@ -93,11 +93,12 @@ def _hand_rings_count_as_eliminated(state: GameState) -> bool:
     hand into eliminated rings (R173). The state itself keeps them in hand."""
     from app.game_engine import GameEngine
     from app.rules.core import get_state_territory_victory_minimum
+    from app.rules.multiplier_scoring import winning_ring_count
 
     holders = [p.player_number for p in state.players if p.rings_in_hand > 0]
     if state.board.stacks or not holders:
         return False
-    if any(p.eliminated_rings >= state.victory_threshold for p in state.players):
+    if any(p.eliminated_rings >= winning_ring_count(state) for p in state.players):
         return False
     owners = [o for o in state.board.collapsed_spaces.values() if o > 0]
     minimum = get_state_territory_victory_minimum(state)

@@ -173,8 +173,10 @@ def derive_victory_type(
     )
 
     # Check ring elimination victory
+    from app.rules.multiplier_scoring import won_by_rings
+
     if winner_player is not None:
-        if winner_player.eliminated_rings >= game_state.victory_threshold:
+        if won_by_rings(game_state, winner):
             return ("ring_elimination", None)
 
     # Check territory victory

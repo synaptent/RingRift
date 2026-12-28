@@ -4,7 +4,7 @@ Mirrors ``src/shared/engine/departures.ts`` and ``recordedDeparture.ts``.
 """
 from __future__ import annotations
 
-from app.models import GamePhase, GameState, GameStatus, Move, MoveType
+from app.models import GamePhase, GameState, GameStatus, Move, MoveType, TurnPoints
 
 TYPES = (MoveType.RESIGN, MoveType.TIMEOUT)
 
@@ -98,6 +98,14 @@ def apply_recorded_departure(state: GameState, move: Move) -> GameState:
         order = remaining or contenders
         updated.current_player = next((seat for seat in order if seat > who), order[0])
         updated.current_phase = GamePhase.RING_PLACEMENT
+        if updated.turn_points:
+            # The next player's turn starts from their own rings, not from the leaver's.
+            updated.turn_points = TurnPoints(
+                points=updated.turn_points.points,
+                ringsAtTurnStart=next(
+                    p.eliminated_rings for p in updated.players if p.player_number == updated.current_player
+                ),
+            )
     if play_on:
         from app.game_engine import GameEngine
 

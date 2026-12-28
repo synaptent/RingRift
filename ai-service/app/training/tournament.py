@@ -15,6 +15,7 @@ from app.ai.descent_ai import DescentAI
 from app.game_engine import GameEngine
 from app.models import AIConfig, BoardState, BoardType, GamePhase, GameState, GameStatus, Player, TimeControl
 from app.rules.core import effective_move_cap
+from app.rules.multiplier_scoring import uses_multiplier_scoring, won_by_rings
 from app.utils.progress_reporter import SoakProgressReporter
 
 # Model cache for memory-efficient model sharing (2025-12)
@@ -84,7 +85,10 @@ def infer_victory_reason(game_state: GameState) -> str:
     if eliminated_for_winner <= 0:
         elim_rings = game_state.board.eliminated_rings
         eliminated_for_winner = elim_rings.get(str(winner), elim_rings.get(winner, 0))
-    if eliminated_for_winner >= game_state.victory_threshold:
+    if uses_multiplier_scoring(game_state):
+        if won_by_rings(game_state, winner):
+            return "ring_elimination"
+    elif eliminated_for_winner >= game_state.victory_threshold:
         return "ring_elimination"
 
     # Check territory victory.
