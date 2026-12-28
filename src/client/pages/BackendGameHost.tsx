@@ -794,6 +794,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
           gameId={gameId}
           players={gameState.players}
           userId={user?.id}
+          connected={isConnectionActive}
           boardLabel={boardName}
         />
       </Layout>

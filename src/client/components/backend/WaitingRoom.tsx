@@ -1,27 +1,63 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type SyntheticEvent,
+} from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import type { Game, Player } from '../../../shared/types/game';
 import { InviteCodeSchema } from '../../../shared/validation/schemas';
 import { gameApi } from '../../services/api';
+import { roomSeats } from '../../utils/roomSeats';
+import {
+  recheckStoredAccount,
+  storedAccount,
+  subscribeToStoredAccount,
+} from '../../utils/tokenAccount';
 import { extractErrorMessage } from '../../utils/errorReporting';
 import { Button } from '../ui/Button';
 import { CopyInviteLinkButton } from '../CopyInviteLinkButton';
 
 const ROOM_WAIT_MS = 15_000;
 
+const roomHeadings = {
+  active: 'Game in progress',
+  paused: 'Game paused',
+  completed: 'Game ended',
+  finished: 'Game ended',
+  abandoned: 'Room closed',
+  unavailable: 'Room unavailable',
+  changed: 'Room changed',
+  unseated: 'You no longer have a seat',
+};
+
+function roomFailure(reason: unknown, action: 'refresh' | 'leave') {
+  const status = (reason as { response?: { status?: number } } | null)?.response?.status;
+  if (status === 401 || status === 403 || status === 404) return 'unavailable';
+  if (action === 'leave' && status === 409) return 'changed';
+  return undefined;
+}
+
 type WaitingRoomProps = {
   gameId: string;
   players: Player[];
   userId: string | undefined;
   boardLabel: string;
+  connected?: boolean;
 };
 
 export function WaitingRoom(props: WaitingRoomProps) {
   return <RoomSession key={JSON.stringify([props.gameId, props.userId])} {...props} />;
 }
 
-function RoomSession({ gameId, players, userId, boardLabel }: WaitingRoomProps) {
+function RoomSession({ gameId, players, userId, boardLabel, connected = true }: WaitingRoomProps) {
   const navigate = useNavigate();
+  const location = useLocation();
+  const account = useSyncExternalStore(subscribeToStoredAccount, storedAccount);
+  const changed = !!userId && userId !== account;
+  const [notice, setNotice] = useState<keyof typeof roomHeadings>();
   const active = useRef(false);
   const leaveNotice = useRef<number | undefined>(undefined);
 
@@ -35,6 +71,10 @@ function RoomSession({ gameId, players, userId, boardLabel }: WaitingRoomProps) 
   }, []);
 
   const [details, setDetails] = useState<Game>();
+  // A refused lookup hides the roster until a fresh read confirms access.
+  // Unlike a completed game or a refused departure, it can recover on rejoin.
+  const [access, setAccess] = useState<'denied' | 'checking'>();
+  const [seatMissing, setSeatMissing] = useState(false);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const [leaving, setLeaving] = useState(false);
@@ -43,10 +83,38 @@ function RoomSession({ gameId, players, userId, boardLabel }: WaitingRoomProps) 
   const hostId = humans.find((p) => p.playerNumber === 1)?.id;
   const member = !!userId && humans.some((p) => p.id === userId);
   const host = member && hostId === userId;
-  const alone = humans.length === 1;
+  useEffect(() => {
+    if (leaving || notice || access) return;
+    // Cancelling from another tab can also remove this tab from the socket room.
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && leaveNotice.current === undefined) {
+        setRetry((n) => n + 1);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [leaving, notice, access]);
+
+  const lastRetry = useRef(retry);
   // Seats arrive live. Fetch the invite and capacity separately so a reload
   // or a change of host works without relying on the create-game route.
   useEffect(() => {
+    const requested = lastRetry.current !== retry;
+    lastRetry.current = retry;
+    if (!userId || changed) {
+      setDetails(undefined);
+      return;
+    }
+    // The socket keeps the previous roster during a reconnect. A game may
+    // have started or closed even if the same seats come back.
+    if (!connected) {
+      setDetails(undefined);
+      setFailed(false);
+      // An explicit retry or tab return can still discover a start over HTTP.
+      if (!requested) return;
+    }
+    if (notice || leaving) return;
+    setAccess((previous) => previous && 'checking');
     const controller = new AbortController();
     const { signal } = controller;
     setFailed(false);
@@ -56,9 +124,32 @@ function RoomSession({ gameId, players, userId, boardLabel }: WaitingRoomProps) 
       setFailed(true);
     }, ROOM_WAIT_MS);
     gameApi
-      .getGame(gameId, signal)
+      .getGame(gameId, signal, userId)
       .then((game) => {
         if (signal.aborted) return;
+        // The last person leaving can close the room without another roster.
+        // A game that started in another tab can also be ahead of the socket.
+        if (
+          game?.id === gameId &&
+          (game.status === 'abandoned' ||
+            game.status === 'completed' ||
+            game.status === 'finished' ||
+            game.status === 'active' ||
+            game.status === 'paused')
+        ) {
+          setNotice(game.status);
+          return;
+        }
+        const roster = game && roomSeats(game);
+        // A public game still loads for spectators after leaving in another
+        // tab. A new host can confirm departure, never grant invite rights.
+        const unseated =
+          member &&
+          userId &&
+          game?.allowSpectators === true &&
+          !!roster?.hostId &&
+          roster.complete &&
+          !roster.humanIds.includes(userId);
         if (
           game?.id !== gameId ||
           game.status !== 'waiting' ||
@@ -67,34 +158,69 @@ function RoomSession({ gameId, players, userId, boardLabel }: WaitingRoomProps) 
           game.maxPlayers > 4 ||
           typeof game.allowSpectators !== 'boolean' ||
           (game.inviteCode != null && !InviteCodeSchema.safeParse(game.inviteCode).success) ||
-          (game.player1Id ?? game.player1?.id) !== hostId
+          !roster ||
+          (roster.hostId !== hostId && !unseated)
         ) {
           setDetails(undefined);
           setFailed(true);
           return;
         }
-        setDetails(game);
+        if (unseated) setSeatMissing(true);
+        else if (userId && roster.humanIds.includes(userId)) setSeatMissing(false);
+        if (connected) {
+          setAccess(undefined);
+          setDetails(unseated ? undefined : game);
+        }
       })
-      .catch(() => {
-        if (!signal.aborted) setFailed(true);
+      .catch((reason: unknown) => {
+        if (signal.aborted) return;
+        if (roomFailure(reason, 'refresh') === 'unavailable') {
+          setDetails(undefined);
+          setAccess('denied');
+        } else {
+          setFailed(true);
+        }
       })
       .finally(() => clearTimeout(timer));
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [gameId, hostId, players.length, retry]);
+  }, [gameId, userId, changed, hostId, member, players.length, retry, notice, connected, leaving]);
 
+  if (changed) {
+    return (
+      <section className="mx-auto max-w-lg px-4 py-6">
+        <p role="alert">Your sign-in changed. Check your games in the lobby.</p>
+        <Link to="/lobby" className="inline-flex min-h-11 items-center underline">
+          Back to lobby
+        </Link>
+      </section>
+    );
+  }
+
+  function checkInvite(event: SyntheticEvent) {
+    // A click or keyboard copy can beat another tab's storage event.
+    if (storedAccount() === userId) return;
+    event.preventDefault();
+    event.stopPropagation();
+    recheckStoredAccount();
+  }
+
+  const seats = details && roomSeats(details, players);
   const current =
     details?.id === gameId &&
     details.maxPlayers >= players.length &&
-    (details.player1Id ?? details.player1?.id) === hostId
+    seats &&
+    seats.hostId === hostId
       ? details
       : undefined;
-  const invite =
-    host && current && current.maxPlayers > players.length ? current.inviteCode : undefined;
+  const filled = seats?.filled ?? players.length;
+  const alone = humans.length === 1 && !(current && seats && seats.humanIds.length > 1);
+  const full = current && filled >= current.maxPlayers;
+  const invite = host && current && !full ? current.inviteCode : undefined;
   async function leave() {
-    if (!active.current || !member || !userId) return;
+    if (!active.current || !member || seatMissing || !userId) return;
     if (leaving || leaveNotice.current !== undefined) return;
     setLeaving(true);
     setError('');
@@ -112,6 +238,11 @@ function RoomSession({ gameId, players, userId, boardLabel }: WaitingRoomProps) 
       navigate('/lobby', { replace: true });
     } catch (reason) {
       if (!active.current) return;
+      const change = roomFailure(reason, 'leave');
+      if (change) {
+        setNotice(change);
+        return;
+      }
       setError(
         extractErrorMessage(reason, 'Could not leave. Check the game status and try again.')
       );
@@ -122,6 +253,44 @@ function RoomSession({ gameId, players, userId, boardLabel }: WaitingRoomProps) 
     }
   }
 
+  const retryDetails = failed && !leaving && (
+    <p className="text-soft">
+      Could not refresh game details.{' '}
+      <button className="underline" type="button" onClick={() => setRetry((r) => r + 1)}>
+        {connected && !access ? 'Retry' : 'Retry game details'}
+      </button>
+    </p>
+  );
+
+  const update =
+    notice ?? (access ? 'unavailable' : member && seatMissing ? 'unseated' : undefined);
+  if (update) {
+    const checking = !notice && connected && access === 'checking' && !failed;
+    return (
+      <section className="mx-auto max-w-lg px-4 py-6" aria-labelledby="room-update">
+        <h1 id="room-update" className="text-2xl font-bold" aria-live="polite">
+          {checking ? 'Checking room access…' : roomHeadings[update]}
+        </h1>
+        {!notice && retryDetails}
+        {notice === 'changed' && <p>Your request did not go through. Reload to check your seat.</p>}
+        <div className="mt-4 flex flex-wrap gap-4">
+          {update !== 'unavailable' && update !== 'abandoned' && (
+            <Link
+              reloadDocument
+              to={location}
+              className="inline-flex min-h-11 items-center underline"
+            >
+              Reload game
+            </Link>
+          )}
+          <Link to="/lobby" className="inline-flex min-h-11 items-center underline">
+            Back to lobby
+          </Link>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section
       data-testid="waiting-room"
@@ -130,15 +299,15 @@ function RoomSession({ gameId, players, userId, boardLabel }: WaitingRoomProps) 
     >
       <div className="rounded-2xl bg-raised p-5 sm:p-7">
         <h1 id="waiting-heading" className="text-3xl">
-          Waiting for players
+          {full ? 'Waiting for the game to start' : 'Waiting for players'}
         </h1>
         <p role="status" className="mt-2 text-soft">
           {current && (
             <>
-              {players.length} of {current.maxPlayers} seats filled.{' '}
+              {filled} of {current.maxPlayers} seats filled.{' '}
             </>
           )}
-          Play starts when all seats are filled.
+          {!full && 'Play starts when all seats are filled.'}
         </p>
         <p className="mt-2 text-soft">
           Board: {boardLabel.toLowerCase()}.
@@ -158,16 +327,13 @@ function RoomSession({ gameId, players, userId, boardLabel }: WaitingRoomProps) 
             </li>
           ))}
         </ul>
-        {failed && (
-          <p className="text-soft">
-            Could not refresh game details.{' '}
-            <button className="underline" type="button" onClick={() => setRetry((r) => r + 1)}>
-              Retry
-            </button>
-          </p>
-        )}
-        {invite && !leaving && (
-          <div className="space-y-2 rounded-xl bg-ground p-3">
+        {retryDetails}
+        {connected && invite && !leaving && (
+          <div
+            onClickCapture={checkInvite}
+            onCopyCapture={checkInvite}
+            className="space-y-2 rounded-xl bg-ground p-3"
+          >
             <h2 className="text-lg">Invite a player</h2>
             <p className="select-all break-all text-soft">
               {window.location.origin}/join/{encodeURIComponent(invite)}

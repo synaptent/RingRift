@@ -18,16 +18,66 @@ const details = {
   maxPlayers: 3,
   allowSpectators: false,
 } as Game;
-function view(players: Player[], userId = 'A') {
+function signIn(userId: string) {
+  localStorage.setItem('token', 'header.' + btoa(JSON.stringify({ userId })) + '.test');
+}
+afterEach(() => localStorage.removeItem('token'));
+
+function view(players: Player[], userId = 'A', connected = true) {
+  signIn(userId);
   return (
     <MemoryRouter>
-      <WaitingRoom gameId="room" boardLabel="Small Hex" players={players} userId={userId} />
+      <WaitingRoom
+        connected={connected}
+        gameId="room"
+        boardLabel="Small Hex"
+        players={players}
+        userId={userId}
+      />
     </MemoryRouter>
   );
 }
 beforeEach(() => {
   get.mockReset().mockResolvedValue(details);
   leave.mockReset();
+});
+
+describe('waiting room invitation capacity', () => {
+  const bot: Player = { ...guest, id: 'bot', type: 'ai', username: 'Bot' };
+  const config = { aiOpponents: { count: 1 } };
+
+  it.each([
+    { players: [host], extra: { player2Id: 'B', player3Id: 'C' } },
+    { players: [host, guest], extra: { gameState: config } },
+    { players: [host, bot], extra: { player2Id: 'B', gameState: JSON.stringify(config) } },
+    { players: [host, guest, { ...bot, playerNumber: 3 }], extra: {} },
+  ])(
+    'honors the last occupied seat even when one roster lags (case %#)',
+    async ({ players, extra }) => {
+      get.mockResolvedValueOnce({ ...details, ...extra } as Game);
+      render(view(players));
+      await act(async () => {});
+      expect(screen.queryByText(/join\/invite-a/)).toBeNull();
+      expect(screen.queryByRole('button', { name: /copy.*invite/i })).toBeNull();
+      expect(screen.getByText(/3 of 3 seats filled/)).toBeVisible();
+      expect(screen.getByRole('heading', { name: 'Waiting for the game to start' })).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Leave game' })).toBeEnabled();
+      expect(screen.getAllByRole('listitem')).toHaveLength(players.length);
+      expect(leave).not.toHaveBeenCalled();
+    }
+  );
+
+  it('counts a live computer only once and restores the invite after a departure', async () => {
+    const occupied = { ...details, gameState: config } as unknown as Game;
+    get.mockResolvedValueOnce({ ...occupied, player3Id: 'C' }).mockResolvedValueOnce(occupied);
+    const room = render(view([host, bot, { ...guest, id: 'C', playerNumber: 3 }]));
+    expect(await screen.findByText(/3 of 3 seats filled/)).toBeVisible();
+    expect(screen.queryByText(/join\/invite-a/)).toBeNull();
+    room.rerender(view([host, bot]));
+    expect(await screen.findByText(/join\/invite-a/)).toBeVisible();
+    expect(screen.getByText(/2 of 3 seats filled/)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Cancel game' })).toBeEnabled();
+  });
 });
 
 it('ignores a stale read after the guest becomes host', async () => {
@@ -78,10 +128,121 @@ it('a failed waiting-room departure never retries as an active resignation', asy
 
 describe('waiting detail integrity', () => {
   it.each([
+    ['active', 'Game in progress'],
+    ['paused', 'Game paused'],
+    ['completed', 'Game ended'],
+    ['finished', 'Game ended'],
+    ['abandoned', 'Room closed'],
+  ] as const)('retires the stale lobby when the room is %s', async (status, heading) => {
+    // The final player can leave before the socket gets a replacement roster.
+    const updated = { ...details, status };
+    if (status === 'abandoned') delete updated.player1Id;
+    get.mockResolvedValueOnce(updated);
+    render(view([host]));
+    await act(async () => {});
+    expect(screen.queryByText('Waiting for players')).toBeNull();
+    expect(screen.getByRole('heading', { name: heading })).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Back to lobby' })).toHaveAttribute('href', '/lobby');
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.queryByText(/join\//)).toBeNull();
+    expect(leave).not.toHaveBeenCalled();
+  });
+
+  it('keeps a spectator on the same board when reloading a game that has started', async () => {
+    get.mockResolvedValueOnce({ ...details, status: 'active' });
+    signIn('observer');
+    render(
+      <MemoryRouter initialEntries={['/spectate/room?view=board']}>
+        <WaitingRoom gameId="room" boardLabel="Small Hex" players={[host]} userId="observer" />
+      </MemoryRouter>
+    );
+    await act(async () => {});
+    expect(screen.getByRole('link', { name: 'Reload game' })).toHaveAttribute(
+      'href',
+      '/spectate/room?view=board'
+    );
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a terminal response for another room and lets the player retry', async () => {
+    get.mockResolvedValueOnce({ ...details, id: 'other', status: 'abandoned' });
+    render(view([host]));
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText(/join\/invite-a/)).toBeVisible();
+  });
+
+  it.each([401, 403, 404])('withdraws an earlier invite on a %i refresh', async (status) => {
+    const room = render(view([host]));
+    expect(await screen.findByText(/join\/invite-a/)).toBeVisible();
+    get.mockRejectedValueOnce({ response: { status } });
+    room.rerender(view([host, guest]));
+    await act(async () => {});
+    expect(screen.queryByText(/join\//)).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Room unavailable' })).toBeVisible();
+    expect(screen.queryByText('Guest B')).toBeNull();
+    expect(leave).not.toHaveBeenCalled();
+  });
+
+  it('keeps a confirmed invite during a temporary service failure', async () => {
+    const room = render(view([host]));
+    expect(await screen.findByText(/join\/invite-a/)).toBeVisible();
+    get.mockRejectedValueOnce({ response: { status: 503 } });
+    room.rerender(view([host, guest]));
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeEnabled();
+    expect(screen.getByText(/join\/invite-a/)).toBeVisible();
+  });
+
+  it('discards a late refusal from the previous roster', async () => {
+    let rejectOld!: (error: unknown) => void;
+    get.mockReturnValueOnce(
+      new Promise<Game>((_, reject) => {
+        rejectOld = reject;
+      })
+    );
+    const room = render(view([host]));
+    room.rerender(view([host, guest]));
+    expect(await screen.findByText(/join\/invite-a/)).toBeVisible();
+    await act(async () => rejectOld({ response: { status: 403 } }));
+    expect(screen.getByText(/2 of 3 seats filled/)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Leave game' })).toBeEnabled();
+  });
+
+  it('checks for cancellation when returning to the same lobby without a roster event', async () => {
+    const visibility = jest.spyOn(document, 'visibilityState', 'get');
+    try {
+      get.mockResolvedValueOnce(details).mockResolvedValueOnce({ ...details, status: 'abandoned' });
+      render(view([host]));
+      expect(await screen.findByText(/join\/invite-a/)).toBeVisible();
+      const change = (state: DocumentVisibilityState) => {
+        visibility.mockReturnValue(state);
+        fireEvent(document, new Event('visibilitychange'));
+      };
+      change('hidden');
+      expect(get).toHaveBeenCalledTimes(1);
+      change('visible');
+      await act(async () => {});
+      expect(screen.queryByText(/join\/invite-a/)).toBeNull();
+      expect(screen.getByRole('heading', { name: 'Room closed' })).toBeVisible();
+      change('hidden');
+      change('visible');
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(leave).not.toHaveBeenCalled();
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
+  it.each([
     ...['seven77', 'longer123', 'bad/code', 'bad code', 42].map((inviteCode) => ({ inviteCode })),
     ...[1, 5, 2.5, NaN, '3'].map((maxPlayers) => ({ maxPlayers })),
     { allowSpectators: 'false' },
     { allowSpectators: null },
+    { player1: { id: 'B', username: 'Guest B' } },
+    { player2Id: 'B', player2: { id: 'C', username: 'Other' } },
+    { player2Id: '   ' },
+    { player2Id: 42 },
+    { player2: { id: 'A', username: 'Host A' } },
   ])(
     'keeps the live seats and offers a retry instead of an unusable link (case %#)',
     async (invalid) => {
@@ -221,6 +382,7 @@ describe('waiting room departure', () => {
   }
 
   function session(gameId: string | null = 'room', userId = 'A', keyed = true) {
+    signIn(userId);
     return (
       <MemoryRouter initialEntries={['/game/room']}>
         <Location />
@@ -254,6 +416,42 @@ describe('waiting room departure', () => {
     expect(leave.mock.calls).toEqual([['room', 'waiting', 'A']]);
     return { rerender, finish, fail };
   }
+
+  it('does not issue another read or leave when returning during a pending departure', async () => {
+    const pending = await begin();
+    const visibility = jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    try {
+      fireEvent(document, new Event('visibilitychange'));
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(leave).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('button', { name: 'Leaving…' })).toBeDisabled();
+      await act(async () => pending.finish());
+      expect(screen.getByTestId('location')).toHaveTextContent('REPLACE /lobby');
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
+  it.each([
+    [401, 'Room unavailable'],
+    [403, 'Room unavailable'],
+    [404, 'Room unavailable'],
+    [409, 'Room changed'],
+  ] as const)(
+    'retires stale actions on a %i leave response without resubmitting',
+    async (status, heading) => {
+      leave.mockRejectedValueOnce({ response: { status } });
+      render(session());
+      expect(await screen.findByText(/join\/invite-a/)).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Leave game' }));
+      await act(async () => {});
+      expect(screen.queryByText(/join\//)).toBeNull();
+      expect(screen.queryByRole('button')).toBeNull();
+      expect(screen.getByRole('heading', { name: heading })).toBeVisible();
+      expect(screen.getByTestId('location')).toHaveTextContent('POP /game/room');
+      expect(leave.mock.calls).toEqual([['room', 'waiting', 'A']]);
+    }
+  );
 
   describe('while departure is unconfirmed', () => {
     beforeEach(() => {
@@ -399,5 +597,295 @@ describe('waiting room departure', () => {
     const pending = await begin();
     await act(async () => pending.finish());
     expect(screen.getByTestId('location')).toHaveTextContent('REPLACE /lobby');
+  });
+});
+
+describe('waiting room reconnect', () => {
+  it('can still discover a missed start on tab return while the socket is down', async () => {
+    const visible = jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    try {
+      const room = render(view([host]));
+      await screen.findByText(/join\/invite-a/);
+      room.rerender(view([host], 'A', false));
+      fireEvent(document, new Event('visibilitychange'));
+      await act(async () => {});
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText(/join\/invite-a/)).toBeNull();
+      get.mockResolvedValueOnce({ ...details, status: 'active' });
+      fireEvent(document, new Event('visibilitychange'));
+      await act(async () => {});
+      expect(screen.getByText('Game in progress')).toBeVisible();
+      expect(leave).not.toHaveBeenCalled();
+    } finally {
+      visible.mockRestore();
+    }
+  });
+
+  it('rechecks an unchanged roster for a missed start before restoring an invite', async () => {
+    const room = render(view([host]));
+    expect(await screen.findByText(/join\/invite-a/)).toBeVisible();
+    room.rerender(view([host], 'A', false));
+    expect(screen.getByText(/Host A/)).toBeVisible();
+    expect(screen.queryByText(/join\/invite-a/)).toBeNull();
+    expect(screen.getByRole('link', { name: 'Back to lobby' })).toBeVisible();
+    expect(get).toHaveBeenCalledTimes(1);
+    get.mockResolvedValueOnce({ ...details, status: 'active' });
+    room.rerender(view([host]));
+    expect(screen.queryByText(/join\/invite-a/)).toBeNull();
+    await act(async () => {});
+    expect(screen.getByRole('heading', { name: 'Game in progress' })).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Reload game' })).toBeVisible();
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(leave).not.toHaveBeenCalled();
+  });
+
+  it('ignores an old room read across a disconnect and restores only the fresh link', async () => {
+    let resolve!: (game: Game) => void;
+    get
+      .mockReturnValueOnce(
+        new Promise<Game>((done) => {
+          resolve = done;
+        })
+      )
+      .mockResolvedValueOnce({ ...details, inviteCode: 'fresh-b_' });
+    const room = render(view([host]));
+    const signal = get.mock.calls[0][1];
+    room.rerender(view([host], 'A', false));
+    room.rerender(view([host]));
+    await act(async () => resolve({ ...details, status: 'abandoned' }));
+    expect(signal?.aborted).toBe(true);
+    expect(screen.getByText(/join\/fresh-b_/)).toBeVisible();
+    expect(screen.queryByText('Room closed')).toBeNull();
+    room.rerender(view([host]));
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits for a pending leave before rereading a reconnected room', async () => {
+    let fail!: () => void;
+    leave.mockReturnValueOnce(
+      new Promise<void>((_, reject) => {
+        fail = () => reject(new Error('Failed to leave'));
+      })
+    );
+    const room = render(view([host]));
+    await screen.findByText(/join\/invite-a/);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel game' }));
+    room.rerender(view([host], 'A', false));
+    room.rerender(view([host]));
+    expect(screen.getByRole('button', { name: 'Leaving…' })).toBeDisabled();
+    expect(get).toHaveBeenCalledTimes(1);
+    get.mockResolvedValueOnce({ ...details, status: 'active' });
+    await act(async () => fail());
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Game in progress')).toBeVisible();
+    expect(leave).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('waiting room access after a disconnect', () => {
+  beforeEach(() => {
+    jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  async function deniedRoom(status: number) {
+    const room = render(view([host]));
+    expect(await screen.findByText(/join\/invite-a/)).toBeVisible();
+    room.rerender(view([host], 'A', false));
+    get.mockRejectedValueOnce({ response: { status } });
+    fireEvent(document, new Event('visibilitychange'));
+    await act(async () => {});
+    expect(screen.getByText('Room unavailable')).toBeVisible();
+    expect(screen.queryByRole('list')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
+    fireEvent(document, new Event('visibilitychange'));
+    expect(get).toHaveBeenCalledTimes(2);
+    return room;
+  }
+
+  it.each([401, 403, 404])(
+    'checks the returning seat once after a %i without flashing old controls',
+    async (status) => {
+      const room = await deniedRoom(status);
+      let finish!: (game: Game) => void;
+      get.mockReturnValueOnce(
+        new Promise<Game>((resolve) => {
+          finish = resolve;
+        })
+      );
+      room.rerender(view([host]));
+      expect(get).toHaveBeenCalledTimes(3);
+      expect(screen.getByText('Checking room access…')).toBeVisible();
+      expect(screen.queryByRole('button')).toBeNull();
+      expect(screen.queryByText(/join\//)).toBeNull();
+      await act(async () => finish({ ...details, inviteCode: 'fresh-b_' }));
+      expect(screen.getByText(/join\/fresh-b_/)).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Cancel game' })).toBeEnabled();
+      room.rerender(view([host]));
+      expect(get).toHaveBeenCalledTimes(3);
+      expect(leave).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps a refused seat closed without retrying on its own', async () => {
+    const room = await deniedRoom(403);
+    get.mockRejectedValueOnce({ response: { status: 403 } });
+    room.rerender(view([host]));
+    await act(async () => {});
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(screen.getByText('Room unavailable')).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Back to lobby' })).toBeVisible();
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.queryByText(/join\//)).toBeNull();
+    expect(leave).not.toHaveBeenCalled();
+  });
+
+  it('offers only a details retry if confirmation fails and can discover a missed start', async () => {
+    const room = await deniedRoom(403);
+    get.mockRejectedValueOnce(new Error('Offline'));
+    room.rerender(view([host]));
+    await act(async () => {});
+    expect(screen.queryByRole('list')).toBeNull();
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    get.mockResolvedValueOnce({ ...details, status: 'active' });
+    fireEvent.click(screen.getByRole('button', { name: 'Retry game details' }));
+    await act(async () => {});
+    expect(screen.getByText('Game in progress')).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Reload game' })).toBeVisible();
+    expect(get).toHaveBeenCalledTimes(4);
+    expect(leave).not.toHaveBeenCalled();
+  });
+
+  it('discards a late permission grant after the returning socket drops again', async () => {
+    const room = await deniedRoom(403);
+    let finish!: (game: Game) => void;
+    get.mockReturnValueOnce(
+      new Promise<Game>((resolve) => {
+        finish = resolve;
+      })
+    );
+    room.rerender(view([host]));
+    room.rerender(view([host], 'A', false));
+    expect(get.mock.calls[2]?.[1]?.aborted).toBe(true);
+    await act(async () => finish(details));
+    expect(screen.getByText('Room unavailable')).toBeVisible();
+    expect(screen.queryByRole('button')).toBeNull();
+    get.mockResolvedValueOnce({ ...details, status: 'abandoned' });
+    room.rerender(view([host]));
+    await act(async () => {});
+    expect(screen.getByText('Room closed')).toBeVisible();
+    expect(get).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe('public waiting room membership', () => {
+  const publicRoom = { ...details, allowSpectators: true };
+  const gone = {
+    ...publicRoom,
+    player2Id: null,
+    player3Id: null,
+    player4Id: null,
+  } as unknown as Game;
+  const seated = { ...gone, player2Id: 'B' };
+  const leaveButton = () => screen.queryByRole('button', { name: 'Leave game' });
+  const returnToTab = async () => {
+    fireEvent(document, new Event('visibilitychange'));
+    await act(async () => {});
+  };
+
+  beforeEach(() => {
+    jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it.each([gone, { ...gone, player2Id: 'C' }])(
+    'drops the stale guest controls when another tab gave up the seat (case %#)',
+    async (fresh) => {
+      get.mockResolvedValueOnce(seated).mockResolvedValueOnce(fresh);
+      render(view([host, guest], 'B'));
+      await act(async () => {});
+      expect(leaveButton()).toBeEnabled();
+      await returnToTab();
+      expect(leaveButton()).toBeNull();
+      expect(screen.queryByText(/Guest B/)).toBeNull();
+      expect(screen.getByRole('heading', { name: 'You no longer have a seat' })).toBeVisible();
+      expect(screen.getByRole('link', { name: 'Reload game' })).toBeVisible();
+      expect(screen.getByRole('link', { name: 'Back to lobby' })).toBeVisible();
+      expect(leave).not.toHaveBeenCalled();
+    }
+  );
+
+  it('withdraws the previous host’s controls after another player inherits the room', async () => {
+    get.mockResolvedValueOnce(seated).mockResolvedValueOnce({ ...gone, player1Id: 'B' });
+    render(view([host, guest]));
+    expect(await screen.findByText(/join\/invite-a/)).toBeVisible();
+    await returnToTab();
+    expect(leaveButton()).toBeNull();
+    expect(screen.queryByText(/join\//)).toBeNull();
+    expect(screen.queryByText(/Host A/)).toBeNull();
+    expect(screen.getByText('You no longer have a seat')).toBeVisible();
+    expect(leave).not.toHaveBeenCalled();
+  });
+
+  it('ignores a late loss of membership when the guest takes over as host', async () => {
+    let finish!: (response: Game) => void;
+    get
+      .mockReturnValueOnce(
+        new Promise<Game>((resolve) => {
+          finish = resolve;
+        })
+      )
+      .mockResolvedValueOnce({ ...gone, player1Id: 'B', inviteCode: 'fresh-b_' });
+    const room = render(view([host, guest], 'B'));
+    room.rerender(view([{ ...guest, playerNumber: 1 }], 'B'));
+    expect(await screen.findByText(/join\/fresh-b_/)).toBeVisible();
+    await act(async () => finish(gone));
+    expect(screen.getByRole('button', { name: 'Cancel game' })).toBeEnabled();
+    expect(leave).not.toHaveBeenCalled();
+  });
+
+  it('keeps a lost seat closed across reconnect until confirmed in a different slot', async () => {
+    get.mockResolvedValueOnce(gone);
+    const room = render(view([host, guest], 'B'));
+    await act(async () => {});
+    room.rerender(view([host, guest], 'B', false));
+    expect(leaveButton()).toBeNull();
+    get.mockResolvedValueOnce(publicRoom);
+    room.rerender(view([host, guest], 'B'));
+    await act(async () => {});
+    expect(leaveButton()).toBeNull();
+    get.mockResolvedValueOnce({ ...gone, player2Id: 'C', player3Id: 'B' });
+    await returnToTab();
+    expect(leaveButton()).toBeEnabled();
+    expect(leave).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the returning player when the guest changes but the count stays the same', async () => {
+    const other = { ...guest, id: 'C', username: 'Guest C' };
+    get.mockResolvedValueOnce(gone).mockResolvedValueOnce(seated).mockResolvedValueOnce(seated);
+    const room = render(view([host, guest], 'B'));
+    await act(async () => {});
+    room.rerender(view([host, other], 'B'));
+    await act(async () => {});
+    expect(screen.getByText('Guest C')).toBeVisible();
+    expect(leaveButton()).toBeNull();
+    room.rerender(view([host, guest], 'B'));
+    await act(async () => {});
+    expect(leaveButton()).toBeEnabled();
+    room.rerender(view([host, { ...guest }], 'B'));
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(leave).not.toHaveBeenCalled();
+  });
+
+  it('respects incomplete details and a guest identified only by a profile', async () => {
+    get
+      .mockResolvedValueOnce(publicRoom)
+      .mockResolvedValueOnce({ ...gone, player3: { id: 'B' } } as Game);
+    render(view([host, guest], 'B'));
+    await act(async () => {});
+    expect(leaveButton()).toBeEnabled();
+    await returnToTab();
+    expect(leaveButton()).toBeEnabled();
   });
 });
