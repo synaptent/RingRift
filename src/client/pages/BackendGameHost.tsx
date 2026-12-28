@@ -48,8 +48,10 @@ import {
   toEventLogViewModel,
   toHUDViewModel,
   toVictoryViewModel,
+  resultHeadline,
   deriveBoardDecisionHighlights,
 } from '../adapters/gameViewModels';
+import { hasFinalScore } from '../utils/roomResult';
 import { useAuth } from '../contexts/AuthContext';
 import { useAccessibility } from '../contexts/AccessibilityContext';
 import { useGame } from '../contexts/GameContext';
@@ -441,8 +443,10 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
 
   // ================== Memoized values (must be before early returns) ==================
   // Game end explanation - builds explanation from victory state
+  const finalScoreAvailable =
+    !!victoryState && !!gameState && hasFinalScore(victoryState, gameState.players.length);
   const gameEndExplanation: GameEndExplanation | null = useMemo(() => {
-    if (!victoryState || !gameState) {
+    if (!victoryState || !gameState || !finalScoreAvailable) {
       return null;
     }
 
@@ -555,7 +559,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         detailedSummaryKey: undefined,
       },
     });
-  }, [victoryState, gameState, gameId]);
+  }, [victoryState, gameState, gameId, finalScoreAvailable]);
 
   // Rematch status - derives status from pending request or last status
   const rematchStatus: RematchStatus | undefined = useMemo(() => {
@@ -732,7 +736,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       <h1 className="text-3xl">{title}</h1>
       {text && <p className="mt-2 text-soft">{text}</p>}
       <div className="mt-5 flex flex-wrap gap-2">
-        {!isConnecting && routeGameId && (
+        {!isConnecting && routeGameId && !victoryState && (
           <Button type="button" onClick={connection.reconnect}>
             Retry
           </Button>
@@ -744,6 +748,9 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     </Layout>
   );
 
+  if (!gameState && victoryState && gameId === routeGameId) {
+    return problemPage(resultHeadline(victoryState), 'The final board is unavailable.');
+  }
   if (isConnecting && !gameState) return problemPage('Connecting to game…');
   if (error && !gameState) return problemPage('Unable to load game', error);
   if (!gameState || !gameId) {
@@ -970,6 +977,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     : namedHudViewModel;
 
   const victoryViewModel = toVictoryViewModel(victoryState, gameState.players, gameState, {
+    finalScoreAvailable,
     currentUserId: user?.id,
     colorVisionMode,
   });

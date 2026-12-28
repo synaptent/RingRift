@@ -191,6 +191,7 @@ function FinalScores({
   territoryTarget: number | undefined;
 }) {
   const { colorVisionMode } = useAccessibility();
+  if (stats.length === 0) return null;
   const rows = [...stats].sort((a, b) =>
     a.place !== undefined && b.place !== undefined
       ? a.place - b.place

@@ -91,6 +91,136 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
+const completeScore = {
+  ringsEliminated: { 1: 2, 2: 4, 3: 3 },
+  territorySpaces: { 1: 0, 2: 12, 3: 1 },
+  ringsRemaining: { 1: 10, 2: 9, 3: 10 },
+};
+
+it.each([
+  ['no scores', undefined],
+  ['empty historical counters', { ringsEliminated: {}, territorySpaces: {}, ringsRemaining: {} }],
+  ['a missing seat', { ...completeScore, ringsRemaining: { 1: 10, 2: 9 } }],
+  ['a seat outside the game', { ...completeScore, territorySpaces: { 1: 0, 2: 12, 4: 1 } }],
+  ['only eliminations', { ringsEliminated: { 2: 4 } }],
+  ['invalid territory', { ringsEliminated: {}, territorySpaces: null, ringsRemaining: {} }],
+  ['a nonnumeric count', { ringsEliminated: { 2: {} }, territorySpaces: {}, ringsRemaining: {} }],
+] as const)(
+  'keeps the result visible on rejoin with %s until a full score arrives',
+  (_, finalScore) => {
+    const { gameId, socket } = openReturningGame();
+    const finish = (scores: unknown) =>
+      act(() => {
+        socket.emit('game_over', {
+          type: 'game_over',
+          data: { gameId, gameResult: { reason: 'timeout', winner: 2, finalScore: scores } },
+          timestamp: new Date().toISOString(),
+        });
+      });
+    finish(finalScore);
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent('Player 2 won');
+    expect(dialog).toHaveTextContent(/timeout/i);
+    expect(dialog).toHaveTextContent('Final scores unavailable');
+    expect(within(dialog).queryByRole('table')).not.toBeInTheDocument();
+    expect(screen.getByTestId('board-view')).toBeInTheDocument();
+
+    finish(completeScore);
+    const full = screen.getByRole('dialog');
+    expect(full).not.toHaveTextContent('Final scores unavailable');
+    expect(within(full).getByRole('table')).toHaveTextContent('12');
+    expect(io).toHaveBeenCalledTimes(1);
+  }
+);
+
+it('keeps a dismissed result closed when the server resends the final board and scores', () => {
+  const { gameId, game, socket, join } = openReturningGame();
+  const finish = (territory: number) =>
+    act(() => {
+      const gameState = {
+        ...game,
+        gameStatus: 'completed',
+        board: serializeBoardState(game.board),
+      };
+      const timestamp = new Date().toISOString();
+      socket.emit('game_state', { type: 'game_update', data: { gameId, gameState }, timestamp });
+      socket.emit('game_over', {
+        type: 'game_over',
+        data: {
+          gameId,
+          gameState,
+          gameResult: {
+            reason: 'timeout',
+            winner: 2,
+            finalScore: {
+              ...completeScore,
+              territorySpaces: { ...completeScore.territorySpaces, 2: territory },
+            },
+          },
+        },
+        timestamp,
+      });
+    });
+  finish(12);
+  const dialog = screen.getByRole('dialog');
+  fireEvent.click(within(dialog).getByText('See the board'));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  act(() => {
+    socket.connected = false;
+    socket.emit('disconnect', 'transport close');
+    socket.io.emit('reconnect_attempt', 1);
+    socket.connected = true;
+    socket.emit('connect');
+  });
+  expect(join).toHaveBeenCalledTimes(3);
+  finish(12);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByTestId('board-view')).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+
+  // A real correction must still reach a player who closed the previous result.
+  finish(13);
+  expect(within(screen.getByRole('dialog')).getByRole('table')).toHaveTextContent('13');
+});
+
+it('shows a draw before the first board without offering an ineffective Retry', () => {
+  const game = createTestGameState({ numPlayers: 2 });
+  jest
+    .mocked(useAuth)
+    .mockReturnValue({ user: game.players[0] } as unknown as ReturnType<typeof useAuth>);
+  const { socket } = nextSocket();
+  render(
+    <MemoryRouter>
+      <GameProvider>
+        <BackendGameHost gameId={game.id} />
+      </GameProvider>
+    </MemoryRouter>
+  );
+  act(() => {
+    socket.emit('connect');
+    socket.emit('game_over', {
+      type: 'game_over',
+      data: { gameId: game.id, gameResult: { reason: 'draw' } },
+      timestamp: new Date().toISOString(),
+    });
+  });
+  expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Draw' })).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Lobby' })).toBeEnabled();
+  act(() => {
+    socket.emit('game_state', {
+      type: 'game_update',
+      data: {
+        gameId: game.id,
+        gameState: { ...game, gameStatus: 'completed', board: serializeBoardState(game.board) },
+      },
+      timestamp: new Date().toISOString(),
+    });
+  });
+  expect(screen.getByRole('dialog')).toHaveTextContent('Draw');
+  expect(screen.getByTestId('board-view')).toBeInTheDocument();
+});
+
 it('keeps the visible board and enables Retry only after the returning room times out', () => {
   const { gameId, join, snapshot } = openReturningGame();
   expect(retryButton()).toBeDisabled();
