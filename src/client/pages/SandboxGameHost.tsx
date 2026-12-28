@@ -1315,20 +1315,21 @@ export const SandboxGameHost: React.FC = () => {
     }
   }, [sandboxEngine, sandboxVictoryResult, humanSeat, markGameCompleted, lastLoadedScenario]);
 
+  // A shared board has no single viewer, but the result identifies the winning seat.
+  const reviewWinner = sandboxVictoryResult?.winner;
+  const aiPlayer = sandboxVictoryResult && sandboxGameState?.players.find((p) => p.type === 'ai');
+  const canShareReplay =
+    !!sandboxGameState &&
+    !!aiPlayer &&
+    reviewWinner !== undefined &&
+    humanSeats?.some((player) => player.playerNumber === reviewWinner) &&
+    !hasJoinedEdges(sandboxGameState.rulesOptions) &&
+    sandboxGameState.moveHistory.length > 0;
+
   // Follow the retained board's request without letting a late completion
   // mark a rematch as shared. Persistence captures the opening before this effect.
   useEffect(() => {
-    const human = sandboxGameState?.players.find((p) => p.type === 'human');
-    if (
-      !sandboxEngine ||
-      !sandboxGameState ||
-      !sandboxVictoryResult ||
-      !human ||
-      sandboxVictoryResult.winner !== human.playerNumber ||
-      !sandboxGameState.players.some((p) => p.type === 'ai') ||
-      hasJoinedEdges(sandboxGameState.rulesOptions) ||
-      !sandboxGameState.moveHistory.length
-    ) {
+    if (!sandboxEngine || !canShareReplay) {
       setTrainingSubmissionState(noReview);
       return;
     }
@@ -1366,12 +1367,11 @@ export const SandboxGameHost: React.FC = () => {
     return () => {
       request.listeners.delete(reflect);
     };
-  }, [sandboxVictoryResult, sandboxEngine, sandboxGameState, initialGameStateRef]);
+  }, [canShareReplay, sandboxEngine, sandboxGameState, initialGameStateRef]);
 
   // Share the completed game for replay review
   const handleSubmitForTraining = useCallback(async () => {
-    if (!sandboxEngine || !sandboxGameState || !sandboxVictoryResult) return;
-    if (hasJoinedEdges(sandboxGameState.rulesOptions)) return;
+    if (!sandboxEngine || !canShareReplay) return;
     const request = reviewRequests.get(sandboxEngine);
     const initialState = initialGameStateRef.current;
     if (
@@ -1387,16 +1387,6 @@ export const SandboxGameHost: React.FC = () => {
       return;
 
     const players = sandboxGameState.players;
-    const humanPlayer = players.find((p) => p.type === 'human');
-    const aiPlayer = players.find((p) => p.type === 'ai');
-
-    if (
-      !humanPlayer ||
-      !aiPlayer ||
-      sandboxVictoryResult.winner !== humanPlayer.playerNumber ||
-      !sandboxGameState.moveHistory.length
-    )
-      return;
 
     request.pending = true;
     request.error = null;
@@ -1427,8 +1417,8 @@ export const SandboxGameHost: React.FC = () => {
           numPlayers: players.length,
           playerTypes: players.map((p) => p.type),
           players: players.map(sandboxReplayPlayer),
-          winnerPlayerNumber: sandboxVictoryResult.winner ?? humanPlayer.playerNumber,
-          humanPlayerNumber: humanPlayer.playerNumber,
+          winnerPlayerNumber: reviewWinner,
+          humanPlayerNumber: reviewWinner,
           humanWon: true,
           opponent_type: opponentType ?? 'unknown',
           opponent_model_id: aiDiagnostics?.nnModelId ?? aiDiagnostics?.nnCheckpoint ?? null,
@@ -1455,7 +1445,14 @@ export const SandboxGameHost: React.FC = () => {
       request.pending = false;
       request.listeners.forEach((reflect) => reflect());
     }
-  }, [initialGameStateRef, sandboxEngine, sandboxGameState, sandboxVictoryResult]);
+  }, [
+    aiPlayer,
+    canShareReplay,
+    initialGameStateRef,
+    reviewWinner,
+    sandboxEngine,
+    sandboxGameState,
+  ]);
 
   // Get historical state when viewing history (for fixture/scenario playback)
   const historyState: GameState | null =
