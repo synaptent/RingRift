@@ -67,17 +67,9 @@ jest.mock('../../src/client/services/GameConnection', () => ({
 }));
 
 // Mock react-hot-toast
-jest.mock('react-hot-toast', () => {
-  const toast = jest.fn() as jest.Mock & {
-    success: jest.Mock;
-    error: jest.Mock;
-  };
-  toast.success = jest.fn();
-  toast.error = jest.fn();
-  return {
-    toast,
-  };
-});
+jest.mock('react-hot-toast', () => ({
+  toast: Object.assign(jest.fn(), { success: jest.fn(), error: jest.fn(), remove: jest.fn() }),
+}));
 
 // Get reference to mocked toast for assertions
 import { toast as mockToast } from 'react-hot-toast';
