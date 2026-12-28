@@ -2164,18 +2164,12 @@ export const SandboxGameHost: React.FC = () => {
     !!restoredTerritorySkip ||
     (!!sandboxHudVM?.decisionPhase?.canSkip && sandboxPendingChoice?.type === 'region_order');
 
-  const sandboxSquareRankFromBottom = boardTypeValue === 'square8' || boardTypeValue === 'square19';
-  const sandboxEventLogViewModel = toEventLogViewModel(
-    sandboxGameState?.history ?? [],
-    [],
-    sandboxVictoryResult,
-    {
-      maxEntries: 40,
-      boardType: boardTypeValue,
-      rulesOptions: sandboxGameState?.rulesOptions,
-      squareRankFromBottom: sandboxSquareRankFromBottom,
-    }
-  );
+  const { history: logHistory, rulesOptions } = sandboxGameState ?? {};
+  const sandboxEventLogViewModel = toEventLogViewModel(logHistory ?? [], [], sandboxVictoryResult, {
+    boardType: boardTypeValue,
+    rulesOptions,
+    squareRankFromBottom: boardTypeValue === 'square8' || boardTypeValue === 'square19',
+  });
 
   // The optional step the player at the board may turn down right now. Never
   // offered during the computer's turn or while looking back at earlier moves.

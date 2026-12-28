@@ -1304,7 +1304,6 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
                   showSystemEventsInLog ? eventLog : [],
                   victoryState,
                   {
-                    maxEntries: 40,
                     boardType,
                     rulesOptions: gameState.rulesOptions,
                     squareRankFromBottom: isSquare,
