@@ -49,13 +49,10 @@ import { SCORE_ENDING_LABEL } from '../utils/completedGames';
 import { PLAYER_THEMES, type ColorVisionMode, type PlayerTheme } from '../utils/playerTheme';
 import { getChoiceViewModel, getChoiceViewModelForType } from './choiceViewModels';
 import type { ChoiceKind } from './choiceViewModels';
-import { scoreEndingLabel, type ScoreEnding } from '../utils/scoreEnding';
+import { boardPoints, territoryBySeat } from '../utils/boardScores';
+import { finalPointTable, scoreEndingLabel, type ScoreEnding } from '../utils/scoreEnding';
 import { getWeirdStateBanner, type WeirdStateBanner } from '../utils/gameStateWeirdness';
-import {
-  pointsOf,
-  pointsTarget,
-  usesMultiplierScoring,
-} from '../../shared/engine/multiplierScoring';
+import { pointsTarget, usesMultiplierScoring } from '../../shared/engine/multiplierScoring';
 import { departureOf } from '../../shared/engine/departures';
 import { rankingForResult } from '../../shared/engine/finalRanking';
 import type { FinalRanking } from '../../shared/engine/rankPlayers';
@@ -473,6 +470,7 @@ export interface VictoryViewModel {
   ending?: {
     result: Pick<GameResult, 'reason' | 'finalScore'>;
     ringThreshold: number | undefined;
+    showPoints?: boolean;
     /** Points that win, under the optional scoring rules. */
     pointsGoal?: number | undefined;
     territoryMinimum: number | undefined;
@@ -720,7 +718,8 @@ function toPlayerViewModel(
   gameState: GameState,
   currentUserId?: string,
   colorVisionMode?: ColorVisionMode,
-  territorySpaces = player.territorySpaces ?? 0
+  territorySpaces = player.territorySpaces ?? 0,
+  points?: number
 ): PlayerViewModel {
   const colors = getPlayerColors(player.playerNumber, colorVisionMode);
   // Inactive snapshots retain the seat number even when nobody can act.
@@ -736,9 +735,7 @@ function toPlayerViewModel(
     colorClass: colors.card,
     ringStats: calculateRingStats(player, gameState),
     territorySpaces,
-    ...(usesMultiplierScoring(gameState) && {
-      points: pointsOf(gameState)[gameState.players.indexOf(player)] ?? 0,
-    }),
+    ...(points !== undefined && { points }),
     timeRemaining: player.timeRemaining,
     clockRunning: isCurrentPlayer && player.type !== 'ai',
     ...(departure && { departure }),
@@ -778,24 +775,6 @@ function getLpsRoundsRequired(gameState: GameState | undefined): number {
     gameState?.rulesOptions?.lpsRoundsRequired ??
     DEFAULT_LPS_ROUNDS_REQUIRED
   );
-}
-
-// A restored player counter can lag behind the board. Share one count
-// between the player panels and the leader, as in the victory check.
-function territoryBySeat(gameState: GameState): Map<number, number> {
-  const collapsed = gameState.board?.collapsedSpaces;
-  const territoryByPlayer = new Map<number, number>();
-  if (collapsed instanceof Map) {
-    for (const owner of collapsed.values()) {
-      if (typeof owner === 'number' && owner > 0) {
-        territoryByPlayer.set(owner, (territoryByPlayer.get(owner) ?? 0) + 1);
-      }
-    }
-  } else {
-    for (const p of gameState.players ?? [])
-      territoryByPlayer.set(p.playerNumber, p.territorySpaces ?? 0);
-  }
-  return territoryByPlayer;
 }
 
 /**
@@ -955,13 +934,15 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
 
   let phase = toPhaseViewModel(gameState.currentPhase);
   const territory = territoryBySeat(gameState);
-  const players = gameState.players.map((p) =>
+  const points = boardPoints(gameState);
+  const players = gameState.players.map((p, seat) =>
     toPlayerViewModel(
       p,
       gameState,
       currentUserId,
       options.colorVisionMode,
-      territory.get(p.playerNumber) ?? 0
+      territory.get(p.playerNumber) ?? 0,
+      points?.[seat]
     )
   );
 
@@ -1961,6 +1942,7 @@ export function toVictoryViewModel(
     return null;
   }
 
+  const table = finalPointTable(gameResult, gameState);
   const winner =
     gameResult.winner !== undefined
       ? players.find((p) => p.playerNumber === gameResult.winner)
@@ -1978,7 +1960,14 @@ export function toVictoryViewModel(
 
   const allPlayers = players.map((player) =>
     gameState
-      ? toPlayerViewModel(player, gameState, currentUserId, options.colorVisionMode)
+      ? toPlayerViewModel(
+          player,
+          gameState,
+          currentUserId,
+          options.colorVisionMode,
+          undefined,
+          table?.totals.get(player.playerNumber)
+        )
       : {
           id: player.id,
           playerNumber: player.playerNumber,
@@ -2055,7 +2044,7 @@ export function toVictoryViewModel(
     ending: {
       result: { reason: gameResult.reason, finalScore: gameResult.finalScore },
       ringThreshold: gameState?.victoryThreshold,
-      ...(gameState && usesMultiplierScoring(gameState) && { pointsGoal: pointsTarget(gameState) }),
+      ...(table && { showPoints: true, pointsGoal: table.target }),
       territoryMinimum: gameState?.territoryVictoryMinimum,
       lpsRoundsRequired: getLpsRoundsRequired(gameState),
     },

@@ -57,21 +57,26 @@ function openFinishedRoom() {
       </GameProvider>
     </MemoryRouter>
   );
+  function announce(reason = 'resignation') {
+    act(() => {
+      handlers.get('game_over')?.({
+        type: 'game_over',
+        data: {
+          gameId: state.id,
+          gameState: { ...state },
+          gameResult: {
+            winner: 1,
+            reason,
+            finalScore: { ringsEliminated: {}, ringsRemaining: {}, territorySpaces: {} },
+          },
+        },
+      });
+    });
+  }
   act(() => {
     handlers.get('connect')?.(undefined);
-    handlers.get('game_over')?.({
-      type: 'game_over',
-      data: {
-        gameId: state.id,
-        gameState: state,
-        gameResult: {
-          winner: 1,
-          reason: 'resignation',
-          finalScore: { ringsEliminated: {}, ringsRemaining: {}, territorySpaces: {} },
-        },
-      },
-    });
   });
+  announce();
   function start() {
     const attempt = history.mock.calls.length;
     fireEvent.click(screen.getByRole('button', { name: 'Review game' }));
@@ -82,7 +87,7 @@ function openFinishedRoom() {
     expect(details.mock.calls[attempt][1]).toBe(signal);
     return signal;
   }
-  return { start, history, details, unmount };
+  return { start, history, details, unmount, announce };
 }
 
 it('retires both reads on Back and gives a reopened review a fresh lifetime', () => {
@@ -111,4 +116,17 @@ it('retires the timed-out request pair before retrying', () => {
   expect(fresh).not.toBe(signal);
   expect(fresh?.aborted).toBe(false);
   expect(details.mock.calls[1][1]).toBe(fresh);
+});
+
+it('keeps the board visible on a duplicate result and offers the corrected result', () => {
+  const { announce } = openFinishedRoom();
+  const dismiss = () => fireEvent.click(screen.getByRole('button', { name: 'See the board' }));
+  dismiss();
+  expect(screen.getByRole('button', { name: 'See the result' })).toBeInTheDocument();
+  announce();
+  expect(screen.queryByRole('button', { name: 'See the board' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'See the result' }));
+  dismiss();
+  announce('timeout');
+  expect(screen.getByRole('button', { name: 'See the board' })).toBeInTheDocument();
 });

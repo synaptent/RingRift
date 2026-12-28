@@ -4,6 +4,7 @@
  * always ends on the real position.
  */
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
+import { boardPoints } from '../../../src/client/utils/boardScores';
 import {
   IDLE,
   advance,
@@ -206,6 +207,29 @@ describe('taking in new states', () => {
     states = await playGame('square8', 2, 1);
   });
   const idle = () => receive(IDLE, states[0], false, watching);
+
+  it.each([true, false])(
+    'keeps missing totals unknown across a bundled turn with motion %s',
+    (motion) => {
+      const [, first, second] = byTurn(states);
+      const rulesOptions = {
+        ...first.rulesOptions,
+        scoring: 'multiplier' as const,
+        pointsTarget: 48,
+      };
+      const before: GameState = { ...first, rulesOptions };
+      delete before.turnPoints;
+      const after: GameState = {
+        ...second,
+        rulesOptions,
+        turnPoints: { points: [7, 3], ringsAtTurnStart: 0 },
+      };
+      const [{ steps }] = watch([before, after], { ...watching, motion });
+      expect(steps.map(({ kind }) => kind)).toEqual(expect.arrayContaining(['place', 'slide']));
+      for (const step of steps) expect(boardPoints(step.state)).toBeUndefined();
+      expect(boardPoints(after)).toEqual([7, 3]);
+    }
+  );
 
   it('does not fall far behind when turns arrive all at once', async () => {
     for (const [board, n] of [

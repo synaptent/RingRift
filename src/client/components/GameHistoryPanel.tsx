@@ -1,7 +1,7 @@
 import { useState, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef } from 'react';
 import { z } from 'zod';
 import { isTerminalReplayStatus, readWithDeadline, replayReadMessage } from '../utils/replayRead';
-import { scoreEndingLabel } from '../utils/scoreEnding';
+import { replayScoreLabel } from '../utils/scoreEnding';
 import { gameApi, type GameHistoryResponse, type GameHistoryMove } from '../services/api';
 import { Badge } from './ui/Badge';
 import { formatVictoryReason } from '../adapters/gameViewModels';
@@ -40,6 +40,25 @@ export interface GameHistoryPanelProps {
 // ═══════════════════════════════════════════════════════════════════════════
 // Helper Functions
 // ═══════════════════════════════════════════════════════════════════════════
+
+function readReplayPosition(replayRecord: GameRecord, index: number) {
+  const finalTimeout = index === replayRecord.moves.length && replayRecord.outcome === 'timeout';
+  try {
+    const state = reconstructStateAtMove(replayRecord, index);
+    if (finalTimeout) reviewClock(state, replayRecord.winner);
+    return { state };
+  } catch (error) {
+    return {
+      error,
+      message:
+        error instanceof Error && error.message.startsWith('Cannot replay move')
+          ? error.message
+          : finalTimeout
+            ? 'Could not verify the timeout against the last position.'
+            : 'Failed to reconstruct game state for replay.',
+    };
+  }
+}
 
 /**
  * Format a move type for display
@@ -448,29 +467,22 @@ export function GameHistoryPanel({
     };
   }, [gameId, collapsed, historyRevision, reloadVersion]);
 
-  // Commit the selected step and its board together. A passive rebuild briefly
-  // pairs the new move with the previous position.
+  // A result describes the entire game, even while viewing an earlier move.
+  // Reuse the checked final board on return instead of rebuilding it on every seek.
+  const finalPosition = useMemo(
+    () => replayRecord && readReplayPosition(replayRecord, replayRecord.moves.length),
+    [replayRecord]
+  );
   const position = useMemo(() => {
-    // Hiding the board keeps its checked result in the history banner.
-    if (!replayRecord) return null;
-    const index = isViewingHistory ? currentMoveIndex : replayRecord.moves.length;
-    const finalTimeout = index === replayRecord.moves.length && replayRecord.outcome === 'timeout';
-    try {
-      const state = reconstructStateAtMove(replayRecord, index);
-      if (finalTimeout) reviewClock(state, replayRecord.winner);
-      return { state };
-    } catch (error) {
-      return {
-        error,
-        message:
-          error instanceof Error && error.message.startsWith('Cannot replay move')
-            ? error.message
-            : finalTimeout
-              ? 'Could not verify the timeout against the last position.'
-              : 'Failed to reconstruct game state for replay.',
-      };
-    }
-  }, [replayRecord, currentMoveIndex, isViewingHistory]);
+    if (
+      !replayRecord ||
+      !finalPosition?.state ||
+      !isViewingHistory ||
+      currentMoveIndex === replayRecord.moves.length
+    )
+      return finalPosition;
+    return readReplayPosition(replayRecord, currentMoveIndex);
+  }, [replayRecord, finalPosition, currentMoveIndex, isViewingHistory]);
 
   useEffect(() => {
     if (position?.message) {
@@ -650,8 +662,11 @@ export function GameHistoryPanel({
                   Result:{' '}
                   {unconfirmed
                     ? 'Unconfirmed'
-                    : (scoreEndingLabel(result.reason, history?.rulesOptions) ??
-                      formatVictoryReason(result.reason))}
+                    : (replayScoreLabel(
+                        result.reason,
+                        history?.rulesOptions,
+                        finalPosition?.state
+                      ) ?? formatVictoryReason(result.reason))}
                 </span>
               )}
               {winner != null && <span className="text-soft">Won by player {winner}</span>}

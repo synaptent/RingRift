@@ -7,6 +7,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { GameState } from '../../shared/types/game';
+import { boardPoints, territoryBySeat } from '../utils/boardScores';
 import type { HUDViewModel } from '../adapters/gameViewModels';
 import type { MoveAnimationData } from '../components/BoardView';
 import { useAccessibility } from '../contexts/AccessibilityContext';
@@ -219,6 +220,9 @@ export function useBoardPlayback(
     };
   }, []);
 
+  // Keep a press through normal animation steps, but not across a
+  // correction that replaces the final position under the pointer.
+  const endingStep = over ? steps[steps.length - 1] : undefined;
   useEffect(() => {
     if (!playing) return;
     const skip = () => setPlayback(skipAhead);
@@ -268,7 +272,7 @@ export function useBoardPlayback(
       window.removeEventListener('click', onUp, true);
       window.removeEventListener('keyup', onUp, true);
     };
-  }, [playing, over]);
+  }, [playing, over, endingStep]);
 
   const slide = head?.slide;
   const animation = useMemo(() => {
@@ -307,17 +311,22 @@ export function withShownTotals<T extends Pick<HUDViewModel, 'players'>>(
   viewModel: T,
   shown: GameState | null
 ): T {
+  if (!shown) return viewModel;
+  const points = boardPoints(shown);
+  const territory = territoryBySeat(shown);
   return {
     ...viewModel,
     players: viewModel.players.map((player) => {
-      const seat = shown?.players.find((p) => p.playerNumber === player.playerNumber);
-      return seat
-        ? {
-            ...player,
-            territorySpaces: seat.territorySpaces ?? 0,
-            ringStats: { ...player.ringStats, eliminated: seat.eliminatedRings ?? 0 },
-          }
-        : player;
+      const index = shown.players.findIndex((p) => p.playerNumber === player.playerNumber);
+      const seat = shown.players[index];
+      const { points: _latest, ...identity } = player;
+      if (!seat) return identity;
+      return {
+        ...identity,
+        ...(points && { points: points[index] }),
+        territorySpaces: territory.get(seat.playerNumber) ?? 0,
+        ringStats: { ...player.ringStats, eliminated: seat.eliminatedRings ?? 0 },
+      };
     }),
   };
 }

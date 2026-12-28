@@ -897,6 +897,61 @@ describe('GameHistoryPanel', () => {
   });
 
   it.each([
+    [[47, 48], 'completed', 'Points (target 48)'],
+    [[47, 36], 'completed', 'Ring elimination tiebreak'],
+    [[47], 'completed', 'Points or ring tiebreak (target 48)'],
+    [[48, 36], 'completed', 'Points or ring tiebreak (target 48)'],
+    [[47, 48], 'active', 'Points or ring tiebreak (target 48)'],
+  ] as const)(
+    'keeps the result for totals %j and status %s while scrubbing and hiding the board',
+    async (points, gameStatus, label) => {
+      const { createTestGameState } = await import('../../utils/fixtures');
+      const helpers = await import('../../../src/shared/engine/replayHelpers');
+      const rulesOptions = {
+        swapRuleEnabled: false,
+        scoring: 'multiplier',
+        pointsTarget: 48,
+      } as const;
+      const final = {
+        ...createTestGameState({ gameStatus, winner: 2, currentPhase: 'game_over' }),
+        rulesOptions,
+        turnPoints: { points: [...points], ringsAtTurnStart: 0 },
+      };
+      const reconstruct = jest
+        .spyOn(helpers, 'reconstructStateAtMove')
+        .mockImplementation((_record, index) =>
+          index === 1 ? final : createTestGameState({ rulesOptions })
+        );
+      try {
+        mockGetGameHistory.mockResolvedValueOnce({
+          gameId: 'game-1',
+          moves: [createMove()],
+          totalMoves: 1,
+          rulesOptions,
+          result: { reason: 'ring_elimination', winner: 2 },
+        });
+        mockGetGameDetails.mockResolvedValueOnce(createGameDetails({ moveCount: 1 }));
+        render(<GameHistoryPanel gameId="game-1" />);
+        expect(
+          await screen.findByText('Result: Points or ring tiebreak (target 48)')
+        ).toBeVisible();
+        fireEvent.click(screen.getByTestId('open-replay-button'));
+        const slider = await screen.findByLabelText('Move scrubber');
+        const result = `Result: ${label}`;
+        expect(screen.getByText(result)).toBeVisible();
+        fireEvent.change(slider, { target: { value: '0' } });
+        expect(slider).toHaveValue('0');
+        expect(screen.getByText(result)).toBeVisible();
+        fireEvent.click(screen.getByTestId('open-replay-button'));
+        expect(screen.queryByTestId('board-view')).not.toBeInTheDocument();
+        expect(screen.getByText(result)).toBeVisible();
+      } finally {
+        reconstruct.mockRestore();
+      }
+    }
+  );
+
+  it.each([
     [{ scoring: 'multiplier', pointsTarget: 24 }, 'Points or ring tiebreak (target 24)'],
     [{ scoring: 'multiplier', pointsTarget: 144 }, 'Points or ring tiebreak (target 144)'],
     [{ scoring: 'multiplier', pointsTarget: 0 }, 'Points or ring tiebreak'],

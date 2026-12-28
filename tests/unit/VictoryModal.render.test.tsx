@@ -1,5 +1,6 @@
 import React from 'react';
-import { render } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
+import { toVictoryViewModel } from '../../src/client/adapters/gameViewModels';
 import { VictoryModal } from '../../src/client/components/VictoryModal';
 import type { GameResult, GameState, Player } from '../../src/shared/types/game';
 
@@ -184,5 +185,150 @@ describe('VictoryModal render', () => {
     );
 
     expect(logRulesUxEvent).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('VictoryModal final points', () => {
+  function show(
+    points: number[] | undefined,
+    options: {
+      target?: number | null;
+      copiedRoster?: boolean;
+      tiedTerritory?: boolean;
+      reason?: GameResult['reason'];
+      status?: GameState['gameStatus'];
+      boardWinner?: number;
+    } = {}
+  ) {
+    const players = buildPlayers();
+    const state = Object.assign(buildGameState(players), {
+      gameStatus: options.status ?? 'completed',
+      winner: options.boardWinner ?? 1,
+      rulesOptions: {
+        scoring: 'multiplier' as const,
+        ...(options.target === null ? {} : { pointsTarget: options.target ?? 48 }),
+      },
+      ...(points && { turnPoints: { points, ringsAtTurnStart: 0 } }),
+    });
+    const result = buildGameResult();
+    result.reason = options.reason ?? result.reason;
+    if (result.reason === 'territory_control') result.finalScore.territorySpaces[1] = 33;
+    if (options.tiedTerritory) result.finalScore.territorySpaces[2] = 20;
+
+    // The roster can be rebuilt from another read, in a different order.
+    render(
+      <VictoryModal
+        isOpen
+        gameResult={result}
+        players={options.copiedRoster ? buildPlayers().reverse() : players}
+        gameState={state}
+        onClose={jest.fn()}
+        onReturnToLobby={jest.fn()}
+      />
+    );
+
+    const table = screen.getByRole('table') as HTMLTableElement;
+    const column = Array.from(table.rows[0].cells).findIndex((cell) =>
+      cell.textContent?.startsWith('Points')
+    );
+    expect(column).toBeGreaterThan(-1);
+    return {
+      header: table.rows[0].cells[column].textContent,
+      totals: Array.from(table.rows)
+        .slice(1)
+        .map((row) => row.cells[column].textContent),
+    };
+  }
+
+  it('matches copied players by seat, independent of roster and display order', () => {
+    const { totals, header } = show([51, 7], { copiedRoster: true });
+    expect(header).toContain('48');
+    expect(totals).toEqual(['51', '7']);
+    expect(screen.queryByText(/reached the ring elimination target/i)).toBeNull();
+  });
+
+  it('preserves a genuine zero in a territory win', () => {
+    expect(show([0, 18], { reason: 'territory_control' }).totals).toEqual(['0', '18']);
+  });
+
+  it('keeps the totals when the same player reaches the territory and points targets', () => {
+    expect(show([48, 7], { reason: 'territory_control' }).totals).toEqual(['48', '7']);
+    expect(screen.queryByText(/scored 48 points/i)).toBeNull();
+  });
+
+  it('withholds totals that put a different player at the target in a territory win', () => {
+    expect(show([10, 48], { reason: 'territory_control' }).totals).toEqual([
+      'Unavailable',
+      'Unavailable',
+    ]);
+  });
+
+  it('keeps three copied seats with their names and points in the view-model-only path', () => {
+    const players = buildPlayers();
+    players.push({ ...players[1], id: 'p3', playerNumber: 3, username: 'Cara' });
+    const state = buildGameState(players);
+    state.maxPlayers = 3;
+    state.gameStatus = 'completed';
+    state.winner = 3;
+    state.rulesOptions = { scoring: 'multiplier', swapRuleEnabled: false, pointsTarget: 48 };
+    state.turnPoints = { points: [18, 0, 52], ringsAtTurnStart: 0 };
+    const result = {
+      ...buildGameResult(),
+      winner: 3,
+      finalRanking: { ranks: { 1: 2, 2: 3, 3: 1 } },
+    };
+    const roster = [players[1], players[2], players[0]].map((p) => ({ ...p }));
+    const viewModel = toVictoryViewModel(result, roster, state);
+    render(
+      <VictoryModal isOpen viewModel={viewModel} onClose={jest.fn()} onReturnToLobby={jest.fn()} />
+    );
+    const rows = Array.from((screen.getByRole('table') as HTMLTableElement).rows).slice(1);
+    expect(rows.map((row) => row.cells[2].textContent)).toEqual(['52', '18', '0']);
+    expect(rows[0].cells[1]).toHaveTextContent('Cara');
+    expect(rows[1].cells[1]).toHaveTextContent('Alice');
+    expect(rows[2].cells[1]).toHaveTextContent('Bob');
+  });
+
+  it('keeps valid legacy tiebreak scores on finished boards', () => {
+    const { totals } = show([15, 39], { status: 'finished', tiedTerritory: true });
+    expect(totals).toEqual(['15', '39']);
+    expect(screen.getByText(/Rings out come next/i)).toBeVisible();
+  });
+
+  it('withholds totals and the scoring claim when the final board says another seat won', () => {
+    expect(show([51, 7], { boardWinner: 2 }).totals).toEqual(['Unavailable', 'Unavailable']);
+    expect(screen.queryByText(/scored 51 points/i)).toBeNull();
+  });
+
+  it('keeps the actual points when eliminated rings broke a tie', () => {
+    expect(show([15, 39], { tiedTerritory: true }).totals).toEqual(['15', '39']);
+    expect(screen.queryByText(/reached the ring elimination target/i)).toBeNull();
+  });
+
+  it.each([
+    { label: 'missing', points: undefined },
+    { label: 'partial', points: [51] },
+    { label: 'invalid', points: [51, -1] },
+    { label: 'fractional', points: [51, 2.5] },
+    { label: 'extra', points: [51, 2, 0] },
+    { label: 'contradictory', points: [10, 48] },
+    { label: 'sparse', points: Array<number>(2) },
+  ])('distinguishes $label totals from actual zeroes', ({ points }) => {
+    expect(show(points).totals).toEqual(['Unavailable', 'Unavailable']);
+  });
+
+  it('does not pass off a retained earlier board as final scores', () => {
+    expect(show([12, 5], { status: 'active' }).totals).toEqual(['Unavailable', 'Unavailable']);
+  });
+
+  it('retains the last recorded totals for an abandoned game', () => {
+    expect(show([12, 5], { status: 'abandoned', reason: 'abandonment' }).totals).toEqual([
+      '12',
+      '5',
+    ]);
+  });
+
+  it('does not invent a missing target from modern defaults or the ring threshold', () => {
+    expect(show([51, 7], { target: null })).toEqual({ header: 'Points', totals: ['51', '7'] });
   });
 });

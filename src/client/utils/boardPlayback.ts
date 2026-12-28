@@ -12,6 +12,8 @@ import { positionToString, stringToPosition } from '../../shared/types/game';
 import { processTurn } from '../../shared/engine/orchestration/turnOrchestrator';
 import { moveMatchKey } from '../../shared/engine/serviceMove';
 import type { MoveAnimationData } from '../components/BoardView';
+import { usesMultiplierScoring } from '../../shared/engine/multiplierScoring';
+import { boardPoints, sameBoardPoints, samePlaybackOwners, sameTerritory } from './boardScores';
 import { positionlessMoveLabel } from './moveTypeLabels';
 
 /** Spaces a player is taking, in the order they fill. */
@@ -126,8 +128,8 @@ const isVisible = (move: Move) => !positionlessMoveLabel(move.type);
 const countTurns = (moves: readonly { player: number }[]) =>
   moves.filter((move, i) => i === 0 || move.player !== moves[i - 1].player).length;
 
-const total = (state: GameState, field: 'eliminatedRings' | 'territorySpaces') =>
-  state.players.reduce((sum, player) => sum + (player[field] ?? 0), 0);
+const eliminated = (state: GameState) =>
+  state.players.reduce((sum, player) => sum + (player.eliminatedRings ?? 0), 0);
 
 /** `state` with one or both totals still as they were in `earlier`. */
 function withTotalsOf(
@@ -154,6 +156,19 @@ const makeStack = (position: Position, rings: number[]): RingStack => {
     controllingPlayer: rings[0],
   };
 };
+
+// A server update may already contain the points from the entire turn.
+// Reveal those only when the last claim or payment has finished playing.
+function beforeCredit(before: GameState, after: GameState): GameState {
+  if (!usesMultiplierScoring(after)) return after;
+  const { turnPoints: _later, ...frame } = after;
+  const points = boardPoints(before, after.players);
+  if (!points) return frame;
+  return {
+    ...frame,
+    turnPoints: { points, ringsAtTurnStart: before.turnPoints?.ringsAtTurnStart ?? 0 },
+  };
+}
 
 /** The rings of `before`, from the top, that `after` no longer has. */
 function missingRings(before: readonly number[], after: readonly number[]): number[] {
@@ -223,7 +238,7 @@ function stepsForMove(
   };
 
   const claimed = [...b.collapsedSpaces].filter(([key]) => !a.collapsedSpaces.has(key));
-  const outCount = total(after, 'eliminatedRings') - total(before, 'eliminatedRings');
+  const outCount = eliminated(after) - eliminated(before);
   const slides =
     !arrived && !!from && !!fromKey && !!toKey && fromKey !== toKey && SLIDES.test(move.type);
 
@@ -272,7 +287,7 @@ function stepsForMove(
     add({
       kind: 'slide',
       state: {
-        ...after,
+        ...beforeCredit(before, after),
         players: withTotalsOf(after, before, ['eliminatedRings', 'territorySpaces']),
         board: motion ? underWay : reached,
       },
@@ -308,7 +323,7 @@ function stepsForMove(
   // Spaces taken in passing go quicker than an area or a line.
   const inPassing = slides && !isRecovery;
   let shown: GameState = {
-    ...after,
+    ...beforeCredit(before, after),
     players: withTotalsOf(after, before, ['eliminatedRings', 'territorySpaces']),
     board: reached,
   };
@@ -420,12 +435,11 @@ const isMidTurn = ({ gameStatus, currentPhase }: GameState) =>
 const looksLike = (a: GameState, b: GameState) =>
   a.board.stacks.size === b.board.stacks.size &&
   a.board.markers.size === b.board.markers.size &&
-  a.board.collapsedSpaces.size === b.board.collapsedSpaces.size &&
   [...a.board.stacks].every(
     ([key, stack]) => b.board.stacks.get(key)?.rings.join() === stack.rings.join()
   ) &&
-  total(a, 'eliminatedRings') === total(b, 'eliminatedRings') &&
-  total(a, 'territorySpaces') === total(b, 'territorySpaces');
+  eliminated(a) === eliminated(b) &&
+  sameTerritory(a, b);
 
 /** `before` already has this stack away from where the move takes it. */
 function hasArrived({ board }: GameState, { type, from }: Move): boolean {
@@ -557,7 +571,16 @@ function stepsBetween(
     } catch {
       return null;
     }
-    return looksLike(state, after) ? steps : null;
+    // Only verify individual owners on replay. A correction at the same
+    // move number is not evidence of an unrecorded recovery slide.
+    if (!looksLike(state, after) || !samePlaybackOwners(state, after)) return null;
+    if (!usesMultiplierScoring(from) || boardPoints(from)) return steps;
+    // processTurn can rebuild the moves from a partial snapshot, but it
+    // starts missing totals at zero. Only the next actual update knows them.
+    return steps.map((step) => {
+      const { turnPoints: _inferred, ...frame } = step.state;
+      return { ...step, state: frame };
+    });
   }
 }
 
@@ -658,6 +681,17 @@ function continuesHistory(previous: readonly Move[], next: readonly Move[]): boo
   }
 }
 
+function finalPause(state: GameState): PlaybackStep {
+  return {
+    id: `${state.id}:rest`,
+    kind: 'rest',
+    state,
+    ms: REST_MS,
+    move: state.moveHistory.length,
+    player: 0,
+  };
+}
+
 /** Take in a new state. Anything but the same game going forward starts over. */
 export function receive(
   playback: Playback,
@@ -670,8 +704,13 @@ export function receive(
   const settled: Playback = { ...IDLE, latest: state, over };
   if (!state || !latest || state.id !== latest.id || (playback.over && !over)) return settled;
   const count = latest.moveHistory.length;
-  if (playback.away || !continuesHistory(latest.moveHistory, state.moveHistory)) {
-    return settled;
+  if (playback.away) return settled;
+  if (!continuesHistory(latest.moveHistory, state.moveHistory)) {
+    // Don't animate an abandoned turn. Still show the corrected final
+    // position before opening the result, unless that pause already ended.
+    return over && (!playback.over || playback.steps.length > 0)
+      ? { ...settled, steps: [finalPause(state)] }
+      : settled;
   }
 
   const added =
@@ -680,6 +719,20 @@ export function receive(
       : over
         ? []
         : stepsToQuestion(latest, state, options);
+
+  // A reconnect can repair the board or scores without changing the move
+  // record. Keep real moves into questions and ordinary clock updates.
+  if (
+    playback.steps.length > 0 &&
+    state.moveHistory.length === count &&
+    added.length === 0 &&
+    (!looksLike(latest, state) ||
+      !samePlaybackOwners(latest, state) ||
+      !sameBoardPoints(latest, state))
+  ) {
+    return over ? { ...settled, steps: [finalPause(state)] } : settled;
+  }
+
   const waiting = playback.steps.filter((step) => step.kind !== 'hold');
   const wasHeld = waiting.length < playback.steps.length;
   let steps = [...waiting, ...added];
@@ -696,14 +749,7 @@ export function receive(
       const begun = steps[0] === playback.steps[0] ? steps.slice(0, 1) : [];
       steps = [...begun, ...slowDown(steps.slice(begun.length), finalTurnStart(state))];
     }
-    steps.push({
-      id: `${state.id}:rest`,
-      kind: 'rest',
-      state,
-      ms: REST_MS,
-      move: state.moveHistory.length,
-      player: 0,
-    });
+    steps.push(finalPause(state));
   }
 
   // A turn arrives in parts. Whether it wins the game comes last, and the whole

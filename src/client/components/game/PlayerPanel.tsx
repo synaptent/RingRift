@@ -53,7 +53,7 @@ function Progress({
   ringsOutOf,
 }: {
   label: string;
-  value: number;
+  value: number | undefined;
   goal: number;
   color: string;
   compact: boolean;
@@ -61,6 +61,14 @@ function Progress({
   ringsOutOf?: number;
 }) {
   const first = useRef(value);
+  if (value === undefined) {
+    return (
+      <div className="flex flex-wrap justify-between gap-x-2 text-sm">
+        <span>{label}</span>
+        <span>Unavailable</span>
+      </div>
+    );
+  }
   const changed = first.current !== value;
   return (
     <div className="grid grid-cols-[1fr_auto] gap-x-2 gap-y-1 text-sm leading-tight lg:text-base">
@@ -147,7 +155,7 @@ export function PlayerPanel({
       </div>
       <Progress
         label={pointsGoal ? 'Points' : 'Rings out'}
-        value={pointsGoal ? (player.points ?? 0) : player.ringStats.eliminated}
+        value={pointsGoal ? player.points : player.ringStats.eliminated}
         goal={pointsGoal ?? ringGoal}
         color={face}
         compact={compact}
