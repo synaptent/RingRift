@@ -264,6 +264,20 @@ describe('completed game browser', () => {
     });
   });
 
+  it('offers a retry instead of reporting an empty library after a silent failure', async () => {
+    list.mockRejectedValueOnce(new Error());
+    await act(async () => {
+      render(panel());
+    });
+    expect(screen.queryByText(/No games found/)).toBeNull();
+    expect(screen.getByText(/Failed to load your completed games/)).toBeVisible();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    });
+    expect(screen.getByText('first')).toBeVisible();
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
   describe('older game access', () => {
     const older = () => screen.getByRole('button', { name: 'Load older games' });
     const loadMore = async () => {
@@ -469,6 +483,232 @@ describe('completed game browser', () => {
       expect(screen.getByText('1–10 of 200')).toBeVisible();
     });
 
+    it('reports the page that actually failed if a stale selection changes the next action', async () => {
+      const page = batch(0, 101);
+      const game = page.games[0];
+      list.mockResolvedValueOnce(page).mockRejectedValueOnce(new Error('Offline'));
+      jest.mocked(gameApi.getGameDetails).mockResolvedValueOnce({
+        ...game,
+        moveCount: 0,
+        isRated: false,
+        allowSpectators: false,
+        updatedAt: game.createdAt,
+        players: [{ id: 'player', username: 'First', rating: 1200 }],
+      });
+      jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
+        gameId: game.id,
+        moves: [],
+        totalMoves: 0,
+      });
+      render(panel());
+      const row = await screen.findByText(game.id);
+      await loadMore();
+      await act(async () => {
+        fireEvent.click(row);
+      });
+      expect(screen.getByRole('button', { name: 'Refresh games' })).toBeEnabled();
+      expect(screen.queryByText(/Could not refresh games/)).toBeNull();
+      expect(screen.getByText(/Could not load older games/)).toBeVisible();
+    });
+
+    describe('a changing list across valid pages', () => {
+      const refresh = () => screen.getByRole('button', { name: 'Refresh games' });
+      const reload = async () => {
+        await act(async () => {
+          fireEvent.click(refresh());
+        });
+      };
+
+      async function shiftedList() {
+        // A newer completion pushed g99 across the boundary after the first read.
+        const last = batch(100, 102);
+        last.games[0].id = 'g99';
+        last.games[1].id = 'g100';
+        list.mockResolvedValueOnce(batch(0, 101)).mockResolvedValueOnce(last);
+        const page = render(panel());
+        await screen.findByText('g0');
+        await loadMore();
+        expect(screen.getByText('1–10 of 101')).toBeVisible();
+        expect(screen.queryByRole('button', { name: 'Load older games' })).toBeNull();
+        expect(list).toHaveBeenCalledTimes(2);
+        return page;
+      }
+
+      it('allows an explicit refresh with an empty filter result and keeps that filter', async () => {
+        await shiftedList();
+        const board = screen.getByLabelText('Filter by board type');
+        fireEvent.change(board, { target: { value: 'square8' } });
+        expect(screen.queryByText('g0')).toBeNull();
+        expect(screen.getByText(/The game list changed/)).toBeVisible();
+        expect(list).toHaveBeenCalledTimes(2);
+
+        const latest = batch(0, 102);
+        latest.games.forEach((game, i) => {
+          game.id = i === 0 ? 'new' : 'g' + (i - 1);
+        });
+        latest.games[0].boardType = 'square8';
+        list.mockResolvedValueOnce(latest);
+        await reload();
+        expect(list.mock.calls.map(([, options]) => options?.offset)).toEqual([0, 100, 0]);
+        expect(screen.getByLabelText('Filter by board type')).toHaveValue('square8');
+        expect(screen.getByText('new')).toBeVisible();
+        expect(screen.queryByText('g0')).toBeNull();
+        expect(screen.getByText(/100 of 102/)).toBeVisible();
+        expect(older()).toBeEnabled();
+      });
+
+      it('retains page two on an invalid refresh and resets only on success', async () => {
+        await shiftedList();
+        fireEvent.click(screen.getByLabelText('Next page'));
+        list.mockResolvedValueOnce(batch(100)).mockResolvedValueOnce(rows('latest'));
+        await reload();
+        expect(screen.getByRole('alert')).toHaveTextContent(/could not refresh/i);
+        expect(screen.getByText('g10')).toBeVisible();
+        await reload();
+        expect(screen.getByText('latest')).toBeVisible();
+        expect(screen.queryByText('g0')).toBeNull();
+        expect(screen.queryByRole('alert')).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Refresh games' })).toBeNull();
+        expect(list.mock.calls.map(([, options]) => options?.offset)).toEqual([0, 100, 0, 0]);
+      });
+
+      it.each(['collapse', 'viewer'])('discards a stale refresh on %s', async (reason) => {
+        const page = await shiftedList();
+        const finish = pending();
+        fireEvent.click(refresh());
+        expect(refresh()).toBeDisabled();
+        expect(screen.queryByText('g0')).toBeNull();
+        const signal = list.mock.calls[2][1]?.signal;
+        if (reason === 'collapse') {
+          toggle();
+          toggle();
+        } else {
+          mockUserId = 'next';
+          page.rerender(panel());
+        }
+        expect(signal?.aborted).toBe(true);
+        await act(async () => finish(rows('stale')));
+        expect(screen.queryByText('stale')).toBeNull();
+        if (reason === 'collapse') {
+          expect(list).toHaveBeenCalledTimes(3);
+          expect(screen.getByText('g0')).toBeVisible();
+          expect(refresh()).toBeEnabled();
+        } else {
+          expect(screen.getByText('first')).toBeVisible();
+          expect(screen.queryByText('g0')).toBeNull();
+          expect(screen.queryByRole('button', { name: 'Refresh games' })).toBeNull();
+        }
+      });
+
+      it('keeps the last page on a silent failure but clears it on a confirmed empty refresh', async () => {
+        await shiftedList();
+        list.mockRejectedValueOnce(new Error(' ')).mockResolvedValueOnce(rows());
+        await reload();
+        expect(screen.getByRole('alert')).toHaveTextContent('Could not refresh games');
+        expect(screen.getByText('g0')).toBeVisible();
+        await reload();
+        expect(screen.queryByText('g0')).toBeNull();
+        expect(screen.queryByRole('alert')).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Refresh games' })).toBeNull();
+        expect(screen.getByText(/No games found/)).toBeVisible();
+        expect(list.mock.calls.map(([, options]) => options?.offset)).toEqual([0, 100, 0, 0]);
+      });
+
+      it('retires pending replay reads when the user refreshes', async () => {
+        await shiftedList();
+        const history = jest.mocked(gameApi.getGameHistory);
+        const details = jest.mocked(gameApi.getGameDetails);
+        let fail!: () => void;
+        const delayed = new Promise<never>((_, reject) => {
+          fail = () => reject(new Error('Old selection'));
+        });
+        history.mockReturnValueOnce(delayed);
+        details.mockReturnValueOnce(delayed);
+        fireEvent.click(screen.getByText('g0'));
+        expect(screen.getByText(/Preparing replay/)).toBeVisible();
+        await reload();
+        expect(history.mock.calls[0][1]?.aborted).toBe(true);
+        expect(details.mock.calls[0][1]?.aborted).toBe(true);
+        await act(async () => fail());
+        expect(screen.queryByRole('alert')).toBeNull();
+        expect(screen.queryByText(/Preparing replay/)).toBeNull();
+        expect(screen.getByText('first')).toBeVisible();
+      });
+
+      it('also offers recovery when the latest total drops below the cached count', async () => {
+        const last = rows();
+        last.pagination = { offset: 100, total: 99, limit: 100, hasMore: false };
+        list.mockResolvedValueOnce(batch(0, 101)).mockResolvedValueOnce(last);
+        render(panel());
+        await screen.findByText('g0');
+        await loadMore();
+        expect(refresh()).toBeEnabled();
+        expect(screen.queryByText(/100 of 99/)).toBeNull();
+      });
+
+      it('can recover the game skipped after a removal even when the final count looks right', async () => {
+        // The first game disappeared. g100 moved to the last spot on page one
+        // while g101 is the only row now returned at offset 100.
+        const last = batch(100, 101);
+        last.games[0].id = 'g101';
+        const latest = batch(0, 101);
+        latest.games.forEach((game, i) => {
+          game.id = 'g' + (i + 1);
+        });
+        latest.games[99].boardType = 'square8';
+        list
+          .mockResolvedValueOnce(batch(0, 102))
+          .mockResolvedValueOnce(last)
+          .mockResolvedValueOnce(latest)
+          .mockResolvedValueOnce(last);
+        render(panel());
+        await screen.findByText('g0');
+        await loadMore();
+        expect(screen.getByText('1–10 of 101')).toBeVisible();
+        fireEvent.change(screen.getByLabelText('Filter by board type'), {
+          target: { value: 'square8' },
+        });
+        expect(screen.queryByText('g100')).toBeNull();
+        expect(refresh()).toBeEnabled();
+        await reload();
+        expect(screen.getByText('g100')).toBeVisible();
+        await loadMore();
+        expect(screen.queryByRole('button', { name: 'Refresh games' })).toBeNull();
+        expect(list.mock.calls.map(([, options]) => options?.offset)).toEqual([0, 100, 0, 100]);
+      });
+
+      it('remembers a removal on a middle page until the last page arrives', async () => {
+        const middle = batch(100, 201);
+        middle.games.forEach((game, i) => {
+          game.id = 'g' + (i + 101);
+        });
+        const last = batch(200, 201);
+        last.games[0].id = 'g201';
+        list
+          .mockResolvedValueOnce(batch(0, 202))
+          .mockResolvedValueOnce(middle)
+          .mockResolvedValueOnce(last);
+        render(panel());
+        await screen.findByText('g0');
+        await loadMore();
+        expect(older()).toBeEnabled();
+        await loadMore();
+        expect(screen.getByText('1–10 of 201')).toBeVisible();
+        expect(refresh()).toBeEnabled();
+        expect(list.mock.calls.map(([, options]) => options?.offset)).toEqual([0, 100, 200]);
+      });
+
+      it('leaves an unchanged complete list alone', async () => {
+        list.mockResolvedValueOnce(batch(0, 101)).mockResolvedValueOnce(batch(100, 101));
+        render(panel());
+        await screen.findByText('g0');
+        await loadMore();
+        expect(screen.getByText('1–10 of 101')).toBeVisible();
+        expect(screen.queryByRole('button', { name: 'Refresh games' })).toBeNull();
+        expect(list).toHaveBeenCalledTimes(2);
+      });
+    });
+
     it('keeps the list usable after a failed page and retries the same offset once', async () => {
       list
         .mockResolvedValueOnce(batch(0))
@@ -604,6 +844,86 @@ describe('completed game browser', () => {
       expect(screen.queryByRole('option', { name: /external_test/ })).toBeNull();
     });
   });
+
+  it.each([
+    ['hex8', 2, 1],
+    ['square8', 1, 0],
+    ['hex8', 0, 1],
+  ] as const)(
+    'rejects a %s list with %i moves when both recording reads agree on %i, then reloads the list',
+    async (boardType, listed, actual) => {
+      const stale = rows('changed');
+      // Refresh must read the first page even if an older batch is available.
+      if (listed === 2) {
+        stale.games.push(...rows(...Array.from({ length: 99 }, (_, i) => 'g' + i)).games);
+        stale.pagination.total = 101;
+        stale.pagination.hasMore = true;
+      }
+      const current = rows('changed');
+      const game = current.games[0];
+      Object.assign(stale.games[0], { boardType, moveCount: listed });
+      Object.assign(game, { boardType, moveCount: actual });
+      list.mockResolvedValueOnce(stale).mockResolvedValueOnce(current);
+      const details = {
+        ...game,
+        isRated: false,
+        allowSpectators: false,
+        updatedAt: game.createdAt,
+        players: [{ id: 'player', username: 'First', rating: 1200 }],
+      };
+      const history = {
+        gameId: game.id,
+        totalMoves: actual,
+        moves:
+          actual === 0
+            ? []
+            : [
+                {
+                  moveNumber: 1,
+                  playerId: 'player',
+                  playerName: 'First',
+                  moveType: 'place_ring',
+                  moveData: {
+                    type: 'place_ring',
+                    player: 1,
+                    to: { x: 0, y: 0, z: 0 },
+                    placementCount: 1,
+                  },
+                  timestamp: game.createdAt,
+                },
+              ],
+      };
+      const detailRead = jest.mocked(gameApi.getGameDetails).mockResolvedValueOnce(details);
+      const historyRead = jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce(history);
+      const animate = jest.fn();
+      render(<ReplayPanel {...props} onAnimationChange={animate} />);
+      const row = await screen.findByText(game.id);
+      await act(async () => {
+        fireEvent.click(row);
+      });
+      expect(props.onReplayModeChange).not.toHaveBeenCalledWith(true);
+      expect(props.onStateChange).not.toHaveBeenCalledWith(expect.anything());
+      expect(animate).not.toHaveBeenCalledWith(expect.anything());
+      expect(screen.queryByText('Fork')).toBeNull();
+      expect(screen.getByRole('alert')).toHaveTextContent(/move count/i);
+      expect(list).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Refresh games' }));
+      });
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Refresh games' })).toBeNull();
+      expect(list.mock.calls[1][1]?.offset).toBe(0);
+      detailRead.mockResolvedValueOnce(details);
+      historyRead.mockResolvedValueOnce(history);
+      await act(async () => {
+        fireEvent.click(screen.getByText(game.id));
+      });
+      expect(screen.getByRole('group', { name: 'Replay details' })).toBeVisible();
+      expect(props.onReplayModeChange).toHaveBeenCalledWith(true);
+    }
+  );
 
   it('never opens a replay on a conflicting winner and accepts corrected history on retry', async () => {
     const page = rows('contest');

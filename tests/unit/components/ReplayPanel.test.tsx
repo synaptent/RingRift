@@ -944,13 +944,26 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
             typeof import('../../../src/client/services/ReplayService')
           >('../../../src/client/services/ReplayService');
           mockAdaptHistoryToGameRecord.mockImplementationOnce(adaptHistoryToGameRecord);
+          // Use the two actions advertised by the selected game.
+          const timestamp = '2025-01-01T00:00:00Z';
+          const at = { x: 0, y: 0 };
+          const moves = [
+            { type: 'place_ring', player: 1, to: at, placementCount: 1 },
+            { type: 'move_stack', player: 1, from: at, to: { x: 1, y: 0 } },
+          ].map((moveData, index) => ({
+            moveNumber: index + 1,
+            playerId: 'p1',
+            playerName: 'P1',
+            moveType: moveData.type,
+            moveData,
+            timestamp,
+          }));
           mockGetGameHistory.mockResolvedValueOnce({
             gameId: 'game-1',
-            moves: [],
-            totalMoves: 0,
+            moves,
+            totalMoves: moves.length,
             result: reason ? { reason, winner } : undefined,
           });
-          const timestamp = '2025-01-01T00:00:00Z';
           mockGetGameDetails.mockResolvedValueOnce({
             id: 'game-1',
             status: 'completed',
@@ -967,7 +980,7 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
             updatedAt: timestamp,
             startedAt: timestamp,
             endedAt: timestamp,
-            moveCount: 0,
+            moveCount: moves.length,
           });
           await act(async () => {
             select();
@@ -1049,6 +1062,16 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
           expect(screen.queryByRole('alert')).toBeNull();
         }
       );
+
+      it('explains a blank replay failure and accepts a new selection', async () => {
+        mockGetGameDetails.mockRejectedValueOnce(new Error('   '));
+        await act(async () => select());
+        expect(screen.getByRole('alert')).toHaveTextContent('Failed to load replay data');
+        expect(mockOnReplayModeChange).not.toHaveBeenCalledWith(true);
+        await act(async () => select());
+        expect(screen.queryByRole('alert')).toBeNull();
+        expect(screen.getByText('Exit Replay')).toBeEnabled();
+      });
 
       it('aborts a stalled history when details fail without hiding the failure', async () => {
         delayHistory();

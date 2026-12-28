@@ -1,6 +1,6 @@
 import { useState, useEffect, useLayoutEffect, useCallback, useId, useRef } from 'react';
 import { isReplayPage, recordedReason } from '../utils/completedGames';
-import { isTerminalReplayStatus, readWithDeadline } from '../utils/replayRead';
+import { isTerminalReplayStatus, readWithDeadline, replayReadMessage } from '../utils/replayRead';
 import { isSidebarPlaybackBlocked, shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
 import { schedulePlaybackStep } from '../utils/playbackTimer';
 import type { GameState, Move, BoardType } from '../../shared/types/game';
@@ -271,10 +271,15 @@ function AccountReplayPanel({
   });
   const [userGames, setUserGames] = useState<GameSummary[]>([]);
   const [isLoadingGames, setIsLoadingGames] = useState(true);
-  const [gamesError, setGamesError] = useState<string | null>(null);
+  const [gamesError, setGamesError] = useState<{ offset: number; message: string } | null>(null);
+  const [staleRecording, setStaleRecording] = useState<string | null>(null);
   const [listRetry, setListRetry] = useState(0);
 
-  const [nextBatch, setNextBatch] = useState<{ offset: number; total: number } | null>(null);
+  const [batchInfo, setBatchInfo] = useState<{
+    nextOffset: number | null;
+    totalChanged: boolean;
+    total: number;
+  } | null>(null);
   const [requestedBatch, setRequestedBatch] = useState<number | null>(null);
 
   // Selected game for replay
@@ -369,9 +374,21 @@ function AccountReplayPanel({
 
         // New results can shift the server offsets between requests. Use
         // the raw page boundary for the next read, but show each game once.
-        setNextBatch(
-          pagination.hasMore ? { offset: offset + games.length, total: pagination.total } : null
-        );
+        setBatchInfo((previous) => ({
+          nextOffset: pagination.hasMore ? offset + games.length : null,
+          total: pagination.total,
+          // A removal can shift an unseen game into a page we already loaded.
+          // The final row count can still match, so remember changes until refresh.
+          totalChanged:
+            offset > 0 && (previous?.total !== pagination.total || previous.totalChanged),
+        }));
+        if (offset === 0) {
+          // Replace the old list only after the new first page passes validation.
+          setUserGames(games);
+          setStaleRecording(null);
+          setFilters((current) => (current.offset ? { ...current, offset: 0 } : current));
+          return;
+        }
         setUserGames((previous) => {
           const byId = new Map(previous.map((game) => [game.id, game]));
           for (const game of games) {
@@ -381,9 +398,11 @@ function AccountReplayPanel({
         });
       } catch (err) {
         if (!cancelled) {
-          const message =
-            err instanceof Error ? err.message : 'Failed to load your completed games';
-          setGamesError(message);
+          // A replay selection can change the next action after this read fails.
+          setGamesError({
+            offset,
+            message: replayReadMessage(err, 'Failed to load your completed games'),
+          });
         }
       } finally {
         if (!cancelled) {
@@ -760,6 +779,13 @@ function AccountReplayPanel({
           history,
           details
         );
+        // History and details can agree on an older, legal prefix. Do not
+        // publish that position as the end of the selected recording.
+        if (details.moveCount !== selected.moveCount) {
+          setStaleRecording(gameId);
+          throw new Error('The move count differs from the game list. Retry or refresh the list.');
+        }
+        setStaleRecording((id) => (id === gameId ? null : id));
         const replayMoveRecords = buildReplayMoveRecords(nextRecord, history);
 
         const initialIndex = nextRecord.moves.length;
@@ -780,9 +806,7 @@ function AccountReplayPanel({
         onReplayModeChange(true);
       } catch (err) {
         if (!stillSelected()) return;
-        const message =
-          err instanceof Error ? err.message : 'Failed to load replay data for this game.';
-        setReplayError(message);
+        setReplayError(replayReadMessage(err, 'Failed to load replay data for this game.'));
         setReplay(null);
         setMovesForDisplay([]);
         setReplayMoves([]);
@@ -856,6 +880,11 @@ function AccountReplayPanel({
 
   const { totalFiltered, pageLimit, pageOffset, pageGames, hasMore } = gamePage(userGames, filters);
   const listGames: ReplayGameMetadata[] = pageGames.map(mapSummaryToReplayMetadata);
+  const refreshing = requestedBatch === 0;
+  const listChanged =
+    staleRecording !== null ||
+    (batchInfo?.nextOffset === null &&
+      (batchInfo.totalChanged || userGames.length !== batchInfo.total));
 
   const currentReplayMove: ReplayMoveRecord | null =
     currentMoveIndex > 0 && replayMoves.length >= currentMoveIndex
@@ -976,12 +1005,12 @@ function AccountReplayPanel({
 
                   {/* Game list */}
                   <GameList
-                    games={listGames}
+                    games={refreshing ? [] : listGames}
                     selectedGameId={selectedGameId}
                     selectedGameRef={selectedGameRef}
                     onSelectGame={handleSelectGame}
-                    isLoading={isLoadingGames}
-                    error={hasGames ? null : gamesError}
+                    isLoading={refreshing || (!hasGames && isLoadingGames)}
+                    error={hasGames ? null : gamesError?.message}
                     total={totalFiltered}
                     offset={pageOffset}
                     limit={pageLimit}
@@ -1000,14 +1029,20 @@ function AccountReplayPanel({
                       Retry
                     </Button>
                   )}
-                  {nextBatch && (
+                  {batchInfo && (listChanged || batchInfo.nextOffset !== null) && (
                     <div className="space-y-2 text-xs text-slate-400">
-                      <p>
-                        Filters cover {userGames.length} of {nextBatch.total} completed games.
-                      </p>
+                      {listChanged ? (
+                        <p role="status">The game list changed. Refresh to see the latest games.</p>
+                      ) : (
+                        <p>
+                          Filters cover {userGames.length} of {batchInfo.total} completed games.
+                        </p>
+                      )}
                       {gamesError && (
                         <p role="alert" className="text-red-400">
-                          Could not load older games. Please try again.
+                          {gamesError.offset === 0
+                            ? 'Could not refresh games. Please try again.'
+                            : 'Could not load older games. Please try again.'}
                         </p>
                       )}
                       <Button
@@ -1016,9 +1051,15 @@ function AccountReplayPanel({
                         variant="secondary"
                         disabled={requestedBatch !== null}
                         aria-busy={requestedBatch !== null}
-                        onClick={() => setRequestedBatch(nextBatch.offset)}
+                        onClick={() => {
+                          if (listChanged) {
+                            cancelReplayLoad();
+                            setReplayError(null);
+                          }
+                          setRequestedBatch(listChanged ? 0 : batchInfo.nextOffset);
+                        }}
                       >
-                        Load older games
+                        {listChanged ? 'Refresh games' : 'Load older games'}
                       </Button>
                     </div>
                   )}

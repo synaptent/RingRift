@@ -1039,6 +1039,30 @@ describe('GameHistoryPanel', () => {
         }
       );
 
+      it('keeps both retries reachable when history and metadata fail without messages', async () => {
+        mockGetGameHistory.mockRejectedValueOnce(new Error()).mockResolvedValueOnce(finished());
+        mockGetGameDetails
+          .mockRejectedValueOnce(new Error('  '))
+          .mockResolvedValueOnce(createGameDetails({ moveCount: 1 }));
+        await act(async () => {
+          render(<GameHistoryPanel gameId="game-1" />);
+        });
+        expect(screen.getByText(/Failed to load history/)).toBeVisible();
+        await act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        });
+        await act(async () => {
+          fireEvent.click(replayButton());
+        });
+        expect(screen.getByText(/Failed to load replay metadata/)).toBeVisible();
+        await act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: 'Retry replay' }));
+        });
+        expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
+        expect(mockGetGameHistory).toHaveBeenCalledTimes(2);
+        expect(mockGetGameDetails).toHaveBeenCalledTimes(2);
+      });
+
       it('recovers stalled history on explicit Retry and ignores a late list', async () => {
         const slow = deferred<GameHistoryResponse>();
         const error = jest.fn();
