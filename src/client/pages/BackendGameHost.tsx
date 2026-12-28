@@ -389,19 +389,19 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   const canRematch = isRematchPlayer && isConnectionActive;
   // An acceptance is broadcast to the entire room. With more than two
   // seats, two other players can start a rematch while I review the result.
-  const rematchPath =
-    isRematchPlayer && rematchGameId && rematchGameId !== routeGameId
-      ? `/game/${rematchGameId}`
-      : null;
+  const destination =
+    isRematchPlayer && rematchGameId && rematchGameId !== routeGameId ? rematchGameId : null;
   const twoPlayerRoom = gameState?.maxPlayers === 2 && gameState.players.length === 2;
   useEffect(() => {
-    if (rematchPath && twoPlayerRoom) {
-      navigate(rematchPath);
+    if (destination && twoPlayerRoom) {
+      navigate(`/game/${destination}`);
     }
-  }, [rematchPath, twoPlayerRoom, navigate]);
-  const openRematch =
-    canRematch && rematchPath && !twoPlayerRoom ? () => navigate(rematchPath) : undefined;
-  const showRematchActions = canRematch && (!openRematch || !!pendingRematchRequest);
+  }, [destination, twoPlayerRoom, navigate]);
+  const availableRematch =
+    canRematch && destination && !twoPlayerRoom
+      ? { gameId: destination, open: () => navigate(`/game/${destination}`) }
+      : undefined;
+  const showRematchActions = canRematch && (!availableRematch || !!pendingRematchRequest);
 
   // Diagnostics for phase / choice / connection are handled by useBackendDiagnosticsLog.
   // Choice countdown is owned by useBackendDecisionUI.
@@ -1144,7 +1144,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         }
         onClose={dismissVictoryModal}
         onReturnToLobby={() => navigate('/lobby')}
-        {...(openRematch && { onOpenRematch: openRematch })}
+        {...(availableRematch && { availableRematch })}
         {...(showRematchActions && {
           onRequestRematch: requestRematch,
           onAcceptRematch: acceptRematch,

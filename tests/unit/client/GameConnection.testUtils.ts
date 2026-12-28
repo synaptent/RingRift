@@ -2,7 +2,10 @@ import type { Manager, Socket } from 'socket.io-client';
 
 // Exercise the installed Socket.IO send buffer without opening a transport.
 // After wake, connected can stay true until emit checks the ping deadline.
-export function createWakingSocket(gameId: string, writable = true): {
+export function createWakingSocket(
+  gameId: string,
+  writable = true
+): {
   socket: Socket;
   packet: jest.SpiedFunction<Manager['_packet']>;
   expired: jest.Mock<boolean, []>;

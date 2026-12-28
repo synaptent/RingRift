@@ -1163,6 +1163,20 @@ describe('BackendGameHost (React host behaviour)', () => {
         expect(mockRequestRematch).not.toHaveBeenCalled();
       }
     );
+    it('does not carry a held click into a different rematch room', async () => {
+      const user = userEvent.setup();
+      finished(true, 3);
+      mockRematchGameId = 'first-game';
+      const view = render(<BackendGameHost gameId="game-123" />);
+      const open = () => screen.getByRole('button', { name: 'Open rematch' });
+      await user.pointer({ target: open(), keys: '[MouseLeft>]' });
+      mockRematchGameId = 'next-game';
+      view.rerender(<BackendGameHost gameId="game-123" />);
+      await user.pointer({ target: open(), keys: '[/MouseLeft]' });
+      expect(mockNavigate).not.toHaveBeenCalled();
+      await user.click(open());
+      expect(mockNavigate.mock.calls).toEqual([['/game/next-game']]);
+    });
     it('keeps a later invitation separate from the game that already opened', () => {
       finished(true, 3);
       mockRematchGameId = 'new-game';
