@@ -780,10 +780,11 @@ class AIConfig(BaseModel):
         False,
         alias="raceScoring",
         description="MinimaxAI and DescentAI, two players on square8 and hex8. "
-        "True: value positions by the ring race (static_value in "
-        "app/ai/turn_race.py) and load no value network. Positions the "
-        "compiled turn search does not cover get the hand evaluation. Off for "
-        "every level.",
+        "True: load no value network and value positions by points_value "
+        "(app/ai/points_value.py) in games with points, else by the ring race "
+        "(static_value in app/ai/turn_race.py). Positions neither covers get "
+        "the hand evaluation. On for square8 levels 4 to 10 in two-player "
+        "games with points (app/ai/points_judgement.py).",
     )
     network_history: Optional[Literal["blank", "copies", "real"]] = Field(
         None,

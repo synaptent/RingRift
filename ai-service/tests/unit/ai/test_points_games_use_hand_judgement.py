@@ -4,7 +4,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import main
-from app.ai.points_judgement import hand_judgement_is_better
+from app.ai.points_judgement import hand_judgement_is_better, points_level
+from app.config.ladder_config import get_effective_ladder_config
 from app.models import AIConfig, AIType, BoardType, GameState
 from app.training.initial_state import create_initial_state
 
@@ -41,10 +42,13 @@ def ask(monkeypatch):
 
 
 @pytest.mark.parametrize("level", range(4, 11))
-def test_points_games_on_square8_use_the_hand_judgement(ask, level):
+def test_points_games_on_square8_use_minimax_and_the_points_judgement(ask, level):
     reply, ai_type, config = ask(_start(), level)
     assert reply.status_code == 200, reply.text
-    assert ai_type in (AIType.MINIMAX, AIType.DESCENT)
+    assert ai_type == AIType.MINIMAX
+    assert config.race_scoring is True
+    assert not config.turn_tactics
+    assert config.think_time == get_effective_ladder_config(level, BoardType.SQUARE8, 2).think_time_ms
     assert config.use_neural_net is False
     assert config.nn_model_id is None
     assert config.heuristic_profile_id == "heuristic_v1_sq8_2p"
@@ -52,9 +56,23 @@ def test_points_games_on_square8_use_the_hand_judgement(ask, level):
     assert reply.json()["fallback_reason"] is None
 
 
-def test_a_requested_mcts_uses_it_too(ask):
-    _, ai_type, config = ask(_start(), 7, ai_type="mcts")
-    assert (ai_type, config.use_neural_net) == (AIType.MCTS, False)
+@pytest.mark.parametrize("named", [AIType.MCTS, AIType.DESCENT, AIType.MINIMAX])
+def test_a_requested_search_keeps_the_hand_judgement(ask, named):
+    _, ai_type, config = ask(_start(), 7, ai_type=named.value)
+    assert (ai_type, config.use_neural_net, config.race_scoring) == (named, False, False)
+
+
+def test_a_persona_keeps_its_own_weights(ask, monkeypatch):
+    monkeypatch.setattr(main, "_resolve_persona_profile_id", lambda persona: persona and f"heuristic_v1_{persona}")
+    _, ai_type, config = ask(_start(), 7, persona_id="aggressive")
+    assert (ai_type, config.race_scoring) == (AIType.DESCENT, False)
+    assert config.heuristic_profile_id == "heuristic_v1_aggressive"
+
+
+@pytest.mark.parametrize("level", (2, 3))
+def test_the_easy_levels_are_unchanged(ask, level):
+    _, ai_type, config = ask(_start(), level)
+    assert (ai_type, config.race_scoring) == (AIType.HEURISTIC, False)
 
 
 @pytest.mark.parametrize("state", [
@@ -63,6 +81,9 @@ def test_a_requested_mcts_uses_it_too(ask):
     _start(players=3),
 ], ids=["classic", "hex8", "three players"])
 def test_everything_else_is_unchanged(state):
+    for level in range(2, 11):
+        tier = get_effective_ladder_config(level, state.board.type, len(state.players))
+        assert points_level(tier, state) is tier
     for ai_type in AIType:
         assert not hand_judgement_is_better(state, ai_type)
 
