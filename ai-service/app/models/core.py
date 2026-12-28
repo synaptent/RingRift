@@ -779,9 +779,11 @@ class AIConfig(BaseModel):
     race_scoring: bool = Field(
         False,
         alias="raceScoring",
-        description="MinimaxAI and DescentAI, two players on square8 and hex8. "
-        "True: value positions by the ring race (static_value in "
-        "app/ai/turn_race.py) and load no value network. Positions the "
+        description="HeuristicAI and the searches built on it, two players on "
+        "square8 and hex8. True: value positions by the ring race "
+        "(static_value in app/ai/turn_race.py), or in games with points by "
+        "points_value in app/ai/points_value.py, and load no value network "
+        "(MinimaxAI, DescentAI). Positions the "
         "compiled turn search does not cover get the hand evaluation. Off for "
         "every level.",
     )

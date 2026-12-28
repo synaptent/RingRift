@@ -21,6 +21,7 @@ import time
 from ..models import AIConfig, BoardType, GameState, GameStatus, Move
 from . import fast_turn_search as fts
 from .base import BaseAI
+from .points_value import points_value
 from .turn_budget import active_deadline, cancel_flag, check_search_cancelled
 from .turn_tactics import _moves_for
 
@@ -55,8 +56,13 @@ def static_value(state: GameState, player: int, weights: dict | None = None) -> 
 
 
 def scored_value(ai: BaseAI, state: GameState) -> float | None:
-    """``static_value`` for a player with ``AIConfig.race_scoring``. Logs once per player when it does not apply."""
-    value = static_value(state, ai.player_number)
+    """The value for a player with ``AIConfig.race_scoring``: ``points_value`` in games with points, else ``static_value``.
+
+    Logs once per player when neither applies.
+    """
+    value = points_value(state, ai.player_number)
+    if value is None:
+        value = static_value(state, ai.player_number)
     if value is None:
         _warn_once(ai, state, "race_scoring does not cover this game: hand evaluation, no network")
     return value
