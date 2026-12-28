@@ -157,6 +157,32 @@ def test_mixed_layout_only_uses_games_with_normalized_rows(tmp_path, monkeypatch
     assert "Skipped 1 game(s) with inline moves only" in capsys.readouterr().err
 
 
+def test_reanalysis_rejects_inline_before_loading_an_encoder(inline_db, tmp_path, monkeypatch):
+    from scripts import reanalyze_replay_dataset as reanalysis
+
+    output = tmp_path / "experimental_unused.npz"
+    monkeypatch.setattr(reanalysis, "_build_encoder", lambda *a, **kw: pytest.fail("started the encoder"))
+    with pytest.raises(ValueError, match="game_moves"):
+        reanalysis.reanalyze_replay_dataset(str(inline_db), BoardType.SQUARE8, 2, str(output))
+    assert not output.exists()
+    assert _run_sql(inline_db, "SELECT value FROM schema_metadata WHERE key = 'schema_version'") == [("17",)]
+
+
+def test_reanalysis_reads_only_normalized_games_in_mixed_sources(tmp_path, monkeypatch):
+    from scripts import reanalyze_replay_dataset as reanalysis
+
+    source = _make_db(tmp_path / "experimental_reanalysis.db", ["old", "normalized"])
+    _move_to_inline(source, "old")
+    output = tmp_path / "experimental_unused.npz"
+    seen = []
+    # Stop before any policy search, feature generation or training data write.
+    monkeypatch.setattr(reanalysis, "_build_encoder", lambda *a, **kw: None)
+    monkeypatch.setattr(GameReplayDB, "get_state_at_move", lambda self, game_id, _: seen.append(game_id))
+    reanalysis.reanalyze_replay_dataset(str(source), BoardType.SQUARE8, 2, str(output))
+    assert seen == ["normalized"]
+    assert not output.exists()
+
+
 def _break_first_placement(path, game_id):
     """Take away the position of a ring placement, the damage that the cleanup looks for."""
     move_number, move_json = _run_sql(
