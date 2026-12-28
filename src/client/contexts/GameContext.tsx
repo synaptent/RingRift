@@ -15,6 +15,7 @@ import {
   extractErrorMessage,
 } from '../utils/errorReporting';
 import { SocketGameConnection } from '../services/GameConnection';
+import { matchesChoiceWarning } from '../hooks/useDecisionCountdown';
 import { useOpponentPresence, type DisconnectedPlayer } from '../hooks/useOpponentPresence';
 import { ServerUnreachableError } from '../services/socketSession';
 import type {
@@ -297,10 +298,7 @@ export function GameProvider({
       // Clear only the retiring prompt's alert, including older events without an ID.
       setDecisionPhaseTimeoutWarning((warning) => {
         const data = warning?.data;
-        return data &&
-          data.gameId === previous.gameId &&
-          data.playerNumber === previous.playerNumber &&
-          (!data.choiceId || data.choiceId === previous.id)
+        return data && data.gameId === previous.gameId && matchesChoiceWarning(previous, data)
           ? null
           : warning;
       });
@@ -606,11 +604,19 @@ export function GameProvider({
         setDecisionPhaseTimeoutWarning(payload);
       },
       onDecisionPhaseTimedOut: (payload) => {
-        if (!isCurrentGame(payload?.data?.gameId)) return;
-        // Once a decision has timed out and been auto-resolved, clear any
-        // outstanding warning; the resulting game_state update carries the
-        // decisionAutoResolved metadata instead.
-        setDecisionPhaseTimeoutWarning(null);
+        const timeout = payload?.data;
+        if (!isCurrentGame(timeout?.gameId)) return;
+        // Timeouts are broadcast to the room. A later decision may already
+        // have its own warning, even in the same batch of socket events.
+        setDecisionPhaseTimeoutWarning((warning) => {
+          const data = warning?.data;
+          return data &&
+            data.gameId === timeout.gameId &&
+            data.playerNumber === timeout.playerNumber &&
+            (data.phase === undefined || data.phase === timeout.phase)
+            ? null
+            : warning;
+        });
       },
       onChatMessagePersisted: (payload: ChatMessagePersisted) => {
         if (!isCurrentGame(payload?.gameId)) return;
@@ -841,6 +847,20 @@ export function GameProvider({
     [gameId, updateChoice]
   );
 
+  // A send can retire the viewer synchronously. Never show the old room's
+  // failure on a replacement board or retry a move on the player's behalf.
+  const handleMoveSend = useCallback(
+    (sent: boolean, automatic = false) => {
+      if (!gameState || activeBoard.current !== gameState) return;
+      if (sent === false) {
+        toast.error('Move not sent. Check the board after reconnecting.', { id: 'move-offline' });
+      } else if (!automatic) {
+        setSentFrom(gameState);
+      }
+    },
+    [gameState]
+  );
+
   const submitMove = useCallback(
     (partialMove: Omit<Move, 'id' | 'timestamp' | 'thinkTime' | 'moveNumber'>) => {
       const connection = connectionRef.current;
@@ -866,11 +886,10 @@ export function GameProvider({
         moveNumber: (gameState?.moveHistory.length ?? 0) + 1,
       };
 
-      const sent = connection.submitMove(move);
       // The page itself sends the steps that the rules pass over ('no_…').
-      if (sent !== false && !move.type.startsWith('no_')) setSentFrom(gameState);
+      handleMoveSend(connection.submitMove(move), move.type.startsWith('no_'));
     },
-    [gameId, gameState]
+    [gameId, gameState, handleMoveSend]
   );
 
   const submitMoveById = useCallback(
@@ -882,9 +901,9 @@ export function GameProvider({
       }
 
       if (!gameState || activeBoard.current !== gameState) return;
-      if (connection.submitMoveById(moveId) !== false) setSentFrom(gameState);
+      handleMoveSend(connection.submitMoveById(moveId));
     },
-    [gameId, gameState]
+    [gameId, gameState, handleMoveSend]
   );
 
   const sendChatMessage = useCallback(

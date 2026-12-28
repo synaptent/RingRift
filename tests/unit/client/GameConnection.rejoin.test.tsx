@@ -620,6 +620,99 @@ it('cannot close a live room with a terminal snapshot missing its seats', () => 
   expect(result.current.room.boardSession?.aborted).toBe(false);
 });
 
+it.each(['automatic', 'manual', 'replacement'])(
+  'does not accept a buffered choice before the board returns on %s rejoin',
+  (mode) => {
+    const room = session();
+    const { result } = room;
+    let socket = room.socket;
+    if (mode === 'manual') {
+      tick(10_000);
+      socket = transport().socket;
+      act(() => result.current.shell.reconnect());
+      act(() => {
+        socket.emit('connect');
+      });
+    }
+    const sent = jest.fn();
+    socket.on('player_choice_response', sent);
+    const option = { moveId: 'move', lineId: 'line', markerPositions: [] };
+    const choice = {
+      id: 'order',
+      type: 'line_order' as const,
+      gameId,
+      playerNumber: 1,
+      prompt: 'Which line first?',
+      options: [option],
+      timeoutMs: 10_000,
+    };
+    act(() => {
+      socket.emit('game_state', { ...snapshot, data: { gameId, gameState: hexState } });
+      socket.emit('player_choice_required', choice);
+    });
+    expect(result.current.shell.connectionStatus).toBe('reconnecting');
+    act(() => result.current.room.respondToChoice(choice, option));
+    expect(sent).not.toHaveBeenCalled();
+    expect(result.current.room.pendingChoice).toBeNull();
+    expect(result.current.room.choiceDeadline).toBeNull();
+
+    // The same seat can instead receive a new decision with identical options.
+    const resumed = {
+      ...choice,
+      id: mode === 'replacement' ? 'next' : choice.id,
+      timeoutMs: 2_000,
+    };
+    const reply = result.current.room.respondToChoice;
+    act(() => {
+      socket.emit('decision_phase_timeout_warning', {
+        type: 'decision_phase_timeout_warning',
+        data: {
+          gameId,
+          playerNumber: 1,
+          choiceId: choice.id,
+          phase: 'line_processing',
+          remainingMs: 1,
+        },
+        timestamp,
+      });
+      socket.emit('game_state', snapshot);
+      socket.emit('player_choice_required', resumed);
+      reply(choice, option);
+    });
+    expect(sent).not.toHaveBeenCalled();
+    expect(result.current.room.decisionPhaseTimeoutWarning).toBeNull();
+    expect(result.current.room.pendingChoice).toEqual(resumed);
+    expect(result.current.room.choiceDeadline).toBe(Date.now() + 2_000);
+    act(() => {
+      result.current.room.respondToChoice(resumed, option);
+      result.current.room.respondToChoice(resumed, option);
+    });
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveBeenCalledWith(
+      expect.objectContaining({ choiceId: resumed.id, selectedOption: option })
+    );
+  }
+);
+
+it('keeps a late decision warning off the retained board until the rejoin succeeds', () => {
+  const { socket, result } = session();
+  const warning = {
+    type: 'decision_phase_timeout_warning',
+    data: { gameId, playerNumber: 1, phase: 'line_processing', remainingMs: 2_000 },
+    timestamp,
+  };
+  tick(10_000);
+  act(() => {
+    socket.emit('decision_phase_timeout_warning', warning);
+  });
+  expect(result.current.room.decisionPhaseTimeoutWarning).toBeNull();
+  act(() => {
+    socket.emit('game_state', snapshot);
+    socket.emit('decision_phase_timeout_warning', warning);
+  });
+  expect(result.current.room.decisionPhaseTimeoutWarning).toEqual(warning);
+});
+
 it('ignores play prompts and warnings sent after a result in the same batch', () => {
   const { socket, result } = session();
   act(() => {
@@ -650,6 +743,79 @@ function wakingTransport(socket: EventEmitter) {
 
   return { outgoing, packet, expired, pendingJoin };
 }
+
+it.each(['placement', 'recovery', 'move by ID'] as const)(
+  'reports a dropped %s on wake and sends only an explicit retry',
+  (action) => {
+    const { result, socket } = session();
+    act(() => {
+      socket.emit('game_state', snapshot);
+    });
+    const { outgoing, packet, expired, pendingJoin } = wakingTransport(socket);
+    const recovery = {
+      type: 'recovery_slide' as const,
+      id: 'slide',
+      player: 1,
+      from: { x: 0, y: 1 },
+      to: { x: 1, y: 1 },
+    };
+    const send = () => {
+      const room = result.current.room;
+      if (action === 'move by ID') room.submitMoveById('line');
+      else if (action === 'recovery') room.submitMove(recovery);
+      else room.submitMove({ type: 'place_ring', player: 1, to: { x: 1, y: 1 } });
+    };
+
+    act(send);
+    expect(expired).toHaveBeenCalled();
+    expect(outgoing.sendBuffer).toEqual([pendingJoin]);
+    expect(toast.error).toHaveBeenCalledWith('Move not sent. Check the board after reconnecting.', {
+      id: 'move-offline',
+    });
+
+    expect(result.current.room.isSendingMove).toBe(false);
+    expired.mockReturnValue(false);
+    tick(1_000);
+    expect(packet).not.toHaveBeenCalled();
+    act(send);
+    expect(result.current.room.isSendingMove).toBe(true);
+    expect(packet).toHaveBeenCalledTimes(1);
+    expect(packet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data:
+          action === 'placement'
+            ? [
+                'player_move',
+                expect.objectContaining({
+                  gameId,
+                  move: expect.objectContaining({ moveType: 'place_ring' }),
+                }),
+              ]
+            : ['player_move_by_id', { gameId, moveId: action === 'recovery' ? 'slide' : 'line' }],
+      })
+    );
+    expect(outgoing.sendBuffer).toEqual([pendingJoin]);
+    expect(toast.error).toHaveBeenCalledTimes(1);
+  }
+);
+
+it('does not show a move failure to a different viewer detected during send', () => {
+  const { result, socket } = session();
+  act(() => {
+    socket.emit('game_state', snapshot);
+  });
+  const sent = jest.fn();
+  socket.on('player_move_by_id', sent);
+  localStorage.setItem('token', 'test.' + btoa(JSON.stringify({ userId: 'new' })) + '.sig');
+  try {
+    act(() => result.current.room.submitMoveById('line'));
+    expect(socket.disconnect).toHaveBeenCalled();
+    expect(sent).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  } finally {
+    localStorage.removeItem('token');
+  }
+});
 
 it.each(['retry', 'local'] as const)(
   'immediately releases the AI fallback controls after an unsent %s on wake',
@@ -690,6 +856,72 @@ it.each(['retry', 'local'] as const)(
     expect(packet).toHaveBeenCalledTimes(1);
   }
 );
+
+it('drops only the expired reply and rejects the old button after a same-ID reissue', () => {
+  const { socket, result } = session();
+  const receive = socket.emit.bind(socket);
+  const first = { moveId: 'one', lineId: 'first', markerPositions: [] };
+  const second = { ...first, moveId: 'two', lineId: 'second' };
+  const choice = {
+    id: 'order',
+    type: 'line_order' as const,
+    gameId,
+    playerNumber: 1,
+    prompt: 'Which line first?',
+    options: [first, second],
+    timeoutMs: 10_000,
+  };
+  act(() => {
+    receive('game_state', snapshot);
+    receive('player_choice_required', choice);
+    receive('decision_phase_timeout_warning', {
+      type: 'decision_phase_timeout_warning',
+      data: {
+        gameId,
+        playerNumber: 1,
+        choiceId: choice.id,
+        phase: 'line_processing',
+        remainingMs: 3000,
+      },
+      timestamp,
+    });
+  });
+  expect(result.current.room.decisionPhaseTimeoutWarning).not.toBeNull();
+  const { outgoing, packet, expired, pendingJoin } = wakingTransport(socket);
+  const reply = result.current.room.respondToChoice;
+  act(() => reply(choice, first));
+  expect(outgoing.sendBuffer).toEqual([pendingJoin]);
+  expect(result.current.room.pendingChoice).toBeNull();
+  expect(result.current.room.choiceDeadline).toBeNull();
+  expect(result.current.room.decisionPhaseTimeoutWarning).toBeNull();
+  expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Choice not sent'), {
+    id: 'choice-offline',
+  });
+
+  expired.mockReturnValue(false);
+  tick(1000);
+  const resumed = { ...choice, timeoutMs: 2000 };
+  act(() => {
+    receive('game_state', snapshot);
+    receive('player_choice_required', resumed);
+    reply(choice, first);
+  });
+  expect(packet).not.toHaveBeenCalled();
+  expect(result.current.room.pendingChoice).toBe(resumed);
+  expect(result.current.room.choiceDeadline).toBe(Date.now() + 2000);
+  act(() => result.current.room.respondToChoice(resumed, second));
+  expect(packet).toHaveBeenCalledTimes(1);
+  expect(packet).toHaveBeenCalledWith(
+    expect.objectContaining({
+      data: [
+        'player_choice_response',
+        expect.objectContaining({ choiceId: choice.id, selectedOption: second }),
+      ],
+    })
+  );
+  expect(outgoing.sendBuffer).toEqual([pendingJoin]);
+  expect(toast.error).toHaveBeenCalledTimes(1);
+});
 
 describe('rematches on a retained result', () => {
   const final = { ...snapshot, data: { gameId, gameState: ended } };

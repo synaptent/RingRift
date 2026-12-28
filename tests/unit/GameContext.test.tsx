@@ -1515,26 +1515,31 @@ describe('GameContext', () => {
       expect(result.current.decisionPhaseTimeoutWarning).toEqual(warning);
     });
 
-    it('keeps the countdown when another room times out', async () => {
+    it.each([
+      ['room', { gameId: 'a' }],
+      ['player', { playerNumber: 2 }],
+      ['phase', { phase: 'territory_processing' }],
+    ] as const)('keeps the countdown when another %s times out', async (_, other) => {
       const result = await changeRoom();
-      const expire = (gameId: string) =>
+      const expire = (change: Partial<typeof other> = {}) =>
         capturedHandlers?.onDecisionPhaseTimedOut?.({
           type: 'decision_phase_timed_out',
           timestamp,
           data: {
-            gameId,
+            gameId: 'b',
             playerNumber: 1,
             phase: 'line_processing',
             autoSelectedMoveId: '1',
             reason: 'timeout',
+            ...change,
           },
         });
       act(() => {
         capturedHandlers?.onDecisionPhaseTimeoutWarning?.(warning);
-        expire('a');
+        expire(other);
       });
       expect(result.current.decisionPhaseTimeoutWarning).toEqual(warning);
-      act(() => expire('b'));
+      act(() => expire());
       expect(result.current.decisionPhaseTimeoutWarning).toBeNull();
     });
 
@@ -1984,6 +1989,34 @@ describe('GameContext', () => {
           expect(result.current.decisionPhaseTimeoutWarning).toBeNull();
         }
       );
+
+      it('keeps an untagged warning for the next phase when the previous choice retires', async () => {
+        const { result } = await openPrompt();
+        const next: PlayerChoice = {
+          ...offer,
+          id: 'next',
+          type: 'region_order',
+          prompt: 'Choose a region',
+          options: [],
+        };
+        act(() => {
+          capturedHandlers?.onDecisionPhaseTimeoutWarning?.({
+            type: 'decision_phase_timeout_warning',
+            timestamp: '2026-01-01T00:00:00Z',
+            data: {
+              gameId: offer.gameId,
+              playerNumber: 1,
+              phase: 'territory_processing',
+              remainingMs: 1000,
+            },
+          });
+          capturedHandlers?.onChoiceRequired(next);
+        });
+        expect(result.current.pendingChoice).toBe(next);
+        expect(result.current.decisionPhaseTimeoutWarning?.data.phase).toBe('territory_processing');
+        act(() => capturedHandlers?.onChoiceCanceled(next.id));
+        expect(result.current.decisionPhaseTimeoutWarning).toBeNull();
+      });
 
       it('retires a player-wide warning received with the old prompt in the same batch', async () => {
         const { result } = await openPrompt();

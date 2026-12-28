@@ -1,4 +1,4 @@
-import { renderHook, act } from '@testing-library/react';
+import { renderHook } from '@testing-library/react';
 import {
   useDecisionCountdown,
   type UseDecisionCountdownArgs,
@@ -12,8 +12,9 @@ const makeChoice = (overrides: Partial<PlayerChoice> = {}): PlayerChoice => ({
   playerNumber: 1,
   type: 'line_order',
   timeoutMs: 10_000,
-  options: [] as any,
+  prompt: 'Make a choice',
   ...overrides,
+  options: [],
 });
 
 const makeWarning = (
@@ -166,6 +167,21 @@ describe('useDecisionCountdown', () => {
       rerender({ ...initial, pendingChoice });
       expect(result.current).toEqual(baseline);
       expect(readings).toEqual([]);
+    });
+
+    it('retires a spent warning when a same-ID reissue replaces the deadline in one render', () => {
+      const props = { ...initial, choiceDeadline: 20_000 };
+      const { result, rerender } = renderHook(useDecisionCountdown, { initialProps: props });
+      rerender({ ...props, baseTimeRemainingMs: 17_000 });
+      expect(result.current.effectiveTimeRemainingMs).toBe(0);
+      rerender({
+        ...props,
+        pendingChoice: makeChoice(),
+        choiceDeadline: 5000,
+        baseTimeRemainingMs: 2000,
+        timeoutWarning: null,
+      });
+      expect(result.current).toEqual({ ...baseline, effectiveTimeRemainingMs: 2000 });
     });
 
     it('keeps the cap for a rerendered choice but drops it on a direct replacement even without warning metadata', () => {
@@ -387,20 +403,18 @@ describe('useDecisionCountdown', () => {
   });
 
   it('clears server override when pending choice is cleared', () => {
-    const choice = makeChoice();
-    const warning = makeWarning({ remainingMs: 1_500 });
-
-    const { result, rerender } = renderHook(
-      ({ p, w }: { p: PlayerChoice | null; w: DecisionPhaseTimeoutWarningPayload | null }) =>
-        useDecisionCountdown({ pendingChoice: p, baseTimeRemainingMs: 3_000, timeoutWarning: w }),
-      { initialProps: { p: choice, w: warning } }
-    );
+    const props: UseDecisionCountdownArgs = {
+      pendingChoice: makeChoice(),
+      baseTimeRemainingMs: 3_000,
+      timeoutWarning: makeWarning({ remainingMs: 1_500 }),
+    };
+    const { result, rerender } = renderHook(useDecisionCountdown, { initialProps: props });
 
     expect(result.current.effectiveTimeRemainingMs).toBe(1_500);
     expect(result.current.isServerOverrideActive).toBe(true);
 
     // Clear the pending choice; override should reset but baseline remains.
-    rerender({ p: null, w: warning });
+    rerender({ ...props, pendingChoice: null });
     expect(result.current.effectiveTimeRemainingMs).toBe(3_000);
     expect(result.current.isServerOverrideActive).toBe(false);
   });
