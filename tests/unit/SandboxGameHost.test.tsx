@@ -359,6 +359,46 @@ describe('SandboxGameHost', () => {
       });
     });
 
+    it('keeps a finished game open on Escape from a failed opponent check', async () => {
+      const oldFetch = global.fetch;
+      const prototype = HTMLDialogElement.prototype;
+      const original = Object.getOwnPropertyDescriptor(prototype, 'showModal');
+      Object.defineProperty(prototype, 'showModal', {
+        configurable: true,
+        value() {
+          throw new DOMException('Blocked', 'InvalidStateError');
+        },
+      });
+      global.fetch = jest.fn().mockRejectedValue(new TypeError('offline'));
+      try {
+        finishGame(['human', 'ai'], 1, 1, 'ring_elimination');
+        const dialog = screen.getByRole('dialog');
+        const again = () => within(dialog).getByRole('button', { name: 'Play again' });
+        again().focus();
+        jest
+          .mocked(checkOpponents)
+          .mockImplementationOnce(
+            jest.requireActual('../../src/client/utils/aiOpponent').checkOpponents
+          );
+        fireEvent.click(again());
+        const prompt = await screen.findByText('Try again');
+        expect(prompt).toHaveFocus();
+        await act(async () => {
+          fireEvent.keyDown(prompt, { key: 'Escape' });
+        });
+        expect(screen.queryByText('Try again')).toBeNull();
+        expect(dialog).toBeVisible();
+        expect(again()).toHaveFocus();
+        expect(checkOpponents).toHaveBeenCalledTimes(1);
+        expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+        expect(gameApi.createGame).not.toHaveBeenCalled();
+      } finally {
+        global.fetch = oldFetch;
+        if (original) Object.defineProperty(prototype, 'showModal', original);
+        else Reflect.deleteProperty(prototype, 'showModal');
+      }
+    });
+
     describe('sandbox rematch check', () => {
       function playAgain(history?: 'missing', reply: 'service' | null = 'service') {
         finishGame(['human', 'ai'], 1, 1, 'ring_elimination', history);
