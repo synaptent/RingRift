@@ -42,6 +42,7 @@ from .core import (
     RingStack,
     Territory,
     TimeControl,
+    TurnPoints,
 )
 
 # Multi-task learning heads for auxiliary predictions

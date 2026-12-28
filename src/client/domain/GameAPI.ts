@@ -81,11 +81,11 @@ export interface GameConnection {
   /** Disconnect from the current game and release resources. */
   disconnect(): void;
 
-  /** Submit a canonical Move to the backend. */
-  submitMove(move: Move): void;
+  /** Submit a canonical Move to the backend. True on local send only. */
+  submitMove(move: Move): boolean;
 
-  /** Submit one of the authoritative moves from the latest game_state by id. */
-  submitMoveById(moveId: string): void;
+  /** Submit one of the authoritative moves from the latest game_state by id. True on local send only. */
+  submitMoveById(moveId: string): boolean;
 
   /** True on local send only. This does not confirm server acceptance. */
   respondToChoice(choice: PlayerChoice, selectedOption: unknown): boolean;

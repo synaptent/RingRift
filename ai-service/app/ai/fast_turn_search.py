@@ -58,7 +58,8 @@ _INTS = ("completed", "winner", "must_move", "chain_at", "pending_line", "last_t
          "last_to", "streak_player", "streak_recovery", "streak_change", "last_actor", "swap_enabled",
          "p1_moved", "p2_moved", "swapped", "lps_round", "lps_first", "lps_present", "lps_real",
          "lps_completed", "lps_count", "lps_player", "victory_threshold", "territory_minimum",
-         "ring_cap", "lps_required", "explicit_v2", "stack_strike", "n_rows")
+         "ring_cap", "lps_required", "explicit_v2", "stack_strike",
+         "points_target", "keep_stack")
 
 
 class RtLps(ctypes.Structure):
@@ -76,6 +77,7 @@ class RtState(ctypes.Structure):
         ("hand", ctypes.c_int32 * 2), ("eliminated", ctypes.c_int32 * 2), ("territory", ctypes.c_int32 * 2),
         ("phase", ctypes.c_int32), ("player", ctypes.c_int32),
         *[(name, ctypes.c_int32) for name in _INTS],
+        ("points", ctypes.c_int32 * 2), ("ring_start", ctypes.c_int32), ("n_rows", ctypes.c_int32),
         ("rows", (ctypes.c_int32 * 6) * _MAX_ROWS),
         ("n_lps", ctypes.c_int32), ("lps", RtLps * 2),
     ]
@@ -127,7 +129,8 @@ KEYS = {board: [",".join(str(v) for v in xyz if v is not None) for xyz in cells]
 _KEY_CELLS = {board: {key: i for i, key in enumerate(keys)} for board, keys in KEYS.items()}
 
 # rulesOptions entries whose effect the core models.
-_KNOWN_OPTIONS = {"swapRuleEnabled", "turnProtocol", "lpsRoundsRequired"}
+_KNOWN_OPTIONS = {"swapRuleEnabled", "turnProtocol", "lpsRoundsRequired", "ringsPerPlayer", "scoring", "pointsTarget",
+                  "territoryClaim"}
 
 
 def _need(condition: object) -> None:
@@ -166,7 +169,9 @@ def lps_counts(state: GameState) -> list[tuple]:
 
 def encode(state: GameState) -> RtState:
     """``state`` in the core's form. Raises Unsupported for anything not modelled."""
-    from app.rules.core import BOARD_CONFIGS, get_state_territory_victory_minimum
+    from app.game_engine import GameEngine
+    from app.rules.core import get_state_territory_victory_minimum
+    from app.rules.multiplier_scoring import keeps_stack, points_of, points_target, uses_multiplier_scoring
     from app.rules.phase_machine import _NO_BOARD_STATE_CHANGE_MOVES
     from app.rules.turn_history import _TURN_OPENING
     from app.utils.victory_type import STALEMATE_TURN_ACTIONS
@@ -292,7 +297,13 @@ def encode(state: GameState) -> RtState:
     out.lps_required = state.lps_rounds_required
     out.victory_threshold = state.victory_threshold
     out.territory_minimum = get_state_territory_victory_minimum(state)
-    out.ring_cap = BOARD_CONFIGS[kind].rings_per_player
+    out.ring_cap = GameEngine._estimate_rings_per_player(state)
+    out.keep_stack = keeps_stack(state)
+    if uses_multiplier_scoring(state):
+        out.points_target = points_target(state)
+        out.points[:] = points_of(state)
+        turn = state.turn_points
+        out.ring_start = turn.rings_at_turn_start if turn else out.eliminated[state.current_player - 1]
     out.stack_strike = os.getenv("RINGRIFT_RECOVERY_STACK_STRIKE_V1", "1").lower() in {"1", "true"}
 
     protocol = options.get("turnProtocol")

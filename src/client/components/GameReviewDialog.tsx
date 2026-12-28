@@ -10,7 +10,7 @@ import {
 import { formatPosition } from '../../shared/engine/notation';
 import { isStandardOpening, serializeGameNotation } from '../../shared/engine/gameNotation';
 import { applySwapSidesIdentitySwap } from '../../shared/engine/swapSidesHelpers';
-import { hasTrialRules } from '../../shared/engine/square8Modes';
+import { hasJoinedEdges } from '../../shared/engine/standardRules';
 import { formatMoveTypeLabel, positionlessMoveLabel } from '../utils/moveTypeLabels';
 import { Dialog } from './ui/Dialog';
 import { Button } from './ui/Button';
@@ -171,12 +171,12 @@ export function GameReviewDialog({
   const clock = review && step === review.moves.length ? review.clockEnding : undefined;
   const issue =
     error || (review && !board ? 'There is no picture of the board for this move.' : '');
-  const trialRules = hasTrialRules(
+  const joinedEdges = hasJoinedEdges(
     (review?.stateAt?.(review.moves.length) ?? review?.stateAt?.(0))?.rulesOptions
   );
   const exportedNotation = useMemo(() => {
-    // The notation has no words for trial rules: an import would play normal ones.
-    if (!showExport || !review || !board || trialRules) return '';
+    // The notation has no words for joined edges: an import would play a normal board.
+    if (!showExport || !review || !board || joinedEdges) return '';
     const finalState = review.stateAt?.(review.moves.length) ?? null;
     const initialState = review.stateAt?.(0) ?? null;
     // Notation starts from the empty board. Lessons and set-up positions do not.
@@ -216,7 +216,7 @@ export function GameReviewDialog({
         : finalState && { gameStatus: finalState.gameStatus }),
       ...(playerNames && Object.keys(playerNames).length > 0 && { playerNames }),
     });
-  }, [showExport, review, board, swapIndex, trialRules]);
+  }, [showExport, review, board, swapIndex, joinedEdges]);
 
   const handleCopyNotation = async () => {
     if (!exportedNotation) return;
@@ -331,8 +331,8 @@ export function GameReviewDialog({
             />
             {showExport && !exportedNotation && (
               <p role="status" className="rounded-xl bg-raised p-3">
-                {trialRules
-                  ? 'This game has trial rules, so it cannot be written as notation.'
+                {joinedEdges
+                  ? 'This game was played with joined edges, so it cannot be written as notation.'
                   : 'This game started from a set-up position, so it cannot be written as notation.'}
               </p>
             )}

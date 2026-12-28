@@ -1,3 +1,4 @@
+import { rulesForNewGame } from '../../src/shared/engine/standardRules';
 import { PersistentMatchmakingService } from '../../src/server/services/PersistentMatchmakingService';
 import type { WebSocketServer } from '../../src/server/websocket/server';
 import { getDatabaseClient } from '../../src/server/database/connection';
@@ -109,6 +110,9 @@ describe('rated matchmaking', () => {
       if (id === 'b' && event === 'match-found') throw new Error('injected');
     });
     await add('b', 'b', 300);
+    expect(db.game.create.mock.calls[0][0].data.gameState.rulesOptions).toEqual(
+      rulesForNewGame('hex8', 2)
+    );
     expect(db.game.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({

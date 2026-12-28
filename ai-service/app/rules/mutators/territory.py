@@ -18,6 +18,7 @@ from app.core.zobrist import ZobristHash
 from app.models import GameState, Move, MoveType, Position
 from app.rules.elimination import EliminationContext, is_stack_eligible_for_elimination
 from app.rules.interfaces import Mutator
+from app.rules.multiplier_scoring import keeps_stack
 from app.rules.turn_history import did_current_turn_include_recovery_slide
 
 _ZOBRIST = ZobristHash()
@@ -220,7 +221,8 @@ class TerritoryMutator(Mutator):
             if stack.position.to_key() not in region_keys
         ]
 
-        if len(stacks_outside) == 0:
+        needed = 2 if keeps_stack(state) else 1
+        if len(stacks_outside) < needed:
             return False
 
         # RR-CANON-R145: Any controlled stack (including height-1) is eligible
@@ -231,7 +233,8 @@ class TerritoryMutator(Mutator):
                 context=EliminationContext.TERRITORY,
                 player=player_number,
             )
-            if eligibility.eligible:
+            needed -= eligibility.eligible
+            if needed == 0:
                 return True
 
         return False

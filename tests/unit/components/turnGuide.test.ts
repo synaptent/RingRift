@@ -76,6 +76,21 @@ describe('getTurnGuide', () => {
     );
   });
 
+  it('says a move is on its way before anything about the stack it left', () => {
+    const sent = {
+      ...base,
+      phase: 'movement' as const,
+      picked: { ...picked, canLand: false },
+      isSending: true,
+    };
+    expect(getTurnGuide(sent).title).toBe('Sending your move');
+    // Once it is somebody else's turn, or a question arrives, that comes first.
+    expect(getTurnGuide({ ...sent, actor: { name: 'Robin', kind: 'remote' } }).title).toBe(
+      'Waiting for Robin'
+    );
+    expect(getTurnGuide({ ...sent, owesRingsFor: 'line' }).title).toBe('Pay for your line');
+  });
+
   it('says a jump is optional only while it is', () => {
     expect(getTurnGuide({ ...base, phase: 'capture', optionalStep: 'capture' }).title).toBe(
       'You can jump a stack'

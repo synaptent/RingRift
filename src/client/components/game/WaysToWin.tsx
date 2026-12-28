@@ -3,7 +3,7 @@ export interface WaysToWinProps {
   ringGoal?: number | undefined;
   /** Spaces a player must hold in this game. */
   territoryGoal?: number | undefined;
-  /** Set when points win instead of rings (optional rules). */
+  /** Set when points win; in classic games rings out win. */
   pointsGoal?: number | undefined;
 }
 

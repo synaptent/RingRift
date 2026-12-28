@@ -173,6 +173,9 @@ class RingRiftGameStateAdapter(MCTSGameState):
                 f"R{p.player_number}:{p.rings_in_hand}:{p.eliminated_rings}:{p.territory_spaces}"
             )
 
+        if self._game_state.turn_points:
+            key_parts.append(f"P{self._game_state.turn_points!r}")
+
         # Actions are position-local indices, so a shared tree node must have
         # the same ordered legal-move list.
         move_keys = "\n".join(self._move_key(m) for m in self._ensure_moves())

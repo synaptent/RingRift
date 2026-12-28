@@ -458,19 +458,18 @@ export class SocketGameConnection implements GameConnection {
     return this.socket?.connected && this.keepViewer(storedAccount()) ? this.socket : null;
   }
 
-  submitMove(move: Move): void {
+  submitMove(move: Move): boolean {
     const socket = this.socketForSend();
     if (!socket || !this._gameId) {
       console.warn('submitMove called without active socket/game');
-      return;
+      return false;
     }
 
     // This is a normal movement turn, outside the in-lock PlayerChoice flow.
     // The same endpoints can identify several different payments or windows.
     // Let the host re-enumerate the selected recovery in the current position.
     if (move.type === 'recovery_slide' && move.id) {
-      emitNow(socket, 'player_move_by_id', { gameId: this._gameId, moveId: move.id });
-      return;
+      return emitNow(socket, 'player_move_by_id', { gameId: this._gameId, moveId: move.id });
     }
 
     // Extract captureTarget for capture moves (may be on move object)
@@ -494,14 +493,14 @@ export class SocketGameConnection implements GameConnection {
       },
     };
 
-    emitNow(socket, 'player_move', payload);
+    return emitNow(socket, 'player_move', payload);
   }
 
-  submitMoveById(moveId: string): void {
+  submitMoveById(moveId: string): boolean {
     const socket = this.socketForSend();
     if (!socket || !this._gameId) {
       console.warn('submitMoveById called without active socket/game');
-      return;
+      return false;
     }
 
     const payload: PlayerMoveByIdPayload = {
@@ -509,7 +508,7 @@ export class SocketGameConnection implements GameConnection {
       moveId,
     };
 
-    emitNow(socket, 'player_move_by_id', payload);
+    return emitNow(socket, 'player_move_by_id', payload);
   }
 
   respondToChoice(choice: PlayerChoice, selectedOption: unknown): boolean {

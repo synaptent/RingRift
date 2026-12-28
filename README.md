@@ -24,6 +24,9 @@ The strongest evidence so far is narrow but real:
 - `hex8_2p`: `1500 -> 2583.9` estimated promotion-ladder Elo, `19` promotions on the v5-heavy + fv3 reference lane
 - `square8_2p`: `1500 -> 1782.0` Elo, `5` promotions
 
+These results were measured with the [classic rules](/docs/rules/STANDARD_RULES.md), where knocked-out rings win. New games
+are scored by points since December 2026, and strength with those rules has not been measured.
+
 The honest caveat is that the proof is still concentrated in 2-player runs. Multiplayer and larger boards are interesting, but not yet convincingly solved.
 
 For the full evidence and caveats, see [docs/RESULTS.md](/docs/RESULTS.md). For the exact commands, hyperparameters, and archived artifacts, see [docs/REPRODUCIBILITY.md](/docs/REPRODUCIBILITY.md). For the engineering retrospective on what broke and what actually worked, see [docs/LESSONS_LEARNED.md](/docs/LESSONS_LEARNED.md).
@@ -37,6 +40,9 @@ The machine-readable boundary for AI/training review is [docs/data/ai_surface_ma
 ![Live hex8 sandbox board](docs/assets/readme/hex8-sandbox-live.png)
 
 This is a live `hex8` sandbox position from the public web client: compact hex board, stack-building ring placement, local AI opponent, and the sidecar HUD showing turn, score, and ring inventory. It is the most distinctive part of the project, and it already works end to end in the browser.
+
+You win by scoring points for the rings you knock out, by owning enough of the board, or by being the last player who can still
+move. [docs/rules/STANDARD_RULES.md](/docs/rules/STANDARD_RULES.md) lists the rings and targets of every board.
 
 ## Two-Minute Demo
 

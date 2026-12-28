@@ -29,6 +29,10 @@ RingRift currently supports four board topologies:
 - `hex8` – small hex board (radius 4, bounding box 9×9) using cube coordinates.
 - `hexagonal` – full hex board (radius 12, bounding box 25×25) using cube coordinates.
 
+On `square8` with two players the practice board can also join the edges, over the sides only or over the corners too.
+That is not a fifth topology but a property of the board (`BoardState.edges`, `BoardState.territoryJoins`), handled in
+`src/shared/engine/joinedEdges.ts` and described in [STANDARD_RULES.md](../rules/STANDARD_RULES.md).
+
 At runtime, the topology is selected via:
 
 - `BoardType` enum in TS (`src/shared/types/game.ts`) and Python (`ai-service/app/models/core.py`).

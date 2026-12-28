@@ -27,7 +27,7 @@ import { didCurrentTurnIncludeRecoverySlide } from '../../shared/engine/turnHist
 import { v4 as uuid } from 'uuid';
 import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
 import { rankingForResult } from '../../shared/engine/finalRanking';
-import { hasTrialRules } from '../../shared/engine/square8Modes';
+import { hasJoinedEdges } from '../../shared/engine/standardRules';
 import {
   departureRulesForNewGame,
   isDeparture,
@@ -1618,8 +1618,8 @@ export class ClientSandboxEngine {
   public configureOpponents(localOnly: boolean): void {
     this.cancelPendingAI();
     this.opponents = new SandboxOpponents(
-      // The AI service does not know the optional Square8 rules.
-      localOnly || hasTrialRules(this.gameState.rulesOptions),
+      // The AI service does not know joined edges.
+      localOnly || hasJoinedEdges(this.gameState.rulesOptions),
       () => this.gameState.moveHistory.length,
       (id) => this.gameState.players.find((player) => player.id === id)?.playerNumber
     );

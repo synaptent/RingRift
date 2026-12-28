@@ -29,6 +29,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Optional
 
+from ...rules.multiplier_scoring import ring_progress
+
 if TYPE_CHECKING:
     from ...models import GameState, Player
     from ..fast_geometry import FastGeometry
@@ -448,7 +450,7 @@ class EndgameEvaluator:
         # Check for near-victory condition (endgame)
         for player in state.players:
             rings_to_victory = (
-                state.victory_threshold - player.eliminated_rings
+                state.victory_threshold - ring_progress(state, player)
             )
             territory_to_victory = (
                 state.territory_victory_threshold - player.territory_spaces
@@ -650,7 +652,7 @@ class EndgameEvaluator:
         score = 0.0
 
         # Progress towards ring victory
-        eliminated = player.eliminated_rings
+        eliminated = ring_progress(state, player)
         rings_needed = state.victory_threshold - eliminated
         if rings_needed <= 0:
             score += 100.0  # Near victory

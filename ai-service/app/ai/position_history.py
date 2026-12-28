@@ -192,7 +192,10 @@ class PositionHistory:
         from ..training.initial_state import create_initial_state
 
         start = create_initial_state(
-            state.board_type, len(state.players), lps_rounds_required=state.lps_rounds_required
+            state.board_type,
+            len(state.players),
+            lps_rounds_required=state.lps_rounds_required,
+            rings_per_player_override=(state.rules_options or {}).get("ringsPerPlayer"),
         )
         # Values that differ from a standard game; the final check catches the rest.
         return start.model_copy(update={

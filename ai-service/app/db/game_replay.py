@@ -50,6 +50,7 @@ from app.db.replay_serialization import (
     _why_no_moves,
 )
 from app.db.replay_validation import ReplayValidationMixin, closed_snapshot_path
+from app.rules.multiplier_scoring import won_by_rings
 from app.rules.history_contract import derive_phase_from_move_type, validate_canonical_move
 from app.utils.disk_utils import ensure_disk_space, handle_enospc_error, is_enospc_error
 
@@ -2993,9 +2994,8 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
             winner = final_state.winner
 
             # Check ring elimination victory
-            elim_rings = final_state.board.eliminated_rings
-            eliminated_for_winner = elim_rings.get(str(winner), 0)
-            if eliminated_for_winner >= final_state.victory_threshold:
+            rings_out = final_state.board.eliminated_rings.get(str(winner), 0)
+            if won_by_rings(final_state, winner, rings_out):
                 termination_reason = "ring_elimination"
             else:
                 # Check territory victory via collapsed_spaces count

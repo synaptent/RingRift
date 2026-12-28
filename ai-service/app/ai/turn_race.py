@@ -204,6 +204,7 @@ def position(s: fts.RtState) -> tuple:
         tuple(sorted((s.stack_cell[i], s.stack_height[i], s.stack_rings[i]) for i in range(s.n_stacks))),
         tuple(sorted((s.marker_cell[i], s.marker_owner[i]) for i in range(s.n_markers))),
         tuple(s.collapsed), tuple(s.hand), tuple(s.eliminated), tuple(s.territory),
+        tuple(s.points), s.ring_start,
         s.phase, s.player, s.completed, s.winner, s.must_move, s.chain_at, s.pending_line, s.last_actor,
         s.last_to if s.phase == fts.PHASES.index(fts.GamePhase.CAPTURE) else -1,
         (s.streak_recovery, s.streak_change) if s.streak_player == s.player else (0, 0),

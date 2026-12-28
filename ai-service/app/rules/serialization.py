@@ -143,6 +143,9 @@ def deserialize_board_state(data: SerializedDict) -> BoardState:
     """Deserialize a BoardState from JSON dict."""
     from app.rules.core import BOARD_CONFIGS
 
+    if data.get("edges") or data.get("territoryJoins"):
+        raise ValueError("A board with joined edges is not supported by the Python engine")
+
     # Parse board type (reject explicit null)
     if "type" in data and data["type"] is None:
         raise ValueError("Board type cannot be null")
@@ -454,6 +457,8 @@ def serialize_game_state(state: GameState) -> SerializedDict:
         payload["lpsRoundsRequired"] = state.lps_rounds_required
     if state.rules_options is not None:
         payload["rulesOptions"] = state.rules_options
+    if state.turn_points is not None:
+        payload["turnPoints"] = state.turn_points.model_dump(mode="json", by_alias=True)
     if (state.rules_options or {}).get("turnProtocol") == "explicit-v2":
         for record, seat in zip(payload["players"], state.players, strict=True):
             record.update(id=seat.id, username=seat.username, type=seat.type, isReady=seat.is_ready,
@@ -729,6 +734,7 @@ def deserialize_game_state(data: SerializedDict) -> GameState:
             else 0
         ),
         rulesOptions=rules_options_copy,
+        turnPoints=data.get("turnPoints"),
     )
 
 

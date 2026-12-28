@@ -898,8 +898,7 @@ export function useBackendBoardHandlers(
             currentRespondToChoice(
               currentPendingChoice,
               clickedSegment.optionId as
-                | 'option_1_collapse_all_and_eliminate'
-                | 'option_2_min_collapse_no_elimination'
+                'option_1_collapse_all_and_eliminate' | 'option_2_min_collapse_no_elimination'
             );
             return;
           }
@@ -1368,8 +1367,9 @@ export function useBackendBoardHandlers(
         return;
       }
 
-      // Clicking the same cell clears selection.
+      // Clicking the same cell clears selection, except for the one stack that has to move.
       if (positionsEqual(selected, pos)) {
+        if (mustMoveFrom && positionsEqual(mustMoveFrom, pos)) return;
         setSelected(undefined);
         setValidTargets([]);
         return;

@@ -2,6 +2,9 @@
 
 The AI service is the Python side of RingRift. It serves inference endpoints, mirrors the canonical TypeScript rules for parity-sensitive workflows, and contains the training and replay-validation tooling used for the project’s published results.
 
+Training, self-play and the published results use the classic rules. New games are scored by points, see
+[STANDARD_RULES.md](/docs/rules/STANDARD_RULES.md).
+
 For a project-level overview, start with [README.md](/README.md). For the current evidence, see [docs/RESULTS.md](/docs/RESULTS.md).
 
 If you want the shortest project summary first, read [docs/PROJECT_BRIEF.md](/docs/PROJECT_BRIEF.md).

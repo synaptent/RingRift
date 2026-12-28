@@ -4,6 +4,7 @@
 export const nonPagePaths = [
   /^[^?]*\/\./,
   /^\/(?:api|socket\.io|metrics|healthz?|readyz?|assets|scenarios)(?:[/?]|$)/i,
-  /^\/puzzles\/[^?]+/i,
+  // One extensionless puzzle ID is a page. Never return HTML for a missing bank.
+  /^\/puzzles\/(?![\w-]+\/?(?:\?|$))[^?]+/i,
   /^\/[^/?]+\.[^/?]+(?:\?|$)/,
 ];

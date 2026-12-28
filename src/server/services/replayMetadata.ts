@@ -96,6 +96,13 @@ export function replayMetadata(game: {
     rulesOptions.ringsPerPlayer = source.ringsPerPlayer;
   if (source?.lpsRoundsRequired !== undefined && Number.isInteger(source.lpsRoundsRequired))
     rulesOptions.lpsRoundsRequired = source.lpsRoundsRequired;
+  if (source?.scoring === 'multiplier') {
+    rulesOptions.scoring = source.scoring;
+    if (source.pointsTarget !== undefined && Number.isInteger(source.pointsTarget))
+      rulesOptions.pointsTarget = source.pointsTarget;
+  }
+  if (source?.territoryClaim === 'keep-a-stack')
+    rulesOptions.territoryClaim = source.territoryClaim;
   const seed = game.rngSeed ?? state.rngSeed ?? final.rngSeed;
   const config = {
     ...(typeof seed === 'number' && Number.isInteger(seed) && { rngSeed: seed }),

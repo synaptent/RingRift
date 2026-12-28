@@ -2,7 +2,7 @@
 
 A central navigation guide for developers to quickly locate all rules-related documentation, implementation details, and verification reports.
 
-**Last Updated:** 2025-12-11
+**Last Updated:** 2026-12-28 (rules of new games: [STANDARD_RULES.md](STANDARD_RULES.md))
 
 > **Doc Status (2025-12-11): Active (with historical appendix)**
 > Index and navigation guide to rules specifications, implementation mapping, and verification/audit docs. This file is **not** a rules semantics SSoT; it points to the true SSoTs and their verification harnesses.
@@ -17,13 +17,14 @@ A central navigation guide for developers to quickly locate all rules-related do
 
 ## Quick Status Summary
 
-| Aspect         | Status                 | Notes                                                                                                                   |
-| -------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| Rules Engine   | ✅ Fully implemented   | TS/Python parity verified (core flows)                                                                                  |
-| Orchestrator   | ✅ 100% rollout in CI  | All environments use orchestrator adapter                                                                               |
-| Known Issues   | ⚠️ Frontend UX gaps    | See [PASS18_ASSESSMENT_REPORT_PASS3.md](../archive/assessments/PASS18_ASSESSMENT_REPORT_PASS3.md)                       |
-| Weakest Aspect | Frontend UX Polish     | See [WEAKNESS_AND_HARDEST_PROBLEM_REPORT.md](../archive/assessments/WEAKNESS_AND_HARDEST_PROBLEM_REPORT.md) (Pass 18-3) |
-| Test Health    | ✅ 2,670 tests passing | 0 failing, 176 skipped (orchestrator-conditional + diagnostic)                                                          |
+| Aspect              | Status                                               | Notes                                                                                                                   |
+| ------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Rules of a new game | Points on every board; keep a stack on square boards | Decided 28 December 2026, some targets provisional: [STANDARD_RULES.md](STANDARD_RULES.md)                              |
+| Rules Engine        | ✅ Fully implemented                                 | TS/Python parity verified (core flows)                                                                                  |
+| Orchestrator        | ✅ 100% rollout in CI                                | All environments use orchestrator adapter                                                                               |
+| Known Issues        | ⚠️ Frontend UX gaps                                  | See [PASS18_ASSESSMENT_REPORT_PASS3.md](../archive/assessments/PASS18_ASSESSMENT_REPORT_PASS3.md)                       |
+| Weakest Aspect      | Frontend UX Polish                                   | See [WEAKNESS_AND_HARDEST_PROBLEM_REPORT.md](../archive/assessments/WEAKNESS_AND_HARDEST_PROBLEM_REPORT.md) (Pass 18-3) |
+| Test Health         | ✅ 2,670 tests passing                               | 0 failing, 176 skipped (orchestrator-conditional + diagnostic)                                                          |
 
 ---
 
@@ -31,12 +32,13 @@ A central navigation guide for developers to quickly locate all rules-related do
 
 ### Rules Specification
 
-| Document                                                                                               | Description                       | When to Use                                        |
-| ------------------------------------------------------------------------------------------------------ | --------------------------------- | -------------------------------------------------- |
-| [RULES_CANONICAL_SPEC.md](../../RULES_CANONICAL_SPEC.md)                                               | Canonical rules with RR-CANON IDs | Authoritative reference for any rule question      |
-| [docs/supplementary/RULES_RULESET_CLARIFICATIONS.md](../supplementary/RULES_RULESET_CLARIFICATIONS.md) | Ambiguity resolutions (CLAR-XXX)  | When handling edge cases or unclear scenarios      |
-| [COMPLETE_RULES.md](COMPLETE_RULES.md)                                                                 | Player-facing complete rules      | Understanding full ruleset from player perspective |
-| [COMPACT_RULES.md](COMPACT_RULES.md)                                                                   | Player-facing compact rules       | Quick reference or onboarding new players          |
+| Document                                                                                               | Description                                         | When to Use                                          |
+| ------------------------------------------------------------------------------------------------------ | --------------------------------------------------- | ---------------------------------------------------- |
+| [RULES_CANONICAL_SPEC.md](../../RULES_CANONICAL_SPEC.md)                                               | Canonical rules with RR-CANON IDs                   | Authoritative reference for any rule question        |
+| [docs/supplementary/RULES_RULESET_CLARIFICATIONS.md](../supplementary/RULES_RULESET_CLARIFICATIONS.md) | Ambiguity resolutions (CLAR-XXX)                    | When handling edge cases or unclear scenarios        |
+| [STANDARD_RULES.md](STANDARD_RULES.md)                                                                 | Rings, points, claim rule and options of a new game | Which numbers a new game uses and what is still open |
+| [COMPLETE_RULES.md](COMPLETE_RULES.md)                                                                 | Player-facing complete rules                        | Understanding full ruleset from player perspective   |
+| [COMPACT_RULES.md](COMPACT_RULES.md)                                                                   | Player-facing compact rules                         | Quick reference or onboarding new players            |
 
 ### Implementation
 

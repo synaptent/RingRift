@@ -4,7 +4,6 @@ import { Server as SocketIOServer } from 'socket.io';
 import { Server as HTTPServer } from 'http';
 import { Socket } from 'socket.io';
 import { ZodError } from 'zod';
-import type { Prisma } from '@prisma/client';
 import { getDatabaseClient } from '../database/connection';
 import {
   checkChatRateLimit,
@@ -44,14 +43,13 @@ import {
 } from '../../shared/stateMachines/connection';
 import { getChatPersistenceService } from '../services/ChatPersistenceService';
 import { getRematchService, type RematchRequestDTO } from '../services/RematchService';
-import { readGameSnapshot } from '../services/replayMetadata';
-import { CreateGameSchema } from '../../shared/validation/schemas';
+import { rematchSetup } from '../services/rematchSetup';
 import { generateGameSeed } from '../../shared/utils/rng';
 import { SOCKET_PING_INTERVAL_MS } from '../../shared/utils/socketTimings';
 import { PersistentMatchmakingService } from '../services/PersistentMatchmakingService';
 import { toClientState } from '../game/clientState';
 import { sendGameState } from '../game/sendGameState';
-import { departureRulesForNewGame, playsOnAfterDeparture } from '../../shared/engine/departures';
+import { playsOnAfterDeparture } from '../../shared/engine/departures';
 
 /**
  * Extract only the keys from ServerToClientEvents that have defined (non-optional) handlers.
@@ -2537,35 +2535,4 @@ export class WebSocketServer {
       activeGames: this.gameRooms.size,
     };
   }
-}
-
-// A completed snapshot also contains the old board, runtime protocols,
-// calibration and fallback consent. Only validated creation settings belong here.
-function rematchSetup(original: { gameState: unknown; maxPlayers: number; isRated: boolean }) {
-  const saved = readGameSnapshot(original.gameState);
-  const ai = CreateGameSchema.shape.aiOpponents.parse(saved.aiOpponents);
-  if (
-    ai?.count &&
-    (original.isRated || ai.count > original.maxPlayers - 1 || ai.difficulty.length < ai.count)
-  ) {
-    throw new Error('Invalid saved AI configuration for rematch');
-  }
-
-  const { swapRuleEnabled, ringsPerPlayer, lpsRoundsRequired } =
-    CreateGameSchema.shape.rulesOptions.parse(saved.rulesOptions) ?? {};
-  if (config.isProduction && (ringsPerPlayer !== undefined || lpsRoundsRequired !== undefined)) {
-    throw new Error('Experimental rules options are not permitted in production');
-  }
-  const rulesOptions = {
-    ...(original.maxPlayers === 2 && swapRuleEnabled !== undefined && { swapRuleEnabled }),
-    ...(ringsPerPlayer !== undefined && { ringsPerPlayer }),
-    ...(lpsRoundsRequired !== undefined && { lpsRoundsRequired }),
-    ...departureRulesForNewGame(original.maxPlayers),
-  };
-  return {
-    // As in createGameRoute, the schema allows optional persona slots.
-    // Persisted JSON cannot contain undefined array entries.
-    ...(ai?.count && { aiOpponents: ai as Prisma.InputJsonValue }),
-    ...(Object.keys(rulesOptions).length > 0 && { rulesOptions }),
-  };
 }

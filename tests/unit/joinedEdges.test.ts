@@ -1,6 +1,6 @@
 /**
  * Optional, off by default: a square8 board on which left joins right and top
- * joins bottom. See docs/planning/SQUARE8_OPTIONAL_MODES.md.
+ * joins bottom. See docs/rules/STANDARD_RULES.md.
  */
 import { fingerprintGameState, hashGameState } from '../../src/shared/engine/core';
 import { enumerateProcessLineMoves } from '../../src/shared/engine/aggregates/LineAggregate';
@@ -12,7 +12,7 @@ import { ZodSerializedGameStateSchema } from '../../src/shared/engine/contracts/
 import { createInitialGameState } from '../../src/shared/engine/initialState';
 import { findLinesForPlayer } from '../../src/shared/engine/lineDetection';
 import { moveMatchKey } from '../../src/shared/engine/serviceMove';
-import { square8ModeRules } from '../../src/shared/engine/square8Modes';
+import { rulesForNewGame } from '../../src/shared/engine/standardRules';
 import { findDisconnectedRegions } from '../../src/shared/engine/territoryDetection';
 import { detectTerritoryMiniRegions } from '../../src/shared/engine/victoryExplanation';
 import {
@@ -249,12 +249,17 @@ describe('the state of the board', () => {
     expect(regions(CORNERS, 'a1', 'h8')).toBe(1);
   });
 
-  it('exists for two players on square8 as a mode', () => {
-    expect(square8ModeRules('wrap', 'square8', 2)).toMatchObject({
-      scoring: 'multiplier',
-      boardEdges: 'joined',
+  it('exists for two players on square8 only', () => {
+    const sides = { scoring: 'multiplier', boardEdges: 'joined', pointsTarget: 36 };
+    expect(rulesForNewGame('square8', 2, { edges: 'sides' })).toMatchObject(sides);
+    expect(rulesForNewGame('square8', 2, { edges: 'sides' })).not.toHaveProperty('territoryJoins');
+    expect(rulesForNewGame('square8', 2, { edges: 'corners' })).toMatchObject({
+      ...sides,
+      pointsTarget: 60,
+      territoryJoins: 'corners',
     });
-    expect(square8ModeRules('wrap', 'square8', 3)).toBeUndefined();
-    expect(square8ModeRules('points', 'square8', 2)).not.toHaveProperty('boardEdges');
+    expect(rulesForNewGame('square8', 3, { edges: 'sides' })).not.toHaveProperty('boardEdges');
+    expect(rulesForNewGame('hex8', 2, { edges: 'sides' })).not.toHaveProperty('boardEdges');
+    expect(rulesForNewGame('square8', 2)).not.toHaveProperty('boardEdges');
   });
 });

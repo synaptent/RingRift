@@ -63,8 +63,8 @@ export default function HelpPage() {
             <ButtonLink to="/sandbox?preset=learn-basics">Start the guided game</ButtonLink>
           </div>
           <p className="max-w-[60ch] text-lg text-soft">
-            You win by knocking enough rings out of the game, by owning enough of the board, or by
-            being the last player who can still move.
+            You win by scoring enough points for the rings you knock out, by owning enough of the board,
+            or by being the last player who can still move.
           </p>
           <TurnSteps />
         </section>

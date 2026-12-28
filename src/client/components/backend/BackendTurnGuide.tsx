@@ -41,6 +41,8 @@ export interface BackendTurnGuideProps {
   mySeat: number | undefined;
   isMyTurn: boolean;
   isConnected: boolean;
+  /** The player's move has left, and the server has yet to answer. */
+  isSendingMove: boolean;
   /** Set once the game has ended. */
   result: { title: string; text: string; onShow: (() => void) | undefined } | null;
   validMoves: readonly Move[];
@@ -105,6 +107,7 @@ export function BackendTurnGuide({
   mySeat,
   isMyTurn,
   isConnected,
+  isSendingMove,
   result,
   validMoves,
   pendingChoice,
@@ -169,6 +172,7 @@ export function BackendTurnGuide({
           (move) =>
             move.type === 'place_ring' && positionToString(move.to) === positionToString(selected)
         ),
+      isSending: isSendingMove,
       mustSlide: validMoves.some((move) => move.type === 'recovery_slide'),
       chain: describeChain(validMoves, board),
       ...(mustPay && { owesRingsFor: PAYMENT_REASON[phase] ?? 'line' }),

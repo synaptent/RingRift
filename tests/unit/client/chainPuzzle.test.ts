@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   captures,
+  matchesCapture,
+  puzzleIndex,
   puzzleState,
   readPuzzleBank,
   playablePuzzle,
@@ -11,6 +13,7 @@ import {
   takeSegment,
   winningMove,
   type ChainPuzzle,
+  type PuzzleBundleV1,
 } from '../../../src/client/utils/chainPuzzle';
 import { CanonicalReplayEngine } from '../../../src/shared/replay/CanonicalReplayEngine';
 import { toPythonWireGameState } from '../../../src/server/services/pythonWire';
@@ -25,7 +28,46 @@ type SourcePuzzle = Omit<ChainPuzzle, 'solution'> & {
 };
 const bank: { puzzles: SourcePuzzle[]; count: number } = JSON.parse(source);
 const published = compactChainBank(source);
-const browser: { puzzles: ChainPuzzle[] } = JSON.parse(published);
+const browser: PuzzleBundleV1 = JSON.parse(published);
+
+test('looks up a stable ID without treating an unknown or blank link as puzzle one', () => {
+  const puzzles = readPuzzleBank(browser);
+  expect(puzzleIndex(puzzles, null)).toBe(0);
+  expect(puzzleIndex(puzzles, puzzles[2].id)).toBe(2);
+  expect(puzzleIndex(puzzles, 'missing')).toBe(-1);
+  expect(puzzleIndex(puzzles, '')).toBe(-1);
+  expect(puzzleIndex([], null)).toBe(-1);
+});
+
+test('matches only the canonical opening choice, independent of move metadata', () => {
+  const puzzle = browser.puzzles[0];
+  const step = puzzle.solution.moves[0];
+  const legal = captures(puzzleState(puzzle));
+  const best = legal.find((move) => sameCell(move.to, step.to) && sameCell(move.from, step.from))!;
+  const regenerated = { ...best, id: 'new', timestamp: new Date(0), moveNumber: 9 };
+  expect(matchesCapture(regenerated, step)).toBe(true);
+  expect(legal.filter((move) => matchesCapture(move, step))).toEqual([best]);
+  expect(legal.length).toBeGreaterThan(1);
+  expect(matchesCapture(best, { ...step, player: 99 })).toBe(false);
+  expect(matchesCapture(best, { ...step, captureTarget: step.to })).toBe(false);
+  expect(matchesCapture(best, { ...step, type: 'continue_capture_segment' })).toBe(false);
+});
+
+test('rejects incompatible banks and mismatched source metadata before publication', () => {
+  for (const fields of [
+    { schema_version: 2 },
+    { theme: 'other' },
+    { count: 0, puzzles: [] },
+    { count: 1, puzzles: [{ id: '../bad' }] },
+  ]) {
+    expect(() => readPuzzleBank({ ...browser, ...fields })).toThrow();
+  }
+  const original = JSON.parse(source);
+  for (const fields of [{ schema_version: 2 }, { player_to_move: 99 }, { board_type: 'square8' }]) {
+    const puzzles = [{ ...original.puzzles[0], ...fields }];
+    expect(() => compactChainBank(JSON.stringify({ ...original, puzzles, count: 1 }))).toThrow();
+  }
+});
 
 test('Python wire conversion preserves mixed caps even when both ends match', () => {
   const state = puzzleState(bank.puzzles[0]);
@@ -152,6 +194,12 @@ test('rejects stale or ambiguous puzzle links and corrupt positions without chan
   const wrong = copy();
   wrong.state.currentPlayer = 3;
   expect(playablePuzzle(wrong)).toBeNull();
+  const corrupt = copy();
+  corrupt.state.moveHistory = bank.puzzles[0].solution.moves;
+  expect(playablePuzzle(corrupt)).toBeNull();
+  const late = copy();
+  late.state.turnNumber = 2;
+  expect(playablePuzzle(late)).toBeNull();
   const partial = copy();
   partial.solution.moves.pop();
   partial.solution.score--;

@@ -16,6 +16,7 @@ export interface BackendGameToolsProps {
   gameState: GameState;
   isOver: boolean;
   ringGoal: number | undefined;
+  pointsGoal: number | undefined;
   territoryGoal: number | undefined;
   boardOptions: Option[];
   eventLog: EventLogViewModel;
@@ -33,6 +34,7 @@ export function BackendGameTools({
   gameState,
   isOver,
   ringGoal,
+  pointsGoal,
   territoryGoal,
   boardOptions,
   eventLog,
@@ -45,7 +47,7 @@ export function BackendGameTools({
   return (
     <MorePanel open={open} onToggle={onToggle} testId="backend-advanced-sidebar-panels">
       <MoreSection title="Three ways to win">
-        <WaysToWin ringGoal={ringGoal} territoryGoal={territoryGoal} />
+        <WaysToWin ringGoal={ringGoal} pointsGoal={pointsGoal} territoryGoal={territoryGoal} />
       </MoreSection>
 
       {evaluationHistory && (

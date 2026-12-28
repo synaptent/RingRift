@@ -104,7 +104,12 @@ export function AuthProvider({ children }: AuthProviderProps) {
       // Storage can change before its event arrives. A different account still
       // needs that event, while a renewal can keep this viewer's response.
       const stored = currentStoredToken();
-      if (stored && stored !== token && (!account || tokenAccount(stored) !== account)) return;
+      if (stored && stored !== token && (!account || tokenAccount(stored) !== account)) {
+        // No lookup or profile remains for this account. Re-read on the next
+        // event even if storage has switched back in the meantime.
+        observedAccount.current = undefined;
+        return;
+      }
 
       if (!stored || !profile || (account && profile.id !== account)) {
         // A finished, unsuccessful lookup leaves this tab on the guest page.

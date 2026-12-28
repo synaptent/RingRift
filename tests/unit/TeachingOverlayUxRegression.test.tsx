@@ -1,5 +1,6 @@
 import { getTeachingContent, TEACHING_TOPICS } from '../../src/client/components/TeachingOverlay';
 import { createInitialGameState } from '../../src/shared/engine/initialState';
+import { rulesForNewGame } from '../../src/shared/engine/standardRules';
 import type { BoardType, Player } from '../../src/shared/types/game';
 
 const text = (topic: Parameters<typeof getTeachingContent>[0]) => {
@@ -55,15 +56,15 @@ describe('help cards tell the rules correctly', () => {
     expect(text('victory_stalemate')).toMatch(/because you are stuck does not count/);
   });
 
-  it('does not count jumped rings towards rings out (R170)', () => {
+  it('does not count jumped rings (R170)', () => {
     expect(text('victory_elimination')).toMatch(/stays in the game inside your stack/);
   });
 
   it('states the targets the game really uses', () => {
     const square = newGame('square8');
     const hex = newGame('hex8');
-    expect(square.victoryThreshold).toBe(hex.victoryThreshold);
-    expect(text('victory_elimination')).toContain(`it is ${square.victoryThreshold}.`);
+    const { pointsTarget } = rulesForNewGame('square8', 2);
+    expect(text('victory_elimination')).toContain(`it is ${pointsTarget}.`);
     expect(text('victory_territory')).toContain(
       `${square.territoryVictoryMinimum} spaces on the small square board and ${hex.territoryVictoryMinimum} on the small hex board`
     );

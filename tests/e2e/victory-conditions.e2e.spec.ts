@@ -54,7 +54,7 @@ test.describe('Victory Conditions E2E Tests', () => {
       await expect(victoryHelp).toBeVisible({ timeout: 10_000 });
 
       // Verify victory conditions are documented in the UI
-      await expect(victoryHelp.getByText('Rings out', { exact: true })).toBeVisible();
+      await expect(victoryHelp.getByText('Points', { exact: true })).toBeVisible();
       await expect(victoryHelp.getByText('Territory', { exact: true })).toBeVisible();
     });
 
@@ -71,8 +71,8 @@ test.describe('Victory Conditions E2E Tests', () => {
       await expect(victoryHelp).toBeVisible({ timeout: 10_000 });
 
       // Verify all victory conditions are documented
-      // Ring elimination
-      await expect(victoryHelp.getByText('Rings out', { exact: true })).toBeVisible();
+      // Points
+      await expect(victoryHelp.getByText('Points', { exact: true })).toBeVisible();
 
       // Territory control
       await expect(victoryHelp.getByText('Territory', { exact: true })).toBeVisible();
@@ -156,20 +156,19 @@ test.describe('Victory Conditions E2E Tests', () => {
   });
 
   test.describe('Victory Condition Types Display', () => {
-    test('game understands ring elimination victory condition', async ({ page }) => {
+    test('game understands the points victory condition', async ({ page }) => {
       await registerAndLogin(page);
       await createGame(page, { vsAI: true });
 
       const gamePage = new GamePage(page);
       await gamePage.waitForReady();
 
-      // Verify ring elimination is documented as a victory condition
+      // Verify points are documented as a victory condition
       await gamePage.openMore();
       const victoryHelp = page.getByTestId('victory-conditions-help');
       await expect(victoryHelp).toBeVisible();
 
-      // The text should mention eliminating rings (ringsPerPlayer = starting supply)
-      await expect(victoryHelp.getByText('Rings out', { exact: true })).toBeVisible();
+      await expect(victoryHelp.getByText('Points', { exact: true })).toBeVisible();
     });
 
     test('game understands territory control victory condition', async ({ page }) => {

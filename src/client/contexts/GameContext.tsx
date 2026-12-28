@@ -101,6 +101,8 @@ interface GameContextType {
   // Move submission (backend game mode)
   submitMove: (partialMove: Omit<Move, 'id' | 'timestamp' | 'thinkTime' | 'moveNumber'>) => void;
   submitMoveById: (moveId: string) => void;
+  /** The player's move has left, and the server has neither shown its result nor refused it. */
+  isSendingMove: boolean;
 
   // Chat
   sendChatMessage: (text: string) => boolean;
@@ -276,6 +278,8 @@ export function GameProvider({
     setBoardSession(null);
   }, []);
   const [validMoves, setValidMoves] = useState<Move[] | null>(null);
+  // The board a move was sent from. The next snapshot is a new object, so it ends the wait.
+  const [sentFrom, setSentFrom] = useState<GameState | null>(null);
   const { disconnectedOpponents, presence } = useOpponentPresence();
   const [isConnecting, setIsConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -342,6 +346,7 @@ export function GameProvider({
     activeBoard.current = null;
     retireSession();
     setValidMoves(null);
+    setSentFrom(null);
     // A return can be missed while offline.
     presence.clear();
     // Do not let an old click queue a response during reconnection.
@@ -477,6 +482,10 @@ export function GameProvider({
             if (liveFallback.current?.timer == null) return;
             cancelFallbackWait(liveFallback.current);
             setAiFallbackStatus('failed');
+          }
+          // A failed save reaches the whole room without naming an event.
+          if (!err.event || err.event === 'player_move' || err.event === 'player_move_by_id') {
+            setSentFrom(null);
           }
           console.warn('Game socket error', err.code, err.event, err.message);
           message = err.message || 'Game error';
@@ -834,7 +843,9 @@ export function GameProvider({
         moveNumber: (gameState?.moveHistory.length ?? 0) + 1,
       };
 
-      connection.submitMove(move);
+      const sent = connection.submitMove(move);
+      // The page itself sends the steps that the rules pass over ('no_…').
+      if (sent !== false && !move.type.startsWith('no_')) setSentFrom(gameState);
     },
     [gameId, gameState]
   );
@@ -848,7 +859,7 @@ export function GameProvider({
       }
 
       if (!gameState || activeBoard.current !== gameState) return;
-      connection.submitMoveById(moveId);
+      if (connection.submitMoveById(moveId) !== false) setSentFrom(gameState);
     },
     [gameId, gameState]
   );
@@ -931,6 +942,7 @@ export function GameProvider({
     respondToChoice,
     submitMove,
     submitMoveById,
+    isSendingMove: sentFrom !== null && sentFrom === gameState,
     validMoves,
     sendChatMessage,
     chatMessages,

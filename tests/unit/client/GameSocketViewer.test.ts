@@ -149,6 +149,38 @@ it.each(['request_reconnect', 'player_choice_required', 'chat_message', 'rematch
   }
 );
 
+it.each(['move_stack', 'recovery_slide'] as const)(
+  'reports a sent %s only to the same viewer',
+  async (type) => {
+    const { join, emit } = await room();
+    join();
+    emit.mockClear();
+    const move = {
+      id: 'move',
+      type,
+      player: 1,
+      from: { x: 1, y: 1 },
+      to: { x: 1, y: 2 },
+      timestamp: new Date(0),
+      thinkTime: 1,
+      moveNumber: 2,
+    };
+    localStorage.setItem('token', renewal);
+    expect(game.submitMove(move)).toBe(true);
+    expect(emit).toHaveBeenCalledTimes(1);
+    if (type === 'recovery_slide') {
+      expect(emit).toHaveBeenCalledWith('player_move_by_id', { gameId: 'room', moveId: 'move' });
+    } else {
+      expect(emit).toHaveBeenCalledWith('player_move', expect.objectContaining({ gameId: 'room' }));
+    }
+    emit.mockClear();
+    localStorage.setItem('token', other);
+    expect(game.submitMove(move)).toBe(false);
+    expect(emit).not.toHaveBeenCalled();
+    expect(game.gameId).toBeNull();
+  }
+);
+
 it.each(['move', 'chat', 'rematch', 'fallback'])(
   'drops %s intended for a retired viewer',
   async (action) => {
@@ -156,7 +188,7 @@ it.each(['move', 'chat', 'rematch', 'fallback'])(
     join();
     emit.mockClear();
     localStorage.setItem('token', other);
-    if (action === 'move') game.submitMoveById('move');
+    if (action === 'move') expect(game.submitMoveById('move')).toBe(false);
     if (action === 'chat') expect(game.sendChatMessage('hi')).toBe(false);
     if (action === 'rematch') game.respondToRematch('request', true);
     if (action === 'fallback') game.respondToAIFallback('offer', 'local');
@@ -178,6 +210,8 @@ it.each(['rotation', 'refresh'])('keeps the room for same-user %s', async (stage
   expect(emit).not.toHaveBeenCalled();
   join();
   expect(emit).toHaveBeenCalledWith('join_game', { gameId: 'room' });
+  expect(game.submitMoveById('move')).toBe(true);
+  expect(emit).toHaveBeenCalledWith('player_move_by_id', { gameId: 'room', moveId: 'move' });
   expect(game.sendChatMessage('hi')).toBe(true);
   expect(emit).toHaveBeenCalledWith('chat_message', { gameId: 'room', text: 'hi' });
 });

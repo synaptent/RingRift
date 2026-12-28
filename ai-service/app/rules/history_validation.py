@@ -168,6 +168,13 @@ def validate_canonical_config_for_game(
                 )
             )
 
+        # Other rules than the games that networks are trained on.
+        issues.extend(
+            CanonicalConfigIssue(game_id=game_id, reason=f"noncanonical_rules_options.{name}", observed=rules_options[name])
+            for name in ("scoring", "territoryClaim")
+            if rules_options.get(name) is not None
+        )
+
     return CanonicalConfigReport(game_id=game_id, is_canonical=len(issues) == 0, issues=issues)
 
 

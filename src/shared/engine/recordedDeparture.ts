@@ -99,6 +99,14 @@ export function applyRecordedDeparture(state: GameState, move: Move): GameState 
     // Without any rings left the stalemate tiebreaks decide (R173).
     next.currentPlayer = remaining.find((p) => p > who) ?? remaining[0] ?? contenders[0];
     next.currentPhase = 'ring_placement';
+    if (state.turnPoints) {
+      // The next player's turn starts from their own rings, not from the leaver's.
+      const starter = next.players.find((p) => p.playerNumber === next.currentPlayer);
+      next.turnPoints = {
+        ...state.turnPoints,
+        ringsAtTurnStart: starter?.eliminatedRings ?? 0,
+      };
+    }
   }
   return next;
 }

@@ -1,3 +1,4 @@
+import { rulesForNewGame } from '../../src/shared/engine/standardRules';
 import {
   readGameSnapshot,
   replayMetadata,
@@ -660,4 +661,15 @@ describe('purity', () => {
     replayMetadata({ status: 'active', gameState: text });
     expect(text).toBe(copy);
   });
+});
+
+it.each([
+  [2, {}],
+  [2, { claim: 'last-stack' }],
+  [2, { classic: true }],
+  [3, {}],
+] as const)('keeps the rules of a new game for %i players with %j', (maxPlayers, choice) => {
+  const rulesOptions = rulesForNewGame('square8', maxPlayers, choice);
+  const saved = replayMetadata({ status: 'active', maxPlayers, gameState: { rulesOptions } });
+  expect(saved.rulesOptions).toEqual(rulesOptions);
 });
