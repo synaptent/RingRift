@@ -1,5 +1,6 @@
 import express, { ErrorRequestHandler, Express, NextFunction, Request, Response } from 'express';
 import request from 'supertest';
+import { config } from '../../src/server/config';
 import { errorHandler } from '../../src/server/middleware/errorHandler';
 import { registerCreateGameRoute } from '../../src/server/routes/game/createGameRoute';
 import { registerLeaveGameRoute } from '../../src/server/routes/game/leaveGameRoute';
@@ -28,6 +29,11 @@ const mockPrismaClient = {
 };
 
 const mockConsumeRateLimit = jest.fn();
+
+jest.mock('../../src/server/config', () => {
+  const actual = jest.requireActual('../../src/server/config');
+  return { ...actual, config: { ...actual.config } };
+});
 
 jest.mock('../../src/server/database/connection', () => ({
   getDatabaseClient: () => mockPrismaClient,
@@ -128,6 +134,36 @@ describe('Game lifecycle routes safety regressions', () => {
       expect(res.status).toBe(400);
       expect(res.body.error.message).toContain('ig_gmo is not available');
       expect(mockGameCreate).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['outside production', false],
+      ['in production', true],
+    ])('refuses the optional Square8 modes %s', async (_where, isProduction) => {
+      const settings = config as { isProduction: boolean };
+      const was = settings.isProduction;
+      settings.isProduction = isProduction;
+      try {
+        const ask = (rulesOptions: object) =>
+          request(buildApp(null, errorHandler))
+            .post('/api/games')
+            .send({ ...validCreatePayload, rulesOptions });
+        for (const option of [
+          { scoring: 'multiplier' },
+          { pointsTarget: 36 },
+          { territoryClaim: 'keep-a-stack' },
+        ]) {
+          const answer = await ask(option);
+          expect(answer.status).toBe(400);
+          expect(answer.body.error.message).toBe(
+            'The optional Square8 modes are not available for server games.'
+          );
+        }
+        if (isProduction) expect((await ask({ ringsPerPlayer: 24 })).status).toBe(400);
+        expect(mockGameCreate).not.toHaveBeenCalled();
+      } finally {
+        settings.isProduction = was;
+      }
     });
 
     it('retries prisma.game.create on P2002 inviteCode race collision instead of failing 500', async () => {

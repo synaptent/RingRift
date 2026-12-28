@@ -20,6 +20,7 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
+import { square8ModeRules, type Square8ModeId } from '../../shared/engine/square8Modes';
 import { sandboxMoveTimeoutMs } from '../../shared/utils/aiTimeouts';
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type {
@@ -73,6 +74,8 @@ export interface LocalConfig {
   playerTypes: LocalPlayerType[]; // indexed 0..3 for players 1..4
   /** AI difficulty levels per player (1-10), indexed 0..3 for players 1..4 */
   aiDifficulties: number[];
+  /** Optional rules for two players on the small square board. */
+  mode?: Square8ModeId | undefined;
 }
 
 interface SandboxContextValue {
@@ -121,6 +124,7 @@ interface SandboxContextValue {
     numPlayers: number;
     playerTypes: LocalPlayerType[];
     aiDifficulties?: number[];
+    mode?: Square8ModeId | undefined;
     interactionHandler: SandboxInteractionHandler;
   }) => ClientSandboxEngine;
   /**
@@ -191,13 +195,16 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
     numPlayers: number;
     playerTypes: LocalPlayerType[];
     aiDifficulties?: number[];
+    mode?: Square8ModeId | undefined;
     interactionHandler: SandboxInteractionHandler;
   }): ClientSandboxEngine => {
+    const rulesOptions = square8ModeRules(options.mode, options.boardType, options.numPlayers);
     const sandboxConfig: SandboxConfig = {
       boardType: options.boardType,
       numPlayers: options.numPlayers,
       playerKinds: options.playerTypes,
       ...(options.aiDifficulties !== undefined ? { aiDifficulties: options.aiDifficulties } : {}),
+      ...(rulesOptions && { rulesOptions }),
     };
 
     const engine = new ClientSandboxEngine({

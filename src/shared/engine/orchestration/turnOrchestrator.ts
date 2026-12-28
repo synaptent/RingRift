@@ -103,7 +103,14 @@ import {
 } from '../aggregates/TerritoryAggregate';
 import type { TerritoryEliminationScope } from '../aggregates/TerritoryAggregate';
 
-import { evaluateVictory, getTerritoryCount } from '../aggregates/VictoryAggregate';
+import {
+  checkScoreThreshold,
+  evaluateVictory,
+  getTerritoryCount,
+} from '../aggregates/VictoryAggregate';
+import { pointsWinner, usesMultiplierScoring, withTurnPoints } from '../multiplierScoring';
+import { startsNextTurn } from '../turnStartLps';
+import { claimLimits } from '../claimLimits';
 
 import {
   enumerateRecoveryMoves,
@@ -784,6 +791,7 @@ function derivePendingDecisionFromFSM(
       const regions = getProcessableTerritoryRegions(state.board, {
         player,
         eliminationContext: territoryEliminationContext,
+        ...claimLimits(state),
       });
       if (regions.length === 0) {
         return undefined;
@@ -1532,6 +1540,25 @@ export function processTurn(
         isGameOver: true,
         winner,
         reason: 'last_player_standing',
+      });
+      finalPendingDecision = undefined;
+      finalFsmDecisionSurface = undefined;
+    }
+  }
+
+  if (usesMultiplierScoring(state)) {
+    const turnIsOver = finalState.gameStatus !== 'active' || startsNextTurn(finalState, move);
+    finalState = withTurnPoints(state, move, finalState, turnIsOver);
+    const winner = pointsWinner(finalState);
+    // Territory wins during the turn. Points win at its end, before the tie-break
+    // of a stuck board.
+    if (winner !== undefined && checkScoreThreshold(finalState) === null) {
+      finalState = { ...finalState, gameStatus: 'completed', winner, currentPhase: 'game_over' };
+      finalVictory = describeVictory(finalState, {
+        isGameOver: true,
+        winner,
+        reason: 'ring_elimination',
+        handCountsAsEliminated: false,
       });
       finalPendingDecision = undefined;
       finalFsmDecisionSurface = undefined;
@@ -2612,6 +2639,7 @@ function processPostMovePhases(
     const regionsForPlayer = getProcessableTerritoryRegions(updatedStateForLines.board, {
       player,
       eliminationContext: territoryEliminationContext,
+      ...claimLimits(updatedStateForLines),
     });
     const hasTerritoryRegions = regionsForPlayer.length > 0;
     // Pass currentMove for parity with Python where move is in history during phase checks
@@ -2751,6 +2779,7 @@ function processPostMovePhases(
       const regions = getProcessableTerritoryRegions(updatedState.board, {
         player: updatedState.currentPlayer,
         eliminationContext: territoryEliminationContext,
+        ...claimLimits(updatedState),
       });
 
       if (regions.length > 1) {

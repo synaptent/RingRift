@@ -67,6 +67,7 @@ import { positionToString, BOARD_CONFIGS } from '../../types/game';
 import type { MovementBoardView } from '../core';
 import { hasAnyLegalMoveOrCaptureFromOnBoard, computeTerritoryVictoryMinimum } from '../core';
 import { departedSeats } from '../departures';
+import { winningRingCount } from '../multiplierScoring';
 import { rankPlayers } from '../rankPlayers';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -411,7 +412,7 @@ export function evaluateVictory(state: GameState): VictoryResult {
   // 1) Ring-elimination victory: a player reaches GameState.victoryThreshold
   // (RR-CANON-R061). In 2-player games this equals the player's starting ring
   // supply; in 3–4 player games it scales with player count.
-  const ringWinner = players.find((p) => p.eliminatedRings >= state.victoryThreshold);
+  const ringWinner = players.find((p) => p.eliminatedRings >= winningRingCount(state));
   if (ringWinner) {
     return {
       isGameOver: true,
@@ -700,7 +701,7 @@ export function checkScoreThreshold(state: GameState): VictoryResult | null {
   }
 
   // Check ring elimination threshold
-  const ringWinner = players.find((p) => p.eliminatedRings >= state.victoryThreshold);
+  const ringWinner = players.find((p) => p.eliminatedRings >= winningRingCount(state));
   if (ringWinner) {
     return {
       isGameOver: true,

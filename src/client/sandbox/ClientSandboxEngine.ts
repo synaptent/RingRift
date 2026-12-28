@@ -27,12 +27,14 @@ import { didCurrentTurnIncludeRecoverySlide } from '../../shared/engine/turnHist
 import { v4 as uuid } from 'uuid';
 import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
 import { rankingForResult } from '../../shared/engine/finalRanking';
+import { hasTrialRules } from '../../shared/engine/square8Modes';
 import {
   departureRulesForNewGame,
   isDeparture,
   playsOnAfterDeparture,
 } from '../../shared/engine/departures';
 import type { GameEndExplanation } from '../../shared/engine/gameEndExplanation';
+import type { RulesOptions } from '../../shared/types/game';
 import type {
   BoardState,
   BoardType,
@@ -61,6 +63,7 @@ import {
   isValidPosition,
   playerHasMaterial,
   canProcessTerritoryRegion,
+  claimLimits,
   enumerateProcessTerritoryRegionMoves,
   enumerateProcessLineMoves,
   enumerateChooseLineRewardMoves,
@@ -198,6 +201,8 @@ export interface SandboxConfig {
   playerKinds: SandboxPlayerKind[]; // indexed 0..3 for players 1..4
   /** AI difficulty levels per player (1-10), indexed 0..3 for players 1..4 */
   aiDifficulties?: number[];
+  /** Optional rules for this game; without them the normal rules apply. */
+  rulesOptions?: RulesOptions;
 }
 
 /**
@@ -487,6 +492,8 @@ export class ClientSandboxEngine {
       clampDifficulty(config.aiDifficulties?.[idx] ?? 4)
     );
 
+    const boardConfig = BOARD_CONFIGS[config.boardType];
+    const ringsPerPlayer = config.rulesOptions?.ringsPerPlayer ?? boardConfig.ringsPerPlayer;
     const players: Player[] = Array.from({ length: config.numPlayers }, (_, idx) => {
       const playerNumber = idx + 1;
       const kind = config.playerKinds[idx] ?? 'human';
@@ -508,14 +515,13 @@ export class ClientSandboxEngine {
               },
             }
           : {}),
-        ringsInHand: BOARD_CONFIGS[config.boardType].ringsPerPlayer,
+        ringsInHand: ringsPerPlayer,
         eliminatedRings: 0,
         territorySpaces: 0,
       };
     });
 
     const now = new Date();
-    const boardConfig = BOARD_CONFIGS[config.boardType];
 
     // Generate seed for this sandbox game
     const gameSeed = generateGameSeed();
@@ -536,9 +542,10 @@ export class ClientSandboxEngine {
       // Data shows P2 wins >55% with pie rule enabled by default.
       // For 3p/4p games the flag is omitted and swap_sides is never surfaced.
       rulesOptions:
-        config.numPlayers === 2
+        config.rulesOptions ??
+        (config.numPlayers === 2
           ? { swapRuleEnabled: false }
-          : departureRulesForNewGame(config.numPlayers),
+          : departureRulesForNewGame(config.numPlayers)),
       timeControl: {
         type: 'rapid',
         initialTime: 600,
@@ -550,14 +557,11 @@ export class ClientSandboxEngine {
       lastMoveAt: now,
       isRated: false,
       maxPlayers: config.numPlayers,
-      totalRingsInPlay: boardConfig.ringsPerPlayer * config.numPlayers,
+      totalRingsInPlay: ringsPerPlayer * config.numPlayers,
       totalRingsEliminated: 0,
       // Per RR-CANON-R061: victoryThreshold = round((2/3) × ownStartingRings + (1/3) × opponentsCombinedStartingRings)
       // Simplified: round(ringsPerPlayer × (2/3 + 1/3 × (numPlayers - 1)))
-      victoryThreshold: computeRingEliminationVictoryThreshold(
-        boardConfig.ringsPerPlayer,
-        config.numPlayers
-      ),
+      victoryThreshold: computeRingEliminationVictoryThreshold(ringsPerPlayer, config.numPlayers),
       territoryVictoryThreshold: Math.floor(boardConfig.totalSpaces / 2) + 1,
       territoryVictoryMinimum: computeTerritoryVictoryMinimum(
         boardConfig.totalSpaces,
@@ -1609,7 +1613,8 @@ export class ClientSandboxEngine {
   public configureOpponents(localOnly: boolean): void {
     this.cancelPendingAI();
     this.opponents = new SandboxOpponents(
-      localOnly,
+      // The AI service does not know the optional Square8 rules.
+      localOnly || hasTrialRules(this.gameState.rulesOptions),
       () => this.gameState.moveHistory.length,
       (id) => this.gameState.players.find((player) => player.id === id)?.playerNumber
     );
@@ -3502,7 +3507,10 @@ export class ClientSandboxEngine {
       isDisconnected: true,
     };
 
-    return canProcessTerritoryRegion(board, region, { player: playerNumber });
+    return canProcessTerritoryRegion(board, region, {
+      player: playerNumber,
+      ...claimLimits(this.gameState),
+    });
   }
 
   /**

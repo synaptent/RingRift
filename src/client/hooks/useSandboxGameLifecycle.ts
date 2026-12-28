@@ -35,6 +35,7 @@ import type {
 import type { LoadedScenario } from './useSandboxScenarios';
 import type { QuickStartPreset } from '../config/quickStartPresets';
 import { gameApi } from '../services/api';
+import { square8ModeRules, type Square8ModeId } from '../../shared/engine/square8Modes';
 
 /**
  * Dependencies required by the useSandboxGameLifecycle hook.
@@ -57,6 +58,7 @@ export interface GameLifecycleDeps {
     numPlayers: number;
     playerTypes: LocalPlayerType[];
     aiDifficulties: number[];
+    mode?: Square8ModeId | undefined;
     interactionHandler: SandboxInteractionHandler;
   }) => ClientSandboxEngine;
   /** Reset the sandbox engine to unconfigured state */
@@ -209,6 +211,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
         numPlayers: snapshot.numPlayers,
         playerTypes: snapshot.playerTypes.slice(0, snapshot.numPlayers) as LocalPlayerType[],
         aiDifficulties: snapshot.aiDifficulties.slice(0, snapshot.numPlayers),
+        mode: snapshot.mode,
         interactionHandler,
       });
 
@@ -246,13 +249,11 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
         const levels = seats.flatMap((type, i) =>
           type === 'ai' ? [snapshot.aiDifficulties[i] ?? 4] : []
         );
-        const mode = await checkOpponents(
-          snapshot.boardType,
-          snapshot.numPlayers,
-          levels,
-          false,
-          signal
-        );
+        // The computer players on the server know only the normal rules.
+        const rules = square8ModeRules(snapshot.mode, snapshot.boardType, snapshot.numPlayers);
+        const mode = rules
+          ? 'local_heuristic'
+          : await checkOpponents(snapshot.boardType, snapshot.numPlayers, levels, false, signal);
         if (!mode || signal.aborted) return;
         // Preset links can open over an existing board. Keep it playable
         // until this launch actually replaces it with another local game.
@@ -263,6 +264,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
         };
         // Hosted games place a single human first. Keep other sandbox layouts intact.
         if (
+          rules ||
           !clockEnabled ||
           !user ||
           seats[0] !== 'human' ||
@@ -399,7 +401,9 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
       const levels = config.playerTypes
         .slice(0, config.numPlayers)
         .flatMap((type, i) => (type === 'ai' ? [config.aiDifficulties[i] ?? 4] : []));
-      const mode = await checkOpponents(config.boardType, config.numPlayers, levels, false, signal);
+      const mode = square8ModeRules(config.mode, config.boardType, config.numPlayers)
+        ? 'local_heuristic'
+        : await checkOpponents(config.boardType, config.numPlayers, levels, false, signal);
       if (!mode || signal.aborted) return;
 
       // Reset state and start a new game with the same configuration.
@@ -422,6 +426,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
         numPlayers: config.numPlayers,
         playerTypes: config.playerTypes.slice(0, config.numPlayers) as LocalPlayerType[],
         aiDifficulties: config.aiDifficulties.slice(0, config.numPlayers),
+        mode: config.mode,
         interactionHandler,
       });
 

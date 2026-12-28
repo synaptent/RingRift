@@ -175,11 +175,14 @@ function FinalScores({
   stats,
   decidedBy,
   ringTarget,
+  pointsGoal,
   territoryTarget,
 }: {
   stats: PlayerFinalStatsViewModel[];
   decidedBy: VictoryViewModel['decidedBy'];
   ringTarget: number | undefined;
+  /** Set under the optional scoring rules: the column then shows points. */
+  pointsGoal: number | undefined;
   territoryTarget: number | undefined;
 }) {
   const { colorVisionMode } = useAccessibility();
@@ -212,8 +215,8 @@ function FinalScores({
             Player
           </th>
           <th scope="col" className="w-24 py-2 text-right font-medium">
-            Rings out
-            {target(ringTarget)}
+            {pointsGoal ? 'Points' : 'Rings out'}
+            {target(pointsGoal ?? ringTarget)}
           </th>
           <th scope="col" className="w-24 py-2 text-right font-medium">
             Territory
@@ -241,8 +244,10 @@ function FinalScores({
                 </span>
               </span>
             </th>
-            <td className={number(stat.isWinner && decidedBy === 'rings')}>
-              {stat.ringsEliminated}
+            <td
+              className={number(stat.isWinner && (decidedBy === 'rings' || decidedBy === 'points'))}
+            >
+              {pointsGoal ? (stat.player.points ?? 0) : stat.ringsEliminated}
             </td>
             <td className={number(stat.isWinner && decidedBy === 'territory')}>
               {stat.territorySpaces}
@@ -869,6 +874,7 @@ export function VictoryModal({
               stats={finalStats}
               decidedBy={decidedBy}
               ringTarget={gameState?.victoryThreshold ?? ending?.ringThreshold}
+              pointsGoal={ending?.pointsGoal}
               territoryTarget={gameState?.territoryVictoryMinimum ?? ending?.territoryMinimum}
             />
 

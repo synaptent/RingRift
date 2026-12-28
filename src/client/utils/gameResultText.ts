@@ -1,4 +1,5 @@
 import type { GameResult, GameState } from '../../shared/types/game';
+import { pointsTarget, usesMultiplierScoring } from '../../shared/engine/multiplierScoring';
 import { departedSeats, playsOnAfterDeparture } from '../../shared/engine/departures';
 
 export interface GameResultTextInput {
@@ -9,7 +10,7 @@ export interface GameResultTextInput {
   you?: number | undefined;
   gameState?:
     | (Pick<GameState, 'board' | 'players' | 'victoryThreshold' | 'territoryVictoryMinimum'> &
-        Partial<Pick<GameState, 'rulesOptions' | 'moveHistory'>>)
+        Partial<Pick<GameState, 'rulesOptions' | 'moveHistory' | 'turnPoints'>>)
     | undefined;
   lpsRoundsRequired?: number | undefined;
 }
@@ -18,7 +19,7 @@ export interface GameResultText {
   title: string;
   reason: string;
   /** The score that decided the game, when one did. */
-  decidedBy: 'rings' | 'territory' | null;
+  decidedBy: 'rings' | 'points' | 'territory' | null;
 }
 
 const total = (values: Record<number, number>) =>
@@ -78,6 +79,14 @@ export function describeGameResult({
 
   switch (reason) {
     case 'ring_elimination': {
+      if (gameState && usesMultiplierScoring(gameState)) {
+        const seat = gameState.players.findIndex((p) => p.playerNumber === winner);
+        const points = gameState.turnPoints?.points[seat] ?? 0;
+        return say(
+          `${who} scored ${points} points. The first to ${pointsTarget(gameState)} wins.`,
+          'points'
+        );
+      }
       const target = gameState?.victoryThreshold;
       // A blocked game can also be decided on rings, below the target.
       if (target !== undefined && out < target) break;

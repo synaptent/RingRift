@@ -19,6 +19,7 @@
 import type { GameState, Move, Territory, RingStack } from '../types/game';
 import { positionToString } from '../types/game';
 import { computeNextMoveNumber } from './sharedDecisionHelpers';
+import { claimLimits } from './claimLimits';
 import { didCurrentTurnIncludeRecoverySlide } from './turnHistory';
 import {
   eliminateFromStack,
@@ -196,6 +197,7 @@ export function enumerateProcessTerritoryRegionMoves(
   const ctx: TerritoryProcessingContext = {
     player,
     eliminationContext: territoryEliminationContext,
+    ...claimLimits(state),
   };
   const overrideRegions = options?.testOverrideRegions;
 
@@ -320,6 +322,7 @@ export function applyProcessTerritoryRegionDecision(
     const candidates = getProcessableTerritoryRegions(state.board, {
       player,
       eliminationContext: territoryEliminationContext,
+      ...claimLimits(state),
     });
     if (candidates.length === 1) {
       region = candidates[0];
@@ -367,6 +370,7 @@ export function applyProcessTerritoryRegionDecision(
     !canProcessTerritoryRegion(state.board, region, {
       player,
       eliminationContext: territoryEliminationContext,
+      ...claimLimits(state),
     })
   ) {
     const representative = region.spaces[0];

@@ -36,6 +36,11 @@ export interface TerritoryProcessingContext {
    * - 'recovery': buried-ring extraction from any stack outside the region that contains a buried ring of P.
    */
   eliminationContext?: 'territory' | 'recovery';
+  /**
+   * Optional rule: a normal claim needs two eligible stacks outside the region, so
+   * that one is left after paying. Take it from {@link claimLimits}.
+   */
+  keepsStack?: boolean;
 }
 
 /**
@@ -139,6 +144,7 @@ export function canProcessTerritoryRegion(
     addPositionKeys(regionKeySet, p, isHex);
   }
   const eliminationContext = ctx.eliminationContext ?? 'territory';
+  let eligible = 0;
 
   for (const [key, stack] of board.stacks.entries()) {
     if (!regionKeySet.has(key)) {
@@ -159,7 +165,7 @@ export function canProcessTerritoryRegion(
         continue;
       }
       const eligibility = isStackEligibleForElimination(stack, 'territory', ctx.player);
-      if (eligibility.eligible) {
+      if (eligibility.eligible && ++eligible >= (ctx.keepsStack ? 2 : 1)) {
         return true;
       }
     }

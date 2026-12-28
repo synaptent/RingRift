@@ -43,6 +43,7 @@ export function GameTable({ viewModel, nearPlayer, board, guide, tools }: GameTa
       key={player.playerNumber}
       player={player}
       ringGoal={victoryProgress?.ringElimination.threshold ?? 0}
+      pointsGoal={victoryProgress?.points?.threshold}
       territoryGoal={
         players.length > 2 && minimum > 0 && !player.departure
           ? Math.max(minimum, total - player.territorySpaces + 1)

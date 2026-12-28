@@ -239,6 +239,18 @@ export function registerCreateGameRoute(router: Router, context: GameRouteContex
         );
       }
 
+      if (
+        requestedRulesOptions?.scoring !== undefined ||
+        requestedRulesOptions?.pointsTarget !== undefined ||
+        requestedRulesOptions?.territoryClaim !== undefined
+      ) {
+        throw createError(
+          'The optional Square8 modes are not available for server games.',
+          400,
+          'INVALID_RULES_OPTIONS'
+        );
+      }
+
       const swapRuleEnabled =
         gameData.maxPlayers === 2
           ? typeof requestedRulesOptions?.swapRuleEnabled === 'boolean'

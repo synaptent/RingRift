@@ -250,6 +250,19 @@ export interface RulesOptions {
   ringsPerPlayer?: number;
   /** Override LPS victory rounds (default 3). */
   lpsRoundsRequired?: number;
+  /**
+   * Optional Square8 modes, off by default (docs/planning/SQUARE8_OPTIONAL_MODES.md).
+   * 'multiplier': two players score rings eliminated in a turn × stacks controlled at
+   * its end, and `pointsTarget` points win instead of the ring count.
+   */
+  scoring?: 'multiplier';
+  /** Points that win with multiplier scoring (default 36). */
+  pointsTarget?: number;
+  /**
+   * 'keep-a-stack': you may claim territory only while you control two stacks outside
+   * it, so one is left after paying. A claim in a recovery turn is not limited.
+   */
+  territoryClaim?: 'keep-a-stack';
 }
 
 /**
@@ -837,6 +850,8 @@ export type TurnEvidence = [
 export interface GameState {
   /** Bounded R172 turn evidence for explicit-v2. Omitted on v1 records. */
   turnEvidence?: TurnEvidence[];
+  /** Points under the experimental multiplier scoring only. Seat one first. */
+  turnPoints?: { points: number[]; ringsAtTurnStart: number };
   id: string;
   boardType: BoardType;
   /** Per-game RNG seed for deterministic replay and testing */

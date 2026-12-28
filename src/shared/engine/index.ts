@@ -776,6 +776,16 @@ export {
 // Shared helpers for checking player material and action availability
 // Rule Reference: RR-CANON R172 (Last Player Standing Victory)
 
+// Experimental, off by default
+export { claimLimits } from './claimLimits';
+export {
+  DEFAULT_POINTS_TARGET,
+  pointsTarget,
+  usesMultiplierScoring,
+  pointsOf,
+  scoreOfTurn,
+} from './multiplierScoring';
+
 export type { ActionAvailabilityDelegates } from './playerStateHelpers';
 
 export {

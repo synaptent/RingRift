@@ -23,6 +23,7 @@ import {
   enumerateCaptureMoves,
   enumerateSimpleMoveTargetsFromStack,
   canProcessTerritoryRegion,
+  claimLimits,
   enumerateProcessTerritoryRegionMoves,
   enumerateTerritoryEliminationMoves,
   enumerateProcessLineMoves,
@@ -1007,7 +1008,10 @@ export class RuleEngine {
     // so RulesEngine-based tests can continue to call this method directly
     // while the actual gating semantics remain centralised in
     // src/shared/engine/territoryProcessing.
-    return canProcessTerritoryRegion(gameState.board, region, { player });
+    return canProcessTerritoryRegion(gameState.board, region, {
+      player,
+      ...claimLimits(gameState),
+    });
   }
 
   /**
