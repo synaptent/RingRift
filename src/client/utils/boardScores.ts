@@ -37,3 +37,33 @@ export function boardPoints(state: GameState, players = state.players) {
   }
   return ordered;
 }
+
+// A restored player counter can lag behind the board. Share one count
+// between playback, the player panels and the leader, as in the victory check.
+export function territoryBySeat(gameState: GameState): Map<number, number> {
+  const collapsed = gameState.board?.collapsedSpaces;
+  const territoryByPlayer = new Map<number, number>();
+  if (collapsed instanceof Map) {
+    for (const owner of collapsed.values()) {
+      if (typeof owner === 'number' && owner > 0) {
+        territoryByPlayer.set(owner, (territoryByPlayer.get(owner) ?? 0) + 1);
+      }
+    }
+  } else {
+    for (const p of gameState.players ?? [])
+      territoryByPlayer.set(p.playerNumber, p.territorySpaces ?? 0);
+  }
+  return territoryByPlayer;
+}
+
+// A replay with the right number of claimed cells can still paint the wrong
+// spaces or give them to another seat. Compare the actual claims, not counters.
+export function sameTerritory(a: GameState, b: GameState): boolean {
+  const left = a.board.collapsedSpaces;
+  const right = b.board.collapsedSpaces;
+  if (left.size !== right.size) return false;
+  for (const [cell, owner] of left) {
+    if (right.get(cell) !== owner) return false;
+  }
+  return true;
+}

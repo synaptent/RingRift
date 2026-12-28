@@ -49,7 +49,7 @@ import { SCORE_ENDING_LABEL } from '../utils/completedGames';
 import { PLAYER_THEMES, type ColorVisionMode, type PlayerTheme } from '../utils/playerTheme';
 import { getChoiceViewModel, getChoiceViewModelForType } from './choiceViewModels';
 import type { ChoiceKind } from './choiceViewModels';
-import { boardPoints } from '../utils/boardScores';
+import { boardPoints, territoryBySeat } from '../utils/boardScores';
 import { finalPointTable, scoreEndingLabel, type ScoreEnding } from '../utils/scoreEnding';
 import { getWeirdStateBanner, type WeirdStateBanner } from '../utils/gameStateWeirdness';
 import { pointsTarget, usesMultiplierScoring } from '../../shared/engine/multiplierScoring';
@@ -775,24 +775,6 @@ function getLpsRoundsRequired(gameState: GameState | undefined): number {
     gameState?.rulesOptions?.lpsRoundsRequired ??
     DEFAULT_LPS_ROUNDS_REQUIRED
   );
-}
-
-// A restored player counter can lag behind the board. Share one count
-// between the player panels and the leader, as in the victory check.
-function territoryBySeat(gameState: GameState): Map<number, number> {
-  const collapsed = gameState.board?.collapsedSpaces;
-  const territoryByPlayer = new Map<number, number>();
-  if (collapsed instanceof Map) {
-    for (const owner of collapsed.values()) {
-      if (typeof owner === 'number' && owner > 0) {
-        territoryByPlayer.set(owner, (territoryByPlayer.get(owner) ?? 0) + 1);
-      }
-    }
-  } else {
-    for (const p of gameState.players ?? [])
-      territoryByPlayer.set(p.playerNumber, p.territorySpaces ?? 0);
-  }
-  return territoryByPlayer;
 }
 
 /**

@@ -13,7 +13,7 @@ import { processTurn } from '../../shared/engine/orchestration/turnOrchestrator'
 import { moveMatchKey } from '../../shared/engine/serviceMove';
 import type { MoveAnimationData } from '../components/BoardView';
 import { usesMultiplierScoring } from '../../shared/engine/multiplierScoring';
-import { boardPoints } from './boardScores';
+import { boardPoints, sameTerritory } from './boardScores';
 import { positionlessMoveLabel } from './moveTypeLabels';
 
 /** Spaces a player is taking, in the order they fill. */
@@ -128,8 +128,8 @@ const isVisible = (move: Move) => !positionlessMoveLabel(move.type);
 const countTurns = (moves: readonly { player: number }[]) =>
   moves.filter((move, i) => i === 0 || move.player !== moves[i - 1].player).length;
 
-const total = (state: GameState, field: 'eliminatedRings' | 'territorySpaces') =>
-  state.players.reduce((sum, player) => sum + (player[field] ?? 0), 0);
+const eliminated = (state: GameState) =>
+  state.players.reduce((sum, player) => sum + (player.eliminatedRings ?? 0), 0);
 
 /** `state` with one or both totals still as they were in `earlier`. */
 function withTotalsOf(
@@ -238,7 +238,7 @@ function stepsForMove(
   };
 
   const claimed = [...b.collapsedSpaces].filter(([key]) => !a.collapsedSpaces.has(key));
-  const outCount = total(after, 'eliminatedRings') - total(before, 'eliminatedRings');
+  const outCount = eliminated(after) - eliminated(before);
   const slides =
     !arrived && !!from && !!fromKey && !!toKey && fromKey !== toKey && SLIDES.test(move.type);
 
@@ -435,12 +435,11 @@ const isMidTurn = ({ gameStatus, currentPhase }: GameState) =>
 const looksLike = (a: GameState, b: GameState) =>
   a.board.stacks.size === b.board.stacks.size &&
   a.board.markers.size === b.board.markers.size &&
-  a.board.collapsedSpaces.size === b.board.collapsedSpaces.size &&
   [...a.board.stacks].every(
     ([key, stack]) => b.board.stacks.get(key)?.rings.join() === stack.rings.join()
   ) &&
-  total(a, 'eliminatedRings') === total(b, 'eliminatedRings') &&
-  total(a, 'territorySpaces') === total(b, 'territorySpaces');
+  eliminated(a) === eliminated(b) &&
+  sameTerritory(a, b);
 
 /** `before` already has this stack away from where the move takes it. */
 function hasArrived({ board }: GameState, { type, from }: Move): boolean {

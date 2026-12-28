@@ -1,4 +1,4 @@
-import { boardPoints } from '../../src/client/utils/boardScores';
+import { boardPoints, sameTerritory, territoryBySeat } from '../../src/client/utils/boardScores';
 import { toHUDViewModel } from '../../src/client/adapters/gameViewModels';
 import { createTestGameState, createTestMove } from '../utils/fixtures';
 
@@ -48,4 +48,39 @@ it('keeps a late snapshot without move rows distinct from the opening', () => {
   state.players[0].eliminatedRings = 5;
   state.totalRingsEliminated = 5;
   expect(boardPoints(state)).toBeUndefined();
+});
+
+describe('territory shared by the player panels and playback', () => {
+  it('uses the saved counters only when a legacy board has no map of claims', () => {
+    const state = position();
+    state.players[0].territorySpaces = 7;
+    expect(territoryBySeat(state).size).toBe(0);
+    Reflect.deleteProperty(state.board, 'collapsedSpaces');
+    expect(territoryBySeat(state).get(1)).toBe(7);
+  });
+
+  it('compares cells and owners independently of map order and saved counters', () => {
+    const a = position();
+    const b = position();
+    a.board.collapsedSpaces = new Map([
+      ['0,0', 1],
+      ['0,1', 2],
+    ]);
+    b.board.collapsedSpaces = new Map([
+      ['0,1', 2],
+      ['0,0', 1],
+    ]);
+    b.players[0].territorySpaces = 9;
+    expect(sameTerritory(a, b)).toBe(true);
+    expect(territoryBySeat(b).get(1)).toBe(1);
+    b.board.collapsedSpaces = new Map([
+      ['0,0', 2],
+      ['0,1', 1],
+    ]);
+    expect(sameTerritory(a, b)).toBe(false);
+    b.board.collapsedSpaces.clear();
+    expect(sameTerritory(a, b)).toBe(false);
+    expect(territoryBySeat(b).size).toBe(0);
+    expect(b.players[0].territorySpaces).toBe(9);
+  });
 });

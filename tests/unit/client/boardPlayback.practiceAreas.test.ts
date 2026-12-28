@@ -69,6 +69,31 @@ const duration = ({ steps }: ReturnType<typeof show>) =>
   steps.reduce((ms, step) => ms + step.ms, 0);
 
 describe('several claims in one computer turn', () => {
+  it('keeps both payments when only the restored territory counter disagrees', () => {
+    const { start, end } = recording(2);
+    end.players[0].territorySpaces = 0;
+    const playing = receive(receive(IDLE, start, false, practice), end, false, practice);
+    expect(playing.steps.flatMap(({ claim }) => (claim ? [claim.cells.length] : []))).toEqual([
+      14, 5,
+    ]);
+    expect(playing.steps.filter((step) => step.leaving)).toHaveLength(2);
+  });
+
+  it.each(['owner', 'cell'])('rejects a reconstructed claim with a different %s', (change) => {
+    const { start, end } = recording(2);
+    // Keep both the total and map size fixed. Only the recorded board should be shown.
+    if (change === 'owner') end.board.collapsedSpaces.set('0,0', 2);
+    else {
+      end.board.collapsedSpaces.delete('0,0');
+      end.board.collapsedSpaces.set('6,6', 1);
+    }
+    const playing = receive(receive(IDLE, start, false, practice), end, false, practice);
+    expect(playing.steps.some(({ state }) => state.board.collapsedSpaces.get('0,0') === 1)).toBe(
+      false
+    );
+    expect(playing.steps.at(-1)?.state.board.collapsedSpaces).toEqual(end.board.collapsedSpaces);
+  });
+
   it('lets the player follow each payment, with time to see all 14 cells fill', () => {
     const playing = show(2, practice);
     const fills = playing.steps.flatMap(({ claim }) =>
