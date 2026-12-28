@@ -48,6 +48,7 @@ function guide(choice: RegionOrderChoice | null, onDecline: () => void, moveHist
         mySeat={1}
         isMyTurn
         isConnected
+        isSendingMove={false}
         result={null}
         validMoves={[]}
         pendingChoice={choice}
