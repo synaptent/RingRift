@@ -21,10 +21,15 @@ jest.mock('../../../src/client/contexts/AuthContext', () => ({
   useAuth: () => ({ user: null, logout: jest.fn() }),
 }));
 
-jest.mock('../../../src/client/components/BoardView', () => ({
-  BoardView: ({ chainCapturePath }: { chainCapturePath?: unknown[] }) =>
-    chainCapturePath ? <div data-testid="path">{JSON.stringify(chainCapturePath)}</div> : null,
-}));
+jest.mock('../../../src/client/components/BoardView', () => {
+  const { createElement } = jest.requireActual<typeof import('react')>('react');
+  return {
+    BoardView: ({ chainCapturePath }: { chainCapturePath?: unknown[] }) =>
+      chainCapturePath
+        ? createElement('div', { 'data-testid': 'path' }, JSON.stringify(chainCapturePath))
+        : null,
+  };
+});
 
 const source = readFileSync(
   resolve(__dirname, '../../../src/shared/puzzles/hex8_2p_chain_capture.json'),
