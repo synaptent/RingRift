@@ -601,6 +601,27 @@ describe('waiting room departure', () => {
 });
 
 describe('waiting room reconnect', () => {
+  it('remembers a disconnect while another tab is signed in as a different player', async () => {
+    const offline = view([host], 'A', false);
+    const online = view([host]);
+    const room = render(online);
+    await screen.findByText(/join\/invite-a/);
+    signIn('B');
+    fireEvent(window, new StorageEvent('storage', { key: 'token' }));
+    room.rerender(offline);
+    room.rerender(online);
+    expect(screen.getByText(/your sign-in changed/i)).toBeVisible();
+    expect(get).toHaveBeenCalledTimes(1);
+
+    get.mockResolvedValueOnce({ ...details, player2Id: 'B' });
+    signIn('A');
+    fireEvent(window, new StorageEvent('storage', { key: 'token' }));
+    expect(screen.queryByRole('button', { name: 'Cancel game' })).toBeNull();
+    expect(await screen.findByRole('button', { name: 'Leave game' })).toBeEnabled();
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(leave).not.toHaveBeenCalled();
+  });
+
   it('withholds cancellation on the cached roster until the room is checked again', async () => {
     const room = render(view([host]));
     await screen.findByText(/join\/invite-a/);

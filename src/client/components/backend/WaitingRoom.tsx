@@ -93,6 +93,8 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
   useEffect(() => {
     const requested = lastRetry.current !== retry;
     lastRetry.current = retry;
+    // A disconnect can happen while another tab has changed the stored account.
+    if (!connected) setNeedsRoomCheck(true);
     if (!userId || changed) {
       setDetails(undefined);
       return;
@@ -100,7 +102,6 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
     // The socket keeps the previous roster during a reconnect. A game may
     // have started or closed even if the same seats come back.
     if (!connected) {
-      setNeedsRoomCheck(true);
       setDetails(undefined);
       setFailed(false);
       // An explicit retry or tab return can still discover a start over HTTP.
