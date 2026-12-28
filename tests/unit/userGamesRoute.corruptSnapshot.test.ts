@@ -53,6 +53,50 @@ describe('GET /api/games/user/:userId corrupt snapshot resilience', () => {
     jest.clearAllMocks();
   });
 
+  it('distinguishes the online_game fallback from a stored source without changing old responses', async () => {
+    const now = new Date('2026-12-24T00:00:00Z');
+    const metadata = [
+      undefined,
+      null,
+      {},
+      { source: null },
+      { source: '  ' },
+      { source: 5 },
+      { source: 'online_game' },
+      { source: ' self_play ' },
+      { source: 'archive_2026' },
+    ];
+    mockGameFindMany.mockResolvedValue(
+      metadata.map((recordMetadata, index) => ({
+        id: 'game-' + index,
+        status: 'completed',
+        boardType: 'square8',
+        maxPlayers: 2,
+        player1Id: mockUserId,
+        player2Id: '22222222-2222-4222-8222-222222222222',
+        gameState: JSON.stringify({ result: { reason: 'draw' } }),
+        createdAt: now,
+        endedAt: now,
+        _count: { moves: 4 },
+        recordMetadata,
+      }))
+    );
+    mockGameCount.mockResolvedValue(metadata.length);
+
+    const res = await request(buildApp()).get(`/api/games/user/${mockUserId}?status=completed`);
+    expect(res.status).toBe(200);
+    expect(res.body.data.pagination.total).toBe(metadata.length);
+    const games = res.body.data.games;
+    expect(games).toHaveLength(metadata.length);
+    for (const game of games.slice(0, 6)) {
+      expect(game).toMatchObject({ source: 'online_game', sourceAvailable: false });
+    }
+    expect(games[6]).toMatchObject({ source: 'online_game' });
+    expect(games[6].sourceAvailable).not.toBe(false);
+    expect(games[7].source).toBe('self_play');
+    expect(games[8].source).toBe('archive_2026');
+  });
+
   it('returns 200 with healthy games when one row has corrupt JSON gameState or invalid winner seat', async () => {
     const now = new Date('2026-12-24T00:00:00Z');
     mockGameFindMany.mockResolvedValue([

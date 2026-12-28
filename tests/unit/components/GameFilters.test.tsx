@@ -1,4 +1,3 @@
-import React from 'react';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
@@ -139,6 +138,23 @@ describe('GameFilters', () => {
   });
 
   describe('source options', () => {
+    it('keeps an active custom source visible and clearable when a refresh omits it', async () => {
+      const user = userEvent.setup();
+      const filters = { source: 'archive_2026', offset: 10 };
+      const view = render(
+        <GameFilters {...defaultProps} filters={filters} sources={[filters.source]} />
+      );
+      const select = screen.getByLabelText('Filter by source');
+      view.rerender(<GameFilters {...defaultProps} filters={filters} sources={['self_play']} />);
+      expect(select).toHaveValue(filters.source);
+      expect(screen.getByRole('option', { name: 'Other (archive_2026)' })).toBeVisible();
+      await user.selectOptions(select, '');
+      expect(defaultProps.onFilterChange).toHaveBeenCalledWith({ offset: 0 });
+      view.rerender(<GameFilters {...defaultProps} sources={['self_play']} />);
+      expect(select).toHaveValue('');
+      expect(screen.queryByRole('option', { name: 'Other (archive_2026)' })).toBeNull();
+    });
+
     it('has Any Source option', () => {
       render(<GameFilters {...defaultProps} />);
 

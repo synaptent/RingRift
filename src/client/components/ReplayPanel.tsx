@@ -7,7 +7,7 @@ import type { GameState, Move, BoardType } from '../../shared/types/game';
 import type { MoveAnimationData } from './BoardView';
 import { MoveHistory } from './MoveHistory';
 import { positionlessMoveLabel } from '../utils/moveTypeLabels';
-import { GameFilters } from './ReplayPanel/GameFilters';
+import { GameFilters, formatReplaySource } from './ReplayPanel/GameFilters';
 import { GameList } from './ReplayPanel/GameList';
 import { PlaybackControls } from './ReplayPanel/PlaybackControls';
 import { MoveInfo } from './ReplayPanel/MoveInfo';
@@ -83,6 +83,10 @@ function replayEnding(game: GameSummary) {
   };
 }
 
+function replaySource(game: GameSummary) {
+  return game.sourceAvailable === false ? undefined : game.source?.trim() || undefined;
+}
+
 /**
  * Map a backend GameSummary into the generic ReplayGameMetadata shape expected by
  * the shared GameList component.
@@ -104,7 +108,7 @@ function mapSummaryToReplayMetadata(summary: GameSummary): ReplayGameMetadata {
     createdAt: summary.createdAt,
     completedAt: summary.endedAt ?? null,
     durationMs: null,
-    source: summary.source ?? null,
+    source: replaySource(summary) ?? null,
     // v2 fields (time control, detailed players) are omitted for backend summaries
   };
 }
@@ -203,7 +207,7 @@ function applyFilters(games: GameSummary[], filters: ReplayGameQueryParams): Gam
       }
     }
 
-    if (filters.source && game.source !== filters.source) {
+    if (filters.source && replaySource(game) !== filters.source) {
       return false;
     }
 
@@ -933,7 +937,7 @@ function AccountReplayPanel({
       const selected = userGames.find((g) => g.id === gameId);
       if (!selected) return;
       setSelectedGameId(gameId);
-      setSelectedGameSource(selected.source);
+      setSelectedGameSource(replaySource(selected));
       void loadReplayForGame(selected);
     },
     [userGames, loadReplayForGame]
@@ -1086,7 +1090,7 @@ function AccountReplayPanel({
                   {/* Filters */}
                   <GameFilters
                     filters={filters}
-                    sources={userGames.map((game) => game.source)}
+                    sources={userGames.map(replaySource)}
                     onFilterChange={browseGames}
                     className="mt-1"
                   />
@@ -1173,7 +1177,7 @@ function AccountReplayPanel({
                   <span className="mx-2">|</span>
                   <span>{replay?.resultLabel}</span>
                   <span className="mx-2">|</span>
-                  <span>{selectedGameSource ?? 'online_game'}</span>
+                  <span className="break-words">{formatReplaySource(selectedGameSource)}</span>
                 </div>
               )}
 

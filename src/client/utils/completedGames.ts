@@ -84,7 +84,8 @@ export function isReplayPage(data: UserGamesResponse, limit: number, offset: num
       game.playerCount != null &&
       (game.numPlayers == null || game.numPlayers === game.playerCount) &&
       typeof game.createdAt === 'string' &&
-      (game.source == null || typeof game.source === 'string')
+      (game.source == null || typeof game.source === 'string') &&
+      (game.sourceAvailable === undefined || typeof game.sourceAvailable === 'boolean')
   );
 }
 
