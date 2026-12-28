@@ -61,6 +61,9 @@ Source: `package.json`, `package-lock.json`.
 
 Source: `ai-service/requirements.txt`, `ai-service/DEPENDENCY_UPDATES.md`.
 
+The versions below are the original baseline. For the December 2026 FastAPI,
+filelock and tracing updates, see the [AI service dependency notes](../../../ai-service/DEPENDENCY_UPDATES.md).
+
 - **Web/API & infra (current validated pins, 2025-11-29):**
   - `fastapi==0.122.0`
   - `uvicorn[standard]==0.38.0`

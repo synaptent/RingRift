@@ -23,7 +23,7 @@ RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
 RUN pip install --no-cache-dir \
-    fastapi==0.168.1 \
+    fastapi==0.168.3 \
     starlette==1.10.0 \
     "uvicorn[standard]==0.58.0" \
     pydantic==2.14.4 \
