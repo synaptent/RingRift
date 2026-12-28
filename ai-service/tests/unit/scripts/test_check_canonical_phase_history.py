@@ -1,5 +1,7 @@
 """Input handling for the standalone phase-history checker."""
 
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -29,6 +31,56 @@ def test_directory_is_not_a_database(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert str(tmp_path) in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("kind", ["zero", "unrelated", "wrong-games", "view", "text"])
+def test_invalid_file_is_rejected_without_changing_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], kind: str
+) -> None:
+    db = tmp_path / "experimental_input.db"
+    if kind == "zero":
+        db.touch()
+    elif kind == "text":
+        db.write_bytes(b"not a SQLite database")
+    else:
+        with closing(sqlite3.connect(db)) as conn:
+            conn.execute("CREATE TABLE notes (note TEXT)")
+            conn.execute("INSERT INTO notes VALUES ('keep this')")
+            if kind == "wrong-games":
+                conn.execute("CREATE TABLE games (id INTEGER PRIMARY KEY, title TEXT)")
+            if kind == "view":
+                conn.execute(
+                    "CREATE VIEW games AS SELECT 1 AS game_id, 2 AS num_players, 'hex8' AS board_type, '[]' AS moves"
+                )
+            conn.commit()
+    original = db.read_bytes()
+
+    try:
+        status = history.main(["--db", str(db)])
+    except SystemExit as exc:
+        status = exc.code
+
+    assert (status, db.read_bytes() == original) == (2, True)
+    assert str(db) in capsys.readouterr().err
+
+
+def test_empty_initialized_replay_and_unknown_id_keep_their_exit_codes(tmp_path: Path) -> None:
+    db = tmp_path / "experimental_empty.db"
+    with history.GameReplayDB(str(db)):
+        pass
+    assert history.main(["--db", str(db)]) == 0
+    assert history.main(["--db", str(db), "--game-id", "unknown"]) == 1
+
+
+def test_legacy_inline_moves_in_wal_are_visible_to_the_input_check(tmp_path: Path) -> None:
+    db = tmp_path / "experimental_inline.db"
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE games (game_id TEXT, board_type TEXT, num_players INTEGER, moves TEXT)")
+        conn.commit()
+        with patch.object(history, "check_db", return_value=0) as check:
+            assert history.main(["--db", str(db)]) == 0
+        check.assert_called_once_with(str(db), None)
+
+
 @pytest.mark.parametrize(
     ("options", "game_ids", "result"),
     [
@@ -39,8 +91,9 @@ def test_directory_is_not_a_database(tmp_path: Path, capsys: pytest.CaptureFixtu
 def test_existing_file_preserves_game_selection_and_result(
     tmp_path: Path, options: list[str], game_ids: list[str] | None, result: int
 ) -> None:
-    db = tmp_path / "games.db"
-    db.touch()
+    db = tmp_path / "experimental_replay #1%20.db"
+    with history.GameReplayDB(str(db)):
+        pass
     with patch.object(history, "check_db", return_value=result) as check:
         assert history.main(["--db", str(db), *options]) == result
     check.assert_called_once_with(str(db), game_ids)
