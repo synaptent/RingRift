@@ -1,10 +1,121 @@
 import json
+import os
+import sqlite3
 import subprocess
+import sys
+from contextlib import closing
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 from scripts import run_parity_and_history_gate as gate
+
+
+def test_documented_command_loads_both_children_on_an_empty_replay(tmp_path):
+    from app.db import GameReplayDB
+
+    root = Path(gate.__file__).resolve().parents[1]
+    db = tmp_path / "experimental_empty.db"
+    with GameReplayDB(str(db)):
+        pass
+    summary = tmp_path / "report.json"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "scripts/run_parity_and_history_gate.py",
+            "--db",
+            os.path.relpath(db, root),
+            "--summary-json",
+            str(summary),
+        ],
+        cwd=root,
+        env={**os.environ, "PYTHONPATH": ".", "npm_config_offline": "true"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 1, proc.stderr
+    report = json.loads(summary.read_text(encoding="utf-8"))
+    assert report["canonical_history"]["returncode"] == 0
+    assert report["parity_summary"]["total_games_checked"] == 0
+    assert report["canonical_ok"] is False
+
+
+@pytest.mark.parametrize("suffix", ["#copy", "?part", "%20copy"])
+def test_board_inference_reads_the_literal_database_path(tmp_path, suffix):
+    db = tmp_path / f"experimental{suffix}.db"
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("CREATE TABLE games(board_type TEXT)")
+        conn.execute("INSERT INTO games VALUES ('square19')")
+    assert gate.infer_board_type(db) == "square19"
+    assert list(tmp_path.iterdir()) == [db]
+
+
+@pytest.mark.parametrize("alias", ["same", "relative", "symlink", "hardlink", "-wal", "-shm", "-journal"])
+def test_combined_summary_cannot_replace_the_input(monkeypatch, tmp_path, alias):
+    monkeypatch.chdir(tmp_path)
+    db = tmp_path / "experimental.db"
+    db.write_bytes(b"keep this input")
+    report = db
+    if alias == "relative":
+        report = Path(db.name)
+    elif alias == "symlink":
+        report = tmp_path / "summary.json"
+        report.symlink_to(db)
+    elif alias == "hardlink":
+        report = tmp_path / "summary.json"
+        report.hardlink_to(db)
+    elif alias.startswith("-"):
+        report = Path(str(db) + alias)
+    child = Mock(return_value=subprocess.CompletedProcess([], 1, "", ""))
+    monkeypatch.setattr(gate, "run_cmd", child)
+    with pytest.raises(SystemExit) as exc:
+        gate.main(["--db", str(db), "--summary-json", str(report)])
+    assert exc.value.code == 2
+    child.assert_not_called()
+    assert db.read_bytes() == b"keep this input"
+    if alias.startswith("-"):
+        assert not report.exists()
+
+
+@pytest.mark.parametrize("flag", ["--db", "--d", "--json", "--j", "--include-game-ids-file", "--include-game-ids"])
+def test_forwarded_options_cannot_switch_the_input_behind_the_report(monkeypatch, tmp_path, flag):
+    db = tmp_path / "experimental_second.db"
+    db.write_bytes(b"keep this input")
+    child = Mock(return_value=subprocess.CompletedProcess([], 1, "", ""))
+    monkeypatch.setattr(gate, "run_cmd", child)
+    with pytest.raises(SystemExit) as exc:
+        gate.main(["--db", str(tmp_path / "first.db"), "--summary-json", str(db), "--", f"{flag}={db}"])
+    assert exc.value.code == 2
+    child.assert_not_called()
+    assert db.read_bytes() == b"keep this input"
+
+
+@pytest.mark.parametrize("source", ["explicit", "discovered", "json", "both", "filter"])
+def test_standalone_summary_cannot_replace_an_input(monkeypatch, tmp_path, source):
+    from scripts import check_ts_python_replay_parity as parity
+
+    db = tmp_path / "experimental.db"
+    db.write_bytes(b"replay")
+    report = tmp_path / "out.json"
+    report.hardlink_to(db)
+    argv = ["parity", "--summary-json", str(report)]
+    if source == "discovered":
+        monkeypatch.setattr(parity, "find_dbs", lambda _: [tmp_path / "first.db", db])
+    elif source == "both":
+        argv += ["--db", str(db), "--json", str(tmp_path / "fixture.json")]
+    elif source == "filter":
+        argv += ["--db", str(tmp_path / "first.db"), "--include-game-ids-file", str(db)]
+    else:
+        argv += ["--json" if source == "json" else "--db", str(db)]
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(parity, "GameReplayDB", lambda *a, **kw: pytest.fail("opened a database"))
+    monkeypatch.setattr(parity, "import_json_to_temp_db", lambda *_: pytest.fail("imported JSON"))
+    with pytest.raises(SystemExit) as exc:
+        parity.main()
+    assert exc.value.code == 2
+    assert db.read_bytes() == b"replay"
 
 
 @pytest.mark.parametrize(
@@ -79,9 +190,11 @@ def test_relative_paths_follow_the_caller_when_children_run_from_repo_root(monke
     monkeypatch.setattr(gate, "run_cmd", run)
     monkeypatch.setattr(gate, "infer_board_type", lambda _: None)
     args = ["--db", "synthetic.db", "--emit-state-bundles-dir", "bundles", "--summary-json", "gate.json"]
+    args += ["--", "--game-id", "one"]
     assert gate.main(args) == 0
     parity, history = commands
     for cmd in (parity, history):
         assert cmd[cmd.index("--db") + 1] == str(tmp_path / "synthetic.db")
+        assert cmd[cmd.index("--game-id") + 1] == "one"
     assert parity[parity.index("--emit-state-bundles-dir") + 1] == str(tmp_path / "bundles")
     assert json.loads(Path("gate.json").read_text(encoding="utf-8"))["db_path"] == "synthetic.db"
