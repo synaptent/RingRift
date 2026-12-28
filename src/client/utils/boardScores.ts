@@ -38,6 +38,16 @@ export function boardPoints(state: GameState, players = state.players) {
   return ordered;
 }
 
+// A refresh can reorder the seats. Compare what each seat actually shows,
+// including the difference between a missing total and a known zero.
+export function sameBoardPoints(a: GameState, b: GameState): boolean {
+  if (usesMultiplierScoring(a) !== usesMultiplierScoring(b)) return false;
+  const left = boardPoints(a, b.players);
+  const right = boardPoints(b);
+  if (!left || !right) return left === right;
+  return left.length === right.length && left.every((score, i) => score === right[i]);
+}
+
 // A restored player counter can lag behind the board. Share one count
 // between playback, the player panels and the leader, as in the victory check.
 export function territoryBySeat(gameState: GameState): Map<number, number> {

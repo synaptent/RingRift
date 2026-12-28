@@ -13,7 +13,7 @@ import { processTurn } from '../../shared/engine/orchestration/turnOrchestrator'
 import { moveMatchKey } from '../../shared/engine/serviceMove';
 import type { MoveAnimationData } from '../components/BoardView';
 import { usesMultiplierScoring } from '../../shared/engine/multiplierScoring';
-import { boardPoints, samePlaybackOwners, sameTerritory } from './boardScores';
+import { boardPoints, sameBoardPoints, samePlaybackOwners, sameTerritory } from './boardScores';
 import { positionlessMoveLabel } from './moveTypeLabels';
 
 /** Spaces a player is taking, in the order they fill. */
@@ -681,6 +681,17 @@ function continuesHistory(previous: readonly Move[], next: readonly Move[]): boo
   }
 }
 
+function finalPause(state: GameState): PlaybackStep {
+  return {
+    id: `${state.id}:rest`,
+    kind: 'rest',
+    state,
+    ms: REST_MS,
+    move: state.moveHistory.length,
+    player: 0,
+  };
+}
+
 /** Take in a new state. Anything but the same game going forward starts over. */
 export function receive(
   playback: Playback,
@@ -693,8 +704,13 @@ export function receive(
   const settled: Playback = { ...IDLE, latest: state, over };
   if (!state || !latest || state.id !== latest.id || (playback.over && !over)) return settled;
   const count = latest.moveHistory.length;
-  if (playback.away || !continuesHistory(latest.moveHistory, state.moveHistory)) {
-    return settled;
+  if (playback.away) return settled;
+  if (!continuesHistory(latest.moveHistory, state.moveHistory)) {
+    // Don't animate an abandoned turn. Still show the corrected final
+    // position before opening the result, unless that pause already ended.
+    return over && (!playback.over || playback.steps.length > 0)
+      ? { ...settled, steps: [finalPause(state)] }
+      : settled;
   }
 
   const added =
@@ -703,6 +719,20 @@ export function receive(
       : over
         ? []
         : stepsToQuestion(latest, state, options);
+
+  // A reconnect can repair the board or scores without changing the move
+  // record. Keep real moves into questions and ordinary clock updates.
+  if (
+    playback.steps.length > 0 &&
+    state.moveHistory.length === count &&
+    added.length === 0 &&
+    (!looksLike(latest, state) ||
+      !samePlaybackOwners(latest, state) ||
+      !sameBoardPoints(latest, state))
+  ) {
+    return over ? { ...settled, steps: [finalPause(state)] } : settled;
+  }
+
   const waiting = playback.steps.filter((step) => step.kind !== 'hold');
   const wasHeld = waiting.length < playback.steps.length;
   let steps = [...waiting, ...added];
@@ -719,14 +749,7 @@ export function receive(
       const begun = steps[0] === playback.steps[0] ? steps.slice(0, 1) : [];
       steps = [...begun, ...slowDown(steps.slice(begun.length), finalTurnStart(state))];
     }
-    steps.push({
-      id: `${state.id}:rest`,
-      kind: 'rest',
-      state,
-      ms: REST_MS,
-      move: state.moveHistory.length,
-      player: 0,
-    });
+    steps.push(finalPause(state));
   }
 
   // A turn arrives in parts. Whether it wins the game comes last, and the whole

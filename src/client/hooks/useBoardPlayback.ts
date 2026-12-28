@@ -220,6 +220,9 @@ export function useBoardPlayback(
     };
   }, []);
 
+  // Keep a press through normal animation steps, but not across a
+  // correction that replaces the final position under the pointer.
+  const endingStep = over ? steps[steps.length - 1] : undefined;
   useEffect(() => {
     if (!playing) return;
     const skip = () => setPlayback(skipAhead);
@@ -269,7 +272,7 @@ export function useBoardPlayback(
       window.removeEventListener('click', onUp, true);
       window.removeEventListener('keyup', onUp, true);
     };
-  }, [playing, over]);
+  }, [playing, over, endingStep]);
 
   const slide = head?.slide;
   const animation = useMemo(() => {

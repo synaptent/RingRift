@@ -27,6 +27,7 @@ import { isPlayerEliminated } from '../../shared/engine/aggregates/VictoryAggreg
 import type { GameState, GameResult } from '../../shared/types/game';
 import { departureOf, playsOnAfterDeparture } from '../../shared/engine/departures';
 import type { RulesUxWeirdStateType } from '../../shared/telemetry/rulesUxEvents';
+import { finalPointTable, scoreEnding } from '../utils/scoreEnding';
 import { sendRulesUxEvent } from '../utils/rulesUxTelemetry';
 
 /**
@@ -166,10 +167,30 @@ export function useBackendGameStatus(deps: UseBackendGameStatusDeps): UseBackend
     [session, boardSession, confirmation]
   );
 
-  // Reset victory modal dismissal whenever the active game or victory state changes
+  // Rejoining can repeat game_over in a new object. Only reopen for a
+  // changed result. Multiplier totals arrive separately on the board and
+  // must follow seat numbers even when the new roster is in another order.
+  const scores = useMemo(() => {
+    if (!victoryState) return null;
+    const board = gameState?.id === routeGameId ? gameState : undefined;
+    const table = finalPointTable(victoryState, board);
+    const score = victoryState.finalScore;
+    const places = victoryState.finalRanking;
+    return JSON.stringify([
+      score?.ringsEliminated,
+      score?.territorySpaces,
+      score?.ringsRemaining,
+      places?.ranks,
+      [...(places?.left ?? [])].sort(),
+      [...(places?.eliminationOrderUnknown ?? [])].sort(),
+      table?.target,
+      table && Object.fromEntries(table.totals),
+      scoreEnding(victoryState, board),
+    ]);
+  }, [gameState, routeGameId, victoryState]);
   useEffect(() => {
     setIsVictoryModalDismissed(false);
-  }, [routeGameId, victoryState]);
+  }, [routeGameId, victoryState?.reason, victoryState?.winner, scores]);
 
   // Dismiss victory modal
   const dismissVictoryModal = useCallback(() => {

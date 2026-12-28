@@ -1,3 +1,4 @@
+import '@testing-library/jest-dom';
 import { act, render, renderHook } from '@testing-library/react';
 import { BoardView } from '../../../src/client/components/BoardView';
 import { useBoardPlayback } from '../../../src/client/hooks/useBoardPlayback';
@@ -61,6 +62,16 @@ describe('a slide played after taking a move back', () => {
   });
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  it('removes the moving stack when the same landing receives a corrected board', () => {
+    const view = render(<Board game={snapshot()} />);
+    view.rerender(<Board game={snapshot(first)} />);
+    expect(view.getByTestId('moving-stack')).toBeInTheDocument();
+    const correction = snapshot(first);
+    addStack(correction.board, first, 1, 2);
+    view.rerender(<Board game={correction} />);
+    expect(view.queryByTestId('moving-stack')).toBeNull();
   });
 
   it.each([first, other])('shows another flight to %p even at the same move number', async (to) => {

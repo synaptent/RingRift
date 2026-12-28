@@ -1,5 +1,6 @@
 import {
   boardPoints,
+  sameBoardPoints,
   samePlaybackOwners,
   sameTerritory,
   territoryBySeat,
@@ -42,6 +43,21 @@ describe('points in the live player panels', () => {
     expect(boardPoints(state, [...state.players].reverse())).toEqual([2, 9]);
     expect(state.turnPoints?.points).toEqual([9, 2]);
   });
+  it('distinguishes reassigned points from a reordered roster', () => {
+    const original = position([7, 2]);
+    const reordered = position([2, 7]);
+    expect(sameBoardPoints(original, reordered)).toBe(false);
+    reordered.players = [...reordered.players].reverse();
+    expect(sameBoardPoints(original, reordered)).toBe(true);
+  });
+
+  it('separates missing scores, real zeroes and the classic display', () => {
+    expect(sameBoardPoints(position(), position())).toBe(true);
+    expect(sameBoardPoints(position(), position([0, 0]))).toBe(false);
+    expect(sameBoardPoints(position(undefined, false), position([0, 0]))).toBe(true);
+    expect(sameBoardPoints(position(), createTestGameState())).toBe(false);
+  });
+
   it('leaves a classic board on the rings display', () => {
     const classic = createTestGameState({ numPlayers: 2 });
     expect(boardPoints(classic)).toBeUndefined();
