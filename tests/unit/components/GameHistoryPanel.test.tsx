@@ -95,6 +95,18 @@ describe('GameHistoryPanel', () => {
       return { state, placed, load: (signal?: AbortSignal) => loadOnlineReview(state, signal) };
     }
 
+    it.each(['active', 'missing', 'unknown'])(
+      'rejects %s status even when the moves reproduce the resignation board',
+      async (status) => {
+        const { load } = await fixture();
+        const details = createGameDetails({ status, moveCount: 1 });
+        if (status === 'missing') Reflect.deleteProperty(details, 'status');
+        mockGetGameDetails.mockResolvedValueOnce(details);
+        await expect(load()).rejects.toThrow(/no completed move record/i);
+        expect((await load()).moves).toHaveLength(1);
+      }
+    );
+
     it.each(['square8', 'hex8'] as const)(
       'reviews a hosted %s opening timeout',
       async (boardType) => {
@@ -997,6 +1009,36 @@ describe('GameHistoryPanel', () => {
       });
       const replayButton = () => screen.getByTestId('open-replay-button');
 
+      it.each([
+        ['active', 1],
+        ['active', 2],
+        ['paused', 1],
+        ['waiting', 0],
+        ['unknown', 1],
+      ] as const)(
+        'keeps a finished history off the board while details say %s with %i moves',
+        async (status, moveCount) => {
+          mockGetGameHistory.mockResolvedValue(finished());
+          mockGetGameDetails
+            .mockResolvedValueOnce(createGameDetails({ status, moveCount }))
+            .mockResolvedValueOnce(createGameDetails({ status: 'finished', moveCount: 1 }));
+          await act(async () => {
+            render(<GameHistoryPanel gameId="game-1" />);
+          });
+          await act(async () => {
+            fireEvent.click(replayButton());
+          });
+          expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+          expect(screen.getByText(/game details do not confirm/i)).toBeVisible();
+          await act(async () => {
+            fireEvent.click(screen.getByRole('button', { name: 'Retry replay' }));
+          });
+          expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
+          expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+          expect(mockGetGameDetails).toHaveBeenCalledTimes(2);
+        }
+      );
+
       it('recovers stalled history on explicit Retry and ignores a late list', async () => {
         const slow = deferred<GameHistoryResponse>();
         const error = jest.fn();
@@ -1296,6 +1338,20 @@ describe('GameHistoryPanel', () => {
         expect(mockGetGameDetails).toHaveBeenCalledTimes(1);
       }
     );
+
+    it('retries a stale opening timeout without inventing a first move', async () => {
+      await show({ reason: 'timeout', winner: 2 });
+      mockGetGameDetails.mockResolvedValueOnce(
+        createGameDetails({ status: 'active', moveCount: 0 })
+      );
+      fireEvent.click(screen.getByTestId('open-replay-button'));
+      const retry = await screen.findByRole('button', { name: 'Retry replay' });
+      expect(screen.queryByRole('grid')).toBeNull();
+      fireEvent.click(retry);
+      expect(await screen.findByRole('grid')).toBeVisible();
+      expect(screen.queryByRole('slider')).toBeNull();
+      expect(mockGetGameDetails).toHaveBeenCalledTimes(2);
+    });
 
     it.each([
       'active metadata',

@@ -30,6 +30,7 @@ import {
 } from '../../shared/engine/replayHelpers';
 import { gameApi } from './api';
 import { adaptHistoryToGameRecord } from './ReplayService';
+import { isTerminalReplayStatus } from '../utils/replayRead';
 
 export interface GameReview {
   moves: readonly Move[];
@@ -265,7 +266,8 @@ export async function loadOnlineReview(
     history.gameId !== game.id ||
     !history.result ||
     !Array.isArray(history.moves) ||
-    !Array.isArray(details?.players)
+    !Array.isArray(details?.players) ||
+    !isTerminalReplayStatus(details.status)
   ) {
     throw new Error('No completed move record is available for this game.');
   }
