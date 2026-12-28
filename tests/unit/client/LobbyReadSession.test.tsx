@@ -132,10 +132,22 @@ it.each(['refresh', 'lobby:my_games_changed', 'lobby:game_joined'])(
 );
 it('never restores a seat after ownership changes during its lookup', async () => {
   const { result } = await load();
-  onRead = second;
-  await act(async () => {
-    await fire('lobby:game_joined');
+  let finish!: () => void;
+  const slow = new Promise<void>((resolve) => {
+    finish = resolve;
   });
+  onRead = () => slow;
+  let lookup: unknown;
+  await act(async () => {
+    lookup = fire('lobby:game_joined');
+  });
+  expect([...result.current.checkingSeatIds]).toEqual(['private']);
+  second();
+  await act(async () => {
+    finish();
+    await lookup;
+  });
+  expect(result.current.checkingSeatIds.size).toBe(0);
   expect(result.current.availableGames).toEqual([]);
 });
 

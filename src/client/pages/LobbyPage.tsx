@@ -87,6 +87,7 @@ const SEAT_CONFIRMATION_MS = 30_000;
 
 function GameCard({
   game,
+  checkingSeats,
   onJoin,
   joinDisabled,
   onSpectate,
@@ -97,6 +98,7 @@ function GameCard({
   currentUserId,
 }: {
   game: Game;
+  checkingSeats: boolean;
   onJoin: (gameId: string) => void;
   joinDisabled: boolean;
   onSpectate: (gameId: string) => void;
@@ -106,6 +108,15 @@ function GameCard({
   leaving: boolean;
   currentUserId: string;
 }) {
+  if (checkingSeats) {
+    return (
+      <div data-testid={`lobby-game-${game.id}`} className="rounded-xl border p-4">
+        <p role="status">
+          {boardNames[game.boardType]} · {leaving ? 'Leaving game…' : 'Updating seats…'}
+        </p>
+      </div>
+    );
+  }
   const roster = roomSeats(game);
   if (!roster) {
     return (
@@ -529,12 +540,18 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
   const [showDifficultyInfo, setShowDifficultyInfo] = useState(false);
   const difficultyInfoCloseButtonRef = useRef<HTMLButtonElement | null>(null);
   const currentUserId = user?.id ?? '';
-  const { availableGames, activeGames, isLoadingGames, fetchAvailableGames, removeGame } =
-    useLobbyGames(currentUserId);
+  const {
+    availableGames,
+    checkingSeatIds,
+    activeGames,
+    isLoadingGames,
+    fetchAvailableGames,
+    removeGame,
+  } = useLobbyGames(currentUserId);
   // The seat deadline can fire before either the response or a storage event.
   // Refreshing also requests this player's private waiting rooms.
-  const refreshSeats = () => {
-    if (currentUserId && storedAccount() === currentUserId) void fetchAvailableGames();
+  const refreshSeats = (gameId: string) => {
+    if (currentUserId && storedAccount() === currentUserId) void fetchAvailableGames(gameId);
   };
   const [showFindMatchForm, setShowFindMatchForm] = useState(false);
   const [matchmakingBoardType, setMatchmakingBoardType] = useState<BoardType>('square8');
@@ -734,7 +751,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
         if (signal.aborted) return;
         const notice = { message: extractErrorMessage(error, 'Failed to join game') };
         setJoinError(notice);
-        refreshSeats();
+        refreshSeats(gameId);
         if (error === timeout && request) {
           // The first refresh can beat the server commit. Recover the seat even
           // without a socket, but never navigate or erase a newer error.
@@ -742,7 +759,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
             () => {
               if (!lobbyActive.current) return;
               setJoinError((current) => (current === notice ? null : current));
-              refreshSeats();
+              refreshSeats(gameId);
             },
             () => {
               // A late rejection adds no seat to recover.
@@ -779,7 +796,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
     const timer = setTimeout(() => {
       if (!finish()) return;
       setJoinError(notice);
-      refreshSeats();
+      refreshSeats(gameId);
     }, SEAT_CONFIRMATION_MS);
     pending.set(gameId, timer);
     setLeavingRooms(new Set(pending.keys()));
@@ -792,12 +809,12 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
       } else {
         // After the deadline the seat may already have been reclaimed.
         setJoinError((current) => (current === notice ? null : current));
-        refreshSeats();
+        refreshSeats(gameId);
       }
     } catch (error: unknown) {
       if (!finish()) return;
       setJoinError({ message: extractErrorMessage(error, 'Failed to leave game') });
-      refreshSeats();
+      refreshSeats(gameId);
     }
   };
 
@@ -1408,12 +1425,13 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                     <GameCard
                       key={game.id}
                       game={game}
+                      checkingSeats={checkingSeatIds.has(game.id)}
                       onJoin={handleJoinGame}
                       joinDisabled={launchDisabled}
                       onSpectate={handleSpectate}
                       onReturn={(id) => navigate('/game/' + id)}
                       onCancel={handleCancelGame}
-                      onRefresh={refreshSeats}
+                      onRefresh={() => refreshSeats(game.id)}
                       leaving={leavingRooms.has(game.id)}
                       currentUserId={currentUserId}
                     />
