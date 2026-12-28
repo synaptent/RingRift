@@ -210,6 +210,66 @@ describe('recording review recovery', () => {
     expect(back).not.toHaveBeenCalled();
   });
 
+  it('keeps the selected step when only the back button changes', async () => {
+    const load = jest.fn().mockResolvedValue(review);
+    const view = render(<GameReviewDialog load={load} onBack={back} />);
+    const step = await screen.findByTestId('review-step');
+    const opening = step.textContent;
+    fireEvent.click(screen.getByRole('button', { name: 'Step forward' }));
+    const last = step.textContent;
+    expect(last).not.toBe(opening);
+    view.rerender(<GameReviewDialog load={load} onBack={jest.fn()} backLabel="Back to saves" />);
+    expect(screen.getByTestId('review-step').textContent).toBe(last);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['loader', 'offline mode'])(
+    'stops reading the previous board immediately when the %s changes',
+    async (change) => {
+      const next = pending();
+      const previousBoard = jest.fn(() => board);
+      const load = jest
+        .fn()
+        .mockResolvedValueOnce({ ...review, boardAt: previousBoard })
+        .mockReturnValueOnce(next.promise);
+      const view = render(<GameReviewDialog load={load} onBack={back} />);
+      await screen.findByTestId('review-step');
+      fireEvent.click(screen.getByRole('button', { name: 'Step forward' }));
+      expect(previousBoard).toHaveBeenLastCalledWith(1);
+      previousBoard.mockClear();
+
+      view.rerender(
+        <GameReviewDialog
+          load={change === 'loader' ? () => next.promise : load}
+          offline={change === 'offline mode'}
+          onBack={back}
+        />
+      );
+      expect(previousBoard).not.toHaveBeenCalled();
+      expect(screen.queryByTestId('review-step')).toBeNull();
+      const nextBoard = jest.fn(() => board);
+      await act(async () => next.resolve({ ...review, boardAt: nextBoard }));
+      expect(nextBoard).toHaveBeenCalledWith(0);
+      expect(nextBoard).not.toHaveBeenCalledWith(1);
+    }
+  );
+
+  it('does not read the unavailable board again when retrying', async () => {
+    const previousBoard = jest.fn((step: number) => (step === 0 ? board : null));
+    const load = jest
+      .fn()
+      .mockResolvedValueOnce({ ...review, boardAt: previousBoard })
+      .mockResolvedValueOnce(review);
+    render(<GameReviewDialog load={load} onBack={back} />);
+    await screen.findByTestId('review-step');
+    fireEvent.click(screen.getByRole('button', { name: 'Step forward' }));
+    expect(screen.getByRole('alert')).toBeVisible();
+    previousBoard.mockClear();
+    await retry();
+    expect(previousBoard).not.toHaveBeenCalled();
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
   it('leaves only the replacement attempt active and preserves a specific validation error', async () => {
     const old = pending();
     const page = render(<GameReviewDialog load={() => old.promise} onBack={back} />);

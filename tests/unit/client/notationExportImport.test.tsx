@@ -361,6 +361,67 @@ describe('A game played here, exported and imported again', () => {
     return onImportScenario;
   }
 
+  it.each([
+    ['square8', 2, '0-1', 'The file records a win for Player 2.'],
+    ['hex8', 3, 'P3', 'The file records a win for Player 3.'],
+    ['hex8', 2, '1/2-1/2', 'The file records a draw.'],
+    ['square8', 2, '[Termination "abandoned"]\n*', 'The file marks the game as abandoned.'],
+  ] as const)(
+    'shows the file result before any %s actions (%s seats, %s)',
+    async (board, n, result, label) => {
+      const text = `[Board "${board}"]\n[Players "${n}"]\n${result}`;
+      const original = replayGameNotation(text);
+      preview(text);
+      expect(screen.queryByRole('button', { name: 'Load into Sandbox' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Review game' }));
+      const step = await screen.findByTestId('review-step');
+      expect(step).toHaveTextContent(label);
+      expect(step).not.toHaveTextContent(/resign|ran out of time|before the first move/i);
+      expect(screen.queryByRole('button', { name: 'Step forward' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Export notation' }));
+      const saved = replayGameNotation(
+        (screen.getByTestId('review-notation-text') as HTMLTextAreaElement).value
+      );
+      expect(saved.finished).toBe(true);
+      expect(saved.moves).toHaveLength(0);
+      expect(saved.declaredOutcome).toBe(original.declaredOutcome);
+      expect(saved.headers.abandoned).toBe(original.headers.abandoned);
+      expect(saved.finalState.winner).toBeUndefined();
+      expect(saved.finalState.gameStatus).toBe('active');
+    }
+  );
+
+  it.each([
+    [3, 'TIMEOUT', '*', undefined],
+    [4, 'RESIGN', 'P3', 3],
+  ] as const)(
+    'keeps a %i-player departure separate from the file result',
+    async (n, action, result, declared) => {
+      const text = '[Board "hex8"]\n[Players "' + n + '"]\n1. P1:' + action + ' ' + result;
+      preview(text);
+      fireEvent.click(screen.getByRole('button', { name: 'Review game' }));
+      const step = await screen.findByTestId('review-step');
+      expect(step).not.toHaveTextContent(/file records/);
+      fireEvent.click(screen.getByRole('button', { name: 'Step forward' }));
+      if (declared) expect(step).toHaveTextContent('The file records a win for Player 3.');
+      else expect(step).not.toHaveTextContent(/file records|draw|won|win for/i);
+      fireEvent.click(screen.getByRole('button', { name: 'Export notation' }));
+      const replay = replayGameNotation(
+        (screen.getByTestId('review-notation-text') as HTMLTextAreaElement).value
+      );
+      expect(replay.finalState.winner).toBeUndefined();
+      expect(replay.declaredOutcome).toBe(declared);
+    }
+  );
+
+  it('does not announce an outcome for an unfinished file', async () => {
+    preview('[Board "square8"]\n[Players "2"]\n*');
+    fireEvent.click(screen.getByRole('button', { name: 'Review game' }));
+    expect(await screen.findByTestId('review-step')).toHaveTextContent(
+      /^The board before the first move\.$/
+    );
+  });
+
   it('offers only review after a two-player timeout, and exports the same file again', async () => {
     const engine = newEngine(2);
     await play(engine, 8);
@@ -380,6 +441,13 @@ describe('A game played here, exported and imported again', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Review game' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Export notation' }));
+    const step = screen.getByTestId('review-step');
+    expect(step).not.toHaveTextContent(/file records/);
+    fireEvent.click(screen.getByRole('button', { name: 'Jump to end' }));
+    expect(step).toHaveTextContent('The file records a win for Player ' + ended.winner + '.');
+    expect(step).not.toHaveTextContent(/resign|ran out of time/i);
+    fireEvent.click(screen.getByRole('button', { name: 'Step back' }));
+    expect(step).not.toHaveTextContent(/file records/);
     const again = (screen.getByTestId('review-notation-text') as HTMLTextAreaElement).value;
     expect(again).toContain('[Event "Club"]\n[Date "2026-12-24"]');
     expect(again.replace(/\[(Event|Date) .*\n/g, '')).toBe(text);
