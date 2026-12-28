@@ -14,8 +14,10 @@ import { games, toRecord } from '../utils/differentialRecords';
 import { digest } from '../utils/pythonBoardDigest';
 
 function recording(boardType: BoardType, playerCount: 2 | 3 | 4 = 2) {
-  const game = games.find((g) => g.players === playerCount && g.board === boardType)!;
+  const game = games.find((g) => g.players === playerCount && g.board === boardType);
+  if (!game) throw new Error(`Missing ${boardType} ${playerCount}p recording`);
   const record = toRecord(game);
+  if (record.winner == null) throw new Error('Expected a recorded winner');
   const state = serializeGameState({ ...reconstructStateAtMove(record, 0), gameStatus: 'active' });
   const scenario: LoadableScenario = {
     state,
@@ -33,7 +35,7 @@ function recording(boardType: BoardType, playerCount: 2 | 3 | 4 = 2) {
       dbPath: 'fixture',
       totalMoves: game.moves.length,
       completed: true,
-      winner: record.winner!,
+      winner: record.winner,
       rows: game.moves.map((m, i) => ({
         moveNumber: i,
         phase: String(m.phase),
@@ -55,7 +57,9 @@ it.each([
   ['square19', 4],
 ] as const)('keeps the older %s %ip win in the last frame and history', (board, players) => {
   const { scenario, game } = recording(board, players);
-  const { snapshots, final } = prepareRecordedPlayback(scenario)!;
+  const playback = prepareRecordedPlayback(scenario);
+  if (!playback) throw new Error('Expected a recorded timeline');
+  const { snapshots, final } = playback;
   expect(
     snapshots.map((s) => [
       s.currentPlayer,
@@ -75,12 +79,13 @@ it.each([
 
 it('restores only a confirmed last-player ending, including a snapshot with no actions', () => {
   const { scenario } = recording('hex8', 3);
-  const meta = scenario.selfPlayMeta!;
+  const meta = scenario.selfPlayMeta;
+  if (!meta?.moves) throw new Error('Expected a recorded move list');
   const record = {
     boardType: scenario.boardType,
     numPlayers: scenario.playerCount,
     initialState: scenario.state,
-    moves: meta.moves!,
+    moves: meta.moves,
     totalMoves: meta.totalMoves,
     completed: true,
     winner: meta.winner,
