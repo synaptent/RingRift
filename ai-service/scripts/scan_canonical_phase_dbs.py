@@ -10,6 +10,9 @@ or unreadable databases may still hold recoverable games.
 This is a thin orchestrator over scripts.check_canonical_phase_history
 and a simple JSON model registry.
 
+Unrecognized files are reported in input_errors. The scan continues, but exits
+with code 2 and leaves all models untouched if any input could not be checked.
+
 Model registry format (models/registry.json example):
 
 {
@@ -48,7 +51,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from scripts.check_canonical_phase_history import check_db
+from scripts.check_canonical_phase_history import ReplayInputError, check_db
 
 _DELETE_BAD_DBS_REFUSAL_MSG = (
     "Refused: --delete-bad-dbs is disabled because databases failing canonical "
@@ -85,12 +88,18 @@ def scan_databases(
         "databases": [],
         "bad_databases": [],
         "ok_databases": [],
+        "input_errors": [],
     }
     bad_db_set: set[str] = set()
 
     for db_path in db_paths:
         db_str = str(db_path)
-        code = check_db(db_str)
+        try:
+            code = check_db(db_str)
+        except ReplayInputError as exc:
+            report["databases"].append({"path": db_str, "status": "error", "error": str(exc)})
+            report["input_errors"].append(db_str)
+            continue
         status = "ok" if code == 0 else "invalid"
         report["databases"].append({"path": db_str, "status": status})
         if status == "ok":
@@ -176,7 +185,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--delete-bad-models",
         action="store_true",
-        help="If set, delete models whose training_sources include any bad DB",
+        help="Delete models trained on bad DBs only if all matching files could be checked",
     )
 
     args = parser.parse_args(argv)
@@ -188,6 +197,7 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(args.root)
     db_result = scan_databases(root, args.pattern, delete_bad_dbs=False)
     bad_db_set: set[str] = db_result["bad_db_set"]
+    incomplete = bool(db_result["report"]["input_errors"])
 
     model_report: dict[str, Any] = {}
     if args.model_registry:
@@ -195,8 +205,10 @@ def main(argv: list[str] | None = None) -> int:
         model_report = scan_models(
             registry_path,
             bad_db_set,
-            delete_bad_models=args.delete_bad_models,
+            delete_bad_models=args.delete_bad_models and not incomplete,
         )
+        if args.delete_bad_models and incomplete:
+            print("Skipped model deletion because some inputs could not be checked.", file=sys.stderr)
 
     full_report = {
         "databases": db_result["report"],
@@ -204,7 +216,8 @@ def main(argv: list[str] | None = None) -> int:
     }
     print(json.dumps(full_report, indent=2))
 
-    # Non-zero exit if any bad DBs or bad models were found
+    if incomplete:
+        return 2
     if db_result["report"]["bad_database_count"] > 0:
         return 1
     if model_report.get("bad_model_count", 0) > 0:
