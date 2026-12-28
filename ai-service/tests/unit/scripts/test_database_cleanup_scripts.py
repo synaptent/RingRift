@@ -183,6 +183,41 @@ def test_reanalysis_reads_only_normalized_games_in_mixed_sources(tmp_path, monke
     assert not output.exists()
 
 
+@pytest.mark.parametrize("exclude", [False, True])
+def test_reanalysis_recovery_filter_uses_recorded_move_types(tmp_path, monkeypatch, exclude):
+    from scripts import reanalyze_replay_dataset as reanalysis
+
+    source = _make_db(tmp_path / "experimental_recovery.db", ["normal", "slide", "skip"])
+    # Test selection on decoded moves, not the legality of these synthetic endings.
+    for game_id, kind in [("slide", "recovery_slide"), ("skip", "skip_recovery")]:
+        number, raw = _run_sql(
+            source,
+            "SELECT move_number, move_json FROM game_moves WHERE game_id = ? ORDER BY move_number DESC LIMIT 1",
+            game_id,
+        )[0]
+        _run_sql(
+            source,
+            "UPDATE game_moves SET move_type = ?, move_json = ? WHERE game_id = ? AND move_number = ?",
+            kind,
+            json.dumps({**json.loads(raw), "type": kind}),
+            game_id,
+            number,
+        )
+
+    # Stop at the first state lookup, before replaying or encoding anything.
+    seen = []
+    monkeypatch.setattr(reanalysis, "_build_encoder", lambda *a, **kw: None)
+    monkeypatch.setattr(GameReplayDB, "get_state_at_move", lambda self, game_id, _: seen.append(game_id))
+    output = tmp_path / "experimental_unused.npz"
+    args = ["reanalyze", "--db", str(source), "--board-type", "square8", "--num-players", "2", "--output", str(output)]
+    if exclude:
+        args.append("--exclude-recovery")
+    monkeypatch.setattr(sys, "argv", args)
+    reanalysis.main()
+    assert sorted(seen) == (["normal"] if exclude else ["normal", "skip", "slide"])
+    assert not output.exists()
+
+
 def _break_first_placement(path, game_id):
     """Take away the position of a ring placement, the damage that the cleanup looks for."""
     move_number, move_json = _run_sql(
