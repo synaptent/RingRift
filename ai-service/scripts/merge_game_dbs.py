@@ -8,6 +8,7 @@ Merging strategy
 ----------------
 
 - For each source DB:
+  - Require normalized game_moves storage. Legacy inline moves are replay-only.
   - Iterate over games via GameReplayDB.iterate_games(), which yields:
     (game_meta, initial_state, moves).
   - Reconstruct the final state using get_state_at_move(game_id, total_moves-1)
@@ -82,6 +83,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.coordination.canonical_schema import is_canonical
 from app.db import GameReplayDB
+from app.db.move_data_validator import MoveDataValidator
 from app.models import GameState, Move
 
 # Merge state tracking file
@@ -201,6 +203,7 @@ def _merge_single_db(
             If provided, games with IDs in this set will be skipped (dedupe).
             New game_ids will be added to this set.
     """
+    MoveDataValidator.require_normalized_moves(src_path)
     src_db = GameReplayDB(src_path)
     stats = {"total": 0, "merged": 0, "skipped_conflict": 0, "skipped_dedupe": 0, "errors": 0}
     src_label = os.path.basename(src_path)
@@ -381,6 +384,14 @@ def main() -> None:
             f"{args.output} is a canonical database. Games only get in there through the replay check, "
             "which this program doesn't run. Use scripts/consolidate_selfplay.py or the consolidation daemons"
         )
+
+    # Check the whole batch before creating an output or copying the first game.
+    try:
+        for src in args.db:
+            if os.path.exists(src):
+                MoveDataValidator.require_normalized_moves(src)
+    except (ValueError, sqlite3.Error) as exc:
+        parser.error(str(exc))
 
     # Ensure output directory exists
     out_dir = os.path.dirname(args.output)
