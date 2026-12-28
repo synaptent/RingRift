@@ -13,6 +13,13 @@ tutorial, choose an empty 8×8 board with two players.
 For a question during play, look up [the rules in plain language](../rules/HUMAN_RULES.md).
 The [full rulebook](../rules/COMPLETE_RULES.md) has more examples.
 
+## Fewer controls while learning
+
+In a two-player Hex8 sandbox game, open **More → On the board → Beginner view**.
+This folds away the board settings without changing your markings or the rules.
+The turn guide still offers a colour swap or a recovery slide when it is legal.
+Turn off Beginner view to adjust the markings again.
+
 ## Replay a game or carry on playing
 
 In sandbox setup, choose **Import notation (.rgn)**. Try **Load sample Hex8 game**
