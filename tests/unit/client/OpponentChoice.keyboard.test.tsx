@@ -97,6 +97,31 @@ describe('opponent choices over a game', () => {
     expect(global.fetch).toHaveBeenCalledTimes(1);
   });
 
+  function enableNativeDialog() {
+    Object.defineProperty(prototype, 'showModal', {
+      configurable: true,
+      value(this: HTMLDialogElement) {
+        this.open = true;
+        this.querySelector('button')?.focus();
+      },
+    });
+  }
+
+  it.each(['native', 'fallback'])(
+    'requires a fresh Enter to retry in the %s dialog',
+    async (mode) => {
+      if (mode === 'native') enableNativeDialog();
+      global.fetch = jest.fn().mockRejectedValue(new TypeError('offline'));
+      const choice = checkOpponents('square8', 2, [9], false, controller.signal);
+      const retry = await screen.findByText('Try again');
+      expect(retry).toHaveFocus();
+      expect(fireEvent.keyDown(retry, { key: 'Enter', repeat: true })).toBe(false);
+      expect(fireEvent.keyDown(retry, { key: 'Enter' })).toBe(true);
+      controller.abort();
+      await expect(choice).resolves.toBeNull();
+    }
+  );
+
   it('does not pass a shortcut through or allow stale consent after cancellation', async () => {
     const resign = jest.fn();
     renderHook(() => useGlobalGameShortcuts({ onResign: resign }));
@@ -121,13 +146,7 @@ describe('opponent choices over a game', () => {
   });
 
   it('leaves the browser in charge of native Tab and Escape above the result', async () => {
-    Object.defineProperty(prototype, 'showModal', {
-      configurable: true,
-      value(this: HTMLDialogElement) {
-        this.open = true;
-        this.querySelector('button')?.focus();
-      },
-    });
+    enableNativeDialog();
     const { back, close, choice } = prompt();
     expect(fireEvent.keyDown(back, { key: 'Tab' })).toBe(true);
     expect(fireEvent.keyDown(back, { key: 'Escape' })).toBe(true);

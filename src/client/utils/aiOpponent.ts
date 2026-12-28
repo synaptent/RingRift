@@ -21,6 +21,12 @@ export function chooseLocalAI(
   ).then((choice) => choice === 'local');
 }
 
+function isolateOpponentKeys(event: KeyboardEvent) {
+  // Don't pass game shortcuts through or let a held Start press activate Try again.
+  event.stopPropagation();
+  if (event.key === 'Enter' && event.repeat) event.preventDefault();
+}
+
 function askOpponent(
   message: string,
   alternative: string,
@@ -100,7 +106,7 @@ function askOpponent(
     }
     if (dialog.showModal) {
       // Keep native Tab and Escape handling isolated from the result dialog underneath.
-      dialog.onkeydown = (event) => event.stopPropagation();
+      dialog.onkeydown = isolateOpponentKeys;
       document.body.append(dialog);
       try {
         dialog.showModal();
@@ -122,8 +128,7 @@ function askOpponent(
     const first = buttons[0];
     const last = buttons[buttons.length - 1];
     panel.onkeydown = (event) => {
-      // This choice owns the keys until it closes, including game shortcuts.
-      event.stopPropagation();
+      isolateOpponentKeys(event);
       if (event.key === 'Escape') {
         event.preventDefault();
         cancel();
