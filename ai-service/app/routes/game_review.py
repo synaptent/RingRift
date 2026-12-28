@@ -22,8 +22,20 @@ class ReviewRequest(BaseModel):
     moves: list[Move] = Field(min_length=1, max_length=512)
 
 
+def _action(move: Move):
+    from app.ai.mcts_tree import _move_key
+
+    # Match serviceMove.ts: passes carry no square, and a single placement
+    # may omit its count. The board determines whether it covers a stack.
+    if move.type.value.startswith(("no_", "skip_")):
+        return move.type, move.player
+    if move.type.value == "place_ring":
+        count = 1 if move.placement_count is None else move.placement_count
+        return move.type, move.player, move.to, count
+    return _move_key(move)
+
+
 def _replay(request: ReviewRequest):
-    from app.ai.mcts_tree import policy_move_key
     from app.game_engine import GameEngine
     from app.rules.default_engine import DefaultRulesEngine
     from app.training.initial_state import create_initial_state
@@ -40,8 +52,8 @@ def _replay(request: ReviewRequest):
         ):
             raise ValueError("unexpected action")
         legal = rules.get_valid_moves(state, state.current_player)
-        key = policy_move_key(move)
-        matches = [candidate for candidate in legal if policy_move_key(candidate) == key]
+        key = _action(move)
+        matches = [candidate for candidate in legal if _action(candidate) == key]
         if len(matches) != 1:
             raise ValueError("unmatched action")
         # Only the engine-generated candidate is applied, never client metadata.
@@ -82,8 +94,14 @@ def _alternative(state: GameState, legal: list[Move], played: Move, policy: np.n
     best = int(weights.argmax())
     if legal[best] == played or np.count_nonzero(weights == weights[best]) != 1:
         return None
-    return legal[best].model_dump(mode="json", by_alias=True, exclude_none=True,
-                                  exclude={"timestamp", "id", "move_number", "think_time"})
+    return _public_move(legal[best])
+
+
+def _public_move(move: Move):
+    return move.model_dump(
+        mode="json", by_alias=True, exclude_none=True,
+        exclude={"timestamp", "id", "move_number", "think_time"},
+    )
 
 
 def _trace(net, decisions, winner):
@@ -148,7 +166,12 @@ def review(request: ReviewRequest):
         raise HTTPException(422, "Unsupported or incomplete recording") from exc
     try:
         net = _load(BoardType(request.board))
-        return _trace(net, decisions, winner)
+        return {
+            "rules": request.rules,
+            "board": request.board,
+            "moves": [_public_move(played) for _, _, played in decisions],
+            **_trace(net, decisions, winner),
+        }
     except Exception as exc:
         # A model failure must not be reported as a heuristic or neutral trace.
         raise HTTPException(503, "Network review unavailable") from exc

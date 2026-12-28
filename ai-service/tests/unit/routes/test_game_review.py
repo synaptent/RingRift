@@ -23,6 +23,17 @@ def request():
     )
 
 
+def test_positionless_pass_and_default_count_but_not_a_different_action():
+    action = game_review._action
+    passed = Move(id="pass", player=2, type=MoveType.NO_LINE_ACTION)
+    assert action(passed) == action(passed.model_copy(update={"to": Position(x=0, y=0)}))
+    assert action(passed) != action(passed.model_copy(update={"type": MoveType.SKIP_CAPTURE}))
+    one = placement(1)
+    assert action(one) == action(one.model_copy(update={"placement_count": None}))
+    assert action(one) != action(one.model_copy(update={"placement_count": 0}))
+    assert action(one) != action(placement(2))
+
+
 def test_private_and_unfinished(monkeypatch):
     app = FastAPI()
     include_all_routes(app)
@@ -54,6 +65,8 @@ def test_complete_recording_is_required_before_inference(monkeypatch):
     decisions, winner = game_review._replay(body)
     assert len(decisions) == len(moves)
     assert winner == state.winner
+    actions = [game_review._public_move(played) for _, _, played in decisions]
+    assert all(not {"timestamp", "id", "thinkTime", "moveNumber"}.intersection(m) for m in actions)
 
     def missing(board):
         raise FileNotFoundError

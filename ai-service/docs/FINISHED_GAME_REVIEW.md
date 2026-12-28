@@ -8,7 +8,9 @@ set-up, swap, joined-edge or multiplayer games to request this analysis.
 
 The service replays legal actions including bookkeeping. It evaluates each
 pre-action board with the corresponding canonical two-player checkpoint,
-using preceding frames from this replay. `values[i]` gives signed values in
+using preceding frames from this replay. The response also identifies the board,
+rules and engine-generated moves without IDs or times so readers can match
+the entire recording before displaying a trace. `values[i]` gives signed values in
 seat order after i moves, not win probabilities. The final pair is the actual
 outcome. `drops` contains up to three decreases for the mover, in descending
 order, with one-based `step` and a distinct legal `preferred` action before that
