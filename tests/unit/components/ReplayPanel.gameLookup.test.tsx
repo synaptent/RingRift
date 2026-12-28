@@ -1175,12 +1175,10 @@ describe('completed game browser', () => {
         list.mockResolvedValueOnce(stale).mockResolvedValueOnce(fresh);
         const game = fresh.games[0];
         const queue = () => {
-          jest
-            .mocked(gameApi.getGameDetails)
-            .mockResolvedValueOnce({
-              ...detailsFor(game),
-              winner: missing === 'profile' ? null : first,
-            });
+          jest.mocked(gameApi.getGameDetails).mockResolvedValueOnce({
+            ...detailsFor(game),
+            winner: missing === 'profile' ? null : first,
+          });
           jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
             gameId: game.id,
             moves,
