@@ -5,6 +5,7 @@ import sqlite3
 import subprocess
 import sys
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -83,6 +84,29 @@ def test_guard_before_creating_database_directory(tmp_path, monkeypatch):
         run_gate(monkeypatch, db, db)
     assert error.value.code == 2
     assert not db.parent.exists()
+
+
+def test_future_mac_sidecar_cannot_be_used_with_other_case(database, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    progress = database.with_name(database.name + "-WAL")
+    with pytest.raises(SystemExit) as error:
+        run_gate(monkeypatch, database, progress)
+    assert error.value.code == 2
+    assert not progress.exists()
+
+
+def test_distributed_output_is_protected_before_the_starting_report(database, monkeypatch):
+    class Clock:
+        @staticmethod
+        def now(tz):
+            return datetime(2026, 1, 1, tzinfo=tz)
+
+    monkeypatch.setattr(gate, "datetime", Clock)
+    run = database.parent / "distributed_soak_runs" / "distributed_soak_square8_2p_20260101_000000"
+    with pytest.raises(SystemExit) as error:
+        run_gate(monkeypatch, database, run / "selfplay_square8_2p_synthetic.db", "--hosts", "synthetic")
+    assert error.value.code == 2
+    assert not run.exists()
 
 
 CLEAN = {
@@ -179,3 +203,24 @@ def test_a_failed_database_cannot_hide_between_successes(database, monkeypatch):
     result = gate.run_parity_checks([database.with_name(f"experimental_{i}.db") for i in range(3)])
     assert not result["all_pass"]
     assert len(result["per_db"]) == 3
+
+
+def test_distributed_gate_checks_both_outputs_in_the_planned_directory(database, monkeypatch):
+    def distributed(cmd, **kwargs):
+        output = Path(cmd[cmd.index("--output-dir") + 1])
+        assert output.is_relative_to(database.parent)
+        assert cmd[cmd.index("--hosts") + 1] == "a,b"
+        for host in ("a", "b"):
+            (output / f"selfplay_square8_2p_{host}.db").touch()
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(gate, "_run_cmd", distributed)
+    monkeypatch.setattr(gate, "run_parity_check", lambda *a, **kw: {**CLEAN, "returncode": 0})
+    summary = database.with_suffix(".json")
+    run_gate(monkeypatch, database, summary, "--hosts", "a,b", "--num-games", "2")
+    final = json.loads(summary.read_text())
+    assert final["passed_canonical_parity_gate"] is True
+    assert sorted(Path(p).name for p in final["db_paths_checked"]) == [
+        "selfplay_square8_2p_a.db",
+        "selfplay_square8_2p_b.db",
+    ]

@@ -613,7 +613,16 @@ def main() -> None:
     })()
 
     db_path = Path(args.db).resolve()
-    check_summary_path(parser, args.summary, [db_path], [_report_path(db_path)], option="--summary")
+    protected = [db_path]
+    output_dir = None
+    if args.hosts:
+        hosts = [h.strip() for h in args.hosts.split(",") if h.strip()]
+        config_id = f"{args.board_type}_{args.num_players}p"
+        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        output_dir = db_path.parent / "distributed_soak_runs" / f"distributed_soak_{config_id}_{ts}"
+        # These are the per-host paths used by run_distributed_selfplay_soak.
+        protected.extend(output_dir / f"selfplay_{config_id}_{host}.db" for host in hosts)
+    check_summary_path(parser, args.summary, protected, map(_report_path, protected), option="--summary")
     db_path.parent.mkdir(parents=True, exist_ok=True)
 
     parity_summary: dict[str, Any] | dict[str, Any]
@@ -652,11 +661,7 @@ def main() -> None:
         board_enum = bt_map[args.board_type]
         max_moves = get_theoretical_max_moves(board_enum, args.num_players)
 
-    if args.hosts:
-        hosts = [h.strip() for h in args.hosts.split(",") if h.strip()]
-        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        run_dir_name = f"distributed_soak_{args.board_type}_{args.num_players}p_{ts}"
-        output_dir = db_path.parent / "distributed_soak_runs" / run_dir_name
+    if output_dir is not None:
         output_dir.mkdir(parents=True, exist_ok=True)
         # Delegate to distributed soak runner with filters
         try:
@@ -715,7 +720,7 @@ def main() -> None:
             "output_dir": str(output_dir),
         }
         # Collect DBs produced for this config
-        dbs_to_check = list(output_dir.glob(f"selfplay_{args.board_type}_{args.num_players}p_*.db"))
+        dbs_to_check = list(output_dir.glob(f"selfplay_{config_id}_*.db"))
         if not dbs_to_check:
             parity_summary = {"error": "no_db_produced", "returncode": 1}
         else:
