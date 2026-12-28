@@ -10,7 +10,7 @@ import {
   filterScenarios,
 } from '../sandbox/scenarioLoader';
 import {
-  importScenarioFromFile,
+  readScenarioPreview,
   exportScenarioToFile,
   exportDamagedScenarioList,
 } from '../sandbox/statePersistence';
@@ -21,7 +21,7 @@ import { Button } from './ui/Button';
 type TabType = 'curated' | 'vectors' | 'custom';
 
 interface ImportedPreview {
-  id: string;
+  id: string | number;
   sequence: number;
   scenario: LoadableScenario | null;
 }
@@ -141,7 +141,7 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
     setError(null);
     setScenarios((prev) => ({
       ...prev,
-      custom: prev.custom.filter((s) => s.id !== scenario.id),
+      custom: prev.custom.filter((s) => s !== scenario),
     }));
   };
 
@@ -161,7 +161,7 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
     const sequence = ++importSequence.current;
     setImportError(null);
     try {
-      const scenario = await importScenarioFromFile(file);
+      const { scenario, sourceId } = await readScenarioPreview(file);
       // Leaving the custom tab or closing the picker retires its file input.
       if (fileInputRef.current !== input) return;
       const latest = sequence === importSequence.current;
@@ -172,7 +172,8 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
       // Keep the newest successful choice per ID and the last file chosen
       // at the top, regardless of which file finished reading first.
       setImports((prev) => {
-        const { id } = scenario;
+        // Fixtures without IDs are independent, even in the same millisecond.
+        const id = sourceId ?? sequence;
         if (prev.some((entry) => entry.id === id && entry.sequence > sequence)) return prev;
         return [{ id, sequence, scenario }, ...prev.filter((entry) => entry.id !== id)].sort(
           (a, b) => b.sequence - a.sequence

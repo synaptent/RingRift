@@ -259,6 +259,7 @@ export interface ScenarioValidationResult {
   valid: boolean;
   errors: string[];
   scenario?: LoadableScenario;
+  sourceId?: string | undefined;
 }
 
 type ImportedFixtureState = Partial<SerializedGameState> & {
@@ -371,10 +372,8 @@ function validateScenario(data: unknown): ScenarioValidationResult {
     // may be incomplete and is not part of the exported recording.
     const fixtureMoves = serializedState?.moveHistory ?? fixture.moveHistory ?? [];
 
-    const baseId =
-      typeof fixture.id === 'string' && fixture.id.trim()
-        ? (fixture.id as string)
-        : 'sandbox_fixture';
+    const fixtureId = typeof fixture.id === 'string' && fixture.id.trim() ? fixture.id : undefined;
+    const baseId = fixtureId ?? 'sandbox_fixture';
 
     const rngSeed = Number.isSafeInteger(fixture.rngSeed) ? fixture.rngSeed : undefined;
     const stateToUse = serializedState ?? createFixtureStart(baseId, boardType, rngSeed);
@@ -415,7 +414,12 @@ function validateScenario(data: unknown): ScenarioValidationResult {
       },
     };
 
-    return { valid: true, errors: [], scenario };
+    return {
+      valid: true,
+      errors: [],
+      scenario,
+      sourceId: fixtureId ? `fixture:${fixtureId.trim()}` : undefined,
+    };
   }
 
   // Required fields
@@ -460,8 +464,9 @@ function validateScenario(data: unknown): ScenarioValidationResult {
   if (problem) return { valid: false, errors: [problem] };
 
   // Construct validated scenario
+  const sourceId = String(obj.id).trim();
   const scenario: LoadableScenario = {
-    id: `imported_${Date.now()}_${String(obj.id).trim()}`,
+    id: `imported_${Date.now()}_${sourceId}`,
     name: String(obj.name).trim(),
     ...scenarioDisplayMetadata(obj),
     boardType: obj.boardType as BoardType,
@@ -513,16 +518,17 @@ function validateScenario(data: unknown): ScenarioValidationResult {
       ...(moves === undefined ? {} : { moves }),
     };
   }
-  return { valid: true, errors: [], scenario };
+  return { valid: true, errors: [], scenario, sourceId: `scenario:${sourceId}` };
 }
 
 /**
- * Import a scenario from a JSON file.
- *
- * @param file - The uploaded File object
- * @returns Promise resolving to the imported scenario or throwing on error
+ * Match revisions by the ID in the file. Keep this separate from the new
+ * ID assigned on import so a preview can never overwrite a device save.
  */
-export async function importScenarioFromFile(file: File): Promise<LoadableScenario> {
+export async function readScenarioPreview(file: File): Promise<{
+  scenario: LoadableScenario;
+  sourceId: string | undefined;
+}> {
   const text = await file.text();
 
   let data: unknown;
@@ -537,7 +543,12 @@ export async function importScenarioFromFile(file: File): Promise<LoadableScenar
     throw new Error(`Invalid scenario file:\n${result.errors.join('\n')}`);
   }
 
-  return result.scenario;
+  return { scenario: result.scenario, sourceId: result.sourceId };
+}
+
+/** Import a validated position with its freshly assigned ID. */
+export async function importScenarioFromFile(file: File): Promise<LoadableScenario> {
+  return (await readScenarioPreview(file)).scenario;
 }
 
 /**

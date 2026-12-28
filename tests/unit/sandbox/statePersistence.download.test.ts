@@ -3,6 +3,7 @@ import {
   exportGameStateToFile,
   exportScenarioToFile,
   importScenarioFromFile,
+  readScenarioPreview,
   importAndSaveScenarioFromFile,
   saveCurrentGameState,
 } from '../../../src/client/sandbox/statePersistence';
@@ -107,6 +108,26 @@ describe('file-only scenario export', () => {
   describe('the opening position of a game', () => {
     const opening = getSerializedState({ ...game, moveHistory: [] });
     const file = (data: unknown) => ({ text: async () => JSON.stringify(data) }) as File;
+
+    it('matches revisions without reusing device IDs or grouping anonymous fixtures', async () => {
+      const saved = saveCurrentGameState(game, { name: 'Original', opening });
+      const before = localStorage.getItem(key);
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(100);
+      const first = await readScenarioPreview(file(saved));
+      clock.mockReturnValue(101);
+      const next = await readScenarioPreview(file({ ...saved, name: 'Revision' }));
+      expect(next.sourceId).toBeDefined();
+      expect(next.sourceId).toEqual(first.sourceId);
+      expect(next.scenario.id).not.toBe(first.scenario.id);
+      expect(next.scenario.id).not.toBe(saved.id);
+      expect(next.scenario).not.toHaveProperty('sourceId');
+      const fixture = { kind: 'ringrift_sandbox_fixture_v1', boardType: 'square8' };
+      expect((await readScenarioPreview(file(fixture))).sourceId).toBeUndefined();
+      const named = await readScenarioPreview(file({ ...fixture, id: saved.id }));
+      expect(named.sourceId).toBeDefined();
+      expect(named.sourceId).not.toEqual(first.sourceId);
+      expect(localStorage.getItem(key)).toBe(before);
+    });
 
     it('is saved, and survives an import', async () => {
       const saved = saveCurrentGameState(game, { name: 'Custom', opening });

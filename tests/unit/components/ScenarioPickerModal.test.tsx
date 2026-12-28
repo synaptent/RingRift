@@ -19,7 +19,7 @@ jest.mock('../../../src/client/sandbox/scenarioLoader', () => ({
 
 // Mock statePersistence module
 jest.mock('../../../src/client/sandbox/statePersistence', () => ({
-  importScenarioFromFile: jest.fn(),
+  readScenarioPreview: jest.fn(),
   exportDamagedScenarioList: jest.fn(),
   exportScenarioToFile: jest.fn(),
 }));
@@ -50,6 +50,9 @@ const createMockScenario = (
   // Serialized game state payload (structure not relevant for these tests)
   state: {} as any,
 });
+
+const mockReadPreview = jest.mocked(statePersistence.readScenarioPreview);
+const preview = (scenario: LoadableScenario) => ({ scenario, sourceId: scenario.id });
 
 let consoleErrorSpy: jest.SpyInstance;
 beforeAll(() => {
@@ -203,7 +206,7 @@ describe('ScenarioPickerModal', () => {
         })
       );
       const imported = createMockScenario('imported', 'Local study');
-      jest.mocked(statePersistence.importScenarioFromFile).mockResolvedValueOnce(imported);
+      mockReadPreview.mockResolvedValueOnce(preview(imported));
       const { user, baseElement } = await renderOpenModal({ developerToolsEnabled: true });
       await user.click(screen.getByText(/My Scenarios/));
       const input = baseElement.querySelector<HTMLInputElement>('input[type="file"]');
@@ -412,7 +415,7 @@ describe('ScenarioPickerModal', () => {
         finish = () => resolve(createMockScenario('previous', 'Earlier file'));
         fail = () => reject(new Error('Earlier error'));
       });
-      jest.mocked(statePersistence.importScenarioFromFile).mockReturnValueOnce(pending);
+      mockReadPreview.mockReturnValueOnce(pending.then(preview));
       const choose = (name: string) =>
         fireEvent.change(input, { target: { files: [new File(['{}'], name)] } });
       choose('old.json');
@@ -444,9 +447,7 @@ describe('ScenarioPickerModal', () => {
 
     it('does not let a rejected import cover a newer selection', async () => {
       const { choose, fail } = await startImport();
-      jest
-        .mocked(statePersistence.importScenarioFromFile)
-        .mockResolvedValueOnce(createMockScenario('current', 'Latest file'));
+      mockReadPreview.mockResolvedValueOnce(preview(createMockScenario('current', 'Latest file')));
       choose('new.json');
       expect(await screen.findByText('Latest file')).toBeVisible();
       await act(async () => fail());
@@ -455,9 +456,7 @@ describe('ScenarioPickerModal', () => {
 
     it('keeps both successful imports when they finish in reverse order', async () => {
       const { choose, finish } = await startImport();
-      jest
-        .mocked(statePersistence.importScenarioFromFile)
-        .mockResolvedValueOnce(createMockScenario('latest', 'Latest file'));
+      mockReadPreview.mockResolvedValueOnce(preview(createMockScenario('latest', 'Latest file')));
       choose('new.json');
       expect(await screen.findByText('Latest file')).toBeVisible();
       await act(async () => finish());
@@ -467,9 +466,9 @@ describe('ScenarioPickerModal', () => {
 
     it('keeps a newer version when the earlier file shares its ID', async () => {
       const { choose, finish } = await startImport();
-      jest
-        .mocked(statePersistence.importScenarioFromFile)
-        .mockResolvedValueOnce(createMockScenario('previous', 'Revised file'));
+      mockReadPreview.mockResolvedValueOnce(
+        preview(createMockScenario('previous', 'Revised file'))
+      );
       choose('revised.json');
       expect(await screen.findByText('Revised file')).toBeVisible();
       await act(async () => finish());
@@ -480,7 +479,7 @@ describe('ScenarioPickerModal', () => {
     it('keeps the most recently chosen file first for Load when an older read finishes', async () => {
       const { user, choose, finish } = await startImport();
       const latest = createMockScenario('latest', 'Latest file');
-      jest.mocked(statePersistence.importScenarioFromFile).mockResolvedValueOnce(latest);
+      mockReadPreview.mockResolvedValueOnce(preview(latest));
       choose('latest.json');
       expect(await screen.findByText('Latest file')).toBeVisible();
       await act(async () => finish());
@@ -489,10 +488,42 @@ describe('ScenarioPickerModal', () => {
       expect(mockOnSelectScenario).toHaveBeenCalledWith(latest);
     });
 
+    it('keeps a removed revision gone when the real importer gives the older file a new ID', async () => {
+      const real = jest.requireActual<typeof statePersistence>(
+        '../../../src/client/sandbox/statePersistence'
+      );
+      mockReadPreview
+        .mockImplementationOnce(real.readScenarioPreview)
+        .mockImplementationOnce(real.readScenarioPreview);
+      const { user, baseElement } = await renderOpenModal({ developerToolsEnabled: true });
+      await user.click(screen.getByText(/My Scenarios/));
+      const input = baseElement.querySelector<HTMLInputElement>('input[type="file"]');
+      if (!input) throw new Error('Missing scenario file input');
+      const json = (name: string) =>
+        JSON.stringify({
+          kind: 'ringrift_sandbox_fixture_v1',
+          boardType: 'square8',
+          id: 'shared',
+          name,
+        });
+      let finish!: (text: string) => void;
+      const slow = new Promise<string>((resolve) => {
+        finish = resolve;
+      });
+      fireEvent.change(input, { target: { files: [{ text: () => slow }] } });
+      fireEvent.change(input, { target: { files: [{ text: async () => json('Revision') }] } });
+      await screen.findByText('Revision');
+      await user.click(screen.getByRole('button', { name: 'Remove' }));
+      await act(async () => finish(json('Older copy')));
+      expect(screen.queryByText('Older copy')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
+      expect(screen.getByText('My Saved Game')).toBeVisible();
+    });
+
     it('does not restore a removed preview from an older read, but allows reimport', async () => {
       const { user, choose, finish } = await startImport();
       const revised = createMockScenario('previous', 'Revised file');
-      jest.mocked(statePersistence.importScenarioFromFile).mockResolvedValueOnce(revised);
+      mockReadPreview.mockResolvedValueOnce(preview(revised));
       choose('revised.json');
       expect(await screen.findByText('Revised file')).toBeVisible();
       await user.click(screen.getByRole('button', { name: 'Remove' }));
@@ -501,7 +532,7 @@ describe('ScenarioPickerModal', () => {
       expect(screen.queryByText('Revised file')).toBeNull();
       expect(screen.getByText('My Saved Game')).toBeVisible();
       expect(mockDeleteCustomScenario).not.toHaveBeenCalled();
-      jest.mocked(statePersistence.importScenarioFromFile).mockResolvedValueOnce(revised);
+      mockReadPreview.mockResolvedValueOnce(preview(revised));
       choose('revised.json');
       expect(await screen.findByText('Revised file')).toBeVisible();
     });
@@ -513,10 +544,9 @@ describe('ScenarioPickerModal', () => {
       const revision = new Promise<LoadableScenario>((resolve) => {
         revise = resolve;
       });
-      jest
-        .mocked(statePersistence.importScenarioFromFile)
-        .mockReturnValueOnce(revision)
-        .mockResolvedValueOnce(createMockScenario('latest', 'Latest file'));
+      mockReadPreview
+        .mockReturnValueOnce(revision.then(preview))
+        .mockResolvedValueOnce(preview(createMockScenario('latest', 'Latest file')));
       choose('revised.json');
       choose('latest.json');
       expect(await screen.findByText('Latest file')).toBeVisible();
@@ -545,9 +575,9 @@ describe('ScenarioPickerModal', () => {
       const { choose, fail } = await startImport();
       await act(async () => fail());
       expect(screen.getByText('Earlier error')).toBeVisible();
-      jest
-        .mocked(statePersistence.importScenarioFromFile)
-        .mockResolvedValueOnce(createMockScenario('corrected', 'Corrected file'));
+      mockReadPreview.mockResolvedValueOnce(
+        preview(createMockScenario('corrected', 'Corrected file'))
+      );
       choose('old.json');
       expect(await screen.findByText('Corrected file')).toBeVisible();
       expect(screen.queryByText('Earlier error')).toBeNull();
@@ -861,6 +891,16 @@ describe('ScenarioPickerModal', () => {
             expect.objectContaining(positions[index])
           );
         }
+        // Another tab has since removed the revision. Deleting the unique
+        // original must not hide our remaining chance to export that revision.
+        localStorage.setItem(key, JSON.stringify([positions[0]]));
+        await user.click(screen.getAllByRole('button', { name: 'Delete' })[0]);
+        expect(localStorage.getItem(key)).toBe('[]');
+        expect(screen.queryByText('My Saved Game')).toBeNull();
+        await user.click(screen.getByRole('button', { name: 'Export' }));
+        expect(mockExportScenarioToFile).toHaveBeenLastCalledWith(
+          expect.objectContaining(positions[1])
+        );
       } finally {
         localStorage.removeItem(key);
       }
