@@ -1,16 +1,21 @@
 import { useLayoutEffect } from 'react';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
+import { toast } from 'react-hot-toast';
 import { MemoryRouter } from 'react-router-dom';
 import { SandboxProvider, useSandbox } from '../../../src/client/contexts/SandboxContext';
 import { SandboxGameHost } from '../../../src/client/pages/SandboxGameHost';
+import { CUSTOM_SCENARIOS_STORAGE_KEY } from '../../../src/client/sandbox/scenarioTypes';
 import { gameApi, type GameSummary } from '../../../src/client/services/api';
 import * as local from '../../../src/client/services/LocalGameStorage';
 import { getSquareCell } from './SandboxGameHost.testUtils';
 
-let mockViewer: string | null;
+let mockViewer: string | null | undefined;
 jest.mock('../../../src/client/contexts/AuthContext', () => ({
-  useAuth: () => ({ isLoading: false, user: mockViewer ? { id: mockViewer } : null }),
+  useAuth: () => ({
+    isLoading: mockViewer === undefined,
+    user: mockViewer ? { id: mockViewer } : null,
+  }),
 }));
 
 const savedFetch = global.fetch;
@@ -18,9 +23,10 @@ afterEach(() => {
   global.fetch = savedFetch;
   jest.restoreAllMocks();
   localStorage.clear();
+  toast.remove();
 });
 
-it.each(['next', null])(
+it.each(['next', null, undefined])(
   'restores the local board on the first commit for viewer %s',
   async (viewer) => {
     mockViewer = 'first';
@@ -89,6 +95,10 @@ it.each(['next', null])(
     // A refreshed profile for the current user must not exit replay.
     view.rerender(page());
     expect(screen.getByTestId('board-view')).toHaveAccessibleName(/^Hex 8/);
+    // The save dialog snapshots its opening position and can outlive the replay.
+    fireEvent.click(within(tools).getByRole('button', { name: 'Save this position' }));
+    const name = () => screen.getByPlaceholderText('My saved game');
+    fireEvent.change(name(), { target: { value: 'Previous replay' } });
     layouts.length = 0;
     mockViewer = viewer;
     await act(async () => {
@@ -99,5 +109,18 @@ it.each(['next', null])(
     expect(screen.queryByText('Fork')).toBeNull();
     expect(context.sandboxEngine).toBe(engine);
     expect(engine?.getGameState().currentPhase).toBe('movement');
+    expect(name()).toHaveValue('');
+    fireEvent.change(name(), { target: { value: 'My game' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(JSON.parse(localStorage.getItem(CUSTOM_SCENARIOS_STORAGE_KEY) ?? '[]')).toMatchObject([
+      {
+        name: 'My game',
+        boardType: 'square8',
+        state: {
+          currentPhase: 'movement',
+          board: { stacks: { '3,4': { rings: [1] } } },
+        },
+      },
+    ]);
   }
 );

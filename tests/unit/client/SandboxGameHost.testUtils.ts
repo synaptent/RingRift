@@ -61,7 +61,7 @@ export function createSandboxGameState(overrides: Partial<GameState> = {}): Game
   const board = createEmptySquareBoard(8);
   // Single stack at (0,0) for selection tests
   const key = '0,0';
-  (board.stacks as Map<string, any>).set(key, {
+  board.stacks.set(key, {
     rings: [1],
     stackHeight: 1,
     capHeight: 1,
