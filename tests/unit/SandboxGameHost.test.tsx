@@ -1,3 +1,4 @@
+import userEvent from '@testing-library/user-event';
 import React from 'react';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
@@ -359,14 +360,14 @@ describe('SandboxGameHost', () => {
     });
 
     describe('sandbox rematch check', () => {
-      function playAgain(history?: 'missing') {
+      function playAgain(history?: 'missing', reply: 'service' | null = 'service') {
         finishGame(['human', 'ai'], 1, 1, 'ring_elimination', history);
         const result = screen.getByRole('dialog');
         const action = within(result).getByRole('button', { name: 'Play again' });
         let finish!: () => void;
         jest.mocked(checkOpponents).mockReturnValueOnce(
-          new Promise<'service'>((resolve) => {
-            finish = () => resolve('service');
+          new Promise<'service' | null>((resolve) => {
+            finish = () => resolve(reply);
           })
         );
         action.focus();
@@ -375,6 +376,40 @@ describe('SandboxGameHost', () => {
         if (!signal) throw new Error('Missing rematch signal');
         return { result, signal, finish };
       }
+
+      it.each(['pointer', 'space', 'enter'])(
+        'does not restart a failed opponent check on a held %s',
+        async (input) => {
+          const user = userEvent.setup();
+          const { result, finish } = playAgain(undefined, null);
+          const modal = within(result);
+          const stop = modal.getByRole('button', { name: 'Stop' });
+          if (input === 'pointer') await user.pointer({ target: stop, keys: '[MouseLeft>]' });
+          if (input === 'space') await user.keyboard('[Space>]');
+          await act(async () => finish());
+          const play = modal.getByRole('button', { name: 'Play again' });
+          expect(play).toHaveFocus();
+          if (input === 'pointer') await user.pointer({ target: play, keys: '[/MouseLeft]' });
+          if (input === 'space') await user.keyboard('[/Space]');
+          if (input === 'enter') {
+            expect(fireEvent.keyDown(play, { key: 'Enter', repeat: true })).toBe(false);
+          }
+          expect(checkOpponents).toHaveBeenCalledTimes(1);
+          expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+          jest.mocked(checkOpponents).mockResolvedValueOnce(null);
+          await user.click(play);
+          expect(checkOpponents).toHaveBeenCalledTimes(2);
+        }
+      );
+
+      it('leaves focus on another result action when the opponent check fails', async () => {
+        const { result, finish } = playAgain(undefined, null);
+        const board = within(result).getByRole('button', { name: 'See the board' });
+        board.focus();
+        await act(async () => finish());
+        expect(board).toHaveFocus();
+        expect(within(result).getByRole('button', { name: 'Play again' })).toBeEnabled();
+      });
 
       it('keeps progress and cancellation inside the result and lets the player retry', async () => {
         const { result, signal, finish } = playAgain();

@@ -365,12 +365,41 @@ function RematchSection({
   const deadline = Date.parse(rematchStatus?.expiresAt ?? '');
   const countdown = useCountdown(deadline);
 
-  // Keep keyboard focus on the same button throughout the opponent check.
+  // A press on Stop must never become Play again when the check finishes.
+  // Replace the button on an action change, transferring only its keyboard focus.
+  const restoreFocus = useRef(false);
+  const spaceDown = useRef(false);
+  const trackButton = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return;
+    if (restoreFocus.current) button.focus();
+    return () => {
+      restoreFocus.current = document.activeElement === button;
+      spaceDown.current = false;
+    };
+  }, []);
+
   if (onRematch && !onRequestRematch) {
     return (
       <div className="space-y-2">
         {onCancelRematchCheck && <p role="status">Checking the computer players…</p>}
-        <Button type="button" size="lg" fullWidth onClick={onCancelRematchCheck ?? onRematch}>
+        <Button
+          key={onCancelRematchCheck ? 'stop' : 'play'}
+          ref={trackButton}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            if (event.repeat) event.preventDefault();
+            else if (event.key === ' ') spaceDown.current = true;
+          }}
+          onKeyUp={(event) => {
+            if (event.key !== ' ') return;
+            if (!spaceDown.current) event.preventDefault();
+            spaceDown.current = false;
+          }}
+          type="button"
+          size="lg"
+          fullWidth
+          onClick={onCancelRematchCheck ?? onRematch}
+        >
           {onCancelRematchCheck ? 'Stop' : 'Play again'}
         </Button>
       </div>
