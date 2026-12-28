@@ -999,6 +999,67 @@ describe('persisted history', () => {
     }
   });
 
+  it.each([
+    { source: 'hosted', first: 'resign', nextSeat: 1, status: 409 },
+    { source: 'hosted', first: 'timeout', nextSeat: 1, status: 409 },
+    { source: 'final snapshot', first: 'resign', nextSeat: 1, status: 409 },
+    { source: 'hosted', first: 'resign', nextSeat: 2, status: 200 },
+    { source: 'legacy', first: 'resign', nextSeat: 1, status: 200 },
+    { source: 'import', first: 'resign', nextSeat: 1, status: 200 },
+    { source: 'two-player', first: 'resign', nextSeat: 1, status: 200 },
+  ])(
+    '$source history returns $status after seat 1 ($first) and seat $nextSeat (resign)',
+    async ({ source, first, nextSeat, status }) => {
+      mockAuthUser = { id: 'user-123' };
+      mockAuthError = null;
+      const gameId = '550e8400-e29b-41d4-a716-446655440000';
+      const seats = ['user-123', 'second', 'third', 'fourth'];
+      const maxPlayers = source === 'two-player' ? 2 : 4;
+      const rows = [1, nextSeat].map((player, i) => {
+        const type = i === 0 ? first : 'resign';
+        const moveNumber = i + 1;
+        const timestamp = new Date(i * 1000);
+        return {
+          playerId: seats[player - 1],
+          moveNumber,
+          moveType: type,
+          timestamp,
+          moveData: { type, player, moveNumber, timestamp: timestamp.toISOString() },
+        };
+      });
+      const moveHistory = rows.map((row) => row.moveData);
+      const rulesOptions = { departureProtocol: 'play-on-v1' };
+      // Keep the rows and mirror consistent, with no result to trigger a winner check.
+      mockGameFindUnique.mockResolvedValue({
+        ...mockGame,
+        id: gameId,
+        maxPlayers,
+        player2Id: seats[1],
+        player3Id: maxPlayers === 4 ? seats[2] : null,
+        player4Id: maxPlayers === 4 ? seats[3] : null,
+        status: 'active',
+        gameState: {
+          ...(source !== 'import' && { _checkpoint: rows.length, _stateHash: 'saved' }),
+          ...(source !== 'legacy' && source !== 'final snapshot' && { rulesOptions }),
+          moveHistory,
+        },
+        finalState: source === 'final snapshot' ? { rulesOptions } : null,
+      });
+      mockMoveFindMany.mockResolvedValue(rows);
+      const { body } = await request(createTestApp())
+        .get('/api/games/' + gameId + '/history')
+        .expect(status);
+      if (status === 409) {
+        expect(body.error.code).toBe('HISTORY_CONFLICT');
+        expect(body.data).toBeUndefined();
+      } else {
+        expect(body.data.moves.map((move: { moveData: unknown }) => move.moveData)).toEqual(
+          moveHistory
+        );
+      }
+    }
+  );
+
   it('serves only public score counters on completed history', async () => {
     mockAuthUser = { id: 'user-123' };
     mockAuthError = null;
