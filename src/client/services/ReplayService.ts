@@ -585,6 +585,14 @@ export function adaptHistoryToGameRecord(
     throw new Error('The recorded move counts disagree. Reload the game to try again.');
   }
   const outcome = toGameOutcome(history.result);
+  // Match online review. An abandoned room does not confirm a clock
+  // expiry, or a resignation with no recorded play.
+  if (details.status === 'abandoned') {
+    if (outcome === 'timeout') throw new Error('An abandoned game cannot confirm a timeout.');
+    if (outcome === 'resignation' && historyMoves.length === 0) {
+      throw new Error('An abandoned game cannot confirm a resignation before the first move.');
+    }
+  }
   const originalWinner = details.winner ? playerIdToSeat.get(details.winner.id) : undefined;
   const finalWinner = swapped && originalWinner ? 3 - originalWinner : originalWinner;
   // Older results can omit the seat. An explicit null records no winner,

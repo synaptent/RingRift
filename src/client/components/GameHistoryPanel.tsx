@@ -335,8 +335,8 @@ export function GameHistoryPanel({
   } | null>(null);
   const current =
     response?.gameId === gameId && response.revision === historyRevision ? response : null;
-  const history = current?.history ?? null;
   const error = current?.error ?? null;
+  const history = error ? null : (current?.history ?? null);
   const [reloadVersion, setReloadVersion] = useState(0);
 
   // Backend replay state (single-game, backend-history based).
@@ -375,12 +375,15 @@ export function GameHistoryPanel({
   useEffect(() => {
     setResponse(null);
     resetReplay();
-  }, [gameId, historyRevision, reloadVersion]);
+  }, [gameId, historyRevision]);
 
   const reconcileReplay = useEffectEvent((data: GameHistoryResponse) => {
     // Reopening refetches the JSON even without a new live revision. Retain a
     // scrubbed replay only for an identical response, including rules and result.
-    if ((cachedRecord || metadataError) && JSON.stringify(history) !== JSON.stringify(data)) {
+    if (
+      (cachedRecord || metadataError) &&
+      JSON.stringify(current?.history) !== JSON.stringify(data)
+    ) {
       resetReplay();
     }
   });
@@ -414,7 +417,13 @@ export function GameHistoryPanel({
       } catch (err) {
         if (!cancelled) {
           const errorMessage = replayReadMessage(err, 'Failed to load history');
-          setResponse({ gameId, revision: historyRevision, history: null, error: errorMessage });
+          // Keep the last list only for comparison after Retry. Never display
+          // it while the refresh is in error.
+          setResponse((previous) =>
+            previous?.gameId === gameId && previous.revision === historyRevision
+              ? { ...previous, error: errorMessage }
+              : { gameId, revision: historyRevision, history: null, error: errorMessage }
+          );
           latestOnError.current?.(err instanceof Error ? err : new Error(errorMessage));
         }
       } finally {
@@ -441,11 +450,10 @@ export function GameHistoryPanel({
     // Hiding the board keeps its checked result in the history banner.
     if (!replayRecord) return null;
     const index = isViewingHistory ? currentMoveIndex : replayRecord.moves.length;
+    const finalTimeout = index === replayRecord.moves.length && replayRecord.outcome === 'timeout';
     try {
       const state = reconstructStateAtMove(replayRecord, index);
-      if (replayRecord.moves.length === 0 && replayRecord.outcome === 'timeout') {
-        reviewClock(state, replayRecord.winner);
-      }
+      if (finalTimeout) reviewClock(state, replayRecord.winner);
       return { state };
     } catch (error) {
       return {
@@ -453,7 +461,9 @@ export function GameHistoryPanel({
         message:
           error instanceof Error && error.message.startsWith('Cannot replay move')
             ? error.message
-            : 'Failed to reconstruct game state for replay.',
+            : finalTimeout
+              ? 'Could not verify the timeout against the last position.'
+              : 'Failed to reconstruct game state for replay.',
       };
     }
   }, [replayRecord, currentMoveIndex, isViewingHistory]);
@@ -465,20 +475,28 @@ export function GameHistoryPanel({
   }, [position]);
 
   const replayGameState = position?.state;
-  // Older histories can omit the seat. Only a replay that opens successfully
-  // can recover it from the winning account, including after a swap.
-  const result = history?.result;
-  const winner =
-    result?.winner === undefined && replayGameState ? replayRecord?.winner : result?.winner;
-  const unconfirmedDraw =
-    result?.reason === 'draw' && result.winner === undefined && !replayGameState;
   const replayError = wrongBoard
     ? 'The replay board does not match this game.'
     : (metadataError ?? position?.message);
+  // Older histories can omit the seat. Only a replay that opens successfully
+  // can recover it from the winning account, including after a swap.
+  const result = history?.result;
+  const unconfirmed =
+    !!replayError || (result?.reason === 'draw' && result.winner === undefined && !replayGameState);
+  const winner = unconfirmed
+    ? undefined
+    : result?.winner === undefined && replayGameState
+      ? replayRecord?.winner
+      : result?.winner;
   // Fetch the moves again when the cached list itself could not be replayed.
   // Retrying metadata alone would keep rejecting the same recording.
   const reloadHistory = () => {
-    setResponse(null);
+    // As on reopening the panel, keep the last response for comparison.
+    // An identical list cannot clear a dispute, but new details might.
+    setLoading(true);
+    setReplayOpen(false);
+    setReplayRecord(null);
+    setMetadataError(replayError ?? null);
     setReloadVersion((v) => v + 1);
   };
 
@@ -512,7 +530,8 @@ export function GameHistoryPanel({
     setReplayOpen(false);
     setReplayLoading(true);
     setReplayRecord(null);
-    setMetadataError(null);
+    // Keep the disputed result unconfirmed until the retry succeeds.
+    setMetadataError(replayError ?? null);
 
     try {
       const details = await readWithDeadline(request, 'The replay request timed out.', (signal) =>
@@ -527,6 +546,7 @@ export function GameHistoryPanel({
         throw new Error('Game details do not confirm that the game ended. Please retry.');
       }
       const { record, movesForDisplay } = adaptHistoryToGameRecord(history, details);
+      setMetadataError(null);
       setReplayRecord(record);
       setReplayMoves(movesForDisplay);
       setCurrentMoveIndex(record.moves.length);
@@ -617,7 +637,7 @@ export function GameHistoryPanel({
               {/* Older saves can group a decided game under draw without the tiebreak reason. */}
               {(result.reason !== 'draw' || winner == null) && (
                 <span className="font-bold">
-                  Result: {unconfirmedDraw ? 'Unconfirmed' : formatVictoryReason(result.reason)}
+                  Result: {unconfirmed ? 'Unconfirmed' : formatVictoryReason(result.reason)}
                 </span>
               )}
               {winner != null && <span className="text-soft">Won by player {winner}</span>}

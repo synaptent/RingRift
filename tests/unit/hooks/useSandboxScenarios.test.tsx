@@ -627,32 +627,51 @@ describe('useSandboxScenarios', () => {
       expect(result.current.originalScenarioRef.current).toBeNull();
     });
 
-    it('exits replay mode', () => {
-      const mockEngine = createMockEngine();
-      mockInitSandboxWithScenario.mockReturnValue(mockEngine);
+    it.each([true, false])(
+      'resets playback only after a successful fork (old history available: %s)',
+      (available) => {
+        const engine = createMockEngine();
+        const position = engine.getGameState();
+        const animation = {
+          id: 'placement',
+          type: 'place' as const,
+          to: { x: 1, y: 2 },
+          playerNumber: 1,
+        };
+        mockInitSandboxWithScenario.mockReturnValueOnce(null).mockReturnValueOnce(engine);
+        const { result } = renderHook(() =>
+          useSandboxScenarios({ initSandboxWithScenario: mockInitSandboxWithScenario })
+        );
 
-      const { result } = renderHook(() =>
-        useSandboxScenarios({
-          initSandboxWithScenario: mockInitSandboxWithScenario,
-        })
-      );
+        act(() => {
+          result.current.setHistoryViewIndex(4);
+          result.current.setIsViewingHistory(true);
+          result.current.setHasHistorySnapshots(available);
+          result.current.setIsInReplayMode(true);
+          result.current.setReplayState(position);
+          result.current.setReplayAnimation(animation);
+        });
+        act(() => {
+          expect(result.current.handleForkFromReplay(position, 1)).toBeNull();
+        });
+        expect(result.current.isInReplayMode).toBe(true);
+        expect(result.current.replayState).toBe(position);
+        expect(result.current.replayAnimation).toBe(animation);
+        expect(result.current.historyViewIndex).toBe(4);
+        expect(result.current.isViewingHistory).toBe(available);
+        expect(result.current.hasHistorySnapshots).toBe(available);
 
-      // Enter replay mode
-      act(() => {
-        result.current.setIsInReplayMode(true);
-        result.current.setReplayState({ gameId: 'replay' } as GameState);
-      });
-
-      expect(result.current.isInReplayMode).toBe(true);
-
-      // Fork
-      act(() => {
-        result.current.handleForkFromReplay({ gameId: 'fork' } as GameState, 1);
-      });
-
-      expect(result.current.isInReplayMode).toBe(false);
-      expect(result.current.replayState).toBeNull();
-    });
+        act(() => {
+          expect(result.current.handleForkFromReplay(position, 1)).toBe(engine);
+        });
+        expect(result.current.isInReplayMode).toBe(false);
+        expect(result.current.replayState).toBeNull();
+        expect(result.current.replayAnimation).toBeNull();
+        expect(result.current.isViewingHistory).toBe(false);
+        expect(result.current.historyViewIndex).toBe(0);
+        expect(result.current.hasHistorySnapshots).toBe(true);
+      }
+    );
 
     it('calls onStateVersionChange', () => {
       const mockEngine = createMockEngine();
