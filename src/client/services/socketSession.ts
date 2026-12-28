@@ -24,7 +24,10 @@ export class ServerUnreachableError extends Error {
 export function bindSocketSession(
   socket: Socket,
   fail: (error: Error) => void,
-  retry?: () => void
+  retry?: () => void,
+  // A viewer-bound caller can retire its socket before a reconnect borrows
+  // a different tab's credentials, including after an asynchronous renewal.
+  acceptToken?: (token: string | null) => boolean
 ) {
   let closed = false;
   let retried = false;
@@ -32,6 +35,7 @@ export function bindSocketSession(
   const attempt = () => {
     if (closed) return;
     const token = readStoredToken();
+    if (acceptToken && !acceptToken(token)) return;
     socket.auth = token ? { token } : {};
     retry?.();
   };
@@ -46,6 +50,7 @@ export function bindSocketSession(
       return;
     }
     const previous = readStoredToken();
+    if (acceptToken && !acceptToken(previous)) return;
     if (!previous) {
       fail(err);
       return;
@@ -67,7 +72,9 @@ export function bindSocketSession(
       }
     }
     if (closed || connectedEpoch !== epoch) return;
-    if (!token || readStoredToken() !== token) {
+    const stored = readStoredToken();
+    if (acceptToken && !acceptToken(stored)) return;
+    if (!token || stored !== token) {
       fail(failure);
       return;
     }

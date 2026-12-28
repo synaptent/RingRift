@@ -256,7 +256,13 @@ function hydrateGameState(rawState: GameState | Record<string, unknown>): GameSt
   } as GameState;
 }
 
-export function GameProvider({ children }: { children: React.ReactNode }) {
+export function GameProvider({
+  children,
+  viewerId,
+}: {
+  children: React.ReactNode;
+  viewerId?: string | null;
+}) {
   const [gameId, setGameId] = useState<string | null>(null);
   const [gameState, setGameState] = useState<GameState | null>(null);
   // Submissions belong to the rendered board. The socket is reused across
@@ -728,7 +734,8 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       setConnectionStatus('connecting');
 
       try {
-        await connection.connect(targetGameId);
+        if (viewerId === undefined) await connection.connect(targetGameId);
+        else await connection.connect(targetGameId, viewerId);
       } catch (error: unknown) {
         if (requestedGame.current !== request) return;
         // Setup can throw before the transport resets its own status.
@@ -742,7 +749,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         setConnectionStatus('disconnected');
       }
     },
-    [disconnect, getConnection, retireLiveBoard]
+    [disconnect, getConnection, retireLiveBoard, viewerId]
   );
   // Clean up on unmount
   useEffect(() => {

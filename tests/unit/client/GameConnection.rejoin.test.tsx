@@ -90,6 +90,42 @@ it('waits for the room before reporting a successful reconnection', () => {
   expect(result.current.shell.connectionStatus).toBe('connected');
 });
 
+it('waits for a fresh board when the same player returns after a socket was retired', () => {
+  const token = (userId: string) => 'test.' + btoa(JSON.stringify({ userId })) + '.sig';
+  localStorage.setItem('token', token('alice'));
+  try {
+    const { result, socket } = session();
+    act(() => {
+      socket.emit('game_state', snapshot);
+    });
+    const retained = result.current.room.gameState;
+    // Both account writes precede their storage events. Only the socket
+    // has noticed the switch, so React still shows the original board.
+    localStorage.setItem('token', token('bob'));
+    act(() => {
+      socket.io.emit('ping');
+    });
+    expect(result.current.shell.connectionStatus).toBe('disconnected');
+    localStorage.setItem('token', token('alice'));
+    const retry = transport();
+    act(() => {
+      result.current.shell.reconnect();
+      retry.socket.emit('connect');
+    });
+    expect(retry.join).toHaveBeenCalledTimes(1);
+    expect(result.current.room.gameState).toBe(retained);
+    expect(result.current.shell.connectionStatus).toBe('reconnecting');
+    tick(10_000);
+    expect(result.current.shell.connectionStatus).toBe('disconnected');
+    act(() => {
+      retry.socket.emit('game_state', snapshot);
+    });
+    expect(result.current.shell.connectionStatus).toBe('connected');
+  } finally {
+    localStorage.removeItem('token');
+  }
+});
+
 it('tracks server pings without confirming a board or extending its rejoin deadline', () => {
   const { socket, board, result, unmount } = session();
   tick(9999);
