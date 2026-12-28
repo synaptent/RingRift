@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const ts = require('typescript');
 const printer = ts.createPrinter({ removeComments: true });
+const markers = new Set(['skip', 'todo', 'fixme', 'fail', 'failing']);
 
 function sites(name, source) {
   const file = ts.createSourceFile(name, source, ts.ScriptTarget.Latest, true);
@@ -20,11 +21,13 @@ function sites(name, source) {
         base = base.expression;
       }
       if (ts.isIdentifier(base) && /^x?(?:test|it|describe)$/.test(base.text)) {
+        // Omit the test body, not a Playwright predicate such as
+        // test.skip(({ browserName }) => browserName === 'webkit', reason).
         const args = node.arguments.filter(
-          (arg) => !ts.isFunctionExpression(arg) && !ts.isArrowFunction(arg)
+          (arg, index) => index === 0 || (!ts.isFunctionExpression(arg) && !ts.isArrowFunction(arg))
         );
         const next = [...scope, [print(node.expression), ...args.map(print)]];
-        if (base.text.startsWith('x') || properties.some((p) => ['skip', 'todo', 'fixme'].includes(p))) {
+        if (base.text.startsWith('x') || properties.some((p) => markers.has(p))) {
           const id = JSON.stringify(next);
           found.set(id, (found.get(id) || 0) + 1);
         }
@@ -43,7 +46,9 @@ const errors = [];
 for (const [name, [before, after]] of Object.entries(changes)) {
   const previous = sites(name, before);
   for (const [id, count] of sites(name, after)) {
-    if (count > (previous.get(id) || 0)) errors.push(`${name}: new or changed skip/todo site`);
+    if (count > (previous.get(id) || 0)) {
+      errors.push(`${name}: new or changed skip, todo or expected failure`);
+    }
   }
 }
 process.stdout.write(JSON.stringify(errors));

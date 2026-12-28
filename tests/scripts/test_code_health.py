@@ -50,6 +50,11 @@ def test_typescript_markers_include_title_scope_and_repetitions():
     assert errors(path, "", "test.skip.each<number>([0])('case', () => {});")
     assert errors(path, "", "xdescribe('a', () => {});")
     assert not errors(path, code, "")
+    predicate = "test.skip(({ browserName }) => browserName === 'webkit', 'offline');"
+    assert errors(path, predicate, predicate.replace("webkit", "chromium"))
+    assert errors(path, "", "test.fail(true, 'known issue');")
+    assert errors(path, "", "it.failing('case', () => {});")
+    assert not errors(path, "it.skip('a', () => {});", "it.skip('a', () => work());")
 
 
 def test_git_base_not_candidate_snapshot_controls_growth(tmp_path, monkeypatch, capsys):
