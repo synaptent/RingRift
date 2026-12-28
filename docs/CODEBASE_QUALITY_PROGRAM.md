@@ -132,6 +132,30 @@ This report does not set budgets or change the human assessments above.
   passing retry can hide an initial failure. An unavailable measurement is
   not a count of zero.
 
+### Check a change
+
+With dependencies installed, run `npm run quality:check` against `origin/main`
+or `npm run quality:check -- --base <revision>`. Stage new files first. The
+supported-path job uses the first parent of the tested merge, so unrelated
+changes already on main do not count against the PR. Refreshing the snapshot
+in the same change cannot raise its own limits.
+
+- Each listed hotspot may shrink but may not grow relative to its base source.
+  Other production files, including new ones, may not grow past the smallest
+  entry in the base top 25 (2,492 lines in the December report). The exclusions
+  above apply. A rename is a new path.
+- For changed tests, compare syntax rather than line numbers. A new, replaced
+  or duplicated skip, expected failure or TODO fails, even if another marker
+  disappears. Removing one is fine. The check follows direct calls and Python
+  decorators, including multiline arguments, not dynamic aliases. This is
+  a comparison with existing source, not an approval of old skips.
+- Each hosted Playwright shard prints first-attempt counts, skips, unexpected
+  passes and retry-assisted passes. A recovered failure emits a flake warning;
+  it does not erase the original Playwright outcome. Missing, incomplete or
+  entirely skipped reports fail. The JSON input stays in runner temporary
+  storage; use the HTML report for individual failures. The latency shard
+  still has one worker and zero retries.
+
 ## Historical quality baseline (April 2026)
 
 - Python gate: `cd ai-service && PYTHONPATH=. python3 -m pytest tests/unit/ tests/contracts/ -x -q --timeout=120` passed with `33508 passed`, `8 skipped`, and `3 warnings`.
