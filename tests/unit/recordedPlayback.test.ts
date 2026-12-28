@@ -5,21 +5,24 @@ import {
   buildTestFixtureFromGameState,
   importScenarioFromFile,
 } from '../../src/client/sandbox/statePersistence';
-import { RecordingError } from '../../src/shared/replay/recordedActions';
+import { RecordingError, replayRecordedActions } from '../../src/shared/replay/recordedActions';
+import { hashGameState } from '../../src/shared/engine/core';
 import { reconstructStateAtMove } from '../../src/shared/engine/replayHelpers';
 import { serializeGameState } from '../../src/shared/engine/contracts/serialization';
 import type { BoardType, Move } from '../../src/shared/types/game';
 import { games, toRecord } from '../utils/differentialRecords';
 import { digest } from '../utils/pythonBoardDigest';
 
-function recording(boardType: BoardType) {
-  const game = games.find((g) => g.players === 2 && g.board === boardType)!;
+function recording(boardType: BoardType, playerCount: 2 | 3 | 4 = 2) {
+  const game = games.find((g) => g.players === playerCount && g.board === boardType);
+  if (!game) throw new Error(`Missing ${boardType} ${playerCount}p recording`);
   const record = toRecord(game);
+  if (record.winner == null) throw new Error('Expected a recorded winner');
   const state = serializeGameState({ ...reconstructStateAtMove(record, 0), gameStatus: 'active' });
   const scenario: LoadableScenario = {
     state,
     boardType,
-    playerCount: 2,
+    playerCount,
     source: 'custom',
     category: 'custom',
     name: 'Playback',
@@ -32,7 +35,7 @@ function recording(boardType: BoardType) {
       dbPath: 'fixture',
       totalMoves: game.moves.length,
       completed: true,
-      winner: record.winner!,
+      winner: record.winner,
       rows: game.moves.map((m, i) => ({
         moveNumber: i,
         phase: String(m.phase),
@@ -44,6 +47,72 @@ function recording(boardType: BoardType) {
   };
   return { scenario, game };
 }
+
+// These recordings ended when only one player had rings, before the
+// three-round rule. Playback must preserve the result saved at that time.
+it.each([
+  ['hex8', 3],
+  ['hexagonal', 3],
+  ['hexagonal', 4],
+  ['square19', 4],
+] as const)('keeps the older %s %ip win in the last frame and history', (board, players) => {
+  const { scenario, game } = recording(board, players);
+  const playback = prepareRecordedPlayback(scenario);
+  if (!playback) throw new Error('Expected a recorded timeline');
+  const { snapshots, final } = playback;
+  expect(
+    snapshots.map((s) => [
+      s.currentPlayer,
+      s.currentPhase,
+      s.gameStatus,
+      s.winner ?? null,
+      digest(s),
+    ])
+  ).toEqual(game.states);
+  expect(final).toBe(snapshots.at(-1));
+  expect(final.history.at(-1)).toMatchObject({
+    statusAfter: 'completed',
+    phaseAfter: 'game_over',
+    stateHashAfter: hashGameState(final),
+  });
+});
+
+it('restores only a confirmed last-player ending, including a snapshot with no actions', () => {
+  const { scenario } = recording('hex8', 3);
+  const meta = scenario.selfPlayMeta;
+  if (!meta?.moves) throw new Error('Expected a recorded move list');
+  const record = {
+    boardType: scenario.boardType,
+    numPlayers: scenario.playerCount,
+    initialState: scenario.state,
+    moves: meta.moves,
+    totalMoves: meta.totalMoves,
+    completed: true,
+    winner: meta.winner,
+  };
+  const visit = jest.fn();
+  const result = replayRecordedActions(record, record.totalMoves, visit);
+  expect(visit).toHaveBeenCalledTimes(record.totalMoves);
+  expect(visit.mock.calls.at(-1)?.[2]).toBe(result);
+  expect(result.gameStatus).toBe('completed');
+  expect(replayRecordedActions(record, record.totalMoves - 1).gameStatus).toBe('active');
+  expect(() => replayRecordedActions({ ...record, winner: 2 })).toThrow(RecordingError);
+
+  const active = replayRecordedActions({ ...record, completed: false, winner: null });
+  expect(active.gameStatus).toBe('active');
+  const snapshot = {
+    ...record,
+    initialState: serializeGameState(active),
+    moves: [],
+    totalMoves: 0,
+  };
+  visit.mockClear();
+  expect(replayRecordedActions(snapshot, 0, visit)).toMatchObject({
+    gameStatus: 'completed',
+    winner: record.winner,
+  });
+  expect(visit).not.toHaveBeenCalled();
+});
 
 it.each(['square8', 'hex8'] as const)(
   'preserves every %s recorded position and both forced eliminations',
