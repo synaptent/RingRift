@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { GuestReplays } from '../../../src/client/components/GuestReplays';
 import {
   listGuestGames,
@@ -62,6 +62,61 @@ describe('guest replay listing', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it.each([1, 0])(
+    'rechecks the newest page after an older page disappears (remaining games = %i)',
+    async (count) => {
+      list
+        .mockResolvedValueOnce(Array.from({ length: 9 }, (_, i) => ({ ...saved, id: String(i) })))
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce(count ? [saved] : []);
+      open();
+      const older = await screen.findByRole('button', { name: 'Older' });
+      await act(async () => {
+        fireEvent.click(older);
+      });
+      expect(screen.queryAllByRole('listitem')).toHaveLength(count);
+      expect(screen.queryByRole('button', { name: 'Newer' })).toBeNull();
+      expect(list.mock.calls).toEqual([
+        [0, 9],
+        [8, 9],
+        [0, 9],
+      ]);
+      expect(review).not.toHaveBeenCalled();
+      if (count) {
+        fireEvent.click(within(screen.getByRole('listitem')).getByRole('button'));
+        await screen.findByRole('alert');
+        expect(review).toHaveBeenCalledWith(saved.id);
+      } else {
+        expect(screen.getByRole('status')).toHaveTextContent(
+          /^No (guest games saved|saved games)/i
+        );
+      }
+    }
+  );
+
+  it('ignores an empty older page that arrives after returning to the middle page', async () => {
+    const full = Array.from({ length: 9 }, (_, i) => ({ ...saved, id: String(i) }));
+    let finish!: (rows: GuestGameSummary[]) => void;
+    list
+      .mockResolvedValueOnce(full)
+      .mockResolvedValueOnce(full)
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        })
+      )
+      .mockResolvedValueOnce([saved]);
+    open();
+    fireEvent.click(await screen.findByRole('button', { name: 'Older' }));
+    await screen.findByRole('list');
+    fireEvent.click(screen.getByRole('button', { name: 'Older' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Newer' }));
+    await screen.findByRole('listitem');
+    await act(async () => finish([]));
+    expect(screen.getByRole('button', { name: 'Newer' })).toBeEnabled();
+    expect(list.mock.calls.map(([offset]) => offset)).toEqual([0, 8, 16, 8]);
   });
 
   it('retries a failed older page without making the player start over', async () => {
