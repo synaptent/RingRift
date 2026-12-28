@@ -555,6 +555,11 @@ export function adaptHistoryToGameRecord(
     opponentSeats.add(seat);
     players[seat - 1] = { ...ai };
   }
+  // replayHelpers follows a replacement by identity across seat swaps.
+  // Include the IDs it supplies for unnamed seats so only one opponent changes.
+  const replayIdentities = new Set(players.map((p) => p.id ?? `player${p.playerNumber}`));
+  if (replayIdentities.size !== numPlayers) throw new Error('Duplicate replay player identity.');
+
   const moveRecords: MoveRecord[] = [];
   const movesForDisplay: Move[] = [];
   let swapped = false;

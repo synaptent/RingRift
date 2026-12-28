@@ -1,3 +1,5 @@
+import { replayOpponents } from '../../../src/server/services/replayMetadata';
+import { reconstructStateAtMove } from '../../../src/shared/engine/replayHelpers';
 import { adaptHistoryToGameRecord } from '../../../src/client/services/ReplayService';
 import type { GameHistoryResponse, GameDetailsResponse } from '../../../src/client/services/api';
 
@@ -48,6 +50,76 @@ describe('ReplayService adaptHistoryToGameRecord – outcome mapping', () => {
       );
     }
   );
+
+  describe('opponent identity during a local substitution', () => {
+    const details = createDetails({
+      maxPlayers: 3,
+      moveCount: 1,
+      players: [{ id: 'p1', username: 'P1', rating: 1200 }],
+    });
+    const playerId = `ai-${details.id}-2`;
+    const opponents = replayOpponents(
+      {
+        id: details.id,
+        maxPlayers: details.maxPlayers,
+        gameState: {
+          aiOpponents: { count: 2, difficulty: [8, 8] },
+          _localOpponents: [playerId],
+          _opponentChanges: [{ playerId, afterMove: 1 }],
+        },
+      },
+      1
+    );
+    const history = createHistory({
+      totalMoves: 1,
+      moves: [
+        {
+          moveNumber: 1,
+          playerId: 'p1',
+          playerName: 'P1',
+          moveType: 'place_ring',
+          moveData: { type: 'place_ring', player: 1, to: { x: 2, y: 3 }, placementCount: 1 },
+          timestamp: details.createdAt,
+        },
+      ],
+    });
+    const adapt = (aiPlayers: NonNullable<GameHistoryResponse['aiPlayers']>) =>
+      adaptHistoryToGameRecord({ ...history, aiPlayers }, details).record;
+    it('changes only the selected bot when both start at the same level without IDs', () => {
+      const record = adapt(opponents);
+      const names = (step: number) =>
+        reconstructStateAtMove(record, step).players.map((p) => p.username);
+      expect(names(0)).toEqual(['P1', 'AI (Level 8)', 'AI (Level 8)']);
+      expect(names(1)).toEqual(['P1', 'Local AI (weaker)', 'AI (Level 8)']);
+    });
+
+    it('allows identical display names on distinct player IDs', () => {
+      const record = adapt(
+        opponents.map((p) => ({
+          ...p,
+          id: 'bot-' + p.playerNumber,
+          username: 'AI (Level 8)',
+        }))
+      );
+      expect(reconstructStateAtMove(record, 1).players.map((p) => p.username)).toEqual([
+        'P1',
+        'Local AI (weaker)',
+        'AI (Level 8)',
+      ]);
+    });
+
+    it.each([
+      ['an explicit bot ID', 'bot', 'bot'],
+      ['a generated bot ID', 'player3', undefined],
+      ['a human ID', 'p1', undefined],
+    ] as const)('rejects a collision with %s', (_description, id, otherId) => {
+      const ambiguous = [
+        { ...opponents[0], id },
+        { ...opponents[1], ...(otherId && { id: otherId }) },
+      ];
+      expect(() => adapt(ambiguous)).toThrow(/duplicate replay/i);
+    });
+  });
 
   it('retains local identity and rejects a substitution attributed to a human seat', () => {
     const ai = {
