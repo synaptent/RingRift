@@ -1,6 +1,11 @@
-import { boardPoints, sameTerritory, territoryBySeat } from '../../src/client/utils/boardScores';
+import {
+  boardPoints,
+  samePlaybackOwners,
+  sameTerritory,
+  territoryBySeat,
+} from '../../src/client/utils/boardScores';
 import { toHUDViewModel } from '../../src/client/adapters/gameViewModels';
-import { createTestGameState, createTestMove } from '../utils/fixtures';
+import { addMarker, createTestGameState, createTestMove } from '../utils/fixtures';
 
 function position(points?: number[], moved = true) {
   return Object.assign(createTestGameState({ numPlayers: 2, gameStatus: 'active' }), {
@@ -83,4 +88,37 @@ describe('territory shared by the player panels and playback', () => {
     expect(territoryBySeat(b).size).toBe(0);
     expect(b.players[0].territorySpaces).toBe(9);
   });
+});
+
+describe('matching the recorded position after playing through a bundle', () => {
+  it('matches by seat and ignores the roster order, clocks and cached territory', () => {
+    const a = fourSeats();
+    const b = fourSeats();
+    b.players.reverse();
+    b.players[0].timeRemaining = 1;
+    b.players[0].territorySpaces = 3;
+    expect(samePlaybackOwners(a, b)).toBe(true);
+  });
+
+  it('checks the seat that earned each elimination, including a fourth seat', () => {
+    const changed = fourSeats();
+    changed.players[3].eliminatedRings--;
+    changed.players[2].eliminatedRings++;
+    expect(samePlaybackOwners(fourSeats(), changed)).toBe(false);
+  });
+
+  it('checks the marker drawn on a hex even when the marker count is unchanged', () => {
+    const changed = fourSeats();
+    addMarker(changed.board, { x: 0, y: 1, z: -1 }, 2);
+    expect(samePlaybackOwners(fourSeats(), changed)).toBe(false);
+    addMarker(changed.board, { x: 0, y: 1, z: -1 }, 3, 'collapsed');
+    expect(samePlaybackOwners(fourSeats(), changed)).toBe(false);
+  });
+
+  function fourSeats() {
+    const state = createTestGameState({ numPlayers: 4, boardType: 'hex8' });
+    addMarker(state.board, { x: 0, y: 1, z: -1 }, 3);
+    state.players[3].eliminatedRings = 2;
+    return state;
+  }
 });

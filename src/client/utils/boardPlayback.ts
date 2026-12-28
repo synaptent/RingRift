@@ -13,7 +13,7 @@ import { processTurn } from '../../shared/engine/orchestration/turnOrchestrator'
 import { moveMatchKey } from '../../shared/engine/serviceMove';
 import type { MoveAnimationData } from '../components/BoardView';
 import { usesMultiplierScoring } from '../../shared/engine/multiplierScoring';
-import { boardPoints, sameTerritory } from './boardScores';
+import { boardPoints, samePlaybackOwners, sameTerritory } from './boardScores';
 import { positionlessMoveLabel } from './moveTypeLabels';
 
 /** Spaces a player is taking, in the order they fill. */
@@ -571,7 +571,9 @@ function stepsBetween(
     } catch {
       return null;
     }
-    if (!looksLike(state, after)) return null;
+    // Only verify individual owners on replay. A correction at the same
+    // move number is not evidence of an unrecorded recovery slide.
+    if (!looksLike(state, after) || !samePlaybackOwners(state, after)) return null;
     if (!usesMultiplierScoring(from) || boardPoints(from)) return steps;
     // processTurn can rebuild the moves from a partial snapshot, but it
     // starts missing totals at zero. Only the next actual update knows them.

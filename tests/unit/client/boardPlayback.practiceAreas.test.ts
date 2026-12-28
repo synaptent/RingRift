@@ -8,6 +8,11 @@ import {
 } from '../../../src/client/utils/boardPlayback';
 import type { GameState, Move } from '../../../src/shared/types/game';
 import {
+  deserializeGameState,
+  serializeGameState,
+} from '../../../src/shared/engine/contracts/serialization';
+import {
+  addMarker,
   addStack,
   createTestBoard,
   createTestGameState,
@@ -92,6 +97,75 @@ describe('several claims in one computer turn', () => {
       false
     );
     expect(playing.steps.at(-1)?.state.board.collapsedSpaces).toEqual(end.board.collapsedSpaces);
+  });
+
+  it.each(['owner', 'cell'])(
+    'does not invent a marker with another %s during catch-up',
+    (change) => {
+      const { start, end } = recording(2);
+      for (const state of mockStates.values()) addMarker(state.board, { x: 4, y: 4 }, 1);
+      if (change === 'owner') addMarker(end.board, { x: 4, y: 4 }, 2);
+      else addMarker(end.board, { x: 4, y: 5 }, 1);
+
+      const playing = receive(receive(IDLE, start, false, practice), end, false, practice);
+      const owners = playing.steps.map(({ state }) => state.board.markers.get('4,4')?.player);
+      expect(owners).not.toContain(1);
+      expect(playing.steps.at(-1)?.state.board.markers).toEqual(end.board.markers);
+    }
+  );
+
+  it('sends the departing rings to the credited seat even when the combined score matches', () => {
+    const { start, end } = recording(2);
+    end.players[0].eliminatedRings = 0;
+    end.players[1].eliminatedRings = 2;
+    const playing = receive(receive(IDLE, start, false, practice), end, false, practice);
+    const rings = playing.steps.flatMap((step) => step.leaving?.rings ?? []);
+    expect(rings.map((ring) => ring.creditedTo)).toEqual([2, 2]);
+    expect(playing.steps.map((step) => step.state.players[0].eliminatedRings)).not.toContain(1);
+  });
+
+  it('retains both claims when the same seats and markers arrive in a different order', () => {
+    const { start, end } = recording(2);
+    for (const state of mockStates.values()) {
+      addMarker(state.board, { x: 4, y: 4 }, 1);
+      addMarker(state.board, { x: 5, y: 5 }, 2);
+    }
+    addMarker(end.board, { x: 5, y: 5 }, 2);
+    addMarker(end.board, { x: 4, y: 4 }, 1);
+    end.players.reverse();
+    // Restore the owners but keep the moves used as keys by the turn double.
+    const { board, players } = deserializeGameState(serializeGameState(end));
+    const playing = receive(
+      receive(IDLE, start, false, practice),
+      { ...end, board, players },
+      false,
+      practice
+    );
+    expect(playing.steps.flatMap(({ claim }) => (claim ? [claim.cells.length] : []))).toEqual([
+      14, 5,
+    ]);
+  });
+
+  it('settles on the recorded board and credits after a correction with reduced motion', () => {
+    const { start, end } = recording(2);
+    end.players[0].eliminatedRings = 0;
+    end.players[1].eliminatedRings = 2;
+    const reduced = { ...practice, motion: false };
+    const playing = receive(receive(IDLE, start, false, reduced), end, false, reduced);
+    expect(playing.steps.map((step) => step.state.players[0].eliminatedRings)).not.toContain(1);
+    expect(playing.steps.at(-1)?.state).toBe(end);
+  });
+
+  it('does not animate a marker correction as a recovery before a question', () => {
+    const snapshot = () =>
+      createTestGameState({ currentPlayer: 1, currentPhase: 'territory_processing' });
+    const before = snapshot();
+    const after = snapshot();
+    addMarker(before.board, { x: 0, y: 0 }, 1);
+    addMarker(after.board, { x: 7, y: 7 }, 1);
+    const playback = receive(receive(IDLE, before, false, watching), after, false, watching);
+    expect(playback.steps.some((step) => step.slide)).toBe(false);
+    expect(playback.latest).toBe(after);
   });
 
   it('lets the player follow each payment, with time to see all 14 cells fill', () => {

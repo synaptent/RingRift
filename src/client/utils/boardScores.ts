@@ -67,3 +67,21 @@ export function sameTerritory(a: GameState, b: GameState): boolean {
   }
   return true;
 }
+
+// Equal counts can hide a marker on a different cell or a ring paid to
+// the wrong seat. Check ownership before showing a reconstructed turn.
+export function samePlaybackOwners(a: GameState, b: GameState): boolean {
+  const left = a.board;
+  const right = b.board;
+  if (left.markers.size !== right.markers.size || a.players.length !== b.players.length)
+    return false;
+  for (const [key, marker] of left.markers) {
+    const other = right.markers.get(key);
+    if (!other || other.player !== marker.player || other.type !== marker.type) return false;
+  }
+  for (const seat of a.players) {
+    const other = b.players.find((p) => p.playerNumber === seat.playerNumber);
+    if (!other || (other.eliminatedRings ?? 0) !== (seat.eliminatedRings ?? 0)) return false;
+  }
+  return true;
+}
