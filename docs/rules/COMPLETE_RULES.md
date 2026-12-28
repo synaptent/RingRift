@@ -299,7 +299,7 @@ The game's rich strategic depth, tension and drama emerge from the interplay bet
 | ------------------------ | ----------------------------------------------- | ----------------------------------------------- | ----------------------------------------------- | ----------------------------------------------- |
 | Board Size               | 361 spaces (19×19)                              | 64 spaces (8×8)                                 | 61 spaces (radius 4)                            | 469 spaces (13 per side)                        |
 | Rings per Player         | 72 rings                                        | 24 (2p), 18 (3–4p) rings                        | 24 (2p), 18 (3–4p) rings                        | 96 rings                                        |
-| Points that Win          | 144 (2p), 192 (3p), 240 (4p)                    | 48 (2p), 48 (3p), 60 (4p)                       | 56 (2p), 56 (3p), 70 (4p)                       | 384 (2p), 512 (3p), 640 (4p)                    |
+| Points that Win          | 144 (2p), 192 (3p), 240 (4p)                    | 48 (2p), 30 (3p), 30 (4p)                       | 56 (2p), 30 (3p), 30 (4p)                       | 384 (2p), 512 (3p), 640 (4p)                    |
 | Classic: Rings that Win  | 72 (2p), 96 (3p), 120 (4p)                      | 18 (2p), 24 (3p), 30 (4p)                       | 18 (2p), 24 (3p), 30 (4p)                       | 96 (2p), 128 (3p), 160 (4p)                     |
 | Movement Adjacency       | Moore (8-direction)                             | Moore (8-direction)                             | Hexagonal (6-direction)                         | Hexagonal (6-direction)                         |
 | Line Formation Adjacency | Moore (8-direction)                             | Moore (8-direction)                             | Hexagonal (6-direction)                         | Hexagonal (6-direction)                         |
@@ -1497,8 +1497,8 @@ RingRift offers three distinct paths to victory, with clear resolution mechanics
 
 | Board     | 2 players | 3 players | 4 players |
 | --------- | --------: | --------: | --------: |
-| 8×8       |        48 |        48 |        60 |
-| Hex8      |        56 |        56 |        70 |
+| 8×8       |        48 |        30 |        30 |
+| Hex8      |        56 |        30 |        30 |
 | 19×19     |       144 |       192 |       240 |
 | Hexagonal |       384 |       512 |       640 |
 
@@ -2167,9 +2167,9 @@ A19: Yes, RingRift can be played with 2, 3, or 4 players, though 3 players is th
 
 • 2 Players: The game retains most core mechanics but loses some of the alliance dynamics. Each player uses 72 rings in the 19×19 version and 24 rings in the 8×8/hex8 version. The points target is 144 for 19×19, 48 for 8×8 and 56 for hex8.
 
-• 3 Players: This is the preferred player count, using 72 rings per player in the 19×19 version (18 in the 8×8/hex8 version). The points target is 192 for 19×19, 48 for 8×8 and 56 for hex8.
+• 3 Players: This is the preferred player count, using 72 rings per player in the 19×19 version (18 in the 8×8/hex8 version). The points target is 192 for 19×19 and 30 for 8×8 and hex8.
 
-• 4 Players: The 19×19 version can accommodate 4 players, each using 72 rings (288 total). The points target is 240 for 19×19, 60 for 8×8 and 70 for hex8. Four-player games create the richest alliance dynamics and strategic depth, but with longer playtimes.
+• 4 Players: The 19×19 version can accommodate 4 players, each using 72 rings (288 total). The points target is 240 for 19×19 and 30 for 8×8 and hex8. Four-player games create the richest alliance dynamics and strategic depth, but with longer playtimes.
 
 Regardless of player count, the core mechanics remain the same, and victory can also be achieved through territory control (meeting the dual-condition rule in Section 13.2) or by Last Player Standing (Section 13.3).
 
@@ -2183,7 +2183,7 @@ Both square versions use this dual adjacency system (Moore for movement/lines, V
 
 #### Q21: How are victory thresholds determined with variable player counts?
 
-A21: The points targets are in the table of Section 13.1. With three players the target is 4/3, and with four players 5/3, of the board's base value; on 8×8 and hex8 that base is lower than the two-player target because three or four players start with 18 rings. In a classic game the threshold of eliminated rings varies by player count using the formula: `round((2/3) × ringsPerPlayer + (1/3) × opponentsCombinedStartingRings)`. This means:
+A21: The points targets are in the table of Section 13.1. On 8×8 and hex8 three and four players need 30: they start with 18 rings each, and fewer spaces win by territory. On the large boards the target grows with the players for now (untested). In a classic game the threshold of eliminated rings varies by player count using the formula: `round((2/3) × ringsPerPlayer + (1/3) × opponentsCombinedStartingRings)`. This means:
 
 • **8×8 / hex8 (18 rings/player):** 18 (2p), 24 (3p), 30 (4p) rings
 • **19×19 (72 rings/player):** 72 (2p), 96 (3p), 120 (4p) rings
@@ -2233,7 +2233,7 @@ Note that by definition, any stack you control must have at least one ring of yo
 | ------------------------ | ----------------------------------------------- | ----------------------------------------------- | ----------------------------------------------- | ----------------------------------------------- |
 | Board Size               | 361 spaces (19×19)                              | 64 spaces (8×8)                                 | 61 spaces (radius 4)                            | 469 spaces (13 per side)                        |
 | Rings per Player         | 72 rings                                        | 24 (2p), 18 (3–4p) rings                        | 24 (2p), 18 (3–4p) rings                        | 96 rings                                        |
-| Points that Win          | 144 (2p), 192 (3p), 240 (4p)                    | 48 (2p), 48 (3p), 60 (4p)                       | 56 (2p), 56 (3p), 70 (4p)                       | 384 (2p), 512 (3p), 640 (4p)                    |
+| Points that Win          | 144 (2p), 192 (3p), 240 (4p)                    | 48 (2p), 30 (3p), 30 (4p)                       | 56 (2p), 30 (3p), 30 (4p)                       | 384 (2p), 512 (3p), 640 (4p)                    |
 | Classic: Rings that Win  | 72 (2p), 96 (3p), 120 (4p)                      | 18 (2p), 24 (3p), 30 (4p)                       | 18 (2p), 24 (3p), 30 (4p)                       | 96 (2p), 128 (3p), 160 (4p)                     |
 | Movement Adjacency       | Moore (8-direction)                             | Moore (8-direction)                             | Hexagonal (6-direction)                         | Hexagonal (6-direction)                         |
 | Line Formation Adjacency | Moore (8-direction)                             | Moore (8-direction)                             | Hexagonal (6-direction)                         | Hexagonal (6-direction)                         |
@@ -2273,7 +2273,7 @@ Note that by definition, any stack you control must have at least one ring of yo
     • The landing rule after passing markers during non-capture moves is consistent across all versions. You are not required to stop at the first valid space after markers.
 3.  Rings & Counts
     • Each player has 24 rings of their own color with 2 players and 18 with 3 or 4 (instead of 72). These are their entire personal ring supply; this yields 48 total rings for 2 players, or 54 for 3 players.
-    • The points target is 48 (2p), 48 (3p) or 60 (4p). In a classic game everyone has 18 rings and the ring Elimination victory threshold is: round((2/3) × ringsPerPlayer + (1/3) × opponentsCombinedStartingRings). For 8×8 this is 18 (2p), 24 (3p), or 30 (4p) rings.
+    • The points target is 48 (2p) or 30 (3p and 4p). In a classic game everyone has 18 rings and the ring Elimination victory threshold is: round((2/3) × ringsPerPlayer + (1/3) × opponentsCombinedStartingRings). For 8×8 this is 18 (2p), 24 (3p), or 30 (4p) rings.
 4.  Line and Territory Formation
     • Lines of **3+** markers trigger line processing in 3–4 player games; in 2-player games, **4+** markers are required. Lines can be formed in both orthogonal and diagonal directions (Moore neighborhood).
     • Territory disconnection uses **Von Neumann neighborhood (4-direction)** adjacency, consistent with the 19×19 version.
@@ -2337,7 +2337,7 @@ Turn Flow Summary:
 
 ### 16.6 Winning Conditions (8×8)
 
-1.  Points Victory: Once a player's points reach 48/48/60 for 2/3/4 players, they win at the end of that turn (Section 13.1). In a classic game the same holds for 18/24/30 eliminated rings (RR-CANON-R061).
+1.  Points Victory: Once a player's points reach 48/30/30 for 2/3/4 players, they win at the end of that turn (Section 13.1). In a classic game the same holds for 18/24/30 eliminated rings (RR-CANON-R061).
 2.  Territory Victory: At the end of a turn you hold at least 33/22/17 collapsed spaces (2/3/4 players on 8×8) and more than all opponents combined (Section 13.2).
 3.  Last Player Standing: If you satisfy the Last Player Standing condition from Section 13.3 (for three consecutive full rounds you are the only player with a real action available), then you win by Last Player Standing.
 4.  Stalemate: If no player can act at all, not even by forced elimination, compare collapsed spaces (then ring Elimination totals, then markers, then which tied player most recently completed a turn action) to pick a winner.

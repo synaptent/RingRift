@@ -13,15 +13,16 @@
 | `square8`, 2                        |    24 |              48 | keep a stack       | decided                 |
 | `square8`, 2, joined sides          |    24 |              36 | keep a stack       | decided, see below      |
 | `square8`, 2, joined sides, corners |    24 |              60 | keep a stack       | decided, see below      |
-| `square8`, 3 / 4                    |    18 |         48 / 60 | keep a stack       | target provisional      |
+| `square8`, 3 / 4                    |    18 |         30 / 30 | keep a stack       | target provisional      |
 | `square19`, 2 / 3 / 4               |    72 | 144 / 192 / 240 | keep a stack       | target provisional      |
 | `hex8`, 2                           |    24 |              56 | last stack may pay | claim rule open         |
-| `hex8`, 3 / 4                       |    18 |         56 / 70 | last stack may pay | claim rule, target open |
+| `hex8`, 3 / 4                       |    18 |         30 / 30 | last stack may pay | claim rule, target open |
 | `hexagonal`, 2 / 3 / 4              |    96 | 384 / 512 / 640 | last stack may pay | claim rule, target open |
 
 Joined edges: the claim rule is decided, and the targets come from the study games of December 2026.
-Provisional means: set by proportion from the boards that were studied, not tested on this board with this
-number of players. `src/shared/engine/standardRules.ts` is the source of the table.
+Provisional means: not tested enough on this board with this number of players. 192/240 and 512/640 are set by proportion
+and were not tested. 30 for three and four players on the small boards comes from a first test, see
+[below](#three-and-four-players). `src/shared/engine/standardRules.ts` is the source of the table.
 
 ## A game keeps its rules
 
@@ -127,6 +128,23 @@ for three different groups. 45 is the tested fallback.
 | Points and eliminated rings           | Kept apart. `players[].eliminatedRings` stays the true number of rings; points are in `turnPoints`.                      |
 
 `scoreOfTurn(state)` gives the rings, stacks and points of the turn so far, for a preview.
+
+## Three and four players
+
+With more players everyone starts with fewer rings, and fewer spaces win by territory (22 of 64 with three players, 17 with
+four). So the points target has to fall, not grow. A weak computer player that picks the best of 24 random turns, on the shared
+rules, 28 December 2026 (endings by territory / points / other):
+
+| Board, players | First proposal    | 30 points   |
+| -------------- | ----------------- | ----------- |
+| `square8`, 3   | to 48: 43 / 1 / 0 | 17 / 20 / 0 |
+| `square8`, 4   | to 60: 40 / 1 / 0 | 17 / 15 / 0 |
+| `hex8`, 3      | to 56: 7 / 3 / 0  | 8 / 8 / 0   |
+| `hex8`, 4      | to 70: 11 / 1 / 0 | 6 / 5 / 1   |
+
+About a third of the `square8` games used a version that values points three times as much as territory. Games still going when
+a test's time ran out are not counted. This only shows that the first proposal made points meaningless. Strong players have
+not been tested, and with two players they need higher targets than weak ones, so 30 may still have to change.
 
 ## The limit on claims
 

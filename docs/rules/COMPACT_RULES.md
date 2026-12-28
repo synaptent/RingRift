@@ -474,7 +474,7 @@ The game ends immediately if **any** of these is true after a full turn (includi
 
 **Standard games (RR-CANON-R063, R170).** When `P`'s turn is over, `P` scores the rings credited to `P` in that turn × the stacks `P` controls then. No stack and forced elimination score 0. If `P`'s points ≥ `pointsTarget`, `P` wins.
 
-- Targets for 2 / 3 / 4 players: square8 48 / 48 / 60, square19 144 / 192 / 240, hex8 56 / 56 / 70, hexagonal 384 / 512 / 640. All but the first are provisional.
+- Targets for 2 / 3 / 4 players: square8 48 / 30 / 30, square19 144 / 192 / 240, hex8 56 / 30 / 30, hexagonal 384 / 512 / 640. All but the first are provisional.
 
 **Classic games** (without `rulesOptions.scoring`). For player `P`:
 

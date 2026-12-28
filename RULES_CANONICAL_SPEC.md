@@ -265,7 +265,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
     | `hex8`                                                                   |    24 |     56 | last stack may pay     | provisional   |
     | `hexagonal`                                                              |    96 |    384 | last stack may pay     | provisional   |
 
-  - With more players the target grows in the proportion of RR-CANON-R061: `round(base × (2/3 + 1/3 × (numPlayers - 1)))`, from a base of 36 on `square8`, 42 on `hex8`, 144 on `square19` and 384 on `hexagonal`. That gives 48/60, 56/70, 192/240 and 512/640 for three/four players. These are provisional.
+  - With three or four players the target is 30 on `square8` and `hex8` (18 rings each), 192/240 on `square19` and 512/640 on `hexagonal`. These are provisional: the small boards were tested with weak computer players only, the large boards not at all.
   - The table's source is `src/shared/engine/standardRules.ts`. A game keeps the numbers it was started with.
   - References: [`docs/rules/STANDARD_RULES.md`](docs/rules/STANDARD_RULES.md); [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §7.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §13.1.
 

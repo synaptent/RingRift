@@ -327,16 +327,36 @@ describe('a player who leaves on their own turn', () => {
 describe('the rules of a new game', () => {
   const boards = ['square8', 'square19', 'hex8', 'hexagonal'] as const;
 
-  it('score points on every board, with a target that grows with the players', () => {
-    for (const board of boards) {
-      const targets = [2, 3, 4].map((players) => {
+  it('score points on every board, with these rings and targets for 2, 3 and 4 players', () => {
+    const table = boards.map((board) =>
+      [2, 3, 4].map((players) => {
         const rules = rulesForNewGame(board, players);
         expect(rules.scoring).toBe('multiplier');
-        return (rules.pointsTarget ?? 0) / (rules.ringsPerPlayer ?? NaN);
-      });
-      expect(targets[1]).toBeGreaterThan(targets[0]);
-      expect(targets[2]).toBeGreaterThan(targets[1]);
-    }
+        return [rules.ringsPerPlayer, rules.pointsTarget];
+      })
+    );
+    expect(Object.fromEntries(boards.map((board, i) => [board, table[i]]))).toEqual({
+      square8: [
+        [24, 48],
+        [18, 30],
+        [18, 30],
+      ],
+      square19: [
+        [72, 144],
+        [72, 192],
+        [72, 240],
+      ],
+      hex8: [
+        [24, 56],
+        [18, 30],
+        [18, 30],
+      ],
+      hexagonal: [
+        [96, 384],
+        [96, 512],
+        [96, 640],
+      ],
+    });
     expect(rulesForNewGame('square8', 2)).toEqual({
       swapRuleEnabled: false,
       ringsPerPlayer: 24,
@@ -347,7 +367,7 @@ describe('the rules of a new game', () => {
     expect(rulesForNewGame('square8', 4)).toMatchObject({
       departureProtocol: 'play-on-v1',
       ringsPerPlayer: 18,
-      pointsTarget: 60,
+      pointsTarget: 30,
     });
   });
 
