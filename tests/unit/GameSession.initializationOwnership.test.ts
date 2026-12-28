@@ -51,13 +51,17 @@ describe('publishing AI seats when a session is restored', () => {
     expect(manager.hasSession(id)).toBe(false);
     expect(globalAIEngine.getAllAIPlayerNumbers(id)).toEqual([]);
 
-    await manager.getOrCreateSession(id);
-    expect(globalAIEngine.getAllAIPlayerNumbers(id)).toEqual([2]);
-    expect(globalAIEngine.getAIConfig(2, id)).toMatchObject({
-      difficulty: 4,
-      mode: 'service',
-      personaId: 'defensive',
+    const session = await manager.getOrCreateSession(id);
+    const profile = { difficulty: 4, mode: 'service', personaId: 'defensive' };
+    expect(session.getGameState().players[1]).toMatchObject({
+      id: seat,
+      type: 'ai',
+      playerNumber: 2,
+      isReady: true,
+      aiProfile: profile,
     });
+    expect(globalAIEngine.getAllAIPlayerNumbers(id)).toEqual([2]);
+    expect(globalAIEngine.getAIConfig(2, id)).toMatchObject(profile);
   });
 
   it('does not overwrite or clear a registered seat on a failed restore', async () => {

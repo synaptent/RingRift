@@ -123,6 +123,63 @@ describe('Game lifecycle routes safety regressions', () => {
   });
 
   describe('POST /api/games (createGameRoute)', () => {
+    it.each([
+      { maxPlayers: 2, difficulty: [2], expected: 'active' },
+      { maxPlayers: 3, difficulty: [2, 4], expected: 'active' },
+      { maxPlayers: 4, difficulty: [2, 4], expected: 'waiting' },
+    ])('$maxPlayers seats: $expected', async ({ maxPlayers, difficulty, expected }) => {
+      const ws = { notifyLobbyPlayers: jest.fn(), broadcastLobbyEvent: jest.fn() };
+      mockGameCreate.mockImplementationOnce(async ({ data }) => ({ ...data, id: mockGameId }));
+      const aiOpponents = { count: difficulty.length, difficulty, mode: 'service' };
+      const res = await request(buildApp(ws))
+        .post('/api/games')
+        .send({ ...validCreatePayload, maxPlayers, aiOpponents });
+
+      expect(res.status).toBe(201);
+      expect(res.body.data.game).toMatchObject({
+        status: expected,
+        player1Id: mockUserId,
+        gameState: { aiOpponents },
+      });
+      const saved = mockGameCreate.mock.calls[0][0].data;
+      if (expected === 'active') {
+        expect(saved.startedAt).toBeInstanceOf(Date);
+        expect(res.body.message).toBe('Game created and started with AI opponents');
+        expect(ws.notifyLobbyPlayers).toHaveBeenCalledWith([mockUserId]);
+        expect(ws.broadcastLobbyEvent).not.toHaveBeenCalled();
+      } else {
+        expect(saved).not.toHaveProperty('startedAt');
+        expect(res.body.message).toBe('Game created successfully');
+        expect(ws.broadcastLobbyEvent).toHaveBeenCalledWith(
+          'lobby:game_created',
+          expect.objectContaining({ id: mockGameId, status: 'waiting' })
+        );
+      }
+    });
+
+    it.each([
+      { maxPlayers: 2, isRated: false, difficulty: [2, 4], reason: 'Too many AI seats' },
+      { maxPlayers: 3, isRated: true, difficulty: [2, 4], reason: 'AI games cannot be rated' },
+      {
+        maxPlayers: 3,
+        isRated: false,
+        difficulty: [2],
+        reason: 'Must provide difficulty for each AI opponent',
+      },
+    ])('rejects $reason before writing', async ({ maxPlayers, isRated, difficulty, reason }) => {
+      const res = await request(buildApp())
+        .post('/api/games')
+        .send({
+          ...validCreatePayload,
+          maxPlayers,
+          isRated,
+          aiOpponents: { count: 2, difficulty },
+        });
+      expect(res.status).toBe(400);
+      expect(res.body.error.message).toBe(reason);
+      expect(mockGameCreate).not.toHaveBeenCalled();
+    });
+
     it('answers 400 when asked for an AI type that cannot be played', async () => {
       const res = await request(buildApp(null, errorHandler))
         .post('/api/games')

@@ -1018,7 +1018,7 @@ router.get(
  *
  *       AI games:
  *       - Cannot be rated (isRated must be false)
- *       - Start immediately with AI opponents
+ *       - Start immediately only if the creator and AI opponents fill every seat
  *       - Must provide difficulty for each AI opponent
  *     tags: [Games]
  *     security:
