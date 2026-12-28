@@ -181,15 +181,51 @@ async function downloadArchive<T>(
   signal: AbortSignal
 ): Promise<ArchiveResult<T>> {
   const response = await fetch(apiPath(path), { signal });
-  if (response.ok) return response.json();
+  if (response.ok) {
+    const data: ArchiveResult<T> = await response.json();
+    if (data?.success === true) return data;
+    return typeof data?.error === 'string'
+      ? { success: false, error: data.error }
+      : { success: false };
+  }
   let error = `Failed to load ${label} (HTTP ${response.status})`;
   try {
     const data: Record<string, unknown> = await response.json();
-    if (data?.error) error = String(data.error);
+    if (typeof data?.error === 'string' && data.error) error = data.error;
   } catch {
     // Preserve the status message for non-JSON error bodies.
   }
   return { success: false, error };
+}
+
+// Check fields used to identify or display an entry in both responses.
+// The recording itself is checked separately when the player chooses Load.
+function readableDatabase(db: DatabaseInfo): boolean {
+  return (
+    typeof db?.path === 'string' &&
+    db.path.trim() !== '' &&
+    typeof db.name === 'string' &&
+    Number.isSafeInteger(db.gameCount) &&
+    db.gameCount >= 0
+  );
+}
+
+function readableGame(game: SelfPlayGameSummary): boolean {
+  return (
+    typeof game?.gameId === 'string' &&
+    game.gameId.trim() !== '' &&
+    typeof game.boardType === 'string' &&
+    Object.prototype.hasOwnProperty.call(BOARD_FILTER_LABELS, game.boardType) &&
+    [2, 3, 4].includes(game.numPlayers) &&
+    Number.isSafeInteger(game.totalMoves) &&
+    game.totalMoves >= 0 &&
+    (game.winner == null ||
+      (Number.isInteger(game.winner) && game.winner >= 1 && game.winner <= game.numPlayers)) &&
+    (game.source == null || typeof game.source === 'string') &&
+    (game.createdAt == null || typeof game.createdAt === 'string') &&
+    (game.completedAt == null || typeof game.completedAt === 'string') &&
+    (game.completed == null || typeof game.completed === 'boolean')
+  );
 }
 
 export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
@@ -197,13 +233,18 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
   onClose,
   onSelectGame,
 }) => {
-  const [databases, setDatabases] = useState<DatabaseInfo[]>([]);
+  const [catalog, setCatalog] = useState<DatabaseInfo[]>([]);
+  const databases = catalog.filter(readableDatabase);
   const [preferredDb, setPreferredDb] = useState<string | null>(null);
   const selectedDb = databases.find((db) => db.path === preferredDb)?.path ?? databases[0]?.path;
   const detailRequest = useRef<AbortController | null>(null);
   const [offset, setOffset] = useState(0);
   const [rows, setRows] = useState<SelfPlayGameSummary[]>([]);
-  const games = rows.slice(0, PAGE_SIZE);
+  // Offsets count server rows. Never pull the lookahead game onto the
+  // current page to fill a gap left by an unreadable entry.
+  const page = rows.slice(0, PAGE_SIZE);
+  const games = page.filter(readableGame);
+  const partialPage = games.length !== page.length;
   const hasMore = rows.length > PAGE_SIZE;
   const atOffsetLimit = offset + PAGE_SIZE > MAX_OFFSET;
   const [loading, setLoading] = useState(false);
@@ -223,7 +264,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
   // Load available databases
   useEffect(() => {
     if (!isOpen) {
-      setDatabases([]);
+      setCatalog([]);
       setOffset(0);
       setLoading(false);
       return;
@@ -241,10 +282,17 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
           signal
         );
         if (signal.aborted) return;
-        if (data.success) {
-          setDatabases(data.databases);
+        if (
+          data.success &&
+          Array.isArray(data.databases) &&
+          (!data.databases.length || data.databases.some(readableDatabase))
+        ) {
+          setCatalog(data.databases);
         } else {
-          setError({ message: data.error || 'Failed to load databases', retry: 'databases' });
+          setError({
+            message: (!data.success && data.error) || 'Failed to load databases',
+            retry: 'databases',
+          });
         }
       } catch (err) {
         if (signal.aborted) return;
@@ -288,10 +336,17 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
           signal
         );
         if (signal.aborted) return;
-        if (data.success) {
+        if (
+          data.success &&
+          Array.isArray(data.games) &&
+          (!data.games.length || data.games.length > PAGE_SIZE || data.games.some(readableGame))
+        ) {
           setRows(data.games);
         } else {
-          setError({ message: data.error || 'Failed to load games', retry: 'games' });
+          setError({
+            message: (!data.success && data.error) || 'Failed to load games',
+            retry: 'games',
+          });
         }
       } catch (err) {
         if (signal.aborted) return;
@@ -366,6 +421,41 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
           setError({ message: 'The recording does not match the selected game.', retry: game });
           return;
         }
+        if (!readableGame(detail)) {
+          setError({ message: 'Could not read the recording details.', retry: game });
+          return;
+        }
+
+        // A recording can advance between list and detail reads. It cannot
+        // lose actions or silently replace an already reported result.
+        const completion = recordedCompletion(game);
+        const updatedCompletion = recordedCompletion(detail);
+        if (
+          detail.totalMoves < game.totalMoves ||
+          (completion === true && updatedCompletion !== true) ||
+          (completion === null && updatedCompletion === false) ||
+          ((completion === true || game.winner != null) &&
+            (detail.totalMoves !== game.totalMoves || detail.winner !== game.winner))
+        ) {
+          setError({
+            message: 'The recording has changed. Retry to refresh the list.',
+            retry: 'games',
+          });
+          return;
+        }
+
+        // Legacy zero-action snapshots can omit the array. Check the suffix
+        // before closing the browser. The sandbox still verifies each move.
+        const detailMoves = detail.moves ?? [];
+        if (
+          !Array.isArray(detailMoves) ||
+          detailMoves.length !== detail.totalMoves ||
+          detailMoves.some((row) => typeof row?.move?.type !== 'string' || !row.move.type.trim())
+        ) {
+          setError({ message: 'This recording has missing or extra actions.', retry: game });
+          return;
+        }
+
         const rawState = detail.initialState;
         if (!rawState || typeof rawState !== 'object' || Array.isArray(rawState)) {
           setError({ message: 'This recording has no readable starting position.', retry: game });
@@ -400,15 +490,17 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
         // Convert to LoadableScenario format. We attach selfPlayMeta so hosts
         // can distinguish recorded self-play scenarios from other vectors and
         // optionally wire them into the ReplayPanel / history playback.
-        const detailMoves = Array.isArray(detail.moves) ? detail.moves : [];
         const scenario: LoadableScenario = {
           id: `selfplay-${detail.gameId}`,
           name: `${detail.source || 'Self-Play'} Game (${detail.boardType}, ${detail.numPlayers}P)`,
           description: `Recorded ${formatDate(detail.createdAt)}. ${detail.totalMoves} moves, ${formatDuration(detail.durationMs)}. ${detail.winner != null ? `Winner: P${detail.winner}` : winnerlessOutcome(detail)}`,
           category: 'custom',
-          tags: [detail.source || 'selfplay', detail.terminationReason || 'unknown'].filter(
-            Boolean
-          ),
+          tags: [
+            detail.source || 'selfplay',
+            typeof detail.terminationReason === 'string' && detail.terminationReason
+              ? detail.terminationReason
+              : 'unknown',
+          ],
           boardType: detail.boardType as BoardType,
           playerCount: detail.numPlayers,
           createdAt: detail.createdAt,
@@ -425,7 +517,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
               moveType,
             })),
             // With unknown completion require the strict terminal check.
-            completed: recordedCompletion(detail) !== false,
+            completed: updatedCompletion !== false,
             winner: detail.winner,
             moves: detailMoves.map((m) => normalizeRecordedMove(m.move)),
           },
@@ -509,7 +601,13 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
           disabled={databases.length === 0}
         >
           {databases.length === 0 ? (
-            <option value="">No databases found</option>
+            <option value="">
+              {loading
+                ? 'Loading databases...'
+                : error
+                  ? 'Database list unavailable'
+                  : 'No databases found'}
+            </option>
           ) : (
             databases.map((db) => (
               <option key={db.path} value={db.path}>
@@ -591,6 +689,15 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
         </div>
       </div>
 
+      {databases.length < catalog.length && (
+        <StatusBanner variant="warning">Some databases could not be displayed.</StatusBanner>
+      )}
+      {partialPage && (
+        <StatusBanner variant="warning">
+          Some games could not be displayed on this page.
+        </StatusBanner>
+      )}
+
       {/* Error Message */}
       {error && (
         <div className="mx-4 mt-3">
@@ -602,9 +709,16 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
                 <Button type="button" variant="secondary" size="sm" onClick={retryFailedRequest}>
                   Retry
                 </Button>
-                <Button type="button" variant="secondary" size="sm" onClick={() => setError(null)}>
-                  Dismiss
-                </Button>
+                {typeof error.retry !== 'string' && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setError(null)}
+                  >
+                    Dismiss
+                  </Button>
+                )}
               </>
             }
           >
@@ -613,7 +727,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
         </div>
       )}
 
-      {(offset > 0 || games.length === PAGE_SIZE) && (
+      {(offset > 0 || page.length === PAGE_SIZE) && (
         <nav
           aria-label="Recording pages"
           className="px-4 pt-3 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-400"
@@ -627,7 +741,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
           >
             Previous
           </Button>
-          {games.length > 0 && (
+          {!partialPage && games.length > 0 && (
             <span>
               {games.length === 1
                 ? `Showing game ${offset + 1}`
@@ -651,7 +765,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
       <div className="flex-1 overflow-y-auto p-4">
         {loading ? (
           <div className="text-center text-slate-400 py-8">Loading games...</div>
-        ) : games.length === 0 && error ? null : games.length === 0 ? (
+        ) : games.length === 0 && (error || partialPage) ? null : games.length === 0 ? (
           <div className="text-center text-slate-400 py-8">
             {offset > 0
               ? 'No more games on this page.'
@@ -661,7 +775,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
           </div>
         ) : (
           <div className="space-y-2">
-            {offset === 0 && games.length < PAGE_SIZE && (
+            {offset === 0 && page.length < PAGE_SIZE && (
               <div className="text-sm text-slate-400 mb-3">
                 Showing {games.length} game{games.length !== 1 ? 's' : ''}
               </div>
