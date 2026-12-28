@@ -105,6 +105,29 @@ def test_empty_selection_does_not_expand_to_the_entire_database(monkeypatch, gam
     assert not compare
 
 
+@pytest.mark.parametrize("invalid", [" game-1 ", "", " ", None, 7, False, [], {}])
+def test_invalid_json_id_cannot_hide_behind_a_valid_selection(monkeypatch, games, compare, invalid):
+    path = games.with_name("ids.json")
+    path.write_text(json.dumps({"game_ids": ["game-1", invalid]}))
+    assert invoke(monkeypatch, games, "--include-game-ids-file", str(path)) == (2, None)
+    assert not compare
+
+
+@pytest.mark.parametrize("invalid", [" game-1", "game-1 ", ""])
+def test_repeated_ids_must_be_exact(monkeypatch, games, compare, invalid):
+    args = ["--include-game-id", "game-1", "--include-game-id", invalid]
+    assert invoke(monkeypatch, games, *args) == (2, None)
+    assert not compare
+
+
+def test_text_filter_keeps_line_based_conventions(monkeypatch, games, compare):
+    path = games.with_name("ids.txt")
+    path.write_text(" # comment\n\n  game-1 \ngame-1\n")
+    code, summary = invoke(monkeypatch, games, "--include-game-ids-file", str(path))
+    assert code == 0 and summary["passed_canonical_parity_gate"]
+    assert compare == ["game-1"]
+
+
 @pytest.mark.parametrize("filtered", [True, False])
 def test_unfiltered_and_duplicate_id_requests_still_pass(monkeypatch, games, compare, filtered):
     args = ["--include-game-id", "game-1"] * 2 if filtered else []

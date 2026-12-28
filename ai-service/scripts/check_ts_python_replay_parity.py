@@ -218,11 +218,12 @@ def _load_game_id_filter(
     include_game_ids_file: str | None,
 ) -> set[str]:
     """Only an omitted selection may expand to all games."""
-    game_ids: set[str] = set()
-    for raw in include_game_ids or []:
-        token = str(raw or "").strip()
-        if token:
-            game_ids.add(token)
+    def exact_id(value: object) -> str:
+        if not isinstance(value, str) or not value or value != value.strip():
+            raise ValueError("Game IDs must be nonempty strings without surrounding whitespace")
+        return value
+
+    game_ids = {exact_id(raw) for raw in include_game_ids or []}
 
     if include_game_ids_file is not None:
         path = Path(include_game_ids_file).expanduser().resolve()
@@ -239,10 +240,7 @@ def _load_game_id_filter(
                 raise ValueError(
                     f"--include-game-ids-file JSON must be a list of game_ids or {{'game_ids': [...]}}: {path}"
                 )
-            for value in values:
-                token = str(value or "").strip()
-                if token:
-                    game_ids.add(token)
+            game_ids.update(exact_id(value) for value in values)
         else:
             for line in text.splitlines():
                 token = line.strip()
@@ -1545,7 +1543,7 @@ def main() -> None:
         action="append",
         default=[],
         help=(
-            "Only check these game_id values (repeatable). "
+            "Only check these exact game_id values (repeatable, no surrounding whitespace). "
             "Use --include-game-ids-file when passing many IDs."
         ),
     )
@@ -1555,6 +1553,7 @@ def main() -> None:
         default=None,
         help=(
             "Path to a newline-delimited list of game_ids (or a JSON list / {'game_ids': [...]}). "
+            "JSON IDs must be nonempty strings without surrounding whitespace. "
             "An explicit selection must be nonempty. Canonical mode requires every selected ID, "
             "even with --limit-games-per-db."
         ),
