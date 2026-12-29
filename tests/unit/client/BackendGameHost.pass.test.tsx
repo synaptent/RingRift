@@ -17,10 +17,11 @@ jest.mock('../../../src/client/utils/errorReporting', () => ({
   isErrorReportingEnabled: () => false,
 }));
 
-const tick = () =>
+const advance = (ms: number) =>
   act(() => {
-    jest.advanceTimersByTime(500);
+    jest.advanceTimersByTime(ms);
   });
+const tick = () => advance(500);
 const retry = () => screen.queryByRole('button', { name: 'Retry pass' });
 const press = () => fireEvent.click(screen.getByRole('button', { name: 'Retry pass' }));
 
@@ -51,14 +52,19 @@ function open(boardType: 'square8' | 'hex8') {
   act(() => {
     socket.emit('connect');
   });
-  const publish = (player = 1) =>
+  const publish = (player = 1, id = 'pass', moveHistory: Move[] = []) =>
     act(() => {
-      const pass = { id: 'pass', type: 'no_line_action', player, to: { x: 0, y: 0 } } as Move;
+      const pass = { id, type: 'no_line_action', player, to: { x: 0, y: 0 } } as Move;
       socket.emit('game_state', {
         type: 'game_update',
         data: {
           gameId: game.id,
-          gameState: { ...game, currentPlayer: player, board: serializeBoardState(game.board) },
+          gameState: {
+            ...game,
+            currentPlayer: player,
+            moveHistory,
+            board: serializeBoardState(game.board),
+          },
           validMoves: [pass],
         },
         timestamp: new Date(0).toISOString(),
@@ -69,7 +75,7 @@ function open(boardType: 'square8' | 'hex8') {
       socket.emit('error', { type: 'error', code: 'MOVE_REJECTED', event, message: 'Try again' });
     });
   publish();
-  return { socket, sent, publish, refuse };
+  return { socket, sent, publish, refuse, game };
 }
 
 beforeEach(() => {
@@ -140,6 +146,70 @@ describe.each(['square8', 'hex8'] as const)('%s automatic pass', (boardType) => 
     expect(retry()).toBeEnabled();
     press();
     expect(sent).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([false, true])('requires a press after ten silent seconds (refresh %s)', (refresh) => {
+    const { sent, publish } = open(boardType);
+    advance(150);
+    expect(sent).toHaveBeenCalledTimes(1);
+    advance(5_000);
+    if (refresh) publish(1, 'replacement');
+    advance(4_999);
+    expect(retry()).toBeNull();
+    advance(1);
+    expect(retry()).toBeEnabled();
+    advance(30_000);
+    expect(sent).toHaveBeenCalledTimes(1);
+    press();
+    expect(sent).toHaveBeenCalledTimes(2);
+    expect(retry()).toBeNull();
+    advance(10_000);
+    expect(retry()).toBeEnabled();
+    publish(2);
+    expect(retry()).toBeNull();
+    expect(sent).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not expire a later pass at the previous deadline', () => {
+    const { sent, publish } = open(boardType);
+    advance(8_000);
+    publish(1, 'next', [{ type: 'no_line_action', player: 1 } as Move]);
+    advance(3_000);
+    expect(sent).toHaveBeenCalledTimes(2);
+    expect(retry()).toBeNull();
+    advance(10_000);
+    expect(retry()).toBeEnabled();
+    expect(sent).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits for a server question to close before counting the timeout', () => {
+    const { socket, sent, game } = open(boardType);
+    tick();
+    act(() => {
+      socket.emit('player_choice_required', {
+        gameId: game.id,
+        id: 'lines',
+        type: 'line_order',
+        prompt: 'Choose a line',
+        playerNumber: 1,
+        options: ['row', 'column'].map((lineId) => ({
+          lineId,
+          moveId: 'line-' + lineId,
+          markerPositions: [1, 2, 3, 4].map((i) =>
+            lineId === 'row' ? { x: i, y: 2 } : { x: 2, y: i }
+          ),
+        })),
+        timeoutMs: 30_000,
+      });
+    });
+    advance(12_000);
+    act(() => {
+      socket.emit('player_choice_canceled', 'lines');
+    });
+    expect(retry()).toBeNull();
+    advance(10_000);
+    expect(retry()).toBeEnabled();
+    expect(sent).toHaveBeenCalledTimes(1);
   });
 
   it('keeps waiting for an unacknowledged pass', () => {

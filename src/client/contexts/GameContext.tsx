@@ -16,6 +16,7 @@ import {
 } from '../utils/errorReporting';
 import { roomResult, roomSupportsRematch } from '../utils/roomResult';
 import { SocketGameConnection } from '../services/GameConnection';
+import { automaticPass } from '../hooks/useAutoAdvancePhases';
 import { matchesChoiceWarning } from '../hooks/useDecisionCountdown';
 import { useOpponentPresence, type DisconnectedPlayer } from '../hooks/useOpponentPresence';
 import { ServerUnreachableError } from '../services/socketSession';
@@ -84,6 +85,12 @@ interface ActiveRematch {
 
 type DiscardReason = 'failed' | 'superseded';
 type MoveDiscard = (reason: DiscardReason) => void;
+
+interface PendingSend {
+  board: GameState;
+  onDiscard: MoveDiscard | undefined;
+  passKey: string | null;
+}
 
 interface GameContextType {
   gameId: string | null;
@@ -331,10 +338,12 @@ export function GameProvider({
   // rooms and can receive another snapshot before React renders it.
   const activeBoard = useRef<GameState | null>(null);
   // A second press can arrive before React renders the pending move.
-  const pendingSend = useRef<{ board: GameState; onDiscard?: MoveDiscard } | null>(null);
+  const pendingSend = useRef<PendingSend | null>(null);
+  const [awaitingMove, setAwaitingMove] = useState<PendingSend | null>(null);
   const cancelMove = useCallback((reason: DiscardReason) => {
     const pending = pendingSend.current;
     pendingSend.current = null;
+    setAwaitingMove(null);
     pending?.onDiscard?.(reason);
   }, []);
   // The socket connects before join_game returns. Keep the previous board
@@ -347,8 +356,6 @@ export function GameProvider({
     setBoardSession(null);
   }, []);
   const [validMoves, setValidMoves] = useState<Move[] | null>(null);
-  // The board a move was sent from. The next snapshot is a new object, so it ends the wait.
-  const [sentFrom, setSentFrom] = useState<GameState | null>(null);
   const { disconnectedOpponents, presence } = useOpponentPresence();
   const [isConnecting, setIsConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -357,14 +364,6 @@ export function GameProvider({
   // The server can ask for a decision before it shows the move. Thinking time does not count.
   const isAsked = pendingChoice !== null && !choiceUnavailable;
   useEffect(() => {
-    if (!sentFrom || isAsked) return;
-    const timer = setTimeout(() => {
-      cancelMove('failed');
-      setSentFrom(null);
-    }, MOVE_CONFIRMATION_MS);
-    return () => clearTimeout(timer);
-  }, [sentFrom, isAsked, cancelMove]);
-  useEffect(() => {
     if (!choiceUnavailable) return;
     const id = 'incomplete-choice';
     toast.error('The choices did not load. Reload the page if they do not return.', { id });
@@ -372,6 +371,14 @@ export function GameProvider({
       toast.dismiss(id);
     };
   }, [choiceUnavailable]);
+  // Losing a reply may offer Retry pass. Only a player can send it again.
+  useEffect(() => {
+    if (!awaitingMove || isAsked) return;
+    const timer = setTimeout(() => {
+      if (pendingSend.current === awaitingMove) cancelMove('failed');
+    }, MOVE_CONFIRMATION_MS);
+    return () => clearTimeout(timer);
+  }, [awaitingMove, isAsked, cancelMove]);
   const [choiceDeadline, setChoiceDeadline] = useState<number | null>(null);
   const [decisionPhaseTimeoutWarning, setDecisionPhaseTimeoutWarning] =
     useState<DecisionPhaseTimeoutWarningPayload | null>(null);
@@ -451,7 +458,6 @@ export function GameProvider({
     cancelMove('failed');
     retireSession();
     setValidMoves(null);
-    setSentFrom(null);
     // A return can be missed while offline.
     presence.clear();
     // Do not let an old click queue a response during reconnection.
@@ -556,10 +562,17 @@ export function GameProvider({
         joinedRoom.current = board.gameStatus === 'waiting' ? 'waiting' : 'started';
         startedSeats.current = board.gameStatus === 'waiting' ? undefined : board.players?.length;
         activeBoard.current = board.gameStatus === 'active' ? board : null;
-        // Only movement can complete a placement shortcut. The board hook
-        // also checks the recorded placement and the legal destinations.
-        if (activeBoard.current && board.currentPhase === 'movement') pendingSend.current = null;
-        else cancelMove('superseded');
+        // A repeated offer (even with a new ID) is not confirmation. Keep
+        // the original deadline until the server advances the decision.
+        const passKey = pendingSend.current?.passKey;
+        if (!passKey || passKey !== automaticPass(board, data.validMoves).key) {
+          // Movement can complete a placement shortcut. The board hook
+          // checks the recorded placement and the legal destinations.
+          if (activeBoard.current && board.currentPhase === 'movement') {
+            pendingSend.current = null;
+            setAwaitingMove(null);
+          } else cancelMove('superseded');
+        }
         if (!activeBoard.current) {
           retireSession();
         } else if (!liveSession.current) {
@@ -658,7 +671,6 @@ export function GameProvider({
           (asRecord?.type === 'error' && asRecord.code && !asRecord.event)
         ) {
           cancelMove('failed');
-          setSentFrom(null);
         }
 
         if (
@@ -1050,17 +1062,13 @@ export function GameProvider({
   // A send can retire the viewer synchronously. Never show the old room's
   // failure on a replacement board or retry a move on the player's behalf.
   const handleMoveSend = useCallback(
-    (send: () => boolean, onDiscard?: MoveDiscard, automatic = false) => {
-      if (
-        !gameState ||
-        activeBoard.current !== gameState ||
-        pendingSend.current?.board === gameState
-      ) {
+    (send: () => boolean, onDiscard?: MoveDiscard, passKey: string | null = null) => {
+      if (!gameState || activeBoard.current !== gameState || pendingSend.current) {
         onDiscard?.('superseded');
         return;
       }
 
-      const pending = { board: gameState, onDiscard };
+      const pending = { board: gameState, onDiscard, passKey };
       pendingSend.current = pending;
       let sent = false;
       try {
@@ -1068,11 +1076,10 @@ export function GameProvider({
       } finally {
         if (!sent && pendingSend.current === pending) cancelMove('failed');
       }
-      if (activeBoard.current !== gameState) return;
-      if (sent === false) {
+      if (sent && pendingSend.current === pending) {
+        setAwaitingMove(pending);
+      } else if (!sent && activeBoard.current === gameState) {
         toast.error('Move not sent. Check the board after reconnecting.', { id: 'move-offline' });
-      } else if (!automatic && pendingSend.current === pending) {
-        setSentFrom(gameState);
       }
     },
     [cancelMove, gameState]
@@ -1102,10 +1109,14 @@ export function GameProvider({
         moveNumber: (gameState?.moveHistory.length ?? 0) + 1,
       };
 
-      // The page itself sends the steps that the rules pass over ('no_…').
-      handleMoveSend(() => connection.submitMove(move), onDiscard, move.type.startsWith('no_'));
+      const { pass, key } = automaticPass(gameState, validMoves);
+      handleMoveSend(
+        () => connection.submitMove(move),
+        onDiscard,
+        move.type === pass?.type ? key : null
+      );
     },
-    [gameId, gameState, handleMoveSend]
+    [gameId, gameState, validMoves, handleMoveSend]
   );
 
   const submitMoveById = useCallback(
@@ -1243,7 +1254,8 @@ export function GameProvider({
     respondToChoice,
     submitMove,
     submitMoveById,
-    isSendingMove: sentFrom !== null && sentFrom === gameState,
+    // Automatic passes have a deadline but keep their own quiet turn guide.
+    isSendingMove: awaitingMove?.board === gameState && !awaitingMove.passKey,
     validMoves,
     sendChatMessage,
     chatMessages,

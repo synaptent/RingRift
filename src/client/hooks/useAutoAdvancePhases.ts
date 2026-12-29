@@ -29,6 +29,31 @@ export const NO_ACTION_MOVE_TYPES = [
   'skip_recovery',
 ] as const;
 
+// Keep the confirmation timeout and the automatic send on the same decision.
+export function automaticPass(gameState: GameState | null, validMoves: Move[] | null) {
+  const only = validMoves?.length === 1 ? validMoves[0] : undefined;
+  const pass =
+    gameState?.gameStatus === 'active' &&
+    only &&
+    only.player === gameState.currentPlayer &&
+    NO_ACTION_MOVE_TYPES.includes(only.type as (typeof NO_ACTION_MOVE_TYPES)[number])
+      ? only
+      : null;
+  // A refresh can replace move IDs. Never replay a pass just because the
+  // server sent the same position again, or a choice temporarily hid it.
+  const key =
+    gameState && pass && isMoveValidInPhase(pass.type, gameState.currentPhase)
+      ? JSON.stringify([
+          gameState.id,
+          gameState.currentPlayer,
+          gameState.currentPhase,
+          gameState.moveHistory.length,
+          pass.type,
+        ])
+      : null;
+  return { pass, key };
+}
+
 /**
  * Hook that automatically submits no-action moves when they're the only option.
  *
@@ -52,27 +77,8 @@ export function useAutoAdvancePhases(
 ): (() => void) | null {
   const submitted = useRef<{ key: string } | null>(null);
   const [failed, setFailed] = useState<{ key: string } | null>(null);
-  const only = validMoves?.length === 1 ? validMoves[0] : undefined;
   const active = gameState?.gameStatus === 'active' && isMyTurn;
-  const pass =
-    active &&
-    only &&
-    only.player === gameState.currentPlayer &&
-    NO_ACTION_MOVE_TYPES.includes(only.type as (typeof NO_ACTION_MOVE_TYPES)[number])
-      ? only
-      : null;
-  // A refresh can replace move IDs. Never replay a pass just because the
-  // server sent the same position again, or a choice temporarily hid it.
-  const key =
-    gameState && pass && isMoveValidInPhase(pass.type, gameState.currentPhase)
-      ? JSON.stringify([
-          gameState.id,
-          gameState.currentPlayer,
-          gameState.currentPhase,
-          gameState.moveHistory.length,
-          pass.type,
-        ])
-      : null;
+  const { pass, key } = automaticPass(isMyTurn ? gameState : null, validMoves);
 
   const send = useCallback(() => {
     if (!key || !pass || blocked) return;
