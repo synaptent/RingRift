@@ -1,6 +1,6 @@
 import { GameState, OvertakingCaptureAction, ValidationResult } from '../types';
-import { positionToString, Position } from '../../types/game';
-import { validateCaptureSegmentOnBoard, CaptureSegmentBoardView } from '../core';
+import { createMovementBoardView } from '../movementBoardView';
+import { validateCaptureSegmentOnBoard } from '../core';
 import { isValidPosition } from './utils';
 
 export function validateCapture(
@@ -35,33 +35,13 @@ export function validateCapture(
   }
 
   // 4. Use Shared Core Validator
-  // We construct a minimal view of the board to pass to the shared validator
-  const boardView: CaptureSegmentBoardView = {
-    edges: state.board.edges,
-    isValidPosition: (pos: Position) => isValidPosition(pos, state.board.type, state.board.size),
-    isCollapsedSpace: (pos: Position) => state.board.collapsedSpaces.has(positionToString(pos)),
-    getStackAt: (pos: Position) => {
-      const stack = state.board.stacks.get(positionToString(pos));
-      if (!stack) return undefined;
-      return {
-        controllingPlayer: stack.controllingPlayer,
-        capHeight: stack.capHeight,
-        stackHeight: stack.stackHeight,
-      };
-    },
-    getMarkerOwner: (pos: Position) => {
-      const marker = state.board.markers.get(positionToString(pos));
-      return marker?.player;
-    },
-  };
-
   const isValid = validateCaptureSegmentOnBoard(
     state.board.type,
     action.from,
     action.captureTarget,
     action.to,
     action.playerId,
-    boardView,
+    createMovementBoardView(state.board),
     action.direction
   );
 

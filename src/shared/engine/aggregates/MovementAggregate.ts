@@ -41,6 +41,8 @@ import {
 } from '../core';
 import { enumerateSimpleMoveTargetsFromStack as enumerateSimpleMoveTargetsFromStackCore } from '../movementLogic';
 
+import { alternatePosition, storedKey } from '../positionKeys';
+import { createMovementBoardView, matchesStackKey } from '../movementBoardView';
 import { directionId, pointOnRay } from '../joinedEdges';
 import { hasBoardCoordinates, isValidPosition } from '../validators/utils';
 
@@ -133,31 +135,6 @@ export type MovementMutationResult =
 // ═══════════════════════════════════════════════════════════════════════════
 
 /**
- * Create a MovementBoardView adapter from a BoardState.
- */
-function createBoardView(board: BoardState, boardType: BoardType, size: number): MovementBoardView {
-  return {
-    edges: board.edges,
-    isValidPosition: (pos: Position) => isValidPosition(pos, boardType, size),
-    isCollapsedSpace: (pos: Position) => board.collapsedSpaces.has(positionToString(pos)),
-    getStackAt: (pos: Position) => {
-      const key = positionToString(pos);
-      const stack = board.stacks.get(key);
-      if (!stack) return undefined;
-      return {
-        controllingPlayer: stack.controllingPlayer,
-        capHeight: stack.capHeight,
-        stackHeight: stack.stackHeight,
-      };
-    },
-    getMarkerOwner: (pos: Position) => {
-      const marker = board.markers.get(positionToString(pos));
-      return marker?.player;
-    },
-  };
-}
-
-/**
  * Create marker path helpers for board mutation.
  */
 function createMarkerHelpers(onEffect?: () => void): MarkerPathHelpers {
@@ -235,14 +212,16 @@ export function validateMovement(
     return { valid: false, reason: 'Position off board', code: 'INVALID_POSITION' };
   }
 
-  const fromKey = positionToString(action.from);
-  if (state.mustMoveFromStackKey && fromKey !== state.mustMoveFromStackKey) {
+  if (
+    state.mustMoveFromStackKey &&
+    !matchesStackKey(action.from, state.mustMoveFromStackKey, state.board.type)
+  ) {
     return { valid: false, reason: 'Must move the stack just placed', code: 'INVALID_MOVE' };
   }
-  const toKey = positionToString(action.to);
+  const view = createMovementBoardView(state.board);
 
   // 4. Stack Ownership
-  const stack = state.board.stacks.get(fromKey);
+  const stack = view.getStackAt(action.from);
   if (!stack) {
     return { valid: false, reason: 'No stack at starting position', code: 'NO_STACK' };
   }
@@ -251,7 +230,7 @@ export function validateMovement(
   }
 
   // 5. Collapsed Space Check
-  if (state.board.collapsedSpaces.has(toKey)) {
+  if (view.isCollapsedSpace(action.to)) {
     return { valid: false, reason: 'Cannot move to collapsed space', code: 'COLLAPSED_SPACE' };
   }
 
@@ -310,42 +289,23 @@ export function validateMovement(
   const innerPath = path.slice(1, -1);
 
   for (const pos of innerPath) {
-    const key = positionToString(pos);
-
     // Cannot pass through collapsed spaces
-    if (state.board.collapsedSpaces.has(key)) {
+    if (view.isCollapsedSpace(pos)) {
       return { valid: false, reason: 'Path blocked by collapsed space', code: 'PATH_BLOCKED' };
     }
 
     // Cannot pass through other stacks (unless capturing, which is a different action)
-    const pathStack = state.board.stacks.get(key);
+    const pathStack = view.getStackAt(pos);
     if (pathStack && pathStack.stackHeight > 0) {
       return { valid: false, reason: 'Path blocked by stack', code: 'PATH_BLOCKED' };
     }
   }
 
   // 9. Landing Check
-  const landingStack = state.board.stacks.get(toKey);
-  const landingMarker = state.board.markers.get(toKey);
-
-  // Can land on empty space
-  if (!landingStack && !landingMarker) {
-    return { valid: true };
-  }
-
-  // Can land on any marker (own or opponent) per RR-CANON-R091/R092.
-  // The marker is removed and a ring from the cap is eliminated.
-  if (landingMarker && !landingStack) {
-    return { valid: true };
-  }
-
-  // Cannot land on existing stack
-  // Rule 8.1: "Cannot pass through other rings or stacks".
-  // Rule 8.2: "Landing on ... empty or occupied by a single marker".
-  if (landingStack) {
+  // Markers are legal landings. Occupied stacks are never legal landings.
+  if (view.getStackAt(action.to)) {
     return { valid: false, reason: 'Cannot land on existing stack', code: 'INVALID_LANDING' };
   }
-
   return { valid: true };
 }
 
@@ -378,7 +338,7 @@ export function enumerateSimpleMoveTargetsFromStack(
  * that returns only the destination positions from a specific origin.
  */
 export function enumerateMovementTargets(state: GameState, fromPosition: Position): Position[] {
-  const boardView = createBoardView(state.board, state.board.type, state.board.size);
+  const boardView = createMovementBoardView(state.board);
   const player = state.currentPlayer;
 
   const targets = enumerateSimpleMoveTargetsFromStack(
@@ -399,7 +359,7 @@ export function enumerateMovementTargets(state: GameState, fromPosition: Positio
  */
 export function enumerateSimpleMovesForPlayer(state: GameState, player: number): Move[] {
   const moves: Move[] = [];
-  const boardView = createBoardView(state.board, state.board.type, state.board.size);
+  const boardView = createMovementBoardView(state.board);
   const moveNumber = state.moveHistory.length + 1;
 
   for (const stack of state.board.stacks.values()) {
@@ -407,12 +367,12 @@ export function enumerateSimpleMovesForPlayer(state: GameState, player: number):
       continue;
     }
 
-    const targets = enumerateSimpleMoveTargetsFromStack(
-      state.board.type,
-      stack.position,
-      player,
-      boardView
-    );
+    // A legacy stack may store its origin as a pair. Emit a canonical cube action.
+    const from =
+      stack.position.z == null
+        ? (alternatePosition(stack.position, state.board.type) ?? stack.position)
+        : stack.position;
+    const targets = enumerateSimpleMoveTargetsFromStack(state.board.type, from, player, boardView);
 
     for (const target of targets) {
       moves.push({
@@ -446,95 +406,21 @@ export function enumerateAllMovementMoves(state: GameState, player: number): Mov
 /**
  * Apply a movement mutation to the state.
  *
- * This is the core mutation function that handles:
- * - Removing the stack from origin
- * - Placing a marker at origin
- * - Handling landing on own marker (eliminate top ring per rules 8.2, 8.3, 16.5.1)
- * - Moving the stack to destination
+ * Keep the action API and its missing-stack error while sharing all path and
+ * landing effects with the orchestrator (RR-CANON-R092).
  *
  * Preconditions: The move has been validated by validateMovement.
  */
 export function mutateMovement(state: GameState, action: MoveStackAction): GameState {
-  // Deep copy state for immutability
-  const newState = {
-    ...state,
-    board: {
-      ...state.board,
-      stacks: new Map(state.board.stacks),
-      markers: new Map(state.board.markers),
-      eliminatedRings: { ...state.board.eliminatedRings },
-    },
-    players: state.players.map((p) => ({ ...p })),
-    moveHistory: [...state.moveHistory],
-  } as GameState & {
-    totalRingsEliminated: number;
-    lastMoveAt: Date;
-    totalRingsInPlay: number;
-  };
-
-  const fromKey = positionToString(action.from);
-  const toKey = positionToString(action.to);
-  const stack = newState.board.stacks.get(fromKey);
-
-  if (!stack) {
+  if (!state.board.stacks.has(storedKey(state.board.stacks, action.from, state.board.type))) {
     throw new Error('MovementMutator: No stack at origin');
   }
-
-  // 1. Remove stack from origin
-  newState.board.stacks.delete(fromKey);
-
-  // 2. Place marker at origin
-  newState.board.markers.set(fromKey, {
+  return applySimpleMovement(state, {
+    from: action.from,
+    to: action.to,
+    direction: action.direction,
     player: action.playerId,
-    position: action.from,
-    type: 'regular',
-  });
-
-  // 3. Handle landing
-  const landingMarker = newState.board.markers.get(toKey);
-
-  if (landingMarker) {
-    // Landing on any marker (own or opponent) per RR-CANON-R091/R092:
-    // - Remove the marker (do not collapse it)
-    newState.board.markers.delete(toKey);
-
-    // - Eliminate the TOP ring of the moving stack's cap
-    // TOP ring is rings[0] per actual codebase convention (consistent with calculateCapHeight)
-    const topRingOwner = stack.rings[0];
-    const newRings = stack.rings.slice(1); // Remove first element (the top)
-
-    // Update elimination counts
-    newState.totalRingsEliminated++;
-    newState.board.eliminatedRings[topRingOwner] =
-      (newState.board.eliminatedRings[topRingOwner] || 0) + 1;
-
-    const player = newState.players.find((p) => p.playerNumber === topRingOwner);
-    if (player) {
-      player.eliminatedRings++;
-    }
-
-    // If stack becomes empty (was height 1), it's gone. Otherwise place it.
-    if (newRings.length > 0) {
-      newState.board.stacks.set(toKey, {
-        position: action.to,
-        rings: newRings,
-        stackHeight: newRings.length,
-        capHeight: calculateCapHeight(newRings),
-        controllingPlayer: newRings[0], // New top ring is the controller
-      });
-    }
-  } else {
-    // Landing on empty space
-    newState.board.stacks.set(toKey, {
-      ...stack,
-      position: action.to,
-    });
-  }
-
-  // 4. Update timestamps
-  newState.lastMoveAt = new Date();
-
-  return newState;
+  }).nextState;
 }
 
 /**
@@ -585,7 +471,7 @@ export function applySimpleMovement(
     totalRingsInPlay: number;
   };
 
-  const fromKey = positionToString(params.from);
+  const fromKey = storedKey(state.board.stacks, params.from, state.board.type);
   const toKey = positionToString(params.to);
   const stack = newState.board.stacks.get(fromKey);
 
@@ -602,7 +488,8 @@ export function applySimpleMovement(
   // 2. BEFORE applying marker effects, capture landing marker state for marker elimination check
   // This is critical because applyMarkerEffectsAlongPathOnBoard may modify/delete markers at landing,
   // so we must capture the state before that happens.
-  const landingMarkerBeforeEffects = newState.board.markers.get(toKey);
+  const landingMarkerKey = storedKey(state.board.markers, params.to, state.board.type);
+  const landingMarkerBeforeEffects = newState.board.markers.get(landingMarkerKey);
 
   // Apply marker effects along the path
   const leaveDepartureMarker = params.leaveDepartureMarker !== false;
@@ -634,7 +521,7 @@ export function applySimpleMovement(
     // Landing on marker (own or opponent):
     // - Remove the marker (already done by applyMarkerEffectsAlongPathOnBoard for own marker,
     //   but for opponent marker we need to delete it explicitly)
-    newState.board.markers.delete(toKey);
+    newState.board.markers.delete(landingMarkerKey);
 
     // - Eliminate the TOP ring of the moving stack's cap
     // TOP ring is rings[0] per actual codebase convention (consistent with calculateCapHeight)
