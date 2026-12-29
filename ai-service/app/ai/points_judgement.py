@@ -2,11 +2,40 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import replace
 
 from ..config.ladder_config import LadderTierConfig
 from ..models import AIType, BoardType, GameState
-from ..rules.multiplier_scoring import uses_multiplier_scoring
+from ..rules.multiplier_scoring import points_target, uses_multiplier_scoring
+
+
+# The new ladder for two players on square8, 24 rings each to 48 points, a claim leaves a stack:
+# ten approaches in the order of their strength, each measured against the one below it
+# (12,000 games between programs, 28 and 29 Dec 2026; no games against people). Levels 1 and 2
+# stay as they are. Fields not named here, and what a level does when its program or
+# network file is missing, are those of the level without this table.
+NEW_LADDER: dict[int, dict] = {
+    3: {"whole_turn_ms": 5_000, "whole_turn_bot": "greedy"},  # the best whole turn, no look ahead
+    4: {"ai_type": AIType.BRS, "think_time_ms": 1_000, "turn_limit": None},  # best reply search
+    5: {"ai_type": AIType.MINIMAX, "think_time_ms": 1_000, "turn_limit": None},
+    6: {"whole_turn_ms": 12_000, "whole_turn_bot": "styles"},  # one of six styles a game, mostly 2 to 3 s a turn
+    7: {"whole_turn_ms": 500, "whole_turn_style": "alpha_beta"},
+    8: {"whole_turn_ms": 1_000, "whole_turn_style": "descent"},
+    9: {"whole_turn_ms": 20_000, "whole_turn_bot": "tree"},  # mostly 1 to 2 s a turn
+    10: {"whole_turn_ms": 2_000, "whole_turn_style": "gumbel", "whole_turn_net": "turn_net_square8_2p.bin"},
+}
+
+
+def new_ladder_enabled() -> bool:
+    """Off unless RINGRIFT_NEW_LADDER=1."""
+    return os.getenv("RINGRIFT_NEW_LADDER", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _new_ladder_covers(state: GameState) -> bool:
+    options = state.rules_options or {}
+    return (_two_player_points(state, BoardType.SQUARE8) and points_target(state) == 48
+            and options.get("ringsPerPlayer") == 24 and options.get("territoryClaim") == "keep-a-stack")
 
 
 def hand_judgement_is_better(state: GameState, ai_type: AIType) -> bool:
@@ -32,9 +61,11 @@ def points_level(tier: LadderTierConfig, state: GameState) -> LadderTierConfig:
     Hex8, 24 rings each to 60 points, 29 Dec 2026, against the same level with its
     network and search: levels 4, 6, 8 and 10 won 38, 39, 40 and 40 of 40 games.
     """
-    if tier.difficulty < 4 or not _two_player_points(state, BoardType.SQUARE8, BoardType.HEX8):
-        return tier
-    return replace(tier, ai_type=AIType.MINIMAX, use_neural_net=False, turn_tactics=False, race_scoring=True)
+    if tier.difficulty >= 4 and _two_player_points(state, BoardType.SQUARE8, BoardType.HEX8):
+        tier = replace(tier, ai_type=AIType.MINIMAX, use_neural_net=False, turn_tactics=False, race_scoring=True)
+    if new_ladder_enabled() and _new_ladder_covers(state):
+        tier = replace(tier, **NEW_LADDER.get(tier.difficulty, {}))
+    return tier
 
 
 def _two_player_points(state: GameState, *boards: BoardType) -> bool:

@@ -13,6 +13,7 @@ from app.ai import (
     fast_turn_search as fts,
 )
 from app.ai.native import build, build_bots
+from app.ai.points_judgement import NEW_LADDER, points_level
 from app.ai.turn_clock import TurnClock
 from app.ai.turn_race import TurnRaceAI
 from app.ai.turn_tactics import _moves_for
@@ -329,3 +330,56 @@ def test_a_finished_game_has_no_turn_to_limit():
     state.current_phase = GamePhase.GAME_OVER
     assert TurnClock().allowance(state, 1, 8000, 1.5) == 8000
     assert get_ladder_tier_config(5, BoardType.SQUARE8, 2).turn_limit == 1.5
+
+
+@pytest.fixture
+def new_ladder(core, monkeypatch, network, programs, tmp_path):
+    """The service with the new ladder switched on: asks a level for the next step."""
+    (tmp_path / network).rename(tmp_path / NEW_LADDER[10]["whole_turn_net"])
+    monkeypatch.setattr(bot_program, "_BOTS", programs)
+    monkeypatch.setattr(main, "ai_instances", {})
+    monkeypatch.setenv("RINGRIFT_NEW_LADDER", "1")
+    client = TestClient(main.app)
+
+    def ask(state, level):
+        reply = client.post("/ai/move", json={"game_state": as_the_site_sends(state.model_dump(mode="json", by_alias=True)),
+                                              "player_number": state.current_player, "difficulty": level, "seed": 5})
+        assert reply.status_code == 200, reply.text
+        return reply.json()
+
+    return ask
+
+
+NEW_PLAYERS = {1: "random", 2: "heuristic", 4: "brs", 5: "minimax"}
+
+
+@pytest.mark.parametrize("level", range(1, 11))
+def test_every_level_of_the_new_ladder_plays_a_turn(new_ladder, level):
+    state = first = with_points(start(BoardType.SQUARE8))
+    for _ in range(12):
+        reply = new_ladder(state, level)
+        assert reply["ai_type"] == NEW_PLAYERS.get(level, "whole_turn")
+        assert reply["fallback_reason"] is None
+        assert (reply["model_id"] == NEW_LADDER[10]["whole_turn_net"]) == (level == 10)
+        state = GameEngine.apply_move(state, Move.model_validate(reply["move"]))
+        if state.current_player != first.current_player:
+            break
+    else:
+        pytest.fail("the turn did not end")
+
+
+def tiers(state):
+    return [points_level(get_ladder_tier_config(d, state.board.type, len(state.players)), state) for d in range(1, 11)]
+
+
+def test_the_new_ladder_is_off_and_only_for_the_settings_it_was_measured_with(monkeypatch):
+    games = [with_points(start(BoardType.SQUARE8)), with_points(start(BoardType.SQUARE8), 36),
+             with_points(start(BoardType.HEX8), 60), start(BoardType.SQUARE8)]
+    before = [tiers(g) for g in games]
+    assert not any(t.whole_turn_ms for game in before for t in game)
+    monkeypatch.setenv("RINGRIFT_NEW_LADDER", "1")
+    new, *others = [tiers(g) for g in games]
+    assert others == before[1:]
+    assert new[:2] == before[0][:2]
+    assert len({(t.ai_type if not t.whole_turn_ms else None, t.whole_turn_ms and (t.whole_turn_bot or t.whole_turn_style))
+                for t in new}) == 10

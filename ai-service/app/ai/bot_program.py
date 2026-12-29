@@ -38,7 +38,9 @@ _BOTS = Path(__file__).resolve().parent / "native" / "bots"  # built by native/b
 _BOARD = {BoardType.SQUARE8: ("s8", 48), BoardType.HEX8: ("h4", 60)}  # name in the programs, points to win
 # Numbers of the styles in styles.cpp: balanced, low risk, builder, breaker, camper, lander.
 STYLES = (0, 1, 5, 6, 12, 14)
-BOTS, BOARDS = ("tree", "styles"), frozenset(_BOARD)
+BOTS, BOARDS = ("tree", "greedy", "styles"), frozenset(_BOARD)
+# The tree program: 30,000 trial games a turn, or the best whole turn by its judgement alone.
+_TREE_SETTINGS = {"tree": "w30000,0.3,2,8,4", "greedy": "h100"}
 _MOST_TRIES = 5000  # positions looked at while the steps of one turn are looked up
 
 
@@ -107,9 +109,9 @@ class BotProgramAI(TurnRaceAI):
 def bot_player(name: str, player_number: int, config: AIConfig, state: GameState) -> BotProgramAI:
     """The bot ``name`` (one of ``BOTS``) for this game, at the settings it was measured with. A board it does not know: KeyError."""
     board, target = _BOARD[state.board.type]
-    if name == "tree":
+    if name in _TREE_SETTINGS:
         def command(seed: int) -> list[str]:
-            return [str(_BOTS / "_tree"), "turn", board, "2", "24", str(target), "3", "w30000,0.3,2,8,4", str(seed)]
+            return [str(_BOTS / "_tree"), "turn", board, "2", "24", str(target), "3", _TREE_SETTINGS[name], str(seed)]
     elif name == "styles":  # one style for the whole game, drawn by its name
         seconds = (config.think_time or DEFAULT_THINK_MS) / 2000  # half of its time: the rest of a turn is not limited
         style = STYLES[zlib.crc32(str(state.id).encode()) % len(STYLES)]
