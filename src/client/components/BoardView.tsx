@@ -32,7 +32,7 @@ import {
   TargetArt,
   pieceColors,
 } from './board/pieces';
-import { useStackDrag, type StackDrag } from './board/useStackDrag';
+import { DRAG_START_PX, useStackDrag, type StackDrag } from './board/useStackDrag';
 import type { BoardClaim, BoardDeparture } from '../utils/boardPlayback';
 import type { RingToLeave } from '../hooks/useRingToLeave';
 
@@ -320,14 +320,18 @@ export const BoardView: React.FC<BoardViewProps> = ({
     clickAfterTap: boolean;
     longPressTimer: ReturnType<typeof setTimeout> | null;
     activeKey: string | null;
-    longPressKey: string | null;
+    startX: number;
+    startY: number;
+    handledKey: string | null;
   }>({
     lastTapKey: null,
     lastTapTime: 0,
     clickAfterTap: false,
     longPressTimer: null,
     activeKey: null,
-    longPressKey: null,
+    startX: 0,
+    startY: 0,
+    handledKey: null,
   });
 
   // The host can start sending a move during the hold. Use the committed
@@ -341,53 +345,68 @@ export const BoardView: React.FC<BoardViewProps> = ({
   // The native menu and our timer can arrive in either order for the same touch.
   const fireLongPress = (pos: Position, key: string) => {
     const ts = touchStateRef.current;
-    if (ts.activeKey !== key || ts.longPressKey === key) return;
+    if (ts.activeKey !== key || ts.handledKey === key) return;
     if (ts.longPressTimer) clearTimeout(ts.longPressTimer);
     ts.longPressTimer = null;
     ts.lastTapKey = null;
-    ts.longPressKey = key;
-    latestLongPress.current?.(pos);
+    // On click-only boards a slow tap still needs its native click.
+    // Keep tracking the finger until release in case the hold is cancelled.
+    if (!latestLongPress.current) return;
+    ts.handledKey = key;
+    latestLongPress.current(pos);
   };
 
   // After release only suppress events identified as touch, never a new mouse or key action.
-  const followsLongPress = (e: React.MouseEvent, key: string) => {
+  const followsHandledTouch = (e: React.MouseEvent, key: string) => {
     const event = e.nativeEvent as MouseEvent & {
       pointerType?: string;
       sourceCapabilities?: { firesTouchEvents?: boolean };
     };
     return (
-      touchStateRef.current.longPressKey === key &&
+      touchStateRef.current.handledKey === key &&
       (event.pointerType === 'touch' || event.sourceCapabilities?.firesTouchEvents === true)
     );
   };
 
-  // An interrupted press also breaks a double tap. Keep longPressKey until
-  // the next touch so a delayed native menu cannot repeat a completed hold.
+  // Native events can arrive after an interrupted touch. Keep its cell
+  // until the next touch, including across focus and game changes.
   const cancelTouchGesture = useCallback(() => {
     const ts = touchStateRef.current;
     if (ts.longPressTimer) clearTimeout(ts.longPressTimer);
     ts.longPressTimer = null;
+    if (ts.activeKey !== null) ts.handledKey = ts.activeKey;
     ts.activeKey = null;
     ts.lastTapKey = null;
     ts.clickAfterTap = false;
   }, []);
 
+  const handleTouchMove = (e: React.TouchEvent) => {
+    const { startX, startY } = touchStateRef.current;
+    const finger = e.touches[0];
+    // Use the same tolerance as picking up a stack so a wobble can still tap.
+    if (
+      e.touches.length === 1 &&
+      finger &&
+      Math.hypot(finger.clientX - startX, finger.clientY - startY) < DRAG_START_PX
+    )
+      return;
+    cancelTouchGesture();
+  };
+
   // Replay removes the live handlers without unmounting the board. Retire both
   // halves of a gesture on that boundary, but not on ordinary handler re-renders.
+  const canTap = !!onCellClick;
   const canLongPress = !!longPressAction;
   const canDoubleTap = !!onCellDoubleClick;
   React.useLayoutEffect(() => {
-    const ts = touchStateRef.current;
-    if (!isSpectator && (canLongPress || canDoubleTap)) {
+    if (!isSpectator && (canTap || canLongPress || canDoubleTap)) {
       window.addEventListener('blur', cancelTouchGesture);
     }
     return () => {
       window.removeEventListener('blur', cancelTouchGesture);
-      // A native touch menu can arrive after the original board was replaced.
-      if (ts.activeKey !== null) ts.longPressKey = ts.activeKey;
       cancelTouchGesture();
     };
-  }, [liveSession, isSpectator, canLongPress, canDoubleTap, cancelTouchGesture]);
+  }, [liveSession, isSpectator, canTap, canLongPress, canDoubleTap, cancelTouchGesture]);
 
   // Screen reader announcements
   const [announcement, setAnnouncement] = useState<string>('');
@@ -979,23 +998,28 @@ export const BoardView: React.FC<BoardViewProps> = ({
       const ts = touchStateRef.current;
       if (ts.longPressTimer) clearTimeout(ts.longPressTimer);
       ts.activeKey = key;
-      ts.longPressKey = null;
+      ts.startX = e.touches[0].clientX;
+      ts.startY = e.touches[0].clientY;
+      ts.handledKey = null;
       ts.longPressTimer = setTimeout(() => fireLongPress(pos, key), LONG_PRESS_DELAY_MS);
     },
     onTouchEnd: (e: React.TouchEvent) => {
       if (isSpectator || e.touches.length !== 0) return cancelTouchGesture();
       const ts = touchStateRef.current;
       const wasActive = ts.activeKey === key;
+      const wasTap = ts.longPressTimer !== null;
       if (ts.longPressTimer) {
         clearTimeout(ts.longPressTimer);
         ts.longPressTimer = null;
       }
       if (!wasActive) return;
       ts.activeKey = null;
-      if (ts.longPressKey === key) return;
+      if (!wasTap || !onCellDoubleClick) return;
       const now = Date.now();
       if (ts.lastTapKey === key && now - ts.lastTapTime < DOUBLE_TAP_DELAY_MS) {
         e.preventDefault();
+        // A browser can still deliver a touch click after touchend.
+        ts.handledKey = key;
         ts.lastTapKey = null;
         ts.lastTapTime = 0;
         // Only continue the same gesture when the first tap also fired a click.
@@ -1006,7 +1030,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
         ts.clickAfterTap = false;
       }
     },
-    onTouchMove: cancelTouchGesture,
+    onTouchMove: handleTouchMove,
     onTouchCancel: cancelTouchGesture,
   });
 
@@ -1155,14 +1179,18 @@ export const BoardView: React.FC<BoardViewProps> = ({
         onClick={(e) => {
           if (isSpectator) return;
           const ts = touchStateRef.current;
-          if ((onCellLongPress || onCellContextMenu) && followsLongPress(e, key)) return;
+          if (followsHandledTouch(e, key)) return;
           ts.clickAfterTap = ts.lastTapKey === key;
           dispatchCellClick(pos, e.detail, onCellClick);
         }}
-        onDoubleClick={(e) => !isSpectator && dispatchCellClick(pos, e.detail, onCellDoubleClick)}
+        onDoubleClick={(e) =>
+          !isSpectator &&
+          !followsHandledTouch(e, key) &&
+          dispatchCellClick(pos, e.detail, onCellDoubleClick)
+        }
         onContextMenu={(e) => {
           e.preventDefault();
-          if (isSpectator || followsLongPress(e, key)) return;
+          if (isSpectator || followsHandledTouch(e, key)) return;
           if (touchStateRef.current.activeKey === key) fireLongPress(pos, key);
           else onCellContextMenu?.(pos);
         }}
