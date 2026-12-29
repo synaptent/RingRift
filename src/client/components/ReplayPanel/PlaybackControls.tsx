@@ -5,6 +5,7 @@
  */
 
 import React, { useCallback } from 'react';
+import { preventHeldEnter } from '../../utils/playbackShortcuts';
 import type { PlaybackSpeed } from '../../types/replay';
 
 export interface PlaybackControlsProps {
@@ -104,6 +105,7 @@ export function PlaybackControls({
         </button>
         <button
           type="button"
+          onKeyDown={preventHeldEnter}
           onClick={onTogglePlay}
           disabled={!isPlaying && !canPlay}
           className={`${buttonClass} px-3 ${isPlaying ? 'bg-emerald-900/40 border-emerald-500/50' : ''}`}
