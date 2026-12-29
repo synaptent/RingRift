@@ -63,14 +63,15 @@ function historyCell(pos: Position | undefined, options?: MoveNotationOptions): 
 
 // A recovery can offer the same path with several ways to pay. Use only
 // the one stack actually recorded, never a default or a list of alternatives.
-function recoveryPayer(move: PaymentMove, options?: MoveNotationOptions): string {
+function recoveryPayer(move: PaymentMove, options?: MoveNotationOptions) {
   const stacks = move.extractionStacks;
-  if (move.recoveryOption === 2 || !Array.isArray(stacks) || stacks.length !== 1) return '';
+  if (move.recoveryOption === 2 || !Array.isArray(stacks) || stacks.length !== 1) return null;
   const key = stacks[0];
-  if (typeof key !== 'string') return '';
+  if (typeof key !== 'string') return null;
   const position = stringToPosition(key);
-  if (positionToString(position) !== key) return '';
-  return historyCell(position, options);
+  if (positionToString(position) !== key) return null;
+  const name = historyCell(position, options);
+  return name ? { key, name } : null;
 }
 
 type LineSelection = { cells: Position[]; names: string[] };
@@ -134,7 +135,7 @@ export function describeRecordedPayment(
       const from = historyCell(move.from, notationOptions);
       const to = historyCell(move.to, notationOptions);
       const strike = move.recoveryMode === 'stack_strike';
-      const payer = recoveryPayer(move, notationOptions);
+      const payer = recoveryPayer(move, notationOptions)?.name;
       const line = formatCellRun(recoveryLine(move, to, notationOptions), notationOptions);
       const free = move.recoveryOption === 2 && (move.recoveryMode ?? 'line') === 'line';
       if (format === 'compact') {
@@ -289,7 +290,22 @@ export function reviewStepHighlights(
             intensity: 'secondary',
           });
       }
-      if (move.type === 'recovery_slide') selected = recoveryLine(move, to, options)?.cells;
+      if (move.type === 'recovery_slide') {
+        const line = recoveryLine(move, to, options);
+        selected = line?.cells;
+        // A strike can be paid from the struck stack itself. Keep its
+        // primary mark and add only a distinct, recorded payment.
+        const payer = recoveryPayer(move, options);
+        if (
+          payer &&
+          from &&
+          to &&
+          payer.name !== from &&
+          payer.name !== to &&
+          !line?.names.includes(payer.name)
+        )
+          highlights.push({ positionKey: payer.key, intensity: 'secondary' });
+      }
       if (!selected && to) selected = [move.to];
     }
   }
