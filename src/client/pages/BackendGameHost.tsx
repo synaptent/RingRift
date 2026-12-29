@@ -853,6 +853,9 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     );
   }
 
+  // A result can close the game before we receive its last position.
+  const showingLastPosition = !!victoryState && !isFinalBoard(gameState);
+
   const aiLevels = gameState.players
     .filter((p) => p.type === 'ai')
     .map((p) => p.aiProfile?.difficulty ?? p.aiDifficulty ?? 0);
@@ -1131,9 +1134,12 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
             key={`board-${gameId}`}
             ref={boardTitleRef}
             tabIndex={-1}
-            className="sr-only focus:not-sr-only"
+            aria-live="polite"
+            className={
+              showingLastPosition ? 'text-base font-semibold' : 'sr-only focus:not-sr-only'
+            }
           >
-            Final board
+            {showingLastPosition ? 'Last known position' : 'Final board'}
           </h2>
         )}
         {victoryState &&
