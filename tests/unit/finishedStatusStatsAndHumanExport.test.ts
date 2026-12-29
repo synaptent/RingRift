@@ -24,7 +24,7 @@ type FakeRow = {
   player4Id: string | null;
   recordMetadata: Record<string, unknown> | null;
   finalState: Record<string, unknown> | null;
-  gameState: Record<string, unknown> | null;
+  gameState: Record<string, unknown> | string | null;
   createdAt: Date;
   startedAt: Date;
   endedAt: Date | null;
@@ -203,6 +203,99 @@ describe('finished game status parity in public stats and human-vs-AI export', (
     expect(payload.gamesPlayed).toBe(2);
   });
 
+  function useGames(rows: FakeRow[]) {
+    const mockDb = {
+      game: {
+        count: jest.fn(
+          async ({ where }: { where: Record<string, unknown> }) =>
+            rows.filter((r) => matchesWhere(r, where)).length
+        ),
+        findMany: jest.fn(
+          async ({
+            where,
+            take,
+          }: {
+            where: Record<string, unknown> & { id?: { gt: string } };
+            take?: number;
+          }) => {
+            const matched = rows.filter(
+              (r) => matchesWhere(r, where) && (!where.id || r.id > where.id.gt)
+            );
+            return matched.slice(0, take);
+          }
+        ),
+        groupBy: jest.fn(async ({ where }: { where: Record<string, unknown> }) => {
+          const counts = new Map<string, number>();
+          for (const row of rows.filter((r) => matchesWhere(r, where))) {
+            counts.set(row.boardType, (counts.get(row.boardType) ?? 0) + 1);
+          }
+          return Array.from(counts.entries()).map(([boardType, _count]) => ({
+            boardType,
+            _count,
+          }));
+        }),
+        findFirst: jest.fn(async ({ where }: { where: Record<string, unknown> }) => {
+          const matched = rows
+            .filter((r) => matchesWhere(r, where) && r.endedAt !== null)
+            .sort((a, b) => (b.endedAt?.getTime() ?? 0) - (a.endedAt?.getTime() ?? 0));
+          return matched[0] ? { endedAt: matched[0].endedAt } : null;
+        }),
+      },
+    };
+    mockedGetDatabaseClient.mockReturnValue(mockDb);
+    return mockDb.game;
+  }
+
+  it('counts human and AI tiebreak winners once and keeps a genuine draw', async () => {
+    const date = new Date('2026-12-04T10:00:00Z');
+    const humanWin = makeHumanVsAiRow('human', 'completed', 'square8', 'human-1', 'draw', date);
+    const aiWin = makeHumanVsAiRow('computer', 'finished', 'hex8', null, 'draw', date);
+    const draw = makeHumanVsAiRow('draw', 'completed', 'hex8', null, 'draw', date);
+    draw.finalState = { winner: null };
+    draw.gameState = { result: { reason: 'draw' } };
+    useGames([humanWin, aiWin, draw]);
+
+    const stats = await new GameRecordRepository().getHumanVsAiStats();
+    expect(stats).toEqual({
+      totalGames: 3,
+      humanWins: 1,
+      aiWins: 1,
+      draws: 1,
+      byBoardType: { square8: 1, hex8: 2 },
+      latestGameAt: date,
+    });
+  });
+
+  it('reads saved result seats across batches without including private games or guessing invalid winners', async () => {
+    const date = new Date('2026-12-04T10:00:00Z');
+    const rows = Array.from({ length: 21 }, (_, i) =>
+      makeHumanVsAiRow(`g-${100 + i}`, 'completed', 'hex8', null, 'draw', date)
+    );
+    for (const row of rows) {
+      row.finalState = {};
+      row.gameState = JSON.stringify({ result: { reason: 'game_completed', winner: 2 } });
+    }
+    rows[0].allowSpectators = false;
+    rows[1].gameState = { result: { winner: 5, reason: 'game_completed' } };
+    rows[2].gameState = '{broken';
+    const removed = makeHumanVsAiRow('g-121', 'finished', 'hex8', null, 'draw', date);
+    removed.maxPlayers = 3;
+    removed.finalState = { winner: 2, players: [{ playerNumber: 2, type: 'human' }] };
+    const db = useGames([...rows, removed]);
+    const stats = await new GameRecordRepository().getHumanVsAiStats(date);
+    expect(stats).toMatchObject({ totalGames: 21, aiWins: 18, humanWins: 1, draws: 0 });
+    expect(db.findMany).toHaveBeenCalledTimes(2);
+    for (const [query] of db.findMany.mock.calls) {
+      expect(query.where).toMatchObject({
+        allowSpectators: true,
+        recordMetadata: { path: ['source'], equals: 'human_vs_ai' },
+        AND: expect.arrayContaining([expect.objectContaining({ endedAt: { gte: date } })]),
+        winnerId: null,
+        outcome: 'draw',
+      });
+    }
+  });
+
   it('counts, exports, and aggregates finished human-vs-AI games while still excluding abandoned ones', async () => {
     const rows: FakeRow[] = [
       makeHumanVsAiRow(
@@ -231,35 +324,7 @@ describe('finished game status parity in public stats and human-vs-AI export', (
       ),
     ];
 
-    const mockDb = {
-      game: {
-        count: jest.fn(
-          async ({ where }: { where: Record<string, unknown> }) =>
-            rows.filter((r) => matchesWhere(r, where)).length
-        ),
-        findMany: jest.fn(async ({ where }: { where: Record<string, unknown> }) =>
-          rows.filter((r) => matchesWhere(r, where))
-        ),
-        groupBy: jest.fn(async ({ where }: { where: Record<string, unknown> }) => {
-          const counts = new Map<string, number>();
-          for (const row of rows.filter((r) => matchesWhere(r, where))) {
-            counts.set(row.boardType, (counts.get(row.boardType) ?? 0) + 1);
-          }
-          return Array.from(counts.entries()).map(([boardType, _count]) => ({
-            boardType,
-            _count,
-          }));
-        }),
-        findFirst: jest.fn(async ({ where }: { where: Record<string, unknown> }) => {
-          const matched = rows
-            .filter((r) => matchesWhere(r, where) && r.endedAt !== null)
-            .sort((a, b) => (b.endedAt?.getTime() ?? 0) - (a.endedAt?.getTime() ?? 0));
-          return matched[0] ? { endedAt: matched[0].endedAt } : null;
-        }),
-      },
-    };
-    mockedGetDatabaseClient.mockReturnValue(mockDb);
-
+    useGames(rows);
     const repo = new GameRecordRepository();
 
     await expect(repo.countHumanVsAiGames()).resolves.toBe(2);

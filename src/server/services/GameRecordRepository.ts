@@ -24,7 +24,12 @@ import {
 } from '../../shared/types/gameRecord';
 import { verifyHostedHistory } from './hostedHistory';
 import { readStoredMove } from '../../shared/replay/storedMove';
-import { removedPlayers, replayOpponents, replayMetadata } from './replayMetadata';
+import {
+  readGameSnapshot,
+  removedPlayers,
+  replayOpponents,
+  replayMetadata,
+} from './replayMetadata';
 import { GameState } from '../../shared/types/game';
 import { withoutBoardListings } from '../utils/boardListings';
 import { logger } from '../utils/logger';
@@ -601,13 +606,13 @@ export class GameRecordRepository {
 
     // Get counts by outcome
     // Human wins = winner is not null (a human player won)
-    const humanWins = await db.game.count({
+    let humanWins = await db.game.count({
       where: { ...where, winnerId: { not: null } },
     });
 
     // The winner FK points only to humans. A decisive result with no
     // human winner represents an AI win. An abandoned game can be unawarded.
-    const aiWins = await db.game.count({
+    let aiWins = await db.game.count({
       where: {
         ...where,
         winnerId: null,
@@ -623,10 +628,45 @@ export class GameRecordRepository {
       },
     });
 
-    // Draws
-    const draws = await db.game.count({
-      where: { ...where, outcome: 'draw' },
-    });
+    // Hosted tiebreaks are stored as "draw" even with a winner. Human
+    // winners with an account were counted above. Read only the remaining
+    // ambiguous rows in small batches, using the same winner as replay.
+    let draws = 0;
+    const batchSize = 20;
+    let after: string | undefined;
+    while (true) {
+      const games = await db.game.findMany({
+        where: { ...where, outcome: 'draw', winnerId: null, ...(after && { id: { gt: after } }) },
+        select: { id: true, status: true, maxPlayers: true, gameState: true, finalState: true },
+        orderBy: { id: 'asc' },
+        take: batchSize,
+      });
+      for (const game of games) {
+        try {
+          const gameState = readGameSnapshot(game.gameState);
+          const finalState = readGameSnapshot(game.finalState);
+          const inputs = replayMetadata({ ...game, gameState, finalState, outcome: 'draw' });
+          const winner = 'result' in inputs ? inputs.result.winner : undefined;
+          if (winner == null) {
+            draws++;
+            continue;
+          }
+          // A removed account can also leave a null winnerId. Use the
+          // final roster, since the seats can change with swap_sides.
+          const players = finalState.players ?? gameState.players;
+          if (
+            Array.isArray(players) &&
+            players.some((p) => p?.playerNumber === winner && p.type === 'human')
+          )
+            humanWins++;
+          else aiWins++;
+        } catch {
+          logger.warn('Cannot classify unreadable review game', { gameId: game.id });
+        }
+      }
+      if (games.length < batchSize) break;
+      after = games[games.length - 1].id;
+    }
 
     // Get counts by board type
     const boardTypeCounts = await db.game.groupBy({
