@@ -230,11 +230,11 @@ instead of 21. The large hexagon has too few games. All these games come from on
 
 The project owner agreed on 29 December 2026 to list it. The game does not have this board yet.
 
-| Players | Rings | Spaces | Points | Endings     | State                                                                                            |
-| ------- | ----: | -----: | -----: | ----------- | ------------------------------------------------------------------------------------------------ |
-| 2       |    36 |     51 |     60 | 47 / 48 / 5 | provisional: 236 games so far, several kinds of player. To 72: 61 / 29 / 10, to 84: 56 / 14 / 30 |
-| 3       |    36 |     41 |     42 | 38 / 57 / 5 | 264 games, several kinds of player, tested with 40 spaces                                        |
-| 4       |    36 |     34 |     36 | 39 / 56 / 5 | 264 games, several kinds of player                                                               |
+| Players | Rings | Spaces | Points | Endings     | State                                                                       |
+| ------- | ----: | -----: | -----: | ----------- | --------------------------------------------------------------------------- |
+| 2       |    36 |     51 |     60 | 46 / 50 / 4 | 290 games, several kinds of player. To 72: 64 / 27 / 9, to 84: 60 / 12 / 28 |
+| 3       |    36 |     41 |     42 | 38 / 57 / 5 | 264 games, several kinds of player, tested with 40 spaces                   |
+| 4       |    36 |     34 |     36 | 39 / 56 / 5 | 264 games, several kinds of player                                          |
 
 100 spaces, moves in 8 directions, territory joined in 4. A line needs 4 markers with any number of players. A claim must
 leave you a stack, and the decided rules above apply.

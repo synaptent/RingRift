@@ -61,6 +61,7 @@ import {
 } from '../components/game/turnGuide';
 import { StatusBanner } from '../components/ui/StatusBanner';
 import { Button } from '../components/ui/Button';
+import { PracticeNotes } from '../components/sandbox/PracticeNotes';
 import { SandboxResultGuide } from '../components/sandbox/SandboxResultGuide';
 import { OnboardingModal } from '../components/OnboardingModal';
 // Sandbox components for decomposed view
@@ -74,7 +75,6 @@ import { SandboxGameConfig } from '../components/SandboxGameConfig';
 import { SiteNav } from '../components/SiteNav';
 import { BOARD_CHOICES } from '../components/BoardPicker';
 import { QUICK_START_PRESETS } from '../config/quickStartPresets';
-import { CLASSIC_POSITION_NOTE, usesClassicRules } from '../sandbox/scenarioRules';
 import type { LoadableScenario } from '../sandbox/scenarioTypes';
 import {
   BoardState,
@@ -2914,16 +2914,7 @@ export const SandboxGameHost: React.FC = () => {
             guide={renderGuide()}
             tools={
               <>
-                {practice?.rulesSnippet && (
-                  <section className="grid gap-1.5 pb-3">
-                    <h2 className="text-xl">Scenario: {practice.name}</h2>
-                    {sandboxGameState && usesClassicRules(sandboxGameState) && (
-                      <p>{CLASSIC_POSITION_NOTE}</p>
-                    )}
-                    {practice.description && <p>{practice.description}</p>}
-                    <p className="text-soft">{practice.rulesSnippet}</p>
-                  </section>
-                )}
+                <PracticeNotes practice={practice} state={sandboxGameState} />
                 <SandboxGameTools
                   gameState={sandboxGameState}
                   config={config}
