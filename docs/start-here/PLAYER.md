@@ -34,3 +34,9 @@ even if the players swapped. These are recorded scores, not AI predictions.
 In **Game review**, choose **Export notation** and **Download .rgn** or **Copy RGN**.
 Check the player names before sharing. [RingRift Game Notation](../rules/RINGRIFT_NOTATION_SPEC.md)
 records moves from an empty board and cannot export set-up positions or joined edges.
+
+If you have a review JSON from the AI service for a completed two-player
+classic Square8 or Hex8 game without swaps, choose **Import analysis**.
+The file stays on your device. The graph shows the supplied values, not odds.
+Select a drop to see the board before that move and the suggested alternative
+in game notation. The viewer checks the replay and legality, not the file’s origin.
