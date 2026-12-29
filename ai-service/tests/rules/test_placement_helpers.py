@@ -588,6 +588,34 @@ def _b050_parametrize_eligible():
 
 
 @_b050_parametrize_eligible()
+def test_legacy_reader_replays_a_recorded_blocked_skip(make_state) -> None:
+    from app.models import MoveType
+    from app.rules.legacy import replay_with_legacy_fallback
+
+    state = make_state()
+    skip = _b050_move(MoveType.SKIP_PLACEMENT)
+    expected = GameEngine.apply_move(state, _b050_move(MoveType.NO_PLACEMENT_ACTION))
+    row = {"moveType": "skip_placement", "move": skip.model_dump(mode="json", by_alias=True)}
+    result = replay_with_legacy_fallback({"initial_state": state, "moves": [row]}, strict=True)
+    assert result.final_state is not None
+    assert result.final_state.board == expected.board
+    assert result.final_state.current_phase == expected.current_phase
+    assert result.final_state.current_player == expected.current_player
+    assert result.final_state.zobrist_hash == expected.zobrist_hash
+
+
+def test_legacy_reader_rejects_a_blocked_skip_without_movement_or_recovery() -> None:
+    from app.models import MoveType
+    from app.rules.legacy import replay_with_legacy_fallback
+
+    record = {"initial_state": _b050_blocked_cannot_move(), "moves": [_b050_move(MoveType.SKIP_PLACEMENT)]}
+    result = replay_with_legacy_fallback(record)
+    assert not result.success
+    assert result.final_state is None
+    assert "Invalid placement" in (result.error_message or "")
+
+
+@_b050_parametrize_eligible()
 def test_python_only_parity_replays_old_blocked_skip(make_state) -> None:
     from app.db.parity_validator import validate_game_python_only
     from app.models import MoveType
