@@ -976,6 +976,8 @@ export const SandboxGameHost: React.FC = () => {
       toast.error('That move can’t be taken back.');
       return;
     }
+    // A late rematch check must not replace the position restored by Undo.
+    if (launchStage === 'checking') launch.cancel();
     const playerTypes = earlier.final.players.map((p): LocalPlayerType =>
       p.type === 'ai' ? 'ai' : 'human'
     );
@@ -2425,6 +2427,7 @@ export const SandboxGameHost: React.FC = () => {
           result={sandboxVictoryViewModel}
           dismissed={isSandboxVictoryModalDismissed}
           launching={!!linkedPreset || startingPreset || !!launchStage}
+          rematchRef={setup.boardRematch}
           onReopen={() => setIsSandboxVictoryModalDismissed(false)}
           onRematch={() => void lifecycleActions.rematch()}
         />
@@ -2618,9 +2621,6 @@ export const SandboxGameHost: React.FC = () => {
     };
   }, [isConfigured, sandboxEngine, showBoardControls]);
 
-  // Note: Evaluation state/effects now handled by useSandboxEvaluation hook
-  // Note: Persistence state/sync now handled by useSandboxPersistence hook
-
   // A finished board survives navigation. Keep its dialog out of a preset
   // launch, including the first render before the link is consumed.
   const resultOpen =
@@ -2722,7 +2722,7 @@ export const SandboxGameHost: React.FC = () => {
 
   // The active game
   return (
-    <div className="min-h-screen bg-ground text-ink">
+    <div {...setup.keys} className="min-h-screen bg-ground text-ink">
       <GameTopBar title={boardDisplayLabel} onShowControls={() => setShowBoardControls(true)}>
         {lastLoadedScenario && (
           <Button

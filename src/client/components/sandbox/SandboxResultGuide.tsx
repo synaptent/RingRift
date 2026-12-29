@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type Ref } from 'react';
 import type { GamePhase } from '../../../shared/types/game';
 import type { VictoryViewModel } from '../../adapters/gameViewModels';
 import { TurnGuidePanel } from '../game/TurnGuidePanel';
@@ -10,6 +10,7 @@ interface Props {
   result: VictoryViewModel | null;
   dismissed: boolean;
   launching: boolean;
+  rematchRef: Ref<HTMLButtonElement>;
   onReopen: () => void;
   onRematch: () => void;
 }
@@ -19,6 +20,7 @@ export function SandboxResultGuide({
   result,
   dismissed,
   launching,
+  rematchRef,
   onReopen,
   onRematch,
 }: Props) {
@@ -54,7 +56,9 @@ export function SandboxResultGuide({
               See the result
             </Button>
           )}
-          <Button onClick={onRematch}>Play again</Button>
+          <Button ref={rematchRef} disabled={launching} onClick={onRematch}>
+            Play again
+          </Button>
         </>
       }
     />

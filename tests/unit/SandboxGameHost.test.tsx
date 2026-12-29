@@ -481,6 +481,73 @@ describe('SandboxGameHost', () => {
       }
     });
 
+    describe('Play again from the final board', () => {
+      async function startCheck() {
+        const user = userEvent.setup();
+        finishGame(['human', 'ai'], 1, 1);
+        await user.click(screen.getByText('See the board'));
+        const play = screen.getByRole('button', { name: 'Play again' });
+        let finish!: (reply: 'service' | null) => void;
+        jest.mocked(checkOpponents).mockReturnValueOnce(
+          new Promise<'service' | null>((resolve) => {
+            finish = resolve;
+          })
+        );
+        play.focus();
+        await user.keyboard('{Enter}');
+        const cancel = screen.getByRole('button', { name: 'Cancel check' });
+        return { user, play, cancel, finish };
+      }
+
+      it('requires an intentional key press even before the first focus handoff', async () => {
+        const user = userEvent.setup();
+        finishGame(['human', 'ai'], 1, 1);
+        await user.click(screen.getByText('See the board'));
+        const play = screen.getByRole('button', { name: 'Play again' });
+        play.focus();
+        expect(fireEvent.keyDown(play, { key: 'Enter', repeat: true })).toBe(false);
+        expect(checkOpponents).not.toHaveBeenCalled();
+        await user.keyboard('[Space]');
+        expect(sandboxValue.initLocalSandboxEngine).toHaveBeenCalledTimes(1);
+      });
+
+      it('moves focus to cancellation and back without repeating either action', async () => {
+        const { user, play, cancel, finish } = await startCheck();
+        expect(cancel).toHaveFocus();
+        expect(play).toBeDisabled();
+        expect(fireEvent.keyDown(cancel, { key: 'Enter', repeat: true })).toBe(false);
+        await user.keyboard('{Enter}');
+        expect(play).toHaveFocus();
+        expect(play).toBeEnabled();
+        expect(fireEvent.keyDown(play, { key: 'Enter', repeat: true })).toBe(false);
+        await act(async () => finish('service'));
+        expect(checkOpponents).toHaveBeenCalledTimes(1);
+        expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+      });
+
+      it('allows a fresh retry after failure but ignores a held key', async () => {
+        const { user, play, finish } = await startCheck();
+        await user.keyboard('[Space>]');
+        await act(async () => finish(null));
+        expect(play).toHaveFocus();
+        await user.keyboard('[/Space]');
+        expect(fireEvent.keyDown(play, { key: 'Enter', repeat: true })).toBe(false);
+        expect(checkOpponents).toHaveBeenCalledTimes(1);
+        expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+        await user.keyboard('{Enter}');
+        expect(checkOpponents).toHaveBeenCalledTimes(2);
+        expect(sandboxValue.initLocalSandboxEngine).toHaveBeenCalledTimes(1);
+      });
+
+      it('leaves focus alone if the player moved away during the check', async () => {
+        const { finish } = await startCheck();
+        const other = screen.getByRole('button', { name: 'Show board controls' });
+        other.focus();
+        await act(async () => finish(null));
+        expect(other).toHaveFocus();
+      });
+    });
+
     describe('sandbox rematch check', () => {
       function playAgain(history?: 'missing', reply: 'service' | null = 'service') {
         finishGame(['human', 'ai'], 1, 1, 'ring_elimination', history);
