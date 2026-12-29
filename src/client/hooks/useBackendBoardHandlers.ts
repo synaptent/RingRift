@@ -354,6 +354,7 @@ export interface UseBackendBoardHandlersDeps {
   requestRecoveryChoice?: (moves: Move[]) => Promise<Move | null>;
   /** Pending player choice from server (for territory region selection, etc.) */
   pendingChoice?: PlayerChoice | null;
+  choiceUnavailable?: boolean;
   /** Function to respond to a player choice */
   onRespondToChoice?: <TChoice extends PlayerChoice>(
     choice: TChoice,
@@ -434,6 +435,7 @@ export function useBackendBoardHandlers(
     isMyTurn,
     triggerInvalidMove,
     pendingChoice,
+    choiceUnavailable = false,
     onRespondToChoice,
   } = deps;
 
@@ -509,7 +511,11 @@ export function useBackendBoardHandlers(
   // Pending movement handler for skip_placement + movement shortcut
   // When user clicks a valid landing during placement phase, we submit skip_placement
   // and store the intended movement here. After phase changes to movement, the hook auto-submits.
+  // A server question can precede the board update. Retire both placement
+  // controls and any queued landing even if the old legal moves still match.
+  const answeringChoice = !!pendingChoice || choiceUnavailable;
   const movementOwner = useMemo(() => {
+    if (answeringChoice) return null;
     if (
       !gameState ||
       !isPlayer ||
@@ -525,7 +531,7 @@ export function useBackendBoardHandlers(
       playerNumber: gameState.currentPlayer,
       movementIndex: gameState.moveHistory.length + (placing ? 1 : 0),
     };
-  }, [gameState, isPlayer, isMyTurn, isConnectionActive]);
+  }, [gameState, isPlayer, isMyTurn, isConnectionActive, answeringChoice]);
   const openCountPrompt = useRef(ringPlacementCountPrompt);
   useLayoutEffect(() => {
     const prompt = ringPlacementCountPrompt;
@@ -591,9 +597,7 @@ export function useBackendBoardHandlers(
       return;
     }
     if (
-      !isPlayer ||
-      !isConnectionActive ||
-      !isMyTurn ||
+      !movementOwner ||
       !gameState ||
       gameState.gameStatus !== 'active' ||
       gameState.currentPhase !== 'ring_placement' ||
@@ -605,6 +609,7 @@ export function useBackendBoardHandlers(
       openPendingPlacement.current = null;
       setPendingRingPlacement(null);
       setSelected(undefined);
+      if (answeringChoice) setValidTargets([]);
       return;
     }
     openPendingPlacement.current = pendingRingPlacement;
@@ -613,9 +618,9 @@ export function useBackendBoardHandlers(
     };
   }, [
     gameState,
-    isPlayer,
-    isConnectionActive,
-    isMyTurn,
+    movementOwner,
+    answeringChoice,
+    setValidTargets,
     pendingRingPlacement,
     setSelected,
     validMoves,
@@ -837,6 +842,7 @@ export function useBackendBoardHandlers(
 
       // Ring placement phase: attempt canonical 1-ring placement on empties
       if (gameState.currentPhase === 'ring_placement') {
+        if (!movementOwner || currentPendingChoice) return;
         // A delayed tap must not revive an old preview or use its landings.
         if (openPendingPlacement.current !== pendingRingPlacement) return;
         if (!Array.isArray(validMoves) || validMoves.length === 0) {

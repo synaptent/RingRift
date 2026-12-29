@@ -66,6 +66,7 @@ import {
   type GameEndWeirdStateContext,
 } from '../../shared/engine/gameEndExplanation';
 import { getWeirdStateReasonForGameResult } from '../../shared/engine/weirdStateReasons';
+import { shouldOfferSwapSides } from '../../shared/engine/swapSidesHelpers';
 import { useGameState } from '../hooks/useGameState';
 import { useGameConnection } from '../hooks/useGameConnection';
 import { useGameActions, useChatMessages, type PartialMove } from '../hooks/useGameActions';
@@ -661,6 +662,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     triggerInvalidMove,
     requestRecoveryChoice,
     pendingChoice,
+    choiceUnavailable,
     onRespondToChoice: respondToChoice,
   });
   const {
@@ -1092,11 +1094,14 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
 
   const canSwapColours =
     isMyTurn &&
+    isConnectionActive &&
     myPlayer?.playerNumber === 2 &&
-    gameState.players.length === 2 &&
+    !pendingChoice &&
+    !choiceUnavailable &&
+    !isSendingMove &&
+    !aiFallback?.offerId &&
     gameState.rulesOptions?.swapRuleEnabled === true &&
-    gameState.moveHistory.some((m) => m.player === 1) &&
-    !gameState.moveHistory.some((m) => m.player === 2 || m.type === 'swap_sides');
+    shouldOfferSwapSides(gameState);
 
   // Warnings can arrive without a choice. One that names a choice must never
   // stand in for a later one.
