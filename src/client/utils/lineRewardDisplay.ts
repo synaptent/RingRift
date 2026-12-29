@@ -13,6 +13,16 @@ export function lineCostsRing(state: GameState, player = state.currentPlayer): b
 export function lineRange(cells: Position[], boardType: BoardType) {
   if (!cells.length) return '';
   const name = (p: Position) => formatPosition(p, { boardType, squareRankFromBottom: true });
+  // On a joined board, g6–b6 would suggest the longer route through the
+  // middle. List the actual squares in the order the player was offered.
+  if (
+    boardType === 'square8' &&
+    cells.some(
+      (cell, i) =>
+        i > 0 && (Math.abs(cell.x - cells[i - 1].x) > 1 || Math.abs(cell.y - cells[i - 1].y) > 1)
+    )
+  )
+    return cells.map(name).join(', ');
   const first = name(cells[0]);
   return cells.length === 1 ? first : first + '–' + name(cells[cells.length - 1]);
 }

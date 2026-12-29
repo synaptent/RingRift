@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
+import { lineRange } from '../../../src/client/utils/lineRewardDisplay';
 import { createTestGameState } from '../../utils/fixtures';
 import { BoardView } from '../../../src/client/components/BoardView';
 import { LineRewardChoices } from '../../../src/client/components/game/LineRewardChoices';
@@ -42,6 +43,45 @@ function offer(boardType: BoardType, length: number) {
 }
 
 describe('identifying free line segments', () => {
+  it('names each square across a joined edge and submits the chosen segment', async () => {
+    const { choice } = offer('square8', 5);
+    const cells = [6, 7, 0, 1, 2].map((x) => ({ x, y: 2 }));
+    const select = jest.fn();
+    const user = userEvent.setup();
+    choice.linePositions = cells;
+    choice.segments = [
+      { optionId: 'pay', isCollapseAll: true, positions: cells },
+      { optionId: 'first', isCollapseAll: false, positions: cells.slice(0, 4) },
+      { optionId: 'second', isCollapseAll: false, positions: cells.slice(1) },
+    ];
+    render(<LineRewardChoices boardType="square8" choice={choice} onSelect={select} />);
+    expect(screen.getByRole('button', { name: /g6, h6, a6, b6/ })).toBeVisible();
+    await user.click(screen.getByRole('button', { name: /h6, a6, b6, c6/ }));
+    expect(select.mock.calls).toEqual([['second']]);
+  });
+
+  it('distinguishes joined ranks and corners from ordinary lines', () => {
+    const ranks = [6, 7, 0, 1];
+    expect(
+      lineRange(
+        ranks.map((y) => ({ x: 3, y })),
+        'square8'
+      )
+    ).toBe('d2, d1, d8, d7');
+    expect(
+      lineRange(
+        ranks.map((y) => ({ x: y, y })),
+        'square8'
+      )
+    ).toBe('g2, h1, a8, b7');
+    expect(
+      lineRange(
+        [3, 2, 1, 0].map((x) => ({ x, y: 0 })),
+        'hex8'
+      )
+    ).toBe('e2–e5');
+  });
+
   it.each([
     ['square8', 'd6–g6'],
     ['square19', 'd17–g17'],
