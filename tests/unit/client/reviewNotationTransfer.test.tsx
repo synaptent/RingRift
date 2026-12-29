@@ -47,6 +47,43 @@ describe('taking notation out of game review', () => {
     jest.restoreAllMocks();
   });
 
+  it('requires a fresh Enter for notation actions and leaves the text area alone', async () => {
+    await openReview();
+    const repeat = { key: 'Enter', repeat: true };
+    for (const name of ['Hide notation', 'Copy RGN', 'Download .rgn']) {
+      const button = screen.getByRole('button', { name });
+      expect(fireEvent.keyDown(button, repeat)).toBe(false);
+      expect(fireEvent.keyDown(button, { key: 'Enter' })).toBe(true);
+      expect(fireEvent.keyDown(button, { key: ' ', repeat: true })).toBe(true);
+    }
+    expect(fireEvent.keyDown(screen.getByTestId('review-notation-text'), repeat)).toBe(true);
+  });
+
+  it('keeps the score and analysis sections open on held Enter', async () => {
+    const load = recording();
+    const sample = await load();
+    const end = {
+      ...sample.stateAt(sample.moves.length),
+      gameStatus: 'completed' as const,
+      winner: 1,
+    };
+    render(
+      <GameReviewDialog
+        onBack={jest.fn()}
+        load={async () => ({
+          ...sample,
+          stateAt: (step) => (step === sample.moves.length ? end : sample.stateAt(step)),
+        })}
+      />
+    );
+    const score = await screen.findByText(/over time$/);
+    for (const summary of [score, screen.getByText('Import analysis')]) {
+      expect(fireEvent.keyDown(summary, { key: 'Enter' })).toBe(true);
+      expect(fireEvent.keyDown(summary, { key: 'Enter', repeat: true })).toBe(false);
+      expect(fireEvent.keyDown(summary, { key: ' ', repeat: true })).toBe(true);
+    }
+  });
+
   it('keeps the manual fallback after a late success from the previous attempt', async () => {
     const { pending, finish } = pendingCopy();
     const writeText = jest.fn().mockReturnValueOnce(pending).mockRejectedValueOnce(new Error());
@@ -128,6 +165,33 @@ describe('taking notation out of game review', () => {
       'Blue'
     );
     expect(screen.queryByText('Copied RGN')).toBeNull();
+  });
+
+  it('retires the export and pending copy across a failed read and explicit retry', async () => {
+    const { pending, finish } = pendingCopy();
+    restore.push(replaceProperty(navigator, 'clipboard', { writeText: () => pending }));
+    const view = await openReview();
+    const copy = screen.getByRole('button', { name: 'Copy RGN' });
+    copy.focus();
+    fireEvent.click(copy);
+    const load = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('read failed'))
+      .mockImplementation(recording('Blue'));
+    view.rerender(<GameReviewDialog load={load} onBack={jest.fn()} />);
+    const again = await screen.findByRole('button', { name: 'Try again' });
+    expect(screen.queryByTestId('review-notation-text')).toBeNull();
+    const focusAfterFailure = document.activeElement;
+    again.focus();
+    fireEvent.click(again);
+    fireEvent.click(await screen.findByRole('button', { name: 'Export notation' }));
+    await act(async () => finish());
+    const text = (screen.getByTestId('review-notation-text') as HTMLTextAreaElement).value;
+    expect(text).toContain('Blue');
+    expect(text).not.toContain('Gold');
+    expect(screen.queryByText('Copied RGN')).toBeNull();
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(focusAfterFailure).toBe(screen.getByRole('heading', { name: 'Game review' }));
   });
 
   it('keeps the exact notation available and revokes a failed download before retry', async () => {

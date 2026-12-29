@@ -36,12 +36,13 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
 from types import SimpleNamespace
+from typing import Any
 
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 # Ensure `app.*` imports resolve when invoked from repo root.
@@ -51,6 +52,7 @@ if str(AI_SERVICE_ROOT) not in sys.path:
 import contextlib
 
 from app.models import BoardType
+from scripts.replay_summary import check_summary_path
 
 # Lightweight max-move table to avoid importing training modules (and torch).
 THEORETICAL_MAX_MOVES: dict[BoardType, dict[int, int]] = {
@@ -308,6 +310,32 @@ def run_selfplay_soak(
     return result
 
 
+def _report_path(db_path: Path) -> Path:
+    return db_path.with_name(db_path.name + ".parity_summary.json")
+
+
+def _passed_parity(summary: dict[str, Any]) -> bool:
+    """Check the single-DB canonical verdict and the counts that justify it."""
+    checked = summary.get("total_games_checked")
+    problems = (
+        "games_with_structural_issues",
+        "games_with_semantic_divergence",
+        "games_with_non_canonical_history",
+        "games_with_end_of_game_only_divergence",
+        "games_with_anm_warning_only",
+    )
+    return (
+        "error" not in summary
+        and summary.get("returncode") == 0
+        and summary.get("passed_canonical_parity_gate") is True
+        and type(checked) is int
+        and checked > 0
+        and type(summary.get("total_databases")) is int
+        and summary["total_databases"] == 1
+        and all(type(summary.get(field)) is int and summary[field] == 0 for field in problems)
+    )
+
+
 def run_parity_check(
     db_path: Path,
     *,
@@ -324,7 +352,7 @@ def run_parity_check(
         canonical gate status for this DB, and
       - the process return code is non-zero whenever the canonical gate fails.
     """
-    summary_path = db_path.with_suffix(db_path.suffix + ".parity_summary.json")
+    summary_path = _report_path(db_path)
     cmd = [
         sys.executable,
         "scripts/check_ts_python_replay_parity.py",
@@ -334,8 +362,6 @@ def run_parity_check(
         "canonical",
         "--view",
         "post_move",
-        "--summary-json",
-        str(summary_path),
     ]
     if progress_every and progress_every > 0:
         cmd += ["--progress-every", str(progress_every)]
@@ -352,48 +378,50 @@ def run_parity_check(
         file=sys.stderr,
         flush=True,
     )
-    proc = _run_cmd(
-        cmd,
-        cwd=AI_SERVICE_ROOT,
-        env_overrides=env_overrides,
-        capture_output=False,
-        stream_to_stderr=True,
-        timeout_seconds=parity_timeout_seconds,
-    )
-
-    summary: dict[str, Any]
-    if summary_path.exists():
+    # Never reuse the previous verdict when the checker exits without writing.
+    # A sibling directory also keeps publication on the same filesystem.
+    with tempfile.TemporaryDirectory(dir=summary_path.parent, prefix=".parity-") as tmp:
+        attempt = Path(tmp).resolve() / summary_path.name
+        proc = _run_cmd(
+            [*cmd, "--summary-json", str(attempt)],
+            cwd=AI_SERVICE_ROOT,
+            env_overrides=env_overrides,
+            capture_output=False,
+            stream_to_stderr=True,
+            timeout_seconds=parity_timeout_seconds,
+        )
         try:
-            with summary_path.open("r", encoding="utf-8") as f:
-                summary = json.load(f)
-        except (FileNotFoundError, OSError, PermissionError, json.JSONDecodeError):
-            summary = {
-                "error": "failed_to_load_parity_summary_file",
+            summary = json.loads(attempt.read_text(encoding="utf-8"))
+            if not isinstance(summary, dict):
+                raise ValueError("Expected a parity summary object")
+        except (OSError, ValueError, RecursionError) as exc:
+            return {
+                "error": (
+                    "parity_summary_file_missing"
+                    if isinstance(exc, FileNotFoundError)
+                    else "failed_to_load_parity_summary_file"
+                ),
                 "summary_path": str(summary_path),
+                "returncode": proc.returncode,
+                "passed_canonical_parity_gate": False,
             }
-    else:
-        summary = {
-            "error": "parity_summary_file_missing",
-            "summary_path": str(summary_path),
-        }
-
-    summary["returncode"] = proc.returncode
-    summary["summary_path"] = str(summary_path)
-    return summary
+        summary["returncode"] = proc.returncode
+        if not _passed_parity(summary):
+            summary["passed_canonical_parity_gate"] = False
+            _write_json(attempt, summary)
+        attempt.replace(summary_path)
+        summary["summary_path"] = str(summary_path)
+        return summary
 
 
 def run_parity_checks(db_paths: list[Path], *, board_type: str | None = None) -> dict[str, Any]:
     """Run parity on multiple DBs and aggregate results."""
     summaries: list[dict[str, Any]] = []
-    all_pass = True
+    all_pass = bool(db_paths)
     for db_path in db_paths:
         summary = run_parity_check(db_path, board_type=board_type)
         summaries.append({"db": str(db_path), "summary": summary})
-        rc = summary.get("returncode", 1)
-        struct = int(summary.get("games_with_structural_issues", 0))
-        sem = int(summary.get("games_with_semantic_divergence", 0))
-        total_checked = int(summary.get("total_games_checked", 0))
-        if rc != 0 or struct > 0 or sem > 0 or total_checked == 0:
+        if not _passed_parity(summary):
             all_pass = False
     return {"all_pass": all_pass, "per_db": summaries}
 
@@ -585,6 +613,16 @@ def main() -> None:
     })()
 
     db_path = Path(args.db).resolve()
+    protected = [db_path]
+    output_dir = None
+    if args.hosts:
+        hosts = [h.strip() for h in args.hosts.split(",") if h.strip()]
+        config_id = f"{args.board_type}_{args.num_players}p"
+        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        output_dir = db_path.parent / "distributed_soak_runs" / f"distributed_soak_{config_id}_{ts}"
+        # These are the per-host paths used by run_distributed_selfplay_soak.
+        protected.extend(output_dir / f"selfplay_{config_id}_{host}.db" for host in hosts)
+    check_summary_path(parser, args.summary, protected, map(_report_path, protected), option="--summary")
     db_path.parent.mkdir(parents=True, exist_ok=True)
 
     parity_summary: dict[str, Any] | dict[str, Any]
@@ -623,11 +661,7 @@ def main() -> None:
         board_enum = bt_map[args.board_type]
         max_moves = get_theoretical_max_moves(board_enum, args.num_players)
 
-    if args.hosts:
-        hosts = [h.strip() for h in args.hosts.split(",") if h.strip()]
-        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        run_dir_name = f"distributed_soak_{args.board_type}_{args.num_players}p_{ts}"
-        output_dir = db_path.parent / "distributed_soak_runs" / run_dir_name
+    if output_dir is not None:
         output_dir.mkdir(parents=True, exist_ok=True)
         # Delegate to distributed soak runner with filters
         try:
@@ -686,7 +720,7 @@ def main() -> None:
             "output_dir": str(output_dir),
         }
         # Collect DBs produced for this config
-        dbs_to_check = list(output_dir.glob(f"selfplay_{args.board_type}_{args.num_players}p_*.db"))
+        dbs_to_check = list(output_dir.glob(f"selfplay_{config_id}_*.db"))
         if not dbs_to_check:
             parity_summary = {"error": "no_db_produced", "returncode": 1}
         else:
@@ -792,11 +826,9 @@ def main() -> None:
     soak_rc = soak_result.get("returncode")
     if soak_rc == 0 and "error" not in parity_summary:
         if args.hosts:
-            passed = bool(parity_summary.get("all_pass"))
+            passed = parity_summary.get("all_pass") is True
         else:
-            parity_rc = int(parity_summary.get("returncode", 1))
-            passed_gate = bool(parity_summary.get("passed_canonical_parity_gate"))
-            passed = parity_rc == 0 and passed_gate
+            passed = _passed_parity(parity_summary)
 
     gate_summary: dict[str, Any] = {
         "stage": "complete",
@@ -816,8 +848,8 @@ def main() -> None:
         "passed_canonical_parity_gate": bool(passed),
     }
 
-    if args.summary:
-        _write_json(Path(args.summary).resolve(), gate_summary)
+    if summary_path is not None:
+        _write_json(summary_path, gate_summary)
 
     print(json.dumps(gate_summary, indent=2, sort_keys=True))
 

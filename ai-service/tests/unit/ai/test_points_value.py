@@ -14,7 +14,7 @@ from app.game_engine import GameEngine
 from app.models import AIConfig, BoardType, GameState, GameStatus
 from app.training.initial_state import create_initial_state
 
-TARGETS = {BoardType.SQUARE8: 48, BoardType.HEX8: 56}
+TARGETS = {BoardType.SQUARE8: 48, BoardType.HEX8: 60}
 
 
 def start(board=BoardType.SQUARE8, players=2, **rules):

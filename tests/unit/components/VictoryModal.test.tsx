@@ -893,6 +893,49 @@ describe('VictoryModal rematch deadline', () => {
     expect(respond).toHaveBeenCalledWith('offer');
   });
 
+  it.each([
+    ['ask', 'Ask for a rematch'],
+    ['expired', 'Ask for a rematch'],
+    ['accept', 'Accept'],
+    ['decline', 'Decline'],
+  ])('requires a fresh Enter for each rematch action (%s)', async (action, name) => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    const request = jest.fn();
+    const players = createPlayers();
+    const pending = action === 'accept' || action === 'decline';
+    const status = {
+      isPending: true,
+      isRequester: false,
+      requestId: 'offer',
+      expiresAt: at(pending ? 30000 : 0),
+    };
+    render(
+      <VictoryModal
+        isOpen
+        players={players}
+        gameState={createGameState(players)}
+        gameResult={createGameResult(1, 'ring_elimination')}
+        onClose={jest.fn()}
+        onReturnToLobby={jest.fn()}
+        onRequestRematch={request}
+        onAcceptRematch={respond}
+        onDeclineRematch={respond}
+        {...(action !== 'ask' && { rematchStatus: status })}
+      />
+    );
+
+    const button = screen.getByRole('button', { name });
+    button.focus();
+    const send = pending ? respond : request;
+    await user.keyboard('{Enter>}');
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(fireEvent.keyDown(button, { key: 'Enter', repeat: true })).toBe(false);
+    await user.keyboard('{/Enter}{Enter}');
+    expect(send).toHaveBeenCalledTimes(2);
+    await user.keyboard(' ');
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
   it.each([1, 999])('keeps the offer usable for the last %i ms only', (ms) => {
     render(offer(at(ms)));
     expect(screen.getByText(/^1 s left/)).toBeInTheDocument();

@@ -13,10 +13,12 @@ import { isStandardOpening, serializeGameNotation } from '../../shared/engine/ga
 import { applySwapSidesIdentitySwap } from '../../shared/engine/swapSidesHelpers';
 import { hasJoinedEdges } from '../../shared/engine/standardRules';
 import { formatMoveTypeLabel, positionlessMoveLabel } from '../utils/moveTypeLabels';
-import { Dialog } from './ui/Dialog';
+import { Dialog, isInTopDialog } from './ui/Dialog';
 import { Button } from './ui/Button';
+import { ReviewAnalysis } from './ReviewAnalysis';
 import { BoardView } from './BoardView';
 import { HistoryPlaybackPanel } from './HistoryPlaybackPanel';
+import { ReviewScoreChart } from './ReviewScoreChart';
 
 // Allow time for large recordings. A stalled read must still leave a way to retry.
 const REVIEW_TIMEOUT_MS = 30_000;
@@ -149,7 +151,8 @@ export function GameReviewDialog({
   offline = false,
   nameOf,
 }: {
-  load: GameReviewLoader;
+  /** A corrected result invalidates the old recording until the reader retries. */
+  load: GameReviewLoader | null;
   onBack: () => void;
   /** Let the result screen supply the latest board for this attempt. */
   onRetry?: () => void;
@@ -167,12 +170,23 @@ export function GameReviewDialog({
   } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [step, setStep] = useState(0);
+  const pausePlayback = useRef<(() => void) | null>(null);
+  function seekFromReview(index: number) {
+    // A preferred move can point to the position already on screen.
+    pausePlayback.current?.();
+    setStep(index);
+  }
+
   const [showExport, setShowExport] = useState(false);
   const [copyFeedback, setCopyFeedback] = useState('');
   const copyAttempt = useRef(0);
   const [downloadFailed, setDownloadFailed] = useState(false);
   const header = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
+    if (!load) {
+      setResponse(null);
+      return;
+    }
     let current = true;
     const controller = new AbortController();
     const request = { load, offline, attempt };
@@ -190,7 +204,7 @@ export function GameReviewDialog({
 
     async function checkRecording() {
       try {
-        const value = await load(controller.signal);
+        const value = await request.load(controller.signal);
         if (current) setResponse({ ...request, review: value });
       } catch (reason) {
         if (!current) return;
@@ -238,8 +252,24 @@ export function GameReviewDialog({
   const decisionHighlights = markStep(last);
   const alternative = useMemo(() => (review ? skippedJump(review, step) : ''), [review, step]);
   const ending = review ? describeEnding(review, step) : '';
-  const issue =
-    error || (review && !board ? 'There is no picture of the board for this move.' : '');
+  const issue = !load
+    ? 'The game result changed. Try again to review the updated game.'
+    : error || (review && !board ? 'There is no picture of the board for this move.' : '');
+
+  // A refresh can remove the focused control, as can pressing Try again.
+  // Keep a surviving control or a newer dialog in charge of the keyboard.
+  useEffect(() => {
+    const title = header.current;
+    if (
+      (!review || issue) &&
+      title &&
+      document.activeElement === document.body &&
+      isInTopDialog(title)
+    ) {
+      title.focus();
+    }
+  }, [issue, review]);
+
   const joinedEdges = hasJoinedEdges(
     (review?.stateAt?.(review.moves.length) ?? review?.stateAt?.(0))?.rulesOptions
   );
@@ -341,6 +371,17 @@ export function GameReviewDialog({
       onClose={onBack}
       initialFocusRef={header}
       labelledBy="review-title"
+      onKeyDown={(event) => {
+        // A held Enter can repeat a download or close a section just opened.
+        if (
+          event.key === 'Enter' &&
+          event.repeat &&
+          event.target instanceof Element &&
+          event.target.matches('button, summary')
+        ) {
+          event.preventDefault();
+        }
+      }}
       className="mx-2 max-h-[94dvh] w-full max-w-xl overflow-auto rounded-2xl bg-ground text-ink shadow-2xl"
     >
       <div className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-ground px-4 py-3">
@@ -409,6 +450,7 @@ export function GameReviewDialog({
               {ending ? `${last ? ' ' : ''}${ending}` : !last && 'The board before the first move.'}
             </p>
             <HistoryPlaybackPanel
+              pauseRef={pausePlayback}
               reviewOnly
               isViewingHistory
               totalMoves={review.moves.length}
@@ -417,6 +459,7 @@ export function GameReviewDialog({
               onEnterHistoryView={() => {}}
               onExitHistoryView={onBack}
             />
+            <ReviewScoreChart review={review} step={step} onSeek={seekFromReview} />
             {showExport && !exportedNotation && (
               <p role="status" className="rounded-xl bg-raised p-3">
                 {joinedEdges
@@ -424,6 +467,7 @@ export function GameReviewDialog({
                   : 'This game started from a set-up position, so it cannot be written as notation.'}
               </p>
             )}
+            <ReviewAnalysis review={review} step={step} onSeek={seekFromReview} />
             {showExport && exportedNotation && (
               <section
                 aria-label="Export game notation"

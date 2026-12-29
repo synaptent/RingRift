@@ -12,6 +12,7 @@ import { gameApi } from '../../../src/client/services/api';
 import * as gameReview from '../../../src/client/services/gameReview';
 import { serializeBoardState } from '../../../src/shared/engine/contracts/serialization';
 import type { LineOrderChoice } from '../../../src/shared/types/game';
+import type { AIFallbackMeta } from '../../../src/shared/types/websocket';
 import { addMarker, createTestGameState } from '../../utils/fixtures';
 
 jest.mock('socket.io-client', () => ({ io: jest.fn() }));
@@ -91,6 +92,136 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
+const completeScore = {
+  ringsEliminated: { 1: 2, 2: 4, 3: 3 },
+  territorySpaces: { 1: 0, 2: 12, 3: 1 },
+  ringsRemaining: { 1: 10, 2: 9, 3: 10 },
+};
+
+it.each([
+  ['no scores', undefined],
+  ['empty historical counters', { ringsEliminated: {}, territorySpaces: {}, ringsRemaining: {} }],
+  ['a missing seat', { ...completeScore, ringsRemaining: { 1: 10, 2: 9 } }],
+  ['a seat outside the game', { ...completeScore, territorySpaces: { 1: 0, 2: 12, 4: 1 } }],
+  ['only eliminations', { ringsEliminated: { 2: 4 } }],
+  ['invalid territory', { ringsEliminated: {}, territorySpaces: null, ringsRemaining: {} }],
+  ['a nonnumeric count', { ringsEliminated: { 2: {} }, territorySpaces: {}, ringsRemaining: {} }],
+] as const)(
+  'keeps the result visible on rejoin with %s until a full score arrives',
+  (_, finalScore) => {
+    const { gameId, socket } = openReturningGame();
+    const finish = (scores: unknown) =>
+      act(() => {
+        socket.emit('game_over', {
+          type: 'game_over',
+          data: { gameId, gameResult: { reason: 'timeout', winner: 2, finalScore: scores } },
+          timestamp: new Date().toISOString(),
+        });
+      });
+    finish(finalScore);
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent('Player 2 won');
+    expect(dialog).toHaveTextContent(/timeout/i);
+    expect(dialog).toHaveTextContent('Final scores unavailable');
+    expect(within(dialog).queryByRole('table')).not.toBeInTheDocument();
+    expect(screen.getByTestId('board-view')).toBeInTheDocument();
+
+    finish(completeScore);
+    const full = screen.getByRole('dialog');
+    expect(full).not.toHaveTextContent('Final scores unavailable');
+    expect(within(full).getByRole('table')).toHaveTextContent('12');
+    expect(io).toHaveBeenCalledTimes(1);
+  }
+);
+
+it('keeps a dismissed result closed when the server resends the final board and scores', () => {
+  const { gameId, game, socket, join } = openReturningGame();
+  const finish = (territory: number) =>
+    act(() => {
+      const gameState = {
+        ...game,
+        gameStatus: 'completed',
+        board: serializeBoardState(game.board),
+      };
+      const timestamp = new Date().toISOString();
+      socket.emit('game_state', { type: 'game_update', data: { gameId, gameState }, timestamp });
+      socket.emit('game_over', {
+        type: 'game_over',
+        data: {
+          gameId,
+          gameState,
+          gameResult: {
+            reason: 'timeout',
+            winner: 2,
+            finalScore: {
+              ...completeScore,
+              territorySpaces: { ...completeScore.territorySpaces, 2: territory },
+            },
+          },
+        },
+        timestamp,
+      });
+    });
+  finish(12);
+  const dialog = screen.getByRole('dialog');
+  fireEvent.click(within(dialog).getByText('See the board'));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  act(() => {
+    socket.connected = false;
+    socket.emit('disconnect', 'transport close');
+    socket.io.emit('reconnect_attempt', 1);
+    socket.connected = true;
+    socket.emit('connect');
+  });
+  expect(join).toHaveBeenCalledTimes(3);
+  finish(12);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByTestId('board-view')).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+
+  // A real correction must still reach a player who closed the previous result.
+  finish(13);
+  expect(within(screen.getByRole('dialog')).getByRole('table')).toHaveTextContent('13');
+});
+
+it('shows a draw before the first board without offering an ineffective Retry', () => {
+  const game = createTestGameState({ numPlayers: 2 });
+  jest
+    .mocked(useAuth)
+    .mockReturnValue({ user: game.players[0] } as unknown as ReturnType<typeof useAuth>);
+  const { socket } = nextSocket();
+  render(
+    <MemoryRouter>
+      <GameProvider>
+        <BackendGameHost gameId={game.id} />
+      </GameProvider>
+    </MemoryRouter>
+  );
+  act(() => {
+    socket.emit('connect');
+    socket.emit('game_over', {
+      type: 'game_over',
+      data: { gameId: game.id, gameResult: { reason: 'draw' } },
+      timestamp: new Date().toISOString(),
+    });
+  });
+  expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Draw' })).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Lobby' })).toBeEnabled();
+  act(() => {
+    socket.emit('game_state', {
+      type: 'game_update',
+      data: {
+        gameId: game.id,
+        gameState: { ...game, gameStatus: 'completed', board: serializeBoardState(game.board) },
+      },
+      timestamp: new Date().toISOString(),
+    });
+  });
+  expect(screen.getByRole('dialog')).toHaveTextContent('Draw');
+  expect(screen.getByTestId('board-view')).toBeInTheDocument();
+});
+
 it('keeps the visible board and enables Retry only after the returning room times out', () => {
   const { gameId, join, snapshot } = openReturningGame();
   expect(retryButton()).toBeDisabled();
@@ -136,6 +267,74 @@ it('removes the retry banner on a timely snapshot and never creates a replacemen
   expect(io).toHaveBeenCalledTimes(1);
 });
 
+function returnToOpponentOffer() {
+  const { socket, game, gameId } = openReturningGame();
+  const replies = jest.fn();
+  socket.on('ai_fallback_response', replies);
+  const gameState = {
+    ...game,
+    board: serializeBoardState(game.board),
+    players: game.players.map((p) =>
+      p.playerNumber === 2 ? { ...p, type: 'ai', aiDifficulty: 7 } : p
+    ),
+  };
+  const host = game.players[0];
+  if (!host) throw new Error('Missing host');
+  const send = (changes: Partial<AIFallbackMeta> = {}) => {
+    const aiFallback = {
+      hostId: host.id,
+      offerId: 'first',
+      playerNumber: 2,
+      aiTier: 7,
+      reason: 'timeout',
+      ...changes,
+    };
+    socket.emit('game_state', {
+      type: 'game_update',
+      data: { gameId, gameState, validMoves: [], meta: { aiFallback } },
+      timestamp: new Date().toISOString(),
+    });
+  };
+  act(() => send());
+  return { send, replies, gameId };
+}
+
+it.each([
+  ['retry', 'Try level 7 again'],
+  ['local', 'Play a weaker opponent'],
+])(
+  "keeps the host's %s click when the same opponent offer arrives again before render",
+  (action, name) => {
+    const { send, replies, gameId } = returnToOpponentOffer();
+    const button = screen.getByRole('button', { name });
+    act(() => {
+      send();
+      button.click();
+      send();
+      button.click();
+    });
+    expect(replies.mock.calls).toEqual([[{ gameId, offerId: 'first', action }]]);
+    expect(screen.getByRole('button', { name })).toBeDisabled();
+  }
+);
+
+it.each([
+  ['replacement', { offerId: 'second' }],
+  ['level change', { aiTier: 8 }],
+  ['new host', { hostId: 'player-3' }],
+  ['retry restriction', { retryOnly: true }],
+  ['seat change', { playerNumber: 3 }],
+  ['reason change', { reason: 'requested_neural_net_unavailable' }],
+] as const)('ignores the old opponent button after a %s', (_, changes) => {
+  const { send, replies } = returnToOpponentOffer();
+  const retry = screen.getByRole('button', { name: 'Try level 7 again' });
+  act(() => {
+    send(changes);
+    retry.click();
+  });
+  expect(replies).not.toHaveBeenCalled();
+});
+
 it('requires fresh resignation intent after retrying a stalled three-seat return', () => {
   const leave = jest.spyOn(gameApi, 'leaveGame').mockResolvedValue(undefined);
   const { gameId, game, snapshot } = openReturningGame(() => {
@@ -165,6 +364,74 @@ it('requires fresh resignation intent after retrying a stalled three-seat return
   fireEvent.click(screen.getByTestId('resign-confirm-button'));
   expect(leave).toHaveBeenCalledTimes(1);
   expect(leave).toHaveBeenCalledWith(gameId, 'active', game.players[0].id);
+});
+
+it('only answers the reissued choice after a paused game resumes', () => {
+  const { socket, gameId, game } = openReturningGame();
+  const replies = jest.fn();
+  socket.on('player_choice_response', replies);
+  const choice: LineOrderChoice = {
+    id: 'lines',
+    gameId,
+    type: 'line_order',
+    playerNumber: 1,
+    prompt: 'Which line first?',
+    options: ['row', 'column'].map((lineId) => ({
+      lineId,
+      moveId: 'process-' + lineId,
+      markerPositions: [1, 2, 3].map((i) => (lineId === 'row' ? { x: i, y: 2 } : { x: 2, y: i })),
+    })),
+  };
+  for (const line of choice.options) {
+    for (const position of line.markerPositions) addMarker(game.board, position, 1);
+  }
+  const restore = (gameStatus: 'paused' | 'active', timeoutMs: number) => {
+    const gameState = {
+      ...game,
+      board: serializeBoardState(game.board),
+      gameStatus,
+      currentPlayer: 1,
+      currentPhase: 'line_processing',
+    };
+    socket.emit('game_state', {
+      type: 'game_update',
+      data: { gameId, gameState, validMoves: [] },
+      timestamp: new Date().toISOString(),
+    });
+    socket.emit('player_choice_required', { ...choice, timeoutMs });
+  };
+
+  act(() => restore('paused', 5000));
+  expect(screen.getByTestId('board-view')).toBeVisible();
+  expect(screen.queryAllByRole('option')).toHaveLength(0);
+  expect(replies).not.toHaveBeenCalled();
+
+  act(() => restore('active', 2000));
+  const [previous] = screen.getAllByRole('option');
+  if (!previous) throw new Error('Missing first line');
+  act(() => {
+    // A second pause can arrive before the old controls leave the screen.
+    restore('paused', 1500);
+    previous.click();
+  });
+  expect(replies).not.toHaveBeenCalled();
+  expect(screen.queryAllByRole('option')).toHaveLength(0);
+
+  act(() => restore('active', 1000));
+  const [, column] = screen.getAllByRole('option');
+  if (!column) throw new Error('Missing second line');
+  expect(column).toBeEnabled();
+  fireEvent.click(column);
+  expect(replies.mock.calls).toEqual([
+    [
+      {
+        choiceId: choice.id,
+        choiceType: choice.type,
+        playerNumber: 1,
+        selectedOption: choice.options[1],
+      },
+    ],
+  ]);
 });
 
 it('answers a refreshed line prompt only on the replacement socket after Retry', () => {
@@ -216,6 +483,23 @@ it('answers a refreshed line prompt only on the replacement socket after Retry',
       timeoutMs,
     } satisfies LineOrderChoice);
   }
+
+  // A partial resend must not crash the board or leave just one answer.
+  act(() => {
+    resume(6000);
+    replacement.socket.emit('player_choice_required', {
+      gameId,
+      id: 'lines',
+      type: 'line_order',
+      prompt: 'Choose a line',
+      playerNumber: 1,
+      options: [options[0], { ...options[1], markerPositions: null }],
+      timeoutMs: 5500,
+    });
+  });
+  expect(screen.queryByRole('option')).not.toBeInTheDocument();
+  expect(screen.getByTestId('resign-button')).toBeInTheDocument();
+  expect(reply).not.toHaveBeenCalled();
 
   act(() => resume(5000));
   const [oldButton] = screen.getAllByRole('option');
@@ -272,31 +556,61 @@ async function reviewOpening(reason: 'timeout' | 'resignation', winner: number) 
   });
   const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 });
   expect(within(dialog).queryByRole('button', { name: 'Review game' })).toBeNull();
-  act(() => {
-    const gameState = {
-      ...game,
-      currentPlayer: 1,
-      winner,
-      gameStatus: 'completed',
-      currentPhase: 'game_over',
-      board: serializeBoardState(game.board),
-    };
-    socket.emit('game_state', { type: 'game_update', data: { gameId, gameState }, timestamp });
-  });
+  function refresh(
+    type: 'human' | 'ai',
+    status: 'completed' | 'finished' | 'abandoned' = 'completed'
+  ) {
+    act(() => {
+      const gameState = {
+        ...game,
+        players: game.players.map((p) =>
+          p.playerNumber === 1 ? { ...p, type, timeRemaining: 0 } : p
+        ),
+        currentPlayer: 1,
+        winner,
+        gameStatus: status,
+        currentPhase: 'game_over',
+        board: serializeBoardState(game.board),
+      };
+      socket.emit('game_state', { type: 'game_update', data: { gameId, gameState }, timestamp });
+    });
+  }
+  refresh('human');
   expect(history).not.toHaveBeenCalled();
   fireEvent.click(within(dialog).getByRole('button', { name: 'Review game' }));
   const step = await screen.findByTestId('review-step');
   expect(history).toHaveBeenCalledTimes(1);
-  return step;
+  return { step, refresh, history };
 }
 
 it('reviews a hosted opening timeout only after the final board and an explicit click', async () => {
-  const step = await reviewOpening('timeout', 2);
+  const { step } = await reviewOpening('timeout', 2);
   expect(step).toHaveTextContent('Player 1 ran out of time before the first move. Player 2 won.');
 });
 
+it.each(['computer', 'abandonment'] as const)(
+  'retires an opening timeout when corrected to %s despite an unchanged winner',
+  async (change) => {
+    const { step, refresh, history } = await reviewOpening('timeout', 2);
+    refresh('human', 'finished');
+    expect(step).toBeVisible();
+    expect(history).toHaveBeenCalledTimes(1);
+    if (change === 'computer') refresh('ai');
+    else refresh('human', 'abandoned');
+    expect(screen.queryByTestId('review-step')).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent(/changed/i);
+    expect(history).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await screen.findByText(
+      change === 'computer' ? /recorded clock differs/i : /no completed move record/i
+    );
+    expect(screen.queryByTestId('review-step')).toBeNull();
+    expect(history).toHaveBeenCalledTimes(2);
+  }
+);
+
 it('reviews a hosted opening resignation without guessing who left', async () => {
-  const step = await reviewOpening('resignation', 1);
+  const { step } = await reviewOpening('resignation', 1);
   expect(step).toHaveTextContent('Player 1 won by resignation before the first move.');
   expect(step).not.toHaveTextContent(/ran out of time|player [123] resigned/i);
 });
@@ -331,14 +645,26 @@ function reviewRoom() {
   const timestamp = new Date().toISOString();
   const position = (
     gameStatus: 'active' | 'paused' | 'completed' | 'abandoned' | 'finished',
-    winner?: number
+    winner?: number,
+    correction?: 'original' | 'metadata' | 'landing' | 'count' | 'points'
   ) =>
     act(() => {
       const gameState = {
         ...game,
         gameStatus,
         winner,
-        moveHistory: [move],
+        moveHistory: [
+          {
+            ...move,
+            ...(correction === 'metadata' && { id: 'refreshed', thinkTime: 45 }),
+            ...(correction === 'landing' && { to: { x: 4, y: 3 } }),
+            ...(correction === 'count' && { placementCount: 2 }),
+          },
+        ],
+        ...(correction && {
+          rulesOptions: { scoring: 'multiplier', pointsTarget: 36 },
+          turnPoints: { points: [0, correction === 'points' ? 9 : 3, 0], ringsAtTurnStart: 0 },
+        }),
         board: serializeBoardState(game.board),
       };
       socket.emit('game_state', { type: 'game_update', data: { gameId, gameState }, timestamp });
@@ -392,6 +718,76 @@ it.each([
     expect(read.mock.calls[0]?.[2]).toBe(reason);
   }
 );
+
+it.each(['landing', 'count', 'points'] as const)(
+  'retires a correction to %s at the same move and winner but keeps a metadata refresh',
+  async (change) => {
+    const { position, outcome, read } = reviewRoom();
+    position('completed', 2, 'original');
+    outcome(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Review game' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Step forward' }));
+    position('completed', 2, 'metadata');
+    expect(screen.getByLabelText('Move scrubber')).toHaveValue('1');
+    position('completed', 2, change);
+    expect(screen.queryByTestId('review-step')).toBeNull();
+    expect(read.mock.calls[0]?.[1]?.aborted).toBe(true);
+    expect(read).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(read.mock.calls[1]?.[0].moveHistory[0]).toMatchObject({
+      to: { x: change === 'landing' ? 4 : 3, y: 3 },
+      placementCount: change === 'count' ? 2 : 1,
+    });
+    await screen.findByRole('button', { name: 'Step forward' });
+  }
+);
+
+it('retires an open review on a new winner but preserves the step on duplicate results', async () => {
+  const { position, outcome, read } = reviewRoom();
+  position('completed');
+  outcome(2);
+  fireEvent.click(screen.getByRole('button', { name: 'Review game' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Step forward' }));
+  outcome(2);
+  expect(screen.getByLabelText('Move scrubber')).toHaveValue('1');
+  expect(read.mock.calls[0]?.[1]?.aborted).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Export notation' }));
+  expect(screen.getByTestId('review-notation-text')).toBeVisible();
+  outcome(3);
+  expect(screen.queryByTestId('review-step')).toBeNull();
+  expect(screen.queryByTestId('review-notation-text')).toBeNull();
+  expect(screen.getByText(/game result changed/i)).toBeVisible();
+  expect(read.mock.calls[0]?.[1]?.aborted).toBe(true);
+  expect(read).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(read.mock.calls[1]?.[0].winner).toBe(3);
+  await screen.findByRole('button', { name: 'Step forward' });
+});
+
+it('ignores a late recording after the winner is cleared and waits for a new request', async () => {
+  const { position, outcome, read } = reviewRoom();
+  position('completed');
+  outcome(2);
+  let finish!: (recording: gameReview.GameReview) => void;
+  read.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Review game' }));
+  outcome(undefined, 'draw');
+  expect(read.mock.calls[0]?.[1]?.aborted).toBe(true);
+  await act(async () => {
+    finish({ moves: [], boardAt: () => createTestGameState().board, resignationWinner: 2 });
+  });
+  expect(screen.queryByTestId('review-step')).toBeNull();
+  outcome(2);
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(screen.getByText(/game result changed/i)).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Back to result' }));
+  expect(screen.getByRole('button', { name: 'Review game' })).toBeVisible();
+});
 
 it('uses the corrected outcome only on explicit review retry without resetting a running review', async () => {
   const { position, outcome, read } = reviewRoom();
@@ -503,7 +899,7 @@ it('preserves a started board when the server refuses a rejoin', () => {
 });
 
 describe('waiting room reconnect', () => {
-  const game = createTestGameState({ numPlayers: 3 });
+  const game = createTestGameState({ numPlayers: 3, currentPlayer: 1 });
   const userId = game.players[0].id;
   const board = serializeBoardState(game.board);
 

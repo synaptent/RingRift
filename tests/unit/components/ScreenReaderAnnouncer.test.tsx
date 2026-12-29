@@ -201,6 +201,34 @@ describe('ScreenReaderAnnouncer', () => {
       }
     );
 
+    it('retires an active result immediately and gives the corrected one a full second', () => {
+      const { say, spoken } = liveQueue(true);
+      say('You won.', 'victory');
+      expect(screen.getByText('You won.')).toBeInTheDocument();
+      advance(600);
+      const correction = say('The game ended in a draw.', 'game_over');
+      expect(screen.queryByText('You won.')).toBeNull();
+      expect(screen.getByText('The game ended in a draw.')).toBeInTheDocument();
+      advance(999);
+      expect(spoken).not.toHaveBeenCalled();
+      advance(1);
+      expect(spoken.mock.calls).toEqual([[correction]]);
+      expect(screen.queryByText('The game ended in a draw.')).toBeNull();
+    });
+
+    it('keeps an unrelated alert in front of a corrected result', () => {
+      const { say, spoken } = liveQueue();
+      const alert = say('Connection lost.', 'error');
+      say('You lost.', 'defeat');
+      const correction = say('You won.', 'victory');
+      expect(screen.getByText('Connection lost.')).toBeInTheDocument();
+      advance(1000);
+      expect(screen.getByText('You won.')).toBeInTheDocument();
+      advance(1000);
+      expect(spoken.mock.calls).toEqual([[alert], [correction]]);
+      expect(screen.queryByText('You lost.')).toBeNull();
+    });
+
     it('interrupts for a higher priority and resumes the queued item', () => {
       const { say, spoken } = liveQueue();
       const info = say('Quiet message', 'info');
@@ -824,7 +852,7 @@ describe('useGameStateAnnouncements', () => {
       ({ phase, previousPhase }: { phase: string; previousPhase: string | undefined }) =>
         useGameStateAnnouncements({
           phase,
-          previousPhase,
+          ...(previousPhase !== undefined && { previousPhase }),
           phaseDescription: 'Move your pieces',
           announce: mockAnnounce,
         }),
@@ -960,6 +988,77 @@ describe('useGameStateAnnouncements', () => {
   });
 
   describe('game end announcements', () => {
+    it('announces late points evidence even after the original message has been consumed', () => {
+      const { result, rerender } = renderHook(
+        (confirmed: boolean) => {
+          const controls = useGameAnnouncements();
+          useGameStateAnnouncements({
+            isGameOver: true,
+            winnerName: 'Alice',
+            isWinner: true,
+            victoryCondition: 'ring_elimination',
+            scoreEnding: confirmed ? 'points' : 'unconfirmed',
+            announce: controls.announce,
+          });
+          return controls;
+        },
+        { initialProps: false }
+      );
+      const original = result.current.queue[0];
+      expect(original.message).toBe('Victory! You won the game!');
+      act(() => result.current.removeAnnouncement(original.id));
+      rerender(false);
+      expect(result.current.queue).toHaveLength(0);
+      rerender(true);
+      rerender(true);
+      expect(result.current.queue.map((item) => item.message)).toEqual([
+        'Victory! You won the game on points!',
+      ]);
+    });
+
+    it('announces a changed winner once when a completed board is corrected', () => {
+      const announce = jest.fn();
+      const { rerender } = renderHook(
+        (winnerName: string) =>
+          useGameStateAnnouncements({
+            isGameOver: true,
+            victoryCondition: 'game_completed',
+            winnerName,
+            announce,
+          }),
+        { initialProps: 'Alice' }
+      );
+      rerender('Alice');
+      rerender('Bob');
+      rerender('Bob');
+      expect(announce.mock.calls).toEqual([
+        ['Game over. Alice won after a structural stalemate.', 'defeat'],
+        ['Game over. Bob won after a structural stalemate.', 'defeat'],
+      ]);
+    });
+
+    it('replaces a stale spoken stalemate winner with a corrected draw without repeating either result', () => {
+      const { result, rerender } = renderHook(
+        (draw: boolean) => {
+          const { queue, announce } = useGameAnnouncements();
+          useGameStateAnnouncements({
+            isGameOver: true,
+            winnerName: draw ? undefined : 'Alice',
+            isWinner: false,
+            victoryCondition: draw ? 'draw' : 'game_completed',
+            announce,
+          });
+          return queue.map((entry) => entry.message);
+        },
+        { initialProps: false }
+      );
+      rerender(false);
+      expect(result.current).toEqual(['Game over. Alice won after a structural stalemate.']);
+      rerender(true);
+      rerender(true);
+      expect(result.current).toEqual(['Game over. The game ended in a draw.']);
+    });
+
     it.each([
       ['points', 'Victory! You won the game on points!'],
       ['ring_tiebreak', 'Victory! You won the game on a tiebreak for rings eliminated!'],

@@ -189,6 +189,39 @@ describe('VictoryModal render', () => {
 });
 
 describe('VictoryModal final points', () => {
+  it.each([
+    ['completed', [40, 7], 1, 'Points (target 36)'],
+    ['completed', [18, 7], 1, 'Ring elimination tiebreak'],
+    ['active', [18, 7], undefined, 'Points or ring tiebreak (target 36)'],
+    ['completed', [7, 40], 2, 'Points or ring tiebreak (target 36)'],
+  ] as const)(
+    'labels a multiplier result without score rows on a board marked %s (%j)',
+    (gameStatus, points, winner, label) => {
+      const players = buildPlayers();
+      const state = Object.assign(buildGameState(players), {
+        gameStatus,
+        winner,
+        rulesOptions: { scoring: 'multiplier' as const, pointsTarget: 36 },
+        turnPoints: { points: [...points], ringsAtTurnStart: 0 },
+      });
+      const result = { ...buildGameResult(), finalScore: undefined } as unknown as GameResult;
+      render(
+        <VictoryModal
+          isOpen
+          gameResult={result}
+          players={players}
+          gameState={state}
+          onClose={jest.fn()}
+          onReturnToLobby={jest.fn()}
+        />
+      );
+      expect(screen.getByRole('dialog').textContent).toContain(
+        label + '. Final scores unavailable.'
+      );
+      expect(screen.queryByRole('table')).toBeNull();
+    }
+  );
+
   function show(
     points: number[] | undefined,
     options: {

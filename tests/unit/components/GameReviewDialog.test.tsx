@@ -1,10 +1,17 @@
 import '@testing-library/jest-dom';
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import { Dialog } from '../../../src/client/components/ui/Dialog';
 import { GameReviewDialog } from '../../../src/client/components/GameReviewDialog';
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
 import { loadSandboxReview } from '../../../src/client/services/gameReview';
 import type { GameReview } from '../../../src/client/services/gameReview';
-import { createTestBoard, createTestMove } from '../../utils/fixtures';
+import { getValidMoves } from '../../../src/shared/engine/orchestration/turnOrchestrator';
+import {
+  createTestBoard,
+  createTestMove,
+  createTestGameState,
+  createTestPlayer,
+} from '../../utils/fixtures';
 
 jest.mock('../../../src/client/components/BoardView', () => ({
   BoardView: (props: { decisionHighlights?: { highlights: { positionKey: string }[] } }) =>
@@ -34,6 +41,19 @@ describe('recording review recovery', () => {
   });
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  it('requires a fresh Enter for a review retry or a return to the result', () => {
+    const retry = jest.fn();
+    render(<GameReviewDialog load={null} onRetry={retry} onBack={back} />);
+    for (const name of ['Try again', 'Back to result']) {
+      const action = screen.getByRole('button', { name });
+      expect(fireEvent.keyDown(action, { key: 'Enter', repeat: true })).toBe(false);
+      expect(fireEvent.keyDown(action, { key: 'Enter' })).toBe(true);
+      fireEvent.click(action);
+    }
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(back).toHaveBeenCalledTimes(1);
   });
 
   it.each(['square8', 'hex8'] as const)(
@@ -82,6 +102,131 @@ describe('recording review recovery', () => {
     expect(screen.getByTestId('review-step')).toHaveTextContent(
       'Player 1 ran out of time before the first move. Player 2 won.'
     );
+  });
+
+  it('holds a selected score gain until Play resumes', async () => {
+    const frames = [0, 3, 3].map((eliminatedRings, i) =>
+      createTestGameState({
+        gameStatus: i === 2 ? 'completed' : 'active',
+        players: [createTestPlayer(1, { eliminatedRings }), createTestPlayer(2)],
+      })
+    );
+    const scoreReview: GameReview = {
+      moves: [review.moves[0], review.moves[0]],
+      boardAt: (i) => frames[i].board,
+      stateAt: (i) => frames[i],
+    };
+    await act(async () => {
+      render(<GameReviewDialog load={async () => scoreReview} onBack={back} />);
+    });
+    fireEvent.click(screen.getByText('Rings eliminated over time'));
+    fireEvent.click(screen.getByLabelText('Play'));
+    act(() => {
+      jest.advanceTimersByTime(900);
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Step 1.*Colour 1/ }));
+    expect(screen.getByLabelText('Move scrubber')).toHaveValue('1');
+    act(() => {
+      jest.advanceTimersByTime(2000);
+    });
+    expect(screen.getByLabelText('Move scrubber')).toHaveValue('1');
+    fireEvent.click(screen.getByLabelText('Play'));
+    act(() => {
+      jest.advanceTimersByTime(1000);
+    });
+    expect(screen.getByLabelText('Move scrubber')).toHaveValue('2');
+  });
+
+  it('stops playback on an analysis jump even when its board is already shown', async () => {
+    const opening = createTestGameState({ currentPlayer: 1 });
+    const end = createTestGameState({ gameStatus: 'completed', winner: 2 });
+    const [played, preferred] = getValidMoves(opening).filter((m) => m.type === 'place_ring');
+    const recording: GameReview = {
+      moves: [played],
+      boardAt: () => opening.board,
+      stateAt: (i) => (i === 0 ? opening : end),
+    };
+    const text = JSON.stringify({
+      rules: 'classic-2p-no-swap',
+      board: 'square8',
+      moves: [{ ...played, moveNumber: 1 }],
+      values: [
+        [0.5, -0.5],
+        [-1, 1],
+      ],
+      drops: [{ step: 1, player: 1, drop: 1.5, preferred: { ...preferred, moveNumber: 1 } }],
+    });
+    await act(async () => {
+      render(<GameReviewDialog load={async () => recording} onBack={back} />);
+    });
+    fireEvent.click(screen.getByText('Import analysis'));
+    const file = { text: async () => text, size: text.length };
+    fireEvent.change(screen.getByLabelText('Analysis file'), { target: { files: [file] } });
+    const seek = await screen.findByRole('button', { name: /Step 1.*Preferred/ });
+    fireEvent.click(screen.getByLabelText('Play'));
+    act(() => {
+      jest.advanceTimersByTime(900);
+    });
+    fireEvent.click(seek);
+    act(() => {
+      jest.advanceTimersByTime(1000);
+    });
+    expect(screen.getByLabelText('Move scrubber')).toHaveValue('0');
+    expect(screen.getByLabelText('Play')).toBeEnabled();
+  });
+
+  it('keeps keyboard focus inside review when a correction removes the focused step control', async () => {
+    const view = render(<GameReviewDialog load={async () => review} onBack={back} />);
+    const step = await screen.findByRole('button', { name: 'Step forward' });
+    step.focus();
+    expect(step).toHaveFocus();
+    view.rerender(<GameReviewDialog load={null} onBack={back} />);
+    expect(screen.queryByTestId('review-step')).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Game review' })).toHaveFocus();
+  });
+
+  it('keeps focus through a failed read and a keyboard retry without taking it from Back', async () => {
+    const first = pending();
+    const second = pending();
+    const load = jest.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    render(<GameReviewDialog load={load} onBack={back} backLabel="Back to result" />);
+    const leave = screen.getByRole('button', { name: 'Back to result' });
+    leave.focus();
+    await act(async () => first.reject(new Error('read failed')));
+    expect(leave).toHaveFocus();
+    const again = screen.getByRole('button', { name: 'Try again' });
+    again.focus();
+    fireEvent.click(again);
+    const title = screen.getByRole('heading', { name: 'Game review' });
+    expect(title).toHaveFocus();
+    await act(async () => second.resolve(review));
+    expect(screen.getByTestId('review-step')).toBeVisible();
+    expect(title).toHaveFocus();
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves keyboard handling with a newer dialog during a correction', async () => {
+    const load = async () => review;
+    const dialogs = (changed: boolean, help: boolean) => (
+      <>
+        <GameReviewDialog load={changed ? null : load} onBack={back} />
+        <Dialog isOpen={help} onClose={jest.fn()} ariaLabel="Controls">
+          <button type="button">Close help</button>
+        </Dialog>
+      </>
+    );
+    const view = render(dialogs(false, false));
+    const step = await screen.findByRole('button', { name: 'Step forward' });
+    step.focus();
+    view.rerender(dialogs(false, true));
+    const close = screen.getByRole('button', { name: 'Close help' });
+    expect(close).toHaveFocus();
+    // A click on text in Help can put focus on the page.
+    close.blur();
+    view.rerender(dialogs(true, true));
+    expect(screen.getByRole('heading', { name: 'Game review' })).not.toHaveFocus();
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(close).toHaveFocus();
   });
 
   async function retry() {

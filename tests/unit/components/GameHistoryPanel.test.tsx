@@ -95,6 +95,77 @@ describe('GameHistoryPanel', () => {
       return { state, placed, load: (signal?: AbortSignal) => loadOnlineReview(state, signal) };
     }
 
+    it('refuses an old ring score on retry even if the winner and all stacks still match', async () => {
+      const { state, load } = await fixture();
+      const seats = [...state.players];
+      state.players.reverse();
+      await expect(load()).resolves.toMatchObject({ resignationWinner: 1 });
+      seats[1].eliminatedRings = 1;
+      await expect(load()).rejects.toThrow(/recorded ring credits or markers/i);
+      seats[1].eliminatedRings = 0;
+      await expect(load()).resolves.toMatchObject({ resignationWinner: 1 });
+    });
+
+    it('distinguishes a corrected marker from a recorded regular marker on the same cell', async () => {
+      const { state, placed, load } = await fixture();
+      const { addStack, addMarker, pos } = await import('../../utils/fixtures');
+      const moved = {
+        ...placed,
+        id: 'second',
+        moveNumber: 2,
+        type: 'move_stack' as const,
+        from: placed.to,
+        to: pos(4, 3),
+      };
+      state.board.stacks.clear();
+      addStack(state.board, moved.to, 1, 1);
+      addMarker(state.board, placed.to, 1);
+      state.moveHistory = [placed, moved];
+      mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 2 }));
+      mockGetGameHistory.mockResolvedValue({
+        gameId: state.id,
+        moves: [
+          createMove(),
+          createMove({
+            moveNumber: 2,
+            moveType: moved.type,
+            moveData: { type: moved.type, player: 1, from: moved.from, to: moved.to },
+          }),
+        ],
+        totalMoves: 2,
+        result: { winner: 1, reason: 'resignation' },
+      });
+      await expect(load()).resolves.toMatchObject({ resignationWinner: 1 });
+      addMarker(state.board, placed.to, 1, 'collapsed');
+      await expect(load()).rejects.toThrow(/recorded ring credits or markers/i);
+    });
+
+    it('rejects a matching board recorded with different scoring rules', async () => {
+      const { state, load } = await fixture();
+      Object.assign(state, {
+        rulesOptions: { scoring: 'multiplier', pointsTarget: 36 },
+        turnPoints: { points: [0, 0], ringsAtTurnStart: 0 },
+      });
+      await expect(load()).rejects.toThrow(/recorded scoring/i);
+    });
+
+    it('rejects a corrected points total without discarding a verified zero', async () => {
+      const { state, load } = await fixture();
+      const rulesOptions = { scoring: 'multiplier' as const, pointsTarget: 36 };
+      state.rulesOptions = rulesOptions;
+      state.turnPoints = { points: [0, 0], ringsAtTurnStart: 0 };
+      mockGetGameHistory.mockResolvedValue({
+        gameId: state.id,
+        moves: [createMove()],
+        totalMoves: 1,
+        result: { winner: 1, reason: 'resignation' },
+        rulesOptions,
+      });
+      await expect(load()).resolves.toMatchObject({ moves: [expect.anything()] });
+      state.turnPoints.points[0] = 5;
+      await expect(load()).rejects.toThrow(/recorded points/i);
+    });
+
     it.each(['active', 'missing', 'unknown'])(
       'rejects %s status even when the moves reproduce the resignation board',
       async (status) => {
@@ -318,6 +389,131 @@ describe('GameHistoryPanel', () => {
       expect(review.clockEnding).toBeUndefined();
       await expect(loadOnlineReview({ ...game, rulesOptions: {} })).rejects.toThrow(/clock/i);
     });
+
+    it.each([{ ringsPerPlayer: 24 }, { swapRuleEnabled: true }])(
+      'blocks stale opening rules after a room correction to %j and accepts the refreshed record',
+      async (rulesOptions) => {
+        const { state, load } = await fixture();
+        state.rulesOptions = rulesOptions;
+        await expect(load()).rejects.toThrow(/opening rules/i);
+        mockGetGameHistory.mockResolvedValue({
+          gameId: state.id,
+          moves: [createMove()],
+          totalMoves: 1,
+          result: { winner: 1, reason: 'resignation' },
+          rulesOptions,
+        });
+        const review = await load();
+        expect(review.resignationWinner).toBe(1);
+        const opening = review.stateAt?.(0);
+        expect(opening?.rulesOptions).toMatchObject(rulesOptions);
+        expect(opening?.players[0].ringsInHand).toBe(rulesOptions.ringsPerPlayer ?? 18);
+      }
+    );
+
+    it.each(['square8', 'hex8'] as const)(
+      'keeps the %s claim rule on retry even when the board, target and result agree',
+      async (boardType) => {
+        const { loadOnlineReview, sameReviewPosition } =
+          await import('../../../src/client/services/gameReview');
+        const { rulesForNewGame } = await import('../../../src/shared/engine/standardRules');
+        const { createTestGameState, addStack } = await import('../../utils/fixtures');
+        const state = createTestGameState({
+          id: 'game-1',
+          boardType,
+          gameStatus: 'completed',
+          winner: 1,
+        });
+        const to = boardType === 'hex8' ? { x: 0, y: 0, z: 0 } : { x: 3, y: 3 };
+        addStack(state.board, to, 1, 1);
+        state.turnPoints = { points: [0, 0], ringsAtTurnStart: 0 };
+        const standard = rulesForNewGame(boardType, 2);
+        const sudden = rulesForNewGame(boardType, 2, { claim: 'last-stack' });
+        expect(standard).toEqual({ ...sudden, territoryClaim: 'keep-a-stack' });
+        const save = (rulesOptions: typeof standard) =>
+          mockGetGameHistory.mockResolvedValue({
+            gameId: state.id,
+            moves: [
+              createMove({ moveData: { type: 'place_ring', player: 1, to, placementCount: 1 } }),
+            ],
+            totalMoves: 1,
+            rulesOptions,
+            result: { winner: 1, reason: 'resignation' },
+          });
+        mockGetGameDetails.mockResolvedValue(createGameDetails({ boardType, moveCount: 1 }));
+        save(standard);
+        const room = (await loadOnlineReview({ ...state, rulesOptions: standard })).stateAt?.(1);
+        if (!room) throw new Error('Missing standard result');
+        const changed = { ...room, rulesOptions: sudden };
+        expect(sameReviewPosition(room, changed)).toBe(false);
+        await expect(loadOnlineReview(changed)).rejects.toThrow(/rules differ/);
+        save(sudden);
+        await expect(loadOnlineReview(room)).rejects.toThrow(/rules differ/);
+        expect((await loadOnlineReview(changed)).stateAt?.(0)?.rulesOptions).toEqual(sudden);
+      }
+    );
+
+    function recordRounds(gameId: string, lpsRoundsRequired: number) {
+      mockGetGameHistory.mockResolvedValue({
+        gameId,
+        moves: [createMove()],
+        totalMoves: 1,
+        result: { winner: 1, reason: 'resignation' },
+        rulesOptions: { lpsRoundsRequired },
+      });
+    }
+
+    it('requires both room round counts to agree with the recording, including on retry', async () => {
+      const { state, load } = await fixture();
+      state.lpsRoundsRequired = 5;
+      await expect(load()).rejects.toThrow(/last.player.standing/i);
+      recordRounds(state.id, 5);
+      expect((await load()).stateAt?.(0)?.lpsRoundsRequired).toBe(5);
+      state.rulesOptions = { lpsRoundsRequired: 3 };
+      await expect(load()).rejects.toThrow(/last.player.standing/i);
+      state.lpsRoundsRequired = 3;
+      state.rulesOptions = { lpsRoundsRequired: 5 };
+      await expect(load()).rejects.toThrow(/last.player.standing/i);
+      delete state.lpsRoundsRequired;
+      expect((await load()).stateAt?.(1)?.lpsRoundsRequired).toBe(5);
+      delete state.rulesOptions;
+      await expect(load()).rejects.toThrow(/last.player.standing/i);
+    });
+
+    it('keeps the review open when a five-round room fills in its matching rules option', async () => {
+      const { sameReviewPosition } = await import('../../../src/client/services/gameReview');
+      const { state, load } = await fixture();
+      recordRounds(state.id, 5);
+      state.lpsRoundsRequired = 5;
+      const before = { ...state };
+      expect((await load()).stateAt?.(0)?.lpsRoundsRequired).toBe(5);
+      state.rulesOptions = { ...state.rulesOptions, lpsRoundsRequired: 5 };
+      expect((await load()).stateAt?.(0)?.lpsRoundsRequired).toBe(5);
+      expect(sameReviewPosition(before, state)).toBe(true);
+      expect(sameReviewPosition(state, before)).toBe(true);
+      state.rulesOptions.lpsRoundsRequired = 3;
+      expect(sameReviewPosition(before, state)).toBe(false);
+    });
+
+    it('accepts omitted and explicit three-round defaults interchangeably', async () => {
+      const { state, load } = await fixture();
+      state.rulesOptions = { lpsRoundsRequired: 3 };
+      expect((await load()).stateAt?.(0)?.lpsRoundsRequired).toBe(3);
+      delete state.rulesOptions;
+      delete state.lpsRoundsRequired;
+      recordRounds(state.id, 3);
+      expect((await load()).stateAt?.(0)?.lpsRoundsRequired).toBe(3);
+    });
+
+    it.each([0, -1, 1.5])(
+      'rejects even a matching invalid round count of %s',
+      async (lpsRoundsRequired) => {
+        const { state, load } = await fixture();
+        state.lpsRoundsRequired = lpsRoundsRequired;
+        recordRounds(state.id, lpsRoundsRequired);
+        await expect(load()).rejects.toThrow(/last.player.standing/i);
+      }
+    );
 
     it('checks how the room ended even when the board, moves and winner agree', async () => {
       const { state } = await fixture();
@@ -1298,6 +1494,97 @@ describe('GameHistoryPanel', () => {
           expect(mockGetGameDetails).toHaveBeenCalledTimes(2);
         }
       );
+      describe('keyboard recovery', () => {
+        const retry = () => screen.getByRole('button', { name: 'Retry' });
+        const replay = () => screen.getByTestId('open-replay-button');
+        async function retryList() {
+          const next = deferred<GameHistoryResponse>();
+          mockGetGameHistory
+            .mockRejectedValueOnce(new Error('Offline'))
+            .mockReturnValueOnce(next.promise);
+          const view = render(<GameHistoryPanel gameId="game-1" />);
+          await screen.findByText(/Offline/);
+          retry().focus();
+          await click(retry());
+          return { next, view };
+        }
+
+        it('returns to Retry on another failure and Replay on success', async () => {
+          const { next } = await retryList();
+          await act(async () => next.reject(new Error('Still offline')));
+          expect(retry()).toHaveFocus();
+          mockGetGameHistory.mockResolvedValueOnce(timeline());
+          await click(retry());
+          expect(replay()).toHaveFocus();
+          expect(mockGetGameHistory).toHaveBeenCalledTimes(3);
+          expect(mockGetGameDetails).not.toHaveBeenCalled();
+        });
+
+        it('requires a fresh Enter on the restored action', async () => {
+          const { next } = await retryList();
+          await act(async () => next.reject(new Error('Still offline')));
+          const repeat = { key: 'Enter', repeat: true };
+          expect(fireEvent.keyDown(retry(), repeat)).toBe(false);
+          expect(fireEvent.keyDown(retry(), { key: 'Enter' })).toBe(true);
+          mockGetGameHistory.mockResolvedValueOnce(timeline());
+          await click(retry());
+          expect(fireEvent.keyDown(replay(), repeat)).toBe(false);
+          expect(fireEvent.keyDown(replay(), { key: 'Enter' })).toBe(true);
+        });
+
+        it('returns to the history heading when there is no recording', async () => {
+          const { next } = await retryList();
+          await act(async () => next.resolve(history()));
+          const heading = screen.getByRole('button', { name: /Every move, with times/i });
+          expect(heading).toHaveFocus();
+          expect(fireEvent.keyDown(heading, { key: 'Enter', repeat: true })).toBe(false);
+        });
+
+        it('keeps the replay action reachable after an interrupted read and a fresh list', async () => {
+          const details = deferred<GameDetailsResponse>();
+          mockGetGameHistory.mockResolvedValueOnce(timeline()).mockResolvedValueOnce(timeline(4));
+          mockGetGameDetails.mockReturnValueOnce(details.promise);
+          // JSDOM keeps a disabled button focused. Simulate the browser blur
+          // after the panel receives the click but before the disabled render.
+          render(
+            <div onClick={(event) => (event.target as HTMLElement).blur()}>
+              <GameHistoryPanel gameId="game-1" />
+            </div>
+          );
+          const open = await screen.findByTestId('open-replay-button');
+          open.focus();
+          await click(open);
+          expect(open).toBeDisabled();
+          expect(document.body).toHaveFocus();
+          await act(async () => details.reject(new Error('Replay offline')));
+          expect(screen.getByRole('button', { name: 'Retry replay' })).toHaveFocus();
+          const reload = screen.getByRole('button', { name: 'Reload history' });
+          reload.focus();
+          expect(fireEvent.keyDown(reload, { key: 'Enter', repeat: true })).toBe(false);
+          await click(reload);
+          expect(replay()).toHaveFocus();
+          expect(mockGetGameDetails).toHaveBeenCalledTimes(1);
+        });
+
+        it('leaves the player on another control during a late reply', async () => {
+          const { next } = await retryList();
+          const heading = screen.getByRole('button', { name: /Every move, with times/i });
+          heading.focus();
+          await act(async () => next.resolve(timeline()));
+          expect(replay()).toBeEnabled();
+          expect(heading).toHaveFocus();
+        });
+
+        it('never transfers a retry to a new turn', async () => {
+          const { next, view } = await retryList();
+          mockGetGameHistory.mockResolvedValueOnce(timeline());
+          view.rerender(<GameHistoryPanel gameId="game-1" historyRevision="next" />);
+          await screen.findByTestId('open-replay-button');
+          await act(async () => next.resolve(history()));
+          expect(replay()).not.toHaveFocus();
+        });
+      });
+
       it.each(['open', 'hidden'])(
         'retires the %s cached board when only the recorded destination changes',
         async (mode) => {
@@ -1879,6 +2166,40 @@ describe('GameHistoryPanel', () => {
     await waitFor(() => {
       expect(mockGetGameHistory).toHaveBeenCalledWith('lazy-game', expect.any(AbortSignal));
       expect(screen.getByText('Player One')).toBeInTheDocument();
+    });
+  });
+
+  describe('holding a key on a history row', () => {
+    it.each(['Enter', ' '])('expands once for %j and closes on a fresh press', async (key) => {
+      mockGetGameHistory.mockResolvedValueOnce({
+        gameId: 'keyboard',
+        totalMoves: 1,
+        moves: [createMove({ moveData: { type: 'place_ring', player: 1, placementCount: 2 } })],
+      });
+      render(<GameHistoryPanel gameId="keyboard" />);
+      const row = await screen.findByRole('button', { name: /Player One/ });
+      row.focus();
+      fireEvent.keyDown(row, { key });
+      expect(screen.getByText(/"placementCount": 2/)).toBeVisible();
+      expect(fireEvent.keyDown(row, { key, repeat: true })).toBe(false);
+      expect(screen.getByText(/"placementCount": 2/)).toBeVisible();
+      expect(row).toHaveAttribute('aria-expanded', 'true');
+      fireEvent.keyUp(row, { key });
+      fireEvent.keyDown(row, { key });
+      expect(screen.queryByText(/"placementCount": 2/)).toBeNull();
+      expect(row).toHaveAttribute('aria-expanded', 'false');
+      expect(row).toHaveFocus();
+    });
+
+    it('keeps a move with no details out of the button list', async () => {
+      mockGetGameHistory.mockResolvedValueOnce({
+        gameId: 'plain',
+        totalMoves: 1,
+        moves: [createMove()],
+      });
+      render(<GameHistoryPanel gameId="plain" />);
+      const player = await screen.findByText('Player One');
+      expect(player.closest('[aria-expanded], [role="button"], button')).toBeNull();
     });
   });
 

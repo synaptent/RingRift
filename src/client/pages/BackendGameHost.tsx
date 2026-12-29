@@ -5,7 +5,7 @@ import { isFinalBoard } from '../services/GameConnection';
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
-import { VictoryModal, type RematchStatus } from '../components/VictoryModal';
+import { RematchNotice, VictoryModal, type RematchStatus } from '../components/VictoryModal';
 import { BoardControlsOverlay } from '../components/BoardControlsOverlay';
 import { RingPlacementCountDialog } from '../components/RingPlacementCountDialog';
 import { useDisplayPreference } from '../hooks/useDisplayPreference';
@@ -48,8 +48,10 @@ import {
   toEventLogViewModel,
   toHUDViewModel,
   toVictoryViewModel,
+  resultHeadline,
   deriveBoardDecisionHighlights,
 } from '../adapters/gameViewModels';
+import { hasFinalScore } from '../utils/roomResult';
 import { useAuth } from '../contexts/AuthContext';
 import { useAccessibility } from '../contexts/AccessibilityContext';
 import { useGame } from '../contexts/GameContext';
@@ -116,6 +118,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   const {
     boardSession,
     isSendingMove,
+    choiceUnavailable,
     respondToAIFallback,
     pendingRematchRequest,
     requestRematch,
@@ -441,8 +444,10 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
 
   // ================== Memoized values (must be before early returns) ==================
   // Game end explanation - builds explanation from victory state
+  const finalScoreAvailable =
+    !!victoryState && !!gameState && hasFinalScore(victoryState, gameState.players.length);
   const gameEndExplanation: GameEndExplanation | null = useMemo(() => {
-    if (!victoryState || !gameState) {
+    if (!victoryState || !gameState || !finalScoreAvailable) {
       return null;
     }
 
@@ -555,7 +560,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         detailedSummaryKey: undefined,
       },
     });
-  }, [victoryState, gameState, gameId]);
+  }, [victoryState, gameState, gameId, finalScoreAvailable]);
 
   // Rematch status - derives status from pending request or last status
   const rematchStatus: RematchStatus | undefined = useMemo(() => {
@@ -680,7 +685,17 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   }, [pendingRingPlacement, confirmPendingRingPlacement, clearPendingRingPlacement]);
 
   // Auto-advance through no-action phases (matching sandbox behavior)
-  useAutoAdvancePhases(gameState, validMoves, isMyTurn, submitMove);
+  useAutoAdvancePhases(
+    gameState,
+    validMoves,
+    isMyTurn,
+    submitMove,
+    !isConnectionActive ||
+      !!pendingChoice ||
+      choiceUnavailable ||
+      !!aiFallback?.offerId ||
+      isSendingMove
+  );
 
   // ================== Skip Action Memos (must be before early returns) ==================
   // Extract currentPhase to avoid optional chaining in dependency arrays
@@ -732,7 +747,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       <h1 className="text-3xl">{title}</h1>
       {text && <p className="mt-2 text-soft">{text}</p>}
       <div className="mt-5 flex flex-wrap gap-2">
-        {!isConnecting && routeGameId && (
+        {!isConnecting && routeGameId && !victoryState && (
           <Button type="button" onClick={connection.reconnect}>
             Retry
           </Button>
@@ -744,6 +759,9 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     </Layout>
   );
 
+  if (!gameState && victoryState && gameId === routeGameId) {
+    return problemPage(resultHeadline(victoryState), 'The final board is unavailable.');
+  }
   if (isConnecting && !gameState) return problemPage('Connecting to game…');
   if (error && !gameState) return problemPage('Unable to load game', error);
   if (!gameState || !gameId) {
@@ -970,6 +988,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     : namedHudViewModel;
 
   const victoryViewModel = toVictoryViewModel(victoryState, gameState.players, gameState, {
+    finalScoreAvailable,
     currentUserId: user?.id,
     colorVisionMode,
   });
@@ -1052,6 +1071,18 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         <DecisionAnnouncements {...announcements} />
 
         {reconnectionBanner}
+        {victoryState &&
+          isVictoryModalDismissed &&
+          showRematchActions &&
+          !playback.ending &&
+          pendingRematchRequest &&
+          pendingRematchRequest.requesterId !== user?.id && (
+            <RematchNotice
+              key={pendingRematchRequest.id}
+              offer={pendingRematchRequest}
+              onReview={showVictoryModal}
+            />
+          )}
         {hudViewModel.isConnectionStale && playing && (
           <StatusBanner variant="warning">
             The game server has been quiet for a while, so this picture may be out of date.
@@ -1106,6 +1137,25 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
           </StatusBanner>
         )}
 
+        {victoryState && isVictoryModalDismissed && !playback.ending && availableRematch && (
+          <StatusBanner
+            variant="success"
+            actions={
+              <Button
+                key={availableRematch.gameId}
+                type="button"
+                size="sm"
+                className="min-h-11"
+                onClick={availableRematch.open}
+              >
+                {pendingRematchRequest ? 'Open previous rematch' : 'Open rematch'}
+              </Button>
+            }
+          >
+            A rematch is ready.
+          </StatusBanner>
+        )}
+
         {fatalGameError && (
           <StatusBanner
             variant="error"
@@ -1130,9 +1180,11 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
 
       <VictoryModal
         isOpen={!!victoryState && !playback.ending && !isVictoryModalDismissed}
+        gameResult={victoryState}
         viewModel={victoryViewModel}
         gameEndExplanation={gameEndExplanation}
         key={routeGameId}
+        reviewPosition={gameState}
         onReview={
           // The result can arrive first. A retained live board cannot
           // verify the last move or the final position of this recording.

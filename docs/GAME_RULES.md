@@ -186,7 +186,7 @@ Without a stack you score nothing. The first to the target wins:
 | Board       | 2-Player | 3-Player | 4-Player |
 | ----------- | -------: | -------: | -------: |
 | `square8`   |     `48` |     `24` |     `24` |
-| `hex8`      |     `56` |     `36` |     `30` |
+| `hex8`      |     `60` |     `36` |     `30` |
 | `square19`  |    `120` |     `60` |     `48` |
 | `hexagonal` |    `336` |    `240` |    `168` |
 

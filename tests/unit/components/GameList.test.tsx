@@ -1,7 +1,12 @@
 import { render, screen, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
-import { GameList, formatDate } from '../../../src/client/components/ReplayPanel/GameList';
+import { BoardControlsOverlay } from '../../../src/client/components/BoardControlsOverlay';
+import {
+  GameList,
+  formatDate,
+  type GameListProps,
+} from '../../../src/client/components/ReplayPanel/GameList';
 import type { ReplayGameMetadata } from '../../../src/client/types/replay';
 
 describe('GameList', () => {
@@ -186,9 +191,7 @@ describe('GameList', () => {
       const user = userEvent.setup();
       render(<GameList {...defaultProps} onSelectGame={onSelectGame} />);
 
-      // Get the game row button (not pagination buttons)
-      const gameButtons = screen.getAllByRole('button');
-      const gameButton = gameButtons.find((btn) => btn.textContent?.includes('abc12345'))!;
+      const gameButton = screen.getByRole('button', { name: /^abc12345 / });
       await user.click(gameButton);
 
       expect(onSelectGame).toHaveBeenCalledWith(mockGame.gameId);
@@ -251,6 +254,113 @@ describe('GameList', () => {
       expect(
         screen.getByText('No games found. Try adjusting your filters or run some self-play games.')
       ).toBeInTheDocument();
+    });
+  });
+
+  describe('page navigation', () => {
+    function page(offset: number, options: Partial<GameListProps> = {}) {
+      const games = Array.from({ length: 10 }, (_, i) => ({
+        ...mockGame,
+        gameId: 'r' + (offset + i),
+      }));
+      return (
+        <GameList
+          {...defaultProps}
+          games={games}
+          total={30}
+          offset={offset}
+          hasMore={offset < 20}
+          {...options}
+        />
+      );
+    }
+
+    it('shows the top of the new page without resetting a reader on the same page', () => {
+      const { rerender } = render(page(0));
+      const rows = () => screen.getAllByText(/^r\d+$/)[0].closest('button')?.parentElement;
+      const scroller = rows();
+      if (!scroller) throw new Error('Missing game rows');
+      scroller.scrollTop = 180;
+      rerender(page(0, { selectedGameId: 'r5' }));
+      expect(rows()?.scrollTop).toBe(180);
+      rerender(page(10));
+      expect(rows()?.scrollTop).toBe(0);
+    });
+
+    it.each([
+      ['Next page', 0, 20],
+      ['Previous page', 20, 0],
+    ] as const)(
+      'keeps %s usable until the edge, then tabs into the new games',
+      async (name, start, end) => {
+        const user = userEvent.setup();
+        const { rerender } = render(page(start));
+        const button = screen.getByRole('button', { name });
+        button.focus();
+        await user.keyboard('{Enter}');
+        expect(defaultProps.onPageChange).toHaveBeenLastCalledWith(10);
+        rerender(page(10));
+        expect(button).toHaveFocus();
+        await user.keyboard('{Enter}');
+        expect(defaultProps.onPageChange).toHaveBeenLastCalledWith(end);
+        rerender(page(end));
+        expect(button).toBeDisabled();
+        expect(document.activeElement).toHaveAccessibleName('Replay games');
+        await user.tab();
+        expect(screen.getByText('r' + end).closest('button')).toHaveFocus();
+        expect(defaultProps.onSelectGame).not.toHaveBeenCalled();
+        await user.keyboard('{Enter}');
+        expect(defaultProps.onSelectGame).toHaveBeenCalledWith('r' + end);
+      }
+    );
+
+    it('keeps a usable focus target when a remote page replaces the controls with a spinner', async () => {
+      const user = userEvent.setup();
+      const { rerender } = render(page(0));
+      screen.getByLabelText('Next page').focus();
+      await user.keyboard('{Enter}');
+      rerender(page(10, { games: [], isLoading: true }));
+      expect(document.activeElement).toHaveAccessibleName('Replay games');
+      expect(document.activeElement).toHaveAttribute('aria-busy', 'true');
+      rerender(page(10));
+      expect(document.activeElement).toHaveAttribute('aria-busy', 'false');
+      await user.tab();
+      expect(screen.getByText('r10').closest('button')).toHaveFocus();
+    });
+
+    it.each([false, true])(
+      'updates the focus return from Help when the pager becomes unavailable (loading %s)',
+      async (loading) => {
+        const user = userEvent.setup();
+        const { rerender } = render(page(10));
+        screen.getByLabelText('Next page').focus();
+        await user.keyboard('{Enter}');
+        const help = render(<BoardControlsOverlay mode="sandbox" onClose={jest.fn()} />);
+        if (loading) rerender(page(20, { games: [], isLoading: true }));
+        rerender(page(20));
+        expect(screen.getByLabelText('Close board controls')).toHaveFocus();
+        help.unmount();
+        expect(screen.getByRole('group', { name: 'Replay games' })).toHaveFocus();
+        await user.tab();
+        expect(screen.getByText('r20').closest('button')).toHaveFocus();
+      }
+    );
+
+    it('leaves a newer focus choice alone on a delayed page change', async () => {
+      const user = userEvent.setup();
+      const view = (offset: number) => (
+        <>
+          <button>Help</button>
+          {page(offset)}
+        </>
+      );
+      const { rerender } = render(view(10));
+      screen.getByLabelText('Next page').focus();
+      await user.keyboard('{Enter}');
+      const help = screen.getByText('Help');
+      help.focus();
+      rerender(view(20));
+      expect(help).toHaveFocus();
     });
   });
 

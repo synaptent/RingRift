@@ -45,12 +45,18 @@ import {
   type MoveNotationOptions,
 } from '../../shared/engine/notation';
 import type { ConnectionStatus } from '../domain/GameAPI';
+import { hasFinalScore } from '../utils/roomResult';
 import { SCORE_ENDING_LABEL } from '../utils/completedGames';
 import { PLAYER_THEMES, type ColorVisionMode, type PlayerTheme } from '../utils/playerTheme';
 import { getChoiceViewModel, getChoiceViewModelForType } from './choiceViewModels';
 import type { ChoiceKind } from './choiceViewModels';
 import { boardPoints, territoryBySeat } from '../utils/boardScores';
-import { finalPointTable, scoreEndingLabel, type ScoreEnding } from '../utils/scoreEnding';
+import {
+  finalPointTable,
+  replayScoreLabel,
+  scoreEndingLabel,
+  type ScoreEnding,
+} from '../utils/scoreEnding';
 import { getWeirdStateBanner, type WeirdStateBanner } from '../utils/gameStateWeirdness';
 import { pointsTarget, usesMultiplierScoring } from '../../shared/engine/multiplierScoring';
 import { departureOf } from '../../shared/engine/departures';
@@ -1900,7 +1906,14 @@ function countPlayerMoves(playerNumber: number, gameState: GameState): number {
   return (gameState.history ?? []).filter((entry) => entry.actor === playerNumber).length;
 }
 
+export function resultHeadline(result: GameResult): string {
+  if (result.reason === 'draw') return 'Draw';
+  return result.winner !== undefined ? `Player ${result.winner} won` : 'Game over';
+}
+
 export interface ToVictoryViewModelOptions {
+  /** Hosted results need a score for every seat before the table can be shown. */
+  finalScoreAvailable?: boolean;
   currentUserId?: string | undefined;
   isDismissed?: boolean | undefined;
   /** The seat of the one person at this screen, when it is not an account's seat. */
@@ -1981,6 +1994,50 @@ export function toVictoryViewModel(
         }
   );
   const named = namePlayers(allPlayers, you);
+  const gameSummary = {
+    boardType: gameState?.boardType ?? 'square8',
+    totalTurns: gameState ? getTurnProgress(gameState).turnNumber : 0,
+    playerCount: players.length,
+    isRated: gameState?.isRated ?? false,
+  };
+
+  const readable = hasFinalScore(gameResult);
+  if (!readable || options.finalScoreAvailable === false) {
+    // A result can arrive before the final board, or correct an older winner.
+    // Only a matching final position can distinguish points from a tiebreak.
+    const label =
+      replayScoreLabel(
+        gameResult.reason,
+        gameState?.rulesOptions,
+        gameState?.winner === gameResult.winner ? gameState : undefined
+      ) ?? formatVictoryReason(gameResult.reason);
+    // Older rooms can send the deciding territory row without the ring counts.
+    const territory = gameResult.finalScore?.territorySpaces;
+    const claim =
+      readable &&
+      gameResult.reason === 'territory_control' &&
+      Object.keys(territory).length === players.length &&
+      players.every((p) => Object.prototype.hasOwnProperty.call(territory, p.playerNumber))
+        ? describeGameResult({ result: gameResult, players: named, you, gameState })
+        : undefined;
+    const reason = claim?.decidedBy === 'territory' ? claim.reason : isDraw ? '' : `${label}.`;
+    const winningPlayer = named.find((player) => player.playerNumber === winner?.playerNumber);
+    return {
+      isVisible: true,
+      title:
+        !isDraw && winningPlayer && !userLost
+          ? `${winningPlayer.username} won`
+          : resultHeadline(gameResult),
+      description: `${reason ? reason + ' ' : ''}Final scores unavailable.`,
+      winner: winningPlayer,
+      finalStats: [],
+      gameSummary,
+      userWon,
+      userLost,
+      isDraw,
+    };
+  }
+
   const text = describeGameResult({
     result: gameResult,
     players: named,
@@ -2031,13 +2088,6 @@ export function toVictoryViewModel(
     if (b.isWinner) return 1;
     return b.ringsEliminated - a.ringsEliminated;
   });
-
-  const gameSummary = {
-    boardType: gameState?.boardType ?? 'square8',
-    totalTurns: gameState ? getTurnProgress(gameState).turnNumber : 0,
-    playerCount: players.length,
-    isRated: gameState?.isRated ?? false,
-  };
 
   return {
     isVisible: true,

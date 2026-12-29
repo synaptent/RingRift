@@ -130,3 +130,18 @@ it('keeps the board visible on a duplicate result and offers the corrected resul
   announce('timeout');
   expect(screen.getByRole('button', { name: 'See the board' })).toBeInTheDocument();
 });
+
+it('cancels both reads on a corrected reason even when the winner stays the same', () => {
+  const { start, announce, history, details } = openFinishedRoom();
+  const original = start();
+  announce();
+  expect(original?.aborted).toBe(false);
+  announce('timeout');
+  expect(original?.aborted).toBe(true);
+  expect(history).toHaveBeenCalledTimes(1);
+  expect(details).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  const fresh = history.mock.calls[1][1];
+  expect(fresh?.aborted).toBe(false);
+  expect(details.mock.calls[1][1]).toBe(fresh);
+});

@@ -6,6 +6,89 @@ import { moveToMoveRecord } from '../../../src/shared/types/gameRecord';
 import { games, toRecord } from '../../utils/differentialRecords';
 
 describe('completed sandbox review', () => {
+  it.each(['edges', 'corner connections', 'edge rule', 'corner rule', 'claim cost'] as const)(
+    'rejects a joined opening frame with different %s',
+    async (change) => {
+      const { rulesForNewGame } = await import('../../../src/shared/engine/standardRules');
+      const rulesOptions = rulesForNewGame('square8', 2, { edges: 'corners' });
+      const engine = new ClientSandboxEngine({
+        config: {
+          boardType: 'square8',
+          numPlayers: 2,
+          playerKinds: ['human', 'human'],
+          rulesOptions,
+        },
+        interactionHandler: { requestChoice: jest.fn() },
+      });
+      expect(await engine.tryPlaceRings({ x: 3, y: 3 }, 1)).toBe(true);
+      expect(engine.forfeitOnTime(1)).toBe(true);
+      const game = engine.getGameState();
+      const result = engine.getVictoryResult();
+      const read = (step: number) => engine.getStateAtMoveIndex(step);
+      const opening = read(0);
+      if (!opening || !result) throw new Error('Missing joined game');
+      const review = await loadSandboxReview(game, read, result);
+      expect(review.boardAt(0)).toMatchObject({ edges: 'joined', territoryJoins: 'corners' });
+      const board = { ...opening.board };
+      const rules = { ...opening.rulesOptions };
+      if (change === 'edges') delete board.edges;
+      if (change === 'corner connections') delete board.territoryJoins;
+      if (change === 'edge rule') delete rules.boardEdges;
+      if (change === 'corner rule') delete rules.territoryJoins;
+      if (change === 'claim cost') delete rules.territoryClaim;
+      const wrong = { ...opening, board, rulesOptions: rules };
+      await expect(
+        loadSandboxReview(game, (step) => (step === 0 ? wrong : read(step)), result)
+      ).rejects.toThrow(/snapshots/);
+    }
+  );
+
+  it.each(['square8', 'hex8'] as const)(
+    'checks the %s final frame score by seat before displaying the review',
+    async (boardType) => {
+      const rulesOptions = (
+        await import('../../../src/shared/engine/standardRules')
+      ).rulesForNewGame(boardType, 2);
+      const engine = new ClientSandboxEngine({
+        config: { boardType, numPlayers: 2, playerKinds: ['human', 'human'], rulesOptions },
+        interactionHandler: { requestChoice: jest.fn() },
+      });
+      const to = boardType === 'hex8' ? { x: 0, y: 0, z: 0 } : { x: 3, y: 3 };
+      expect(await engine.tryPlaceRings(to, 1)).toBe(true);
+      expect(engine.forfeitOnTime(1)).toBe(true);
+      const result = engine.getVictoryResult();
+      const end = engine.getStateAtMoveIndex(1);
+      if (!end || !result) throw new Error('Missing final snapshot');
+      const game = engine.getGameState();
+      const review = (frame: typeof end, current = game) =>
+        loadSandboxReview(
+          current,
+          (step) => (step === 1 ? frame : engine.getStateAtMoveIndex(step)),
+          result
+        );
+      await expect(review(end)).resolves.toBeDefined();
+      await expect(review({ ...end, players: [...end.players].reverse() })).resolves.toBeDefined();
+      // Unequal totals distinguish the seat from its position in the player array.
+      const scored = { ...game, turnPoints: { points: [3, 8], ringsAtTurnStart: 0 } };
+      const reversed = { ...end, players: [...end.players].reverse() };
+      await expect(
+        review({ ...reversed, turnPoints: { points: [8, 3], ringsAtTurnStart: 0 } }, scored)
+      ).resolves.toBeDefined();
+      await expect(review({ ...reversed, turnPoints: scored.turnPoints }, scored)).rejects.toThrow(
+        /recorded score/
+      );
+      await expect(
+        review({ ...end, turnPoints: { points: [0, 9], ringsAtTurnStart: 0 } })
+      ).rejects.toThrow(/recorded score/);
+      const players = end.players.map((p) => ({
+        ...p,
+        eliminatedRings: p.playerNumber === 1 ? 3 : 0,
+      }));
+      await expect(review({ ...end, players })).rejects.toThrow(/recorded score/);
+      await expect(review(end)).resolves.toBeDefined();
+    }
+  );
+
   it('rejects an unsupported or inconsistent opening clock ending', async () => {
     const engine = new ClientSandboxEngine({
       config: { boardType: 'hex8', numPlayers: 2, playerKinds: ['human', 'ai'] },

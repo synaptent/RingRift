@@ -12,6 +12,8 @@ import {
   fingerprintGameState,
   summarizeBoard,
 } from '../../shared/engine/core';
+import { sameBoardPoints, samePlaybackOwners } from '../utils/boardScores';
+import { isLegalForcedElimination } from '../../shared/engine/globalActions';
 import { moveMatchKey } from '../../shared/engine/serviceMove';
 import { getEffectiveRingsPerPlayer } from '../../shared/engine/rulesConfig';
 import { LPS_DEFAULT_REQUIRED_ROUNDS } from '../../shared/engine/lpsTracking';
@@ -58,6 +60,13 @@ export function canOfferReview(
   return external && !recordsDepartures(game);
 }
 
+// Only a human clock can end a game without a departure action.
+// In older multiplayer games the order of the remaining seats also matters.
+function clockWinner(game: GameState): number | undefined {
+  const owner = game.players.find((p) => p.playerNumber === game.currentPlayer);
+  return owner?.type === 'human' ? winnerAfterDeparture(game, game.currentPlayer) : undefined;
+}
+
 // With recorded departures the last action already describes the clock and
 // the turn may have advanced. Otherwise the human to move ran out of time.
 export function reviewClock(
@@ -66,12 +75,7 @@ export function reviewClock(
 ): GameReview['clockEnding'] {
   if (recordsDepartures(game)) return undefined;
   const expiredSeat = game.currentPlayer;
-  if (
-    game.players.find((p) => p.playerNumber === expiredSeat)?.type !== 'human' ||
-    winner === undefined ||
-    winner !== game.winner ||
-    winner !== winnerAfterDeparture(game, expiredSeat)
-  ) {
+  if (winner === undefined || winner !== game.winner || winner !== clockWinner(game)) {
     throw new Error('The recorded clock differs from the game result.');
   }
   return { expiredSeat, winner };
@@ -114,14 +118,18 @@ export async function loadSandboxReview(
       state.id !== game.id ||
       state.board.type !== game.boardType ||
       state.board.size !== game.board.size ||
+      !sameTerritoryRules(game, state) ||
       (clockEnding &&
         step === moves.length &&
         (state.currentPlayer !== clockEnding.expiredSeat || state.winner !== clockEnding.winner))
     )
       throw new Error(incomplete);
+    const index = step - prefix;
+    if (moves[step]?.type === 'forced_elimination') {
+      checkForcedPayment(state, step, moves[step], game.history[index]?.action);
+    }
     // Board summaries stop at the cap. Check either neighboring action
     // independently, even when the other one only has a legacy summary.
-    const index = step - prefix;
     const beforeRings = recordedRingOrder(game.history[index]?.stateHashBefore);
     const afterRings = recordedRingOrder(game.history[index - 1]?.stateHashAfter);
     if (beforeRings !== undefined || afterRings !== undefined) {
@@ -146,10 +154,17 @@ export async function loadSandboxReview(
         }
       }
     }
+    if (step === moves.length) {
+      if (!sameBoard(game.board, state.board)) throw new Error(incomplete);
+      // A corrected score can leave every stack in place. Compare by seat,
+      // including when the last snapshot predates the final log entry.
+      if (!samePlaybackOwners(game, state) || !sameBoardPoints(game, state)) {
+        throw new Error('The recorded score or markers differ from the final snapshot.');
+      }
+    }
     boards.push(state.board);
     states.push(state);
   }
-  if (!sameBoard(game.board, boards[moves.length])) throw new Error(incomplete);
   if (prefix > 0 && result) {
     // No independent action log for the prefix. Replay from the real opening
     // and require every frame, the final score and the host's ending to agree.
@@ -210,6 +225,96 @@ function sameBoard(a: BoardState, b: BoardState): boolean {
   return true;
 }
 
+function sameAction(a: Move, b: Move): boolean {
+  return (
+    !!a &&
+    !!b &&
+    a.moveNumber === b.moveNumber &&
+    a.type === b.type &&
+    moveMatchKey(a) === moveMatchKey(b)
+  );
+}
+
+// moveMatchKey compares the chosen stack, not the payment. A corrected
+// payment needs a fresh check against the board just before that move.
+function forcedPaymentKey(move: Move): string {
+  const source = move.eliminationFromStack;
+  return JSON.stringify([
+    move.eliminationContext ?? 'forced',
+    move.eliminatedRings?.map(({ player, count }) => [player, count]),
+    source && [
+      source.position.x,
+      source.position.y,
+      source.position.z,
+      source.capHeight,
+      source.totalHeight,
+    ],
+  ]);
+}
+
+// A room refresh replaces objects even when only timestamps or server IDs
+// change. Preserve the scrubber unless the recording itself needs rechecking.
+export function sameReviewPosition(
+  a?: GameState,
+  b?: GameState,
+  reason?: GameResult['reason']
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.id !== b.id || a.currentPlayer !== b.currentPlayer) return false;
+  try {
+    if (
+      a.moveHistory.length !== b.moveHistory.length ||
+      !sameReplayRules(a, b) ||
+      !sameBoard(a.board, b.board) ||
+      !samePlaybackOwners(a, b) ||
+      !sameBoardPoints(a, b)
+    )
+      return false;
+    // A completed game may be labelled finished after a refresh. An
+    // abandonment cannot confirm the same clock or opening resignation.
+    if ((a.gameStatus === 'abandoned') !== (b.gameStatus === 'abandoned')) return false;
+    if (reason === 'timeout' && !recordsDepartures(a) && clockWinner(a) !== clockWinner(b))
+      return false;
+    for (let i = a.moveHistory.length - 1; i >= 0; i--) {
+      const previous = a.moveHistory[i];
+      const next = b.moveHistory[i];
+      if (!sameAction(previous, next)) return false;
+      if (
+        previous.type === 'forced_elimination' &&
+        forcedPaymentKey(previous) !== forcedPaymentKey(next)
+      )
+        return false;
+    }
+    return true;
+  } catch {
+    // An incomplete correction cannot confirm an older recording.
+    return false;
+  }
+}
+
+// Action keys identify the chosen stack. Only the pre-move board can
+// confirm a payment, even when both logs report the same incorrect cost.
+function checkForcedPayment(
+  state: GameState,
+  index: number,
+  ...copies: (Move | undefined)[]
+): void {
+  for (const move of copies) {
+    if (!move) continue;
+    // Persisted JSON can omit the payment. A supplied list must contain
+    // an actual entry before the engine can check its payer and cap.
+    const cost = move.eliminatedRings;
+    if (
+      (cost != null && (!Array.isArray(cost) || cost[0] == null)) ||
+      !isLegalForcedElimination(state, move)
+    ) {
+      throw new Error(
+        `Cannot replay move ${index + 1}. The forced elimination differs from the board.`
+      );
+    }
+  }
+}
+
 function checkRecordedAction(game: GameState, move: Move, index: number, prefix = 0): void {
   const entry = game.history[index - prefix];
   if (
@@ -253,6 +358,35 @@ async function readHostedRecording(id: string, parent?: AbortSignal) {
   }
 }
 
+// RR-CANON-R172. A legacy snapshot can carry the round target in either
+// field. Ignore a change in representation but reject contradictory values.
+function reviewRounds(state: GameState): number | null {
+  const configured = state.rulesOptions?.lpsRoundsRequired;
+  const rounds = state.lpsRoundsRequired ?? configured ?? LPS_DEFAULT_REQUIRED_ROUNDS;
+  if (!Number.isSafeInteger(rounds) || rounds < 1) return null;
+  return configured == null || configured === rounds ? rounds : null;
+}
+
+// Even identical stacks and scores can allow different claims. The practice
+// board also carries the actual edge connections used for each saved frame.
+function sameTerritoryRules(a: GameState, b: GameState): boolean {
+  const keys = ['territoryClaim', 'boardEdges', 'territoryJoins'] as const;
+  return (
+    keys.every((key) => (a.rulesOptions?.[key] ?? null) === (b.rulesOptions?.[key] ?? null)) &&
+    (a.board.edges ?? null) === (b.board.edges ?? null) &&
+    (a.board.territoryJoins ?? null) === (b.board.territoryJoins ?? null)
+  );
+}
+
+function sameOpeningSetup(a: GameState, b: GameState): boolean {
+  return (
+    sameTerritoryRules(a, b) &&
+    (a.rulesOptions?.swapRuleEnabled ?? false) === (b.rulesOptions?.swapRuleEnabled ?? false) &&
+    getEffectiveRingsPerPlayer(a.boardType, a.rulesOptions) ===
+      getEffectiveRingsPerPlayer(b.boardType, b.rulesOptions)
+  );
+}
+
 /** Collect the immutable board references in one strict pass. Replaying
  * every prefix on every slider tick is prohibitively slow on large boards. */
 export async function loadOnlineReview(
@@ -287,6 +421,12 @@ export async function loadOnlineReview(
   if (record.numPlayers !== game.players.length)
     throw new Error('The recorded player count differs from this game.');
 
+  // The same moves can win after three rounds and leave a five-round game active.
+  const recordedRounds = record.rulesOptions?.lpsRoundsRequired ?? LPS_DEFAULT_REQUIRED_ROUNDS;
+  if (reviewRounds(game) !== recordedRounds) {
+    throw new Error('The recorded last-player-standing rules differ from this game.');
+  }
+
   // A resignation and a timeout can leave identical moves, board and winner.
   // Match ReplayService's mapping of legacy game_completed records.
   const expectedOutcome = announcedReason === 'game_completed' ? 'draw' : announcedReason;
@@ -300,12 +440,7 @@ export async function loadOnlineReview(
     throw new Error('The recorded history length differs from this game.');
   for (const [index, live] of game.moveHistory.entries()) {
     const saved = movesForDisplay[index];
-    if (
-      !live ||
-      live.moveNumber !== saved.moveNumber ||
-      live.type !== saved.type ||
-      moveMatchKey(live) !== moveMatchKey(saved)
-    ) {
+    if (!sameAction(live, saved)) {
       throw new Error(`Cannot replay move ${index + 1}. The recorded actions disagree.`);
     }
   }
@@ -313,7 +448,11 @@ export async function loadOnlineReview(
   const boards: BoardState[] = [];
   const states: GameState[] = [];
   const final = reconstructStateAtMoveWithOptions(record, record.totalMoves, {
-    onBeforeMove: (state) => {
+    onBeforeMove: (state, index) => {
+      // The engine checks the saved action. The room can supply a separate
+      // cap amount, even when the older recording omitted it (RR-CANON-R022).
+      const live = game.moveHistory[index];
+      if (live?.type === 'forced_elimination') checkForcedPayment(state, index, live);
       boards.push(state.board);
       states.push(state);
     },
@@ -324,9 +463,26 @@ export async function loadOnlineReview(
   if (record.winner !== game.winner || final.winner !== game.winner) {
     throw new Error('The recorded winner differs from the game result.');
   }
+  // A short game can reproduce the final stacks with a different initial
+  // supply or swap rule. Keep the retry consistent with sameReviewPosition.
+  if (!sameOpeningSetup(game, final)) {
+    throw new Error('The recorded opening rules differ from this game.');
+  }
   if (!sameBoard(game.board, final.board)) {
     throw new Error('The recorded moves do not reproduce the final board.');
   }
+  // Apply the same seat and marker checks on retry as on a room update.
+  // An unchanged stack layout alone cannot confirm the recorded score.
+  if (!samePlaybackOwners(final, game)) {
+    throw new Error('The recorded ring credits or markers differ from the game.');
+  }
+  if (
+    usesMultiplierScoring(game) !== usesMultiplierScoring(final) ||
+    (usesMultiplierScoring(game) && pointsTarget(game) !== pointsTarget(final))
+  ) {
+    throw new Error('The recorded scoring rules differ from the game.');
+  }
+  if (!sameBoardPoints(final, game)) throw new Error('The recorded points differ from the game.');
   let clockEnding: GameReview['clockEnding'];
   let resignationWinner: number | undefined;
   if (
@@ -368,27 +524,17 @@ function territoryMinimum(state: GameState): number {
 function sameReplayRules(opening: GameState, end: GameState): boolean {
   const a = opening.rulesOptions;
   const b = end.rulesOptions;
-  const openingRounds = a?.lpsRoundsRequired ?? LPS_DEFAULT_REQUIRED_ROUNDS;
-  const closingRounds = b?.lpsRoundsRequired ?? LPS_DEFAULT_REQUIRED_ROUNDS;
-  const optional = [
-    'turnProtocol',
-    'departureProtocol',
-    'scoring',
-    'territoryClaim',
-    'boardEdges',
-    'territoryJoins',
-  ] as const;
+  const openingRounds = reviewRounds(opening);
+  const optional = ['turnProtocol', 'departureProtocol', 'scoring'] as const;
   return (
     optional.every((key) => (a?.[key] ?? null) === (b?.[key] ?? null)) &&
-    (a?.swapRuleEnabled ?? false) === (b?.swapRuleEnabled ?? false) &&
-    getEffectiveRingsPerPlayer(opening.boardType, a) ===
-      getEffectiveRingsPerPlayer(end.boardType, b) &&
+    sameOpeningSetup(opening, end) &&
     territoryMinimum(opening) === territoryMinimum(end) &&
     (usesMultiplierScoring(opening)
       ? pointsTarget(opening) === pointsTarget(end)
       : opening.victoryThreshold === end.victoryThreshold) &&
-    openingRounds === closingRounds &&
-    (opening.lpsRoundsRequired ?? openingRounds) === (end.lpsRoundsRequired ?? closingRounds)
+    openingRounds !== null &&
+    openingRounds === reviewRounds(end)
   );
 }
 
@@ -491,17 +637,17 @@ function replayRecording(
       count
     );
   };
+  // A reload restarts structured history but keeps the full move list.
+  const timeline = Array.isArray(end.history) ? end.history : [];
+  const prefix = raw.length - timeline.length;
+  if (prefix < 0) throw new Error('The action history is longer than the recording.');
   const moves = raw.map((value, i) => {
     const parsed = parse(value as Move, i);
     const mirrored = end.moveHistory[i];
     if (mirrored !== value && JSON.stringify(parsed) !== JSON.stringify(parse(mirrored, i)))
       throw new Error('Cannot replay move ' + (i + 1) + '. The two saved action lists disagree.');
-    // Autosave can store the same move array twice. Two legal routes can
-    // even end on the same board. Check the separately recorded choices
-    // when the sandbox kept a complete timeline (a reload may keep less).
-    if (Array.isArray(end.history) && end.history.length === raw.length) {
-      checkRecordedAction(end, mirrored, i);
-    }
+    // Autosave can store the same array twice. Check every surviving entry.
+    if (i >= prefix) checkRecordedAction(end, mirrored, i, prefix);
     return parsed;
   });
   const boards: BoardState[] = [];
@@ -518,6 +664,17 @@ function replayRecording(
     },
     opening,
     (state) => {
+      const index = boards.length;
+      if (moves[index].type === 'forced_elimination') {
+        // The stored-move parser omits the optional source stack summary.
+        checkForcedPayment(
+          state,
+          index,
+          raw[index] as Move,
+          end.moveHistory[index],
+          timeline[index - prefix]?.action
+        );
+      }
       boards.push(state.board);
       states.push(state);
     }

@@ -14,7 +14,7 @@
 | `square8`, 2, joined sides, corners |    24 |              60 | decided, see below               |
 | `square8`, 3 / 4                    |    24 |         24 / 24 | decided                          |
 | `square19`, 2 / 3 / 4               |    72 |   120 / 60 / 48 | decided                          |
-| `hex8`, 2                           |    24 |              56 | decided; 60 is about as good     |
+| `hex8`, 2                           |    24 |              60 | decided                          |
 | `hex8`, 3 / 4                       |    24 |         36 / 30 | target provisional               |
 | `hexagonal`, 2 / 3 / 4              |    96 | 336 / 240 / 168 | target provisional, being tested |
 
@@ -127,23 +127,23 @@ for three different groups. 45 is the tested fallback.
 
 ## The targets in test games
 
-The aim is 30 to 60% of games ended by territory, 30 to 60% by points and at most 15% in other ways, averaged over different
-kinds of computer player, because each kind plays differently. All games keep a stack. Shares are territory / points / other:
+The aim is 30 to 60% of games ended by territory, 30 to 60% by points and at most 20% in other ways (fewer is better),
+averaged over different kinds of computer player, because each kind plays differently. All games keep a stack. Shares are territory / points / other:
 
-| Board, players | Target | Endings      | Kinds of player        |
-| -------------- | -----: | ------------ | ---------------------- |
-| `square8`, 2   |     48 | 46 / 37 / 17 | 5                      |
-| `square8`, 3   |     24 | 46 / 50 / 4  | 4                      |
-| `square8`, 4   |     24 | 45 / 42 / 13 | 4                      |
-| `square19`, 2  |    120 | 54 / 46 / 0  | 4                      |
-| `square19`, 3  |     60 | 49 / 51 / 0  | 4                      |
-| `square19`, 4  |     48 | 58 / 42 / 0  | 4                      |
-| `hex8`, 2      |     56 | 34 / 57 / 9  | 5; at 60: 43 / 44 / 14 |
-| `hex8`, 3      |     36 | 34 / 52 / 14 | 3; at 24: 18 / 81 / 1  |
-| `hex8`, 4      |     30 | 29 / 55 / 16 | 3; at 24: 26 / 71 / 3  |
-| `hexagonal`, 2 |    336 | 31 / 63 / 6  | 4, 86 games            |
-| `hexagonal`, 3 |    240 | 44 / 49 / 7  | 4, 120 games           |
-| `hexagonal`, 4 |    168 | 39 / 57 / 4  | 4, 92 games            |
+| Board, players | Target | Endings      | Kinds of player       |
+| -------------- | -----: | ------------ | --------------------- |
+| `square8`, 2   |     48 | 46 / 37 / 17 | 5                     |
+| `square8`, 3   |     24 | 46 / 50 / 4  | 4                     |
+| `square8`, 4   |     24 | 45 / 42 / 13 | 4                     |
+| `square19`, 2  |    120 | 54 / 46 / 0  | 4                     |
+| `square19`, 3  |     60 | 49 / 51 / 0  | 4                     |
+| `square19`, 4  |     48 | 58 / 42 / 0  | 4                     |
+| `hex8`, 2      |     60 | 39 / 51 / 10 | 6; at 56: 30 / 63 / 7 |
+| `hex8`, 3      |     36 | 34 / 52 / 14 | 3; at 24: 18 / 81 / 1 |
+| `hex8`, 4      |     30 | 29 / 55 / 16 | 3; at 24: 26 / 71 / 3 |
+| `hexagonal`, 2 |    336 | 31 / 63 / 6  | 4, 86 games           |
+| `hexagonal`, 3 |    240 | 44 / 49 / 7  | 4, 120 games          |
+| `hexagonal`, 4 |    168 | 39 / 57 / 4  | 4, 92 games           |
 
 With more players fewer spaces win by territory, so the points target falls. Single kinds of player can be far from the
 average. In particular, strong tree search ends more `hex8` games by territory, and learning bots end more by points.

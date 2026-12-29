@@ -181,6 +181,78 @@ describe('the turn guide while a move is on its way to the server', () => {
     expect(guide()).not.toHaveTextContent('Sending your move');
   });
 
+  it('waits for the server choice to clear before advancing an automatic pass', () => {
+    jest.useFakeTimers();
+    try {
+      const { sent, socket, game } = open({ currentPhase: 'line_processing' }, [
+        { id: 'pass', type: 'no_line_action', player: 1, to: from } as Move,
+      ]);
+      act(() => {
+        jest.advanceTimersByTime(100);
+        socket.emit('player_choice_required', {
+          gameId: game.id,
+          id: 'lines',
+          type: 'line_order',
+          prompt: 'Choose a line',
+          playerNumber: 1,
+          options: ['row', 'column'].map((lineId) => ({
+            lineId,
+            moveId: 'line-' + lineId,
+            markerPositions: [1, 2, 3, 4].map((i) =>
+              lineId === 'row' ? { x: i, y: 2 } : { x: 2, y: i }
+            ),
+          })),
+          timeoutMs: 5000,
+        });
+      });
+      act(() => {
+        jest.advanceTimersByTime(300);
+      });
+      expect(sent).not.toHaveBeenCalled();
+      act(() => {
+        socket.emit('player_choice_canceled', 'lines');
+      });
+      act(() => {
+        jest.advanceTimersByTime(200);
+      });
+      expect(sent).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('keeps the automatic pass paused while a broken choice awaits correction', () => {
+    jest.useFakeTimers();
+    try {
+      const { sent, socket, game } = open({ currentPhase: 'line_processing' }, [
+        { id: 'pass', type: 'no_line_action', player: 1, to: from } as Move,
+      ]);
+      act(() => {
+        socket.emit('player_choice_required', {
+          gameId: game.id,
+          id: 'lines',
+          type: 'line_order',
+          playerNumber: 1,
+          prompt: 'Choose a line',
+          options: [{ markerPositions: null }],
+        });
+      });
+      act(() => {
+        jest.advanceTimersByTime(300);
+      });
+      expect(sent).not.toHaveBeenCalled();
+      act(() => {
+        socket.emit('player_choice_canceled', 'lines');
+      });
+      act(() => {
+        jest.advanceTimersByTime(200);
+      });
+      expect(sent).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('stays quiet about a step the rules pass over', () => {
     jest.useFakeTimers();
     try {

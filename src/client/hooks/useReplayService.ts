@@ -159,7 +159,7 @@ export function useAllMoves(
   const service = getReplayService();
 
   return useQuery({
-    queryKey: [...replayKeys.game(gameId ?? ''), 'allMoves'],
+    queryKey: [...replayKeys.game(gameId ?? ''), 'allMoves', totalMoves],
     queryFn: async () => {
       if (!gameId) throw new Error('No game ID');
 

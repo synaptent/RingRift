@@ -24,6 +24,66 @@ describe('HistoryPlaybackPanel', () => {
     jest.useRealTimers();
   });
 
+  describe('focus after a history seek', () => {
+    it.each([
+      ['Step back', 1, 0],
+      ['Step forward', 9, 10],
+      ['Jump to start', 5, 0],
+      ['Jump to end', 5, 10],
+    ] as const)('keeps the scrubber reachable when %s disables itself', (label, from, to) => {
+      const frame = (index: number) => (
+        <HistoryPlaybackPanel {...defaultProps} currentMoveIndex={index} />
+      );
+      const { rerender } = render(frame(from));
+      const control = screen.getByLabelText(label);
+      control.focus();
+      fireEvent.click(control);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[to]]);
+      expect(control).toHaveFocus();
+      rerender(frame(to));
+      expect(control).toBeDisabled();
+      expect(screen.getByRole('slider', { name: 'Move scrubber' })).toHaveFocus();
+    });
+
+    it('keeps keyboard control when the return button disappears', () => {
+      const { rerender } = render(<HistoryPlaybackPanel {...defaultProps} />);
+      const back = screen.getByRole('button', { name: 'Back to the game' });
+      back.focus();
+      fireEvent.click(back);
+      expect(defaultProps.onExitHistoryView).toHaveBeenCalledTimes(1);
+      rerender(
+        <HistoryPlaybackPanel {...defaultProps} currentMoveIndex={10} isViewingHistory={false} />
+      );
+      expect(screen.getByLabelText('Move scrubber')).toHaveFocus();
+    });
+
+    it('leaves focus with the player during a late seek', () => {
+      const frame = (index: number) => (
+        <>
+          <button>Other action</button>
+          <HistoryPlaybackPanel {...defaultProps} currentMoveIndex={index} />
+        </>
+      );
+      const { rerender } = render(frame(5));
+      const jump = screen.getByLabelText('Jump to end');
+      jump.focus();
+      fireEvent.click(jump);
+      const other = screen.getByText('Other action');
+      other.focus();
+      rerender(frame(10));
+      expect(other).toHaveFocus();
+    });
+
+    it('retains focus on a step button that still works', () => {
+      const { rerender } = render(<HistoryPlaybackPanel {...defaultProps} />);
+      const next = screen.getByLabelText('Step forward');
+      next.focus();
+      fireEvent.click(next);
+      rerender(<HistoryPlaybackPanel {...defaultProps} currentMoveIndex={6} />);
+      expect(next).toHaveFocus();
+    });
+  });
+
   it('leaves keyboard events with a modal or disabled history', () => {
     const { rerender } = render(
       <>
@@ -95,6 +155,32 @@ describe('HistoryPlaybackPanel', () => {
     );
 
     expect(screen.getByText('Move 10 of 10')).toBeInTheDocument();
+  });
+
+  describe('holding a key on the timeline', () => {
+    it.each([false, true])('keeps Play and step single-press (review only %s)', (reviewOnly) => {
+      render(<HistoryPlaybackPanel {...defaultProps} reviewOnly={reviewOnly} />);
+      const play = screen.getByRole('button', { name: 'Play' });
+      const step = screen.getByRole('button', { name: 'Step forward' });
+      expect(fireEvent.keyDown(play, { key: 'Enter' })).toBe(true);
+      fireEvent.click(play);
+      expect(play).toHaveAccessibleName('Pause');
+      expect(fireEvent.keyDown(play, { key: 'Enter', repeat: true })).toBe(false);
+      expect(fireEvent.keyDown(step, { key: 'Enter', repeat: true })).toBe(false);
+      expect(fireEvent.keyDown(step, { key: 'Enter' })).toBe(true);
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+    });
+
+    it('still permits repeated arrow steps and native slider keys', () => {
+      render(<HistoryPlaybackPanel {...defaultProps} />);
+      const step = screen.getByRole('button', { name: 'Step forward' });
+      fireEvent.keyDown(step, { key: 'ArrowRight', repeat: true });
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[6]]);
+      const slider = screen.getByLabelText('Move scrubber');
+      expect(fireEvent.keyDown(slider, { key: 'ArrowRight', repeat: true })).toBe(true);
+      expect(fireEvent.keyDown(slider, { key: 'Enter', repeat: true })).toBe(true);
+      expect(defaultProps.onMoveIndexChange).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('playback controls', () => {
@@ -501,6 +587,37 @@ describe('HistoryPlaybackPanel', () => {
       expect(screen.getByLabelText('Play')).toBeInTheDocument();
       tick(3000);
       expect(moved).toHaveBeenCalledTimes(10);
+    });
+
+    it('does not repeat an outstanding advance when the playback speed changes', () => {
+      const { rerender } = render(<HistoryPlaybackPanel {...defaultProps} />);
+      play();
+      tick(1000);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[6]]);
+      fireEvent.click(screen.getByText('5x'));
+      tick(1000);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[6]]);
+
+      rerender(<HistoryPlaybackPanel {...defaultProps} currentMoveIndex={6} />);
+      tick(199);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[6]]);
+      tick(1);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[6], [7]]);
+    });
+
+    it('allows a deliberate retry after leaving the page with a pending advance', () => {
+      render(<HistoryPlaybackPanel {...defaultProps} />);
+      play();
+      tick(1000);
+      fireEvent.click(screen.getByText('2x'));
+      act(() => {
+        window.dispatchEvent(new Event('pagehide'));
+      });
+      tick(1000);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[6]]);
+      play();
+      tick(500);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[6], [6]]);
     });
 
     it('waits for a changed index before asking for another advance', () => {

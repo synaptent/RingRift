@@ -131,3 +131,17 @@ it('does not give away a winning score while the stack is moving', () => {
   rerender(table(after));
   expect(panel()).toHaveTextContent('Points48 of 48');
 });
+
+it('does not announce a zero when the reconnected board already contains a claim', () => {
+  const recovered = position(undefined, true);
+  recovered.moveHistory = [];
+  recovered.players[0].eliminatedRings = 0;
+  recovered.players[0].territorySpaces = 0;
+  const { rerender } = render(table(recovered));
+  expect(panel()).toHaveTextContent('PointsUnavailable');
+  const updated = { ...recovered, turnPoints: { points: [0, 8], ringsAtTurnStart: 0 } };
+  rerender(table(updated, recovered));
+  expect(panel()).toHaveTextContent('PointsUnavailable');
+  rerender(table(updated));
+  expect(panel()).toHaveTextContent('Points0 of 48');
+});

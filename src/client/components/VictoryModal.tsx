@@ -1,5 +1,5 @@
 import { CHALLENGE_PATH, useLinkCopy } from '../hooks/useLinkCopy';
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { GameResult, Player, GameState } from '../../shared/types/game';
 import {
   toVictoryViewModel,
@@ -24,11 +24,13 @@ import { logRulesUxEvent, newOverlaySessionId } from '../utils/rulesUxTelemetry'
 import type { GameEndExplanation } from '../../shared/engine/gameEndExplanation';
 import { useAccessibility } from '../contexts/AccessibilityContext';
 import { isFlatLook, useLook } from '../contexts/ThemeContext';
-import type { GameReviewLoader } from '../services/gameReview';
+import { sameReviewPosition, type GameReviewLoader } from '../services/gameReview';
 import { msToDisplaySeconds } from '../utils/countdown';
 import { GameReviewDialog } from './GameReviewDialog';
 import { Dialog } from './ui/Dialog';
 import { Button } from './ui/Button';
+import { StatusBanner } from './ui/StatusBanner';
+import type { RematchRequestPayload } from '../../shared/types/websocket';
 import { MarkerArt, RingArt, StackArt } from './board/pieces';
 import { BOARD_CHOICES } from './BoardPicker';
 import type { ColorVisionMode } from '../utils/playerTheme';
@@ -95,6 +97,8 @@ interface VictoryModalProps {
   onClose: () => void;
   onReturnToLobby: () => void;
   onReview?: GameReviewLoader | undefined;
+  /** Hosted snapshot used to verify the recording, independent of the result summary. */
+  reviewPosition?: GameState | undefined;
   /** Called when user requests a rematch (for local/sandbox games) */
   onRematch?: () => void;
   /** Present while a sandbox rematch is checking opponent availability. */
@@ -191,6 +195,7 @@ function FinalScores({
   territoryTarget: number | undefined;
 }) {
   const { colorVisionMode } = useAccessibility();
+  if (stats.length === 0) return null;
   const rows = [...stats].sort((a, b) =>
     a.place !== undefined && b.place !== undefined
       ? a.place - b.place
@@ -351,6 +356,55 @@ function useCountdown(deadline: number): number {
   return seconds;
 }
 
+/** Leave the board visible until the player chooses to review the invitation. */
+export function RematchNotice({
+  offer,
+  onReview,
+}: {
+  offer: RematchRequestPayload;
+  onReview: () => void;
+}) {
+  const deadline = Date.parse(offer.expiresAt);
+  const seconds = useCountdown(deadline);
+  // Removing the focused button sends keyboard users back to the start
+  // of the page. Keep it inert until they move on.
+  const [focused, setFocused] = useState(false);
+  if (!seconds && !focused) return null;
+
+  return (
+    <StatusBanner
+      actions={
+        <Button
+          type="button"
+          size="sm"
+          className="min-h-11 aria-disabled:cursor-not-allowed"
+          aria-disabled={!seconds}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
+          onClick={() => {
+            if (seconds && Date.now() < deadline) onReview();
+          }}
+        >
+          {seconds ? (
+            <>
+              Review rematch
+              <span aria-hidden="true" className="ml-2 tabular-nums">
+                {seconds}s
+              </span>
+            </>
+          ) : (
+            'Invitation expired'
+          )}
+        </Button>
+      }
+    >
+      <span className="break-words">
+        {offer.requesterUsername || 'Your opponent'} invited you to a rematch.
+      </span>
+    </StatusBanner>
+  );
+}
+
 function RematchSection({
   rematchStatus,
   onCancelRematchCheck,
@@ -415,8 +469,19 @@ function RematchSection({
     return null;
   }
 
+  // The offer stays actionable until the server replies. Keep deliberate retries available.
+  function preventHeldEnter(event: React.KeyboardEvent<HTMLButtonElement>) {
+    if (event.key === 'Enter' && event.repeat) event.preventDefault();
+  }
+
   const ask = (
-    <Button type="button" size="lg" fullWidth onClick={onRequestRematch}>
+    <Button
+      type="button"
+      size="lg"
+      fullWidth
+      onKeyDown={preventHeldEnter}
+      onClick={onRequestRematch}
+    >
       Ask for a rematch
     </Button>
   );
@@ -449,6 +514,7 @@ function RematchSection({
           <Button
             type="button"
             size="lg"
+            onKeyDown={preventHeldEnter}
             onClick={() => {
               if (Date.now() < deadline) onAcceptRematch?.(requestId);
             }}
@@ -459,6 +525,7 @@ function RematchSection({
             type="button"
             size="lg"
             variant="secondary"
+            onKeyDown={preventHeldEnter}
             onClick={() => {
               if (Date.now() < deadline) onDeclineRematch?.(requestId);
             }}
@@ -583,6 +650,7 @@ export function VictoryModal({
   onClose,
   onReturnToLobby,
   onReview,
+  reviewPosition,
   availableRematch,
   onRematch,
   onCancelRematchCheck,
@@ -607,9 +675,44 @@ export function VictoryModal({
   const { currentTopic, isOpen: isTeachingOpen, showTopic, hideTopic } = useTeachingOverlay();
   const { colorVisionMode, effectiveReducedMotion } = useAccessibility();
 
-  // Capture the loader only on Review or Try again. A new room snapshot
-  // can correct the result without restarting an open review.
-  const [review, setReview] = useState<GameReviewLoader | null>(null);
+  // Repeated room snapshots should leave the reader at the same move.
+  // A different winner or ending invalidates the original recording, even
+  // if another update later restores that result. Only retry on a click.
+  const [review, setReview] = useState<
+    | {
+        load: GameReviewLoader;
+        position: GameState | undefined;
+        winner: number | undefined;
+        reason: GameResult['reason'] | undefined;
+      }
+    | 'changed'
+    | null
+  >(null);
+  const reviewWinner = gameResult ? gameResult.winner : viewModel?.winner?.playerNumber;
+  const reviewReason = effectiveGameResult?.reason;
+  const positionChanged = useMemo(
+    () =>
+      review &&
+      review !== 'changed' &&
+      !sameReviewPosition(review.position, reviewPosition, review.reason),
+    [review, reviewPosition]
+  );
+  if (
+    review &&
+    review !== 'changed' &&
+    (review.winner !== reviewWinner || review.reason !== reviewReason || positionChanged)
+  ) {
+    setReview('changed');
+  }
+  const openReview = () => {
+    if (onReview)
+      setReview({
+        load: onReview,
+        position: reviewPosition,
+        winner: reviewWinner,
+        reason: reviewReason,
+      });
+  };
   const backToResult = useCallback(() => setReview(null), []);
   const titleRef = useRef<HTMLHeadingElement>(null);
 
@@ -722,9 +825,9 @@ export function VictoryModal({
   if (review && onReview)
     return (
       <GameReviewDialog
-        load={review}
+        load={review === 'changed' ? null : review.load}
         onBack={backToResult}
-        onRetry={() => setReview(() => onReview)}
+        onRetry={openReview}
         nameOf={(seat) =>
           effectiveViewModel.finalStats.find(({ player }) => player.playerNumber === seat)?.player
             .username || `Player ${seat}`
@@ -965,7 +1068,7 @@ export function VictoryModal({
                   variant="secondary"
                   onClick={() => {
                     onCancelRematchCheck?.();
-                    setReview(() => onReview);
+                    openReview();
                   }}
                 >
                   Review game
