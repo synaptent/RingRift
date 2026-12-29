@@ -359,7 +359,6 @@ export const SandboxGameHost: React.FC = () => {
   );
 
   // Sandbox diagnostics: save state dialog, export handlers, debug utilities
-  // Extracted via useSandboxDiagnostics hook for cleaner component structure
   const { state: diagnosticsState, actions: diagnosticsActions } = useSandboxDiagnostics(
     sandboxGameState,
     getSavedOpening
@@ -2944,6 +2943,7 @@ export const SandboxGameHost: React.FC = () => {
                   eventLogViewModel={sandboxEventLogViewModel}
                   sandboxEngine={sandboxEngine}
                   onReviewRequest={stopLoad}
+                  saveDialogOpen={diagnosticsState.showSaveStateDialog}
                   onReplayStateChange={setReplayState}
                   onReplayModeChange={setIsInReplayMode}
                   onReplayAnimationChange={setReplayAnimation}

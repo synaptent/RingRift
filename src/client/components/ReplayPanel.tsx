@@ -72,6 +72,8 @@ export interface ReplayPanelProps {
   hostSession?: { getGameState(): GameState } | null;
   /** The live position, even when the board is showing a history frame. */
   hostGame?: GameState | null;
+  /** Opening Save takes ownership of the displayed position and draft. */
+  saveDialogOpen?: boolean;
   /** A local history seek, including returning to live, supersedes a pending replay. */
   hostHistoryIndex?: number | undefined;
   /** Callback when forking from current position */
@@ -411,6 +413,7 @@ function AccountReplayPanel({
   hostInReplayMode,
   hostSession,
   hostGame,
+  saveDialogOpen,
   hostHistoryIndex,
   onForkFromPosition,
   onAnimationChange,
@@ -1114,11 +1117,11 @@ function AccountReplayPanel({
     if (before && hostGame && playedSince(before, hostGame)) cancelReplayLoad();
   }, [hostGame, cancelReplayLoad]);
 
-  // Retire the pending request when the player changes boards or seeks locally.
+  // Retire the pending request when the player changes boards, seeks or opens Save.
   // They can still open a new recording from the same history position.
   useLayoutEffect(() => {
     if (activeReplay.current?.request) cancelReplayLoad();
-  }, [hostSession, hostHistoryIndex, cancelReplayLoad]);
+  }, [hostSession, hostHistoryIndex, saveDialogOpen, cancelReplayLoad]);
 
   // Select a game from the list
   const handleSelectGame = useCallback(

@@ -7,6 +7,7 @@ import { SandboxGameHost } from '../../../src/client/pages/SandboxGameHost';
 import * as picker from '../../../src/client/components/ScenarioPickerModal';
 import { checkOpponents } from '../../../src/client/utils/aiOpponent';
 import { gameApi, type GameHistoryMove, type GameSummary } from '../../../src/client/services/api';
+import { loadCustomScenarios } from '../../../src/client/sandbox/scenarioLoader';
 import * as local from '../../../src/client/services/LocalGameStorage';
 import { getSquareCell } from './SandboxGameHost.testUtils';
 
@@ -487,5 +488,32 @@ it.each(['history', 'recording'])(
     await next.finish();
     expect(pending.engine()).not.toBe(pending.original);
     expect(pending.engine().getGameState().players[1].type).toBe('ai');
+  }
+);
+
+it.each(['answer', 'failure'])(
+  'keeps the draft and selected position when an earlier recording returns (%s)',
+  async (outcome) => {
+    const { pending, select, deliver, fail, board, read } = await recordingReady();
+    await select();
+    await pending.finish();
+    expect(read.mock.calls[0][1]?.aborted).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Save this position' }));
+    const name = screen.getByPlaceholderText('My saved game');
+    fireEvent.change(name, { target: { value: 'Pin on Square8' } });
+    const note = screen.getByRole('textbox', { name: /Description/ });
+    fireEvent.change(note, { target: { value: 'Extra ring' } });
+    await act(async () => (outcome === 'answer' ? deliver() : fail()));
+    expect(name).toHaveValue('Pin on Square8');
+    expect(note).toHaveValue('Extra ring');
+    expect(read.mock.calls[0][1]?.aborted).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(loadCustomScenarios()).toMatchObject([
+      { name: 'Pin on Square8', description: 'Extra ring', boardType: 'square8' },
+    ]);
+    expect(board()).toHaveAccessibleName(/^8x8/);
+    expect(screen.queryByText(/Outdated recording/)).not.toBeInTheDocument();
+    await select();
+    expect(board()).toHaveAccessibleName(/^Hex 8/);
   }
 );
