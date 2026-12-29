@@ -431,6 +431,86 @@ it('keeps the visible board and enables Retry only after the returning room time
   expect(screen.getByTestId('board-view')).toBeVisible();
 });
 
+it.each(['completed', 'finished', 'abandoned'] as const)(
+  'recovers a final board without a result on request (%s)',
+  (gameStatus) => {
+    const { gameId, game, socket, join } = openReturningGame();
+    const timestamp = new Date().toISOString();
+    const gameState = { ...game, board: serializeBoardState(game.board), gameStatus };
+    const resultButton = () => screen.queryByRole('button', { name: 'Retry result' });
+    act(() => {
+      socket.emit('game_state', { type: 'game_update', data: { gameId, gameState }, timestamp });
+    });
+    expect(resultButton()).toBeNull();
+    act(() => {
+      jest.advanceTimersByTime(2000);
+    });
+    expect(screen.getByTestId('board-view')).toBeVisible();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(resultButton()).toBeEnabled();
+    expect(join).toHaveBeenCalledTimes(2);
+
+    const replacement = nextSocket();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry result' }));
+    expect(io).toHaveBeenCalledTimes(2);
+    act(() => {
+      replacement.socket.emit('connect');
+      socket.emit('game_over', { data: { gameId, gameResult: { reason: 'timeout', winner: 1 } } });
+      replacement.socket.emit('game_state', {
+        type: 'game_update',
+        data: { gameId, gameState: { ...gameState, gameStatus: 'active' } },
+        timestamp,
+      });
+    });
+    expect(replacement.join.mock.calls).toEqual([[{ gameId }]]);
+    expect(screen.getByTestId('board-view')).toBeVisible();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(retryButton()).toBeDisabled();
+
+    act(() => {
+      replacement.socket.emit('game_over', {
+        type: 'game_over',
+        data: { gameId, gameState, gameResult: { reason: 'abandonment', winner: 2 } },
+        timestamp,
+      });
+      jest.advanceTimersByTime(10000);
+    });
+    expect(screen.getByRole('dialog')).toBeVisible();
+    expect(resultButton()).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  }
+);
+
+it('cancels the result offer when a late draw arrives on the same connection', () => {
+  const { gameId, game, socket, join } = openReturningGame();
+  const timestamp = new Date().toISOString();
+  const gameState = { ...game, board: serializeBoardState(game.board), gameStatus: 'completed' };
+  const snapshot = () =>
+    socket.emit('game_state', { type: 'game_update', data: { gameId, gameState }, timestamp });
+  act(() => {
+    snapshot();
+  });
+  act(() => {
+    jest.advanceTimersByTime(1999);
+  });
+  expect(screen.queryByRole('button', { name: 'Retry result' })).toBeNull();
+  act(() => {
+    socket.emit('game_over', {
+      type: 'game_over',
+      data: { gameId, gameResult: { reason: 'draw' } },
+      timestamp,
+    });
+    snapshot();
+  });
+  act(() => {
+    jest.advanceTimersByTime(10000);
+  });
+  expect(screen.getByRole('dialog')).toHaveTextContent('Draw');
+  expect(screen.queryByRole('button', { name: 'Retry result' })).toBeNull();
+  expect(join).toHaveBeenCalledTimes(2);
+  expect(io).toHaveBeenCalledTimes(1);
+});
+
 it('removes the retry banner on a timely snapshot and never creates a replacement socket', () => {
   const { socket, join, snapshot } = openReturningGame();
   expect(retryButton()).toBeDisabled();

@@ -41,6 +41,7 @@ interface BoardRoom {
   startedSeats: number | undefined;
   pendingWinner?: number | undefined;
   ended: boolean;
+  resultReceived: boolean;
 }
 
 function isRosterSeat(seat: number, seatCount: number): boolean {
@@ -193,6 +194,14 @@ export class SocketGameConnection implements GameConnection {
     return this._gameId;
   }
 
+  get canRetryResult(): boolean {
+    return (
+      this.status === 'connected' &&
+      this.boardRoom?.ended === true &&
+      !this.boardRoom.resultReceived
+    );
+  }
+
   get status(): ConnectionStatus {
     return this._status;
   }
@@ -246,8 +255,13 @@ export class SocketGameConnection implements GameConnection {
       );
     }
     if (this.viewerId !== null && !this.keepViewer(viewerId)) return;
-    // If already connected to this game, do nothing.
-    if (this._gameId === targetGameId && this.socket && this.status !== 'disconnected') {
+    // A new join also requests a finished room's missing result.
+    if (
+      this._gameId === targetGameId &&
+      this.socket &&
+      this.status !== 'disconnected' &&
+      !this.canRetryResult
+    ) {
       return;
     }
 
@@ -364,6 +378,7 @@ export class SocketGameConnection implements GameConnection {
         boardType: gameState.boardType,
         startedSeats: waiting ? undefined : gameState.players.length,
         ended,
+        resultReceived: this.boardRoom?.resultReceived ?? false,
       };
       this.handlers.onGameState(payload);
       this.setStatus('connected');
@@ -379,6 +394,7 @@ export class SocketGameConnection implements GameConnection {
         startedSeats: payload.data.gameState?.players.length ?? this.boardRoom?.startedSeats,
         pendingWinner: payload.data.gameResult.winner,
         ended: true,
+        resultReceived: true,
       };
       if (needsSnapshot) {
         cancelWait();

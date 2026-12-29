@@ -1104,6 +1104,12 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         <DecisionAnnouncements {...announcements} />
 
         {reconnectionBanner}
+        {gameId === routeGameId &&
+          !victoryState &&
+          isFinalBoard(gameState) &&
+          isConnectionActive && (
+            <MissingResultNotice key={`missing-result-${gameId}`} onRetry={connection.reconnect} />
+          )}
         {victoryState && isVictoryModalDismissed && gameId === routeGameId && !playback.ending && (
           <h2
             key={`board-${gameId}`}
@@ -1471,3 +1477,25 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     </div>
   );
 };
+
+function MissingResultNotice({ onRetry }: { onRetry: () => void }) {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    // The server normally sends game_over just after the final board.
+    const timer = window.setTimeout(() => setVisible(true), 2000);
+    return () => window.clearTimeout(timer);
+  }, []);
+  if (!visible) return null;
+  return (
+    <StatusBanner
+      variant="warning"
+      actions={
+        <Button type="button" variant="secondary" size="sm" onClick={onRetry}>
+          Retry result
+        </Button>
+      }
+    >
+      The game has ended, but the result hasn’t arrived.
+    </StatusBanner>
+  );
+}
