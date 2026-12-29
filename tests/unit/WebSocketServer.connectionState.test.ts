@@ -1093,6 +1093,88 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       expect(mockGetOrCreateSession).not.toHaveBeenCalled();
     });
 
+    it.each(['deciding', 'waiting'])(
+      'credits a %s player who returns before the adapter finishes leaving',
+      async (mode) => {
+        socket.userId = userId;
+        socket.gameId = gameId;
+        socket.rooms.add(gameId);
+        server.gameRooms.set(gameId, new Set([socket.id]));
+        socket.leave.mockImplementation(async () => {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          socket.rooms.delete(gameId);
+        });
+        server.sessionManager.withGameLock = jest.fn();
+        if (mode === 'waiting') handler.pendingForPlayer.mockReturnValue(undefined);
+        const leaving = wsServer['leaveGame'](socket, gameId);
+        await Promise.all([leaving, join()]);
+        const absence = server.pendingReconnections.get(gameId + ':' + userId);
+        if (mode === 'waiting') {
+          expect(absence?.returning?.has(socket)).toBe(true);
+          return;
+        }
+        expect(handler.resumeChoice).toHaveBeenCalledTimes(1);
+        expect(server.sessionManager.withGameLock).not.toHaveBeenCalled();
+        expect(absence).toBeUndefined();
+        expect(socket.gameId).toBe(gameId);
+      }
+    );
+
+    it.each(['active', 'unseated', 'departing'])(
+      'rechecks a returning %s observer when an earlier room registers during preview',
+      async (mode) => {
+        const other = 'earlier-room';
+        let departure: Promise<void> | undefined;
+        mockGetSession.mockImplementation((id: string) =>
+          id === gameId ? mockSession : undefined
+        );
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        let entered!: () => void;
+        const started = new Promise<void>((resolve) => {
+          entered = resolve;
+        });
+        mockGameFindUnique.mockImplementationOnce(async () => {
+          entered();
+          await held;
+          return { id: other, status: 'active', player3Id: 'third' };
+        });
+        const first = server.handleJoinGame(socket, other);
+        await started;
+        mockGameFindUnique.mockImplementationOnce(async () => {
+          release();
+          await first;
+          expect(socket.gameId).toBe(other);
+          if (mode === 'departing') {
+            socket.leave.mockImplementationOnce(
+              () => new Promise<void>((resolve) => setImmediate(resolve))
+            );
+            departure = wsServer['leaveGame'](socket, other);
+          }
+          return { id: gameId, status: 'active', player3Id: 'third' };
+        });
+        if (mode === 'unseated') {
+          mockGameFindUnique.mockResolvedValueOnce({ status: 'active', allowSpectators: false });
+          await expect(join()).rejects.toThrow('Access denied');
+          expect(socket.gameId).toBe(other);
+          expect(socket.join).not.toHaveBeenCalledWith(gameId);
+          expect(server.pendingReconnections.get(key)).toBe(grace);
+          return;
+        }
+        await join();
+        await departure;
+        expect(socket.gameId).toBe(gameId);
+        expect(socket.leave).toHaveBeenCalledWith(other);
+        expect(server.gameRooms.has(other)).toBe(false);
+        expect(server.gameRooms.get(gameId)?.has(socket.id)).toBe(true);
+        expect(server.pendingReconnections.has(key)).toBe(false);
+        expect(handler.resumeChoice).not.toHaveBeenCalled();
+        expect(mockGameFindUnique).toHaveBeenCalledTimes(3);
+      }
+    );
+
     function observeOutgoing() {
       type Listener = (event: string, message: unknown) => void;
       const listeners = new Set<Listener>();

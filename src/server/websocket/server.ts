@@ -67,6 +67,26 @@ export interface AuthenticatedSocket extends Socket<ClientToServerEvents, Server
   username?: string;
   gameId?: string;
   joiningGames?: Map<string, symbol>;
+  leavingGame?: Promise<void>;
+}
+
+const seatSelection = {
+  player1Id: true,
+  player2Id: true,
+  player3Id: true,
+  player4Id: true,
+} as const;
+
+function socketPlayer(socket: AuthenticatedSocket) {
+  return { id: socket.userId ?? '', username: socket.username ?? '' };
+}
+
+function announceReconnection(socket: AuthenticatedSocket, gameId: string, playerNumber: number) {
+  socket.to(gameId).emit('player_reconnected', {
+    type: 'player_reconnected',
+    data: { gameId, player: socketPlayer(socket), playerNumber },
+    timestamp: new Date().toISOString(),
+  });
 }
 
 function chatPayload(messageRow: ChatMessageDTO): ChatMessagePersisted {
@@ -983,10 +1003,7 @@ export class WebSocketServer {
                     gameState: true,
                     isRated: true,
                     allowSpectators: true,
-                    player1Id: true,
-                    player2Id: true,
-                    player3Id: true,
-                    player4Id: true,
+                    ...seatSelection,
                   },
                 });
 
@@ -1222,13 +1239,7 @@ export class WebSocketServer {
       if (!pending) return false;
       const game = await getDatabaseClient()?.game.findUnique({
         where: { id: gameId },
-        select: {
-          status: true,
-          player1Id: true,
-          player2Id: true,
-          player3Id: true,
-          player4Id: true,
-        },
+        select: { status: true, ...seatSelection },
       });
       if (
         !isCurrent() ||
@@ -1282,15 +1293,7 @@ export class WebSocketServer {
       clearTimeout(reconnect.timeout);
       this.pendingReconnections.delete(key);
       getMetricsService().recordWebsocketReconnection('success');
-      socket.to(gameId).emit('player_reconnected', {
-        type: 'player_reconnected',
-        data: {
-          gameId,
-          player: { id: userId, username: socket.username ?? '' },
-          playerNumber: number,
-        },
-        timestamp: new Date().toISOString(),
-      });
+      announceReconnection(socket, gameId, number);
     }
     const previous = this.playerConnectionStates.get(key);
     this.playerConnectionStates.set(key, markConnected(gameId, userId, number, previous));
@@ -1380,14 +1383,21 @@ export class WebSocketServer {
     const owner = socket.userId;
     this.noteReturn(socket, gameId);
     const current = () => joins.get(gameId) === attempt && socket.userId === owner;
-    const existing = this.gameRooms.get(gameId)?.has(socket.id) || socket.rooms?.has(gameId);
+    let canRollBack = false;
     try {
+      // Only a subscription that survives a pending leave predates this join.
+      if (socket.gameId === gameId && socket.leavingGame) {
+        await socket.leavingGame;
+        if (!current() || socket.disconnected) return;
+        this.noteReturn(socket, gameId);
+      }
+      canRollBack = !this.gameRooms.get(gameId)?.has(socket.id) && !socket.rooms?.has(gameId);
       await this.joinGameOnce(socket, gameId, current);
     } catch (error) {
       // A preview can fail during either the prompt or the locked callback.
       // Never evict a prior subscription, another tab, or a later join.
       if (
-        !existing &&
+        canRollBack &&
         current() &&
         socket.gameId === gameId &&
         this.gameRooms.get(gameId)?.has(socket.id)
@@ -1468,7 +1478,17 @@ export class WebSocketServer {
   private async joinGameOnce(socket: AuthenticatedSocket, gameId: string, current: () => boolean) {
     const originalRoom = socket.gameId;
     const resumed = await this.resumePendingChoice(socket, gameId, current);
-    if (resumed === true || (!resumed && socket.gameId !== originalRoom)) return;
+    if (resumed === true) return;
+    // An older request can register while a returning observer checks their
+    // seat. Only follow a tracked switch through the normal permission checks.
+    if (
+      !resumed &&
+      socket.gameId !== originalRoom &&
+      socket.gameId &&
+      !socket.leavingGame &&
+      !this.gameRooms.get(socket.gameId)?.has(socket.id)
+    )
+      return;
     const inRoom = () => socket.gameId === gameId && this.gameRooms.get(gameId)?.has(socket.id);
     const cancelled = () => !current() || socket.disconnected || (resumed && !inRoom());
     const finishJoin = async () => {
@@ -1477,14 +1497,7 @@ export class WebSocketServer {
       if (!prisma) throw new Error('Database not available');
       const game = await prisma.game.findUnique({
         where: { id: gameId },
-        select: {
-          player1Id: true,
-          player2Id: true,
-          player3Id: true,
-          player4Id: true,
-          allowSpectators: true,
-          status: true,
-        },
+        select: { ...seatSelection, allowSpectators: true, status: true },
       });
       if (cancelled()) return;
       if (!game) throw new Error('Game not found');
@@ -1501,11 +1514,10 @@ export class WebSocketServer {
       if (socket.connected === false || cancelled()) return;
       if (!resumed) await socket.join(gameId);
       try {
-        // An earlier join can finish while the adapter is leaving the old
-        // room. Follow a changed room, never spin on a departure in progress.
+        // Joins authorized concurrently must share the same departure result.
         while (!cancelled() && socket.gameId && socket.gameId !== gameId) {
           const previous = socket.gameId;
-          await this.leaveGame(socket, previous);
+          await (socket.leavingGame ?? this.leaveGame(socket, previous));
           if (socket.gameId === previous) break;
         }
         if (cancelled()) return;
@@ -1520,7 +1532,6 @@ export class WebSocketServer {
       const pendingReconnection = reconnectionKey
         ? this.pendingReconnections.get(reconnectionKey)
         : undefined;
-      const isReconnection = !!pendingReconnection;
 
       if (pendingReconnection && reconnectionKey) {
         clearTimeout(pendingReconnection.timeout);
@@ -1595,29 +1606,12 @@ export class WebSocketServer {
 
       // Publish presence before an AI request can delay or reorder it
       // behind a later disconnect.
-      if (isReconnection && pendingReconnection) {
-        socket.to(gameId).emit('player_reconnected', {
-          type: 'player_reconnected',
-          data: {
-            gameId,
-            player: {
-              id: socket.userId ?? '',
-              username: socket.username ?? '',
-            },
-            playerNumber: pendingReconnection.playerNumber,
-          },
-          timestamp: new Date().toISOString(),
-        });
+      if (pendingReconnection) {
+        announceReconnection(socket, gameId, pendingReconnection.playerNumber);
       } else if (!resumed || !resumed.announced) {
         socket.to(gameId).emit('player_joined', {
           type: 'player_joined',
-          data: {
-            gameId,
-            player: {
-              id: socket.userId ?? '',
-              username: socket.username ?? '',
-            },
-          },
+          data: { gameId, player: socketPlayer(socket) },
           timestamp: new Date().toISOString(),
         });
       }
@@ -1701,40 +1695,43 @@ export class WebSocketServer {
 
   /** A player who leaves a game is missing, whether or not they stay connected. */
   private async leaveGame(socket: AuthenticatedSocket, gameId: string): Promise<void> {
-    if (await this.handleLeaveGame(socket, gameId)) this.startWindowIfGone(socket, gameId);
+    await this.handleLeaveGame(socket, gameId, true);
   }
 
   /** Take a socket out of a game's room. Returns whether it was in there. */
-  private async handleLeaveGame(socket: AuthenticatedSocket, gameId: string): Promise<boolean> {
+  private async handleLeaveGame(socket: AuthenticatedSocket, gameId: string, openWindow = false) {
     // Cancel an in-flight lookup even if the socket has not subscribed yet.
     this.cancelJoin(socket, gameId);
     const room = this.gameRooms.get(gameId);
     // Only the first departure from an actual subscription is an event.
     if (!room?.delete(socket.id)) return false;
     try {
-      await socket.leave(gameId);
+      socket.leavingGame = Promise.resolve().then(() => socket.leave(gameId));
+      await socket.leavingGame;
     } catch (error) {
-      room.add(socket.id);
+      if (!socket.disconnected) {
+        const members = this.gameRooms.get(gameId) ?? new Set<string>();
+        members.add(socket.id);
+        this.gameRooms.set(gameId, members);
+      }
       throw error;
+    } finally {
+      delete socket.leavingGame;
+      if (!room.size && this.gameRooms.get(gameId) === room) this.gameRooms.delete(gameId);
     }
-    if (!room.size && this.gameRooms.get(gameId) === room) this.gameRooms.delete(gameId);
 
     // Notify others in the room
     socket.to(gameId).emit('player_left', {
       type: 'player_left',
-      data: {
-        gameId,
-        player: {
-          id: socket.userId ?? '',
-          username: socket.username ?? '',
-        },
-      },
+      data: { gameId, player: socketPlayer(socket) },
       timestamp: new Date().toISOString(),
     });
 
     if (socket.gameId === gameId && !this.gameRooms.get(gameId)?.has(socket.id))
       delete socket.gameId;
 
+    // Publish the absence before a waiting join can inspect the pending choice.
+    if (openWindow) this.startWindowIfGone(socket, gameId);
     logger.info('Player left game room', {
       userId: socket.userId,
       gameId,
