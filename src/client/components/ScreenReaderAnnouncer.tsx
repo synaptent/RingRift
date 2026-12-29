@@ -477,6 +477,10 @@ export function useScreenReaderAnnouncement() {
   return { message, announce };
 }
 
+function isResultAnnouncement(category: AnnouncementCategory): boolean {
+  return category === 'game_over' || category === 'victory' || category === 'defeat';
+}
+
 /**
  * Hook to manage game announcements with priority queue support.
  *
@@ -523,13 +527,14 @@ export function useGameAnnouncements() {
 
     // A turn describes the current owner. A fast handover must replace a
     // pending prompt even when both turns belong to opponents.
-    const endsGame = category === 'game_over' || category === 'victory' || category === 'defeat';
+    const endsGame = isResultAnnouncement(category);
     const replacesTurn = endsGame || category === 'turn_change' || category === 'your_turn';
     // The countdown already emits at most once per threshold. Keep the
     // latest warning even if the server shortens the decision window.
     const replacesWarning = endsGame || category === 'timer_warning';
     setQueue((prev) => {
       const pending = prev.filter((item) => {
+        if (endsGame && isResultAnnouncement(item.category)) return false;
         if (replacesTurn && (item.category === 'turn_change' || item.category === 'your_turn'))
           return false;
         return !(replacesWarning && item.category === 'timer_warning');
@@ -621,7 +626,7 @@ export function useGameStateAnnouncements(options: GameStateAnnouncementOptions)
   const prevTurnRef = useRef<string | undefined>(undefined);
   const prevPhaseRef = useRef<string | undefined>(undefined);
   const prevTimeWarningRef = useRef<number | null>(null);
-  const prevGameOverRef = useRef<boolean | undefined>(undefined);
+  const previousResult = useRef<string | null>(null);
 
   // Announce turn changes
   useEffect(() => {
@@ -663,15 +668,25 @@ export function useGameStateAnnouncements(options: GameStateAnnouncementOptions)
     }
   }, [isGameOver, timeRemaining, announce]);
 
-  // Announce game over
+  // A rejoin can correct a result without first returning to live play.
+  // Speak the correction once, even if the first result has already left the queue.
   useEffect(() => {
-    if (isGameOver && !prevGameOverRef.current && victoryCondition !== undefined) {
-      announce(
-        GameAnnouncements.victory(winnerName, victoryCondition, isWinner ?? false, scoreEnding),
-        !winnerName || victoryCondition === 'draw' ? 'game_over' : isWinner ? 'victory' : 'defeat'
-      );
+    if (!isGameOver || victoryCondition === undefined) {
+      previousResult.current = null;
+      return;
     }
-    prevGameOverRef.current = isGameOver && victoryCondition !== undefined;
+    const message = GameAnnouncements.victory(
+      winnerName,
+      victoryCondition,
+      isWinner ?? false,
+      scoreEnding
+    );
+    if (previousResult.current === message) return;
+    previousResult.current = message;
+    announce(
+      message,
+      !winnerName || victoryCondition === 'draw' ? 'game_over' : isWinner ? 'victory' : 'defeat'
+    );
   }, [isGameOver, winnerName, victoryCondition, scoreEnding, isWinner, announce]);
 }
 
