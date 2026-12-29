@@ -93,6 +93,14 @@ it('keeps a human swap even if the answer arrives before the board renders', asy
   expect(check.cancel).toHaveBeenCalledTimes(1);
 });
 
+it('a watched game can finish without interfering with a requested position', async () => {
+  const check = start(0);
+  check.change({ gameStatus: 'completed', currentPhase: 'game_over', winner: 2 });
+  check.resolve();
+  await expect(check.checked).resolves.toBe('service');
+  expect(check.cancel).not.toHaveBeenCalled();
+});
+
 it('protects a timeout with no new recorded move', async () => {
   const check = start();
   check.change({ gameStatus: 'completed', currentPhase: 'game_over', winner: 2 });

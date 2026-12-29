@@ -36,6 +36,8 @@ export interface HistoryPlaybackPanelProps {
   isViewingHistory: boolean;
   /** Callback to change the viewed move index */
   onMoveIndexChange: (index: number) => void;
+  /** The player chose a frame, toggled playback or returned to live play. Excludes timer ticks. */
+  onManualNavigation?: (() => void) | undefined;
   /** Callback to exit history view and return to live game */
   onExitHistoryView: () => void;
   /** Callback to enter history view mode */
@@ -71,6 +73,7 @@ export function HistoryPlaybackPanel({
   currentMoveIndex,
   isViewingHistory,
   onMoveIndexChange: seek,
+  onManualNavigation,
   onExitHistoryView: exitHistory,
   onEnterHistoryView,
   visible = true,
@@ -87,17 +90,19 @@ export function HistoryPlaybackPanel({
   // The host can apply a seek later. Only move focus if the original control
   // disappears or becomes disabled when the requested position is shown.
   const onMoveIndexChange = useCallback(
-    (index: number) => {
+    (index: number, source: 'manual' | 'timer' = 'manual') => {
+      if (source === 'manual') onManualNavigation?.();
       restoreFocus.current =
         index === 0 || index === totalMoves ? captureFocusReturn(panelRef.current) : null;
       seek(index);
     },
-    [seek, totalMoves]
+    [onManualNavigation, seek, totalMoves]
   );
   const onExitHistoryView = useCallback(() => {
     restoreFocus.current = captureFocusReturn(panelRef.current);
+    onManualNavigation?.();
     exitHistory();
-  }, [exitHistory]);
+  }, [onManualNavigation, exitHistory]);
   useLayoutEffect(() => {
     const restore = restoreFocus.current;
     restoreFocus.current = null;
@@ -153,7 +158,7 @@ export function HistoryPlaybackPanel({
     }
     if (advanceRequested.current) return;
     advanceRequested.current = true;
-    onMoveIndexChange(index);
+    onMoveIndexChange(index, 'timer');
   });
   useEffect(() => {
     if (!isPlaying) return;
@@ -201,6 +206,8 @@ export function HistoryPlaybackPanel({
       onMoveIndexChange(0);
     } else if (reviewOnly && currentMoveIndex >= totalMoves) {
       onMoveIndexChange(0);
+    } else {
+      onManualNavigation?.();
     }
     setIsPlaying((prev) => !prev);
   }, [
@@ -209,16 +216,19 @@ export function HistoryPlaybackPanel({
     totalMoves,
     isViewingHistory,
     onEnterHistoryView,
+    onManualNavigation,
     onMoveIndexChange,
   ]);
 
+  const atStart = currentMoveIndex === 0 && isViewingHistory;
   const handleJumpToStart = useCallback(() => {
+    if (atStart) return;
     if (!isViewingHistory) {
       onEnterHistoryView();
     }
     onMoveIndexChange(0);
     setIsPlaying(false);
-  }, [isViewingHistory, onEnterHistoryView, onMoveIndexChange]);
+  }, [atStart, isViewingHistory, onEnterHistoryView, onMoveIndexChange]);
 
   const handleJumpToEnd = useCallback(() => {
     // As with stepping and scrubbing, the host owns the transition back to live play.
@@ -304,7 +314,6 @@ export function HistoryPlaybackPanel({
     return null;
   }
 
-  const atStart = currentMoveIndex === 0 && isViewingHistory;
   const atEnd = currentMoveIndex >= totalMoves;
   const shownMove = isViewingHistory ? currentMoveIndex : totalMoves;
 

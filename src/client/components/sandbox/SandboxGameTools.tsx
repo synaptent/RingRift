@@ -104,6 +104,7 @@ export interface SandboxGameToolsProps {
   sandboxEngine: ClientSandboxEngine | null;
 
   // Handlers - Replay/History
+  onReviewRequest?: () => void;
   onReplayStateChange: (state: GameState | null) => void;
   onReplayModeChange: (mode: boolean) => void;
   onReplayAnimationChange: (animation: MoveAnimationData | null) => void;
@@ -176,6 +177,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
   isEvaluating,
   eventLogViewModel,
   sandboxEngine,
+  onReviewRequest,
   onReplayStateChange,
   onReplayModeChange,
   onReplayAnimationChange,
@@ -364,6 +366,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
                   onExitHistoryView();
                 }
               }}
+              onManualNavigation={onReviewRequest}
               onExitHistoryView={onExitHistoryView}
               onEnterHistoryView={onEnterHistoryView}
               hasSnapshots={hasHistorySnapshots}
@@ -381,6 +384,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
               hasHistorySnapshots
                 ? (index) => {
                     pausePlayback.current?.();
+                    onReviewRequest?.();
                     onEnterHistoryView();
                     onHistoryIndexChange(index + 1);
                   }
@@ -474,10 +478,17 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
       </MoreSection>
 
       <ReplayPanel
+        onManualNavigation={() => {
+          // A timer tick must not look like a new seek during the download.
+          pausePlayback.current?.();
+          onReviewRequest?.();
+        }}
         onStateChange={onReplayStateChange}
         onReplayModeChange={onReplayModeChange}
         hostInReplayMode={isInReplayMode}
         hostSession={sandboxEngine}
+        hostGame={gameState}
+        hostHistoryIndex={isViewingHistory ? historyViewIndex : undefined}
         onForkFromPosition={onForkFromReplay}
         onAnimationChange={onReplayAnimationChange}
         defaultCollapsed={true}

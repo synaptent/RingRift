@@ -659,7 +659,6 @@ export const SandboxGameHost: React.FC = () => {
     ]
   );
 
-  // Callback when scenario is loaded (for telemetry)
   const handleScenarioLoadComplete = useCallback((scenario: LoadedScenario) => {
     void logSandboxScenarioLoaded(scenario as LoadableScenario);
   }, []);
@@ -807,7 +806,6 @@ export const SandboxGameHost: React.FC = () => {
 
   const handleResetScenario = useCallback(() => {
     const scenario = originalScenarioRef.current;
-    // Repeat the full load so recordings replay from the start.
     if (scenario) handleLoadScenario(scenario);
   }, [handleLoadScenario, originalScenarioRef]);
 
@@ -1438,7 +1436,7 @@ export const SandboxGameHost: React.FC = () => {
     setIsViewingHistory(false);
     if (sandboxGameState) setHistoryViewIndex(sandboxGameState.moveHistory.length);
   }
-  const historyReturn = useHistoryReturn(isViewingHistory, exitHistory);
+  const historyReturn = useHistoryReturn(isViewingHistory, exitHistory, stopLoad);
 
   // Get historical state when viewing history (for fixture/scenario playback)
   const historyState: GameState | null =
@@ -2729,6 +2727,7 @@ export const SandboxGameHost: React.FC = () => {
             size="sm"
             className="min-h-11! shrink-0 whitespace-nowrap max-sm:px-2.5"
             disabled={!!launchStage}
+            ref={setup.boardReset}
             onClick={handleResetScenario}
           >
             Reset
@@ -2944,6 +2943,7 @@ export const SandboxGameHost: React.FC = () => {
                   isEvaluating={isSandboxAnalysisRunning}
                   eventLogViewModel={sandboxEventLogViewModel}
                   sandboxEngine={sandboxEngine}
+                  onReviewRequest={stopLoad}
                   onReplayStateChange={setReplayState}
                   onReplayModeChange={setIsInReplayMode}
                   onReplayAnimationChange={setReplayAnimation}

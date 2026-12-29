@@ -1,5 +1,6 @@
 import '@testing-library/jest-dom';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
 import { SandboxProvider, useSandbox } from '../../../src/client/contexts/SandboxContext';
@@ -220,5 +221,49 @@ it.each(['cancel', 'finish'])(
     expect(engine()).not.toBe(original);
     expect(engine().getGameState().board.stacks.get('3,4')?.rings).toEqual([1]);
     expect(engine().getGameState().players[1].type).toBe(action === 'cancel' ? 'human' : 'ai');
+  }
+);
+
+it.each(['cancel', 'decline', 'move away'])(
+  'returns keyboard focus after checking Reset (%s)',
+  async (action) => {
+    const user = userEvent.setup();
+    const { finish } = await loadWithOpponentCheck();
+    await act(async () => finish());
+    const reset = screen.getByRole('button', { name: 'Reset' });
+    const check = jest.mocked(checkOpponents).mockClear();
+    let reply!: () => void;
+    check.mockReturnValueOnce(
+      new Promise((resolve) => {
+        reply = () => resolve(null);
+      })
+    );
+    reset.focus();
+    expect(fireEvent.keyDown(reset, { key: 'Enter', repeat: true })).toBe(false);
+    await user.keyboard('{Enter}');
+    const cancel = screen.getByRole('button', { name: 'Cancel check' });
+    expect(cancel).toHaveFocus();
+    expect(fireEvent.keyDown(cancel, { key: 'Enter', repeat: true })).toBe(false);
+    expect(fireEvent.keyUp(cancel, { key: ' ' })).toBe(false);
+    expect(reset).toBeDisabled();
+    const change = screen.getByRole('button', { name: /^Change setup$/i });
+    if (action === 'move away') change.focus();
+    if (action === 'cancel') {
+      await user.keyboard('[Space]');
+      expect(reset).toHaveFocus();
+      expect(fireEvent.keyDown(reset, { key: 'Enter', repeat: true })).toBe(false);
+      expect(fireEvent.keyUp(reset, { key: ' ' })).toBe(false);
+    }
+    if (action === 'decline') await user.keyboard('[Space>]');
+    await act(async () => reply());
+    if (action === 'decline') await user.keyboard('[/Space]');
+    expect(reset).toBeEnabled();
+    expect(action === 'move away' ? change : reset).toHaveFocus();
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(check.mock.calls[0][4]?.aborted).toBe(action === 'cancel');
+    if (action === 'decline') {
+      await user.keyboard('{Enter}');
+      expect(check).toHaveBeenCalledTimes(2);
+    }
   }
 );
