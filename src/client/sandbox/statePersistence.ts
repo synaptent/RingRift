@@ -29,7 +29,7 @@ import type {
   Move,
 } from '../../shared/types/game';
 import type { LoadableScenario, ScenarioCategory } from './scenarioTypes';
-import { scenarioDisplayMetadata, scenarioTags } from './scenarioMetadata';
+import { describeSavedPosition, scenarioDisplayMetadata, scenarioTags } from './scenarioMetadata';
 import { type SerializedGameState } from '../../shared/engine/contracts/serialization';
 import { computeGlobalLegalActionsSummary, evaluateVictory, isANMState } from '../../shared/engine';
 import { saveCustomScenario } from './scenarioLoader';
@@ -130,18 +130,6 @@ export function buildScenario(gameState: GameState, metadata: SavedGameMetadata)
   const serializedState = getSerializedState(gameState);
   const id = generateScenarioId();
 
-  // Match the history scrubber. One turn can record several moves, including automatic steps.
-  const index = gameState.moveHistory?.length ?? 0;
-  const { currentPlayer, currentPhase, gameStatus } = gameState;
-  const over =
-    currentPhase === 'game_over' ||
-    gameStatus === 'completed' ||
-    gameStatus === 'finished' ||
-    gameStatus === 'abandoned';
-  const phase = currentPhase.charAt(0).toUpperCase() + currentPhase.slice(1).replace(/_/g, ' ');
-  const position = over ? 'Game over' : `Player ${currentPlayer} · ${phase}`;
-  const defaultDescription = `Move ${index} · ${position}`;
-
   // Both local saves and downloads should respect the setup chosen on reload.
   const keepSeats =
     gameState.players.length === 2 && gameState.players.every((player) => player.type === 'human');
@@ -150,7 +138,7 @@ export function buildScenario(gameState: GameState, metadata: SavedGameMetadata)
   return {
     id,
     name: trimmedName || `Saved Game - ${new Date().toLocaleDateString()}`,
-    description: metadata.description || defaultDescription,
+    description: metadata.description || describeSavedPosition(gameState),
     category: metadata.category || inferCategoryFromPhase(gameState.currentPhase),
     tags: metadata.tags || ['saved', gameState.currentPhase],
     boardType: gameState.boardType,

@@ -816,12 +816,12 @@ export const SandboxGameHost: React.FC = () => {
     handleLoadScenario(scenario);
   }, [handleLoadScenario, originalScenarioRef]);
 
-  // With only computers at the board, the person watching sets the pace.
   const onlyComputers = !!sandboxGameState?.players.every((p) => p.type === 'ai');
   const [watchPaused, setWatchPaused] = useState(false);
   const [watchSpeed, setWatchSpeed] = useState<WatchSpeed>('Normal');
   const [stepping, setStepping] = useState(false);
-  const isPaused = onlyComputers && watchPaused;
+  const isPaused =
+    onlyComputers && (watchPaused || showScenarioPicker || diagnosticsState.showSaveStateDialog);
   useEffect(() => {
     setWatchPaused(false);
     // A new game has its own timeline. Leave the previous board's read-only review.

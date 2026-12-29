@@ -195,8 +195,10 @@ describe('SaveStateDialog', () => {
         nameSave();
         fireEvent.click(screen.getByRole('checkbox'));
         rerender(dialog(later));
+        expect(screen.getByText('Move 0 · Player 1 · Ring placement')).toBeVisible();
         save();
         const [saved] = loadCustomScenarios();
+        expect(saved.description).toBe('Move 0 · Player 1 · Ring placement');
         expect(saved.name).toBe('Before reply');
         expect(saved.state.currentPlayer).toBe(1);
         expect(saved.state.moveHistory).toEqual([]);

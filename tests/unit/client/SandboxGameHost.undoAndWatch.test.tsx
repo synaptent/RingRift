@@ -606,18 +606,70 @@ describe('two computers', () => {
     jest.useFakeTimers();
   });
   afterEach(() => {
+    localStorage.removeItem('ringrift_sandbox_sidebar_show_advanced');
+    localStorage.removeItem(CUSTOM_SCENARIOS_STORAGE_KEY);
     jest.useRealTimers();
     jest.restoreAllMocks();
   });
 
+  const pass = async (ms: number) => {
+    for (let at = 0; at < ms; at += 100)
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(100);
+      });
+  };
+
+  it.each(['Save', 'Cancel', 'Pause first'] as const)(
+    'keeps a watched position in place while naming it (%s)',
+    async (action) => {
+      const game = await open('Two computers');
+      const panel = screen.getByTestId('sandbox-advanced-sidebar-panels');
+      if (!panel.hasAttribute('open')) fireEvent.click(within(panel).getByText('More'));
+      // Open while the displayed board is still catching up to the move.
+      for (let i = 0; i < 60 && !game.view().pendingAnimation?.from; i++) await pass(100);
+      expect(game.view().pendingAnimation?.from).toBeDefined();
+      expect(game.view().boardState.stacks).not.toEqual(game.engine().getGameState().board.stacks);
+      if (action === 'Pause first') fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+      const position = game.engine().getSerializedState();
+      const moves = game.moves();
+      fireEvent.click(within(panel).getByRole('button', { name: 'Save this position' }));
+      fireEvent.change(screen.getByPlaceholderText('My saved game'), {
+        target: { value: 'Watched move' },
+      });
+      await pass(5000);
+      expect(game.moves()).toEqual(moves);
+      expect(screen.getByText('Move 4 · Player 2 · Ring placement')).toBeVisible();
+      expect(game.view().boardState.stacks).toEqual(game.engine().getGameState().board.stacks);
+      fireEvent.click(screen.getByRole('button', { name: action === 'Save' ? 'Save' : 'Cancel' }));
+      if (action === 'Save') {
+        const [saved] = loadCustomScenarios();
+        expect(saved.state.board.stacks).toEqual(position.board.stacks);
+        expect(saved.state.moveHistory).toHaveLength(moves.length);
+      }
+      await pass(3000);
+      if (action === 'Pause first') expect(game.moves()).toEqual(moves);
+      else expect(game.moves().length).toBeGreaterThan(moves.length);
+    }
+  );
+
+  it('waits while browsing saved positions and resumes when the picker closes', async () => {
+    const game = await open('Two computers');
+    const panel = screen.getByTestId('sandbox-advanced-sidebar-panels');
+    if (!panel.hasAttribute('open')) fireEvent.click(within(panel).getByText('More'));
+    await pass(2500);
+    const before = game.moves();
+    expect(before.length).toBeGreaterThan(0);
+    fireEvent.click(within(panel).getByRole('button', { name: 'Load a position' }));
+    await pass(5000);
+    expect(game.moves()).toEqual(before);
+    const dialog = screen.getByRole('dialog', { name: 'Load Scenario' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await pass(3000);
+    expect(game.moves().length).toBeGreaterThan(before.length);
+  });
+
   it('pauses, steps one move at a time and plays on', async () => {
     const turn = jest.spyOn(ClientSandboxEngine.prototype, 'maybeRunAITurn');
-    const pass = async (ms: number) => {
-      for (let at = 0; at < ms; at += 100)
-        await act(async () => {
-          await jest.advanceTimersByTimeAsync(100);
-        });
-    };
     const game = await open('Two computers');
     const seats: LocalPlayerType[] = ['ai', 'ai'];
     expect(

@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react';
 import type { GameState } from '../../shared/types/game';
 import type { SerializedGameState } from '../../shared/engine/contracts/serialization';
+import { describeSavedPosition } from '../sandbox/scenarioMetadata';
 import type { LoadableScenario } from '../sandbox/scenarioTypes';
 import {
   buildScenario,
@@ -144,6 +145,7 @@ function SaveStateForm({
       </h2>
       {position && !pendingExport && (
         <p className="mb-4 text-sm text-slate-300">
+          <span className="block font-medium">{describeSavedPosition(position)}</span>
           This saves the game as it was when you opened this window.
         </p>
       )}
