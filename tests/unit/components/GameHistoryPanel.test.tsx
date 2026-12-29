@@ -10,6 +10,7 @@ import {
   createTestMove,
 } from '../../utils/fixtures';
 import { BackendGameTools } from '../../../src/client/components/backend/BackendGameTools';
+import { Dialog } from '../../../src/client/components/ui/Dialog';
 import { GameHistoryPanel } from '../../../src/client/components/GameHistoryPanel';
 import type {
   GameHistoryResponse,
@@ -1642,6 +1643,94 @@ describe('GameHistoryPanel', () => {
             mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 1 }));
             mockGetGameHistory.mockResolvedValue(timeline());
           };
+          describe('replay focus during a board correction', () => {
+            const conflict = () => {
+              const game = room();
+              addMarker(game.board, { x: 2, y: 1 }, 2);
+              return panel(game);
+            };
+            const openReplay = async () => {
+              save();
+              const view = render(panel(room()));
+              await toggle();
+              await playAfterLoad();
+              return view;
+            };
+            const reload = () => screen.getByRole('button', { name: 'Reload history' });
+            const scrubber = () => screen.getByLabelText('Move scrubber');
+
+            it('moves from the withdrawn timeline to the explained retry and back at the same move', async () => {
+              const view = await openReplay();
+              fireEvent.change(scrubber(), { target: { value: '0' } });
+              scrubber().focus();
+              view.rerender(conflict());
+              expect(reload()).toHaveFocus();
+              expect(reload()).toHaveAccessibleDescription(/Replay unavailable.*final board/i);
+              expect(fireEvent.keyDown(reload(), { key: 'Enter', repeat: true })).toBe(false);
+              view.rerender(panel(room()));
+              expect(scrubber()).toHaveFocus();
+              expect(scrubber()).toHaveValue('0');
+              expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+              expect(mockGetGameDetails).toHaveBeenCalledTimes(1);
+            });
+
+            it('returns from a dialog to the replacement action without taking focus inside it', async () => {
+              const view = await openReplay();
+              scrubber().focus();
+              const help = render(
+                <Dialog isOpen ariaLabel="Help" onClose={jest.fn()}>
+                  <button>Got it</button>
+                </Dialog>
+              );
+              view.rerender(conflict());
+              expect(screen.getByRole('button', { name: 'Got it' })).toHaveFocus();
+              help.unmount();
+              expect(reload()).toHaveFocus();
+            });
+
+            it.each(['timeline', 'toggle'])(
+              'parks focus on the heading while a room update replaces the %s',
+              async (control) => {
+                const view = await openReplay();
+                const next = deferred<GameHistoryResponse>();
+                mockGetGameHistory.mockReturnValueOnce(next.promise);
+                const origin =
+                  control === 'timeline' ? scrubber() : screen.getByTestId('open-replay-button');
+                origin.focus();
+                const corrected = room();
+                corrected.players[0].eliminatedRings = 1;
+                view.rerender(panel(corrected));
+                const heading = screen.getByRole('button', { name: /Every move, with times/i });
+                expect(heading).toHaveFocus();
+                await act(async () => next.resolve(timeline()));
+                expect(heading).toHaveFocus();
+                expect(screen.getByTestId('open-replay-button')).toBeEnabled();
+              }
+            );
+
+            it('does not carry focus to a different room', async () => {
+              const view = await openReplay();
+              scrubber().focus();
+              mockGetGameHistory.mockResolvedValueOnce({ ...timeline(), gameId: 'new' });
+              await act(async () => view.rerender(panel({ ...room(), id: 'new' })));
+              expect(document.body).toHaveFocus();
+            });
+
+            it('leaves focus on surviving controls and discards a return after closing', async () => {
+              const view = await openReplay();
+              const toggleReplay = screen.getByTestId('open-replay-button');
+              toggleReplay.focus();
+              view.rerender(conflict());
+              expect(toggleReplay).toHaveFocus();
+              view.rerender(panel(room()));
+              expect(toggleReplay).toHaveFocus();
+              scrubber().focus();
+              await play();
+              await play();
+              expect(scrubber()).not.toHaveFocus();
+            });
+          });
+
           it('refuses stale ring credits on a fresh read and accepts a correction', async () => {
             save();
             const game = room();

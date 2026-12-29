@@ -2,6 +2,8 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   useState,
+  useCallback,
+  useId,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -508,6 +510,33 @@ export function GameHistoryPanel({
     if (restore && target && !target.closest('details:not([open])')) restore(target);
   }, [loading, replayLoading]);
 
+  // A board correction swaps just the timeline for a retry. A new revision
+  // removes the entire entry, including its toggle, while fetching history.
+  const replayErrorId = useId();
+  const historyContent = useRef<HTMLDivElement>(null);
+  const reloadReplay = useRef<HTMLButtonElement>(null);
+  const replayFocus = useRef<ReturnType<typeof captureFocusReturn>>(null);
+  const trackReplayPanel = useCallback((panel: HTMLDivElement | null) => {
+    if (!panel) return;
+    return () => {
+      replayFocus.current ??= captureFocusReturn(panel);
+    };
+  }, []);
+  useLayoutEffect(() => {
+    // Only transfer within one commit, never to a later reopening or another room.
+    const restore = replayFocus.current;
+    replayFocus.current = null;
+    if (!restore || collapsed || response?.gameId !== gameId) return;
+    const target = !current
+      ? historyToggle.current
+      : replayOpen && !loading && !replayLoading
+        ? (reloadReplay.current ??
+          historyContent.current?.querySelector<HTMLInputElement>('input[type="range"]') ??
+          retryOrReplay.current)
+        : null;
+    if (target && !target.closest('details:not([open])')) restore(target);
+  });
+
   // A new parent error handler should receive pending failures without
   // invalidating the history request on every host render.
   const latestOnError = useRef(onError);
@@ -858,6 +887,7 @@ export function GameHistoryPanel({
       {/* Content */}
       {!collapsed && (
         <div
+          ref={historyContent}
           id="game-history-content"
           className="max-h-80 overflow-y-auto"
           role="region"
@@ -885,7 +915,7 @@ export function GameHistoryPanel({
 
           {/* Backend replay entry point for finished games */}
           {canReplay && !loading && !error && (
-            <div className="grid gap-2 border-b border-line/50 px-3 py-3">
+            <div ref={trackReplayPanel} className="grid gap-2 border-b border-line/50 px-3 py-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-bold">Replay this game</span>
                 <button
@@ -902,7 +932,12 @@ export function GameHistoryPanel({
               </div>
 
               {(replayOpen || replayLoading) && (
-                <div className="mt-2 space-y-3" data-testid="backend-replay-panel">
+                <div
+                  key={replayError ? 'unavailable' : 'playback'}
+                  ref={trackReplayPanel}
+                  className="mt-2 space-y-3"
+                  data-testid="backend-replay-panel"
+                >
                   {replayLoading && (
                     <div role="status" className="text-soft">
                       Preparing replay…
@@ -911,8 +946,10 @@ export function GameHistoryPanel({
 
                   {replayError && !replayLoading && (
                     <div className="text-red-300">
-                      <p>Replay unavailable: {replayError}</p>
+                      <p id={replayErrorId}>Replay unavailable: {replayError}</p>
                       <button
+                        ref={reloadReplay}
+                        aria-describedby={replayErrorId}
                         type="button"
                         className="min-h-11 font-bold underline underline-offset-4"
                         onKeyDown={preventHeldEnter}
