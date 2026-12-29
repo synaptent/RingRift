@@ -115,5 +115,12 @@ it.each(['square8', 'hex8'] as const)(
     expect(screen.queryByLabelText(/Capture target stack|valid move target/i)).toBeNull();
     fireEvent.click(screen.getByLabelText('Step forward'));
     expect(document.querySelector('[data-decision-highlight]')).toBeNull();
+
+    const list = screen.getByRole('list', { name: 'Move history' });
+    list.scrollTop = 80;
+    fireEvent.click(screen.getByLabelText('Jump to start'));
+    expect(scrubber).toHaveValue('0');
+    expect(list.querySelector('[aria-current]')).toBeNull();
+    expect(list.scrollTop).toBe(0);
   }
 );
