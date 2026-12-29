@@ -46,6 +46,26 @@ describe('the two ways to show stacks and markers', () => {
     expect(heights[1]).toBeGreaterThan(heights[2]);
   });
 
+  it.each(LOOKS)(
+    '%s: from above, the lowest ring is the widest and the top one innermost',
+    (look) => {
+      const svg = draw(look, 'above', <StackArt rings={RINGS} showHeight={false} />);
+      // Each ring's band, whether drawn as a line or as a disc under the next one.
+      const colour = /^var\(--color-p(\d)\)$/;
+      const bands = [...svg.querySelectorAll('circle, path')].flatMap((shape) => {
+        const line = shape.getAttribute('stroke')?.match(colour);
+        const disc = look === 'approachable' && shape.getAttribute('fill')?.match(colour);
+        const found = line || disc;
+        if (!found) return [];
+        const start = shape.getAttribute('d')?.match(/^M([-\d.]+)/)?.[1];
+        return [{ player: Number(found[1]), reach: Number(shape.getAttribute('r') ?? start) }];
+      });
+      expect(bands.map(({ player }) => player)).toEqual([2, 2, 1]);
+      expect(bands[0].reach).toBeGreaterThan(bands[1].reach);
+      expect(bands[1].reach).toBeGreaterThan(bands[2].reach);
+    }
+  );
+
   it.each(LOOKS)('%s: draws a marker for every player, with a side only in 3D', (look) => {
     for (const player of [1, 2, 3, 4]) {
       const solid = draw(look, '3d', <MarkerArt player={player} />);

@@ -1,5 +1,5 @@
 import type { ColorVisionMode } from '../../utils/playerTheme';
-import { hexPoints, pieceColors } from './pieceShapes';
+import { bandsOf, hexPoints, pieceColors } from './pieceShapes';
 
 /**
  * Approachable: Tabletop as a toy. The board is a meadow, the rings are fat and have a rim
@@ -132,10 +132,9 @@ export function ToyStack({
   );
 }
 
-/** The same rings from above, the top one outermost. Its owner's face looks out of the middle. */
+/** The same rings from above, the lowest one outermost. Its owner's face looks out of the middle. */
 export function ToyStackFromAbove({ x, y, mode, rings }: ToyProps & { rings: readonly number[] }) {
-  // Beyond this many, bands are too thin to tell apart. The badge gives the height.
-  const bands = rings.slice(0, 8);
+  const bands = bandsOf(rings);
   const top = pieceColors(rings[0], mode);
   const pitch = Math.min(9, 21 / bands.length);
   return (

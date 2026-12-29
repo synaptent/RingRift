@@ -32,6 +32,13 @@ export function pieceColors(player: number, mode: ColorVisionMode = 'normal'): P
   };
 }
 
+/**
+ * The rings of a stack as bands seen from above, the outermost first. A stack is like a cone
+ * then: its lowest ring is the widest, and its top ring lies round the middle. Beyond eight,
+ * bands are too thin to tell apart, so only the top eight show. The number gives the height.
+ */
+export const bandsOf = (rings: readonly number[]): number[] => rings.slice(0, 8).reverse();
+
 /** Round the foot of a pile of rings. */
 export const FOOT = { cx: 0, cy: 19, rx: 48, ry: 30 };
 

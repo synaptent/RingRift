@@ -7,11 +7,11 @@ import {
   LatticeStack,
   LatticeTarget,
 } from './latticePieces';
-import { FOOT, hexPoints, pieceColors, shore, stripes } from './pieceShapes';
+import { bandsOf, FOOT, hexPoints, pieceColors, shore, stripes } from './pieceShapes';
 
 /**
  * The pieces seen from straight above. The looks that show the board as a plan use them
- * unless told otherwise, and Tabletop can. A stack is a set of nested bands with its top
+ * unless told otherwise, and Tabletop can. A stack is a set of nested bands with its lowest
  * ring outermost, and the top ring's colour fills the middle. Units are those of pieces.tsx.
  */
 
@@ -22,8 +22,6 @@ interface PieceProps {
   mode?: ColorVisionMode | undefined;
 }
 
-/** Beyond this many, bands are too thin to tell apart. The number gives the height. */
-const MAX_BANDS = 8;
 const OUTER = 42;
 const MIDDLE = 14;
 
@@ -44,7 +42,7 @@ function BrightStack({
   middle: string;
   shadow: string;
 }) {
-  const bands = rings.slice(0, MAX_BANDS);
+  const bands = bandsOf(rings);
   const width = Math.min(18, (FIRST_OUTER - 14) / bands.length);
   return (
     <g>
@@ -106,7 +104,7 @@ export function FlatStack({
       />
     );
   }
-  const bands = rings.slice(0, MAX_BANDS);
+  const bands = bandsOf(rings);
   const pitch = Math.min(look === 'poster' ? 10 : 7.5, (OUTER - MIDDLE) / bands.length);
   const top = pieceColors(rings[0], mode);
   const middle = Math.max(MIDDLE, OUTER - bands.length * pitch - 3);
