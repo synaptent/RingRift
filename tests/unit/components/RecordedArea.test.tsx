@@ -14,8 +14,6 @@ import type { GameRecord } from '../../../src/shared/types/gameRecord';
 import type { Move } from '../../../src/shared/types/game';
 import hosted from '../../fixtures/hosted-recovery-712.json';
 
-jest.mock('../../../src/client/components/BoardView', () => ({ BoardView: () => null }));
-
 const notation = { boardType: 'square8', squareRankFromBottom: true } as const;
 
 // The synthetic game declined at 105. Explore both legal alternatives
@@ -66,6 +64,17 @@ it.each([
   const caption = await screen.findByTestId('review-step');
   expect(caption).toHaveTextContent('Bo chose the ' + description);
   expect(caption).not.toHaveTextContent(/paid|gave up|point|gained/i);
+  const marked = screen
+    .getByRole('dialog')
+    .querySelectorAll<HTMLButtonElement>('[data-decision-highlight="primary"]');
+  const markedCells = Array.from(
+    marked,
+    (button) => button.dataset.x + ',' + button.dataset.y
+  ).sort();
+  expect(markedCells).toEqual(
+    move.disconnectedRegions?.[0].spaces.map((p) => p.x + ',' + p.y).sort()
+  );
+  expect(screen.queryByLabelText(/Capture landing|valid move target/i)).toBeNull();
 });
 
 it('uses a confirmed member even when the flood fill starts elsewhere, and hides stale anchors', () => {

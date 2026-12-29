@@ -1,3 +1,5 @@
+import type { BoardDecisionHighlightsViewModel } from './gameViewModels';
+import { positionlessMoveLabel } from '../utils/moveTypeLabels';
 import { formatPosition, type MoveNotationOptions } from '../../shared/engine/notation';
 import { hasBoardCoordinates, isValidPosition } from '../../shared/engine/validators/utils';
 import {
@@ -71,9 +73,15 @@ function recoveryPayer(move: PaymentMove, options?: MoveNotationOptions): string
   return historyCell(position, options);
 }
 
+type LineSelection = { cells: Position[]; names: string[] };
+
 // One recovery slide can complete several lines with the same payer.
 // Show only the recorded choice, never a line inferred from the slide.
-function recoveryLine(move: PaymentMove, to: string, options?: MoveNotationOptions): string {
+function recoveryLine(
+  move: PaymentMove,
+  to: string,
+  options?: MoveNotationOptions
+): LineSelection | null {
   const cells = move.collapsePositions;
   if (
     !to ||
@@ -82,10 +90,11 @@ function recoveryLine(move: PaymentMove, to: string, options?: MoveNotationOptio
     !Array.isArray(cells) ||
     cells.length < 3
   )
-    return '';
+    return null;
   const names = Array.from(cells, (cell) => historyCell(cell, options));
-  if (!names.includes(to) || names.includes('') || new Set(names).size !== cells.length) return '';
-  return formatCellRun(cells, names, options);
+  if (!names.includes(to) || names.includes('') || new Set(names).size !== cells.length)
+    return null;
+  return { cells, names };
 }
 
 // Resolve costs once for the compact move list, game log and review.
@@ -126,7 +135,7 @@ export function describeRecordedPayment(
       const to = historyCell(move.to, notationOptions);
       const strike = move.recoveryMode === 'stack_strike';
       const payer = recoveryPayer(move, notationOptions);
-      const line = recoveryLine(move, to, notationOptions);
+      const line = formatCellRun(recoveryLine(move, to, notationOptions), notationOptions);
       const free = move.recoveryOption === 2 && (move.recoveryMode ?? 'line') === 'line';
       if (format === 'compact') {
         const route = from ? `${from}→${to || '?'}` : to || '?';
@@ -152,16 +161,14 @@ export function describeRecordedPayment(
 
 // Two intersecting lines can share move.to. An exact line records its
 // geometry in formedLines. An overlength choice needs the actual collapse.
-export function recordedLineCells(
-  move: Pick<Move, 'type' | 'player' | 'formedLines' | 'collapsedMarkers'>,
-  options?: MoveNotationOptions
-): string | null {
+type LineMove = Pick<Move, 'type' | 'player' | 'formedLines' | 'collapsedMarkers'>;
+function lineSelection(move: LineMove, options?: MoveNotationOptions): LineSelection | null {
   const whole = move.type === 'process_line';
   const lines = move.formedLines;
   const cells = move.collapsedMarkers ?? (whole ? lines?.[0]?.positions : undefined);
   if (!Array.isArray(cells) || !cells.length) return null;
   if (whole && (!lines || cells.length !== lines[0]?.length)) return null;
-  const names = cells.map((cell) => historyCell(cell, options));
+  const names = Array.from(cells, (cell) => historyCell(cell, options));
   if (names.includes('') || new Set(names).size !== names.length) return null;
 
   if (lines != null) {
@@ -179,10 +186,19 @@ export function recordedLineCells(
       return null;
   }
 
-  return formatCellRun(cells, names, options);
+  return { cells, names };
 }
 
-function formatCellRun(cells: Position[], names: string[], options?: MoveNotationOptions): string {
+export function recordedLineCells(move: LineMove, options?: MoveNotationOptions): string | null {
+  return formatCellRun(lineSelection(move, options), options);
+}
+
+function formatCellRun(
+  selection: LineSelection | null,
+  options?: MoveNotationOptions
+): string | null {
+  if (!selection) return null;
+  const { cells, names } = selection;
   // Replay compares sets of cells. Compress only consecutive cells on a
   // straight line. For example, g6, h6, a6, b6 crosses a joined edge.
   if (cells.length === 1) return names[0];
@@ -202,11 +218,8 @@ function formatCellRun(cells: Position[], names: string[], options?: MoveNotatio
 
 // The player choosing a region need not own its boundary. Report only
 // the selected spaces, excluding extra markers scored or rings paid later.
-export function recordedArea(
-  move: Partial<Pick<Move, 'to' | 'disconnectedRegions'>>,
-  options?: MoveNotationOptions,
-  format: 'sentence' | 'compact' = 'sentence'
-): string | null {
+type AreaMove = Partial<Pick<Move, 'to' | 'disconnectedRegions'>>;
+function areaSelection(move: AreaMove, options?: MoveNotationOptions) {
   const regions = move.disconnectedRegions;
   if (!Array.isArray(regions) || regions.length !== 1) return null;
   const region = regions[0];
@@ -224,12 +237,54 @@ export function recordedArea(
   const cells = new Set(Array.from(region.spaces, (cell) => historyCell(cell, options)));
   if (cells.has('') || cells.size !== region.spaces.length || !cells.has(anchor)) return null;
 
-  const size = cells.size;
+  return { anchor, spaces: region.spaces };
+}
+
+export function recordedArea(
+  move: AreaMove,
+  options?: MoveNotationOptions,
+  format: 'sentence' | 'compact' = 'sentence'
+): string | null {
+  const area = areaSelection(move, options);
+  if (!area) return null;
+  const { anchor, spaces } = area;
+  const size = spaces.length;
   if (format === 'compact')
     return 'Territory · ' + anchor + ' (' + size + (size === 1 ? ' space)' : ' spaces)');
   return size === 1
     ? 'chose the single space ' + anchor
     : 'chose the ' + size + '-space area containing ' + anchor;
+}
+
+// A recorded decision is never a live capture prompt. The board and
+// caption must use the same selection, not the engine's representative.
+export function reviewStepHighlights(
+  move: Move | undefined,
+  boardType: MoveNotationOptions['boardType']
+): BoardDecisionHighlightsViewModel | undefined {
+  if (!move || !boardType || positionlessMoveLabel(move.type)) return undefined;
+  const options = { boardType };
+  const highlights: BoardDecisionHighlightsViewModel['highlights'] = [];
+  let selected: Position[] | undefined;
+  switch (move.type) {
+    case 'process_line':
+    case 'choose_line_option':
+      selected = lineSelection(move, options)?.cells;
+      break;
+    case 'choose_territory_option':
+      selected = areaSelection(move, options)?.spaces;
+      break;
+    default: {
+      if (move.from && historyCell(move.from, options))
+        highlights.push({ positionKey: positionToString(move.from), intensity: 'secondary' });
+      const to = historyCell(move.to, options);
+      if (move.type === 'recovery_slide') selected = recoveryLine(move, to, options)?.cells;
+      if (!selected && to) selected = [move.to];
+    }
+  }
+  for (const cell of selected ?? [])
+    highlights.push({ positionKey: positionToString(cell), intensity: 'primary' });
+  return highlights.length ? { choiceKind: 'other', highlights } : undefined;
 }
 
 export function describeRecordedChoice(

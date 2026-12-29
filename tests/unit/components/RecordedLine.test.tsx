@@ -22,7 +22,12 @@ import {
   createTestMove,
 } from '../../utils/fixtures';
 
-jest.mock('../../../src/client/components/BoardView', () => ({ BoardView: () => null }));
+function marked(intensity = 'primary') {
+  const cells = screen
+    .getByRole('dialog')
+    .querySelectorAll<HTMLButtonElement>('[data-decision-highlight="' + intensity + '"]');
+  return Array.from(cells, (cell) => cell.dataset.x + ',' + cell.dataset.y).sort();
+}
 
 const state = createTestGameState({
   boardType: 'square8',
@@ -56,6 +61,9 @@ it('identifies the actual selected segment in the review, even when the represen
   const caption = await screen.findByTestId('review-step');
   expect(caption).toHaveTextContent(/b6.*e6/i);
   expect(caption).not.toHaveTextContent('a6');
+  expect(marked()).toEqual(['1,2', '2,2', '3,2', '4,2']);
+  fireEvent.change(screen.getByLabelText('Move scrubber'), { target: { value: '0' } });
+  expect(marked()).toEqual([]);
 });
 
 it.each([
@@ -253,6 +261,7 @@ it('shows the exact line in review and the matching card without inventing a pay
   );
   fireEvent.change(await screen.findByLabelText('Move scrubber'), { target: { value: '1' } });
   expect(await screen.findByTestId('review-step')).toHaveTextContent('a8–a5');
+  expect(marked()).toEqual(['0,0', '0,1', '0,2', '0,3']);
 });
 
 it('keeps the offered joined-edge cells in an exact line and all eight parts of a full lap', () => {
@@ -313,6 +322,8 @@ it('keeps both free recovery choices distinct in review even when the ends of th
   fireEvent.change(await screen.findByLabelText('Move scrubber'), { target: { value: '1' } });
   const text = await screen.findByTestId('review-step');
   expect(text).toHaveTextContent(/c6 to d5.*free segment d6–d3/);
+  expect(marked()).toEqual(['3,2', '3,3', '3,4', '3,5']);
+  expect(marked('secondary')).toEqual(['2,2']);
   expect(text).not.toHaveTextContent(/paid|gave up|buried/);
 });
 
@@ -373,4 +384,31 @@ it.each(recoveryFixture.cases)('distinguishes every recorded recovery in $name',
   });
   expect(new Set(labels).size).toBe(choices.length);
   view.unmount();
+});
+
+it('does not announce live capture targets or highlight a stale representative during review', async () => {
+  const path = {
+    ...createTestMove(1),
+    type: 'move_stack' as const,
+    from: { x: 0, y: 1 },
+    to: { x: 4, y: 1 },
+  };
+  const { collapsedMarkers: _absent, ...unknown } = moves[2];
+  render(
+    <GameReviewDialog
+      load={async () => ({ moves: [path, unknown], boardAt: () => state.board })}
+      offline
+      onBack={jest.fn()}
+    />
+  );
+  const scrubber = await screen.findByLabelText('Move scrubber');
+  fireEvent.change(scrubber, { target: { value: '1' } });
+  expect(marked()).toEqual(['4,1']);
+  expect(marked('secondary')).toEqual(['0,1']);
+  expect(
+    screen.queryByLabelText(/Capture landing|Capture target stack|valid move target/i)
+  ).toBeNull();
+  fireEvent.change(scrubber, { target: { value: '2' } });
+  expect(marked()).toEqual([]);
+  expect(marked('secondary')).toEqual([]);
 });

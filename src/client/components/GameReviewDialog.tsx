@@ -1,19 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { GameReview, GameReviewLoader } from '../services/gameReview';
-import type { BoardDecisionHighlightsViewModel } from '../adapters/gameViewModels';
-import {
-  positionToString,
-  type BoardType,
-  type Move,
-  type Position,
-} from '../../shared/types/game';
+import { type BoardType, type Move, type Position } from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
-import { describeRecordedChoice } from '../adapters/decisionHistory';
+import { describeRecordedChoice, reviewStepHighlights } from '../adapters/decisionHistory';
 import { getValidMoves } from '../../shared/engine/orchestration/turnOrchestrator';
 import { isStandardOpening, serializeGameNotation } from '../../shared/engine/gameNotation';
 import { applySwapSidesIdentitySwap } from '../../shared/engine/swapSidesHelpers';
 import { hasJoinedEdges } from '../../shared/engine/standardRules';
-import { formatMoveTypeLabel, positionlessMoveLabel } from '../utils/moveTypeLabels';
+import { formatMoveTypeLabel } from '../utils/moveTypeLabels';
 import { Dialog, isInTopDialog } from './ui/Dialog';
 import { Button } from './ui/Button';
 import { ReviewAnalysis } from './ReviewAnalysis';
@@ -107,14 +101,6 @@ function skippedJump(review: GameReview, step: number): string {
 }
 
 /** Mark where the step happened, so it can be found on a full board. */
-function markStep(move: Move | undefined): BoardDecisionHighlightsViewModel | undefined {
-  if (!move || positionlessMoveLabel(move.type)) return undefined;
-  const marks: BoardDecisionHighlightsViewModel['highlights'] = [];
-  if (move.from) marks.push({ positionKey: positionToString(move.from), intensity: 'secondary' });
-  if (move.to) marks.push({ positionKey: positionToString(move.to), intensity: 'primary' });
-  return marks.length ? { choiceKind: 'capture_direction', highlights: marks } : undefined;
-}
-
 function describeEnding(review: GameReview, step: number): string {
   if (step !== review.moves.length) return '';
   const before = step === 0 ? ' before the first move' : '';
@@ -247,7 +233,7 @@ export function GameReviewDialog({
     // belongs to the opening occupant of seat 2.
     return nameOf(step - 1 <= swapIndex ? 3 - seat : seat);
   }
-  const decisionHighlights = markStep(last);
+  const decisionHighlights = reviewStepHighlights(last, board?.type);
   const alternative = useMemo(() => (review ? skippedJump(review, step) : ''), [review, step]);
   const ending = review ? describeEnding(review, step) : '';
   const issue = !load
