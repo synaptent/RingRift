@@ -2,7 +2,7 @@ import '@testing-library/jest-dom';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describeRecordedDecision } from '../../../src/client/adapters/decisionHistory';
 import { MoveInfo } from '../../../src/client/components/ReplayPanel/MoveInfo';
-import type { Move } from '../../../src/shared/types/game';
+import { positionToString, type BoardType, type Move } from '../../../src/shared/types/game';
 import type { ReplayMoveRecord } from '../../../src/client/types/replay';
 import { GameReviewDialog } from '../../../src/client/components/GameReviewDialog';
 import { MoveHistory } from '../../../src/client/components/MoveHistory';
@@ -14,7 +14,13 @@ import {
 } from '../../../src/shared/engine/orchestration/turnOrchestrator';
 import { toEventLogViewModel } from '../../../src/client/adapters/gameViewModels';
 import { createHistoryEntry } from '../../../src/shared/engine/historyHelpers';
-import { createTestGameState } from '../../utils/fixtures';
+import recoveryFixture from '../../fixtures/recovery-line-choices.json';
+import {
+  addMarker,
+  createTestPlayer,
+  createTestGameState,
+  createTestMove,
+} from '../../utils/fixtures';
 
 jest.mock('../../../src/client/components/BoardView', () => ({ BoardView: () => null }));
 
@@ -277,4 +283,94 @@ it('keeps the offered joined-edge cells in an exact line and all eight parts of 
     expect(new Set(descriptions).size).toBe(choices.length);
     expect(descriptions.some((label) => label?.includes('g6, h6, a6, b6'))).toBe(true);
   }
+});
+
+it('keeps both free recovery choices distinct in review even when the ends of the slide match', async () => {
+  const slide = {
+    ...createTestMove(1),
+    type: 'recovery_slide' as const,
+    from: { x: 2, y: 2 },
+    to: { x: 3, y: 3 },
+    recoveryMode: 'line' as const,
+    recoveryOption: 2 as const,
+    extractionStacks: [],
+  };
+  const column = [1, 2, 3, 4, 5].map((y) => ({ x: 3, y }));
+  const first = { ...slide, collapsePositions: column.slice(0, 4) };
+  const last = { ...slide, collapsePositions: column.slice(1) };
+  expect(describeRecordedDecision(first, bottom)).toMatch(/c6 to d5.*free segment d7–d4/);
+  expect(describeRecordedDecision(last, bottom)).toMatch(/c6 to d5.*free segment d6–d3/);
+  expect(
+    describeRecordedDecision(last, { boardType: 'square8', squareRankFromBottom: false })
+  ).toContain('d3–d6');
+  render(
+    <GameReviewDialog
+      load={async () => ({ moves: [last], boardAt: () => state.board })}
+      offline
+      onBack={jest.fn()}
+    />
+  );
+  fireEvent.change(await screen.findByLabelText('Move scrubber'), { target: { value: '1' } });
+  const text = await screen.findByTestId('review-step');
+  expect(text).toHaveTextContent(/c6 to d5.*free segment d6–d3/);
+  expect(text).not.toHaveTextContent(/paid|gave up|buried/);
+});
+
+// These are the engine's crossing recovery fixtures. A path and even
+// its stack payment can leave multiple different legal outcomes.
+it.each(recoveryFixture.cases)('distinguishes every recorded recovery in $name', (c) => {
+  const at = ([x, y, z]: number[]) => (z === undefined ? { x, y } : { x, y, z });
+  const boardType = c.board as BoardType;
+  const game = createTestGameState({
+    boardType,
+    currentPlayer: 1,
+    currentPhase: 'movement',
+    players: [createTestPlayer(1, { ringsInHand: 0 }), createTestPlayer(2, { ringsInHand: 5 })],
+  });
+  const stack = at(c.stack);
+  game.board.stacks.set(positionToString(stack), {
+    position: stack,
+    rings: [2, 1],
+    stackHeight: 2,
+    capHeight: 1,
+    controllingPlayer: 2,
+  });
+  for (const p of [c.from, ...c.lines.flat()]) {
+    if (String(p) !== String(c.to)) addMarker(game.board, at(p), 1);
+  }
+  const choices = getValidMoves(game).filter(
+    (m) =>
+      m.type === 'recovery_slide' &&
+      m.from &&
+      positionToString(m.from) === String(c.from) &&
+      positionToString(m.to) === String(c.to)
+  );
+  expect(choices).toHaveLength(c.choices.length);
+  const options = { boardType, squareRankFromBottom: true };
+  const view = render(
+    <MoveHistory moves={choices} boardType={boardType} notationOptions={options} />
+  );
+  const rows = screen.getAllByRole('button');
+  const labels = choices.map((move, i) => {
+    const after = processTurn(game, move, {
+      skipAutoLineProcessing: true,
+      skipSingleTerritoryAutoProcess: true,
+    }).nextState;
+    const entry = createHistoryEntry(game, after, move);
+    const sentence = toEventLogViewModel([entry], [], null, options).entries[0].text;
+    const collapse = move.collapsePositions;
+    if (!collapse) throw new Error('Missing collapse');
+    expect([...after.board.collapsedSpaces.keys()].sort()).toEqual(
+      collapse.map(positionToString).sort()
+    );
+    const range = lineRange(collapse, boardType);
+    expect(rows[i]).toHaveTextContent(range);
+    expect(rows[i].title).toContain(range);
+    expect(sentence).toContain(range);
+    if (move.recoveryOption === 2) expect(sentence).not.toMatch(/gave up|buried/);
+    else expect(sentence).toContain('gave up 1 buried ring');
+    return sentence;
+  });
+  expect(new Set(labels).size).toBe(choices.length);
+  view.unmount();
 });

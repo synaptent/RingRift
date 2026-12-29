@@ -21,6 +21,7 @@ export type PaymentMove = Pick<
   | 'extractionStacks'
   | 'recoveryMode'
   | 'recoveryOption'
+  | 'collapsePositions'
 >;
 
 // Only a full-cap payment can use the old cap height when a history
@@ -70,6 +71,23 @@ function recoveryPayer(move: PaymentMove, options?: MoveNotationOptions): string
   return historyCell(position, options);
 }
 
+// One recovery slide can complete several lines with the same payer.
+// Show only the recorded choice, never a line inferred from the slide.
+function recoveryLine(move: PaymentMove, to: string, options?: MoveNotationOptions): string {
+  const cells = move.collapsePositions;
+  if (
+    !to ||
+    (move.recoveryMode ?? 'line') !== 'line' ||
+    (move.recoveryOption !== 1 && move.recoveryOption !== 2) ||
+    !Array.isArray(cells) ||
+    cells.length < 3
+  )
+    return '';
+  const names = Array.from(cells, (cell) => historyCell(cell, options));
+  if (!names.includes(to) || names.includes('') || new Set(names).size !== cells.length) return '';
+  return formatCellRun(cells, names, options);
+}
+
 // Resolve costs once for the compact move list, game log and review.
 // The caller supplies the player's name or seat at that step.
 export function describeRecordedPayment(
@@ -108,19 +126,24 @@ export function describeRecordedPayment(
       const to = historyCell(move.to, notationOptions);
       const strike = move.recoveryMode === 'stack_strike';
       const payer = recoveryPayer(move, notationOptions);
+      const line = recoveryLine(move, to, notationOptions);
+      const free = move.recoveryOption === 2 && (move.recoveryMode ?? 'line') === 'line';
       if (format === 'compact') {
         const route = from ? `${from}→${to || '?'}` : to || '?';
         const action = strike ? `Strike ${route}` : `↻${route}`;
-        if (move.recoveryOption === 2 && (move.recoveryMode ?? 'line') === 'line') {
-          return `${action} · Free segment`;
-        }
-        return payer ? `${action} · Pay 1 from ${payer}` : action;
+        if (free) return action + ' · Free segment' + (line ? ' ' + line : '');
+        const selected = line ? action + ' · Line ' + line : action;
+        return payer ? `${selected} · Pay 1 from ${payer}` : selected;
       }
       if (!from || !to) return 'used recovery';
       const action = strike
         ? `sacrificed the marker on ${from} to strike the stack on ${to}`
         : `slid a marker from ${from} to ${to} for recovery`;
-      return payer ? `${action} and gave up 1 buried ring from ${payer}` : action;
+      if (free && line) return `${action} and chose the free segment ${line}`;
+      const selected = line
+        ? action + (payer ? ', chose the line ' : ' and chose the line ') + line
+        : action;
+      return payer ? `${selected} and gave up 1 buried ring from ${payer}` : selected;
     }
     default:
       return null;
@@ -156,6 +179,10 @@ export function recordedLineCells(
       return null;
   }
 
+  return formatCellRun(cells, names, options);
+}
+
+function formatCellRun(cells: Position[], names: string[], options?: MoveNotationOptions): string {
   // Replay compares sets of cells. Compress only consecutive cells on a
   // straight line. For example, g6, h6, a6, b6 crosses a joined edge.
   if (cells.length === 1) return names[0];

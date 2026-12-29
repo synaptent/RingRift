@@ -183,3 +183,39 @@ it('names a Hex8 area in raw room history only with one consistent recorded regi
     expect(row).not.toHaveTextContent(/h7|spaces|\bto\b/);
   }
 });
+
+it('shows the recovery line independently of the path and payment in room history', async () => {
+  const at = (x: number, y: number) => ({ x, y, z: null });
+  const slide = {
+    type: 'recovery_slide',
+    from: at(2, 2),
+    to: at(3, 3),
+    recoveryMode: 'line',
+    recoveryOption: 1,
+    extractionStacks: ['7,7'],
+  };
+  const row = [1, 2, 3, 4].map((x) => at(x, 3));
+  const col = [1, 2, 3, 4, 5].map((y) => at(3, y));
+  const free = { ...slide, recoveryOption: 2, extractionStacks: [] };
+  const [paid, other, first, last, ...unknown] = await history('square8', [
+    { ...slide, collapsePositions: row },
+    { ...slide, collapsePositions: col },
+    { ...free, collapsePositions: col.slice(0, 4) },
+    { ...free, collapsePositions: col.slice(1).reverse() },
+    slide,
+    { ...slide, collapsePositions: [...row, row[0]] },
+    { ...slide, collapsePositions: row.filter((p) => p.x !== 3) },
+    { ...slide, collapsePositions: [null, ...row] },
+    { ...slide, collapsePositions: [at(8, 3), ...row] },
+    { ...slide, collapsePositions: row, recoveryMode: 'fallback' },
+    { ...slide, collapsePositions: row, recoveryMode: 'stack_strike' },
+  ]);
+  expect(paid).toHaveAccessibleName(/c6→d5.*Line b5–e5.*Pay 1 from h1/);
+  expect(other).toHaveAccessibleName(/c6→d5.*Line d7–d3.*Pay 1 from h1/);
+  expect(first).toHaveAccessibleName(/c6→d5.*Free segment d7–d4/);
+  expect(last).toHaveAccessibleName(/c6→d5.*Free segment d6–d3/);
+  for (const item of unknown) {
+    expect(item).toHaveTextContent('Pay 1 from h1');
+    expect(item).not.toHaveTextContent(/Line|segment|–/);
+  }
+});

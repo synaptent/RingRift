@@ -321,6 +321,12 @@ function roomChoice(type: string, move: GameHistoryMove, boardType?: GameState['
   if (source && typeof source === 'object' && 'position' in source) {
     fields.eliminationFromStack = { ...source, position: paymentCell(source.position) };
   }
+  // A bad or missing line should not hide a confirmed payment.
+  const cells = fields.collapsePositions;
+  const line =
+    type === 'recovery_slide' && Array.isArray(cells)
+      ? ZodMoveSchema.shape.collapsePositions.safeParse(cells.map(paymentCell))
+      : undefined;
   const parsed = paymentFields.safeParse({
     ...fields,
     type,
@@ -330,7 +336,7 @@ function roomChoice(type: string, move: GameHistoryMove, boardType?: GameState['
   if (!parsed.success) return null;
   // The schema allows explicit undefined on optional fields, unlike Move.
   return describeRecordedPayment(
-    parsed.data as PaymentMove,
+    { ...parsed.data, ...(line?.success && { collapsePositions: line.data }) } as PaymentMove,
     { boardType, squareRankFromBottom: true },
     'compact'
   );
