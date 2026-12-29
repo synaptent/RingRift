@@ -1,17 +1,28 @@
 import {
+  gameIdLabels,
   historyDate,
   historyResult,
   isCompletedPage,
   recordedReason,
 } from '../utils/completedGames';
-import { useState, useEffect, useId } from 'react';
-import { Link } from 'react-router-dom';
+import {
+  useCallback,
+  useState,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  type MouseEvent,
+} from 'react';
+import { Link, useLocation, useNavigationType } from 'react-router-dom';
 import { readWithDeadline } from '../utils/replayRead';
+import { preventHeldEnter } from '../utils/playbackShortcuts';
 import { useAuth } from '../contexts/AuthContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { gameApi, type GameSummary } from '../services/api';
 import { GameHistorySkeleton } from '../components/Skeleton';
 import { formatSummaryVictoryReason } from '../adapters/gameViewModels';
+import type { User } from '../../shared/types/user';
 import type { BoardType, GameResult } from '../../shared/types/game';
 
 function downloadFile(content: string, filename: string, mimeType: string) {
@@ -109,6 +120,7 @@ function HistoryDownloads({
         <button
           type="button"
           aria-describedby={partial ? scopeId : undefined}
+          onKeyDown={preventHeldEnter}
           onClick={() => onDownload('csv')}
           className="text-sm text-soft hover:text-slate-200 px-2 py-1 rounded border border-slate-700 hover:border-slate-600 transition-colors"
         >
@@ -117,6 +129,7 @@ function HistoryDownloads({
         <button
           type="button"
           aria-describedby={partial ? scopeId : undefined}
+          onKeyDown={preventHeldEnter}
           onClick={() => onDownload('json')}
           className="text-sm text-soft hover:text-slate-200 px-2 py-1 rounded border border-slate-700 hover:border-slate-600 transition-colors"
         >
@@ -168,7 +181,7 @@ export default function GameHistoryPage() {
   const { user } = useAuth();
   // A different account must start with fresh rows, filters and pagination
   // before an export can become available.
-  return user ? <AccountHistory key={user.id} userId={user.id} /> : <GameHistorySkeleton />;
+  return user ? <AccountHistory key={user.id} user={user} /> : <GameHistorySkeleton />;
 }
 
 interface HistoryPage {
@@ -179,20 +192,43 @@ interface HistoryPage {
   shifted: boolean;
 }
 
-function AccountHistory({ userId }: { userId: string }) {
+// Remember the last View link in this tab for the same history entry.
+// Never restore the rows themselves or carry a position across sign-ins.
+interface HistoryReturn extends Omit<HistoryPage, 'games'> {
+  entry: string;
+  gameId: string;
+  boardFilter: BoardType | 'all';
+  resultFilter: ResultFilter;
+}
+
+let historyReturns = new WeakMap<User, HistoryReturn>();
+
+function AccountHistory({ user }: { user: User }) {
+  const userId = user.id;
+  const { key } = useLocation();
+  const navigation = useNavigationType();
+  const [resume] = useState(() => {
+    const saved = historyReturns.get(user);
+    return navigation === 'POP' && saved?.entry === key ? saved : undefined;
+  });
+  useLayoutEffect(() => {
+    // A visit by another account must also discard the previous position.
+    if (!resume) historyReturns = new WeakMap();
+  }, [resume]);
+
   const [page, setPage] = useState<HistoryPage>({
     games: [],
-    total: 0,
-    offset: 0,
-    adjacentIds: new Set(),
-    shifted: false,
+    total: resume?.total ?? 0,
+    offset: resume?.offset ?? 0,
+    adjacentIds: resume?.adjacentIds ?? new Set(),
+    shifted: resume?.shifted ?? false,
   });
   const { games, total, shifted } = page;
-  const [offset, setOffset] = useState(0);
+  const [offset, setOffset] = useState(page.offset);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [boardFilter, setBoardFilter] = useState<BoardType | 'all'>('all');
-  const [resultFilter, setResultFilter] = useState<ResultFilter>('all');
+  const [boardFilter, setBoardFilter] = useState<BoardType | 'all'>(resume?.boardFilter ?? 'all');
+  const [resultFilter, setResultFilter] = useState<ResultFilter>(resume?.resultFilter ?? 'all');
 
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -273,12 +309,78 @@ function AccountHistory({ userId }: { userId: string }) {
   const currentPage = Math.floor(offset / PAGE_SIZE) + 1;
   const incomplete = games.length < Math.min(PAGE_SIZE, total - offset);
 
-  if (isLoading || (!error && page.offset !== offset)) {
-    return <GameHistorySkeleton />;
+  const loading = isLoading || (!error && page.offset !== offset);
+  const rowId = useId();
+  const container = useRef<HTMLDivElement>(null);
+  const results = useRef<HTMLDivElement>(null);
+  const returnLink = useRef<HTMLAnchorElement>(null);
+  const restoring = useRef(Boolean(resume));
+
+  const savePosition = useCallback(
+    (gameId: string) => {
+      historyReturns.set(user, {
+        entry: key,
+        gameId,
+        boardFilter,
+        resultFilter,
+        offset,
+        total: page.total,
+        shifted: page.shifted,
+        adjacentIds: page.adjacentIds,
+      });
+    },
+    [user, key, boardFilter, resultFilter, offset, page]
+  );
+
+  // Browser Forward can reopen the game without another click on View.
+  useLayoutEffect(() => {
+    if (resume && !loading && !error) savePosition(resume.gameId);
+  }, [resume, loading, error, savePosition]);
+
+  function rememberGame(event: MouseEvent<HTMLAnchorElement>, gameId: string) {
+    // Modified clicks can leave this tab on the history page.
+    if (event.defaultPrevented || event.button !== 0) return;
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    savePosition(gameId);
   }
 
+  // The same outer div survives the skeleton. Leave focus alone if the
+  // player moved elsewhere while waiting, or a new account took over.
+  function requestPage(button: HTMLButtonElement, nextOffset = offset) {
+    if (button === document.activeElement) container.current?.focus({ preventScroll: true });
+    if (nextOffset === offset) setAttempt((count) => count + 1);
+    else setOffset(nextOffset);
+  }
+
+  useLayoutEffect(() => {
+    if (loading) return;
+    if (restoring.current && document.activeElement === document.body) {
+      (returnLink.current ?? results.current)?.focus();
+    } else if (container.current === document.activeElement) {
+      results.current?.focus();
+    }
+    restoring.current = false;
+  }, [loading]);
+
+  if (loading) {
+    return (
+      <div
+        ref={container}
+        tabIndex={-1}
+        aria-busy="true"
+        aria-label="Loading game history"
+        role="status"
+      >
+        <GameHistorySkeleton />
+      </div>
+    );
+  }
+
+  // Keep the same identifier when a filter hides another game with the same prefix.
+  const idLabels = gameIdLabels(games);
+
   return (
-    <div className="mx-auto max-w-4xl pt-2 pb-10">
+    <div ref={container} tabIndex={-1} className="mx-auto max-w-4xl pt-2 pb-10">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
         <h1 className="mb-2 text-4xl leading-none font-extrabold break-words sm:text-5xl">
           Game History
@@ -305,6 +407,7 @@ function AccountHistory({ userId }: { userId: string }) {
       {/* Filters */}
       <div className="flex flex-wrap gap-3 mb-6">
         <select
+          aria-label="Board type"
           value={boardFilter}
           onChange={(e) => setBoardFilter(e.target.value as BoardType | 'all')}
           className="min-h-11 rounded-xl border-2 border-slate-600 bg-slate-900 px-3 py-2 text-base text-ink focus:outline-none focus:ring-2 focus:ring-emerald-500"
@@ -317,6 +420,7 @@ function AccountHistory({ userId }: { userId: string }) {
         </select>
 
         <select
+          aria-label="Result"
           value={resultFilter}
           onChange={(e) => setResultFilter(e.target.value as ResultFilter)}
           className="min-h-11 rounded-xl border-2 border-slate-600 bg-slate-900 px-3 py-2 text-base text-ink focus:outline-none focus:ring-2 focus:ring-emerald-500"
@@ -335,23 +439,36 @@ function AccountHistory({ userId }: { userId: string }) {
       </div>
 
       {error ? (
-        <div className="text-center py-12" role="alert">
+        <div ref={results} tabIndex={-1} className="text-center py-12" role="alert">
           <p className="text-red-400 mb-4">{error}</p>
           <button
             type="button"
-            onClick={() => setAttempt((previous) => previous + 1)}
+            onClick={(event) => requestPage(event.currentTarget)}
             className="min-h-11 rounded-xl bg-slate-700 px-4 py-2 font-display font-bold text-ink hover:bg-slate-600"
           >
             Try Again
           </button>
           {offset > 0 && (
-            <button type="button" onClick={() => setOffset(0)} className="ml-3 text-ink underline">
+            <button
+              type="button"
+              onClick={(event) => requestPage(event.currentTarget, 0)}
+              className="ml-3 text-ink underline"
+            >
               Back to first page
             </button>
           )}
         </div>
       ) : (
-        <>
+        <div
+          ref={results}
+          tabIndex={-1}
+          role="region"
+          aria-label={
+            totalPages > 1
+              ? `Game history page ${currentPage} of ${totalPages}`
+              : 'Game history results'
+          }
+        >
           {(shifted || incomplete) && (
             <div role="status" className="mb-4 text-base text-soft">
               <p>
@@ -362,7 +479,7 @@ function AccountHistory({ userId }: { userId: string }) {
               <button
                 type="button"
                 className="inline-flex min-h-11 items-center text-ink underline"
-                onClick={() => (shifted ? setOffset(0) : setAttempt((count) => count + 1))}
+                onClick={(event) => requestPage(event.currentTarget, shifted ? 0 : offset)}
               >
                 {shifted ? 'Refresh from first page' : 'Reload this page'}
               </button>
@@ -378,7 +495,8 @@ function AccountHistory({ userId }: { userId: string }) {
             </div>
           )}
           <div className="space-y-2">
-            {filtered.map((game) => {
+            {filtered.map((game, index) => {
+              const summaryId = `${rowId}-${index}`;
               const players = recordedPlayers(game);
               const result = historyResult(game, userId);
               const isWin = result === 'Win';
@@ -397,7 +515,7 @@ function AccountHistory({ userId }: { userId: string }) {
                   key={game.id}
                   className="p-4 bg-raised rounded-2xl border-2 border-transparent flex items-center justify-between hover:border-line transition-colors"
                 >
-                  <div className="min-w-0 flex-1">
+                  <div id={summaryId} className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 mb-1">
                       <span
                         className={`text-base font-bold ${
@@ -418,15 +536,21 @@ function AccountHistory({ userId }: { userId: string }) {
                         </>
                       )}
                     </div>
-                    <div className="flex items-center gap-3 text-sm text-soft">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-soft">
                       <span>
                         {historyDate(game.createdAt)?.toLocaleDateString() ?? 'Date unavailable'}
                       </span>
                       <span>{game.moveCount} moves</span>
                       {game.isRated && <span className="text-amber-400 font-medium">Rated</span>}
+                      <span title={game.id} className="font-mono [overflow-wrap:anywhere]">
+                        Game ID {idLabels.get(game.id)}
+                      </span>
                     </div>
                   </div>
                   <Link
+                    ref={resume?.gameId === game.id ? returnLink : undefined}
+                    onClick={(event) => rememberGame(event, game.id)}
+                    aria-describedby={summaryId}
                     to={`/game/${game.id}`}
                     className="ml-3 inline-flex min-h-11 shrink-0 items-center rounded-xl bg-slate-700 px-4 font-display font-bold text-ink hover:bg-slate-600"
                   >
@@ -443,7 +567,9 @@ function AccountHistory({ userId }: { userId: string }) {
               <button
                 type="button"
                 disabled={offset === 0}
-                onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
+                onClick={(event) =>
+                  requestPage(event.currentTarget, Math.max(0, offset - PAGE_SIZE))
+                }
                 className="min-h-11 rounded-xl bg-slate-700 px-4 font-display font-bold text-ink hover:bg-slate-600 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
               >
                 Previous
@@ -454,14 +580,14 @@ function AccountHistory({ userId }: { userId: string }) {
               <button
                 type="button"
                 disabled={offset + PAGE_SIZE >= total}
-                onClick={() => setOffset(offset + PAGE_SIZE)}
+                onClick={(event) => requestPage(event.currentTarget, offset + PAGE_SIZE)}
                 className="min-h-11 rounded-xl bg-slate-700 px-4 font-display font-bold text-ink hover:bg-slate-600 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
               >
                 Next
               </button>
             </div>
           )}
-        </>
+        </div>
       )}
     </div>
   );

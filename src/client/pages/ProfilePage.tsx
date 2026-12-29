@@ -1,8 +1,14 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { useAuth } from '../contexts/AuthContext';
-import { historyDate, historyResult, isProfileHistory } from '../utils/completedGames';
+import {
+  gameIdLabels,
+  historyDate,
+  historyResult,
+  isProfileHistory,
+  recordedReason,
+} from '../utils/completedGames';
 import { readWithDeadline } from '../utils/replayRead';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import {
@@ -27,7 +33,6 @@ import {
   ACHIEVEMENT_DEFS,
   RARITY_COLORS,
   RARITY_TEXT,
-  type UnlockedAchievement,
 } from '../utils/achievements';
 
 interface RatingHistoryEntry {
@@ -58,6 +63,85 @@ const BOARD_LABELS: Record<string, string> = {
   hex8: 'Hex Small',
   hexagonal: 'Hex Large',
 };
+
+function statsByBoard(completedGames: GameSummary[], userId: string) {
+  // Compute per-board stats
+  const statsMap = new Map<string, Pick<BoardStats, 'played' | 'won' | 'drawn' | 'unknown'>>();
+  for (const g of completedGames) {
+    const result = resultForPlayer(g, userId);
+    // Nobody won or lost an abandoned game.
+    if (result === 'Abandoned') continue;
+    const bt = g.boardType;
+    const entry = statsMap.get(bt) || { played: 0, won: 0, drawn: 0, unknown: 0 };
+    entry.played++;
+    if (result === 'Victory') entry.won++;
+    if (result === 'Draw') entry.drawn++;
+    if (result === 'Unavailable') entry.unknown++;
+    statsMap.set(bt, entry);
+  }
+  const computed: BoardStats[] = [];
+  for (const [bt, s] of statsMap) {
+    computed.push({ boardType: bt, label: BOARD_LABELS[bt] ?? bt, ...s });
+  }
+  computed.sort((a, b) => b.played - a.played);
+  return computed;
+}
+
+function loadRatings(controller: AbortController) {
+  return readWithDeadline(controller, 'Ratings request timed out.', (signal) =>
+    userApi.getStats(signal)
+  )
+    .then((data) => {
+      // Reserve [] for an explicitly empty history. A partial chart can misstate the trend.
+      const history = data?.stats?.ratingHistory;
+      return Array.isArray(history) &&
+        history.every(
+          (point) =>
+            typeof point?.date === 'string' &&
+            Number.isFinite(Date.parse(point.date)) &&
+            Number.isFinite(point.rating) &&
+            Number.isFinite(point.change)
+        )
+        ? history
+        : null;
+    })
+    .catch(() => null);
+}
+
+function loadGames(controller: AbortController, userId: string) {
+  return readWithDeadline(controller, 'Recent games request timed out.', (signal) =>
+    gameApi.getUserGames(userId, { limit: PROFILE_GAME_LIMIT, status: 'completed', signal })
+  )
+    .then((data) => (data && isProfileHistory(data, PROFILE_GAME_LIMIT) ? data : null))
+    .catch(() => null);
+}
+
+// A panel retry belongs to this account and never resets the profile editor.
+function usePanelRetry<T>(
+  load: (controller: AbortController) => Promise<T | null>,
+  publish: (value: T | null | undefined) => void
+) {
+  const pending = useRef<AbortController | null>(null);
+  useEffect(
+    () => () => {
+      pending.current?.abort();
+      pending.current = null;
+    },
+    []
+  );
+
+  return async () => {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    publish(undefined);
+    const result = await load(controller);
+    // A deadline must show an error, while an unmount discards the reply.
+    if (pending.current !== controller) return;
+    pending.current = null;
+    publish(result);
+  };
+}
 
 export default function ProfilePage() {
   useDocumentTitle('Profile');
@@ -92,16 +176,27 @@ function AccountProfile({
 }) {
   const [profile, setProfile] = useState<User | null>(null);
 
-  const [ratingHistory, setRatingHistory] = useState<RatingHistoryEntry[] | null>(null);
-  const [gamePage, setGamePage] = useState<UserGamesResponse | null>(null);
+  // For each optional panel, undefined is pending, null is unavailable.
+  const [ratingHistory, setRatingHistory] = useState<RatingHistoryEntry[] | null>();
+  const [gamePage, setGamePage] = useState<UserGamesResponse | null>();
+  const retryRatings = usePanelRetry(loadRatings, setRatingHistory);
+  const retryGames = usePanelRetry((controller) => loadGames(controller, userId), setGamePage);
+  const ratingsPanel = useRef<HTMLDivElement>(null);
+  const gamesHeading = useRef<HTMLHeadingElement>(null);
   const allGames = gamePage?.games ?? [];
   const pagination = gamePage?.pagination;
   const hasKnownTotal =
     pagination && Number.isSafeInteger(pagination.total) && pagination.total > allGames.length;
+  const gamesLoading = gamePage === undefined;
   const gamesLoadFailed = gamePage === null;
+  const rowId = useId();
   const recentGames = allGames.slice(0, 5);
-  const [achievements, setAchievements] = useState<UnlockedAchievement[]>([]);
-  const [boardStats, setBoardStats] = useState<BoardStats[]>([]);
+  const idLabels = gameIdLabels(recentGames);
+  const achievements = useMemo(
+    () => (profile ? computeAchievements(profile, gamePage?.games ?? []) : []),
+    [profile, gamePage]
+  );
+  const boardStats = useMemo(() => statsByBoard(gamePage?.games ?? [], userId), [gamePage, userId]);
   const [attempt, setAttempt] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [isEditing, setIsEditing] = useState(false);
@@ -131,72 +226,29 @@ function AccountProfile({
     };
     async function fetchProfileData() {
       try {
-        const [userData, statsData, userGamesData] = await Promise.all([
-          readWithDeadline(account, 'Profile request timed out.', (signal) =>
-            authApi.getProfile(signal)
-          ),
-          readWithDeadline(ratings, 'Ratings request timed out.', (signal) =>
-            userApi.getStats(signal)
-          ).catch(() => null),
-          readWithDeadline(games, 'Recent games request timed out.', (signal) =>
-            gameApi.getUserGames(userId, { limit: PROFILE_GAME_LIMIT, status: 'completed', signal })
-          ).catch(() => null),
-        ]);
+        // Start together, but only the account read blocks the editor. Attach
+        // failure handlers now, even if a panel fails before the account arrives.
+        const accountRead = readWithDeadline(account, 'Profile request timed out.', (signal) =>
+          authApi.getProfile(signal)
+        );
+        const ratingsRead = loadRatings(ratings);
+        const gamesRead = loadGames(games, userId);
+
+        const userData = await accountRead;
         if (!current) return;
         if (userData.id !== userId) {
+          cancelReads();
           setError('Failed to load profile data');
           return;
         }
         setProfile(userData);
-
-        // Reserve [] for an explicitly empty history. A partial chart can misstate the trend.
-        const history = statsData?.stats?.ratingHistory;
-        const usableHistory =
-          Array.isArray(history) &&
-          history.every(
-            (point) =>
-              typeof point?.date === 'string' &&
-              Number.isFinite(Date.parse(point.date)) &&
-              Number.isFinite(point.rating) &&
-              Number.isFinite(point.change)
-          );
-        setRatingHistory(usableHistory ? history : null);
-
-        const page =
-          userGamesData && isProfileHistory(userGamesData, PROFILE_GAME_LIMIT)
-            ? userGamesData
-            : null;
-        const completedGames = page?.games ?? [];
-        setGamePage(page);
-
-        // Compute per-board stats
-        const statsMap = new Map<
-          string,
-          Pick<BoardStats, 'played' | 'won' | 'drawn' | 'unknown'>
-        >();
-        for (const g of completedGames) {
-          const result = resultForPlayer(g, userData.id);
-          // Nobody won or lost an abandoned game.
-          if (result === 'Abandoned') continue;
-          const bt = g.boardType;
-          const entry = statsMap.get(bt) || { played: 0, won: 0, drawn: 0, unknown: 0 };
-          entry.played++;
-          if (result === 'Victory') entry.won++;
-          if (result === 'Draw') entry.drawn++;
-          if (result === 'Unavailable') entry.unknown++;
-          statsMap.set(bt, entry);
-        }
-        const computed: BoardStats[] = [];
-        for (const [bt, s] of statsMap) {
-          computed.push({ boardType: bt, label: BOARD_LABELS[bt] ?? bt, ...s });
-        }
-        computed.sort((a, b) => b.played - a.played);
-        setBoardStats(computed);
-
-        // Compute achievements
-        setAchievements(computeAchievements(userData, completedGames));
-
         setEditForm({ username: userData.username ?? '' });
+        void ratingsRead.then((history) => {
+          if (current) setRatingHistory(history);
+        });
+        void gamesRead.then((page) => {
+          if (current) setGamePage(page);
+        });
       } catch (err) {
         if (!current) return;
         cancelReads();
@@ -289,7 +341,7 @@ function AccountProfile({
   const remaining = ACHIEVEMENT_DEFS.filter((def) => !achievements.some((a) => a.id === def.id));
   const unconfirmed = partialHistory ? remaining.filter((def) => def.requiresGameHistory) : [];
   const locked = remaining.filter((def) => !unconfirmed.includes(def));
-  const progressKnown = !gamesLoadFailed && unconfirmed.length === 0;
+  const progressKnown = gamePage != null && unconfirmed.length === 0;
 
   return (
     <div className="mx-auto max-w-4xl pt-6 pb-10">
@@ -383,11 +435,35 @@ function AccountProfile({
               </div>
 
               {/* Rating History Chart */}
-              <div className="mt-6">
-                {ratingHistory === null ? (
-                  <p className="text-red-400 text-base" role="alert">
-                    Could not load rating history
+              <div
+                className="mt-6"
+                ref={ratingsPanel}
+                tabIndex={-1}
+                role="group"
+                aria-label="Rating history"
+              >
+                {ratingHistory === undefined ? (
+                  <p className="text-base text-soft" role="status">
+                    Loading rating history…
                   </p>
+                ) : ratingHistory === null ? (
+                  <>
+                    <p className="text-red-400 text-base" role="alert">
+                      Could not load rating history
+                    </p>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      className="mt-2"
+                      onClick={(event) => {
+                        if (event.currentTarget === document.activeElement)
+                          ratingsPanel.current?.focus();
+                        void retryRatings();
+                      }}
+                    >
+                      Retry rating history
+                    </Button>
+                  </>
                 ) : (
                   <RatingHistoryChart history={ratingHistory} currentRating={profile.rating} />
                 )}
@@ -408,7 +484,7 @@ function AccountProfile({
           </div>
         </div>
       )}
-      {!gamesLoadFailed && boardStats.length > 0 && (
+      {gamePage != null && boardStats.length > 0 && (
         <div className="bg-raised rounded-2xl border-2 border-transparent overflow-hidden mb-6">
           <div className="p-6">
             <h2 className="text-2xl font-bold text-ink mb-4">Stats by Board</h2>
@@ -480,6 +556,7 @@ function AccountProfile({
             </p>
           )}
 
+          {gamesLoading && <p className="text-base text-soft">Checking achievements…</p>}
           {unconfirmed.length > 0 && (
             <p className="text-base text-soft mb-3">
               Older games may confirm {unconfirmed.map((def) => def.name).join(' and ')}.
@@ -514,7 +591,7 @@ function AccountProfile({
           )}
 
           {/* Locked achievements preview */}
-          {!gamesLoadFailed && locked.length > 0 && (
+          {gamePage != null && locked.length > 0 && (
             <div className="mt-4 pt-4 border-t border-slate-700">
               <p className="text-base text-soft mb-2">Locked</p>
               <div className="flex flex-wrap gap-2">
@@ -538,8 +615,22 @@ function AccountProfile({
       </div>
 
       {/* Recent Games */}
-      <div className="flex items-center justify-between mb-4">
-        <h2 className="text-2xl font-bold text-ink">Recent Games</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+        <h2 ref={gamesHeading} tabIndex={-1} className="text-2xl font-bold text-ink">
+          Recent Games
+        </h2>
+        {gamesLoadFailed && (
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={(event) => {
+              if (event.currentTarget === document.activeElement) gamesHeading.current?.focus();
+              void retryGames();
+            }}
+          >
+            Retry games
+          </Button>
+        )}
         {allGames.length > 0 && (
           <Link
             to="/history"
@@ -549,7 +640,11 @@ function AccountProfile({
           </Link>
         )}
       </div>
-      {gamesLoadFailed ? (
+      {gamesLoading ? (
+        <p className="text-base text-soft" role="status">
+          Loading recent games…
+        </p>
+      ) : gamesLoadFailed ? (
         <div
           className="text-center py-8 text-red-400 bg-raised rounded-2xl border-2 border-transparent"
           role="alert"
@@ -562,13 +657,15 @@ function AccountProfile({
         </div>
       ) : (
         <div className="space-y-3">
-          {recentGames.map((game) => {
+          {recentGames.map((game, index) => {
+            const summaryId = `${rowId}-${index}`;
             const result = resultForPlayer(game, profile.id);
             // Draw already describes the result. A structural tiebreak still
             // has a separate game_completed reason, even for a draw category.
+            const reason = recordedReason(game);
             const reasonLabel =
-              game.resultReason && game.resultReason !== 'draw' && result !== 'Abandoned'
-                ? formatSummaryVictoryReason(game.resultReason as GameResult['reason'])
+              reason && reason !== 'draw' && result !== 'Abandoned'
+                ? formatSummaryVictoryReason(reason as GameResult['reason'])
                 : null;
 
             return (
@@ -576,8 +673,8 @@ function AccountProfile({
                 key={game.id}
                 className="p-4 bg-raised rounded-2xl border-2 border-transparent flex items-center justify-between hover:border-line transition-colors"
               >
-                <div>
-                  <div className="flex items-center gap-2 mb-1">
+                <div id={summaryId} className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2 mb-1">
                     <span
                       className={`text-base font-bold ${
                         result === 'Victory'
@@ -598,11 +695,17 @@ function AccountProfile({
                       </>
                     )}
                   </div>
-                  <div className="text-sm text-soft">
-                    {historyDate(game.createdAt)?.toLocaleDateString() ?? 'Date unavailable'}
+                  <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm text-soft">
+                    <span>
+                      {historyDate(game.createdAt)?.toLocaleDateString() ?? 'Date unavailable'}
+                    </span>
+                    <span title={game.id} className="font-mono [overflow-wrap:anywhere]">
+                      Game ID {idLabels.get(game.id)}
+                    </span>
                   </div>
                 </div>
                 <Link
+                  aria-describedby={summaryId}
                   to={`/game/${game.id}`}
                   className="ml-3 inline-flex min-h-11 shrink-0 items-center rounded-xl bg-slate-700 px-4 font-display font-bold text-ink hover:bg-slate-600"
                 >
