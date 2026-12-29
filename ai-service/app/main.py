@@ -113,6 +113,7 @@ from .models import (
 from .models.core import WireGameState
 from .routes import include_all_routes
 from .rules.default_engine import DefaultRulesEngine
+from .utils.paths import MODELS_DIR
 from .utils.torch_utils import LinkedModelCorruptionError, ModelCorruptionError
 
 # Configure logging
@@ -1651,7 +1652,7 @@ async def _prepare_vote(
 
 
 async def _whole_turn_move(
-    request: MoveRequest, response: Response, slot: MoveSlot, think_ms: int, seed: int,
+    request: MoveRequest, response: Response, slot: MoveSlot, tier: LadderTierConfig, seed: int,
 ) -> MoveResponse | None:
     """The whole-turn player's next step, or None: then the level plays as it does without that player.
 
@@ -1660,6 +1661,7 @@ async def _whole_turn_move(
     from .ai.turn_race import TurnRaceAI
 
     state, player, level = request.game_state, request.player_number, request.difficulty
+    think_ms, net = tier.whole_turn_ms, tier.whole_turn_net
     if state.game_status != GameStatus.ACTIVE or state.current_player != player:
         return None
     started = time.time()
@@ -1667,7 +1669,8 @@ async def _whole_turn_move(
     key = f"{state.id}|{state.board_type.value}|{player}|{level}|whole_turn|{think_ms}"
     ai = _get_cached_ai(key) if AI_INSTANCE_CACHE_ENABLED and state.id else None
     if ai is None:
-        ai = TurnRaceAI(player, AIConfig(difficulty=level, think_time=think_ms, randomness=0.0, num_players=2))
+        ai = TurnRaceAI(player, AIConfig(difficulty=level, think_time=think_ms, randomness=0.0, num_players=2),
+                        style=tier.whole_turn_style, net={state.board.type: MODELS_DIR / net} if net else None)
         if AI_INSTANCE_CACHE_ENABLED and state.id:
             _put_cached_ai(key, ai, (state.id, player))
     slot.cache_keys.add(key)
@@ -1688,11 +1691,13 @@ async def _whole_turn_move(
     seconds = time.time() - started
     AI_MOVE_REQUESTS.labels(WHOLE_TURN, str(level), "success").inc()
     AI_MOVE_LATENCY.labels(WHOLE_TURN, str(level)).observe(seconds)
-    response.headers["X-RingRift-Model-Version"] = "none"
-    logger.info("AI move: type=%s, difficulty=%d, time=%dms, eval=%s", WHOLE_TURN, level, seconds * 1000, evaluation)
+    judged = bool(ai.thoughts and ai.thoughts[-1].get("rated"))  # by the network, in this turn's search
+    response.headers["X-RingRift-Model-Version"] = net if judged else "none"
+    logger.info("AI move: type=%s, search=%s, net=%s, difficulty=%d, time=%dms, eval=%s", WHOLE_TURN,
+                tier.whole_turn_style, net if judged else None, level, seconds * 1000, evaluation)
     return MoveResponse(
         move=move, evaluation=evaluation, thinking_time_ms=int(seconds * 1000), ai_type=WHOLE_TURN,
-        difficulty=level, use_neural_net=False,
+        difficulty=level, use_neural_net=judged, model_id=net if judged else None,
     )
 
 
@@ -1780,7 +1785,7 @@ async def _get_ai_move(
 
     try:
         if ladder_config is not None and ladder_config.whole_turn_ms and request.ai_type is None:
-            reply = await _whole_turn_move(request, response, slot, ladder_config.whole_turn_ms, game_seed)
+            reply = await _whole_turn_move(request, response, slot, ladder_config, game_seed)
             if reply is not None:
                 return reply
 

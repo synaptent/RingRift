@@ -16,7 +16,7 @@ the turn it chose for as long as the game follows it. Before a turn is played
 it is replayed through GameEngine; a difference switches the core off.
 
 Not connected to AIFactory. The service lets it play the levels listed in
-``_WHOLE_TURN_TIERS`` (config/ladder_config.py). There are none now.
+``_WHOLE_TURN_TIERS`` (config/ladder_config.py), each with its search and network. There are none now.
 """
 
 from __future__ import annotations

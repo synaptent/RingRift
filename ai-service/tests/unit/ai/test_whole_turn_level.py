@@ -1,7 +1,9 @@
 """A level that the whole-turn player plays (LadderTierConfig.whole_turn_ms). No level does now."""
 
+import struct
 from dataclasses import replace
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
@@ -134,6 +136,53 @@ def test_games_at_the_same_position_keep_their_own_plans(service, searches):
     after(two, service(two))
     after(one, service(one))
     assert len(searches) == 2
+
+
+def with_points(state):
+    state.rules_options = {"swapRuleEnabled": False, "ringsPerPlayer": 24, "scoring": "multiplier",
+                           "pointsTarget": 48, "territoryClaim": "keep-a-stack"}
+    return state
+
+
+@pytest.fixture
+def network(tmp_path, monkeypatch):
+    """A tiny network with random weights in the models folder."""
+    monkeypatch.setattr(main, "MODELS_DIR", tmp_path)
+    c, layers, h, rng = 4, 1, 3, np.random.default_rng(1)
+    count = 108 * c + c + 18 * c + layers * (9 * c * c + c) + (2 * c + 18) * h + h + h + 1
+    (tmp_path / "tiny.bin").write_bytes(struct.pack("<3i", c, layers, h) + rng.normal(0, 0.3, count).astype(np.float32).tobytes())
+    return "tiny.bin"
+
+
+@pytest.mark.parametrize("board", BOARDS)
+@pytest.mark.parametrize("style", ["best_first", "monte_carlo", "descent", "alpha_beta", "gumbel"])
+def test_a_level_has_its_own_search_and_network(service, core, monkeypatch, network, board, style):
+    used, think = [], fts.Core.think
+
+    def watched(self, state, *args, **kwargs):
+        used.append((kwargs["style"], kwargs["net"] and kwargs["net"].name))
+        return think(self, state, *args, **kwargs)
+
+    monkeypatch.setattr(fts.Core, "think", watched)
+    service.changes |= {"whole_turn_style": style, "whole_turn_net": network}
+    reply = service(with_points(start(board)))
+    assert used == [(style, network)]
+    assert (reply["ai_type"], reply["use_neural_net"], reply["model_id"]) == ("whole_turn", True, network)
+
+
+def test_a_game_without_points_does_not_use_the_network(service, core, network):
+    service.changes |= {"whole_turn_style": "gumbel", "whole_turn_net": network}
+    reply = service(start(BoardType.SQUARE8))
+    assert (reply["ai_type"], reply["use_neural_net"], reply["model_id"]) == ("whole_turn", False, None)
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_without_its_network_the_level_plays_as_before(service, core, network, tmp_path, broken):
+    if broken:
+        (tmp_path / "other.bin").write_bytes(b"not a network")
+    service.changes |= {"whole_turn_net": "other.bin"}
+    state = with_points(start(BoardType.SQUARE8))
+    assert same(service(state), own_move(service, state))
 
 
 def own_move(service, state):
