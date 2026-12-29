@@ -1139,6 +1139,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         viewModel={victoryViewModel}
         gameEndExplanation={gameEndExplanation}
         key={routeGameId}
+        reviewPosition={gameState}
         onReview={
           // The result can arrive first. A retained live board cannot
           // verify the last move or the final position of this recording.

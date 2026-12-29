@@ -12,6 +12,7 @@ import {
   fingerprintGameState,
   summarizeBoard,
 } from '../../shared/engine/core';
+import { sameBoardPoints, samePlaybackOwners } from '../utils/boardScores';
 import { moveMatchKey } from '../../shared/engine/serviceMove';
 import { getEffectiveRingsPerPlayer } from '../../shared/engine/rulesConfig';
 import { LPS_DEFAULT_REQUIRED_ROUNDS } from '../../shared/engine/lpsTracking';
@@ -58,6 +59,13 @@ export function canOfferReview(
   return external && !recordsDepartures(game);
 }
 
+// Only a human clock can end a game without a departure action.
+// In older multiplayer games the order of the remaining seats also matters.
+function clockWinner(game: GameState): number | undefined {
+  const owner = game.players.find((p) => p.playerNumber === game.currentPlayer);
+  return owner?.type === 'human' ? winnerAfterDeparture(game, game.currentPlayer) : undefined;
+}
+
 // With recorded departures the last action already describes the clock and
 // the turn may have advanced. Otherwise the human to move ran out of time.
 export function reviewClock(
@@ -66,12 +74,7 @@ export function reviewClock(
 ): GameReview['clockEnding'] {
   if (recordsDepartures(game)) return undefined;
   const expiredSeat = game.currentPlayer;
-  if (
-    game.players.find((p) => p.playerNumber === expiredSeat)?.type !== 'human' ||
-    winner === undefined ||
-    winner !== game.winner ||
-    winner !== winnerAfterDeparture(game, expiredSeat)
-  ) {
+  if (winner === undefined || winner !== game.winner || winner !== clockWinner(game)) {
     throw new Error('The recorded clock differs from the game result.');
   }
   return { expiredSeat, winner };
@@ -210,6 +213,49 @@ function sameBoard(a: BoardState, b: BoardState): boolean {
   return true;
 }
 
+function sameAction(a: Move, b: Move): boolean {
+  return (
+    !!a &&
+    !!b &&
+    a.moveNumber === b.moveNumber &&
+    a.type === b.type &&
+    moveMatchKey(a) === moveMatchKey(b)
+  );
+}
+
+// A room refresh replaces objects even when only timestamps or server IDs
+// change. Preserve the scrubber unless the recording itself needs rechecking.
+export function sameReviewPosition(
+  a?: GameState,
+  b?: GameState,
+  reason?: GameResult['reason']
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.id !== b.id || a.currentPlayer !== b.currentPlayer) return false;
+  try {
+    if (
+      a.moveHistory.length !== b.moveHistory.length ||
+      !sameReplayRules(a, b) ||
+      !sameBoard(a.board, b.board) ||
+      !samePlaybackOwners(a, b) ||
+      !sameBoardPoints(a, b)
+    )
+      return false;
+    // A completed game may be labelled finished after a refresh. An
+    // abandonment cannot confirm the same clock or opening resignation.
+    if ((a.gameStatus === 'abandoned') !== (b.gameStatus === 'abandoned')) return false;
+    if (reason === 'timeout' && !recordsDepartures(a) && clockWinner(a) !== clockWinner(b))
+      return false;
+    for (let i = a.moveHistory.length - 1; i >= 0; i--) {
+      if (!sameAction(a.moveHistory[i], b.moveHistory[i])) return false;
+    }
+    return true;
+  } catch {
+    // An incomplete correction cannot confirm an older recording.
+    return false;
+  }
+}
+
 function checkRecordedAction(game: GameState, move: Move, index: number, prefix = 0): void {
   const entry = game.history[index - prefix];
   if (
@@ -300,12 +346,7 @@ export async function loadOnlineReview(
     throw new Error('The recorded history length differs from this game.');
   for (const [index, live] of game.moveHistory.entries()) {
     const saved = movesForDisplay[index];
-    if (
-      !live ||
-      live.moveNumber !== saved.moveNumber ||
-      live.type !== saved.type ||
-      moveMatchKey(live) !== moveMatchKey(saved)
-    ) {
+    if (!sameAction(live, saved)) {
       throw new Error(`Cannot replay move ${index + 1}. The recorded actions disagree.`);
     }
   }
@@ -327,6 +368,18 @@ export async function loadOnlineReview(
   if (!sameBoard(game.board, final.board)) {
     throw new Error('The recorded moves do not reproduce the final board.');
   }
+  // Apply the same seat and marker checks on retry as on a room update.
+  // An unchanged stack layout alone cannot confirm the recorded score.
+  if (!samePlaybackOwners(final, game)) {
+    throw new Error('The recorded ring credits or markers differ from the game.');
+  }
+  if (
+    usesMultiplierScoring(game) !== usesMultiplierScoring(final) ||
+    (usesMultiplierScoring(game) && pointsTarget(game) !== pointsTarget(final))
+  ) {
+    throw new Error('The recorded scoring rules differ from the game.');
+  }
+  if (!sameBoardPoints(final, game)) throw new Error('The recorded points differ from the game.');
   let clockEnding: GameReview['clockEnding'];
   let resignationWinner: number | undefined;
   if (

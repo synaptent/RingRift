@@ -95,6 +95,77 @@ describe('GameHistoryPanel', () => {
       return { state, placed, load: (signal?: AbortSignal) => loadOnlineReview(state, signal) };
     }
 
+    it('refuses an old ring score on retry even if the winner and all stacks still match', async () => {
+      const { state, load } = await fixture();
+      const seats = [...state.players];
+      state.players.reverse();
+      await expect(load()).resolves.toMatchObject({ resignationWinner: 1 });
+      seats[1].eliminatedRings = 1;
+      await expect(load()).rejects.toThrow(/recorded ring credits or markers/i);
+      seats[1].eliminatedRings = 0;
+      await expect(load()).resolves.toMatchObject({ resignationWinner: 1 });
+    });
+
+    it('distinguishes a corrected marker from a recorded regular marker on the same cell', async () => {
+      const { state, placed, load } = await fixture();
+      const { addStack, addMarker, pos } = await import('../../utils/fixtures');
+      const moved = {
+        ...placed,
+        id: 'second',
+        moveNumber: 2,
+        type: 'move_stack' as const,
+        from: placed.to,
+        to: pos(4, 3),
+      };
+      state.board.stacks.clear();
+      addStack(state.board, moved.to, 1, 1);
+      addMarker(state.board, placed.to, 1);
+      state.moveHistory = [placed, moved];
+      mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 2 }));
+      mockGetGameHistory.mockResolvedValue({
+        gameId: state.id,
+        moves: [
+          createMove(),
+          createMove({
+            moveNumber: 2,
+            moveType: moved.type,
+            moveData: { type: moved.type, player: 1, from: moved.from, to: moved.to },
+          }),
+        ],
+        totalMoves: 2,
+        result: { winner: 1, reason: 'resignation' },
+      });
+      await expect(load()).resolves.toMatchObject({ resignationWinner: 1 });
+      addMarker(state.board, placed.to, 1, 'collapsed');
+      await expect(load()).rejects.toThrow(/recorded ring credits or markers/i);
+    });
+
+    it('rejects a matching board recorded with different scoring rules', async () => {
+      const { state, load } = await fixture();
+      Object.assign(state, {
+        rulesOptions: { scoring: 'multiplier', pointsTarget: 36 },
+        turnPoints: { points: [0, 0], ringsAtTurnStart: 0 },
+      });
+      await expect(load()).rejects.toThrow(/recorded scoring/i);
+    });
+
+    it('rejects a corrected points total without discarding a verified zero', async () => {
+      const { state, load } = await fixture();
+      const rulesOptions = { scoring: 'multiplier' as const, pointsTarget: 36 };
+      state.rulesOptions = rulesOptions;
+      state.turnPoints = { points: [0, 0], ringsAtTurnStart: 0 };
+      mockGetGameHistory.mockResolvedValue({
+        gameId: state.id,
+        moves: [createMove()],
+        totalMoves: 1,
+        result: { winner: 1, reason: 'resignation' },
+        rulesOptions,
+      });
+      await expect(load()).resolves.toMatchObject({ moves: [expect.anything()] });
+      state.turnPoints.points[0] = 5;
+      await expect(load()).rejects.toThrow(/recorded points/i);
+    });
+
     it.each(['active', 'missing', 'unknown'])(
       'rejects %s status even when the moves reproduce the resignation board',
       async (status) => {

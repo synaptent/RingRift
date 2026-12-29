@@ -151,7 +151,8 @@ export function GameReviewDialog({
   offline = false,
   nameOf,
 }: {
-  load: GameReviewLoader;
+  /** A corrected result invalidates the old recording until the reader retries. */
+  load: GameReviewLoader | null;
   onBack: () => void;
   /** Let the result screen supply the latest board for this attempt. */
   onRetry?: () => void;
@@ -175,6 +176,10 @@ export function GameReviewDialog({
   const [downloadFailed, setDownloadFailed] = useState(false);
   const header = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
+    if (!load) {
+      setResponse(null);
+      return;
+    }
     let current = true;
     const controller = new AbortController();
     const request = { load, offline, attempt };
@@ -192,7 +197,7 @@ export function GameReviewDialog({
 
     async function checkRecording() {
       try {
-        const value = await load(controller.signal);
+        const value = await request.load(controller.signal);
         if (current) setResponse({ ...request, review: value });
       } catch (reason) {
         if (!current) return;
@@ -240,8 +245,9 @@ export function GameReviewDialog({
   const decisionHighlights = markStep(last);
   const alternative = useMemo(() => (review ? skippedJump(review, step) : ''), [review, step]);
   const ending = review ? describeEnding(review, step) : '';
-  const issue =
-    error || (review && !board ? 'There is no picture of the board for this move.' : '');
+  const issue = !load
+    ? 'The game result changed. Try again to review the updated game.'
+    : error || (review && !board ? 'There is no picture of the board for this move.' : '');
   const joinedEdges = hasJoinedEdges(
     (review?.stateAt?.(review.moves.length) ?? review?.stateAt?.(0))?.rulesOptions
   );
