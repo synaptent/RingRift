@@ -358,9 +358,12 @@ export function GameProvider({
   const isAsked = pendingChoice !== null && !choiceUnavailable;
   useEffect(() => {
     if (!sentFrom || isAsked) return;
-    const timer = setTimeout(() => setSentFrom(null), MOVE_CONFIRMATION_MS);
+    const timer = setTimeout(() => {
+      cancelMove('failed');
+      setSentFrom(null);
+    }, MOVE_CONFIRMATION_MS);
     return () => clearTimeout(timer);
-  }, [sentFrom, isAsked]);
+  }, [sentFrom, isAsked, cancelMove]);
   useEffect(() => {
     if (!choiceUnavailable) return;
     const id = 'incomplete-choice';
