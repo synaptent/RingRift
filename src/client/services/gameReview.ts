@@ -1,3 +1,4 @@
+import type { GameRecord } from '../../shared/types/gameRecord';
 import {
   BOARD_CONFIGS,
   type BoardState,
@@ -28,6 +29,7 @@ import { playsOnAfterDeparture, recordsDepartures } from '../../shared/engine/de
 import type { NotationSource } from '../../shared/engine/gameNotation';
 import {
   replaySandboxActions,
+  reconstructStateAtMove,
   reconstructStateAtMoveWithOptions,
 } from '../../shared/engine/replayHelpers';
 import { gameApi } from './api';
@@ -252,6 +254,40 @@ function forcedPaymentKey(move: Move): string {
   ]);
 }
 
+// A server correction can keep the same count and IDs. Compare the full
+// set of choices once per final snapshot, excluding clocks and transport data.
+export function reviewActionRevision(moves: readonly Move[]): string | null {
+  try {
+    return JSON.stringify(
+      moves.map((move) => [
+        move.moveNumber,
+        move.type,
+        moveMatchKey(move),
+        move.type === 'forced_elimination' ? forcedPaymentKey(move) : undefined,
+      ])
+    );
+  } catch {
+    // An incomplete correction invalidates the replay without breaking the room.
+    return null;
+  }
+}
+
+export function checkReviewActions(
+  roomMoves: readonly Move[],
+  movesForDisplay: readonly Move[]
+): void {
+  // A resignation can leave the same board after different actions. When
+  // the host supplied a timeline, check it as well as the final position.
+  if (roomMoves.length && roomMoves.length !== movesForDisplay.length)
+    throw new Error('The recorded history length differs from this game.');
+  for (const [index, live] of roomMoves.entries()) {
+    const saved = movesForDisplay[index];
+    if (!sameAction(live, saved)) {
+      throw new Error(`Cannot replay move ${index + 1}. The recorded actions disagree.`);
+    }
+  }
+}
+
 // A room refresh replaces objects even when only timestamps or server IDs
 // change. Preserve the scrubber unless the recording itself needs rechecking.
 export function sameReviewPosition(
@@ -313,6 +349,26 @@ function checkForcedPayment(
       );
     }
   }
+}
+
+// A legacy recording can omit a cap cost. Check the room's copy against
+// the pre-move board in the same pass that builds the final position.
+export function reconstructReviewPosition(
+  record: GameRecord,
+  index: number,
+  roomMoves?: readonly Move[]
+): GameState {
+  if (!roomMoves?.some((move) => move.type === 'forced_elimination'))
+    return reconstructStateAtMove(record, index);
+
+  return reconstructStateAtMoveWithOptions(record, index, {
+    skipAutoLineProcessing: true,
+    skipSingleTerritoryAutoProcess: true,
+    onBeforeMove: (state, i) => {
+      const live = roomMoves[i];
+      if (live?.type === 'forced_elimination') checkForcedPayment(state, i, live);
+    },
+  });
 }
 
 function checkRecordedAction(game: GameState, move: Move, index: number, prefix = 0): void {
@@ -434,16 +490,7 @@ export async function loadOnlineReview(
     throw new Error('The recorded ending differs from the game result.');
   }
 
-  // A resignation can leave the same board after different actions. When
-  // the host supplied a timeline, check it as well as the final position.
-  if (game.moveHistory.length && game.moveHistory.length !== movesForDisplay.length)
-    throw new Error('The recorded history length differs from this game.');
-  for (const [index, live] of game.moveHistory.entries()) {
-    const saved = movesForDisplay[index];
-    if (!sameAction(live, saved)) {
-      throw new Error(`Cannot replay move ${index + 1}. The recorded actions disagree.`);
-    }
-  }
+  checkReviewActions(game.moveHistory, movesForDisplay);
 
   const boards: BoardState[] = [];
   const states: GameState[] = [];

@@ -1,3 +1,7 @@
+import React from 'react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { GameHistoryPanel } from '../../../src/client/components/GameHistoryPanel';
+
 import { gameApi, type GameHistoryResponse } from '../../../src/client/services/api';
 import { loadOnlineReview, sameReviewPosition } from '../../../src/client/services/gameReview';
 import { reconstructStateAtMove } from '../../../src/shared/engine/replayHelpers';
@@ -79,7 +83,7 @@ it.each([
   }
 );
 
-it('checks the room payment even if the stored move omitted its cost', async () => {
+function omitRecordedCost() {
   const moves = history.moves.map((row) => {
     if (row.moveNumber !== 131) return row;
     const moveData = { ...row.moveData };
@@ -87,11 +91,45 @@ it('checks the room payment even if the stored move omitted its cost', async () 
     return { ...row, moveData };
   });
   jest.mocked(gameApi.getGameHistory).mockResolvedValue({ ...history, moves });
+}
+
+it('checks the room payment even if the stored move omitted its cost', async () => {
+  omitRecordedCost();
   const next = corrected((m) => {
     m.eliminatedRings = [{ player: 2, count: 1 }];
   });
   await expect(loadOnlineReview(next)).rejects.toThrow(/move 131/i);
   expect((await loadOnlineReview(game)).moves).toHaveLength(164);
+});
+
+it('rechecks a corrected payment in the sidebar when the saved cap was omitted', async () => {
+  omitRecordedCost();
+  const panel = (room: GameState) =>
+    React.createElement(GameHistoryPanel, {
+      gameId: room.id,
+      roomStatus: room.gameStatus,
+      roomMoves: room.moveHistory,
+    });
+  const open = async () => {
+    const button = await screen.findByTestId('open-replay-button');
+    await act(async () => {
+      fireEvent.click(button);
+    });
+  };
+  const view = render(panel(game));
+  await open();
+  expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
+  const wrong = corrected((m) => {
+    m.eliminatedRings = [{ player: 2, count: 1 }];
+  });
+  await act(async () => view.rerender(panel(wrong)));
+  expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+  await open();
+  expect(screen.getByText(/move 131.*forced elimination/i)).toBeVisible();
+  expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+  await act(async () => view.rerender(panel(game)));
+  await open();
+  expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
 });
 
 it('accepts a verified cost, a legacy omission and new timestamps', async () => {

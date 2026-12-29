@@ -1574,6 +1574,98 @@ describe('GameHistoryPanel', () => {
           return view;
         }
 
+        describe('corrected room actions', () => {
+          const reland = (game: ReturnType<typeof room>) => ({
+            ...game,
+            moveHistory: game.moveHistory.map((move, i) =>
+              i === 0 ? { ...move, to: { x: 4, y: 3 } } : move
+            ),
+          });
+
+          it('retires the old board when the same move ID gets a new landing', async () => {
+            const game = room();
+            mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 1 }));
+            const view = await showHistory(game);
+            await playAfterLoad();
+            view.rerender(
+              panel({
+                ...game,
+                moveHistory: game.moveHistory.map((move) => ({
+                  ...move,
+                  thinkTime: 50,
+                  timestamp: new Date(),
+                  placementCount: 1,
+                })),
+              })
+            );
+            expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
+            expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+
+            const pending = deferred<GameHistoryResponse>();
+            mockGetGameHistory.mockReturnValueOnce(pending.promise);
+            view.rerender(panel(reland(game)));
+            expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+            expect(screen.queryByTestId('open-replay-button')).toBeNull();
+            await act(async () => pending.resolve(timeline(4)));
+            await playAfterLoad();
+            expect(mockGetGameDetails).toHaveBeenCalledTimes(2);
+          });
+
+          it('rejects a fresh recording with the old landing until the list catches up', async () => {
+            mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 1 }));
+            await showHistory(reland(room()));
+            await play();
+            expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+            expect(screen.getByText(/recorded actions disagree/i)).toBeVisible();
+            mockGetGameHistory.mockResolvedValueOnce(timeline(4));
+            await click(screen.getByRole('button', { name: 'Reload history' }));
+            await playAfterLoad();
+            expect(mockGetGameHistory).toHaveBeenCalledTimes(2);
+          });
+
+          it.each(['earlier landing', 'placement count', 'forced payment'] as const)(
+            'drops a late response when the %s changes under an unchanged final move ID',
+            async (change) => {
+              const game = room();
+              if (change === 'forced payment') {
+                game.moveHistory[0] = {
+                  ...game.moveHistory[0],
+                  type: 'forced_elimination',
+                  eliminatedRings: [{ player: 1, count: 2 }],
+                };
+              }
+              game.moveHistory.push({
+                ...createTestMove(1, { id: 'unchanged', moveNumber: 2 }),
+                type: 'no_movement_action',
+              });
+              const pending = deferred<GameHistoryResponse>();
+              mockGetGameHistory.mockReturnValueOnce(pending.promise);
+              const view = render(panel(game));
+              await toggle();
+              const signal = mockGetGameHistory.mock.calls[0][1];
+              const corrected =
+                change === 'earlier landing'
+                  ? reland(game)
+                  : {
+                      ...game,
+                      moveHistory: game.moveHistory.map((move, i) =>
+                        i !== 0
+                          ? move
+                          : change === 'placement count'
+                            ? { ...move, placementCount: 2 }
+                            : { ...move, eliminatedRings: [{ player: 1, count: 1 }] }
+                      ),
+                    };
+              mockGetGameHistory.mockResolvedValueOnce(history('Updated player'));
+              await act(async () => view.rerender(panel(corrected)));
+              expect(signal?.aborted).toBe(true);
+              await act(async () => pending.resolve(history('Earlier player')));
+              expect(screen.getByText('Updated player')).toBeVisible();
+              expect(screen.queryByText('Earlier player')).toBeNull();
+            }
+          );
+        });
+
         describe('final room move count', () => {
           const secondMove = {
             ...createTestMove(1, { moveNumber: 2, from: { x: 3, y: 3 }, to: { x: 3, y: 4 } }),
