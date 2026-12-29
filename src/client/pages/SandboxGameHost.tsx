@@ -807,7 +807,6 @@ export const SandboxGameHost: React.FC = () => {
 
   const handleResetScenario = useCallback(() => {
     const scenario = originalScenarioRef.current;
-    // Repeat the full load so recordings replay from the start.
     if (scenario) handleLoadScenario(scenario);
   }, [handleLoadScenario, originalScenarioRef]);
 
@@ -2729,6 +2728,7 @@ export const SandboxGameHost: React.FC = () => {
             size="sm"
             className="min-h-11! shrink-0 whitespace-nowrap max-sm:px-2.5"
             disabled={!!launchStage}
+            ref={setup.boardReset}
             onClick={handleResetScenario}
           >
             Reset
