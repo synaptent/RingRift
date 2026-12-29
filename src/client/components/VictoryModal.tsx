@@ -365,7 +365,10 @@ export function RematchNotice({
 }) {
   const deadline = Date.parse(offer.expiresAt);
   const seconds = useCountdown(deadline);
-  if (!seconds) return null;
+  // Removing the focused button sends keyboard users back to the start
+  // of the page. Keep it inert until they move on.
+  const [focused, setFocused] = useState(false);
+  if (!seconds && !focused) return null;
 
   return (
     <StatusBanner
@@ -373,15 +376,24 @@ export function RematchNotice({
         <Button
           type="button"
           size="sm"
-          className="min-h-11"
+          className="min-h-11 aria-disabled:cursor-not-allowed"
+          aria-disabled={!seconds}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
           onClick={() => {
-            if (Date.now() < deadline) onReview();
+            if (seconds && Date.now() < deadline) onReview();
           }}
         >
-          Review rematch
-          <span aria-hidden="true" className="ml-2 tabular-nums">
-            {seconds}s
-          </span>
+          {seconds ? (
+            <>
+              Review rematch
+              <span aria-hidden="true" className="ml-2 tabular-nums">
+                {seconds}s
+              </span>
+            </>
+          ) : (
+            'Invitation expired'
+          )}
         </Button>
       }
     >

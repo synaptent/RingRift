@@ -1161,9 +1161,11 @@ describe('BackendGameHost (React host behaviour)', () => {
       expect(lobby).toHaveFocus();
       const review = screen.getByRole('button', { name: 'Review rematch' });
       expect(review.querySelector('[aria-hidden="true"]')).toHaveTextContent(/\d+s/);
-      review.focus();
+      act(() => review.focus());
       await user.keyboard('{Enter}');
       expect(screen.getByRole('dialog')).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Accept' })).not.toHaveFocus();
+      expect(screen.getByRole('button', { name: 'Decline' })).not.toHaveFocus();
       expect(screen.getByRole('button', { name: 'Decline' })).toBeVisible();
       expect(screen.queryByRole('button', { name: 'Review rematch' })).toBeNull();
       expect(mockAcceptRematch).not.toHaveBeenCalled();
@@ -1184,6 +1186,33 @@ describe('BackendGameHost (React host behaviour)', () => {
       expect(screen.queryByRole('button', { name: 'Review rematch' })).not.toBeInTheDocument();
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
+    it('keeps a keyboard user in place when the invitation expires, only until they move on', () => {
+      jest.useFakeTimers();
+      try {
+        finished(true);
+        offer();
+        const view = render(<BackendGameHost gameId="game-123" />);
+        fireEvent.click(screen.getByText('See the board'));
+        const review = screen.getByRole('button', { name: 'Review rematch' });
+        act(() => review.focus());
+        act(() => {
+          jest.advanceTimersByTime(60000);
+        });
+        expect(review).toHaveFocus();
+        expect(review).toHaveAccessibleName('Invitation expired');
+        expect(review).toHaveAttribute('aria-disabled', 'true');
+        fireEvent.click(review);
+        expect(screen.queryByRole('dialog')).toBeNull();
+        const lobby = screen.getByRole('button', { name: 'Back to lobby' });
+        act(() => lobby.focus());
+        expect(lobby).toHaveFocus();
+        expect(review).not.toBeInTheDocument();
+        view.unmount();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it('retires the board invitation at its original deadline, even after another look', () => {
       jest.useFakeTimers();
       try {
