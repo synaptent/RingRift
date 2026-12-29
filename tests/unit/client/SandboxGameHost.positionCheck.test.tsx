@@ -415,3 +415,52 @@ it('a recording timer and an unavailable step leave a newer position check alone
     jest.useRealTimers();
   }
 });
+
+it.each(['move', 'extra ring', 'no change', 'late error'])(
+  'keeps newer play during a recording download (%s)',
+  async (action) => {
+    const { pending, select, deliver, board, read, fail } = await recordingReady();
+    await select();
+    await pending.finish();
+    expect(pending.signal.aborted).toBe(true);
+    expect(read.mock.calls[0][1]?.aborted).toBe(false);
+    await act(async () => {
+      if (action === 'extra ring')
+        fireEvent.click(screen.getByRole('button', { name: '3', pressed: false }));
+      else if (action === 'no change') fireEvent.click(getSquareCell(1, 1));
+      else fireEvent.click(getSquareCell(3, 2));
+    });
+    if (action === 'extra ring')
+      expect(pending.engine().getGameState().moveHistory[0].placementCount).toBe(3);
+    else if (action !== 'no change')
+      expect(pending.engine().getGameState().board.stacks.get('3,2')?.rings).toEqual([1]);
+    // A rendered move cancels the network read even if the service never answers.
+    expect(read.mock.calls[0][1]?.aborted).toBe(action !== 'no change');
+    await act(async () => (action === 'late error' ? fail() : deliver()));
+    if (action === 'no change') {
+      expect(board()).toHaveAccessibleName(/^Hex 8/);
+      return;
+    }
+    expect(board()).toHaveAccessibleName(/^8x8/);
+    expect(screen.queryByText(/Outdated recording/)).not.toBeInTheDocument();
+    expect(read.mock.calls[0][1]?.aborted).toBe(true);
+    expect(pending.engine()).toBe(pending.original);
+    await select();
+    expect(board()).toHaveAccessibleName(/^Hex 8/);
+  }
+);
+
+it('keeps a move made before the host rerenders during a recording download', async () => {
+  const { pending, select, deliver, board, read } = await recordingReady();
+  await select();
+  await pending.finish();
+  await act(async () => {
+    await pending.original.handleHumanCellClick({ x: 3, y: 2 });
+    expect(pending.engine().getGameState().board.stacks.get('3,2')?.rings).toEqual([1]);
+    expect(read.mock.calls[0][1]?.aborted).toBe(false);
+    deliver();
+  });
+  expect(board()).toHaveAccessibleName(/^8x8/);
+  expect(read.mock.calls[0][1]?.aborted).toBe(true);
+  expect(pending.engine()).toBe(pending.original);
+});

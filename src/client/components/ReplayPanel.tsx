@@ -16,6 +16,7 @@ import {
   preventHeldEnter,
   shouldHandlePlaybackKey,
 } from '../utils/playbackShortcuts';
+import { activeHumanGame, playedSince } from '../utils/playedSince';
 import { schedulePlaybackStep } from '../utils/playbackTimer';
 import {
   positionToString,
@@ -68,7 +69,9 @@ export interface ReplayPanelProps {
   /** The sandbox can also end replay after a successful fork or scenario load. */
   hostInReplayMode?: boolean;
   /** Stable identity of the live sandbox, even when a scenario reuses a game ID. */
-  hostSession?: object | null;
+  hostSession?: { getGameState(): GameState } | null;
+  /** The live position, even when the board is showing a history frame. */
+  hostGame?: GameState | null;
   /** A local history seek, including returning to live, supersedes a pending replay. */
   hostHistoryIndex?: number | undefined;
   /** Callback when forking from current position */
@@ -407,6 +410,7 @@ function AccountReplayPanel({
   onReplayModeChange,
   hostInReplayMode,
   hostSession,
+  hostGame,
   hostHistoryIndex,
   onForkFromPosition,
   onAnimationChange,
@@ -486,9 +490,11 @@ function AccountReplayPanel({
 
   // Keep the selected row through playback. A page can finish after the
   // recording opens, even before React commits the first board.
-  const activeReplay = useRef<{ request: AbortController | null; selected: GameSummary } | null>(
-    null
-  );
+  const activeReplay = useRef<{
+    request: AbortController | null;
+    selected: GameSummary;
+    before?: GameState | null;
+  } | null>(null);
   const clearActiveReplay = useCallback(() => {
     const active = activeReplay.current;
     activeReplay.current = null;
@@ -978,7 +984,8 @@ function AccountReplayPanel({
 
       clearActiveReplay();
       const request = new AbortController();
-      activeReplay.current = { request, selected };
+      const before = activeHumanGame(hostGame);
+      activeReplay.current = { request, selected, before };
       let opened = false;
       setIsLoadingReplay(true);
       setReplayError(null);
@@ -987,7 +994,11 @@ function AccountReplayPanel({
       // unmounted us yet. Neither a late recording nor an error owns the board.
       const stillSelected = () => {
         if (request !== activeReplay.current?.request) return false;
-        if (contentRef.current?.closest('details')?.open === false) {
+        // The engine can accept a move before the host has rendered it.
+        if (
+          contentRef.current?.closest('details')?.open === false ||
+          (before && hostSession && playedSince(before, hostSession.getGameState()))
+        ) {
           cancelReplayLoad();
           return false;
         }
@@ -1084,6 +1095,8 @@ function AccountReplayPanel({
       }
     },
     [
+      hostSession,
+      hostGame,
       cancelReplayLoad,
       clearPlaybackTimer,
       finishReplayLoad,
@@ -1094,6 +1107,12 @@ function AccountReplayPanel({
       onStateChange,
     ]
   );
+
+  // A player who continued the game should not have to wait for the old download.
+  useLayoutEffect(() => {
+    const before = activeReplay.current?.before;
+    if (before && hostGame && playedSince(before, hostGame)) cancelReplayLoad();
+  }, [hostGame, cancelReplayLoad]);
 
   // Retire the pending request when the player changes boards or seeks locally.
   // They can still open a new recording from the same history position.

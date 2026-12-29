@@ -487,6 +487,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
         onReplayModeChange={onReplayModeChange}
         hostInReplayMode={isInReplayMode}
         hostSession={sandboxEngine}
+        hostGame={gameState}
         hostHistoryIndex={isViewingHistory ? historyViewIndex : undefined}
         onForkFromPosition={onForkFromReplay}
         onAnimationChange={onReplayAnimationChange}
