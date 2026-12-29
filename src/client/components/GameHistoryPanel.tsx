@@ -11,6 +11,8 @@ import {
 import { z } from 'zod';
 import {
   checkReviewRounds,
+  reviewOpening,
+  reviewRounds,
   isTerminalReplayStatus,
   readWithDeadline,
   replayReadMessage,
@@ -32,7 +34,13 @@ import {
 } from '../services/gameReview';
 import { adaptHistoryToGameRecord } from '../services/ReplayService';
 import type { GameRecord } from '../../shared/types/gameRecord';
-import { BOARD_CONFIGS, type BoardType, type GameStatus, type Move } from '../../shared/types/game';
+import {
+  BOARD_CONFIGS,
+  type BoardType,
+  type GameState,
+  type GameStatus,
+  type Move,
+} from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
 import { hasBoardCoordinates, isValidPosition } from '../../shared/engine/validators/utils';
 import { formatMoveTypeLabel, positionlessMoveLabel } from '../utils/moveTypeLabels';
@@ -50,8 +58,8 @@ export interface GameHistoryPanelProps {
   historyRevision?: string;
   /** A rejoined final board can have neither an announcement nor a winner. */
   roomStatus?: GameStatus;
-  /** Effective last-player-standing target. Null means inconsistent room rules. */
-  roomRounds?: number | null;
+  /** Omitted for a standalone history without a live room to compare. */
+  roomRules?: Pick<GameState, 'boardType' | 'rulesOptions' | 'lpsRoundsRequired'>;
   /** Final snapshots may omit the timeline. When supplied, its actions must agree. */
   roomMoves?: readonly Move[];
   /** An announcement may correct the last board without replacing it. */
@@ -381,7 +389,7 @@ export function GameHistoryPanel({
   boardType,
   historyRevision: revision,
   roomStatus,
-  roomRounds,
+  roomRules,
   roomMoves,
   roomReason,
   roomWinner,
@@ -391,6 +399,9 @@ export function GameHistoryPanel({
 }: GameHistoryPanelProps) {
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const [loading, setLoading] = useState(false);
+  const roomBoard = roomRules?.boardType;
+  const roomRounds = roomRules && reviewRounds(roomRules);
+  const opening = roomRules && reviewOpening(roomRules.boardType, roomRules.rulesOptions);
   const terminalRoom = roomStatus !== undefined && isTerminalReplayStatus(roomStatus);
   // As in loadOnlineReview, only a final board with a supplied timeline
   // can disprove a saved count. An announcement may precede that board.
@@ -400,8 +411,17 @@ export function GameHistoryPanel({
   // A recovered replay can change seats even when the saved JSON and
   // caller's move revision are identical. Retire its details as well.
   const historyRevision = useMemo(
-    () => ({ revision, roomStatus, roomRounds, actions, roomReason, roomWinner }),
-    [revision, roomStatus, roomRounds, actions, roomReason, roomWinner]
+    () => ({
+      revision,
+      roomStatus,
+      roomRounds,
+      roomBoard,
+      opening,
+      actions,
+      roomReason,
+      roomWinner,
+    }),
+    [revision, roomStatus, roomRounds, roomBoard, opening, actions, roomReason, roomWinner]
   );
   // A new turn or room renders before the previous request's effects are
   // cleaned up. Neither its recording nor its error belongs to that render.
@@ -518,6 +538,13 @@ export function GameHistoryPanel({
         if (saved && roomRounds !== undefined) {
           checkReviewRounds(roomRounds, data.rulesOptions?.lpsRoundsRequired);
         }
+        if (
+          saved &&
+          roomBoard !== undefined &&
+          (opening === null || opening !== reviewOpening(roomBoard, data.rulesOptions))
+        ) {
+          throw new Error('The recorded opening rules differ from this game.');
+        }
         if (saved && finalMoveCount !== undefined && data.totalMoves !== finalMoveCount) {
           throw new Error('This recording has a different number of moves than the finished game.');
         }
@@ -572,6 +599,8 @@ export function GameHistoryPanel({
     reloadVersion,
     finalMoveCount,
     roomRounds,
+    roomBoard,
+    opening,
     roomReason,
     roomWinner,
   ]);

@@ -1,7 +1,7 @@
 import type { GameResult, GameState } from '../../../shared/types/game';
 import type { PositionEvaluationPayload } from '../../../shared/types/websocket';
 import type { EventLogViewModel } from '../../adapters/gameViewModels';
-import { liveHistoryRevision, reviewRounds } from '../../utils/replayRead';
+import { liveHistoryRevision } from '../../utils/replayRead';
 import { EvaluationPanel } from '../EvaluationPanel';
 import { GameEventLog } from '../GameEventLog';
 import { GameHistoryPanel } from '../GameHistoryPanel';
@@ -78,7 +78,7 @@ export function BackendGameTools({
           boardType={boardType}
           historyRevision={liveHistoryRevision(gameState, victoryState)}
           roomStatus={gameState.gameStatus}
-          roomRounds={reviewRounds(gameState)}
+          roomRules={gameState}
           roomMoves={gameState.moveHistory}
           roomReason={victoryState?.reason}
           roomWinner={victoryState ? (victoryState.winner ?? null) : gameState.winner}

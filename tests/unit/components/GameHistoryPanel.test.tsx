@@ -1574,6 +1574,91 @@ describe('GameHistoryPanel', () => {
           return view;
         }
 
+        describe('recorded opening rules', () => {
+          it.each([
+            { swapRuleEnabled: true },
+            { ringsPerPlayer: 24 },
+            { territoryClaim: 'keep-a-stack' },
+          ] as const)(
+            'rejects stale rules on rejoin and accepts %j on Retry',
+            async (rulesOptions) => {
+              const game = room();
+              mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 1 }));
+              const view = await showHistory(game);
+              await playAfterLoad();
+              mockGetGameHistory.mockResolvedValueOnce(timeline());
+              await act(async () => view.rerender(panel({ ...game, rulesOptions })));
+              expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+              expect(screen.queryByTestId('open-replay-button')).toBeNull();
+              expect(screen.getByText(/recorded opening rules differ/i)).toBeVisible();
+              expect(mockGetGameDetails).toHaveBeenCalledTimes(1);
+              mockGetGameHistory.mockResolvedValueOnce({ ...timeline(), rulesOptions });
+              await click(screen.getByRole('button', { name: 'Retry' }));
+              await playAfterLoad();
+              expect(mockGetGameDetails).toHaveBeenCalledTimes(2);
+            }
+          );
+
+          it('leaves an open replay alone when a rejoin makes legacy defaults explicit', async () => {
+            const game = room();
+            mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 1 }));
+            const view = await showHistory(game);
+            await playAfterLoad();
+            view.rerender(
+              panel({ ...game, rulesOptions: { ringsPerPlayer: 18, swapRuleEnabled: false } })
+            );
+            expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+            expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
+          });
+
+          it('refuses a recorded swap option even when the players never used it', async () => {
+            mockGetGameHistory.mockResolvedValueOnce({
+              ...timeline(),
+              rulesOptions: { swapRuleEnabled: true },
+            });
+            render(panel(room()));
+            await toggle();
+            expect(screen.queryByTestId('open-replay-button')).toBeNull();
+            expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible();
+          });
+
+          it('rejects an invalid opening without crashing the room or accepting two bad supplies', async () => {
+            const rulesOptions = { ringsPerPlayer: 0 };
+            mockGetGameHistory.mockResolvedValueOnce({ ...timeline(), rulesOptions });
+            render(panel({ ...room(), rulesOptions }));
+            await toggle();
+            expect(screen.getByText(/recorded opening rules differ/i)).toBeVisible();
+            expect(screen.queryByTestId('open-replay-button')).toBeNull();
+          });
+
+          it('accepts the default multiplier target but refuses the old game after a target correction', async () => {
+            const options = { scoring: 'multiplier' as const, ringsPerPlayer: 24 };
+            const game = { ...room(), rulesOptions: options };
+            const recording = { ...timeline(), rulesOptions: { ...options, pointsTarget: 36 } };
+            mockGetGameHistory.mockResolvedValue(recording);
+            const view = render(panel(game));
+            await toggle();
+            expect(screen.getByTestId('open-replay-button')).toBeVisible();
+            view.rerender(panel({ ...game, rulesOptions: recording.rulesOptions }));
+            expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+            await act(async () =>
+              view.rerender(panel({ ...game, rulesOptions: { ...options, pointsTarget: 48 } }))
+            );
+            expect(screen.queryByTestId('open-replay-button')).toBeNull();
+            expect(screen.getByText(/recorded opening rules differ/i)).toBeVisible();
+          });
+
+          it('keeps moves readable until a result arrives with the rule information', async () => {
+            const moves = timeline();
+            delete moves.result;
+            mockGetGameHistory.mockResolvedValueOnce(moves);
+            render(panel({ ...room(), rulesOptions: { ringsPerPlayer: 24 } }));
+            await toggle();
+            expect(screen.getByRole('button', { name: 'Reload history' })).toBeVisible();
+            expect(screen.queryByTestId('open-replay-button')).toBeNull();
+          });
+        });
+
         describe('sidebar round requirements', () => {
           const fiveRounds = { lpsRoundsRequired: 5 };
           const fiveRoundHistory = () => ({ ...timeline(), rulesOptions: fiveRounds });

@@ -102,20 +102,39 @@ it('checks the room payment even if the stored move omitted its cost', async () 
   expect((await loadOnlineReview(game)).moves).toHaveLength(164);
 });
 
+const panel = (room: GameState) =>
+  React.createElement(GameHistoryPanel, {
+    gameId: room.id,
+    roomStatus: room.gameStatus,
+    roomRules: room,
+    roomMoves: room.moveHistory,
+  });
+const open = async () => {
+  const button = await screen.findByTestId('open-replay-button');
+  await act(async () => {
+    fireEvent.click(button);
+  });
+};
+
+it('retires a saved swap when the same room is corrected to no swap', async () => {
+  expect(game.moveHistory.some((move) => move.type === 'swap_sides')).toBe(true);
+  const view = render(panel(game));
+  await open();
+  expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
+
+  const correctedRoom = { ...game, rulesOptions: { ...game.rulesOptions, swapRuleEnabled: false } };
+  await act(async () => view.rerender(panel(correctedRoom)));
+  expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+  expect(screen.queryByTestId('open-replay-button')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible();
+
+  await act(async () => view.rerender(panel(game)));
+  await open();
+  expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
+});
+
 it('rechecks a corrected payment in the sidebar when the saved cap was omitted', async () => {
   omitRecordedCost();
-  const panel = (room: GameState) =>
-    React.createElement(GameHistoryPanel, {
-      gameId: room.id,
-      roomStatus: room.gameStatus,
-      roomMoves: room.moveHistory,
-    });
-  const open = async () => {
-    const button = await screen.findByTestId('open-replay-button');
-    await act(async () => {
-      fireEvent.click(button);
-    });
-  };
   const view = render(panel(game));
   await open();
   expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
