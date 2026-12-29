@@ -23,6 +23,8 @@ import { addMarker, addStack, createTestMove } from '../../utils/fixtures';
 import type { GameState, Move, PlayerChoice } from '../../../src/shared/types/game';
 import * as picker from '../../../src/client/components/ScenarioPickerModal';
 import { serializeGameState } from '../../../src/shared/engine/contracts/serialization';
+import { fingerprintGameState } from '../../../src/shared/engine/core';
+import { serializeGameNotation } from '../../../src/shared/engine/gameNotation';
 
 let mockSignedIn = false;
 jest.mock('../../../src/client/contexts/AuthContext', () => ({
@@ -1324,6 +1326,96 @@ describe('sandbox choice lifetime across game boundaries', () => {
     });
     expect(game.state().sandboxEngine).toBeNull();
     expect(game.state().config).toEqual(prior);
+  });
+
+  function oneLanding(game: ReturnType<typeof setup>) {
+    const position = game.engine().getGameState();
+    position.currentPhase = 'movement';
+    position.players[0].ringsInHand--;
+    addStack(position.board, { x: 0, y: 0 }, 1);
+    for (const key of ['0,1', '1,1', '2,0']) position.board.collapsedSpaces.set(key, 2);
+    position.players[1].territorySpaces = 3;
+    return position;
+  }
+
+  async function waitForLanding() {
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(500);
+    });
+  }
+
+  it('leaves a single landing for the learner in a guided exercise', async () => {
+    const game = setup(2, true, 'Move the stack.');
+    jest.useFakeTimers();
+    try {
+      await game.restore(false, oneLanding(game));
+      expect(game.engine().getValidMoves(1)).toMatchObject([{ type: 'move_stack' }]);
+      await waitForLanding();
+      expect(game.engine().getGameState().moveHistory).toHaveLength(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('records the same lone landing as a press and lets Undo hold the position', async () => {
+    const game = setup(2, true);
+    const record = () => {
+      const state = game.engine().getGameState();
+      return {
+        notation: serializeGameNotation({
+          boardType: 'square8',
+          numPlayers: 2,
+          moves: state.moveHistory,
+        }),
+        board: fingerprintGameState(state),
+      };
+    };
+    jest.useFakeTimers();
+    try {
+      await game.restore(false, oneLanding(game));
+      expect(game.engine().getValidMoves(1)).toMatchObject([{ type: 'move_stack' }]);
+      await waitForLanding();
+      expect(game.engine().getGameState().moveHistory.map((m) => m.type)).toEqual([
+        'move_stack',
+        'no_line_action',
+        'no_territory_action',
+      ]);
+      const automatic = record();
+      fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+      await waitForLanding();
+      expect(game.engine().getGameState().moveHistory).toHaveLength(0);
+      for (const x of [0, 1]) {
+        await act(async () => {
+          fireEvent.click(getSquareCell(x, 0));
+        });
+      }
+      await waitForLanding();
+      expect(record()).toEqual(automatic);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('keeps the landing manual while a different ring count is possible', async () => {
+    const game = setup(2, true);
+    const position = game.engine().getGameState();
+    for (const key of ['0,1', '1,1', '3,0']) position.board.collapsedSpaces.set(key, 2);
+    position.players[1].territorySpaces = 3;
+    await game.restore(false, position);
+    jest.useFakeTimers();
+    try {
+      for (let count = 1; count <= 2; count++) {
+        await act(async () => {
+          fireEvent.click(getSquareCell(0, 0));
+        });
+      }
+      expect(game.engine().getPlacementChoice()?.counts).toEqual([1, 2]);
+      expect(game.engine().getValidMoves(1)).toMatchObject([{ type: 'move_stack' }]);
+      await waitForLanding();
+      expect(game.engine().getGameState().moveHistory).toMatchObject([{ type: 'place_ring' }]);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('finishes a saved blocked turn with the requested cap and an explicit history', async () => {
