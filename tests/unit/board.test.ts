@@ -3,9 +3,17 @@
  * Verifies test framework configuration is working correctly
  */
 
+import { hasBoardCoordinates, isValidPosition } from '../../src/shared/engine/validators/utils';
+import {
+  BOARD_CONFIGS as ENGINE_BOARDS,
+  type BoardType,
+  positionToString,
+} from '../../src/shared/types/game';
 import {
   createTestBoard,
   createTestPlayer,
+  getConfiguredTotalRingsInPlay,
+  getAllBoardPositions,
   createTestGameState,
   addStack,
   addMarker,
@@ -152,6 +160,39 @@ describe('Board Manipulation Helpers', () => {
 });
 
 describe('Board Configurations', () => {
+  it('uses 36 rings per player for configured square10 totals', () => {
+    expect(getConfiguredTotalRingsInPlay('square10', 3)).toBe(108);
+  });
+
+  it.each(Object.keys(ENGINE_BOARDS) as BoardType[])(
+    'enumerates each legal cell exactly once on %s',
+    (type) => {
+      const board = createTestGameState({ boardType: type }).board;
+      const positions = getAllBoardPositions(type, board.size);
+      expect(positions).toHaveLength(ENGINE_BOARDS[type].totalSpaces);
+      expect(new Set(positions.map(positionToString)).size).toBe(positions.length);
+      expect(
+        positions.every((p) => hasBoardCoordinates(p, type) && isValidPosition(p, type, board.size))
+      ).toBe(true);
+    }
+  );
+
+  it.each(Object.keys(ENGINE_BOARDS) as BoardType[])(
+    'matches engine dimensions and supply on %s',
+    (type) => {
+      const config = ENGINE_BOARDS[type];
+      expect(createTestBoard(type).size).toBe(config.size);
+      expect(getConfiguredTotalRingsInPlay(type, 2)).toBe(config.ringsPerPlayer * 2);
+      expect(BOARD_CONFIGS[type]).toMatchObject({
+        type,
+        size: config.size,
+        ringsPerPlayer: config.ringsPerPlayer,
+        minLineLength: 4,
+        adjacencyType: config.movementAdjacency,
+      });
+    }
+  );
+
   it('should provide correct configuration for square8', () => {
     const config = BOARD_CONFIGS.square8;
 
