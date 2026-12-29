@@ -72,12 +72,16 @@ function clockWinner(game: GameState): number | undefined {
 // the turn may have advanced. Otherwise the human to move ran out of time.
 export function reviewClock(
   game: GameState,
-  winner: number | undefined
+  winner: number | undefined,
+  replayedSeat = game.currentPlayer
 ): GameReview['clockEnding'] {
   if (recordsDepartures(game)) return undefined;
   const expiredSeat = game.currentPlayer;
   if (winner === undefined || winner !== game.winner || winner !== clockWinner(game)) {
     throw new Error('The recorded clock differs from the game result.');
+  }
+  if (expiredSeat !== replayedSeat) {
+    throw new Error('The recorded clock belongs to a different player.');
   }
   return { expiredSeat, winner };
 }
@@ -525,10 +529,7 @@ export async function loadOnlineReview(
     throw new Error('The recorded clock or resignation rules differ from the game.');
   }
   if (record.outcome === 'timeout') {
-    clockEnding = reviewClock(game, final.winner);
-    if (clockEnding && clockEnding.expiredSeat !== final.currentPlayer) {
-      throw new Error('The recorded clock belongs to a different player.');
-    }
+    clockEnding = reviewClock(game, final.winner, final.currentPlayer);
   } else if (record.outcome === 'resignation' && !recordsDepartures(final)) {
     resignationWinner = final.winner;
   }

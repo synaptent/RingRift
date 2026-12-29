@@ -105,9 +105,7 @@ it('checks the room payment even if the stored move omitted its cost', async () 
 const panel = (room: GameState) =>
   React.createElement(GameHistoryPanel, {
     gameId: room.id,
-    roomStatus: room.gameStatus,
-    roomRules: room,
-    roomMoves: room.moveHistory,
+    roomState: room,
   });
 const open = async () => {
   const button = await screen.findByTestId('open-replay-button');

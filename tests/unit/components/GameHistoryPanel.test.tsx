@@ -390,6 +390,10 @@ describe('GameHistoryPanel', () => {
       const review = await loadOnlineReview(game, undefined, 'timeout');
       expect(review.moves.map((move) => move.type)).toEqual(['timeout', 'timeout']);
       expect(review.clockEnding).toBeUndefined();
+      render(<GameHistoryPanel gameId={game.id} roomState={game} />);
+      fireEvent.click(await screen.findByTestId('open-replay-button'));
+      expect(await screen.findByLabelText('Move scrubber')).toBeEnabled();
+      expect(screen.getByText('Won by player 3')).toBeVisible();
       await expect(loadOnlineReview({ ...game, rulesOptions: {} })).rejects.toThrow(/clock/i);
     });
 
@@ -1573,6 +1577,108 @@ describe('GameHistoryPanel', () => {
           await screen.findByTestId('open-replay-button');
           return view;
         }
+
+        describe('room timeout', () => {
+          const timeoutRoom = () => ({ ...room(), currentPlayer: 1, winner: 2 });
+          const result = { ...ending, reason: 'timeout' as const, winner: 2 };
+          const save = () => {
+            mockGetGameHistory.mockResolvedValue({
+              ...timeline(),
+              result: { reason: 'timeout', winner: 2 },
+            });
+            mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 1 }));
+          };
+          it('withdraws a timeout when the corrected expired seat won, even on an earlier frame', async () => {
+            save();
+            const game = timeoutRoom();
+            const view = render(panel(game, result));
+            await toggle();
+            await playAfterLoad();
+            const slider = screen.getByLabelText('Move scrubber');
+            await act(async () => {
+              fireEvent.change(slider, { target: { value: '0' } });
+            });
+            expect(slider).toHaveValue('0');
+            const tick = {
+              ...game,
+              players: game.players.map((p) => ({ ...p, timeRemaining: 0 })),
+            };
+            view.rerender(panel(tick, result));
+            expect(screen.getByLabelText('Move scrubber')).toHaveValue('0');
+            view.rerender(panel({ ...tick, currentPlayer: 2 }, result));
+            expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+            expect(screen.queryByText('Won by player 2')).toBeNull();
+            expect(screen.getByText(/Replay unavailable.*timeout/i)).toBeVisible();
+            view.rerender(panel(game, result));
+            expect(screen.getByLabelText('Move scrubber')).toHaveValue('0');
+            expect(screen.getByText('Won by player 2')).toBeVisible();
+            expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+            expect(mockGetGameDetails).toHaveBeenCalledTimes(1);
+          });
+
+          it.each(['winner to move', 'computer', 'unfinished room'] as const)(
+            'blocks fresh playback with a conflicting %s',
+            async (conflict) => {
+              save();
+              const game = timeoutRoom();
+              if (conflict === 'winner to move') game.currentPlayer = 2;
+              if (conflict === 'computer') game.players[0].type = 'ai';
+              if (conflict === 'unfinished room') game.gameStatus = 'active';
+              render(panel(game, result));
+              await toggle();
+              await play();
+              expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+              expect(screen.queryByText('Won by player 2')).toBeNull();
+              expect(screen.getByText(/Replay unavailable.*timeout/i)).toBeVisible();
+            }
+          );
+
+          it('compares the expired seat even when the same legacy winner could follow either timeout', async () => {
+            save();
+            const { players } = createTestGameState({ numPlayers: 3 });
+            // With seat 2 first in roster order it is awarded the game if either 1 or 3 expires.
+            const game = {
+              ...timeoutRoom(),
+              players: [players[1], players[0], players[2]],
+              maxPlayers: 3,
+            };
+            mockGetGameDetails.mockResolvedValue(
+              createGameDetails({
+                maxPlayers: 3,
+                moveCount: 1,
+                players: players.map(({ id, username, playerNumber }) => ({
+                  id,
+                  username,
+                  playerNumber,
+                  rating: 1500,
+                })),
+              })
+            );
+            const view = render(panel(game, result));
+            await toggle();
+            await playAfterLoad();
+            view.rerender(panel({ ...game, currentPlayer: 3 }, result));
+            expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+            expect(screen.getByText(/Replay unavailable.*timeout/i)).toBeVisible();
+            expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+          });
+
+          it('checks the latest board if the expired seat changes during a details read', async () => {
+            save();
+            const game = timeoutRoom();
+            const pending = deferred<GameDetailsResponse>();
+            mockGetGameDetails.mockReturnValueOnce(pending.promise);
+            const view = render(panel(game, result));
+            await toggle();
+            await play();
+            view.rerender(panel({ ...game, currentPlayer: 2 }, result));
+            await act(async () => pending.resolve(createGameDetails({ moveCount: 1 })));
+            expect(screen.getByText(/Replay unavailable.*timeout/i)).toBeVisible();
+            expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+            view.rerender(panel(game, result));
+            expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
+          });
+        });
 
         describe('recorded player count', () => {
           // A hosted game with bots may list only the two human accounts in details.

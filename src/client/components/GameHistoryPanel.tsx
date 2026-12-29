@@ -34,13 +34,7 @@ import {
 } from '../services/gameReview';
 import { adaptHistoryToGameRecord } from '../services/ReplayService';
 import type { GameRecord } from '../../shared/types/gameRecord';
-import {
-  BOARD_CONFIGS,
-  type BoardType,
-  type GameState,
-  type GameStatus,
-  type Move,
-} from '../../shared/types/game';
+import { BOARD_CONFIGS, type BoardType, type GameState, type Move } from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
 import { hasBoardCoordinates, isValidPosition } from '../../shared/engine/validators/utils';
 import { formatMoveTypeLabel, positionlessMoveLabel } from '../utils/moveTypeLabels';
@@ -56,12 +50,8 @@ export interface GameHistoryPanelProps {
   boardType?: BoardType | undefined;
   /** Changes when a live move or the game result changes. */
   historyRevision?: string;
-  /** A rejoined final board can have neither an announcement nor a winner. */
-  roomStatus?: GameStatus;
-  /** Omitted for a standalone history without a live room to compare. */
-  roomRules?: Pick<GameState, 'boardType' | 'players' | 'rulesOptions' | 'lpsRoundsRequired'>;
-  /** Final snapshots may omit the timeline. When supplied, its actions must agree. */
-  roomMoves?: readonly Move[];
+  /** Compare hosted replays with the latest room, including the seat whose clock expired. */
+  roomState?: GameState;
   /** An announcement may correct the last board without replacing it. */
   roomReason?: NonNullable<GameHistoryResponse['result']>['reason'] | undefined;
   /** The final seat, null for a winnerless result, undefined when unknown. */
@@ -87,6 +77,18 @@ function endingCategory(reason: string) {
 // A held Enter must not start another read or toggle the replacement control.
 function preventHeldEnter(event: KeyboardEvent<HTMLButtonElement>) {
   if (event.key === 'Enter' && event.repeat) event.preventDefault();
+}
+
+// The clock can be corrected without changing a single move. Check the
+// room against the final frame even while the user is viewing an earlier one.
+function matchesRoomClock(room: GameState, final: GameState): boolean {
+  if (room.gameStatus !== 'completed' && room.gameStatus !== 'finished') return false;
+  try {
+    reviewClock(room, final.winner, final.currentPlayer);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function readReplayPosition(replayRecord: GameRecord, index: number, roomMoves?: readonly Move[]) {
@@ -388,9 +390,7 @@ export function GameHistoryPanel({
   gameId,
   boardType,
   historyRevision: revision,
-  roomStatus,
-  roomRules,
-  roomMoves,
+  roomState,
   roomReason,
   roomWinner,
   defaultCollapsed = false,
@@ -399,10 +399,12 @@ export function GameHistoryPanel({
 }: GameHistoryPanelProps) {
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const [loading, setLoading] = useState(false);
-  const roomBoard = roomRules?.boardType;
-  const roomPlayerCount = roomRules?.players.length;
-  const roomRounds = roomRules && reviewRounds(roomRules);
-  const opening = roomRules && reviewOpening(roomRules.boardType, roomRules.rulesOptions);
+  const roomStatus = roomState?.gameStatus;
+  const roomMoves = roomState?.moveHistory;
+  const roomBoard = roomState?.boardType;
+  const roomPlayerCount = roomState?.players.length;
+  const roomRounds = roomState && reviewRounds(roomState);
+  const opening = roomState && reviewOpening(roomState.boardType, roomState.rulesOptions);
   const terminalRoom = roomStatus !== undefined && isTerminalReplayStatus(roomStatus);
   // As in loadOnlineReview, only a final board with a supplied timeline
   // can disprove a saved count. An announcement may precede that board.
@@ -642,10 +644,18 @@ export function GameHistoryPanel({
     }
   }, [position]);
 
-  const replayGameState = position?.state;
+  const wrongClock =
+    replayRecord?.outcome === 'timeout' &&
+    roomState &&
+    finalPosition?.state &&
+    !matchesRoomClock(roomState, finalPosition.state);
+  const replayGameState = wrongClock ? undefined : position?.state;
+  const playbackError = wrongClock
+    ? 'The recorded timeout does not match this game.'
+    : position?.message;
   const failure = wrongBoard
     ? { message: 'The replay board does not match this game.', disputed: true }
-    : (metadataError ?? (position?.message ? { message: position.message, disputed: true } : null));
+    : (metadataError ?? (playbackError ? { message: playbackError, disputed: true } : null));
   const replayError = failure?.message;
   // Older histories can omit the seat. Only a replay that opens successfully
   // can recover it from the winning account, including after a swap.
