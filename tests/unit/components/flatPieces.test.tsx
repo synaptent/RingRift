@@ -5,13 +5,13 @@ import { signPath, ToySpace, ToyStack } from '../../../src/client/components/boa
 const draw = (piece: React.ReactElement) => render(<svg>{piece}</svg>).container;
 
 describe('Notebook pieces', () => {
-  it('shows every ring of a stack, from the top one outwards in', () => {
+  it('shows every ring of a stack, the lowest outermost', () => {
     const svg = draw(<FlatStack x={0} y={0} look="notebook" rings={[1, 2, 2]} showHeight />);
     const bands = [...svg.querySelectorAll('circle[fill="none"]')];
     expect(bands.map((band) => band.getAttribute('stroke'))).toEqual([
+      'var(--color-p2)',
+      'var(--color-p2)',
       'var(--color-p1)',
-      'var(--color-p2)',
-      'var(--color-p2)',
     ]);
     const radii = bands.map((band) => Number(band.getAttribute('r')));
     expect(radii).toEqual([...radii].sort((a, b) => b - a));
@@ -52,13 +52,13 @@ describe('Lattice pieces', () => {
     expect(field).toHaveAttribute('fill', 'var(--color-p2)');
   });
 
-  it('shows the rings of a stack from the top one outwards in, and its height', () => {
+  it('shows the rings of a stack, the lowest outermost, and its height', () => {
     const svg = draw(<FlatStack x={0} y={0} look="lattice" rings={[1, 2, 2]} showHeight />);
     const shades = [...svg.querySelectorAll('g > circle[stroke^="var(--color-p"]')];
     expect(shades.map((c) => c.getAttribute('stroke'))).toEqual([
+      'var(--color-p2)',
+      'var(--color-p2)',
       'var(--color-p1)',
-      'var(--color-p2)',
-      'var(--color-p2)',
     ]);
     expect(svg.querySelector('text')).toHaveTextContent('3');
   });

@@ -1,4 +1,4 @@
-import { BackgroundPicker, LookPicker } from '../components/LookPicker';
+import { BackgroundPicker, LookPicker, StackPicker } from '../components/LookPicker';
 import { SiteNav } from '../components/SiteNav';
 import { HeroBoardIllustration } from '../components/landing/HeroBoardIllustration';
 import { TurnSteps } from '../components/landing/TurnSteps';
@@ -54,7 +54,10 @@ export default function LandingPage() {
             legendClassName="mb-3 font-display text-xl font-bold"
             className="grid-cols-2 sm:grid-cols-4 lg:grid-cols-7"
           />
-          <BackgroundPicker legendClassName="mb-3 font-display text-xl font-bold" />
+          <div className="grid content-start gap-4 sm:grid-cols-2 lg:grid-cols-1">
+            <StackPicker legendClassName="mb-3 font-display text-xl font-bold" />
+            <BackgroundPicker legendClassName="mb-3 font-display text-xl font-bold" />
+          </div>
         </section>
 
         <section className={`${BAND} bg-deep py-16`}>

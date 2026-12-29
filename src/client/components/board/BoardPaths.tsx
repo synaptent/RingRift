@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { positionToString } from '../../../shared/types/game';
-import { isFlatLook, useLook } from '../../contexts/ThemeContext';
+import { useStackView } from '../../contexts/ThemeContext';
 import type { ColorVisionMode } from '../../utils/playerTheme';
 import { legLines, type BoardLayout, type PathStep, type Point } from './geometry';
 import { viewBoxOf } from './BoardSurface';
@@ -53,7 +53,7 @@ export function LastMoveTrace({
   layout: BoardLayout;
   path: readonly PathStep[];
 }) {
-  const flat = isFlatLook(useLook());
+  const flat = useStackView() === 'above';
   const places = placesOf(layout, path);
   const end = places[places.length - 1];
   if (!end) return null;

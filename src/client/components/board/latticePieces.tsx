@@ -1,5 +1,5 @@
 import type { ColorVisionMode } from '../../utils/playerTheme';
-import { pieceColors } from './pieceShapes';
+import { bandsOf, FOOT, pieceColors } from './pieceShapes';
 
 /**
  * Lattice: the game as points joined by lines, with nothing under them. Rings are circles
@@ -18,7 +18,6 @@ const INK = 'var(--color-ink)';
 const PAGE = 'var(--color-ground)';
 /** The thin line round a player's shapes: light on black ones, dark on white ones. */
 const edge = (player: number) => `var(--color-edge-${player}, ${INK})`;
-const MAX_BANDS = 8;
 const OUTER = 41;
 
 /** One ring: its edge, then the player's shade, so that a thin line runs along both sides. */
@@ -62,7 +61,7 @@ export function LatticeStack({
   rings,
   showHeight,
 }: LatticeProps & { rings: readonly number[]; showHeight: boolean }) {
-  const bands = rings.slice(0, MAX_BANDS);
+  const bands = bandsOf(rings);
   const top = pieceColors(rings[0], mode);
   const tall = showHeight && rings.length > 1;
   const pitch = Math.min(19, (OUTER - 15) / bands.length);
@@ -181,8 +180,26 @@ export function LatticeSpace({
 }
 
 /** Dotted circles say where to go: small for an empty point, wide round a marker or a stack. */
-export function LatticeTarget({ kind }: { kind: 'open' | 'free' | 'marker' | 'stack' }) {
+export function LatticeTarget({
+  kind,
+  solid,
+}: {
+  kind: 'open' | 'free' | 'marker' | 'stack';
+  solid: boolean;
+}) {
   if (kind === 'open') return <circle r={9} fill={INK} />;
+  if (kind === 'stack' && solid) {
+    return (
+      <ellipse
+        {...FOOT}
+        fill="none"
+        stroke={INK}
+        strokeWidth={4.5}
+        strokeLinecap="round"
+        strokeDasharray="0.1 10"
+      />
+    );
+  }
   const r = { free: 19, marker: 30, stack: 48 }[kind];
   return (
     <circle
@@ -196,6 +213,7 @@ export function LatticeTarget({ kind }: { kind: 'open' | 'free' | 'marker' | 'st
   );
 }
 
-export function LatticeSelected({ onStack }: { onStack: boolean }) {
+export function LatticeSelected({ onStack, solid }: { onStack: boolean; solid: boolean }) {
+  if (onStack && solid) return <ellipse {...FOOT} fill="none" stroke={INK} strokeWidth={5} />;
   return <circle r={onStack ? 49 : 38} fill="none" stroke={INK} strokeWidth={5} />;
 }

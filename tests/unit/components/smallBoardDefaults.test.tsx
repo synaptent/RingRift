@@ -9,6 +9,7 @@ jest.mock('../../../src/client/components/SiteNav', () => ({ SiteNav: () => null
 jest.mock('../../../src/client/components/LookPicker', () => ({
   LookPicker: () => null,
   BackgroundPicker: () => null,
+  StackPicker: () => null,
 }));
 
 const text = (page: JSX.Element) => {

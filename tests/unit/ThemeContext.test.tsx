@@ -1,7 +1,7 @@
 import React from 'react';
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { ThemeSettingsPanel } from '../../src/client/components/ThemeSettingsPanel';
-import { ThemeProvider, useTheme } from '../../src/client/contexts/ThemeContext';
+import { LOOKS, ThemeProvider, useTheme } from '../../src/client/contexts/ThemeContext';
 
 describe('saved theme', () => {
   const key = 'ringrift:theme';
@@ -18,6 +18,7 @@ describe('saved theme', () => {
     jest.restoreAllMocks();
     localStorage.removeItem(key);
     localStorage.removeItem('ringrift:look');
+    for (const look of LOOKS) localStorage.removeItem(`ringrift:stacks:${look}`);
     root.className = initialClass;
     delete root.dataset.look;
   });
@@ -87,6 +88,41 @@ describe('saved theme', () => {
     fireEvent.click(screen.getByRole('radio', { name }));
     expect(root.dataset.look).toBe(look);
     expect(localStorage.getItem('ringrift:look')).toBe(look);
+  });
+
+  it('lets every look show its stacks either way, and remembers each choice', () => {
+    const mountPanel = () =>
+      render(
+        <ThemeProvider>
+          <ThemeSettingsPanel />
+        </ThemeProvider>
+      );
+    const choose = (name: string) => fireEvent.click(screen.getByRole('radio', { name }));
+    const shown = (name: string) => expect(screen.getByRole('radio', { name })).toBeChecked();
+    const { unmount } = mountPanel();
+    // Each look starts with the view it was drawn for.
+    shown('3D');
+    choose('Poster');
+    shown('From above');
+    choose('3D');
+    choose('Chart');
+    shown('From above');
+    choose('Tabletop');
+    choose('From above');
+    unmount();
+
+    mountPanel();
+    shown('Tabletop');
+    shown('From above');
+    choose('Poster');
+    shown('3D');
+    choose('Chart');
+    shown('From above');
+  });
+
+  it('starts from the usual view when the saved one is unknown', () => {
+    localStorage.setItem('ringrift:stacks:tabletop', 'sideways');
+    expect(mount().result.current.stackView).toBe('3d');
   });
 
   it('mounts without writes under StrictMode', () => {
