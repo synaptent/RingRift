@@ -382,6 +382,34 @@ describe('statePersistence', () => {
     }
   );
 
+  it.each([[], [0], [0, 0, 36]].map((points) => ({ points })))(
+    'rejects multiplier totals $points that do not match the seats before saving',
+    async ({ points }) => {
+      const data = scenario();
+      const state = {
+        ...data.state,
+        rulesOptions: { scoring: 'multiplier' },
+        turnPoints: { points, ringsAtTurnStart: 0 },
+      };
+      jest.mocked(saveCustomScenario).mockClear();
+      await expect(importAndSaveScenarioFromFile(asFile({ ...data, state }))).rejects.toThrow(
+        /points/i
+      );
+      await expect(
+        importScenarioFromFile(asFile({ kind: 'ringrift_sandbox_fixture_v1', state }))
+      ).rejects.toThrow(/points/i);
+      expect(saveCustomScenario).not.toHaveBeenCalled();
+    }
+  );
+
+  it('preserves one multiplier total per seat including zero', async () => {
+    const data = scenario();
+    const turnPoints = { points: [0, 17], ringsAtTurnStart: 0 };
+    const state = { ...data.state, rulesOptions: { scoring: 'multiplier' }, turnPoints };
+    const imported = await importScenarioFromFile(asFile({ ...data, state }));
+    expect(imported.state).toMatchObject({ turnPoints });
+  });
+
   it.each([
     ['board mismatch', { boardType: 'hex8' }],
     ['unknown board', { boardType: 'other' }],

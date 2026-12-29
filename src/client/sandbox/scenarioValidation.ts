@@ -36,6 +36,11 @@ export function scenarioPositionError(
     (winner !== undefined && winner > playerCount)
   )
     return 'Player numbers do not match the scenario.';
+  // Scoring indexes totals by seat. A missing total becomes NaN and an
+  // extra total can award victory to a player who does not exist.
+  const { turnPoints } = parsed.data;
+  if (turnPoints && turnPoints.points.length !== playerCount)
+    return 'Saved points must include one total per player.';
   const keys = new Set<string>();
   for (const cells of [board.stacks, board.markers, board.collapsedSpaces]) {
     for (const key of Object.keys(cells)) {
