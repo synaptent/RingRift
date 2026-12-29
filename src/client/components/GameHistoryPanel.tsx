@@ -41,6 +41,8 @@ export interface GameHistoryPanelProps {
   historyRevision?: string;
   /** A rejoined final board can have neither an announcement nor a winner. */
   roomStatus?: GameStatus;
+  /** A final snapshot can omit the list, but a nonempty one fixes its length. */
+  roomMoveCount?: number;
   /** An announcement may correct the last board without replacing it. */
   roomReason?: NonNullable<GameHistoryResponse['result']>['reason'] | undefined;
   /** The final seat, null for a winnerless result, undefined when unknown. */
@@ -368,6 +370,7 @@ export function GameHistoryPanel({
   boardType,
   historyRevision: revision,
   roomStatus,
+  roomMoveCount,
   roomReason,
   roomWinner,
   defaultCollapsed = false,
@@ -376,11 +379,15 @@ export function GameHistoryPanel({
 }: GameHistoryPanelProps) {
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const [loading, setLoading] = useState(false);
+  const terminalRoom = roomStatus !== undefined && isTerminalReplayStatus(roomStatus);
+  // As in loadOnlineReview, only a final board with a supplied timeline
+  // can disprove a saved count. An announcement may precede that board.
+  const finalMoveCount = terminalRoom && roomMoveCount ? roomMoveCount : undefined;
   // A recovered replay can change seats even when the saved JSON and
   // caller's move revision are identical. Retire its details as well.
   const historyRevision = useMemo(
-    () => ({ revision, roomStatus, roomReason, roomWinner }),
-    [revision, roomStatus, roomReason, roomWinner]
+    () => ({ revision, roomStatus, finalMoveCount, roomReason, roomWinner }),
+    [revision, roomStatus, finalMoveCount, roomReason, roomWinner]
   );
   // A new turn or room renders before the previous request's effects are
   // cleaned up. Neither its recording nor its error belongs to that render.
@@ -490,6 +497,9 @@ export function GameHistoryPanel({
         }
         // Even a fresh request can return the previous ending after a rejoin.
         const saved = data.result;
+        if (saved && finalMoveCount !== undefined && data.totalMoves !== finalMoveCount) {
+          throw new Error('This recording has a different number of moves than the finished game.');
+        }
         if (
           saved &&
           roomReason !== undefined &&
@@ -534,7 +544,7 @@ export function GameHistoryPanel({
       replayRequest.current?.abort();
       replayRequest.current = null;
     };
-  }, [gameId, collapsed, historyRevision, reloadVersion, roomReason, roomWinner]);
+  }, [gameId, collapsed, historyRevision, reloadVersion, finalMoveCount, roomReason, roomWinner]);
 
   // A result describes the entire game, even while viewing an earlier move.
   // Reuse the checked final board on return instead of rebuilding it on every seek.
@@ -569,10 +579,7 @@ export function GameHistoryPanel({
   const result = history?.result;
   // The room may finish before the history endpoint has its result.
   // Keep the moves readable, including older saves with no recorded ending.
-  const roomEnded =
-    roomReason !== undefined ||
-    roomWinner !== undefined ||
-    (roomStatus !== undefined && isTerminalReplayStatus(roomStatus));
+  const roomEnded = roomReason !== undefined || roomWinner !== undefined || terminalRoom;
   const missingResult = roomEnded && history && !result;
   const unconfirmed =
     failure?.disputed ||

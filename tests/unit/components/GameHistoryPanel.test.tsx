@@ -1574,6 +1574,82 @@ describe('GameHistoryPanel', () => {
           return view;
         }
 
+        describe('final room move count', () => {
+          const secondMove = {
+            ...createTestMove(1, { moveNumber: 2, from: { x: 3, y: 3 }, to: { x: 3, y: 4 } }),
+            type: 'move_stack' as const,
+          };
+
+          it.each(['resignation', 'timeout', 'territory_control'] as const)(
+            'rejects an empty %s recording after a move and recovers on retry',
+            async (reason) => {
+              const result = { reason, winner: 1 };
+              mockGetGameHistory
+                .mockResolvedValueOnce({ gameId: 'game-1', moves: [], totalMoves: 0, result })
+                .mockResolvedValueOnce({ ...timeline(), result });
+              render(panel(room(), { ...ending, reason }));
+              await toggle();
+              expect(screen.queryByTestId('open-replay-button')).toBeNull();
+              expect(screen.queryByText('No moves recorded yet.')).toBeNull();
+              expect(screen.queryByText('Won by player 1')).toBeNull();
+              const retry = screen.getByRole('button', { name: 'Retry' });
+              retry.focus();
+              await click(retry);
+              expect(screen.getByTestId('open-replay-button')).toHaveFocus();
+              expect(screen.getByText('Won by player 1')).toBeVisible();
+              expect(mockGetGameHistory).toHaveBeenCalledTimes(2);
+              expect(mockGetGameDetails).not.toHaveBeenCalled();
+            }
+          );
+
+          it.each(['finished', 'abandoned'] as const)(
+            'rejects a legal prefix for a %s board with a longer history',
+            async (gameStatus) => {
+              const game = room();
+              game.moveHistory.push(secondMove);
+              mockGetGameHistory.mockResolvedValueOnce(timeline());
+              render(panel({ ...game, gameStatus }));
+              await toggle();
+              expect(screen.queryByTestId('open-replay-button')).toBeNull();
+              expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible();
+            }
+          );
+
+          it('rechecks an announcement once the final board replaces an older one', async () => {
+            const game = room();
+            const longer = {
+              ...timeline(),
+              moves: [
+                ...timeline().moves,
+                createMove({ moveNumber: 2, moveType: secondMove.type, moveData: secondMove }),
+              ],
+              totalMoves: 2,
+            };
+            mockGetGameHistory.mockResolvedValue(longer);
+            const view = render(panel({ ...game, gameStatus: 'active' }, ending));
+            await toggle();
+            expect(screen.getByTestId('open-replay-button')).toBeVisible();
+            await act(async () => view.rerender(panel(game, ending)));
+            expect(screen.queryByTestId('open-replay-button')).toBeNull();
+            expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible();
+          });
+
+          it('allows a saved history when the final snapshot omits its moves', async () => {
+            await showHistory({ ...room(), moveHistory: [] });
+            expect(screen.getByTestId('open-replay-button')).toBeVisible();
+          });
+
+          it('keeps a partial list readable while the result is still missing', async () => {
+            const game = room();
+            game.moveHistory.push(secondMove);
+            mockGetGameHistory.mockResolvedValueOnce(history());
+            render(panel(game));
+            await toggle();
+            expect(screen.getByText('Player One')).toBeVisible();
+            expect(screen.getByRole('button', { name: 'Reload history' })).toBeVisible();
+          });
+        });
+
         it('keeps the moves and offers a reload when the room ends ahead of its recording', async () => {
           const game = room();
           game.gameStatus = 'active';
