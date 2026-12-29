@@ -36,16 +36,14 @@ test('a corrupt recording leaves setup intact, then a complete hex8 recording sc
   });
   await page.goto('/sandbox');
   await page.getByText('More options').click();
-  const browse = page.getByRole('button', { name: 'Browse Self-Play Games' });
-  const load = async () => {
-    await browse.click();
-    await page.getByRole('button', { name: 'Load', exact: true }).click();
-  };
-  await load();
-  await expect(page.getByText(/conflicts with the position at action 4/)).toBeVisible();
-  await expect(browse).toBeVisible();
+  await page.getByRole('button', { name: 'Browse Self-Play Games' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Self-Play Game Browser' });
+  await dialog.getByRole('button', { name: 'Load', exact: true }).click();
+  await expect(dialog.getByRole('alert')).toContainText(/conflicts with the position at action 4/);
+  await expect(page.getByTestId('board-view')).toHaveCount(0);
   damaged = false;
-  await load();
+  await dialog.getByRole('button', { name: 'Retry' }).click();
+  await expect(dialog).toHaveCount(0);
   const slider = page.getByRole('slider', { name: 'Move scrubber' });
   await expect(slider).toHaveValue(String(detail.totalMoves));
   await page.getByRole('button', { name: 'Jump to start', exact: true }).click();

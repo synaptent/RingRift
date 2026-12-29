@@ -42,8 +42,13 @@ function viaCell(move: Move, board: BoardState): Position | undefined {
 /** One recorded step as a sentence, such as "Ada moved a stack from c4 to e4." */
 function describeStep(move: Move, board: BoardState, nameOf: (player: number) => string) {
   const notation = { boardType: board.type, squareRankFromBottom: true };
-  const choice = describeRecordedChoice(move, notation);
-  if (choice) return `${nameOf(move.player)} ${choice}.`;
+  const actor = nameOf(move.player);
+  const choice = describeRecordedChoice(
+    move,
+    notation,
+    actor === 'You' ? 'second-person' : 'sentence'
+  );
+  if (choice) return `${actor} ${choice}.`;
 
   const at = (position: Position) => formatPosition(position, notation);
   const to = move.to ? at(move.to) : '';
@@ -95,7 +100,7 @@ function describeStep(move: Move, board: BoardState, nameOf: (player: number) =>
         return `played: ${formatMoveTypeLabel(move.type)}`;
     }
   };
-  return `${nameOf(move.player)} ${did()}.`;
+  return `${actor} ${did()}.`;
 }
 
 /** Give one legal example, not a ranking or a prediction of the outcome. */

@@ -17,7 +17,7 @@ export function usePositionCheck(
     (now: GameState | null) => {
       const request = pending.current;
       if (!request?.before || request.signal.aborted || !now) return;
-      if (request.before.gameStatus === now.gameStatus && !playedSince(request.before, now)) return;
+      if (!playedSince(request.before, now)) return;
       cancel();
       toast('The game changed, so the position wasn’t loaded.');
     },

@@ -1,3 +1,4 @@
+import { preventHeldEnter } from '../../utils/playbackShortcuts';
 import React from 'react';
 import { ReplayPanel } from '../ReplayPanel';
 import { HistoryPlaybackPanel } from '../HistoryPlaybackPanel';
@@ -104,7 +105,8 @@ export interface SandboxGameToolsProps {
   sandboxEngine: ClientSandboxEngine | null;
 
   // Handlers - Replay/History
-  onReviewRequest?: () => void;
+  onReviewRequest?: (action?: 'play') => void;
+  positionDialogOpen?: boolean;
   onReplayStateChange: (state: GameState | null) => void;
   onReplayModeChange: (mode: boolean) => void;
   onReplayAnimationChange: (animation: MoveAnimationData | null) => void;
@@ -178,6 +180,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
   eventLogViewModel,
   sandboxEngine,
   onReviewRequest,
+  positionDialogOpen = false,
   onReplayStateChange,
   onReplayModeChange,
   onReplayAnimationChange,
@@ -468,25 +471,26 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
           </div>
         )}
         <div className="flex flex-wrap gap-2">
-          <Button variant="secondary" onClick={onSaveState}>
+          <Button variant="secondary" onClick={onSaveState} onKeyDown={preventHeldEnter}>
             Save this position
           </Button>
-          <Button variant="secondary" onClick={onLoadScenario}>
+          <Button variant="secondary" onClick={onLoadScenario} onKeyDown={preventHeldEnter}>
             Load a position
           </Button>
         </div>
       </MoreSection>
 
       <ReplayPanel
-        onManualNavigation={() => {
+        onManualNavigation={(action) => {
           // A timer tick must not look like a new seek during the download.
           pausePlayback.current?.();
-          onReviewRequest?.();
+          onReviewRequest?.(action);
         }}
         onStateChange={onReplayStateChange}
         onReplayModeChange={onReplayModeChange}
         hostInReplayMode={isInReplayMode}
         hostSession={sandboxEngine}
+        positionDialogOpen={positionDialogOpen}
         hostGame={gameState}
         hostHistoryIndex={isViewingHistory ? historyViewIndex : undefined}
         onForkFromPosition={onForkFromReplay}
