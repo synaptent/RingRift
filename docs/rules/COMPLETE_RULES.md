@@ -270,6 +270,8 @@ Since 28 December 2026 a new game uses the **standard rules**, and this document
 - Points decide instead of a number of eliminated rings: at the end of your turn you score the rings you eliminated in it times the stacks you control (Section 13.1).
 - A claim must leave you a stack (Section 12.2). The option **sudden death** lets your last stack pay.
 
+The **default games on the small boards** are for two players with 24 rings each: 8×8 with ordinary edges to **48 points**, and Hex8 to **60 points**.
+
 **Classic rules** are the earlier ones. They can still be chosen, and every game started before keeps them. Several examples were written for them; they are marked as classic where the difference matters. All numbers are in [STANDARD_RULES.md](STANDARD_RULES.md).
 
 ### 1.1 Game Overview

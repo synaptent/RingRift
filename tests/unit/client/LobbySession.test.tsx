@@ -226,7 +226,5 @@ describe.each([
     expect(requests).toEqual([[url, 'Bearer ' + first]]);
     if (label === 'Cancel') expect(mockRemove).toHaveBeenCalledWith('mine');
     else expect(screen.getByText('Game screen')).toBeVisible();
-    if (label === 'Guided intro')
-      expect(storeDifficultyCalibrationSession).toHaveBeenCalledTimes(1);
   });
 });

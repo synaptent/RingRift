@@ -86,7 +86,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
 
 - **[RR-CANON-R010] Player identifiers.**
   - Each player has a unique `PlayerId`.
-  - Exactly 2–4 players participate; 3 is the default.
+  - Exactly 2–4 players participate. Examples use 3 unless they say otherwise; the default games on the small boards have 2 (RR-CANON-R063).
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §1.3, §7; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§1.1, 1.2, 13, 15.1, 19×19/8×8 setup sections.
 
 ### 1.3 Rings, stacks, and control
@@ -254,15 +254,16 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - **Points for a turn = rings credited to P during the turn (RR-CANON-R060) × stacks P controls when the turn ends.** The turn ends after movement, captures, lines, claims and every ring paid for them. Stacks are counted once, at that moment.
   - A turn that ends without a stack scores 0. A forced elimination (RR-CANON-R100) scores 0. A payment in a recovery counts like any other ring.
   - Points and eliminated rings are kept apart: `turnPoints` holds the points, `eliminatedRings` stays the true number of rings.
+  - The default games on the small boards have two players and ordinary edges: `square8` to 48 points and `hex8` to 60, both with 24 rings and keep a stack.
   - Points that win, with two players:
 
     | Board                                                                    | Rings | Points | Claims (RR-CANON-R143) | State         |
     | ------------------------------------------------------------------------ | ----: | -----: | ---------------------- | ------------- |
-    | `square8`                                                                |    24 |     48 | keep a stack           | claim decided |
+    | `square8`                                                                |    24 |     48 | keep a stack           | default       |
     | `square8`, joined sides ([STANDARD_RULES](docs/rules/STANDARD_RULES.md)) |    24 |     36 | keep a stack           | claim decided |
     | `square8`, joined sides and corners                                      |    24 |     60 | keep a stack           | claim decided |
     | `square19`                                                               |    72 |    120 | keep a stack           | decided       |
-    | `hex8`                                                                   |    24 |     60 | keep a stack           | decided       |
+    | `hex8`                                                                   |    24 |     60 | keep a stack           | default       |
     | `hexagonal`                                                              |    96 |    336 | keep a stack           | claim decided |
 
   - With three / four players, and the same rings and claim rule, the target is 24 / 24 on `square8`, 60 / 48 on `square19`, 36 / 30 on `hex8` and 240 / 168 on `hexagonal`. The two hex boards are provisional.

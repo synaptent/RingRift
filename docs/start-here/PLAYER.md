@@ -3,6 +3,9 @@
 [Open the sandbox](https://ringrift.ai/sandbox) without an account. To follow the
 tutorial, choose an empty 8×8 board with two players.
 
+Two players have 24 rings each on the small boards. The first to 48 points wins on
+8×8, and to 60 on Hex8. [Other boards and rules](../rules/STANDARD_RULES.md).
+
 1. [Learn the rules in two minutes](../getting-started/LEARN_IN_2_MINUTES.md).
    Look at the top ring to see who controls a stack.
 2. [Play a guided first game](../getting-started/GUIDED_FIRST_GAME_TUTORIAL.md).

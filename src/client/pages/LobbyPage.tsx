@@ -727,7 +727,6 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
       increment: 5,
       aiCount: 1,
       aiDifficulty: 2,
-      isCalibrationGame: true,
     };
 
     setForm(guidedForm);
@@ -932,7 +931,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
         <div className="flex flex-col gap-2 lg:items-end">
           <p className="text-sm text-soft lg:text-right lg:max-w-md">
             New to RingRift? <span className="font-semibold text-ink">Guided Intro vs AI</span>{' '}
-            starts an easy 8x8 game against a gentle AI and contributes to difficulty calibration.
+            starts an easy 8x8 game with the standard rules against a gentle AI.
           </p>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 lg:flex lg:items-center lg:gap-3">
             <Button
@@ -1258,7 +1257,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                   </label>
                   <p className="text-sm text-soft">
                     Calibration games are unrated, 2-player Square-8 vs AI at a canonical tier (D2,
-                    D4, D6, or D8).
+                    D4, D6, or D8), with the classic rules.
                   </p>
                 </div>
                 {(form.aiCount > 0 || form.isCalibrationGame) && (

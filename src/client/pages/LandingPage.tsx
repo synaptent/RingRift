@@ -4,9 +4,13 @@ import { HeroBoardIllustration } from '../components/landing/HeroBoardIllustrati
 import { TurnSteps } from '../components/landing/TurnSteps';
 import { ButtonLink } from '../components/ui/ButtonLink';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { rulesForNewGame } from '../../shared/engine/standardRules';
 
 const WAYS_TO_WIN = [
-  { n: 18, text: 'rings knocked out of the game' },
+  {
+    n: rulesForNewGame('square8', 2).pointsTarget,
+    text: 'points: the rings you knock out in a turn, times your stacks when it ends',
+  },
   { n: 33, text: 'of the 64 spaces are your ground' },
   { n: 3, text: 'rounds as the only player who can still move' },
 ];
@@ -62,13 +66,16 @@ export default function LandingPage() {
           <h2 className={`${BAND_TITLE} mb-7`}>Three ways to win</h2>
           <ul className="mb-6 grid gap-9 md:grid-cols-3">
             {WAYS_TO_WIN.map(({ n, text }) => (
-              <li key={n}>
+              <li key={text}>
                 <b className="block font-display text-[5.75rem] leading-none font-extrabold">{n}</b>
                 <span className="block max-w-[16em] text-[1.2rem]">{text}</span>
               </li>
             ))}
           </ul>
-          <p>Numbers for two players on the 8×8 board.</p>
+          <p>
+            Numbers for two players on the small square board. The small hex board needs{' '}
+            {rulesForNewGame('hex8', 2).pointsTarget} points or 31 of its 61 spaces.
+          </p>
         </section>
 
         <section className={`${BAND} flex flex-wrap items-center gap-x-8 gap-y-4 py-14`}>

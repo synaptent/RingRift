@@ -25,7 +25,7 @@ For each board type, define a static configuration:
 | hex8      | 9    | 61          | 18             | 4 (2p), 3 (3–4p) | Hex (6-dir)       | Hex           | Hex                 | hex coordinates |
 | hexagonal | 25   | 469         | 96             | 4                | Hex (6-dir)       | Hex           | Hex                 | hex coordinates |
 
-`ringsPerPlayer` here is the number of a classic game. A standard game with two players on square8 or hex8 uses 24 (RR-CANON-R020) and stores that in `rulesOptions.ringsPerPlayer`.
+`ringsPerPlayer` here is the number of a classic game. A standard game on square8 or hex8 uses 24, with any number of players (RR-CANON-R020), and stores that in `rulesOptions.ringsPerPlayer`.
 
 - **Ring supply semantics:** For each player P, `ringsPerPlayer` is the maximum number of rings of P's own colour that may ever be in play: all of P's rings currently on the board in any stack (regardless of which player controls those stacks) plus all of P's rings in hand must never exceed this value. Rings of other colours that P has captured and that are buried in stacks P controls do **not** count against P's `ringsPerPlayer` cap; they remain, by colour, part of the original owner's supply for conservation and victory accounting.
   - Quick supply check: `ringsInHand[P] + ringsOfColorOnBoard[P] + eliminatedRingsOfColor[P] = ringsPerPlayer`. Here `eliminatedRingsOfColor[P]` counts rings **of P's colour** that anyone has eliminated. It is not `eliminatedRings[P]`, the score, which counts rings of any colour that **P** eliminated.

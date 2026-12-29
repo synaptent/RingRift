@@ -275,8 +275,8 @@ Sections 6–8 collectively define what is in scope for the current v1.0 phase (
 
 **Board types (must have)**
 
-- 8×8 square board (24 rings/player with two players, otherwise 18; 64 spaces)
-- Hex8 board (24 rings/player with two players, otherwise 18; 61 spaces, 5 per side)
+- 8×8 square board (24 rings/player, 64 spaces; two players play to 48 points)
+- Hex8 board (24 rings/player, 61 spaces, 5 per side; two players play to 60 points)
 - 19×19 square board (72 rings/player, 361 spaces)
 - Hexagonal board (96 rings/player, 469 spaces, 13 per side)
 
