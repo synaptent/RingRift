@@ -1769,6 +1769,41 @@ describe('rematches on a retained result', () => {
     }
   );
 
+  it.each(['game_state', 'game_over'])(
+    'retires stale rematch requests after %s corrects the opponents to computers',
+    (event) => {
+      const { socket, result, requested } = finishedRoom();
+      const ask = result.current.room.requestRematch;
+      const players = ended.players.map((p, i) => (i === 0 ? p : { ...p, type: 'ai' }));
+      act(() => {
+        ask();
+        socket.emit(event, {
+          type: event === 'game_over' ? 'game_over' : 'game_update',
+          data: {
+            gameId,
+            gameState: { ...ended, players },
+            ...(event === 'game_over' && { gameResult: timeout }),
+          },
+          timestamp,
+        });
+        socket.emit('game_over', {
+          type: 'game_over',
+          data: { gameId, gameResult: timeout },
+          timestamp,
+        });
+      });
+      tick(30000);
+      expect(result.current.room.rematchRequestStatus).toBeNull();
+      act(ask);
+      expect(requested).toHaveBeenCalledTimes(1);
+      act(() => {
+        socket.emit('game_state', final);
+      });
+      act(() => result.current.room.requestRematch());
+      expect(requested).toHaveBeenCalledTimes(2);
+    }
+  );
+
   it('clears a pending request when an abandoned board replaces the result', () => {
     const { socket, result, requested } = finishedRoom();
     act(() => result.current.room.requestRematch());

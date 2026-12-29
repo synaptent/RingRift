@@ -30,7 +30,11 @@ import { fingerprintGameState } from '../../src/shared/engine/core';
 import { replayGameNotation, serializeGameNotation } from '../../src/shared/engine/gameNotation';
 import { getValidMoves } from '../../src/shared/engine/orchestration/turnOrchestrator';
 import { SAMPLE_HEX8_RGN } from '../../src/client/components/NotationImportDialog';
-import { getConfiguredTotalRingsInPlay, inferTotalRingsInPlay } from '../utils/fixtures';
+import {
+  createTestGameState,
+  getConfiguredTotalRingsInPlay,
+  inferTotalRingsInPlay,
+} from '../utils/fixtures';
 
 // Mock dependencies
 const mockConnect = jest.fn();
@@ -1199,7 +1203,11 @@ describe('GameContext', () => {
         const showBoard = (gameId: string) =>
           capturedHandlers?.onGameState({
             type: 'game_update',
-            data: { gameId, gameState: createMockGameState({ id: gameId }), validMoves: [] },
+            data: {
+              gameId,
+              gameState: createTestGameState({ id: gameId, gameStatus: 'completed' }),
+              validMoves: [],
+            },
             timestamp,
           });
         act(() => showBoard('b'));
@@ -2741,7 +2749,7 @@ describe('GameContext', () => {
           type: 'game_update',
           data: {
             gameId: 'game-123',
-            gameState: { id: 'game-123' } as any,
+            gameState: createTestGameState({ id: 'game-123', gameStatus: 'completed' }),
             validMoves: [],
           },
           timestamp: new Date().toISOString(),

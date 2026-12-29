@@ -35,8 +35,10 @@ function nextSocket() {
   return { socket, join };
 }
 
-function openReturningGame(beforeDisconnect?: () => void) {
-  const game = createTestGameState({ numPlayers: 3, currentPlayer: 2 });
+function openReturningGame(
+  beforeDisconnect?: () => void,
+  game = createTestGameState({ numPlayers: 3, currentPlayer: 2 })
+) {
   jest
     .mocked(useAuth)
     .mockReturnValue({ user: game.players[0] } as unknown as ReturnType<typeof useAuth>);
@@ -288,9 +290,10 @@ it('waits for a corrected final board when the ending omits a move on rejoin', (
 
 function openRematchDialog(
   gameStatus: 'completed' | 'finished' | 'abandoned' = 'completed',
-  reason: 'timeout' | 'abandonment' = 'timeout'
+  reason: 'timeout' | 'abandonment' = 'timeout',
+  position?: ReturnType<typeof createTestGameState>
 ) {
-  const { gameId, game, socket } = openReturningGame();
+  const { gameId, game, socket } = openReturningGame(undefined, position);
   const request = {
     id: 'rematch-123',
     gameId,
@@ -330,6 +333,31 @@ it.each(['completed', 'finished'] as const)(
     expect(sent.mock.calls).toEqual([[{ gameId: request.gameId }]]);
   }
 );
+
+it.each([2, 3, 4])(
+  'has no rematch to request against computers alone in a %i-seat room',
+  (numPlayers) => {
+    const position = createTestGameState({ numPlayers, currentPlayer: 2 });
+    for (const player of position.players.slice(1)) {
+      player.type = 'ai';
+      player.id = 'ai-' + position.id + '-' + player.playerNumber;
+    }
+    const { dialog } = openRematchDialog('completed', 'timeout', position);
+    expect(dialog).toBeVisible();
+    expect(within(dialog).queryByRole('button', { name: 'Ask for a rematch' })).toBeNull();
+  }
+);
+
+it('keeps rematch requests in a mixed room when the human opponent has no rings left', () => {
+  const position = createTestGameState({ numPlayers: 3, currentPlayer: 2 });
+  position.players[1].type = 'ai';
+  position.players[2].ringsInHand = 0;
+  const { dialog, socket } = openRematchDialog('completed', 'timeout', position);
+  const sent = jest.fn();
+  socket.on('rematch_request', sent);
+  fireEvent.click(askForRematch(dialog));
+  expect(sent.mock.calls).toEqual([[{ gameId: position.id }]]);
+});
 
 it('shows the abandoned room result without offering a new rematch', () => {
   const { socket, request, dialog } = openRematchDialog('abandoned', 'abandonment');

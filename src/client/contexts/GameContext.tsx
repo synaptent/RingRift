@@ -14,7 +14,7 @@ import {
   isErrorReportingEnabled,
   extractErrorMessage,
 } from '../utils/errorReporting';
-import { roomResult } from '../utils/roomResult';
+import { roomResult, roomSupportsRematch } from '../utils/roomResult';
 import { SocketGameConnection } from '../services/GameConnection';
 import { matchesChoiceWarning } from '../hooks/useDecisionCountdown';
 import { useOpponentPresence, type DisconnectedPlayer } from '../hooks/useOpponentPresence';
@@ -436,7 +436,7 @@ export function GameProvider({
   const [rematch, setRematch] = useState<ActiveRematch | null>(null);
   const pendingRematchRequest = rematch?.offer ?? null;
   const activeRematch = useRef<ActiveRematch | null>(null);
-  const abandonedRoom = useRef(false);
+  const rematchRequestBlocked = useRef(true);
   const updateRematch = useCallback((next: ActiveRematch | null) => {
     activeRematch.current = next;
     setRematch(next);
@@ -473,7 +473,7 @@ export function GameProvider({
       connectionRef.current.disconnect();
     }
     setGameId(null);
-    abandonedRoom.current = false;
+    rematchRequestBlocked.current = true;
     setGameState(null);
     setIsConnecting(false);
     setError(null);
@@ -511,11 +511,11 @@ export function GameProvider({
       isCurrentGame(data?.gameId) &&
       (data.gameState?.id === undefined || data.gameState.id === data.gameId);
 
-    // RematchService checks the stored room status. A completed game may
-    // also end by abandonment. Keep the latest board across result-only events.
+    // Keep the latest roster and room status across result-only events.
+    // A completed room can still have abandonment as its outcome.
     const receiveBoard = (board: GameState) => {
-      abandonedRoom.current = board.gameStatus === 'abandoned';
-      if (abandonedRoom.current) finishRematchRequest();
+      rematchRequestBlocked.current = !roomSupportsRematch(board);
+      if (rematchRequestBlocked.current) finishRematchRequest();
       setGameState(board);
     };
 
@@ -1093,7 +1093,7 @@ export function GameProvider({
     const offer = activeRematch.current?.offer;
     if (
       requestedGame.current?.gameId !== gameId ||
-      abandonedRoom.current ||
+      rematchRequestBlocked.current ||
       rematchWait.current !== null ||
       (offer && Date.now() < Date.parse(offer.expiresAt))
     )

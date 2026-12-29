@@ -53,7 +53,7 @@ import {
   resultHeadline,
   deriveBoardDecisionHighlights,
 } from '../adapters/gameViewModels';
-import { hasFinalScore } from '../utils/roomResult';
+import { hasFinalScore, roomSupportsRematch } from '../utils/roomResult';
 import { useAuth } from '../contexts/AuthContext';
 import { useAccessibility } from '../contexts/AccessibilityContext';
 import { useGame } from '../contexts/GameContext';
@@ -1307,7 +1307,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         onReturnToLobby={() => navigate('/lobby')}
         {...(availableRematch && { availableRematch })}
         {...(showRematchActions && {
-          ...(gameState.gameStatus !== 'abandoned' && { onRequestRematch: requestRematch }),
+          ...(roomSupportsRematch(gameState) && { onRequestRematch: requestRematch }),
           onAcceptRematch: acceptRematch,
           onDeclineRematch: declineRematch,
         })}
