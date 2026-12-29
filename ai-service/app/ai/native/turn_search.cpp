@@ -1477,15 +1477,17 @@ float static_value(const Config& C, const State& s, const float* w) {
 
 // A small network that judges a position at the start of a turn: 12 planes and
 // 18 numbers in, the chance that the player to move wins out, in log-odds. For
-// square8 games with points and two players. The file holds channels, layers,
-// hidden units, then the weights. Spaces beyond the edge count as empty.
+// games with points and two players, on square8 or hex8. The file holds channels, layers,
+// hidden units, then the weights, but not its board: that is the caller's to
+// know. Spaces beyond the edge count as empty. Each layer joins a space with those
+// around it: 3 x 3 rows on square8; on hex8 itself, then `Geometry::ray` order.
 struct Net {
   enum { PLANES = 12, NUMBERS = 18, CELLS = 64 };
   int channels, layers, hidden;
   std::vector<float> w;
   const float *in, *in_bias, *numbers, *h1, *h1_bias, *h2, *h2_bias;
   std::vector<const float*> layer, bias;
-  int near[CELLS][9];
+  int near[2][CELLS][9];         // square8, hex8
 
   struct Input { u8 plane[PLANES][CELLS]; float number[NUMBERS]; };
 
@@ -1510,12 +1512,14 @@ struct Net {
     std::fclose(f);
     for (int c = 0; c < CELLS; c++) for (int k = 0; k < 9; k++) {
       int x = c % 8 + k % 3 - 1, y = c / 8 + k / 3 - 1;
-      near[c][k] = x < 0 || x > 7 || y < 0 || y > 7 ? -1 : y * 8 + x;
+      near[0][c][k] = x < 0 || x > 7 || y < 0 || y > 7 ? -1 : y * 8 + x;
+      const Geometry& G = BOARDS.g[1];
+      near[1][c][k] = c >= G.cells || k > G.dirs ? -1 : !k ? c : G.ray[c][k - 1].n ? G.ray[c][k - 1].cell[0] : -1;
     }
     return ok;
   }
 
-  static bool covers(const Config& C) { return C.g->square && C.points_target > 0; }
+  static bool covers(const Config& C) { return C.points_target > 0; }
 
   static void read(const Config& C, const State& s, Input& f) {
     std::memset(&f, 0, sizeof f);
@@ -1534,12 +1538,13 @@ struct Net {
       f.plane[10][c] = (u8)std::min(mine - (side ? 0 : cap), 15);
       f.plane[11][c] = (u8)std::min(theirs - (side ? cap : 0), 15);
     }
-    float rings = (float)C.ring_cap, target = (float)C.points_target;
+    float rings = (float)C.ring_cap, target = (float)C.points_target, cells = (float)C.g->cells;
+    float half = (float)(C.g->cells / 2 + 1);  // of the land, which wins
     int used = popc(s.stacks() | s.coll[0] | s.coll[1] | s.mark[0] | s.mark[1]);
-    float x[NUMBERS] = {s.points[me] / target, s.points[me ^ 1] / target, popc(s.coll[me]) / 33.0f, popc(s.coll[me ^ 1]) / 33.0f,
+    float x[NUMBERS] = {s.points[me] / target, s.points[me ^ 1] / target, popc(s.coll[me]) / half, popc(s.coll[me ^ 1]) / half,
                         s.hand[me] / rings, s.hand[me ^ 1] / rings, on[0] / rings, on[1] / rings, held[0] / 8.0f, held[1] / 8.0f,
                         target / 72, rings / 36, 0.0f, C.keep_stack ? 1.0f : 0.0f, popc(s.mark[me]) / 20.0f, popc(s.mark[me ^ 1]) / 20.0f,
-                        (64 - used) / 64.0f, 1.0f};
+                        (cells - used) / cells, 1.0f};
     for (int i = 0; i < NUMBERS; i++) f.number[i] = std::min(x[i], 2.0f);
   }
 
@@ -1562,7 +1567,8 @@ struct Net {
 #endif
   }
 
-  void rate(const Input* f, int n, float* out) const {
+  void rate(const Geometry& G, const Input* f, int n, float* out) const {
+    const int (*near)[9] = this->near[G.square ? 0 : 1];
     static const float SCALE[PLANES] = {1, 1, 1, 1, 1, 1, 1 / 3.0f, 1 / 3.0f, 1 / 6.0f, 1 / 6.0f, 1 / 3.0f, 1 / 3.0f};
     static thread_local std::vector<float> a, x, y, g, z, h;
     int c = channels, wide = 2 * c + NUMBERS;
@@ -1593,9 +1599,9 @@ struct Net {
     for (int b = 0; b < n; b++) {
       float* q = &z[(size_t)b * wide];
       std::fill(q, q + c, 0.0f); std::fill(q + c, q + 2 * c, -1e9f);
-      for (int e = 0; e < CELLS; e++) for (int k = 0; k < c; k++) {
+      for (int e = 0; e < G.cells; e++) for (int k = 0; k < c; k++) {
         float v = x[((size_t)b * CELLS + e) * c + k];
-        q[k] += v / CELLS;
+        q[k] += v / G.cells;
         q[c + k] = std::max(q[c + k], v);
       }
       std::copy(f[b].number, f[b].number + NUMBERS, q + 2 * c);
@@ -1896,7 +1902,7 @@ struct Player {
     std::vector<int> sign;
     for (size_t k = 0; k <= most; k++) {
       if (at.size() == BATCH || (k == most && !at.empty())) {
-        opt.net->rate(inputs.data(), (int)at.size(), rates.data());
+        opt.net->rate(*C.g, inputs.data(), (int)at.size(), rates.data());
         rated += at.size();
         for (size_t i = 0; i < at.size(); i++) ranked[at[i]].first = -sign[i] * std::max(-300.0f, std::min(300.0f, rates[i]));
         at.clear(); sign.clear();
@@ -2544,17 +2550,17 @@ const void* rt_net_load(const char* path) {
   } catch (...) { return nullptr; }
 }
 
-// The network's judgement of `n` positions at the start of a turn, for the player to move, in log-odds.
+// The network's judgement of `n` positions of one board at the start of a turn, for the player to move, in log-odds.
 int rt_net_rate(const void* net, const RtState* in, int n, float* out) {
   try {
     std::vector<Net::Input> f(n);
     for (int i = 0; i < n; i++) {
       Config C;
       State s;
-      if (!load(in[i], C, s) || s.completed || !Net::covers(C)) return UNSUPPORTED;
+      if (!load(in[i], C, s) || s.completed || !Net::covers(C) || in[i].board != in[0].board) return UNSUPPORTED;
       Net::read(C, s, f[i]);
     }
-    if (n) ((const Net*)net)->rate(f.data(), n, out);
+    if (n) ((const Net*)net)->rate(BOARDS.g[in[0].board], f.data(), n, out);
     return n;
   } catch (...) { return UNSUPPORTED; }
 }

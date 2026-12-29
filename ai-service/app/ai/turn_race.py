@@ -8,7 +8,8 @@ in the compiled core (``native/turn_search.cpp``, ``Player``).
 ``style`` (a search option) chooses among five searches of that list: "best_first"
 (as before), "monte_carlo", "descent", "alpha_beta" and "gumbel" (``Player::Style``).
 ``net`` is the file of a small network that judges the most promising turns
-instead of the static value, on square8 in games with points.
+instead of the static value, on square8 in games with points; or a mapping from
+board type to such a file.
 
 ``select_move`` thinks once per turn, for ``AIConfig.think_time`` ms, and plays
 the turn it chose for as long as the game follows it. Before a turn is played
@@ -22,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Mapping
 
 from ..models import AIConfig, BoardType, GameState, GameStatus, Move
 from ..rules.multiplier_scoring import uses_multiplier_scoring
@@ -158,8 +160,11 @@ class TurnRaceAI(BaseAI):
             seconds = min(seconds, max(0.001, deadline - time.monotonic()))
         try:
             options = dict(self.search_options)
-            if not (encoded.points_target and state.board.type == BoardType.SQUARE8):
-                options.pop("net", None)  # it knows no other games; `thoughts` shows it stayed out
+            nets = options.pop("net", None)
+            if not isinstance(nets, Mapping):
+                nets = {BoardType.SQUARE8: nets}
+            if encoded.points_target:  # it knows no other games; `thoughts` shows it stayed out
+                options["net"] = nets.get(state.board.type)
             line, found, after = core.think(encoded, seconds, _weights_for(state, self.weights),
                                             seed=self.rng.getrandbits(32), cancelled=cancel_flag(),
                                             **options)

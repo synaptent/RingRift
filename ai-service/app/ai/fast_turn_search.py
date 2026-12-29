@@ -469,7 +469,7 @@ class Core:
             return self._nets[key]
 
     def rate(self, path: str | Path, states: list[RtState]) -> list[float]:
-        """What the network says of positions at the start of a turn, in log-odds for the player to move."""
+        """What the network says of positions of one board at the start of a turn, in log-odds for the player to move."""
         out = (ctypes.c_float * len(states))()
         _need(self._lib.rt_net_rate(self.net(path), (RtState * len(states))(*states), len(states), out) == len(states))
         return list(out)
@@ -482,7 +482,8 @@ class Core:
     ) -> tuple[list[RtMove], RtThink, RtState]:
         """A whole turn for the player to move, what the search found, and the position the turn ends in.
 
-        ``net``: the file of a network that judges the best turns of each list, for square8 games with points.
+        ``net``: the file of a network that judges the best turns of each list, for games with points.
+        It must be one for this board: the file does not say.
         Once another thread sets ``cancelled`` the search ends, and what it returns is of no use.
         """
         line, found, after = (RtMove * _MAX_LINE)(), RtThink(), RtState()
