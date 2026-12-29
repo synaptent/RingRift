@@ -865,8 +865,12 @@ export const BoardView: React.FC<BoardViewProps> = ({
   const travellingKey = travelling ? positionToString(pendingAnimation.to) : undefined;
 
   const pendingAnimationId = pendingAnimation?.id;
+  // A frame and the late timer can both report arrival before React
+  // commits it. The settled trace can also survive a parent refresh.
+  const reportedArrival = useRef<string | null>(null);
   const finishAnimation = useCallback(() => {
-    if (pendingAnimationId === undefined) return;
+    if (pendingAnimationId === undefined || reportedArrival.current === pendingAnimationId) return;
+    reportedArrival.current = pendingAnimationId;
     setArrivedAnimationId(pendingAnimationId);
     setDropped(null);
     onAnimationComplete?.();
