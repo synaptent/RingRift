@@ -19,8 +19,6 @@ BOARDS = [(board, players) for board in BoardType for players in (2, 3, 4)]
 
 
 def test_rings_and_targets_are_those_of_typescript():
-    if not TYPESCRIPT.is_file():
-        pytest.skip("the TypeScript source isn't here")
     rows = re.findall(r"(\w+): \{ rings: (\d+), targets: \[(\d+), (\d+), (\d+)\] \}", TYPESCRIPT.read_text())
     assert {BoardType(board): (int(rings), tuple(map(int, targets))) for board, rings, *targets in rows} == _STANDARD
 
