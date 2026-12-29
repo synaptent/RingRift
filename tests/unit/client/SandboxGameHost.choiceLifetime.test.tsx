@@ -341,6 +341,9 @@ describe('sandbox choice lifetime across game boundaries', () => {
         jest.useRealTimers();
       }
     }
+    // A live timeout retires the download before the rematch check.
+    // A rejected Reset on a still-active board leaves it pending.
+    if (when === 'pending') expect(signal?.aborted).toBe(action === 'Play again');
     const replace = async () => {
       await act(async () => {
         const area = action === 'Play again' ? within(screen.getByTestId('victory-modal')) : screen;
@@ -351,7 +354,7 @@ describe('sandbox choice lifetime across game boundaries', () => {
     await replace();
     expect(game.engine()).toBe(first);
     expect(game.view().boardState.type).toBe(when === 'loaded' ? 'hex8' : 'square8');
-    if (when === 'pending') expect(signal?.aborted).toBe(false);
+    if (when === 'pending') expect(signal?.aborted).toBe(action === 'Play again');
     await replace();
     expect(game.engine()).not.toBe(first);
     await act(async () => finish());
