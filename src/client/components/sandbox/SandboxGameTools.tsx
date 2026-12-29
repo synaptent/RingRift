@@ -1,3 +1,4 @@
+import { preventHeldEnter } from '../../utils/playbackShortcuts';
 import React from 'react';
 import { ReplayPanel } from '../ReplayPanel';
 import { HistoryPlaybackPanel } from '../HistoryPlaybackPanel';
@@ -470,7 +471,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
           </div>
         )}
         <div className="flex flex-wrap gap-2">
-          <Button variant="secondary" onClick={onSaveState}>
+          <Button variant="secondary" onClick={onSaveState} onKeyDown={preventHeldEnter}>
             Save this position
           </Button>
           <Button variant="secondary" onClick={onLoadScenario}>

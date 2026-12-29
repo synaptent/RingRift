@@ -1,5 +1,6 @@
 import '@testing-library/jest-dom';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
 import { SandboxProvider, useSandbox } from '../../../src/client/contexts/SandboxContext';
@@ -517,3 +518,24 @@ it.each(['answer', 'failure'])(
     expect(board()).toHaveAccessibleName(/^Hex 8/);
   }
 );
+
+it('does not reopen Save on a held Enter when focus returns to its button', async () => {
+  const user = userEvent.setup();
+  const pending = await pendingLoad();
+  await showHistory();
+  const opener = screen.getByRole('button', { name: 'Save this position' });
+  opener.focus();
+  await user.keyboard('{Enter}');
+  await pending.finish();
+  const name = screen.getByPlaceholderText('My saved game');
+  expect(name).toHaveFocus();
+  await user.type(name, 'One position');
+  await user.keyboard('{Enter}');
+  expect(loadCustomScenarios()).toHaveLength(1);
+  expect(name).not.toBeInTheDocument();
+  expect(opener).toHaveFocus();
+  expect(fireEvent.keyDown(opener, { key: 'Enter', repeat: true })).toBe(false);
+  await user.keyboard('{Enter}');
+  expect(screen.getByPlaceholderText('My saved game')).toHaveValue('');
+  expect(loadCustomScenarios()).toHaveLength(1);
+});
