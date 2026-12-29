@@ -915,62 +915,12 @@ export class GamePersistenceService {
     }
   }
 
-  /**
-   * Update the current game state snapshot
-   */
+  /** Best-effort legacy snapshot. Active sessions save moves and state together in commitTurn. */
   static async updateGameState(gameId: string, gameState: GameState): Promise<void> {
-    const prisma = getDatabaseClient();
-    if (!prisma) {
-      return;
-    }
-
-    try {
-      // First, read the existing game state to preserve metadata fields
-      // (aiOpponents, rulesOptions) that were set at game creation time
-      const existingGame = await prisma.game.findUnique({
-        where: { id: gameId },
-        select: { gameState: true },
-      });
-
-      // Extract preserved metadata from existing state
-      const existingState =
-        typeof existingGame?.gameState === 'string'
-          ? JSON.parse(existingGame.gameState)
-          : existingGame?.gameState;
-      const aiOpponents = existingState?.aiOpponents;
-      const rulesOptions = existingState?.rulesOptions;
-
-      // Serialize game state while preserving metadata
-      const serialized = this.serializeGameState(gameState);
-      const serializedObj = JSON.parse(serialized);
-
-      // Re-add preserved metadata
-      if (aiOpponents) serializedObj.aiOpponents = aiOpponents;
-      if (rulesOptions) serializedObj.rulesOptions = rulesOptions;
-
-      await prisma.game.update({
-        where: { id: gameId },
-        data: {
-          gameState: JSON.stringify(serializedObj),
-          updatedAt: new Date(),
-        },
-      });
-    } catch (error) {
-      logger.error('Failed to update game state', {
-        gameId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+    return this.writeLegacySnapshot(gameId, gameState);
   }
 
-  /**
-   * Update game state snapshot including internal engine state for crash recovery.
-   * This is called after each move to persist state that cannot be reconstructed
-   * from move history alone (e.g., decision phase internal flags).
-   *
-   * This is an async, non-blocking operation. Failures are logged but do not
-   * affect gameplay.
-   */
+  /** Legacy snapshot with the supplied internal checks for crash recovery. */
   static async updateGameStateWithInternal(
     gameId: string,
     gameState: GameState,
@@ -983,57 +933,48 @@ export class GamePersistenceService {
       swapSidesApplied?: boolean | undefined;
     }
   ): Promise<void> {
+    return this.writeLegacySnapshot(gameId, gameState, internalState);
+  }
+
+  private static async writeLegacySnapshot(
+    gameId: string,
+    gameState: GameState,
+    internalState?: unknown
+  ): Promise<void> {
     const prisma = getDatabaseClient();
-    if (!prisma) {
-      return;
-    }
+    if (!prisma) return;
 
     try {
-      // First, read the existing game state to preserve metadata fields
-      // (aiOpponents, rulesOptions) that were set at game creation time
-      const existingGame = await prisma.game.findUnique({
+      const existing = await prisma.game.findUnique({
         where: { id: gameId },
         select: { gameState: true },
       });
+      const stored = existing?.gameState;
+      const metadata = typeof stored === 'string' ? JSON.parse(stored) : stored;
 
-      // Extract preserved metadata from existing state
-      const existingState =
-        typeof existingGame?.gameState === 'string'
-          ? JSON.parse(existingGame.gameState)
-          : existingGame?.gameState;
-      const aiOpponents = existingState?.aiOpponents;
-      const rulesOptions = existingState?.rulesOptions;
-
-      // Serialize with internal state included, preserving metadata
-      const serializable = {
+      // Preserve the creation settings used by commitTurn. On reload a calibration
+      // game must still require the service opponent at the selected difficulty.
+      const snapshot = {
         ...gameState,
-        ...(gameState.history && { history: withoutBoardListings(gameState.history) }),
-        board: {
-          ...gameState.board,
-          stacks: Array.from(gameState.board.stacks.entries()),
-          markers: Array.from(gameState.board.markers.entries()),
-          collapsedSpaces: Array.from(gameState.board.collapsedSpaces.entries()),
-          territories: Array.from(gameState.board.territories.entries()),
-        },
-        // Include internal state for crash recovery
-        _internalState: internalState,
-        // Preserve metadata from game creation
-        ...(aiOpponents && { aiOpponents }),
-        ...(rulesOptions && { rulesOptions }),
+        ...(metadata?.aiOpponents && { aiOpponents: metadata.aiOpponents }),
+        calibration: metadata?.calibration,
+        rulesOptions: metadata?.rulesOptions ?? gameState.rulesOptions,
+        ...(internalState !== undefined && { _internalState: internalState }),
       };
-
       await prisma.game.update({
         where: { id: gameId },
         data: {
-          gameState: JSON.stringify(serializable),
+          gameState: this.serializeGameState(snapshot),
           updatedAt: new Date(),
         },
       });
     } catch (error) {
-      logger.error('Failed to update game state with internal state', {
-        gameId,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      logger.error(
+        internalState === undefined
+          ? 'Failed to update game state'
+          : 'Failed to update game state with internal state',
+        { gameId, error: error instanceof Error ? error.message : String(error) }
+      );
     }
   }
 

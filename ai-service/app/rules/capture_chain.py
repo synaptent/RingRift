@@ -238,6 +238,7 @@ def enumerate_capture_moves_py(
     board_type = board.type
     size = board.size
 
+    from_pos = BoardManager.move_origin(from_pos, board_type)
     attacker = BoardManager.get_stack(from_pos, board)
     if not attacker or attacker.controlling_player != player:
         return []
@@ -346,7 +347,10 @@ def enumerate_chain_capture_segments_py(
     )
 
     if opts.disallow_revisited_targets and snapshot.captured_this_chain:
-        visited_keys = {pos.to_key() for pos in snapshot.captured_this_chain}
+        visited_keys = {
+            BoardManager.move_origin(pos, state.board.type).to_key()
+            for pos in snapshot.captured_this_chain
+        }
         filtered: list[Move] = []
         for move in base_moves:
             if move.capture_target is None:

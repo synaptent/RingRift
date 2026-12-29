@@ -47,7 +47,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from app.utils.torch_utils import get_device
+from app.utils.torch_utils import force_cpu_inference, get_device
 
 from app.models import AIConfig, GameState, Move
 from app.ai.base import BaseAI
@@ -87,6 +87,9 @@ class EBMO_AI(BaseAI):
         config: AIConfig,
         model_path: str | None = None,
         ebmo_config: EBMOConfig | None = None,
+        *,
+        device: str | None = None,
+        require_checkpoint: bool = False,
     ) -> None:
         """Initialize EBMO AI.
 
@@ -95,6 +98,8 @@ class EBMO_AI(BaseAI):
             config: AI configuration
             model_path: Path to trained EBMO model (optional)
             ebmo_config: EBMO-specific configuration (optional)
+            device: Override automatic device selection.
+            require_checkpoint: Never substitute fresh weights for a requested model.
         """
         super().__init__(player_number, config)
 
@@ -105,14 +110,18 @@ class EBMO_AI(BaseAI):
         self._load_config_from_ai_config(config)
 
         # Device selection
-        self.device = self._select_device()
+        if device is not None and force_cpu_inference():
+            device = "cpu"
+        self.device = torch.device(device) if device is not None else self._select_device()
 
         # Load or create network
         self.network: EBMONetwork | None = None
         self._model_loaded = False
 
+        if require_checkpoint and not model_path:
+            raise ValueError("Expected an EBMO checkpoint path")
         if model_path:
-            self._load_model(model_path)
+            self._load_model(model_path, require_complete=require_checkpoint)
         else:
             # Try environment variable
             env_path = os.environ.get(EBMO_MODEL_PATH_ENV)
@@ -162,14 +171,21 @@ class EBMO_AI(BaseAI):
         """Select best available device using canonical implementation."""
         return get_device(prefer_gpu=True)
 
-    def _load_model(self, path: str) -> None:
+    def _load_model(self, path: str, *, require_complete: bool = False) -> None:
         """Load trained EBMO model."""
         try:
-            self.network, _info = load_ebmo_model(path, self.device, self.ebmo_config)
+            self.network, _info = load_ebmo_model(
+                path, self.device, None if require_complete else self.ebmo_config,
+                require_complete=require_complete,
+            )
+            if require_complete:
+                self.ebmo_config = self.network.config
             self.network.eval()
             self._model_loaded = True
             logger.info(f"[EBMO_AI] Loaded model from {path}")
         except Exception as e:
+            if require_complete:
+                raise
             logger.error(f"[EBMO_AI] Failed to load model from {path}: {e}")
             # Fall back to fresh network
             self.network = EBMONetwork(self.ebmo_config)
@@ -760,6 +776,9 @@ def create_ebmo_ai(
     player_number: int,
     config: AIConfig,
     model_path: str | None = None,
+    *,
+    device: str | None = None,
+    require_checkpoint: bool = False,
 ) -> EBMO_AI:
     """Factory function to create EBMO AI.
 
@@ -767,11 +786,15 @@ def create_ebmo_ai(
         player_number: Player number (1-based)
         config: AI configuration
         model_path: Path to trained model
+        device: Override automatic device selection.
+        require_checkpoint: Reject missing or incomplete checkpoints.
 
     Returns:
         EBMO_AI instance
     """
-    return EBMO_AI(player_number, config, model_path)
+    return EBMO_AI(
+        player_number, config, model_path, device=device, require_checkpoint=require_checkpoint
+    )
 
 EBMOAI = EBMO_AI
 

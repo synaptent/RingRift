@@ -653,7 +653,7 @@ class IGGMO(BaseAI):
         torch.save(checkpoint, path)
         logger.info(f"Saved IG-GMO checkpoint to {path}")
 
-    def load_checkpoint(self, path: Path) -> None:
+    def load_checkpoint(self, path: Path, *, require_complete: bool = False) -> None:
         """Load model checkpoint."""
         from app.utils.torch_utils import safe_load_checkpoint
         checkpoint = safe_load_checkpoint(path, map_location=str(self.device), warn_on_unsafe=False)
@@ -664,6 +664,18 @@ class IGGMO(BaseAI):
 
         if 'legality_net' in checkpoint and self.legality_net is not None:
             self.legality_net.load_state_dict(checkpoint['legality_net'])
+        elif require_complete and self.legality_net is not None:
+            # Both the training script and IGGMO.save_checkpoint support a headless model.
+            config = checkpoint.get("ig_config", checkpoint.get("config"))
+            enabled = (
+                config.get("use_soft_legality")
+                if isinstance(config, dict)
+                else getattr(config, "use_soft_legality", None)
+            )
+            if enabled:
+                raise ValueError("IG-GMO checkpoint is missing its legality network")
+            self.legality_net = None
+            self.ig_config.use_soft_legality = False
 
         logger.info(f"Loaded IG-GMO checkpoint from {path}")
 

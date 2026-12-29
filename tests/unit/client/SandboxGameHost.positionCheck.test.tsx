@@ -1,5 +1,6 @@
 import '@testing-library/jest-dom';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
 import { SandboxProvider, useSandbox } from '../../../src/client/contexts/SandboxContext';
@@ -7,6 +8,7 @@ import { SandboxGameHost } from '../../../src/client/pages/SandboxGameHost';
 import * as picker from '../../../src/client/components/ScenarioPickerModal';
 import { checkOpponents } from '../../../src/client/utils/aiOpponent';
 import { gameApi, type GameHistoryMove, type GameSummary } from '../../../src/client/services/api';
+import { loadCustomScenarios } from '../../../src/client/sandbox/scenarioLoader';
 import * as local from '../../../src/client/services/LocalGameStorage';
 import { getSquareCell } from './SandboxGameHost.testUtils';
 
@@ -487,5 +489,245 @@ it.each(['history', 'recording'])(
     await next.finish();
     expect(pending.engine()).not.toBe(pending.original);
     expect(pending.engine().getGameState().players[1].type).toBe('ai');
+  }
+);
+
+it.each(['answer', 'failure'])(
+  'keeps the draft and selected position when an earlier recording returns (%s)',
+  async (outcome) => {
+    const { pending, select, deliver, fail, board, read } = await recordingReady();
+    await select();
+    await pending.finish();
+    expect(read.mock.calls[0][1]?.aborted).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Save this position' }));
+    const name = screen.getByPlaceholderText('My saved game');
+    fireEvent.change(name, { target: { value: 'Pin on Square8' } });
+    const note = screen.getByRole('textbox', { name: /Description/ });
+    fireEvent.change(note, { target: { value: 'Extra ring' } });
+    await act(async () => (outcome === 'answer' ? deliver() : fail()));
+    expect(name).toHaveValue('Pin on Square8');
+    expect(note).toHaveValue('Extra ring');
+    expect(read.mock.calls[0][1]?.aborted).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(loadCustomScenarios()).toMatchObject([
+      { name: 'Pin on Square8', description: 'Extra ring', boardType: 'square8' },
+    ]);
+    expect(board()).toHaveAccessibleName(/^8x8/);
+    expect(screen.queryByText(/Outdated recording/)).not.toBeInTheDocument();
+    await select();
+    expect(board()).toHaveAccessibleName(/^Hex 8/);
+  }
+);
+
+it('does not reopen Save on a held Enter when focus returns to its button', async () => {
+  const user = userEvent.setup();
+  const pending = await pendingLoad();
+  await showHistory();
+  const opener = screen.getByRole('button', { name: 'Save this position' });
+  opener.focus();
+  await user.keyboard('{Enter}');
+  await pending.finish();
+  const name = screen.getByPlaceholderText('My saved game');
+  expect(name).toHaveFocus();
+  await user.type(name, 'One position');
+  await user.keyboard('{Enter}');
+  expect(loadCustomScenarios()).toHaveLength(1);
+  expect(name).not.toBeInTheDocument();
+  expect(opener).toHaveFocus();
+  expect(fireEvent.keyDown(opener, { key: 'Enter', repeat: true })).toBe(false);
+  await user.keyboard('{Enter}');
+  expect(screen.getByPlaceholderText('My saved game')).toHaveValue('');
+  expect(loadCustomScenarios()).toHaveLength(1);
+});
+
+it('keeps the picker closed on repeated Enter and lets a new press reopen it', async () => {
+  const user = userEvent.setup();
+  localStorage.setItem('ringrift_sandbox_mode', 'debug');
+  const pending = await pendingLoad();
+  await pending.finish();
+  jest.mocked(picker.ScenarioPickerModal).mockRestore();
+  await showHistory();
+  const opener = screen.getByRole('button', { name: 'Load a position' });
+  opener.focus();
+  await user.keyboard('{Enter}');
+  const dialog = await screen.findByRole('dialog');
+  const close = within(dialog).getByRole('button', { name: 'Close' });
+  close.focus();
+  await user.keyboard('{Enter}');
+  expect(dialog).not.toBeInTheDocument();
+  expect(opener).toHaveFocus();
+  expect(fireEvent.keyDown(opener, { key: 'Enter', repeat: true })).toBe(false);
+  await user.keyboard('{Enter}');
+  expect(await screen.findByRole('dialog')).toBeVisible();
+});
+
+async function checkingFork() {
+  localStorage.setItem('ringrift_sandbox_mode', 'debug');
+  const recording = await openRecording();
+  return { ...recording, ...beginFork() };
+}
+
+function beginFork() {
+  let answer!: () => void;
+  const check = jest.mocked(checkOpponents).mockClear();
+  check.mockReturnValueOnce(
+    new Promise((resolve) => {
+      answer = () => resolve('local_heuristic');
+    })
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Fork' }));
+  const signal = check.mock.calls[0]?.[4];
+  if (!signal || signal.aborted) throw new Error('Expected a pending fork');
+  return { signal, finish: () => act(async () => answer()) };
+}
+
+it('keeps a save draft on the replay frame when an older fork finishes', async () => {
+  const { pending, slider, signal, finish } = await checkingFork();
+  fireEvent.click(screen.getByRole('button', { name: 'Save this position' }));
+  const input = screen.getByPlaceholderText('My saved game');
+  fireEvent.change(input, { target: { value: 'Hex replay decision' } });
+  await finish();
+  expect(input).toHaveValue('Hex replay decision');
+  expect(signal.aborted).toBe(true);
+  expect(slider).toBeInTheDocument();
+  expect(pending.engine()).toBe(pending.original);
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  expect(loadCustomScenarios()).toMatchObject([{ name: 'Hex replay decision', boardType: 'hex8' }]);
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Fork' }));
+  });
+  expect(slider).not.toBeInTheDocument();
+  expect(pending.engine().getGameState().boardType).toBe('hex8');
+});
+
+it('starts a new position check while the cancelled fork is still settling', async () => {
+  const { pending, signal, finish, board } = await checkingFork();
+  fireEvent.click(screen.getByRole('button', { name: 'Load a position' }));
+  const next = await pending.load();
+  await finish();
+  expect(signal.aborted).toBe(true);
+  expect(next.signal.aborted).toBe(false);
+  expect(pending.engine()).toBe(pending.original);
+  expect(board()).toHaveAccessibleName(/^Hex 8/);
+  await next.finish();
+  expect(board()).toHaveAccessibleName(/^8x8/);
+  expect(pending.engine()).not.toBe(pending.original);
+});
+
+it('honours Fork over an older position check even if the earlier reply arrives first', async () => {
+  const { pending, board, slider } = await openRecording();
+  const earlier = await pending.load();
+  expect(earlier.signal.aborted).toBe(false);
+  const fork = beginFork();
+  fireEvent.click(screen.getByRole('button', { name: 'Fork' }));
+  expect(checkOpponents).toHaveBeenCalledTimes(1);
+  await earlier.finish();
+  expect(earlier.signal.aborted).toBe(true);
+  expect(fork.signal.aborted).toBe(false);
+  expect(board()).toHaveAccessibleName(/^Hex 8/);
+  expect(pending.engine()).toBe(pending.original);
+  await fork.finish();
+  expect(slider).not.toBeInTheDocument();
+  expect(pending.engine().getGameState().boardType).toBe('hex8');
+  expect(pending.engine().getGameState().currentPhase).toBe('movement');
+});
+
+it.each(['answer after closing', 'error while browsing'])(
+  'keeps an earlier recording from taking over the position picker (%s)',
+  async (outcome) => {
+    localStorage.setItem('ringrift_sandbox_mode', 'debug');
+    const { pending, select, deliver, fail, board, read } = await recordingReady();
+    await select();
+    await pending.finish();
+    expect(read.mock.calls[0][1]?.aborted).toBe(false);
+    jest.mocked(picker.ScenarioPickerModal).mockRestore();
+    const opener = screen.getByRole('button', { name: 'Load a position' });
+    opener.focus();
+    fireEvent.click(opener);
+    const dialog = await screen.findByRole('dialog');
+    const search = within(dialog).getByPlaceholderText('Search scenarios...');
+    fireEvent.change(search, { target: { value: 'hex puzzle' } });
+    if (outcome === 'error while browsing') {
+      await act(async () => fail());
+      expect(search).toHaveValue('hex puzzle');
+      expect(search).toHaveFocus();
+    }
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    if (outcome === 'answer after closing') await act(async () => deliver());
+    expect(board()).toHaveAccessibleName(/^8x8/);
+    expect(screen.queryByText(/Outdated recording/)).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
+    expect(read.mock.calls[0][1]?.aborted).toBe(true);
+    await select();
+    expect(board()).toHaveAccessibleName(/^Hex 8/);
+  }
+);
+
+it('keeps the timed-out board when a recording arrives before the result renders', async () => {
+  const { pending, select, deliver, board, read } = await recordingReady();
+  await select();
+  await pending.finish();
+  const engine = pending.original;
+  const moves = engine.getGameState().moveHistory.length;
+  await act(async () => {
+    expect(engine.forfeitOnTime(1)).toBe(true);
+    expect(engine.getGameState().moveHistory).toHaveLength(moves);
+    expect(read.mock.calls[0][1]?.aborted).toBe(false);
+    deliver();
+  });
+  expect(board()).toHaveAccessibleName(/^8x8/);
+  expect(read.mock.calls[0][1]?.aborted).toBe(true);
+  expect(engine.getVictoryResult()).toMatchObject({ winner: 2, reason: 'timeout' });
+});
+
+it('cancels a recording download as soon as the live clock expires', async () => {
+  jest.useFakeTimers();
+  try {
+    const { pending, select, fail, read } = await recordingReady();
+    await select();
+    await pending.finish();
+    expect(read.mock.calls[0][1]?.aborted).toBe(false);
+    // Jump the wall clock, keeping the replay request inside its own deadline.
+    jest.setSystemTime(Date.now() + 60 * 60 * 1000);
+    await act(async () => jest.advanceTimersByTimeAsync(1001));
+    expect(pending.original.getVictoryResult()).toMatchObject({ winner: 2, reason: 'timeout' });
+    expect(read.mock.calls[0][1]?.aborted).toBe(true);
+    await act(async () => fail());
+    expect(screen.queryByText(/Outdated recording/)).not.toBeInTheDocument();
+    expect(await screen.findByTestId('victory-modal', {}, { timeout: 5000 })).toBeVisible();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it.each(['Play', 'Space'])(
+  'keeps playback after %s while an older fork is checking the opening',
+  async (control) => {
+    const { pending, slider, board } = await openRecording();
+    fireEvent.click(screen.getByLabelText('Jump to start'));
+    expect(slider).toHaveValue('0');
+    jest.useFakeTimers();
+    try {
+      const fork = beginFork();
+      fireEvent.keyDown(window, { key: 'Home' });
+      expect(fork.signal.aborted).toBe(false);
+      if (control === 'Play') fireEvent.click(screen.getByLabelText('Play'));
+      else fireEvent.keyDown(window, { key: ' ' });
+      expect(screen.getByLabelText('Pause')).toBeEnabled();
+      expect(slider).toHaveValue('0');
+      // The old answer beats the first playback tick.
+      await fork.finish();
+      expect(pending.engine() === pending.original).toBe(true);
+      expect(fork.signal.aborted).toBe(true);
+      expect(board()).toHaveAccessibleName(/^Hex 8/);
+      await act(async () => jest.advanceTimersByTimeAsync(1500));
+      expect(slider).toHaveValue('1');
+      const newer = beginFork();
+      await newer.finish();
+      expect(pending.engine().getGameState().currentPhase).toBe('movement');
+      expect(slider).not.toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
   }
 );
