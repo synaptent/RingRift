@@ -17,6 +17,7 @@ import { recordExplicitAction } from '../completedTurns';
 import { currentTurnMoves, didCurrentTurnIncludeRecoverySlide } from '../turnHistory';
 import type { VictoryResult as AggregateVictoryResult } from '../aggregates/VictoryAggregate';
 
+import { matchesStackKey } from '../movementBoardView';
 import { hashGameState, computeProgressSnapshot } from '../core';
 import {
   isANMState,
@@ -1753,9 +1754,13 @@ function applyMoveWithChainInfo(
       // Update mustMoveFromStackKey to track the landing position when the
       // move originated from the must-move stack. This matches Python's
       // must_move_from_stack_key semantics for TS/Python parity.
-      const fromKey = positionToString(move.from);
       let nextMustMove = outcome.nextState.mustMoveFromStackKey;
-      if (state.mustMoveFromStackKey && fromKey === state.mustMoveFromStackKey && move.to) {
+      if (
+        state.mustMoveFromStackKey &&
+        move.from &&
+        matchesStackKey(move.from, state.mustMoveFromStackKey, state.board.type) &&
+        move.to
+      ) {
         nextMustMove = positionToString(move.to);
       }
       return {
@@ -1863,9 +1868,13 @@ function applyMoveWithChainInfo(
       // Update mustMoveFromStackKey to track the landing position when the
       // move originated from the must-move stack. This matches Python's
       // must_move_from_stack_key semantics for TS/Python parity.
-      const fromKey = positionToString(move.from);
       let nextMustMove = outcome.nextState.mustMoveFromStackKey;
-      if (state.mustMoveFromStackKey && fromKey === state.mustMoveFromStackKey && move.to) {
+      if (
+        state.mustMoveFromStackKey &&
+        move.from &&
+        matchesStackKey(move.from, state.mustMoveFromStackKey, state.board.type) &&
+        move.to
+      ) {
         nextMustMove = positionToString(move.to);
       }
       const updatedState = {
@@ -3275,12 +3284,11 @@ export function getValidMoves(state: GameState): Move[] {
             capturesBefore: captures.length,
           });
         }
-        movements = movements.filter(
-          (m) => m.from && positionToString(m.from) === state.mustMoveFromStackKey
-        );
-        captures = captures.filter(
-          (m) => m.from && positionToString(m.from) === state.mustMoveFromStackKey
-        );
+        const required = state.mustMoveFromStackKey;
+        const fromPlacedStack = (m: Move) =>
+          m.from && matchesStackKey(m.from, required, state.board.type);
+        movements = movements.filter(fromPlacedStack);
+        captures = captures.filter(fromPlacedStack);
         // DEBUG: Log after filtering
         if (process.env.RINGRIFT_TRACE_DEBUG === '1') {
           // eslint-disable-next-line no-console
