@@ -584,6 +584,9 @@ class BatchGameState:
             raise ValueError("game_states list cannot be empty")
         if any(uses_multiplier_scoring(state) or keeps_stack(state) for state in game_states):
             raise ValueError("The GPU engine does not know rulesOptions.scoring and territoryClaim")
+        for name in ("landTarget", "claimStacks", "quietRound"):
+            if any((state.rules_options or {}).get(name) for state in game_states):
+                raise ValueError(f"The GPU engine does not know rulesOptions.{name}")
 
         from app.models import BoardType
         from app.rules.core import get_rings_per_player

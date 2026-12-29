@@ -4,7 +4,7 @@ Mirrors ``src/shared/engine/departures.ts`` and ``recordedDeparture.ts``.
 """
 from __future__ import annotations
 
-from app.models import GamePhase, GameState, GameStatus, Move, MoveType, TurnPoints
+from app.models import GamePhase, GameState, GameStatus, Move, MoveType, QuietTurns, TurnPoints
 
 TYPES = (MoveType.RESIGN, MoveType.TIMEOUT)
 
@@ -63,6 +63,9 @@ def apply_recorded_departure(state: GameState, move: Move) -> GameState:
     updated.pending_line_reward_elimination = False
     updated.must_move_from_stack_key = None
     updated.chain_capture_state = None
+    if state.quiet_turns:
+        # Removing rings can free or block the others, so R174 counts afresh too.
+        updated.quiet_turns = QuietTurns()
     if len(state.players) == 2:
         remaining = [p.player_number for p in state.players if p.player_number != who]
     else:

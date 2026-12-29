@@ -32,6 +32,16 @@ def keeps_stack(state: GameState | MutableGameState) -> bool:
     return _rules(state).get("territoryClaim") == "keep-a-stack"
 
 
+def one_players_stacks(state: GameState | MutableGameState) -> bool:
+    """At most one player may control stacks in a claimed region (RR-CANON-R147)."""
+    return _rules(state).get("claimStacks") == "one-player"
+
+
+def has_stacks_of_several_players(stacks: dict, spaces: set[str]) -> bool:
+    """Two or more players control stacks on these spaces."""
+    return len({stack.controlling_player for key, stack in stacks.items() if key in spaces}) > 1
+
+
 def points_target(state: GameState | MutableGameState) -> int:
     target = _rules(state).get("pointsTarget")
     return DEFAULT_POINTS_TARGET if target is None else target

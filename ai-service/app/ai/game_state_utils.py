@@ -16,6 +16,7 @@ from app.models import BoardType, GameState
 from app.rules.core import (
     get_rings_per_player,
     get_territory_victory_minimum,
+    land_target_alone,
     get_territory_victory_threshold,
     get_victory_threshold,
 )
@@ -120,6 +121,7 @@ def _multiplayer_territory(
     The minimum is found as in ``core.get_state_territory_victory_minimum``;
     ``threshold`` is the older goal of half the board.
     """
+    rules = getattr(state, "rules_options", None)
     minimum = getattr(
         state,
         "territory_victory_minimum",
@@ -128,7 +130,7 @@ def _multiplayer_territory(
     if not _is_positive_int(minimum):
         minimum = threshold
         if board_type is not None:
-            minimum = min(threshold, get_territory_victory_minimum(board_type, len(player_numbers)))
+            minimum = min(threshold, get_territory_victory_minimum(board_type, len(player_numbers), rules))
     collapsed = getattr(state, "collapsed_spaces", None)  # MutableGameState
     if collapsed is None:
         collapsed = getattr(getattr(state, "board", None), "collapsed_spaces", None)
@@ -138,7 +140,7 @@ def _multiplayer_territory(
     else:
         held = sum(owner == player_number for owner in collapsed.values())
         opponents = len(collapsed) - held
-    return held, max(minimum, opponents + 1)
+    return held, minimum if land_target_alone(rules) else max(minimum, opponents + 1)
 
 
 def victory_progress_for_player(state: Any, player_number: int) -> float:

@@ -8,16 +8,28 @@
  * {"board":"square8","players":2,"seed":1,"rules":{...},"maxMoves":600,"leave":0}
  * `rules` can be "standard": those of a new game (standardRules.ts).
  * `leave` is the chance per move that somebody leaves (needs departureProtocol play-on-v1).
+ * `crowded` starts on a nearly full board with few rings, where turns without a real move are
+ * common (RR-CANON-R174); the game then has that position as `start`.
  */
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import type { BoardType, GameState, Move, Player, RulesOptions } from '../src/shared/types/game';
+import {
+  positionToString,
+  type BoardType,
+  type GameState,
+  type Move,
+  type Player,
+  type RulesOptions,
+} from '../src/shared/types/game';
+import { evaluateVictory } from '../src/shared/engine/aggregates/VictoryAggregate';
+import { serializeGameState } from '../src/shared/engine/contracts/serialization';
 import { fingerprintGameState } from '../src/shared/engine/core';
 import { createInitialGameState } from '../src/shared/engine/initialState';
 import { pointsOf } from '../src/shared/engine/multiplierScoring';
 import { getValidMoves, processTurn } from '../src/shared/engine/orchestration/turnOrchestrator';
 import { moveMatchKey } from '../src/shared/engine/serviceMove';
 import { shouldOfferSwapSides } from '../src/shared/engine/swapSidesHelpers';
+import { isValidPosition } from '../src/shared/engine/validators/utils';
 import { CanonicalReplayEngine } from '../src/shared/replay/CanonicalReplayEngine';
 
 interface Plan {
@@ -27,6 +39,7 @@ interface Plan {
   rules: RulesOptions;
   maxMoves: number;
   leave: number;
+  crowded?: boolean;
 }
 
 const NOTHING_TO_CHOOSE: Partial<Record<string, Move['type']>> = {
@@ -77,6 +90,56 @@ function numbers(seed: number): () => number {
   };
 }
 
+/** Closes the board but for a few squares, with some markers and stacks, and leaves few rings in hand. */
+function crowd(state: GameState, random: () => number): GameState {
+  const { board, players } = state;
+  const seat = () => 1 + Math.floor(random() * players.length);
+  const cells = [];
+  for (let x = -board.size; x <= board.size; x++)
+    for (let y = -board.size; y <= board.size; y++) {
+      const cell = board.type.startsWith('square') ? { x, y } : { x, y, z: -x - y };
+      if (isValidPosition(cell, board.type, board.size)) cells.push(cell);
+    }
+  const middle = cells[Math.floor(random() * cells.length)];
+  let owner = 0;
+  for (const cell of cells) {
+    const key = positionToString(cell);
+    const near = Math.abs(cell.x - middle.x) <= 1 && Math.abs(cell.y - middle.y) <= 1;
+    if (random() > (near ? 0.6 : 2 / cells.length)) {
+      board.collapsedSpaces.set(key, 1 + (owner++ % players.length));
+    } else if (random() < 0.5) {
+      board.markers.set(key, { player: seat(), position: cell, type: 'regular' });
+    } else if (random() < 0.3) {
+      const [top, below] = [seat(), seat()];
+      board.stacks.set(key, {
+        position: cell,
+        rings: [top, below],
+        stackHeight: 2,
+        capHeight: top === below ? 2 : 1,
+        controllingPlayer: top,
+      });
+    }
+  }
+  const owned = [...board.collapsedSpaces.values()];
+  return {
+    ...state,
+    players: players.map((p) => ({
+      ...p,
+      ringsInHand: 1 + Math.floor(random() * 4),
+      territorySpaces: owned.filter((player) => player === p.playerNumber).length,
+    })),
+  };
+}
+
+/** Such a game would have ended before; on a bare board even without a player to break the tie. */
+function alreadyOver(state: GameState): boolean {
+  try {
+    return evaluateVictory(state).isGameOver;
+  } catch {
+    return true;
+  }
+}
+
 async function play(plan: Plan, listMoves: boolean) {
   const random = numbers(plan.seed);
   const pick = <T>(from: T[]): T => from[Math.floor(random() * from.length)];
@@ -89,13 +152,19 @@ async function play(plan: Plan, listMoves: boolean) {
     playerNumber: i + 1,
   })) as unknown as Player[];
   const time = { initialTime: 600, increment: 0, type: 'blitz' as const };
-  const start = createInitialGameState('g', plan.board, players, time, false, 1, plan.rules);
+  const newGame = () =>
+    createInitialGameState('g', plan.board, players, time, false, 1, plan.rules);
+  let start: GameState = { ...newGame(), gameStatus: 'active' };
+  if (plan.crowded)
+    do start = { ...crowd(newGame(), random), gameStatus: 'active' };
+    while (alreadyOver(start));
+  const saved = plan.crowded && { start: serializeGameState(start) };
   const engine = new CanonicalReplayEngine({
     strictReplay: true,
     gameId: 'g',
     boardType: plan.board,
     numPlayers: plan.players,
-    initialState: { ...start, gameStatus: 'active' },
+    initialState: start,
   });
   const steps: unknown[] = [];
   let reason: string | undefined;
@@ -143,7 +212,7 @@ async function play(plan: Plan, listMoves: boolean) {
       after: position(engine.getState() as GameState),
     });
   }
-  return { ...plan, reason: reason ?? null, steps };
+  return { ...plan, ...saved, reason: reason ?? null, steps };
 }
 
 /** A path in a variable: checkouts from before the standard rules do not have the file. */

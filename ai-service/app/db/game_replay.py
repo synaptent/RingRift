@@ -50,7 +50,9 @@ from app.db.replay_serialization import (
     _why_no_moves,
 )
 from app.db.replay_validation import ReplayValidationMixin, closed_snapshot_path
+from app.rules.core import land_target_alone, territory_winner
 from app.rules.multiplier_scoring import won_by_rings
+from app.rules.quiet_turns import quiet_turns_ending
 from app.rules.history_contract import derive_phase_from_move_type, validate_canonical_move
 from app.utils.disk_utils import ensure_disk_space, handle_enospc_error, is_enospc_error
 
@@ -2973,8 +2975,12 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
                 territory_counts: dict[int, int] = {}
                 for p_id in final_state.board.collapsed_spaces.values():
                     territory_counts[p_id] = territory_counts.get(p_id, 0) + 1
-                if territory_counts.get(winner, 0) >= final_state.territory_victory_threshold:
+                if territory_counts.get(winner, 0) >= final_state.territory_victory_threshold or (
+                    land_target_alone(final_state.rules_options) and territory_winner(final_state) == winner
+                ):
                     termination_reason = "territory"
+                elif quiet_turns_ending(final_state):
+                    termination_reason = quiet_turns_ending(final_state)
                 # Check LPS victory (R172 - sole player with real actions)
                 elif final_state.lps_exclusive_player_for_completed_round == winner:
                     termination_reason = "last_player_standing"

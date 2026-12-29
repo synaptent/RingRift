@@ -95,15 +95,21 @@ def infer_victory_reason(game_state: GameState) -> str:
     territory_counts: dict[int, int] = {}
     for p_id in game_state.board.collapsed_spaces.values():
         territory_counts[p_id] = territory_counts.get(p_id, 0) + 1
-    from app.rules.core import get_state_territory_victory_minimum
+    from app.rules.core import get_state_territory_victory_minimum, land_target_alone
+    from app.rules.quiet_turns import quiet_turns_ending
 
     threshold = get_state_territory_victory_minimum(game_state)
     winner_territory = territory_counts.get(winner, 0)
     opponent_territory = sum(
         tc for pid, tc in territory_counts.items() if pid != winner
     )
-    if winner_territory >= threshold and winner_territory > opponent_territory:
+    alone = land_target_alone(game_state.rules_options)
+    if winner_territory >= threshold and (alone or winner_territory > opponent_territory):
         return "territory"
+
+    ending = quiet_turns_ending(game_state)
+    if ending:
+        return ending
 
     # Check LPS victory (R172).
     if game_state.lps_exclusive_player_for_completed_round == winner:

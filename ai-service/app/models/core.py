@@ -282,6 +282,27 @@ class TurnPoints(BaseModel):
     rings_at_turn_start: int = Field(ge=0, alias="ringsAtTurnStart")
 
 
+class SoloTurns(BaseModel):
+    """The only player with a real move in the latest turns, and how many in a row."""
+    model_config = ConfigDict(frozen=True)
+
+    player: int = Field(ge=1)
+    turns: int = Field(ge=1)
+
+
+class QuietTurns(BaseModel):
+    """Turns without a real move, only with ``rulesOptions.quietRound`` (RR-CANON-R174).
+
+    ``turn`` is what the turn in progress was so far, ``idle`` the seats that had a turn
+    without a real move since the count last started again.
+    """
+    model_config = ConfigDict(frozen=True)
+
+    turn: Optional[Literal["real", "lost", "declined", "recovery", "forced"]] = None
+    idle: tuple[Annotated[int, Field(ge=1)], ...] = ()
+    solo: Optional[SoloTurns] = None
+
+
 class TimeControl(BaseModel):
     """Time control settings"""
     model_config = ConfigDict(populate_by_name=True)
@@ -491,12 +512,20 @@ class GameState(BaseModel):
         for name in ("boardEdges", "territoryJoins"):
             if options.get(name) is not None:
                 raise ValueError(f"rulesOptions.{name} (joined edges) is not supported by the Python engine")
-        for name, known in (("scoring", "multiplier"), ("territoryClaim", "keep-a-stack")):
+        for name, known in (
+            ("scoring", "multiplier"),
+            ("territoryClaim", "keep-a-stack"),
+            ("landTarget", "alone"),
+            ("claimStacks", "one-player"),
+            ("quietRound", "ends-game"),
+        ):
             if options.get(name) not in (None, known):
                 raise ValueError(f"Unknown rulesOptions.{name}: {options[name]!r}")
         target = options.get("pointsTarget")
         if target is not None and (type(target) is not int or not 1 <= target <= 1000):
             raise ValueError(f"rulesOptions.pointsTarget must be a whole number from 1 to 1000, got {target!r}")
+        if options.get("quietRound") and options.get("turnProtocol"):
+            raise ValueError("quietRound and explicit-v2 count last player standing differently")
         if self.turn_points and len(self.turn_points.points) != len(self.players):
             raise ValueError("turnPoints needs one number for each player")
         return self
@@ -629,6 +658,8 @@ class GameState(BaseModel):
     )
     # Only with rulesOptions.scoring, from the first move on.
     turn_points: Optional[TurnPoints] = Field(None, alias="turnPoints")
+    # Only with rulesOptions.quietRound, from the first move on.
+    quiet_turns: Optional[QuietTurns] = Field(None, alias="quietTurns")
     # Per RR-CANON-R123: When True, player must choose a stack for line
     # elimination via an explicit eliminate_rings_from_stack move.
     # Set after process_line or choose_line_option (Option 1) applies.

@@ -112,6 +112,7 @@ class ExactMutableGameState(MutableGameState):
         self._chain_capture_state = after.chain_capture_state
         self._pending_line_reward_elimination = after.pending_line_reward_elimination
         self._turn_points = after.turn_points
+        self._quiet_turns = after.quiet_turns
         self._must_move_from_stack_key = after.must_move_from_stack_key
         self._total_rings_eliminated = after.total_rings_eliminated
         self._game_status = after.game_status
@@ -139,6 +140,7 @@ class ExactMutableGameState(MutableGameState):
         undo.prev_chain_capture_state = self._chain_capture_state
         undo.prev_pending_line_reward_elimination = self._pending_line_reward_elimination
         undo.prev_turn_points = self._turn_points
+        undo.prev_quiet_turns = self._quiet_turns
         undo.prev_must_move_from_stack_key = self._must_move_from_stack_key
         undo.prev_total_rings_eliminated = self._total_rings_eliminated
         undo.prev_game_status = self._game_status
@@ -255,6 +257,7 @@ class ExactMutableGameState(MutableGameState):
         self._chain_capture_state = undo.prev_chain_capture_state
         self._pending_line_reward_elimination = undo.prev_pending_line_reward_elimination
         self._turn_points = undo.prev_turn_points
+        self._quiet_turns = undo.prev_quiet_turns
         self._must_move_from_stack_key = undo.prev_must_move_from_stack_key
         self._total_rings_eliminated = undo.prev_total_rings_eliminated
         self._game_status = undo.prev_game_status

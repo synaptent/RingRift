@@ -200,7 +200,7 @@ def effective_move_cap(requested: int | None, state: GameState) -> int:
     return bound if requested is None else max(int(requested), bound)
 
 
-def get_territory_victory_minimum(board_type: BoardType, num_players: int) -> int:
+def get_territory_victory_minimum(board_type: BoardType, num_players: int, rules: dict | None = None) -> int:
     """
     Calculate the minimum territory required for victory.
 
@@ -211,15 +211,26 @@ def get_territory_victory_minimum(board_type: BoardType, num_players: int) -> in
     This dual-condition rule makes territory victory more achievable in
     multiplayer games while maintaining balance.
 
+    With ``landTarget: alone`` (RR-CANON-R064) the number is more than
+    2 / (players + 2) of the board, and it is the only condition.
+
     Args:
         board_type: The board type.
         num_players: Number of players in the game.
+        rules: The game's ``rulesOptions``.
 
     Returns:
         Minimum territory spaces required for victory consideration.
     """
     total_spaces = BOARD_CONFIGS[board_type].total_spaces
+    if land_target_alone(rules):
+        return (2 * total_spaces) // (num_players + 2) + 1
     return (total_spaces // num_players) + 1
+
+
+def land_target_alone(rules: dict | None) -> bool:
+    """The land target wins whatever the opponents own (RR-CANON-R064)."""
+    return (rules or {}).get("landTarget") == "alone"
 
 
 def get_state_territory_victory_minimum(state) -> int:
@@ -236,7 +247,9 @@ def get_state_territory_victory_minimum(state) -> int:
         return minimum
     legacy = getattr(state, "territory_victory_threshold", None)
     try:
-        derived = get_territory_victory_minimum(state.board.type, len(state.players))
+        derived = get_territory_victory_minimum(
+            state.board.type, len(state.players), getattr(state, "rules_options", None)
+        )
     except (KeyError, TypeError):
         return legacy
     # The legacy field is floor(N/2)+1, never below the derived minimum, so
@@ -248,6 +261,8 @@ def get_state_territory_victory_minimum(state) -> int:
 def territory_winner(state: GameState) -> int | None:
     """The player who wins by territory (RR-CANON-R062-v2): the minimum, and more than all others together.
 
+    With the land target alone (RR-CANON-R064) the minimum is enough.
+
     A seat that left cannot win, but its territory still counts against the others.
     """
     from app.rules.recorded_departure import departed_seats
@@ -257,10 +272,11 @@ def territory_winner(state: GameState) -> int | None:
         return None
     counts = Counter(state.board.collapsed_spaces.values())
     departures = departed_seats(state)
+    alone = land_target_alone(getattr(state, "rules_options", None))
     for player in state.players:
         own = counts[player.player_number]
         others = sum(counts[p.player_number] for p in state.players) - own
-        if player.player_number not in departures and own >= minimum and own > others:
+        if player.player_number not in departures and own >= minimum and (alone or own > others):
             return player.player_number
     return None
 
@@ -588,6 +604,10 @@ def legacy_game_fingerprint(state: GameState) -> str:
     if scoring and state.turn_points:
         points = ",".join(map(str, state.turn_points.points))
         meta += f":{scoring}:{points}:{state.turn_points.rings_at_turn_start}"
+    quiet = getattr(state, "quiet_turns", None)
+    if quiet and (state.rules_options or {}).get("quietRound"):
+        solo = f"{quiet.solo.player}x{quiet.solo.turns}" if quiet.solo else "-"
+        meta += f":quiet:{quiet.turn or '-'}:{','.join(map(str, quiet.idle))}:{solo}"
 
     return "#".join(
         [

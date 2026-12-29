@@ -87,7 +87,9 @@ def derive_stalemate_tiebreaker(game_state: GameState) -> str:
     if winner is None:
         return "unknown"
 
-    no_stacks_remaining = not game_state.board.stacks
+    from app.rules.quiet_turns import ended_by_quiet_round
+
+    hand_counts = not game_state.board.stacks or ended_by_quiet_round(game_state)
 
     # Calculate scores for all players
     scores = {}
@@ -99,7 +101,7 @@ def derive_stalemate_tiebreaker(game_state: GameState) -> str:
 
         # Eliminated rings
         eliminated = player.eliminated_rings
-        if no_stacks_remaining:
+        if hand_counts:
             eliminated += player.rings_in_hand
 
         # Markers
@@ -188,12 +190,20 @@ def derive_victory_type(
     opponent_territory = sum(
         tc for pid, tc in territory_counts.items() if pid != winner
     )
-    from app.rules.core import get_state_territory_victory_minimum
+    from app.rules.core import get_state_territory_victory_minimum, land_target_alone
+    from app.rules.quiet_turns import quiet_turns_ending
 
     territory_threshold = get_state_territory_victory_minimum(game_state)
+    alone = land_target_alone(game_state.rules_options)
 
-    if winner_territory >= territory_threshold and winner_territory > opponent_territory:
+    if winner_territory >= territory_threshold and (alone or winner_territory > opponent_territory):
         return ("territory", None)
+
+    ending = quiet_turns_ending(game_state)
+    if ending == "last_player_standing":
+        return ("lps", None)
+    if ending:
+        return ("stalemate", derive_stalemate_tiebreaker(game_state))
 
     # Check if this is LPS (opponent(s) eliminated - total rings = 0)
     # vs stalemate (bare board resolved by tiebreaker ladder)

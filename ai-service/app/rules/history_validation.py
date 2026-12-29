@@ -79,6 +79,9 @@ def noncanonical_rules_options(rules_options: object, board_type: BoardType | st
         "lpsRoundsRequired": 3,
         "scoring": None,
         "territoryClaim": None,
+        "landTarget": None,
+        "claimStacks": None,
+        "quietRound": None,
     }
     return [
         (name, rules_options[name], value)

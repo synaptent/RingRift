@@ -44,13 +44,15 @@ from app.models import (
     MoveType,
     Player,
     Position,
+    QuietTurns,
     RingStack,
     Territory,
     TimeControl,
     TurnPoints,
 )
-from app.rules.core import get_effective_line_length
+from app.rules.core import get_effective_line_length, land_target_alone
 from app.rules.multiplier_scoring import points_target, uses_multiplier_scoring
+from app.rules.quiet_turns import after_turn, has_real_move_available, kind_of_turn, uses_quiet_round
 from app.rules.recorded_departure import departed_seats
 
 # =============================================================================
@@ -287,6 +289,7 @@ class MoveUndo:
     prev_chain_capture_state: ChainCaptureState | None = None
     prev_pending_line_reward_elimination: bool = False
     prev_turn_points: TurnPoints | None = None
+    prev_quiet_turns: QuietTurns | None = None
     prev_must_move_from_stack_key: str | None = None
     prev_game_status: GameStatus | None = None
     prev_winner: int | None = None
@@ -451,6 +454,7 @@ class MutableGameState:
         self._pending_line_reward_elimination = False
         self._rules_options: dict[str, object] | None = None
         self._turn_points: TurnPoints | None = None  # replaced on change, never edited in place
+        self._quiet_turns: QuietTurns | None = None  # likewise
         self._departed: frozenset[int] = frozenset()  # seats that left cannot win (R185)
         self._must_move_from_stack_key: str | None = None
 
@@ -528,6 +532,7 @@ class MutableGameState:
         mutable._pending_line_reward_elimination = state.pending_line_reward_elimination
         mutable._rules_options = None if state.rules_options is None else dict(state.rules_options)
         mutable._turn_points = state.turn_points
+        mutable._quiet_turns = state.quiet_turns
         mutable._departed = frozenset(departed_seats(state))
         mutable._must_move_from_stack_key = state.must_move_from_stack_key
 
@@ -610,6 +615,7 @@ class MutableGameState:
         clone._pending_line_reward_elimination = self._pending_line_reward_elimination
         clone._rules_options = None if self._rules_options is None else dict(self._rules_options)
         clone._turn_points = self._turn_points
+        clone._quiet_turns = self._quiet_turns
         clone._departed = self._departed
         clone._must_move_from_stack_key = self._must_move_from_stack_key
 
@@ -725,6 +731,7 @@ class MutableGameState:
             pendingLineRewardElimination=self._pending_line_reward_elimination,
             rulesOptions=self._rules_options,
             turnPoints=self._turn_points,
+            quietTurns=self._quiet_turns,
             mustMoveFromStackKey=self._must_move_from_stack_key,
             zobristHash=self._zobrist_hash,
             lpsRoundIndex=self._lps_round_index,
@@ -842,6 +849,11 @@ class MutableGameState:
     def turn_points(self) -> TurnPoints | None:
         """Points with multiplier scoring."""
         return self._turn_points
+
+    @property
+    def quiet_turns(self) -> QuietTurns | None:
+        """Turns without a real move, with ``quietRound`` (RR-CANON-R174)."""
+        return self._quiet_turns
 
     @property
     def must_move_from_stack_key(self) -> str | None:
@@ -983,6 +995,7 @@ class MutableGameState:
         undo.prev_chain_capture_state = self._chain_capture_state
         undo.prev_pending_line_reward_elimination = self._pending_line_reward_elimination
         undo.prev_turn_points = self._turn_points
+        undo.prev_quiet_turns = self._quiet_turns
         undo.prev_must_move_from_stack_key = self._must_move_from_stack_key
         undo.prev_total_rings_eliminated = self._total_rings_eliminated
         undo.prev_game_status = self._game_status
@@ -1015,6 +1028,12 @@ class MutableGameState:
             self._turn_points = TurnPoints(
                 points=(0,) * len(self._players), ringsAtTurnStart=self._players[move.player].eliminated_rings
             )
+
+        quiet = None
+        if uses_quiet_round(self):
+            known = self._quiet_turns or QuietTurns()
+            turn = kind_of_turn(self._stacks, self._markers, move, known.turn, self.to_immutable)
+            quiet = known.model_copy(update={"turn": turn})
 
         # Dispatch to move-type-specific handler
         if move.type == MoveType.PLACE_RING:
@@ -1074,6 +1093,8 @@ class MutableGameState:
         self._update_phase_for_search(move)
         if self._turn_points is not None:
             self._score_move(move)
+        if quiet is not None:
+            self._count_quiet_turn(move, quiet)
 
         # Add new phase/player to hash
         player_hash = self._zobrist.get_player_hash(self._active_player)
@@ -1141,6 +1162,7 @@ class MutableGameState:
         self._chain_capture_state = undo.prev_chain_capture_state
         self._pending_line_reward_elimination = undo.prev_pending_line_reward_elimination
         self._turn_points = undo.prev_turn_points
+        self._quiet_turns = undo.prev_quiet_turns
         self._must_move_from_stack_key = undo.prev_must_move_from_stack_key
         self._game_status = undo.prev_game_status or GameStatus.ACTIVE
         self._winner = undo.prev_winner
@@ -1568,6 +1590,32 @@ class MutableGameState:
             self._winner = move.player
             self._game_status = GameStatus.COMPLETED
 
+    def _count_quiet_turn(self, move: Move, count: QuietTurns) -> None:
+        """R174 at the end of a turn, as in ``app.rules.quiet_turns.count_quiet_turn``.
+
+        ``count`` is the count before the move, with what the turn is after it.
+        """
+        if self._game_status != GameStatus.ACTIVE:
+            self._quiet_turns = QuietTurns()
+            return
+        if self._active_player == move.player and self._phase != GamePhase.RING_PLACEMENT:
+            self._quiet_turns = count
+            return
+        count = self._quiet_turns = after_turn(count, move.player, count.turn)
+        solo = count.solo
+        if count.idle and set(self._get_active_player_numbers()) <= set(count.idle):
+            self._winner = self._resolve_stalemate_tiebreak()
+        elif not (
+            solo
+            and solo.player == self._active_player
+            and solo.turns >= self._lps_rounds_required
+            and has_real_move_available(self.to_immutable(), solo.player)
+        ):
+            return
+        else:
+            self._winner = solo.player
+        self._game_status = GameStatus.COMPLETED
+
     def _end_turn_for_search(self) -> None:
         """End turn for search - rotate to next non-eliminated player."""
         # Check for victory before rotating
@@ -1747,7 +1795,7 @@ class MutableGameState:
         for pn, player_territory in territory_counts.items():
             if player_territory < territory_minimum or pn in self._departed:
                 continue
-            if player_territory > len(self._collapsed) - player_territory:
+            if land_target_alone(self._rules_options) or player_territory > len(self._collapsed) - player_territory:
                 return pn
         return None
 
@@ -1759,7 +1807,7 @@ class MutableGameState:
             return self._territory_victory_minimum
         legacy = self._territory_victory_threshold
         try:
-            derived = get_territory_victory_minimum(self._board_type, len(self._players))
+            derived = get_territory_victory_minimum(self._board_type, len(self._players), self._rules_options)
         except (KeyError, TypeError):
             return legacy
         return min(derived, legacy) if isinstance(legacy, int) else derived

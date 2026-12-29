@@ -93,6 +93,7 @@ from .rules.validators.line import matches_line_decision
 from .rules.validators.territory import TerritoryValidator
 from .rules.core import count_rings_in_play_for_player, get_effective_line_length, territory_winner
 from .rules.multiplier_scoring import points_winner, score_move, winning_ring_count
+from .rules.quiet_turns import count_quiet_turn, uses_quiet_round
 from .rules.completed_turns import explicit_turns, record_explicit_action
 from .rules.lps_counts import LpsCount, advance_counts, reported_seat
 from .rules.turn_history import did_current_turn_include_recovery_slide
@@ -944,6 +945,7 @@ class GameEngine:
             new_state.zobrist_hash = ZobristHash().compute_initial_hash(new_state)
 
         score_move(game_state, move, new_state)
+        count_quiet_turn(game_state, move, new_state)
         return new_state
 
     @staticmethod
@@ -1509,66 +1511,7 @@ class GameEngine:
                     hand_counts_as_eliminated = True
 
         if should_apply_stalemate:
-            # Tie-breaker logic:
-            # 1. Most collapsed spaces (territorySpaces)
-            # 2. Most eliminated rings (including rings in hand when
-            #    hand_counts_as_eliminated is True, mirroring TS
-            #    evaluateVictory semantics)
-            # 3. Most markers
-            # 4. Tied player who most recently completed a turn action
-            #    (RR-CANON-R173; no seat-number fallback)
-
-            # Calculate scores for each player
-            scores = {}
-            territory_counts = {}
-            for owner in game_state.board.collapsed_spaces.values():
-                if not isinstance(owner, int) or owner <= 0:
-                    continue
-                territory_counts[owner] = territory_counts.get(owner, 0) + 1
-            for player in game_state.players:
-                pid = player.player_number
-
-                # 1. Collapsed spaces (territory control)
-                collapsed = territory_counts.get(pid, 0)
-
-                # 2. Eliminated rings + Rings in hand (when applicable)
-                eliminated = player.eliminated_rings
-                if hand_counts_as_eliminated:
-                    eliminated += player.rings_in_hand
-
-                # 3. Markers
-                markers = 0
-                for m in game_state.board.markers.values():
-                    if m.player == pid:
-                        markers += 1
-
-                scores[pid] = {
-                    "collapsed": collapsed,
-                    "eliminated": eliminated,
-                    "markers": markers,
-                }
-
-            # Determine winner by applying the same ladder as TS:
-            # territorySpaces -> eliminatedRings -> markers -> last turn actor.
-            def ladder(p):
-                s = scores[p.player_number]
-                return (s["collapsed"], s["eliminated"], s["markers"])
-
-            best = max(map(ladder, eligible))
-            tied = [p.player_number for p in eligible if ladder(p) == best]
-            if len(tied) == 1:
-                winner = tied[0]
-            else:
-                from app.utils.victory_type import get_last_turn_actor
-
-                winner = get_last_turn_actor(game_state.move_history, tied)
-                if winner is None:
-                    names = ", ".join(str(pid) for pid in tied)
-                    raise ValueError(
-                        f"Unresolved stalemate tie between players {names}: "
-                        "no turn action by any tied player (RR-CANON-R173)"
-                    )
-
+            winner = GameEngine._stalemate_winner(game_state, hand_counts_as_eliminated)
             game_state.game_status = GameStatus.COMPLETED
             game_state.winner = winner
             game_state.current_player = winner  # TS parity: winner stays current
@@ -1609,6 +1552,74 @@ class GameEngine:
             # But stacks always have a controller.
             # So if stacks exist, someone is active.
             pass
+
+    @staticmethod
+    def _stalemate_winner(game_state: GameState, hand_counts_as_eliminated: bool) -> int:
+        """The winner by the RR-CANON-R173 ladder, among the players who did not leave."""
+        from app.rules.recorded_departure import departed_seats
+
+        departures = departed_seats(game_state)
+        eligible = [p for p in game_state.players if p.player_number not in departures]
+        # Tie-breaker logic:
+        # 1. Most collapsed spaces (territorySpaces)
+        # 2. Most eliminated rings (including rings in hand when
+        #    hand_counts_as_eliminated is True, mirroring TS
+        #    evaluateVictory semantics)
+        # 3. Most markers
+        # 4. Tied player who most recently completed a turn action
+        #    (RR-CANON-R173; no seat-number fallback)
+
+        # Calculate scores for each player
+        scores = {}
+        territory_counts = {}
+        for owner in game_state.board.collapsed_spaces.values():
+            if not isinstance(owner, int) or owner <= 0:
+                continue
+            territory_counts[owner] = territory_counts.get(owner, 0) + 1
+        for player in game_state.players:
+            pid = player.player_number
+
+            # 1. Collapsed spaces (territory control)
+            collapsed = territory_counts.get(pid, 0)
+
+            # 2. Eliminated rings + Rings in hand (when applicable)
+            eliminated = player.eliminated_rings
+            if hand_counts_as_eliminated:
+                eliminated += player.rings_in_hand
+
+            # 3. Markers
+            markers = 0
+            for m in game_state.board.markers.values():
+                if m.player == pid:
+                    markers += 1
+
+            scores[pid] = {
+                "collapsed": collapsed,
+                "eliminated": eliminated,
+                "markers": markers,
+            }
+
+        # Determine winner by applying the same ladder as TS:
+        # territorySpaces -> eliminatedRings -> markers -> last turn actor.
+        def ladder(p):
+            s = scores[p.player_number]
+            return (s["collapsed"], s["eliminated"], s["markers"])
+
+        best = max(map(ladder, eligible))
+        tied = [p.player_number for p in eligible if ladder(p) == best]
+        if len(tied) == 1:
+            winner = tied[0]
+        else:
+            from app.utils.victory_type import get_last_turn_actor
+
+            winner = get_last_turn_actor(game_state.move_history, tied)
+            if winner is None:
+                names = ", ".join(str(pid) for pid in tied)
+                raise ValueError(
+                    f"Unresolved stalemate tie between players {names}: "
+                    "no turn action by any tied player (RR-CANON-R173)"
+                )
+        return winner
 
     @staticmethod
     def _update_phase(game_state: GameState, last_move: Move, *, trace_mode: bool = False):
@@ -3179,6 +3190,7 @@ class GameEngine:
             game_state.game_status != GameStatus.COMPLETED
             or winner is None
             or explicit_turns(game_state)
+            or uses_quiet_round(game_state)
             or points_winner(game_state) is not None
             or game_state.lps_consecutive_exclusive_player != winner
             or game_state.lps_consecutive_exclusive_rounds < getattr(game_state, 'lps_rounds_required', 3)
@@ -3209,8 +3221,10 @@ class GameEngine:
         This is intentionally evaluated at turn start (after LPS tracking is
         updated) rather than after a bookkeeping move, to avoid awarding LPS
         on non-real actions like ``no_placement_action``.
+
+        With ``quietRound`` the played turns decide instead (``quiet_turns.py``).
         """
-        if game_state.game_status != GameStatus.ACTIVE:
+        if game_state.game_status != GameStatus.ACTIVE or uses_quiet_round(game_state):
             return
 
         lps_active_phases = {

@@ -95,6 +95,7 @@ def tt_key(state: Any, zobrist_hash: int) -> int:
         frozenset(state.lps_counts.items()),
         turn_evidence,
         points and (points.points, points.rings_at_turn_start),
+        getattr(state, "quiet_turns", None),
         departed,
         _rules_key(rules),
     ))
