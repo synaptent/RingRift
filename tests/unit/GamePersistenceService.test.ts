@@ -728,7 +728,11 @@ describe('GamePersistenceService', () => {
   });
 
   describe('deserializeGameState', () => {
-    async function saveSnapshot(withInternal = false) {
+    async function saveSnapshot({
+      withInternal = false,
+      calibrated = false,
+      asObject = false,
+    } = {}) {
       const state = createInitialGameState(
         'snapshot',
         'square8',
@@ -770,8 +774,15 @@ describe('GamePersistenceService', () => {
         controllingPlayer: 1,
         isDisconnected: true,
       });
-      const metadata = { rulesOptions: { swapRuleEnabled: true } };
-      mockPrisma.game.findUnique.mockResolvedValue({ gameState: JSON.stringify(metadata) });
+      const metadata = {
+        rulesOptions: { swapRuleEnabled: true },
+        aiOpponents: { count: 1, difficulty: [7] },
+        ...(calibrated && { calibration: { isCalibrationGame: true, difficulty: 7 } }),
+      };
+      const previous = { ...metadata, _internalState: { swapSidesApplied: true } };
+      mockPrisma.game.findUnique.mockResolvedValue({
+        gameState: asObject ? previous : JSON.stringify(previous),
+      });
       if (withInternal) {
         await GamePersistenceService.updateGameStateWithInternal(state.id, state, {
           hasPlacedThisTurn: true,
@@ -783,18 +794,28 @@ describe('GamePersistenceService', () => {
       return { state, metadata, json };
     }
 
-    it.each([false, true])('reads the saved snapshot (internal state %s)', async (internal) => {
-      const { state, metadata, json } = await saveSnapshot(internal);
-      const restored = GamePersistenceService.deserializeGameState(json);
-      expect(restored).toEqual({
-        ...state,
-        ...metadata,
-        ...(internal && { _internalState: { hasPlacedThisTurn: true } }),
-      });
-      expect(restored.createdAt).toBeInstanceOf(Date);
-      expect(restored.lastMoveAt).toBeInstanceOf(Date);
-      expect(restored.moveHistory[0].timestamp).toBeInstanceOf(Date);
-      expect(restored.history[0].action.timestamp).toBeInstanceOf(Date);
+    describe.each([false, true])('legacy snapshot with internal state %s', (withInternal) => {
+      it.each([
+        { calibrated: false, asObject: false },
+        { calibrated: false, asObject: true },
+        { calibrated: true, asObject: false },
+        { calibrated: true, asObject: true },
+      ])(
+        'preserves creation settings (calibration $calibrated, object $asObject)',
+        async (settings) => {
+          const { state, metadata, json } = await saveSnapshot({ withInternal, ...settings });
+          const restored = GamePersistenceService.deserializeGameState(json);
+          expect(restored).toEqual({
+            ...state,
+            ...metadata,
+            ...(withInternal && { _internalState: { hasPlacedThisTurn: true } }),
+          });
+          expect(restored.createdAt).toBeInstanceOf(Date);
+          expect(restored.lastMoveAt).toBeInstanceOf(Date);
+          expect(restored.moveHistory[0].timestamp).toBeInstanceOf(Date);
+          expect(restored.history[0].action.timestamp).toBeInstanceOf(Date);
+        }
+      );
     });
 
     it.each([
