@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { CLASSIC_POSITION_NOTE, usesClassicRules } from '../sandbox/scenarioRules';
 import type { LoadableScenario, ScenarioCategory } from '../sandbox/scenarioTypes';
 import { CATEGORY_LABELS, DIFFICULTY_LABELS } from '../sandbox/scenarioTypes';
+import { scenarioPositionError } from '../sandbox/scenarioValidation';
 import {
   type DeviceSaveIssue,
   loadVectorScenarios,
@@ -20,6 +21,61 @@ import { StatusBanner } from './ui/StatusBanner';
 import { Button } from './ui/Button';
 
 type TabType = 'curated' | 'vectors' | 'custom';
+const CATALOG_ERROR = 'Failed to load scenarios';
+
+// Retry only this catalog. A new picker session retires all its old
+// requests, including retries, without tying the two downloads together.
+function useScenarioCatalog(
+  isOpen: boolean,
+  load: (onIssue: () => void) => Promise<LoadableScenario[]>,
+  onError: (message: string) => void
+) {
+  const [result, setResult] = useState<{
+    rows: LoadableScenario[];
+    incomplete: boolean;
+    retrying?: boolean;
+  } | null>(null);
+  useEffect(() => {
+    if (!isOpen) {
+      setResult(null);
+      return;
+    }
+    if (result && !result.retrying) return;
+    let cancelled = false;
+    const download = async () => {
+      let incomplete = false;
+      try {
+        const rows = await load(() => {
+          incomplete = true;
+        });
+        if (cancelled) return;
+        // Losing the connection on retry must not take already playable
+        // cards away. A successful empty download still replaces them.
+        setResult({ rows: incomplete && !rows.length && result ? result.rows : rows, incomplete });
+      } catch (err) {
+        if (cancelled) return;
+        onError(CATALOG_ERROR);
+        if (process.env.NODE_ENV !== 'test') {
+          console.error('Failed to load scenarios:', err);
+        }
+        setResult({ rows: result?.rows ?? [], incomplete: true });
+      }
+    };
+    void download();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, load, onError, result]);
+
+  return {
+    rows: result?.rows ?? null,
+    incomplete: result?.incomplete,
+    retrying: result?.retrying,
+    retry: () => {
+      if (result) setResult({ ...result, retrying: true });
+    },
+  };
+}
 
 interface ImportedPreview {
   id: string | number;
@@ -30,7 +86,11 @@ interface ImportedPreview {
 export interface ScenarioPickerModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSelectScenario: (scenario: LoadableScenario) => void;
+  /** Keep recorded files available until the host accepts the full replay. */
+  onSelectScenario: (
+    scenario: LoadableScenario,
+    signal?: AbortSignal
+  ) => void | Promise<void | { error: string }>;
   /**
    * When true, surfaces advanced scenario-management affordances
    * (import/export/delete, RulesMatrix tags, etc.). Defaults to
@@ -46,11 +106,7 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
   developerToolsEnabled = false,
 }) => {
   const [activeTab, setActiveTab] = useState<TabType>('curated');
-  const [scenarios, setScenarios] = useState<{
-    curated: LoadableScenario[];
-    vectors: LoadableScenario[];
-    custom: LoadableScenario[];
-  }>({ curated: [], vectors: [], custom: [] });
+  const [custom, setCustom] = useState<LoadableScenario[]>([]);
   // Imported files belong to this picker session, even when their IDs
   // overlap a saved position. Only device saves can write through Delete.
   const [imports, setImports] = useState<ImportedPreview[]>([]);
@@ -61,7 +117,6 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
   } | null>(null);
   const [deviceIssue, setDeviceIssue] = useState<DeviceSaveIssue | null>(null);
   const [downloadFailed, setDownloadFailed] = useState(false);
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const importSequence = useRef(0);
@@ -70,14 +125,6 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const returnToSearch = useRef<ReturnType<typeof captureFocusReturn>>(null);
-
-  // A retry can fail again and Dismiss can reveal a second error. Only return
-  // to search when the focused action actually disappears.
-  React.useLayoutEffect(() => {
-    const restore = returnToSearch.current;
-    returnToSearch.current = null;
-    if (searchInputRef.current) restore?.(searchInputRef.current);
-  }, [scenarios, importError, error]);
 
   const readDeviceSaves = useCallback(() => {
     setDeleteConflict(null);
@@ -88,45 +135,27 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
 
   const retryDeviceSaves = (event: React.MouseEvent<HTMLButtonElement>) => {
     returnToSearch.current = captureFocusReturn(event.currentTarget);
-    const custom = readDeviceSaves();
-    setScenarios((prev) => ({ ...prev, custom }));
+    setCustom(readDeviceSaves());
   };
 
-  // Load scenarios when modal opens
   useEffect(() => {
     if (!isOpen) return;
-
-    let cancelled = false;
-    const loadCatalog = async () => {
-      setLoading(true);
-      setImports([]);
-      setImportError(null);
-      setError(null);
-      try {
-        // Device saves need no network. Preserve any imports or deletions
-        // made before the catalog downloads finish.
-        setScenarios({ curated: [], vectors: [], custom: readDeviceSaves() });
-        const [curated, vectors] = await Promise.all([
-          loadCuratedScenarios(),
-          loadVectorScenarios(),
-        ]);
-        if (!cancelled) setScenarios((prev) => ({ ...prev, curated, vectors }));
-      } catch (err) {
-        if (cancelled) return;
-        setError('Failed to load scenarios');
-        if (process.env.NODE_ENV !== 'test') {
-          console.error('Failed to load scenarios:', err);
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    };
-
-    void loadCatalog();
-    return () => {
-      cancelled = true;
-    };
+    setImports([]);
+    setImportError(null);
+    setError(null);
+    setCustom(readDeviceSaves());
   }, [isOpen, readDeviceSaves]);
+
+  const curated = useScenarioCatalog(isOpen, loadCuratedScenarios, setError);
+  const vectors = useScenarioCatalog(isOpen, loadVectorScenarios, setError);
+
+  // A retry can fail again and Dismiss can reveal a second error. Only return
+  // to search when the focused action actually disappears.
+  React.useLayoutEffect(() => {
+    const restore = returnToSearch.current;
+    returnToSearch.current = null;
+    if (searchInputRef.current) restore?.(searchInputRef.current);
+  }, [custom, curated.rows, vectors.rows, curated.retrying, vectors.retrying, importError, error]);
 
   const handleDelete = (scenario: LoadableScenario, trigger: HTMLButtonElement) => {
     // Leave a failed action focused. On success move off the disappearing card
@@ -157,10 +186,7 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
     if (deleteConflict?.scenario === scenario) setDeleteConflict(null);
     focusSearch();
     setError(null);
-    setScenarios((prev) => ({
-      ...prev,
-      custom: prev.custom.filter((s) => s !== scenario),
-    }));
+    setCustom((prev) => prev.filter((s) => s !== scenario));
   };
 
   const handleExport = useCallback((scenario: LoadableScenario) => {
@@ -205,8 +231,11 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
 
   if (!isOpen) return null;
 
-  const cards = { ...scenarios, custom: [...previews, ...scenarios.custom] };
-  const currentScenarios = cards[activeTab];
+  const cards = { curated: curated.rows, vectors: vectors.rows, custom: [...previews, ...custom] };
+  const issues = { curated: curated.incomplete, vectors: vectors.incomplete, custom: deviceIssue };
+  const catalog = activeTab === 'custom' ? null : { curated, vectors }[activeTab];
+  const currentScenarios = cards[activeTab] ?? [];
+  const unavailable = issues[activeTab] && currentScenarios.length === 0;
   // Two saves or catalog rows can share an ID. Number them before filtering
   // so hiding one never reuses its buttons or export status for another.
   const previewCards = new Set(previews);
@@ -289,7 +318,7 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
               : tab === 'vectors'
                 ? 'Test Scenarios'
                 : 'My Scenarios'}
-            {!(tab === 'custom' && deviceIssue) && (
+            {cards[tab] !== null && !issues[tab] && (
               <span className="ml-1 text-xs opacity-60">({cards[tab].length})</span>
             )}
           </button>
@@ -429,11 +458,36 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
           </StatusBanner>
         )}
 
-        {loading && activeTab !== 'custom' ? (
+        {catalog?.incomplete && (
+          <StatusBanner
+            className="mb-3"
+            variant="warning"
+            role="alert"
+            actions={
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={catalog.retrying}
+                onClick={(event) => {
+                  returnToSearch.current = captureFocusReturn(event.currentTarget);
+                  if (error === CATALOG_ERROR) setError(null);
+                  catalog.retry();
+                }}
+              >
+                {catalog.retrying ? 'Retrying...' : 'Retry download'}
+              </Button>
+            }
+          >
+            {currentScenarios.length > 0
+              ? 'Some scenarios are unavailable. You can still use the downloaded positions.'
+              : 'Could not load these scenarios. Try downloading them again.'}
+          </StatusBanner>
+        )}
+
+        {cards[activeTab] === null ? (
           <div className="text-center text-slate-400 py-8">Loading scenarios...</div>
-        ) : activeTab === 'custom' &&
-          deviceIssue &&
-          currentScenarios.length === 0 ? null : filteredScenarios.length === 0 ? (
+        ) : unavailable ? null : filteredScenarios.length === 0 ? (
           <div className="text-center text-slate-400 py-8">
             {currentScenarios.length > 0
               ? 'No scenarios match your filters.'
@@ -460,13 +514,8 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
                     <ScenarioCard
                       key={cardKeys.get(scenario)}
                       scenario={scenario}
-                      onSelect={() => {
-                        try {
-                          onSelectScenario(scenario);
-                        } finally {
-                          onClose();
-                        }
-                      }}
+                      onSelect={onSelectScenario}
+                      onClose={onClose}
                       developerToolsEnabled={developerToolsEnabled}
                       showRulesSnippet={!!scenario.rulesSnippet}
                     />
@@ -480,14 +529,10 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
                 <ScenarioCard
                   key={cardKeys.get(scenario)}
                   temporary={previewCards.has(scenario)}
+                  deviceSave={activeTab === 'custom' && !previewCards.has(scenario)}
                   scenario={scenario}
-                  onSelect={() => {
-                    try {
-                      onSelectScenario(scenario);
-                    } finally {
-                      onClose();
-                    }
-                  }}
+                  onSelect={onSelectScenario}
+                  onClose={onClose}
                   onDelete={
                     activeTab === 'custom' && developerToolsEnabled
                       ? (button) => handleDelete(scenario, button)
@@ -511,8 +556,10 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
 
 interface ScenarioCardProps {
   temporary?: boolean;
+  deviceSave?: boolean;
   scenario: LoadableScenario;
-  onSelect: () => void;
+  onSelect: ScenarioPickerModalProps['onSelectScenario'];
+  onClose: () => void;
   onDelete?: ((button: HTMLButtonElement) => void) | undefined;
   onExport?: (() => void) | undefined;
   developerToolsEnabled?: boolean;
@@ -523,13 +570,72 @@ interface ScenarioCardProps {
 const ScenarioCard: React.FC<ScenarioCardProps> = ({
   scenario,
   onSelect,
+  onClose,
   onDelete,
   onExport,
   developerToolsEnabled = false,
   showRulesSnippet = false,
   temporary = false,
+  deviceSave = false,
 }) => {
   const [failedExport, setFailedExport] = useState<LoadableScenario | null>(null);
+  const [loadError, setLoadError] = useState<{
+    scenario: LoadableScenario;
+    message: string;
+  } | null>(null);
+  // A replacement file can reuse a card. Neither its predecessor nor a
+  // dismissed preview may finish opening a board behind the player's back.
+  const pending = useRef<AbortController | null>(null);
+  React.useLayoutEffect(
+    () => () => {
+      pending.current?.abort();
+      pending.current = null;
+    },
+    [scenario]
+  );
+
+  const loadRecording = async () => {
+    if (pending.current) return;
+    const request = new AbortController();
+    pending.current = request;
+    try {
+      const result = await onSelect(scenario, request.signal);
+      if (request.signal.aborted) return;
+      if (result) setLoadError({ scenario, message: result.error });
+      else onClose();
+    } catch {
+      if (!request.signal.aborted)
+        setLoadError({ scenario, message: 'Could not load this recording.' });
+    } finally {
+      if (pending.current === request) pending.current = null;
+    }
+  };
+
+  const load = () => {
+    // Snapshots need position validation even when they carry recording
+    // metadata. Full action lists are validated during replay instead.
+    if (deviceSave && !scenario.selfPlayMeta?.moves) {
+      const { state, boardType, playerCount } = scenario;
+      const message = scenarioPositionError(state, boardType, playerCount);
+      if (message) {
+        setLoadError({ scenario, message });
+        return;
+      }
+    }
+    // The host decides whether missing actions mean a valid snapshot or
+    // a damaged recording. Keep other file previews until it accepts.
+    if (scenario.selfPlayMeta) {
+      void loadRecording();
+      return;
+    }
+    // A playable position can require a separate opponent prompt.
+    try {
+      void onSelect(scenario);
+    } finally {
+      onClose();
+    }
+  };
+
   const exportButton = useRef<HTMLButtonElement>(null);
   const safeTags = Array.isArray(scenario.tags) ? scenario.tags : [];
   const rulesTags = developerToolsEnabled
@@ -557,6 +663,9 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
           </p>
         )}
         <p className="text-sm text-slate-400 line-clamp-2 mt-1">{scenario.description}</p>
+        {loadError?.scenario === scenario && (
+          <StatusBanner variant="error">{loadError.message}</StatusBanner>
+        )}
         {failedExport === scenario && (
           <StatusBanner
             variant="error"
@@ -594,7 +703,7 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
           <span className="px-2 py-0.5 text-xs rounded-full bg-slate-700 text-slate-300">
             {scenario.playerCount}P
           </span>
-          {usesClassicRules(scenario.state) && (
+          {scenario.state != null && usesClassicRules(scenario.state) && (
             <span
               className="px-2 py-0.5 text-xs rounded-full bg-slate-700 text-slate-300"
               title={CLASSIC_POSITION_NOTE}
@@ -661,7 +770,7 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
           </button>
         )}
         <button
-          onClick={onSelect}
+          onClick={load}
           className="px-3 py-1 text-sm rounded bg-emerald-600 hover:bg-emerald-500 text-white font-medium transition-colors"
         >
           Load

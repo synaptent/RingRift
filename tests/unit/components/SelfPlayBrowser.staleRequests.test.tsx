@@ -94,6 +94,50 @@ describe('SelfPlayBrowser request ownership', () => {
     global.fetch = originalFetch;
   });
 
+  it.each(['Retry', 'Dismiss'])('keeps keyboard focus in the browser after %s', async (label) => {
+    const { latest } = await withList();
+    await latest().reply(games);
+    const selected = screen.getAllByRole('button', { name: 'Load' })[1];
+    fireEvent.click(selected);
+    await latest().reply({ error: 'Archive busy' }, 503);
+    const action = screen.getByRole('button', { name: label });
+    action.focus();
+    fireEvent.click(action);
+    expect(action).not.toBeInTheDocument();
+    if (label === 'Dismiss') expect(selected).toHaveFocus();
+    else {
+      expect(selected).toBeDisabled();
+      expect(screen.getByRole('heading', { name: 'Self-Play Game Browser' })).toHaveFocus();
+    }
+  });
+
+  it.each(['databases', 'games'])(
+    'keeps keyboard focus in the browser on a %s retry',
+    async (step) => {
+      const { latest } = step === 'databases' ? browser() : await withList();
+      await latest().reply({ error: 'Archive busy' }, 503);
+      const retry = screen.getByRole('button', { name: 'Retry' });
+      retry.focus();
+      fireEvent.click(retry);
+      expect(screen.getByRole('heading', { name: 'Self-Play Game Browser' })).toHaveFocus();
+      const filter = screen.getByRole('combobox', { name: 'Board Type' });
+      filter.focus();
+      await latest().reply(step === 'databases' ? archives : games);
+      expect(filter).toHaveFocus();
+    }
+  );
+
+  it.each(['Retry', 'Dismiss'])('preserves filter focus on pointer %s', async (label) => {
+    const { latest } = await withList();
+    await latest().reply(games);
+    choose(1);
+    await latest().reply({ error: 'Archive busy' }, 503);
+    const filter = screen.getByRole('combobox', { name: 'Board Type' });
+    filter.focus();
+    fireEvent.click(screen.getByRole('button', { name: label }));
+    expect(filter).toHaveFocus();
+  });
+
   it('keeps focus inside the archive during discovery and returns it on close', async () => {
     const opener = document.createElement('button');
     document.body.append(opener);
