@@ -39,6 +39,7 @@ interface BoardRoom {
   id: string;
   boardType: BoardType | undefined;
   startedSeats: number | undefined;
+  pendingWinner?: number | undefined;
   ended: boolean;
 }
 
@@ -349,6 +350,11 @@ export class SocketGameConnection implements GameConnection {
       if (!hasBoardSnapshot(gameState, this.boardRoom)) return;
       const ended = isFinalBoard(gameState);
       if (!ended && this.boardRoom?.ended) return;
+      // A result can arrive before the first full roster. Don't lock the
+      // room to a smaller board that omits its winner. A new game_over
+      // can still correct the result, with or without a board.
+      const winner = this.boardRoom?.pendingWinner;
+      if (winner !== undefined && !isRosterSeat(winner, gameState.players.length)) return;
       cancelWait();
       joinPending = false;
       needsSnapshot = false;
@@ -371,6 +377,7 @@ export class SocketGameConnection implements GameConnection {
         id: targetGameId,
         boardType: payload.data.gameState?.boardType ?? this.boardRoom?.boardType,
         startedSeats: payload.data.gameState?.players.length ?? this.boardRoom?.startedSeats,
+        pendingWinner: payload.data.gameResult.winner,
         ended: true,
       };
       if (needsSnapshot) {

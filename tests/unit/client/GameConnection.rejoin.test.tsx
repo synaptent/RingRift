@@ -587,6 +587,65 @@ it('gives a second network interruption its own full wait and cleans up on unmou
 const ended = { ...gameState, gameStatus: 'completed' };
 const timeout = { reason: 'timeout', winner: 2 };
 
+describe('winner announced before the first board', () => {
+  const award = { reason: 'resignation', winner: 3 };
+  const pair = { ...ended, players: game.players.slice(0, 2), maxPlayers: 2 };
+
+  function finishFirst() {
+    const { socket } = transport();
+    const { result } = renderHook(() => useGame(), { wrapper: GameProvider });
+    act(() => {
+      void result.current.connectToGame(gameId);
+      socket.emit('connect');
+      socket.emit('game_over', { data: { gameId, gameResult: award } });
+    });
+    expect(result.current.victoryState).toEqual(award);
+    return { result, socket };
+  }
+
+  it.each([undefined, 2])(
+    'keeps waiting for a roster that contains the winner after a short board (winner %s)',
+    (winner) => {
+      const { socket, result } = finishFirst();
+      act(() => {
+        socket.emit('game_state', {
+          ...snapshot,
+          data: { gameId, gameState: { ...pair, winner } },
+        });
+      });
+      expect(result.current.gameState).toBeNull();
+      expect(result.current.victoryState).toEqual(award);
+      act(() => {
+        socket.emit('game_state', {
+          ...snapshot,
+          data: { gameId, gameState: { ...ended, winner: 3 } },
+        });
+      });
+      expect(result.current.gameState?.players).toHaveLength(3);
+      expect(result.current.gameState?.winner).toBe(3);
+    }
+  );
+
+  it.each(['together', 'separately'])('accepts a corrected result and roster %s', (order) => {
+    const { socket, result } = finishFirst();
+    const corrected = { ...pair, winner: 2 };
+    act(() => {
+      socket.emit('game_over', {
+        data: {
+          gameId,
+          gameResult: timeout,
+          gameState: order === 'together' ? corrected : undefined,
+        },
+      });
+      if (order === 'separately') {
+        socket.emit('game_state', { ...snapshot, data: { gameId, gameState: corrected } });
+      }
+    });
+    expect(result.current.victoryState).toEqual(timeout);
+    expect(result.current.gameState?.players).toHaveLength(2);
+  });
+});
+
 it('accepts the missing third seat when both announcements omit the board', () => {
   const { socket, result } = session();
   const partial = { 1: 2, 2: 4 };
