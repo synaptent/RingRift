@@ -811,6 +811,45 @@ describe('sandbox choice lifetime across game boundaries', () => {
     }
   );
 
+  it('leaves a live five-marker line intact until the player chooses a segment', async () => {
+    const game = setup(2, true);
+    const opening = game.engine().getGameState();
+    for (const x of [0, 1, 3, 4]) {
+      opening.board.markers.set(`${x},2`, { position: { x, y: 2 }, player: 1, type: 'regular' });
+    }
+    await game.restore(false, opening);
+    for (const y of [2, 3]) {
+      await act(async () => {
+        fireEvent.click(getSquareCell(2, y));
+      });
+    }
+    expect(game.state().sandboxPendingChoice?.type).toBe('line_reward_option');
+    const reward = game.state().sandboxPendingChoice;
+    await act(async () => {
+      fireEvent.click(getSquareCell(2, 2));
+    });
+    expect(game.state().sandboxPendingChoice).toBe(reward);
+    expect(
+      game
+        .engine()
+        .getGameState()
+        .moveHistory.map((m) => m.type)
+    ).toEqual(['place_ring', 'move_stack']);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Take 4 spaces for free (part 2)' }));
+    });
+    const after = game.engine().getGameState();
+    expect(after.moveHistory.map((m) => m.type)).toEqual([
+      'place_ring',
+      'move_stack',
+      'choose_line_option',
+      'no_territory_action',
+    ]);
+    expect(after.board.collapsedSpaces.size).toBe(4);
+    expect(after.board.markers.has('0,2')).toBe(true);
+    expect(after.board.stacks.get('2,3')?.stackHeight).toBe(1);
+  });
+
   it('keeps a live reward in charge, then resumes that restored line from a save with its opening', async () => {
     const game = setup(2, true);
     const opening = game.engine().getGameState();

@@ -510,6 +510,69 @@ describe('useBackendBoardHandlers', () => {
     });
   });
 
+  it('keeps overlapping line segments distinct on Hex8 and accepts a unique end', () => {
+    const positions = Array.from({ length: 5 }, (_, i) => ({ x: i - 2, y: 0, z: 2 - i }));
+    const gameState = createGameState({ boardType: 'hex8', currentPhase: 'line_processing' });
+    gameState.board.type = 'hex8';
+    const respond = jest.fn();
+    const choice = {
+      type: 'line_reward_option',
+      id: 'line',
+      gameId: gameState.id,
+      playerNumber: 1,
+      prompt: 'Choose a segment',
+      options: ['option_2_min_collapse_no_elimination', 'option_2_min_collapse_no_elimination'],
+      segments: [
+        { optionId: 'left', positions: positions.slice(0, 4), isCollapseAll: false },
+        { optionId: 'right', positions: positions.slice(1), isCollapseAll: false },
+      ],
+    } satisfies NonNullable<UseBackendBoardHandlersDeps['pendingChoice']>;
+    const deps = createDeps({ gameState, pendingChoice: choice, onRespondToChoice: respond });
+    const { result } = renderHook(() => useBackendBoardHandlers(deps));
+    const click = (pos: Position) =>
+      act(() => result.current.handleCellClick(pos, gameState.board));
+    click(positions[2]);
+    expect(respond).not.toHaveBeenCalled();
+    expect(mockToast).toHaveBeenCalledWith(expect.stringMatching(/buttons/i), expect.any(Object));
+    click(positions[4]);
+    expect(respond).toHaveBeenCalledTimes(1);
+    expect(respond).toHaveBeenCalledWith(choice, 'right');
+  });
+
+  it.each([true, false])(
+    'blocks unrelated eliminations during a pending line choice (segments %s)',
+    (segments) => {
+      const to = { x: 0, y: 0 };
+      const gameState = createGameState({
+        currentPhase: 'line_processing',
+        board: createBoardState([to]),
+      });
+      const deps = createDeps({
+        gameState,
+        validMoves: [createMove('eliminate_rings_from_stack', 1, to)],
+        pendingChoice: {
+          id: 'reward',
+          gameId: gameState.id,
+          playerNumber: 1,
+          prompt: 'Choose',
+          type: 'line_reward_option',
+          options: ['option_1_collapse_all_and_eliminate', 'option_2_min_collapse_no_elimination'],
+          ...(segments
+            ? {
+                segments: [{ optionId: 'free', positions: [{ x: 3, y: 3 }], isCollapseAll: false }],
+              }
+            : {}),
+        },
+        onRespondToChoice: jest.fn(),
+      });
+      const { result } = renderHook(() => useBackendBoardHandlers(deps));
+      act(() => result.current.handleCellClick(to, gameState.board));
+      expect(deps.onRespondToChoice).not.toHaveBeenCalled();
+      expect(deps.submitMove).not.toHaveBeenCalled();
+      expect(deps.submitMoveById).not.toHaveBeenCalled();
+    }
+  );
+
   describe('territory dialog ownership', () => {
     const cell = { x: 2, y: 2 };
     const other = { x: 5, y: 5 };

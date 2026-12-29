@@ -350,6 +350,41 @@ describe('sandbox decision handoff', () => {
     }
   );
 
+  it('keeps a shared line marker pending without waking the next player', async () => {
+    const { result, requestChoice, resolver, wake, bump } = setup();
+    const line = Array.from({ length: 5 }, (_, x) => ({ x, y: 2 }));
+    const choice = {
+      ...common,
+      type: 'line_reward_option',
+      options: ['option_2_min_collapse_no_elimination', 'option_2_min_collapse_no_elimination'],
+      segments: [
+        { optionId: 'left', positions: line.slice(0, 4), isCollapseAll: false },
+        { optionId: 'right', positions: line.slice(1), isCollapseAll: false },
+      ],
+    } satisfies PlayerChoice;
+    act(() => {
+      void requestChoice(choice);
+    });
+    const answer = resolver.current;
+    const click = (pos: typeof cell) =>
+      act(() => {
+        expect(result.current.handlers.handleDecisionClick(pos)).toBe(true);
+      });
+    click(line[2]);
+    click(stack);
+    await act(async () => {
+      jest.advanceTimersByTime(0);
+    });
+    expect(answer).not.toHaveBeenCalled();
+    expect(resolver.current).toBe(answer);
+    expect(result.current.sandbox.sandboxPendingChoice).toBe(choice);
+    expect(wake).not.toHaveBeenCalled();
+    expect(bump).not.toHaveBeenCalled();
+    click(line[4]);
+    expect(answer).toHaveBeenCalledTimes(1);
+    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ selectedOption: 'right' }));
+  });
+
   it.each(['line', 'elimination'])('keeps a follow-up with a reused id after %s', async (kind) => {
     const { result, requestChoice, wake } = setup();
     const first: PlayerChoice =

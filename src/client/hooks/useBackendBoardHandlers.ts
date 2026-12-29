@@ -46,6 +46,7 @@ import {
   type InvalidMoveReason,
 } from './useInvalidMoveFeedback';
 import type { TerritoryRegionOption } from '../components/TerritoryRegionChoiceDialog';
+import { lineRewardFromClick } from '../utils/lineRewardClick';
 import { territoryChoicesAt } from '../utils/territoryChoiceSpaces';
 import { useOnlineRecovery } from './useOnlineRecovery';
 import { usePendingMovement } from './usePendingMovement';
@@ -728,6 +729,12 @@ export function useBackendBoardHandlers(
       // Use refs to avoid stale closure issues - the callback may have captured old values
       const currentPendingChoice = pendingChoiceRef.current;
       const currentRespondToChoice = onRespondToChoiceRef.current;
+      if (currentPendingChoice?.type === 'line_reward_option') {
+        const option = lineRewardFromClick(currentPendingChoice, pos);
+        if (option) currentRespondToChoice?.(currentPendingChoice, option);
+        // A missed or shared marker must not submit a separate elimination.
+        return;
+      }
       if (currentPendingChoice && currentRespondToChoice) {
         // Handle region_order choice (territory region selection)
         if (currentPendingChoice.type === 'region_order') {
@@ -760,28 +767,6 @@ export function useBackendBoardHandlers(
           if (options.length > 0) {
             return;
           }
-        }
-
-        // Handle line_reward_option choice with segments
-        if (
-          currentPendingChoice.type === 'line_reward_option' &&
-          currentPendingChoice.segments &&
-          currentPendingChoice.segments.length > 0
-        ) {
-          const segments = currentPendingChoice.segments;
-          const clickedSegment = segments.find((segment) =>
-            segment.positions.some((p) => positionsEqual(p, pos))
-          );
-          if (clickedSegment) {
-            // When using segments, optionId is a move ID that maps to one of the canonical options
-            currentRespondToChoice(
-              currentPendingChoice,
-              clickedSegment.optionId as
-                'option_1_collapse_all_and_eliminate' | 'option_2_min_collapse_no_elimination'
-            );
-            return;
-          }
-          // Click was not on a highlighted segment - don't block other handlers
         }
       }
 

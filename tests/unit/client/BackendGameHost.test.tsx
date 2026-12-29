@@ -13,6 +13,10 @@ import type {
   PlayerChoice,
   Position,
 } from '../../../src/shared/types/game';
+import {
+  buildLineRewardChoice,
+  groupLineDecisionOptions,
+} from '../../../src/shared/engine/lineDecisionChoices';
 import { BackendGameHost } from '../../../src/client/pages/BackendGameHost';
 import { inferTotalRingsInPlay } from '../../utils/fixtures';
 
@@ -2376,6 +2380,46 @@ describe('BackendGameHost (React host behaviour)', () => {
       expect(cell.className).toContain('decision-pulse-territory');
     }
   });
+
+  it.each([false, true])(
+    'leaves an ambiguous line tap to the explicit buttons (reverse %s)',
+    (reverse) => {
+      const state = createGameState('line_processing');
+      mockGameState = state;
+      mockPlayers = state.players;
+      mockCurrentPlayer = state.players[0];
+      const positions = Array.from({ length: 5 }, (_, x) => ({ x, y: 3 }));
+      for (const position of positions)
+        state.board.markers.set(position.x + ',3', { player: 1, type: 'regular', position });
+      const moves = [positions, positions.slice(0, 4), positions.slice(1)].map(
+        (collapsedMarkers, i): Move => ({
+          type: 'choose_line_option',
+          id: ['whole', 'left', 'right'][i],
+          player: 1,
+          to: positions[0],
+          formedLines: [{ player: 1, positions, length: 5, direction: { x: 1, y: 0 } }],
+          collapsedMarkers,
+          moveNumber: 1,
+          thinkTime: 0,
+          timestamp: new Date(0),
+        })
+      );
+      if (reverse) moves.reverse();
+      mockPendingChoice = buildLineRewardChoice(groupLineDecisionOptions(moves)[0], {
+        id: 'line',
+        playerNumber: 1,
+        gameId: state.id,
+      });
+      render(<BackendGameHost gameId="game-123" />);
+      fireEvent.click(getSquareCell(2, 3));
+      expect(mockRespondToChoice).not.toHaveBeenCalled();
+      expect(mockSubmitMove).not.toHaveBeenCalled();
+      const name = reverse ? 'Take all 5 spaces for a ring' : 'Take 4 spaces for free (part 2)';
+      fireEvent.click(screen.getByRole('button', { name }));
+      expect(mockRespondToChoice).toHaveBeenCalledTimes(1);
+      expect(mockRespondToChoice).toHaveBeenCalledWith(reverse ? 'whole' : 'right');
+    }
+  );
 
   it('offers to leave a territory claim and answers the pending choice', () => {
     const state = createGameState('territory_processing');
