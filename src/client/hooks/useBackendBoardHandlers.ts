@@ -260,6 +260,19 @@ function computeValidLandingsForExistingStack(
   return allLandings;
 }
 
+// Each gesture should offer the same counts in ascending order. Keep the
+// first matching move for each count without sorting the shared move list.
+function placementsAt(moves: readonly Move[], pos: Position, player: number): Move[] {
+  const byCount = new Map<number, Move>();
+  for (const move of moves) {
+    if (move.type !== 'place_ring' || move.player !== player || !positionsEqual(move.to, pos))
+      continue;
+    const count = move.placementCount ?? 1;
+    if (!byCount.has(count)) byCount.set(count, move);
+  }
+  return [...byCount.values()].sort((a, b) => (a.placementCount ?? 1) - (b.placementCount ?? 1));
+}
+
 /**
  * Ring placement prompt state for the context-menu dialog.
  */
@@ -819,9 +832,7 @@ export function useBackendBoardHandlers(
         // - Click elsewhere: show error or start new pending at that position
         // - Press Enter/Escape: confirm or cancel pending (handled in keyboard effect)
 
-        const placeMovesAtPos = validMoves.filter(
-          (m) => m.type === 'place_ring' && positionsEqual(m.to, pos)
-        );
+        const placeMovesAtPos = placementsAt(validMoves, pos, gameState.currentPlayer);
 
         // Case 1: Clicking on same position as pending placement - increment count
         if (pendingRingPlacement && positionsEqual(pendingRingPlacement.position, pos)) {
@@ -1356,12 +1367,7 @@ export function useBackendBoardHandlers(
 
       const hasStack = !!board.stacks.get(posKey);
 
-      const placeMovesAtPos = validMoves.filter(
-        (m) =>
-          m.type === 'place_ring' &&
-          m.player === gameState.currentPlayer &&
-          positionsEqual(m.to, pos)
-      );
+      const placeMovesAtPos = placementsAt(validMoves, pos, gameState.currentPlayer);
       if (placeMovesAtPos.length === 0) {
         return;
       }
@@ -1417,12 +1423,7 @@ export function useBackendBoardHandlers(
       const key = positionToString(pos);
       const hasStack = !!board.stacks.get(key);
 
-      const placeMovesAtPos = validMoves.filter(
-        (m) =>
-          m.type === 'place_ring' &&
-          m.player === gameState.currentPlayer &&
-          positionsEqual(m.to, pos)
-      );
+      const placeMovesAtPos = placementsAt(validMoves, pos, gameState.currentPlayer);
       if (placeMovesAtPos.length === 0) {
         return;
       }

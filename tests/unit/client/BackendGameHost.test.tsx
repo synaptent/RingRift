@@ -886,6 +886,32 @@ describe('BackendGameHost (React host behaviour)', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
 
+  it('submits one ring from the placement menu even when the largest offer arrives first', () => {
+    const to = { x: 3, y: 4 };
+    const validMoves = [3, 1].map((placementCount): Move => ({
+      type: 'place_ring',
+      id: 'place-' + placementCount,
+      player: 1,
+      to,
+      placementCount,
+      moveNumber: 1,
+      timestamp: new Date(0),
+      thinkTime: 0,
+    }));
+    setBackendHostState({ phase: 'ring_placement', validMoves });
+    render(<BackendGameHost gameId="game-123" />);
+    fireEvent.contextMenu(getSquareCell(to.x, to.y));
+    const input = screen.getByLabelText('Number of rings');
+    fireEvent.change(input, { target: { value: '1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Place' }));
+    expect(mockSubmitMove).toHaveBeenCalledTimes(1);
+    expect(mockSubmitMove).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'place_ring', to, placementCount: 1 })
+    );
+    expect(screen.queryByLabelText('Number of rings')).toBeNull();
+    expect(validMoves.map((m) => m.placementCount)).toEqual([3, 1]);
+  });
+
   it('updates instruction copy across phases and shows victory modal then banner', () => {
     const baseState = createGameState('ring_placement');
 

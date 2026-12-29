@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Dialog } from './ui/Dialog';
 import { Button } from './ui/Button';
 
@@ -25,40 +25,46 @@ export function RingPlacementCountDialog({
   const [value, setValue] = useState('');
   const [error, setError] = useState<string | null>(null);
 
-  const clampedDefault = useMemo(() => {
-    const fallback = Math.min(2, Math.max(1, maxCount));
-    const raw = defaultCount ?? fallback;
-    if (!Number.isFinite(raw)) return fallback;
-    const chosen = Math.max(1, Math.min(maxCount, Math.floor(raw)));
-    return legalCounts?.length && !legalCounts.includes(chosen) ? legalCounts[0] : chosen;
-  }, [defaultCount, maxCount, legalCounts]);
+  // The order of server moves is arbitrary. Native number validation runs
+  // before onSubmit, so its bounds must agree with the offered choices.
+  const limit = isStackPlacement ? Math.min(1, maxCount) : maxCount;
+  const counts =
+    legalCounts &&
+    [...new Set(legalCounts.filter((n) => Number.isInteger(n) && n >= 1 && n <= limit))].sort(
+      (a, b) => a - b
+    );
+  const min = counts?.[0] ?? 1;
+  const max = counts?.length ? counts[counts.length - 1] : limit;
+  const unavailable = counts?.length === 0 || max < min;
+  const allows = (n: number) =>
+    Number.isInteger(n) && n >= min && n <= max && (!counts || counts.includes(n));
+  const requested = defaultCount !== undefined && Number.isFinite(defaultCount) ? defaultCount : 2;
+  const initial = Math.min(max, Math.max(min, Math.floor(requested)));
+  const initialValue = unavailable ? '' : String(allows(initial) ? initial : min);
 
   useEffect(() => {
     if (!isOpen) return;
-    setValue(String(clampedDefault));
+    setValue(initialValue);
     setError(null);
-  }, [isOpen, clampedDefault]);
+  }, [isOpen, initialValue]);
 
-  const hint = isStackPlacement
-    ? 'On stacks, canonical placement is 1 ring.'
-    : legalCounts?.length
-      ? `Place ${legalCounts.join(' or ')} rings on this cell.`
-      : `Place 1–${maxCount} rings on this cell.`;
-
-  const allows = (n: number) =>
-    Number.isInteger(n) && n >= 1 && n <= maxCount && (!legalCounts || legalCounts.includes(n));
+  const choices = counts && counts.join(' or ') + (max === 1 ? ' ring' : ' rings');
+  const hint = unavailable
+    ? 'No legal placement on this cell.'
+    : isStackPlacement
+      ? 'Place one ring on this stack.'
+      : choices
+        ? `Place ${choices} on this cell.`
+        : `Place 1–${max} rings on this cell.`;
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
+    if (unavailable) return;
     setError(null);
 
     const parsed = Number(value);
     if (!allows(parsed)) {
-      setError(
-        legalCounts
-          ? `Choose ${legalCounts.join(' or ')} rings.`
-          : `Enter a number from 1 to ${maxCount}.`
-      );
+      setError(choices ? `Choose ${choices}.` : `Enter a number from 1 to ${max}.`);
       return;
     }
 
@@ -99,8 +105,10 @@ export function RingPlacementCountDialog({
             ref={inputRef}
             id="ring-placement-count-input"
             type="number"
-            min={legalCounts?.[0] ?? 1}
-            max={Math.max(1, maxCount)}
+            disabled={unavailable}
+            min={min}
+            max={max}
+            step={counts?.length === 2 ? counts[1] - counts[0] : 1}
             inputMode="numeric"
             value={value}
             onChange={(e) => {

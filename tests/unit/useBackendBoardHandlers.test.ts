@@ -1078,6 +1078,27 @@ it('cycles only legal placement counts and confirms the selected count', () => {
   expect(submitMove).toHaveBeenCalledWith(expect.objectContaining({ placementCount: 2 }));
 });
 
+it('cycles unsorted placements once per count for the current player', () => {
+  const pos = { x: 3, y: 4 };
+  const gameState = createGameState({ currentPhase: 'ring_placement' });
+  const validMoves = [
+    createMove('place_ring', 2, pos, undefined, { placementCount: 2 }),
+    ...[3, 1, 1].map((placementCount) =>
+      createMove('place_ring', 1, pos, undefined, { placementCount })
+    ),
+  ];
+  const submitMove = jest.fn();
+  const deps = createDeps({ gameState, validMoves, submitMove });
+  const { result } = renderHook(() => useBackendBoardHandlers(deps));
+  for (const n of [1, 3, 1, 3]) {
+    act(() => result.current.handleCellClick(pos, gameState.board));
+    expect(result.current.pendingRingPlacement?.currentCount).toBe(n);
+  }
+  act(() => result.current.confirmPendingRingPlacement());
+  expect(submitMove).toHaveBeenCalledWith(expect.objectContaining({ placementCount: 3 }));
+  expect(validMoves.map((move) => move.placementCount)).toEqual([2, 3, 1, 1]);
+});
+
 it('submits the sole legal count on double click, including three', () => {
   const pos = { x: 0, y: 0 };
   const gameState = createGameState({ currentPhase: 'ring_placement' });
