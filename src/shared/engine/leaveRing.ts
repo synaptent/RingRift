@@ -48,9 +48,11 @@ export function withRingsToLeave(state: GameState, moves: Move[]): Move[] {
   ]);
 }
 
-/** Whether a move leaves nothing, or a ring that its stack may leave. */
-export const leavesLegally = (state: GameState, move: Move): boolean =>
-  move.leaves === undefined || choicesFor(state, move).includes(move.leaves);
+/** Whether a move leaves nothing, or a ring that its stack may leave. Python writes nothing as null. */
+export function leavesLegally(state: GameState, move: Move): boolean {
+  const { leaves } = move as { leaves?: LeftRing | null };
+  return leaves === undefined || leaves === null || choicesFor(state, move).includes(leaves);
+}
 
 /** Splits a stack that sets off into the ring that stays and the stack that goes on. */
 export function splitStack(

@@ -107,6 +107,41 @@ describe('leaving a ring', () => {
     }
   );
 
+  it.each([{ scoring: 'multiplier' as const }, EITHER])(
+    'reads null, which Python writes for a step without a ring, as a marker with %j',
+    (rules) => {
+      const fromPython = (move: Move) => ({ ...move, leaves: null }) as unknown as Move;
+      const start = createInitialGameState(
+        'g',
+        'square8',
+        position([]).players,
+        { initialTime: 600, increment: 0, type: 'rapid' },
+        false,
+        1,
+        rules
+      );
+      const placed: GameState = { ...start, gameStatus: 'active' };
+      const place = getValidMoves(placed)[0];
+      expect(place.type).toBe('place_ring');
+      expect(play(placed, fromPython(place)).rings).toEqual(play(placed, place).rings);
+
+      const jump: Stack[] = [
+        [0, 0, 1, 2],
+        [0, 2, 2],
+      ];
+      const state = position(jump, { rules });
+      for (const move of [step(state, '0,0', '3,0'), step(state, '0,0', '0,3', undefined, '0,2')]) {
+        expect(validateMove(state, fromPython(move)).valid).toBe(true);
+        const after = play(state, fromPython(move));
+        expect(after.markers).toEqual(['0,0']);
+        expect(after.rings).toEqual(play(state, move).rings);
+        expect(moveToMoveRecord(fromPython(move))).toEqual(moveToMoveRecord(move));
+        const wrong = { ...move, leaves: 'both' } as unknown as Move;
+        expect(validateMove(state, wrong).valid).toBe(false);
+      }
+    }
+  );
+
   it.each([
     [undefined, { '0,3': [1, 2, 1] }, ['0,0']],
     ['top', { '0,0': [1], '0,3': [2, 1] }, []],

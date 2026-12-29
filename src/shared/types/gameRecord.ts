@@ -149,7 +149,7 @@ export function moveToMoveRecord(move: Move): MoveRecord {
     ...(move.from !== undefined && { from: move.from }),
     ...(move.to !== undefined && { to: move.to }),
     ...(move.captureTarget !== undefined && { captureTarget: move.captureTarget }),
-    ...(move.leaves !== undefined && { leaves: move.leaves }),
+    ...(move.leaves && { leaves: move.leaves }),
     ...(move.placementCount !== undefined && { placementCount: move.placementCount }),
     ...(move.placedOnStack !== undefined && { placedOnStack: move.placedOnStack }),
     ...(move.formedLines !== undefined && { formedLines: move.formedLines }),
