@@ -768,6 +768,89 @@ it('cannot close a live room with a terminal snapshot missing its seats', () => 
   expect(result.current.room.boardSession?.aborted).toBe(false);
 });
 
+it.each(['manual', 'automatic', 'interrupted'])(
+  'waits for this join before accepting a buffered board on %s retry',
+  (mode) => {
+    const room = session();
+    const { result } = room;
+    if (mode === 'automatic') {
+      act(() => {
+        room.socket.emit('game_state', snapshot);
+      });
+    }
+    const retained = result.current.room.gameState;
+    let socket = room.socket;
+    if (mode === 'manual') {
+      tick(10_000);
+      socket = transport().socket;
+      act(() => result.current.shell.reconnect());
+    } else {
+      // The connection can drop again before the previous join has a reply.
+      act(() => {
+        socket.connected = false;
+        socket.emit('disconnect', 'transport close');
+        socket.io.emit('reconnect_attempt', 1);
+        socket.connected = true;
+      });
+    }
+    const move = jest.fn();
+    socket.on('player_move_by_id', move);
+    act(() => {
+      // Socket.IO flushes its receive buffer before connect emits join_game.
+      socket.emit('game_state', {
+        ...snapshot,
+        data: { gameId, gameState: { ...gameState, currentPlayer: 2 } },
+      });
+      socket.emit('connect');
+    });
+    act(() => result.current.room.submitMoveById('old'));
+    expect(move).not.toHaveBeenCalled();
+    expect(result.current.room.gameState).toBe(retained);
+    expect(result.current.room.boardSession).toBeNull();
+    expect(result.current.shell.connectionStatus).toBe('reconnecting');
+    tick(10_000);
+    expect(result.current.shell.connectionStatus).toBe('disconnected');
+
+    act(() => {
+      socket.emit('game_state', snapshot);
+    });
+    expect(result.current.shell.connectionStatus).toBe('connected');
+    expect(move).not.toHaveBeenCalled();
+    act(() => result.current.room.submitMoveById('fresh'));
+    expect(move.mock.calls).toEqual([[{ gameId, moveId: 'fresh' }]]);
+  }
+);
+
+it('does not let a buffered result close the retained room before Retry sends its join', () => {
+  const { result, board } = session();
+  tick(10_000);
+  const { socket } = transport();
+  act(() => {
+    result.current.shell.reconnect();
+    socket.emit('game_over', {
+      type: 'game_over',
+      data: { gameId, gameResult: timeout },
+      timestamp,
+    });
+    socket.emit('connect');
+  });
+  expect(result.current.room.victoryState).toBeNull();
+  expect(result.current.room.gameState).toBe(board);
+  expect(result.current.shell.connectionStatus).toBe('reconnecting');
+  act(() => {
+    socket.emit('game_state', snapshot);
+  });
+  expect(result.current.room.boardSession?.aborted).toBe(false);
+  act(() => {
+    socket.emit('game_over', {
+      type: 'game_over',
+      data: { gameId, gameResult: timeout },
+      timestamp,
+    });
+  });
+  expect(result.current.room.victoryState).toEqual(timeout);
+});
+
 it.each(['automatic', 'manual', 'replacement'])(
   'does not accept a buffered choice before the board returns on %s rejoin',
   (mode) => {
@@ -1825,12 +1908,105 @@ describe('explicit denial of room access', () => {
     expect(result.current.shell.connectionStatus).toBe('disconnected');
   });
 
+  it.each(['active', 'finished'] as const)(
+    'retires a buffered %s board if the subsequent join is denied',
+    (stage) => {
+      const { socket, join } = transport();
+      const { result } = renderHook(
+        () => ({ shell: useBackendConnectionShell(gameId), room: useGame() }),
+        { wrapper: GameProvider }
+      );
+      const stale = socket.listeners('game_state')[0];
+      act(() => {
+        // Socket.IO flushes its receive buffer before dispatching connect.
+        socket.emit('game_state', snapshot);
+        socket.emit('chat_message', { sender: 'two', text: 'old', timestamp });
+        if (stage === 'finished') {
+          socket.emit('game_over', {
+            type: 'game_over',
+            data: { gameId, gameResult: { reason: 'timeout', winner: 2 } },
+            timestamp,
+          });
+        }
+        socket.emit('connect');
+      });
+      expect(join).toHaveBeenCalledWith({ gameId });
+      act(() => {
+        socket.emit('error', denied);
+        stale(snapshot);
+      });
+      expect(result.current.room.gameId).toBeNull();
+      expect(result.current.room.gameState).toBeNull();
+      expect(result.current.room.victoryState).toBeNull();
+      expect(result.current.room.chatMessages).toEqual([]);
+      expect(result.current.shell.error).toBe(denied.message);
+      expect(result.current.shell.connectionStatus).toBe('disconnected');
+      expect(socket.disconnect).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('honours a new refusal when a reconnect flushes a board before sending join_game', () => {
+    const { socket, result, join } = session();
+    act(() => {
+      socket.emit('game_state', snapshot);
+      socket.emit('disconnect', 'transport close');
+      socket.io.emit('reconnect_attempt', 1);
+      socket.emit('game_state', snapshot);
+      socket.emit('connect');
+      socket.emit('error', denied);
+    });
+    expect(join).toHaveBeenCalledTimes(3);
+    expect(result.current.room.gameState).toBeNull();
+    expect(result.current.room.chatMessages).toEqual([]);
+    expect(result.current.shell.error).toBe(denied.message);
+    expect(socket.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes a buffered waiting roster when the requested game no longer exists', () => {
+    const { socket } = transport();
+    const { result } = renderHook(
+      () => ({ shell: useBackendConnectionShell(gameId), room: useGame() }),
+      { wrapper: GameProvider }
+    );
+    act(() => {
+      socket.emit('game_state', {
+        ...snapshot,
+        data: {
+          gameId,
+          gameState: { ...gameState, gameStatus: 'waiting', players: game.players.slice(0, 1) },
+        },
+      });
+      socket.emit('connect');
+    });
+    expect(result.current.room.gameState?.gameStatus).toBe('waiting');
+    act(() => {
+      socket.emit('error', { ...denied, code: 'GAME_NOT_FOUND', message: 'Game not found' });
+    });
+    expect(result.current.room.gameState).toBeNull();
+    expect(result.current.shell.error).toBe('Game not found');
+    expect(result.current.shell.connectionStatus).toBe('disconnected');
+  });
+
+  it('distinguishes a new resync refusal from a late error on a confirmed board', () => {
+    const { socket, result, join } = session();
+    act(() => {
+      socket.emit('game_state', snapshot);
+      socket.emit('request_reconnect');
+      socket.emit('error', denied);
+    });
+    expect(join).toHaveBeenCalledTimes(3);
+    expect(result.current.room.gameState).toBeNull();
+    expect(result.current.shell.error).toBe(denied.message);
+  });
+
   it('keeps an unrelated chat refusal and late join error from discarding a confirmed board', () => {
     const { socket, result, board } = session();
     act(() => {
       socket.emit('error', { ...denied, event: 'chat_message' });
     });
     expect(result.current.room.gameState).toBe(board);
+    expect(toast.error).toHaveBeenCalledWith(denied.message);
+    jest.mocked(toast.error).mockClear();
     act(() => {
       socket.emit('game_state', snapshot);
       socket.emit('error', denied);
@@ -1839,5 +2015,7 @@ describe('explicit denial of room access', () => {
     expect(result.current.room.chatMessages).toHaveLength(1);
     expect(result.current.shell.connectionStatus).toBe('connected');
     expect(socket.disconnect).not.toHaveBeenCalled();
+    expect(result.current.shell.error).toBeNull();
+    expect(toast.error).not.toHaveBeenCalled();
   });
 });
