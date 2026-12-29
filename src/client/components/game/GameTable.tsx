@@ -32,7 +32,8 @@ export function GameTable({ viewModel, nearPlayer, board, guide, tools }: GameTa
     colorVisionMode
   );
 
-  // R171 needs both the minimum and more than everyone else together.
+  // R171 needs both the minimum and more than everyone else together,
+  // unless the land target alone wins (R064).
   // Count even players who left (R185), using the scores currently shown
   // so an animation cannot reveal the next claim early.
   const minimum = victoryProgress?.territory.threshold ?? 0;
@@ -45,7 +46,7 @@ export function GameTable({ viewModel, nearPlayer, board, guide, tools }: GameTa
       ringGoal={victoryProgress?.ringElimination.threshold ?? 0}
       pointsGoal={victoryProgress?.points?.threshold}
       territoryGoal={
-        players.length > 2 && minimum > 0 && !player.departure
+        players.length > 2 && minimum > 0 && !player.departure && !victoryProgress?.territory.alone
           ? Math.max(minimum, total - player.territorySpaces + 1)
           : minimum
       }

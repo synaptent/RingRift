@@ -11,10 +11,11 @@
  *
  * Key Rules:
  * - RR-CANON-R170: Points (multiplierScoring.ts), or enough eliminated rings in a classic game
- * - RR-CANON-R171: Territory control (minimum share and more than all opponents together)
+ * - RR-CANON-R171: Territory control (minimum share and more than all opponents together,
+ *   or the land target alone, R064)
  * - RR-CANON-R172: Last player standing (three full rounds, see below)
  * - RR-CANON-R173: Global stalemate and its tie-break
- * - RR-CANON-R174: Round without a real move (decided 29 December 2026, not implemented here)
+ * - RR-CANON-R174: Round without a real move (optional, counted in quietTurns.ts)
  *
  * ═══════════════════════════════════════════════════════════════════════════
  * ARCHITECTURAL NOTE: LPS Tracking Separation
@@ -81,7 +82,10 @@ import { rankPlayers } from '../rankPlayers';
  * A player's rings on board includes ALL their rings, even if buried
  * in stacks controlled by other players.
  */
-function countTotalRingsForPlayer(state: GameState, playerNumber: number): number {
+function countTotalRingsForPlayer(
+  state: Pick<GameState, 'board' | 'players'>,
+  playerNumber: number
+): number {
   const player = state.players.find((p) => p.playerNumber === playerNumber);
   const ringsInHand = player?.ringsInHand ?? 0;
 
@@ -131,6 +135,8 @@ export interface VictoryResult {
    * final GameResult while keeping evaluateVictory itself side-effect free.
    */
   handCountsAsEliminated?: boolean;
+  /** A full round without a real move ended the game (RR-CANON-R174). Stacks may be left. */
+  quietRound?: true;
 }
 
 /**
@@ -374,10 +380,49 @@ function eligiblePlayers(state: GameState): Player[] {
  */
 function getTerritoryVictoryMinimum(state: GameState): number {
   const totalSpaces = BOARD_CONFIGS[state.boardType]?.totalSpaces ?? 64;
-  const derived = computeTerritoryVictoryMinimum(totalSpaces, state.players.length);
+  const derived = computeTerritoryVictoryMinimum(
+    totalSpaces,
+    state.players.length,
+    state.rulesOptions
+  );
   return (
     state.territoryVictoryMinimum ?? Math.min(derived, state.territoryVictoryThreshold ?? derived)
   );
+}
+
+/**
+ * The player who has won by territory. RR-CANON-R062-v2 needs both:
+ *   a) Territory >= floor(totalSpaces / numPlayers) + 1 (territoryVictoryMinimum)
+ *   b) Territory > sum of all opponent territories
+ * With the land target alone (RR-CANON-R064) only a) counts, with its own number.
+ *
+ * Use board.collapsedSpaces as the authoritative source of territory counts.
+ * This avoids relying on potentially stale territorySpaces counters and
+ * matches the Python engine's victory check.
+ */
+function territoryWinner(state: GameState, players: Player[]): VictoryResult | null {
+  const territoryCounts = countTerritoryByPlayer(state);
+  const territoryMinimum = getTerritoryVictoryMinimum(state);
+  const minimumAlone = state.rulesOptions?.landTarget === 'alone';
+
+  for (const player of players) {
+    const playerTerritory = territoryCounts.get(player.playerNumber) ?? 0;
+    if (playerTerritory < territoryMinimum) {
+      continue;
+    }
+    const opponentTerritory = state.players
+      .filter((p) => p.playerNumber !== player.playerNumber)
+      .reduce((sum, p) => sum + (territoryCounts.get(p.playerNumber) ?? 0), 0);
+    if (minimumAlone || playerTerritory > opponentTerritory) {
+      return {
+        isGameOver: true,
+        winner: player.playerNumber,
+        reason: 'territory_control',
+        handCountsAsEliminated: false,
+      };
+    }
+  }
+  return null;
 }
 
 /**
@@ -425,40 +470,16 @@ export function evaluateVictory(state: GameState): VictoryResult {
     };
   }
 
-  // 2) Territory-control victory per RR-CANON-R062-v2.
-  // Victory requires BOTH:
-  //   a) Territory >= floor(totalSpaces / numPlayers) + 1 (territoryVictoryMinimum)
-  //   b) Territory > sum of all opponent territories
-  //
-  // Use board.collapsedSpaces as the authoritative source of territory counts.
-  // This avoids relying on potentially stale territorySpaces counters and
-  // matches the Python engine's victory check.
-  const territoryCounts = countTerritoryByPlayer(state);
+  // 2) Territory-control victory per RR-CANON-R062-v2 or R064.
+  const landWinner = territoryWinner(state, players);
+  if (landWinner) return landWinner;
 
-  const territoryMinimum = getTerritoryVictoryMinimum(state);
-
-  // Check each player for territory victory
-  for (const player of players) {
-    const playerTerritory = territoryCounts.get(player.playerNumber) ?? 0;
-
-    // Check condition 1: meets minimum threshold
-    if (playerTerritory < territoryMinimum) {
-      continue;
-    }
-
-    // Check condition 2: more territory than all opponents combined
-    const opponentTerritory = state.players
-      .filter((p) => p.playerNumber !== player.playerNumber)
-      .reduce((sum, p) => sum + (territoryCounts.get(p.playerNumber) ?? 0), 0);
-
-    if (playerTerritory > opponentTerritory) {
-      return {
-        isGameOver: true,
-        winner: player.playerNumber,
-        reason: 'territory_control',
-        handCountsAsEliminated: false,
-      };
-    }
+  // A finished game may have ended by a round without a real move (R174), with stacks
+  // still on the board. During a game only the end of a turn decides that: until then
+  // the count does not know the turn being played (see quietTurnsVictory).
+  if (state.gameStatus !== 'active') {
+    const quiet = evaluateQuietRound(state);
+    if (quiet.isGameOver) return quiet;
   }
 
   // 3) The last player with rings still needs three rounds (R172), which the
@@ -506,7 +527,6 @@ export function evaluateVictory(state: GameState): VictoryResult {
   }
 
   const anyRingsInHand = players.some((p) => p.ringsInHand > 0);
-  let treatHandAsEliminated = false;
   let handCountsAsEliminated = false;
 
   if (anyRingsInHand) {
@@ -527,14 +547,24 @@ export function evaluateVictory(state: GameState): VictoryResult {
     // conceptually treat those rings as eliminated (hand → E) without
     // mutating the underlying GameState; hosts that care about persistent
     // elimination totals can mirror this via a separate helper.
-    treatHandAsEliminated = true;
     handCountsAsEliminated = true;
   }
 
   // At this point the board has no stacks and either nobody holds rings in
   // hand or no legal placements exist for any player. Apply the stalemate
   // ladder.
+  return stalemateLadder(state, players, handCountsAsEliminated);
+}
 
+/**
+ * RR-CANON-R173: who wins a game that ended without points, land or a last
+ * player standing. `players` are those who did not leave.
+ */
+function stalemateLadder(
+  state: GameState,
+  players: Player[],
+  handCountsAsEliminated: boolean
+): VictoryResult {
   // First tie-breaker: territory spaces.
   const stalemateTerritoryCounts = countTerritoryByPlayer(state);
   const maxTerritory = Math.max(
@@ -561,7 +591,7 @@ export function evaluateVictory(state: GameState): VictoryResult {
   // Second tie-breaker: eliminated rings, including rings remaining in hand
   // when we are in a global-stalemate case.
   const eliminationScore = (p: (typeof players)[number]) =>
-    p.eliminatedRings + (treatHandAsEliminated ? p.ringsInHand : 0);
+    p.eliminatedRings + (handCountsAsEliminated ? p.ringsInHand : 0);
   const maxEliminated = Math.max(...territoryLeaders.map(eliminationScore));
   const eliminationLeaders = territoryLeaders.filter((p) => eliminationScore(p) === maxEliminated);
 
@@ -621,6 +651,28 @@ export function evaluateVictory(state: GameState): VictoryResult {
     reason: 'last_player_standing',
     handCountsAsEliminated,
   };
+}
+
+/** RR-CANON-R174: every player still in turn rotation had a turn without a real move. */
+export function isQuietRound(
+  state: Pick<GameState, 'board' | 'players' | 'rulesOptions' | 'quietTurns'>
+): boolean {
+  const idle = state.quietTurns?.idle ?? [];
+  return (
+    state.rulesOptions?.quietRound === 'ends-game' &&
+    idle.length > 0 &&
+    state.players.every(
+      ({ playerNumber }) =>
+        idle.includes(playerNumber) || countTotalRingsForPlayer(state, playerNumber) === 0
+    )
+  );
+}
+
+/** The end of the game by a full round without a real move (RR-CANON-R174). */
+export function evaluateQuietRound(state: GameState): VictoryResult {
+  const players = eligiblePlayers(state);
+  if (!players.length || !isQuietRound(state)) return { isGameOver: false };
+  return { ...stalemateLadder(state, players, true), quietRound: true };
 }
 
 /**
@@ -716,30 +768,7 @@ export function checkScoreThreshold(state: GameState): VictoryResult | null {
     };
   }
 
-  // Check territory control threshold per RR-CANON-R062-v2.
-  // Victory requires BOTH: territory >= minimum AND territory > opponents combined.
-  const territoryCounts = countTerritoryByPlayer(state);
-  const territoryMinimum = getTerritoryVictoryMinimum(state);
-
-  for (const player of players) {
-    const playerTerritory = territoryCounts.get(player.playerNumber) ?? 0;
-    if (playerTerritory < territoryMinimum) {
-      continue;
-    }
-    const opponentTerritory = state.players
-      .filter((p) => p.playerNumber !== player.playerNumber)
-      .reduce((sum, p) => sum + (territoryCounts.get(p.playerNumber) ?? 0), 0);
-    if (playerTerritory > opponentTerritory) {
-      return {
-        isGameOver: true,
-        winner: player.playerNumber,
-        reason: 'territory_control',
-        handCountsAsEliminated: false,
-      };
-    }
-  }
-
-  return null;
+  return territoryWinner(state, players);
 }
 
 /**
@@ -902,11 +931,14 @@ export function evaluateVictoryDetailed(
 
 /**
  * True when a finished position is a global stalemate that turns rings in hand
- * into eliminated rings (RR-CANON-R173). The state itself keeps them in hand,
+ * into eliminated rings (RR-CANON-R173), or the end of a round without a real
+ * move, which does the same (RR-CANON-R174). The state itself keeps them in hand,
  * so anything that reads final scores has to ask.
  */
 export function handRingsCountAsEliminated(state: GameState): boolean {
-  if (state.board.stacks.size > 0 || !state.players.some((p) => p.ringsInHand > 0)) return false;
+  if (!state.players.some((p) => p.ringsInHand > 0)) return false;
+  if (isQuietRound(state)) return true;
+  if (state.board.stacks.size > 0) return false;
   if (checkScoreThreshold(state)) return false;
   return !eligiblePlayers(state).some(
     (p) => p.ringsInHand > 0 && hasAnyLegalPlacementOnBareBoard(state, p.playerNumber)

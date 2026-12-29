@@ -1,9 +1,10 @@
 import { recordedPoints } from './boardScores';
 import { usesMultiplierScoring } from '../../shared/engine/multiplierScoring';
+import { isQuietRound } from '../../shared/engine/aggregates/VictoryAggregate';
 import type { GameResult, GameState, RulesOptions } from '../../shared/types/game';
 
 type ScoreState = Pick<GameState, 'board' | 'players' | 'rulesOptions' | 'turnPoints' | 'winner'> &
-  Partial<Pick<GameState, 'gameStatus'>>;
+  Partial<Pick<GameState, 'gameStatus' | 'quietTurns'>>;
 
 // Older saved games use finished for the same terminal position.
 function hasFinalScore(state: ScoreState) {
@@ -89,7 +90,7 @@ export function scoreEnding(
   if (scores[seat] >= target) return 'points';
   // A retained board may still precede the last action.
   if ('gameStatus' in state && !hasFinalScore(state)) return 'unconfirmed';
-  return state.board.stacks.size === 0 ? 'ring_tiebreak' : 'unconfirmed';
+  return state.board.stacks.size === 0 || isQuietRound(state) ? 'ring_tiebreak' : 'unconfirmed';
 }
 
 // Only the checked final position can disambiguate a saved ring result.

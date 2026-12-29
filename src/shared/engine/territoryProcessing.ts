@@ -1,6 +1,7 @@
 import { BoardState, Territory, Position, positionToString } from '../types/game';
 import { findDisconnectedRegions as findDisconnectedRegionsShared } from './territoryDetection';
 import { getBorderMarkerPositionsForRegion } from './territoryBorders';
+import { hasStacksOfSeveralPlayers } from './claimLimits';
 import { isStackEligibleForElimination } from './aggregates/EliminationAggregate';
 
 /**
@@ -41,6 +42,11 @@ export interface TerritoryProcessingContext {
    * that one is left after paying. Take it from {@link claimLimits}.
    */
   keepsStack?: boolean;
+  /**
+   * Optional rule (RR-CANON-R147): at most one player may control stacks in the
+   * region, also in a recovery. Take it from {@link claimLimits}.
+   */
+  onePlayersStacks?: boolean;
 }
 
 /**
@@ -143,6 +149,7 @@ export function canProcessTerritoryRegion(
   for (const p of region.spaces) {
     addPositionKeys(regionKeySet, p, isHex);
   }
+  if (ctx.onePlayersStacks && hasStacksOfSeveralPlayers(board, regionKeySet)) return false;
   const eliminationContext = ctx.eliminationContext ?? 'territory';
   let eligible = 0;
 

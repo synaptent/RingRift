@@ -354,6 +354,13 @@ export const ZodSerializedGameStateSchema = z
         boardEdges: z.enum(['joined']).optional(),
         territoryJoins: z.enum(['corners']).optional(),
         departureProtocol: z.enum(['r185-v1', 'play-on-v1']).optional(),
+        landTarget: z.enum(['alone']).optional(),
+        claimStacks: z.enum(['one-player']).optional(),
+        quietRound: z.enum(['ends-game']).optional(),
+      })
+      .refine((rules) => !(rules.quietRound && rules.turnProtocol), {
+        message: 'quietRound and explicit-v2 count last player standing differently',
+        path: ['quietRound'],
       })
       .optional(),
     board: ZodSerializedBoardStateSchema,
@@ -369,6 +376,18 @@ export const ZodSerializedGameStateSchema = z
       .object({
         points: z.array(z.number().int().nonnegative()),
         ringsAtTurnStart: z.number().int().nonnegative(),
+      })
+      .optional(),
+    quietTurns: z
+      .object({
+        turn: z.enum(['real', 'lost', 'declined', 'recovery', 'forced']).optional(),
+        idle: z.array(z.number().int().positive()),
+        solo: z
+          .object({
+            player: z.number().int().positive(),
+            turns: z.number().int().positive(),
+          })
+          .optional(),
       })
       .optional(),
     victoryThreshold: z.number().int().min(1).optional(),

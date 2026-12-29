@@ -386,6 +386,9 @@ export function evaluateLpsVictory(options: LpsEvaluationOptions): LpsEvaluation
   // In explicit-v2 only the completed-turn adjudicator can end the game.
   if (gameState.rulesOptions?.turnProtocol === 'explicit-v2')
     return { isVictory: false, reason: 'completed_turn_protocol' };
+  // RR-CANON-R174 counts real moves played, inside processTurn (quietTurns.ts).
+  if (gameState.rulesOptions?.quietRound === 'ends-game')
+    return { isVictory: false, reason: 'counts_real_moves_played' };
   // Only evaluate in active games during interactive phases
   if (gameState.gameStatus !== 'active') {
     return { isVictory: false, reason: 'game_not_active' };

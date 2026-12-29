@@ -50,6 +50,12 @@ export interface NotationHeaders {
   pointsTarget?: number;
   /** A claim must leave a stack. */
   claimKeepsStack?: boolean;
+  /** The land target alone wins (RR-CANON-R064). */
+  landTargetAlone?: boolean;
+  /** Only one player's stacks may stand in a claimed region (RR-CANON-R147). */
+  claimOnePlayersStacks?: boolean;
+  /** A round without a real move ends the game (RR-CANON-R174). */
+  quietRoundEnds?: boolean;
   /** Set only when last player standing did not take the standard number of rounds. */
   lpsRoundsRequired?: number;
   /** The game was given up without a result. */
@@ -445,6 +451,9 @@ export function serializeGameNotation(input: SerializeGameNotationInput): string
     );
   }
   if (rules?.territoryClaim === 'keep-a-stack') lines.push('[TerritoryClaim "keep-a-stack"]');
+  if (rules?.landTarget === 'alone') lines.push('[LandTarget "alone"]');
+  if (rules?.claimStacks === 'one-player') lines.push('[ClaimStacks "one-player"]');
+  if (rules?.quietRound === 'ends-game') lines.push('[QuietRound "ends-game"]');
   const rounds = rules?.lpsRoundsRequired ?? LPS_DEFAULT_REQUIRED_ROUNDS;
   if (rounds !== LPS_DEFAULT_REQUIRED_ROUNDS) {
     lines.push(`[LastPlayerRounds "${rounds}"]`);
@@ -741,6 +750,9 @@ const KNOWN_HEADERS = new Set([
   'Scoring',
   'PointsTarget',
   'TerritoryClaim',
+  'LandTarget',
+  'ClaimStacks',
+  'QuietRound',
   'LastPlayerRounds',
   'Result',
   'Winner',
@@ -935,6 +947,9 @@ export function parseGameNotation(text: string): ParsedGameNotation {
     );
   }
   const claim = strict('TerritoryClaim', /^keep-a-stack$/, 'keep-a-stack');
+  const landTarget = strict('LandTarget', /^alone$/, 'alone');
+  const claimStacks = strict('ClaimStacks', /^one-player$/, 'one-player');
+  const quietRound = strict('QuietRound', /^ends-game$/, 'ends-game');
   const rounds = strict('LastPlayerRounds', /^(?:[1-9]|10)$/, '1 to 10');
   const winner = headerMap.get('Winner');
   if (winner && !/^[1-4]$/.test(winner.value)) {
@@ -950,6 +965,9 @@ export function parseGameNotation(text: string): ParsedGameNotation {
     ...(rings ? { ringsPerPlayer: Number(rings) } : {}),
     ...(scoring ? { multiplierScoring: true, pointsTarget: Number(target) } : {}),
     ...(claim ? { claimKeepsStack: true } : {}),
+    ...(landTarget ? { landTargetAlone: true } : {}),
+    ...(claimStacks ? { claimOnePlayersStacks: true } : {}),
+    ...(quietRound ? { quietRoundEnds: true } : {}),
     ...(rounds ? { lpsRoundsRequired: Number(rounds) } : {}),
     ...(headerMap.get('Termination')?.value === 'abandoned' ? { abandoned: true } : {}),
     ...(headerMap.get('Result') ? { result: headerMap.get('Result')!.value } : {}),
@@ -1093,6 +1111,9 @@ function rulesFromHeaders(headers: NotationHeaders): RulesOptions | undefined {
       ...(headers.pointsTarget !== undefined && { pointsTarget: headers.pointsTarget }),
     }),
     ...(headers.claimKeepsStack && { territoryClaim: 'keep-a-stack' as const }),
+    ...(headers.landTargetAlone && { landTarget: 'alone' as const }),
+    ...(headers.claimOnePlayersStacks && { claimStacks: 'one-player' as const }),
+    ...(headers.quietRoundEnds && { quietRound: 'ends-game' as const }),
     ...(headers.lpsRoundsRequired !== undefined && {
       lpsRoundsRequired: headers.lpsRoundsRequired,
     }),

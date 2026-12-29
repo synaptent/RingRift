@@ -464,7 +464,10 @@ export function buildGameEndExplanationForVictory(
   let teaching: GameEndTeachingLink | undefined;
 
   const primaryRingWinner = players.find((p) => p.eliminatedRings >= winningRingCount(state));
-  const noStacksLeft = state.board.stacks.size === 0;
+  // A round without a real move is decided by the same tiebreaks as a bare board
+  // (RR-CANON-R174), also with stacks left.
+  const quietRound = aggregate.quietRound === true;
+  const noStacksLeft = quietRound || state.board.stacks.size === 0;
 
   const aggReason = aggregate.reason;
   if (!aggReason) {
@@ -525,7 +528,7 @@ export function buildGameEndExplanationForVictory(
           teachingTopics: ['teaching.territory'],
         };
       }
-    } else if (checkScoreThreshold(state)?.reason !== 'territory_control') {
+    } else if (quietRound || checkScoreThreshold(state)?.reason !== 'territory_control') {
       // Bare-board structural stalemate resolved via territory tiebreak.
       outcomeType = 'structural_stalemate';
       victoryReasonCode = 'victory_structural_stalemate_tiebreak';

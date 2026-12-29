@@ -111,6 +111,7 @@ import {
 import { pointsWinner, usesMultiplierScoring, withTurnPoints } from '../multiplierScoring';
 import { startsNextTurn } from '../turnStartLps';
 import { claimLimits } from '../claimLimits';
+import { quietTurnsVictory, withQuietTurns } from '../quietTurns';
 
 import {
   enumerateRecoveryMoves,
@@ -1563,6 +1564,21 @@ export function processTurn(
       finalPendingDecision = undefined;
       finalFsmDecisionSurface = undefined;
     }
+  }
+
+  // RR-CANON-R174, after points and territory. Without the option nothing changes.
+  finalState = withQuietTurns(state, move, finalState);
+  const quietEnd = quietTurnsVictory(withUnrecordedMoves(finalState, [move]));
+  if (quietEnd) {
+    finalState = {
+      ...finalState,
+      gameStatus: 'completed',
+      winner: quietEnd.winner,
+      currentPhase: 'game_over',
+    };
+    finalVictory = describeVictory(finalState, quietEnd);
+    finalPendingDecision = undefined;
+    finalFsmDecisionSurface = undefined;
   }
 
   // Terminal states have no next actor. Canonical histories identify the

@@ -61,6 +61,7 @@ import {
 } from '../utils/scoreEnding';
 import { getWeirdStateBanner, type WeirdStateBanner } from '../utils/gameStateWeirdness';
 import { pointsTarget, usesMultiplierScoring } from '../../shared/engine/multiplierScoring';
+import { usesQuietRound } from '../../shared/engine/quietTurns';
 import { departureOf } from '../../shared/engine/departures';
 import { rankingForResult } from '../../shared/engine/finalRanking';
 import type { FinalRanking } from '../../shared/engine/rankPlayers';
@@ -295,6 +296,8 @@ export interface HUDViewModel {
         territory: {
           leader?: { playerNumber: number; percentage: number; spaces: number };
           threshold: number;
+          /** The threshold alone wins (RR-CANON-R064). */
+          alone?: true;
         };
         /** Points that win, under the optional scoring rules. */
         points?: { threshold: number };
@@ -815,7 +818,11 @@ function victoryProgressFor(
       : computeRingEliminationVictoryThreshold(ringsPerPlayer, numPlayers);
   const territoryThreshold =
     gameState.territoryVictoryMinimum ??
-    computeTerritoryVictoryMinimum(boardConfig?.totalSpaces ?? 64, numPlayers);
+    computeTerritoryVictoryMinimum(
+      boardConfig?.totalSpaces ?? 64,
+      numPlayers,
+      gameState.rulesOptions
+    );
 
   const pct = (value: number, target: number) =>
     target > 0 ? Math.round((value / target) * 100) : 0;
@@ -849,6 +856,7 @@ function victoryProgressFor(
     territory: {
       ...(territoryLeader ? { leader: territoryLeader } : {}),
       threshold: territoryThreshold,
+      ...(gameState.rulesOptions?.landTarget === 'alone' && { alone: true as const }),
     },
     ...(usesMultiplierScoring(gameState) && { points: { threshold: pointsTarget(gameState) } }),
   };
@@ -919,6 +927,17 @@ export function getTurnProgress(state: GameState) {
   }
   if (state.gameStatus === 'active' && previous !== state.currentPlayer) turnNumber++;
   return { turnNumber, moveNumber: actors.length };
+}
+
+/** Last player standing where real moves played count (RR-CANON-R174), not those available. */
+function playedAlone(state: GameState): GameState['lpsTracking'] {
+  const solo = state.quietTurns?.solo;
+  return {
+    roundIndex: 0,
+    // The first of the turns in a row only starts the first round.
+    consecutiveExclusiveRounds: Math.max(0, (solo?.turns ?? 0) - 1),
+    consecutiveExclusivePlayer: solo?.player ?? null,
+  };
 }
 
 /**
@@ -1266,7 +1285,9 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
     subPhaseDetail,
     decisionPhase,
     weirdState,
-    lpsTracking: lpsTracking ?? gameState.lpsTracking,
+    lpsTracking: usesQuietRound(gameState)
+      ? playedAlone(gameState)
+      : (lpsTracking ?? gameState.lpsTracking),
     lpsRoundsRequired: getLpsRoundsRequired(gameState),
     victoryProgress: victoryProgressFor(gameState, territory),
   };

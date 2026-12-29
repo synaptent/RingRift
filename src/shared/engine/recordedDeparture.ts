@@ -48,6 +48,8 @@ export function applyRecordedDeparture(state: GameState, move: Move): GameState 
     mustMoveFromStackKey: undefined,
     pendingLineRewardElimination: false,
     chainCapturePosition: undefined,
+    // Removing rings can free or block the others, so R174 counts afresh too.
+    ...(state.quietTurns && { quietTurns: { idle: [] } }),
     lastMoveAt: move.timestamp,
   };
   if (seats.length === 2) {

@@ -60,6 +60,7 @@ function position(state: GameState) {
     winner: state.winner ?? null,
     points: pointsOf(state),
     ringsAtTurnStart: state.turnPoints?.ringsAtTurnStart ?? null,
+    ...(state.quietTurns && { quietTurns: state.quietTurns }),
     eliminated: state.players.map((p) => p.eliminatedRings),
     hash: digest(fingerprintGameState(state)),
   };

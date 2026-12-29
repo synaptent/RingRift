@@ -103,6 +103,9 @@ export function replayMetadata(game: {
   }
   if (source?.territoryClaim === 'keep-a-stack')
     rulesOptions.territoryClaim = source.territoryClaim;
+  if (source?.landTarget === 'alone') rulesOptions.landTarget = source.landTarget;
+  if (source?.claimStacks === 'one-player') rulesOptions.claimStacks = source.claimStacks;
+  if (source?.quietRound === 'ends-game') rulesOptions.quietRound = source.quietRound;
   const seed = game.rngSeed ?? state.rngSeed ?? final.rngSeed;
   const config = {
     ...(typeof seed === 'number' && Number.isInteger(seed) && { rngSeed: seed }),

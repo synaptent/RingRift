@@ -28,6 +28,9 @@ export function rematchSetup(original: {
     scoring,
     pointsTarget,
     territoryClaim,
+    landTarget,
+    claimStacks,
+    quietRound,
   } = CreateGameSchema.shape.rulesOptions.parse(saved.rulesOptions) ?? {};
   if (
     config.isProduction &&
@@ -42,6 +45,9 @@ export function rematchSetup(original: {
     ...(scoring && { scoring }),
     ...(pointsTarget !== undefined && { pointsTarget }),
     ...(territoryClaim && { territoryClaim }),
+    ...(landTarget && { landTarget }),
+    ...(claimStacks && { claimStacks }),
+    ...(quietRound && { quietRound }),
     ...departureRulesForNewGame(original.maxPlayers),
   };
   return {

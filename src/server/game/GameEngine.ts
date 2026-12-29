@@ -119,8 +119,7 @@ function generateUUID(...parts: Array<string | number | undefined>): string {
 }
 
 type DepartureResult =
-  | { success: false; gameResult?: never }
-  | { success: true; gameResult: GameResult };
+  { success: false; gameResult?: never } | { success: true; gameResult: GameResult };
 
 /** No gameResult: the game goes on without the player who left. */
 export type PlayOnResult = { success: boolean; gameResult?: GameResult };
@@ -302,7 +301,8 @@ export class GameEngine {
       territoryVictoryThreshold: Math.floor(boardConfig.totalSpaces / 2) + 1,
       territoryVictoryMinimum: computeTerritoryVictoryMinimum(
         boardConfig.totalSpaces,
-        players.length
+        players.length,
+        rulesOptions
       ),
       lpsRoundsRequired: effectiveLpsRoundsRequired,
     };

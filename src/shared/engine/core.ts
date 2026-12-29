@@ -8,6 +8,7 @@ import {
   positionToString,
   type GameStatus,
   type GamePhase,
+  type RulesOptions,
 } from '../types/game';
 import { debugLog, flagEnabled } from '../utils/envFlags';
 import { planeAround, pointOnRay, squareOn } from './joinedEdges';
@@ -151,12 +152,22 @@ export function computeRingEliminationVictoryThreshold(
  * This dual-condition rule makes territory victory more achievable in
  * multiplayer games while maintaining balance through the dominance check.
  *
+ * With `rulesOptions.landTarget: 'alone'` (RR-CANON-R064) the number is more than
+ * 2 / (players + 2) of the board, and it is the only condition.
+ *
  * @param totalSpaces - Total number of spaces on the board
  * @param numPlayers - Number of players in the game
+ * @param rules - The game's rule options
  * @returns Minimum territory spaces required for victory consideration
  */
-export function computeTerritoryVictoryMinimum(totalSpaces: number, numPlayers: number): number {
-  return Math.floor(totalSpaces / numPlayers) + 1;
+export function computeTerritoryVictoryMinimum(
+  totalSpaces: number,
+  numPlayers: number,
+  rules?: RulesOptions | undefined
+): number {
+  return rules?.landTarget === 'alone'
+    ? Math.floor((2 * totalSpaces) / (numPlayers + 2)) + 1
+    : Math.floor(totalSpaces / numPlayers) + 1;
 }
 
 /**
@@ -848,6 +859,11 @@ export function legacyFingerprintGameState(state: GameState): string {
   if (state.rulesOptions?.scoring && state.turnPoints) {
     const { points, ringsAtTurnStart } = state.turnPoints;
     meta += `:${state.rulesOptions.scoring}:${points.join(',')}:${ringsAtTurnStart}`;
+  }
+
+  if (state.rulesOptions?.quietRound && state.quietTurns) {
+    const { turn, idle, solo } = state.quietTurns;
+    meta += `:quiet:${turn ?? '-'}:${idle.join(',')}:${solo ? `${solo.player}x${solo.turns}` : '-'}`;
   }
 
   if (state.board.edges) meta += `:edges-${state.board.territoryJoins ?? 'sides'}`;

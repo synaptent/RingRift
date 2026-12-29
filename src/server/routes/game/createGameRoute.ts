@@ -244,7 +244,10 @@ export function registerCreateGameRoute(router: Router, context: GameRouteContex
         requestedRulesOptions?.pointsTarget !== undefined ||
         requestedRulesOptions?.territoryClaim !== undefined ||
         requestedRulesOptions?.boardEdges !== undefined ||
-        requestedRulesOptions?.territoryJoins !== undefined
+        requestedRulesOptions?.territoryJoins !== undefined ||
+        requestedRulesOptions?.landTarget !== undefined ||
+        requestedRulesOptions?.claimStacks !== undefined ||
+        requestedRulesOptions?.quietRound !== undefined
       ) {
         throw createError(
           'Name the rules in rulesChoice. The single options are not accepted.',

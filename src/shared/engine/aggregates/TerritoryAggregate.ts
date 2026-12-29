@@ -64,7 +64,7 @@ import {
   matchesLegacyIslandLabel,
 } from '../territoryDetection';
 import { didCurrentTurnIncludeRecoverySlide } from '../turnHistory';
-import { claimLimits } from '../claimLimits';
+import { claimLimits, hasStacksOfSeveralPlayers } from '../claimLimits';
 import { getBorderMarkerPositionsForRegion as getSharedBorderMarkerPositions } from '../territoryBorders';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -135,6 +135,11 @@ export interface TerritoryProcessingContext {
    * that one is left after paying. Take it from {@link claimLimits}.
    */
   keepsStack?: boolean;
+  /**
+   * Optional rule (RR-CANON-R147): at most one player may control stacks in the
+   * region, also in a recovery. Take it from {@link claimLimits}.
+   */
+  onePlayersStacks?: boolean;
 }
 
 /**
@@ -747,6 +752,7 @@ export function canProcessTerritoryRegion(
 ): boolean {
   const isHex = board.type === 'hexagonal' || board.type === 'hex8';
   const regionKeySet = buildRegionKeySet(region.spaces, isHex);
+  if (ctx.onePlayersStacks && hasStacksOfSeveralPlayers(board, regionKeySet)) return false;
   const eliminationContext = ctx.eliminationContext ?? 'territory';
   let eligible = 0;
 

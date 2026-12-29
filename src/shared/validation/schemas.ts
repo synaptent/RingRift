@@ -366,6 +366,9 @@ const createGameFields = z.object({
       territoryClaim: z.enum(['keep-a-stack']).optional(),
       boardEdges: z.enum(['joined']).optional(),
       territoryJoins: z.enum(['corners']).optional(),
+      landTarget: z.enum(['alone']).optional(),
+      claimStacks: z.enum(['one-player']).optional(),
+      quietRound: z.enum(['ends-game']).optional(),
     })
     .optional(),
   /** Which of the offered rules, when not the board's standard rules. */

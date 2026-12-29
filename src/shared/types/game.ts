@@ -265,6 +265,21 @@ export interface RulesOptions {
    * it, so one is left after paying. A claim in a recovery turn is not limited.
    */
   territoryClaim?: 'keep-a-stack';
+  /**
+   * Rules decided on 29 December 2026, built but not used by any new game yet
+   * (docs/rules/STANDARD_RULES.md). Absent means the rule before that day.
+   *
+   * 'alone' (RR-CANON-R064): more than 2 / (players + 2) of all spaces wins,
+   * whatever the opponents own. Absent: RR-CANON-R062.
+   */
+  landTarget?: 'alone';
+  /** 'one-player' (RR-CANON-R147): at most one player may have stacks in a claimed region. */
+  claimStacks?: 'one-player';
+  /**
+   * 'ends-game' (RR-CANON-R174): a full round without a real move ends the game, and
+   * last player standing counts real moves played. Absent: RR-CANON-R172 and R173 alone.
+   */
+  quietRound?: 'ends-game';
   /** 'joined': left joins right and top joins bottom. Square8 only; also off by default. */
   boardEdges?: 'joined';
   /** With joined edges: territory also connects over corners, not only over sides. */
@@ -855,6 +870,22 @@ export interface TimeControl {
   increment: number; // seconds per move
   type: 'blitz' | 'rapid' | 'classical';
 }
+/**
+ * What a turn was so far, for RR-CANON-R174. 'lost' is a single ring placed on an
+ * empty space and lost on a marker; 'declined' is the same with a real move available.
+ */
+export type QuietTurnKind = 'real' | 'lost' | 'declined' | 'recovery' | 'forced';
+
+/** The count of RR-CANON-R174, only with rulesOptions.quietRound. */
+export interface QuietTurns {
+  /** The turn in progress. Absent before its first action, and after a turn without one. */
+  turn?: QuietTurnKind;
+  /** Seats that had a turn without a real move, since the count last started again. */
+  idle: number[];
+  /** The only player with a real move in the latest turns, and how many in a row. */
+  solo?: { player: number; turns: number };
+}
+
 /** Bit zero denotes seat one. A pending turn has -1 in both closing fields. */
 export type TurnEvidence = [
   actor: number,
@@ -870,6 +901,8 @@ export interface GameState {
   turnEvidence?: TurnEvidence[];
   /** Points, under multiplier scoring only. Seat one first. */
   turnPoints?: { points: number[]; ringsAtTurnStart: number };
+  /** Turns without a real move, only with rulesOptions.quietRound (RR-CANON-R174). */
+  quietTurns?: QuietTurns;
   id: string;
   boardType: BoardType;
   /** Per-game RNG seed for deterministic replay and testing */
@@ -932,6 +965,8 @@ export interface GameState {
    * Victory requires BOTH:
    *   1. Territory >= floor(totalSpaces / numPlayers) + 1 (this field)
    *   2. Territory > sum of all opponent territories
+   * With rulesOptions.landTarget 'alone' (RR-CANON-R064) this number is the only
+   * condition: floor(2 * totalSpaces / (numPlayers + 2)) + 1.
    * Optional for backward compatibility with old game states.
    */
   territoryVictoryMinimum?: number;

@@ -569,7 +569,8 @@ export class ClientSandboxEngine {
       territoryVictoryThreshold: Math.floor(boardConfig.totalSpaces / 2) + 1,
       territoryVictoryMinimum: computeTerritoryVictoryMinimum(
         boardConfig.totalSpaces,
-        config.numPlayers
+        config.numPlayers,
+        config.rulesOptions
       ),
       lpsRoundsRequired: LPS_DEFAULT_REQUIRED_ROUNDS,
     };

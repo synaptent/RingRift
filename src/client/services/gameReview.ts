@@ -528,7 +528,7 @@ async function readHostedRecording(id: string, parent?: AbortSignal) {
 // Even identical stacks and scores can allow different claims. The practice
 // board also carries the actual edge connections used for each saved frame.
 function sameTerritoryRules(a: GameState, b: GameState): boolean {
-  const keys = ['territoryClaim', 'boardEdges', 'territoryJoins'] as const;
+  const keys = ['territoryClaim', 'claimStacks', 'boardEdges', 'territoryJoins'] as const;
   return (
     keys.every((key) => (a.rulesOptions?.[key] ?? null) === (b.rulesOptions?.[key] ?? null)) &&
     (a.board.edges ?? null) === (b.board.edges ?? null) &&
@@ -647,7 +647,7 @@ export async function loadOnlineReview(
 function territoryMinimum(state: GameState): number {
   if (state.territoryVictoryMinimum != null) return state.territoryVictoryMinimum;
   const spaces = BOARD_CONFIGS[state.boardType].totalSpaces;
-  const derived = computeTerritoryVictoryMinimum(spaces, state.players.length);
+  const derived = computeTerritoryVictoryMinimum(spaces, state.players.length, state.rulesOptions);
   return Math.min(derived, state.territoryVictoryThreshold ?? derived);
 }
 
@@ -657,7 +657,13 @@ function sameReplayRules(opening: GameState, end: GameState): boolean {
   const a = opening.rulesOptions;
   const b = end.rulesOptions;
   const openingRounds = reviewRounds(opening);
-  const optional = ['turnProtocol', 'departureProtocol', 'scoring'] as const;
+  const optional = [
+    'turnProtocol',
+    'departureProtocol',
+    'scoring',
+    'landTarget',
+    'quietRound',
+  ] as const;
   return (
     optional.every((key) => (a?.[key] ?? null) === (b?.[key] ?? null)) &&
     sameOpeningSetup(opening, end) &&

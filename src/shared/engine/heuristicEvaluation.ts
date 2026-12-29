@@ -8,7 +8,11 @@ import type {
   BoardState,
 } from '../types/game';
 import { BOARD_CONFIGS } from '../types/game';
-import { getMovementDirectionsForBoardType, Direction } from './core';
+import {
+  computeTerritoryVictoryMinimum,
+  getMovementDirectionsForBoardType,
+  Direction,
+} from './core';
 
 /**
  * Complete heuristic weight profile matching Python HeuristicAI.
@@ -748,6 +752,7 @@ function evaluateLinePotential(
  * Territory victory uses the dual-condition rule (RR-CANON-R062-v2):
  *   1. Territory >= floor(totalSpaces / numPlayers) + 1
  *   2. Territory > sum of all opponents' territory
+ * With the land target alone (RR-CANON-R064) only the first one counts.
  */
 function victoryProximityBaseForPlayer(state: GameState, playerNumber: number): number {
   const player = state.players.find((p) => p.playerNumber === playerNumber);
@@ -760,7 +765,8 @@ function victoryProximityBaseForPlayer(state: GameState, playerNumber: number): 
   const boardConfig = BOARD_CONFIGS[state.boardType];
   const totalSpaces = boardConfig?.totalSpaces ?? 64;
   const territoryMinimum =
-    state.territoryVictoryMinimum ?? Math.floor(totalSpaces / state.players.length) + 1;
+    state.territoryVictoryMinimum ??
+    computeTerritoryVictoryMinimum(totalSpaces, state.players.length, state.rulesOptions);
 
   // Calculate opponent territory sum
   const opponentTerritory = state.players
@@ -770,7 +776,10 @@ function victoryProximityBaseForPlayer(state: GameState, playerNumber: number): 
   // Territory needed is the worse of: (1) reaching minimum, (2) exceeding opponents
   const territoryNeededForMinimum = territoryMinimum - player.territorySpaces;
   const territoryNeededForDominance = opponentTerritory + 1 - player.territorySpaces;
-  const territoryNeeded = Math.max(territoryNeededForMinimum, territoryNeededForDominance);
+  const territoryNeeded =
+    state.rulesOptions?.landTarget === 'alone'
+      ? territoryNeededForMinimum
+      : Math.max(territoryNeededForMinimum, territoryNeededForDominance);
 
   if (ringsNeeded <= 0 || territoryNeeded <= 0) {
     return 1000.0;
