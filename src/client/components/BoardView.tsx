@@ -579,14 +579,6 @@ export const BoardView: React.FC<BoardViewProps> = ({
     [focusedPosition, findNeighbor, allPositions]
   );
 
-  // Clear selection handler
-  const clearSelection = useCallback(() => {
-    // Escape clears the selection while keyboard focus stays on the same cell.
-    onClearSelection?.();
-    // Announce to screen readers
-    setAnnouncement('Selection cleared');
-  }, [onClearSelection]);
-
   // Handle keyboard navigation
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -651,8 +643,12 @@ export const BoardView: React.FC<BoardViewProps> = ({
           }
           break;
         case 'Escape':
+          // A review has no selection to cancel. Leave Escape to its dialog.
+          if (!onClearSelection || isSpectator) return;
           e.preventDefault();
-          clearSelection();
+          if (e.repeat) return;
+          onClearSelection();
+          setAnnouncement('Selection cleared');
           break;
         case 'Home': {
           e.preventDefault();
@@ -700,7 +696,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
       isSpectator,
       board.stacks,
       moveFocus,
-      clearSelection,
+      onClearSelection,
       allPositions,
       onShowKeyboardHelp,
     ]
@@ -1232,6 +1228,15 @@ export const BoardView: React.FC<BoardViewProps> = ({
     );
   };
 
+  const keyboardHelp = [
+    'Use arrow keys to navigate',
+    !isSpectator && onCellClick && 'Enter or Space to select',
+    !isSpectator && onClearSelection && 'Escape to clear selection',
+    'Home or End to jump',
+    onShowKeyboardHelp && 'question mark for board controls and shortcuts',
+  ]
+    .filter(Boolean)
+    .join(', ');
   const boardAriaName =
     effectiveBoardType === 'square8'
       ? '8x8'
@@ -1280,7 +1285,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
       tabIndex={0}
       onKeyDown={handleKeyDown}
       role="region"
-      aria-label={`${boardAriaName} game board.${joined ? ' Its edges are joined: left to right and top to bottom.' : ''} Use arrow keys to navigate, Enter or Space to select, Escape to clear selection, Home or End to jump, question mark for board controls and shortcuts`}
+      aria-label={`${boardAriaName} game board.${joined ? ' Its edges are joined: left to right and top to bottom.' : ''} ${keyboardHelp}`}
     >
       {!boardSize || boardSize < 1 ? (
         <BoardError />
