@@ -67,7 +67,7 @@ BEFORE                    AFTER
 | **Territory Control** | Own more than half the board with two players, 2/5 with three, 1/3 with four (33 on 8×8 2-player, then 26 and 22) |
 | **Last Standing**     | Be the only player able to place, move or capture for three rounds in a row                                       |
 
-With three or four players you can claim an area only if at most one player has stacks in it ([details](../rules/STANDARD_RULES.md#three-and-four-players)). A full round in which nobody makes a real move ends the game, and the most territory wins. Placing one ring on an empty space and losing it on a marker is not a real move, unless the turn also forms a line or claims an area ([details](../rules/STANDARD_RULES.md#a-lost-single-ring)).
+With three or four players a full round in which nobody makes a real move ends the game, and the most territory wins. Placing one ring on an empty space and losing it on a marker is not a real move, unless the turn also forms a line or claims an area ([details](../rules/STANDARD_RULES.md#a-lost-single-ring)).
 
 ---
 

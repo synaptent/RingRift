@@ -28,12 +28,14 @@ export function rulesName(
   choice: RulesChoice = {}
 ): string | null {
   const id = rulesId(choice);
+  const rules = rulesForNewGame(boardType, numPlayers, choice);
   const names = [
     id === 'classic' ? 'classic rules' : null,
     id === 'sudden-death' ? 'sudden death' : null,
     id !== 'classic' && choice.edges && canJoinEdges(boardType, numPlayers) ? 'joined edges' : null,
+    rules.claimStacks ? 'stricter claims' : null,
     id !== 'classic' && numPlayers === 2 && choice.realMoves ? 'real moves only' : null,
-    rulesForNewGame(boardType, numPlayers, choice).leaveRing ? 'stacks may leave a ring' : null,
+    rules.leaveRing ? 'stacks may leave a ring' : null,
   ].filter(Boolean);
   return names.length ? names.join(', ') : null;
 }
@@ -93,7 +95,9 @@ export function RulesPicker({
   const joinable = !online && canJoinEdges(boardType, numPlayers);
   const edges = joinable ? value.edges : undefined;
   const trials = [
-    ['realMoves', 'A lost single ring is no real move'],
+    numPlayers > 2
+      ? (['claimStacks', 'Claims: stacks of one player at most'] as const)
+      : (['realMoves', 'A lost single ring is no real move'] as const),
     ...(canLeaveRings(boardType, numPlayers, edges)
       ? ([['leaveRing', 'A stack may leave a ring behind']] as const)
       : []),
@@ -118,6 +122,7 @@ export function RulesPicker({
               ? { classic: true }
               : {
                   edges,
+                  claimStacks: value.claimStacks,
                   realMoves: value.realMoves,
                   leaveRing: value.leaveRing,
                   ...(next === 'sudden-death' && { claim: 'last-stack' }),
@@ -141,7 +146,7 @@ export function RulesPicker({
           onChange={(next) => onChange({ ...value, edges: next === 'normal' ? undefined : next })}
         />
       )}
-      {!online && id !== 'classic' && numPlayers === 2 && offersTrialRules() && (
+      {!online && id !== 'classic' && offersTrialRules() && (
         <fieldset className="min-w-0">
           <legend className="mb-3 font-display text-xl font-bold">New rules to try</legend>
           {trials.map(([key, name]) => (
@@ -155,6 +160,11 @@ export function RulesPicker({
               {name}
             </label>
           ))}
+          {numPlayers > 2 && (
+            <p className="text-soft">
+              The points that win were tested only together with this rule.
+            </p>
+          )}
         </fieldset>
       )}
       <ul className="list-disc space-y-1 pl-5" aria-live="polite">
@@ -168,18 +178,18 @@ export function RulesPicker({
         {rules.territoryClaim && (
           <li>You may claim territory only if you still control a stack after paying.</li>
         )}
-        {rules.territoryRules && (
-          <>
-            <li>
-              {computeTerritoryVictoryMinimum(
-                BOARD_CONFIGS[boardType].totalSpaces,
-                numPlayers,
-                rules
-              )}{' '}
-              spaces win, whatever the others hold.
-            </li>
-            <li>You may claim an area only if at most one player has stacks in it.</li>
-          </>
+        {rules.landTarget && (
+          <li>
+            {computeTerritoryVictoryMinimum(
+              BOARD_CONFIGS[boardType].totalSpaces,
+              numPlayers,
+              rules
+            )}{' '}
+            spaces win, whatever the others hold.
+          </li>
+        )}
+        {rules.claimStacks && (
+          <li>You may claim an area only if at most one player has stacks in it.</li>
         )}
         {rules.realMoves && (
           <>

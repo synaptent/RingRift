@@ -497,11 +497,11 @@ Status legend:
 - **Primary implementation:** `realMoves.ts`, called by the turn orchestrator at the end of each turn, with the count in `GameState.realMoves`. The ladder is `stalemateLadder` in `VictoryAggregate.ts`, and `lpsTracking.ts` stands aside. In Python: `app/rules/real_moves.py`, for the engine and for the search state in `mutable_state.py`.
 - **Supporting / tests:** `tests/unit/realMoves.test.ts`, `ai-service/tests/unit/rules/test_real_moves.py`, and whole games of both engines with `ai-service/scripts/check_optional_rules_parity.py --real-moves`.
 
-**R064 Land target and R147 At most one player's stacks in a claimed region (standard games with three or four players)**
+**R064 Land target and R147 At most one player's stacks in a claimed region (three or four players; R147 is off by default)**
 
-- **Switch:** `rulesOptions.territoryRules = 'land-target'`, for both rules together. Games without it keep R062 and R142. `rulesForNewGame` in `standardRules.ts` writes it for three and four players.
+- **Switches:** `rulesOptions.landTarget = 'alone'` for R064 and `rulesOptions.claimStacks = 'one-player'` for R147. The older `rulesOptions.territoryRules = 'land-target'` still means both. Games without them keep R062 and R142. `rulesForNewGame` in `standardRules.ts` writes the first for three and four players, and the second only with `{ claimStacks: true }`.
 - **Primary implementation:** `computeTerritoryVictoryMinimum` and `usesLandTarget` in `core.ts`, `territoryWinner` in `VictoryAggregate.ts`, and `claimLimits.ts` with `canProcessTerritoryRegion` in `TerritoryAggregate.ts`. In Python: `app/rules/core.py`, `app/rules/multiplier_scoring.py`, and the territory generator and mutator.
-- **Supporting / tests:** `tests/unit/landTarget.test.ts`, `ai-service/tests/unit/rules/test_land_target.py`, and whole games of both engines with `ai-service/scripts/check_optional_rules_parity.py --land-target`.
+- **Supporting / tests:** `tests/unit/landTarget.test.ts`, `ai-service/tests/unit/rules/test_land_target.py`, and whole games of both engines with `ai-service/scripts/check_optional_rules_parity.py`, with `--land-target`, `--claim-stacks` or both.
 
 **R190–R191 No randomness, progress & termination invariant (HC for accounting; NM for strict enforcement of “no randomness” at engine boundary)**
 

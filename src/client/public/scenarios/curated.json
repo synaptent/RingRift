@@ -679,7 +679,7 @@
           "scoring": "multiplier",
           "pointsTarget": 36,
           "territoryClaim": "keep-a-stack",
-          "territoryRules": "land-target",
+          "landTarget": "alone",
           "realMoves": "played"
         }
       }
@@ -2750,7 +2750,7 @@
           "scoring": "multiplier",
           "pointsTarget": 36,
           "territoryClaim": "keep-a-stack",
-          "territoryRules": "land-target",
+          "landTarget": "alone",
           "realMoves": "played"
         }
       }
@@ -2829,7 +2829,7 @@
           "scoring": "multiplier",
           "pointsTarget": 36,
           "territoryClaim": "keep-a-stack",
-          "territoryRules": "land-target",
+          "landTarget": "alone",
           "realMoves": "played"
         }
       }

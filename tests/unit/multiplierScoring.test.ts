@@ -384,7 +384,7 @@ describe('the rules of a new game', () => {
       departureProtocol: 'play-on-v1',
       ringsPerPlayer: 24,
       pointsTarget: 27,
-      territoryRules: 'land-target',
+      landTarget: 'alone',
       realMoves: 'played',
     });
   });

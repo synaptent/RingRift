@@ -15,6 +15,11 @@ export interface RulesChoice {
   /** What a claim may cost: `keep-a-stack` is the standard, `last-stack` is "sudden death". */
   claim?: 'keep-a-stack' | 'last-stack' | undefined;
   /**
+   * Three or four players: a claim only where at most one player has stacks (RR-CANON-R147).
+   * Not offered to players yet.
+   */
+  claimStacks?: boolean | undefined;
+  /**
    * Two players: rounds counted by the real moves players made, where placing one ring and losing it
    * on a marker is none (RR-CANON-R174). Not offered to players yet. Three and four players have it.
    */
@@ -33,7 +38,7 @@ type Numbers = readonly [rings: number, points: number];
  * Three or four players win by territory with fewer spaces, so they do not need more points than two.
  * No simple formula gives these numbers. They come from test games with several kinds of
  * computer player, for three and four players together with the rules of 29 December 2026
- * (RR-CANON-R064, R147, R174). Hexagonal has no fitting numbers for them yet: STANDARD_RULES.md.
+ * (RR-CANON-R064, R147, R174). Without R147, which is no default, they are not tested yet. Hexagonal has no fitting numbers for them yet: STANDARD_RULES.md.
  */
 const STANDARD: Record<BoardType, Record<2 | 3 | 4, Numbers>> = {
   square8: { 2: [24, 48], 3: [24, 30], 4: [24, 27] },
@@ -58,7 +63,7 @@ export const canLeaveRings = (boardType: BoardType, numPlayers: number, edges?: 
 export function rulesForNewGame(
   boardType: BoardType,
   numPlayers: number,
-  { classic, edges, claim, realMoves, leaveRing }: RulesChoice = {}
+  { classic, edges, claim, claimStacks, realMoves, leaveRing }: RulesChoice = {}
 ): RulesOptions {
   const base: RulesOptions =
     numPlayers === 2 ? { swapRuleEnabled: false } : { ...departureRulesForNewGame(numPlayers) };
@@ -73,7 +78,8 @@ export function rulesForNewGame(
     scoring: 'multiplier',
     pointsTarget: joined ? JOINED_TARGET[joined] : leaves ? LEAVE_RING_TARGET : points,
     ...(claim !== 'last-stack' && { territoryClaim: 'keep-a-stack' }),
-    ...(several && { territoryRules: 'land-target' }),
+    ...(several && { landTarget: 'alone' }),
+    ...(several && claimStacks && { claimStacks: 'one-player' }),
     ...((several || realMoves) && { realMoves: 'played' }),
     ...(leaves && { leaveRing: 'either' }),
     ...(joined && { boardEdges: 'joined' }),
@@ -86,11 +92,16 @@ export const hasJoinedEdges = (rules: RulesOptions | undefined): boolean =>
   Boolean(rules?.boardEdges || rules?.territoryJoins);
 
 /**
- * Rules that are not in use yet, which only the practice board offers: `realMoves` and `leaveRing` for two players.
- * Games of three or four have `realMoves` together with the land target.
+ * Rules that are not in use yet, which only the practice board offers: `claimStacks` for three or four
+ * players, `realMoves` and `leaveRing` for two. Games of three or four have `realMoves` with the land target.
  */
 export const hasTrialRules = (rules: RulesOptions | undefined): boolean =>
-  Boolean(rules?.leaveRing || (rules?.realMoves && !rules.territoryRules));
+  Boolean(
+    rules?.claimStacks ||
+    rules?.territoryRules ||
+    rules?.leaveRing ||
+    (rules?.realMoves && !rules.landTarget)
+  );
 
 /** Rules for games that stay on this device, against its own computer player. */
 export const staysOnDevice = (rules: RulesOptions | undefined): boolean =>

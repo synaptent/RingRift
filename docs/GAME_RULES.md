@@ -214,8 +214,7 @@ or 30 on the small boards, 72, 96 or 120 on `square19`, 96, 128 or 160 on
 ### Territory victory
 
 You win when you own more than 1/2 of the board with two players, 2/5 with three
-or 1/3 with four. It does not matter what the others hold. In return, with three or
-four players a region can be claimed only if at most one player has stacks in it.
+or 1/3 with four. It does not matter what the others hold.
 [Details](rules/STANDARD_RULES.md#three-and-four-players).
 
 In a classic game you need at least `floor(total spaces / players) + 1` spaces and more

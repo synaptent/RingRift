@@ -1,5 +1,4 @@
 import type { BoardState, RulesOptions } from '../types/game';
-import { usesLandTarget } from './core';
 
 /** What a game's options can add to the check of a territory claim. */
 export interface ClaimLimits {
@@ -10,11 +9,15 @@ export interface ClaimLimits {
 }
 
 /** What the game's options add to the check of a territory claim: normally nothing. */
-export function claimLimits(state: { rulesOptions?: RulesOptions | undefined }): ClaimLimits {
-  return {
-    ...(state.rulesOptions?.territoryClaim === 'keep-a-stack' && { keepsStack: true }),
-    ...(usesLandTarget(state) && { oneOwner: true }),
+export function claimLimits({ rulesOptions }: { rulesOptions?: RulesOptions | undefined }) {
+  // `territoryRules` is the older name for this rule and the land target together.
+  const oneOwner =
+    rulesOptions?.claimStacks === 'one-player' || rulesOptions?.territoryRules === 'land-target';
+  const limits: ClaimLimits = {
+    ...(rulesOptions?.territoryClaim === 'keep-a-stack' && { keepsStack: true }),
+    ...(oneOwner && { oneOwner }),
   };
+  return limits;
 }
 
 /** Whether two or more players control stacks on these spaces. Buried rings do not count. */

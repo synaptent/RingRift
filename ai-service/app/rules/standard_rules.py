@@ -25,12 +25,14 @@ def rules_for_new_game(
     board_type: BoardType,
     num_players: int,
     rules: str = "standard",
+    claim_stacks: bool = False,
     real_moves: bool = False,
     leave_ring: bool = False,
 ) -> dict[str, bool | int | str]:
     """The ``rulesOptions`` of a new game, as the TypeScript ``rulesForNewGame`` writes them.
 
-    Three and four players have the rules of 29 December 2026 (RR-CANON-R064, R147, R174).
+    Three and four players have the rules of 29 December 2026 (RR-CANON-R064, R174).
+    ``claim_stacks``: with three or four players, a claim only where at most one player has stacks (RR-CANON-R147).
     ``real_moves``: with two players too, rounds counted by the real moves players made (R174).
     ``leave_ring``: on 8x8 with two players, a stack may leave its top or bottom ring behind.
     """
@@ -46,7 +48,9 @@ def rules_for_new_game(
     if rules == "standard":
         options["territoryClaim"] = "keep-a-stack"
     if num_players > 2:
-        options["territoryRules"] = "land-target"
+        options["landTarget"] = "alone"
+        if claim_stacks:
+            options["claimStacks"] = "one-player"
     if real_moves or num_players > 2:
         options["realMoves"] = "played"
     if leave_ring and board_type == BoardType.SQUARE8 and num_players == 2:

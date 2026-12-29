@@ -144,7 +144,6 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     alsoKnownAs: 'region disconnected',
     tips: [
       'An area is sealed off when the edge of the board, territory and markers of one colour close it in, and at least one player with rings on the board has no stack inside.',
-      'With three or four players, only one player may have stacks inside. In a classic game it can be more.',
       'When you claim it, all its spaces become yours and every ring inside leaves the game. Those rings count as rings you took out.',
       'You pay with one of your stacks outside the area: all the rings of your colour on top of it leave the game too. You need a second stack out there too, so that one is left after paying. In a sudden death or classic game one is enough.',
       'The markers can be any one player’s. Those that touch the area side-on become your territory too. You may also leave an area unclaimed.',
