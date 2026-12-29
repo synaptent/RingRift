@@ -98,7 +98,7 @@ class RtThink(ctypes.Structure):
                 ("nodes", ctypes.c_int64), ("bytes", ctypes.c_int64), ("rated", ctypes.c_int64)]
 
 
-THINK_STYLES = ("best_first", "monte_carlo", "descent", "alpha_beta")  # Order of Player::Style in the core
+THINK_STYLES = ("best_first", "monte_carlo", "descent", "alpha_beta", "gumbel")  # Order of Player::Style in the core
 TERMS = 24  # 8 for the ring race, then the 16 of points_value.py; weights left out are 0
 _Weights = ctypes.c_float * TERMS
 
