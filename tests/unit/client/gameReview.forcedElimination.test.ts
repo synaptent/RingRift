@@ -185,6 +185,38 @@ it('checks the final human accounts after the swap even without a room revision'
   expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
 });
 
+function withExtraRing(seat: number) {
+  return {
+    ...game,
+    players: [...game.players]
+      .reverse()
+      .map((player) =>
+        player.playerNumber === seat ? { ...player, ringsInHand: player.ringsInHand + 1 } : player
+      ),
+  };
+}
+
+it('rechecks a corrected hand by final seat even if the room lost its move list', async () => {
+  const retained = { ...game, moveHistory: [] };
+  const changed = { ...withExtraRing(1), moveHistory: [] };
+  expect(sameReviewPosition(retained, changed)).toBe(false);
+  await expect(loadOnlineReview(changed)).rejects.toThrow(/rings in hand/i);
+  await expect(loadOnlineReview(retained)).resolves.toHaveProperty('moves.length', 164);
+});
+
+it('retires a disputed final hand while viewing an earlier turn and recovers on correction', async () => {
+  const view = render(panel(game));
+  await open();
+  fireEvent.click(screen.getByLabelText('Jump to start'));
+  expect(screen.getByLabelText('Move scrubber')).toHaveValue('0');
+  view.rerender(panel(withExtraRing(2)));
+  expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+  expect(screen.getByText(/Replay unavailable.*rings in hand/i)).toBeVisible();
+  view.rerender(panel(game));
+  expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
+  expect(gameApi.getGameDetails).toHaveBeenCalledTimes(1);
+});
+
 it('preserves reordered seats after a swap but refuses the same ring total credited to the wrong seat', async () => {
   const view = render(panel(game));
   await open();

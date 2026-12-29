@@ -1739,6 +1739,113 @@ describe('rematches on a retained result', () => {
     expect(result.current.room.rematchGameId).toBe(newGameId);
   });
 
+  it.each(['game_state', 'game_over'])(
+    'rejects stale clicks on an abandoned board received via %s',
+    (event) => {
+      const { socket, result, requested } = finishedRoom();
+      const ask = result.current.room.requestRematch;
+      const gameResult = { winner: 2, reason: 'abandonment' };
+      act(() => {
+        socket.emit(event, {
+          type: event === 'game_over' ? 'game_over' : 'game_update',
+          data: {
+            gameId,
+            gameState: { ...ended, gameStatus: 'abandoned' },
+            ...(event === 'game_over' && { gameResult }),
+          },
+          timestamp,
+        });
+        ask();
+        socket.emit('game_over', { type: 'game_over', data: { gameId, gameResult }, timestamp });
+        ask();
+      });
+      expect(result.current.room.gameState?.gameStatus).toBe('abandoned');
+      expect(requested).not.toHaveBeenCalled();
+      act(() => {
+        socket.emit('game_state', final);
+      });
+      act(() => result.current.room.requestRematch());
+      expect(requested.mock.calls).toEqual([[{ gameId }]]);
+    }
+  );
+
+  it.each(['game_state', 'game_over'])(
+    'retires stale rematch requests after %s corrects the opponents to computers',
+    (event) => {
+      const { socket, result, requested } = finishedRoom();
+      const ask = result.current.room.requestRematch;
+      const players = ended.players.map((p, i) => (i === 0 ? p : { ...p, type: 'ai' }));
+      act(() => {
+        ask();
+        socket.emit(event, {
+          type: event === 'game_over' ? 'game_over' : 'game_update',
+          data: {
+            gameId,
+            gameState: { ...ended, players },
+            ...(event === 'game_over' && { gameResult: timeout }),
+          },
+          timestamp,
+        });
+        socket.emit('game_over', {
+          type: 'game_over',
+          data: { gameId, gameResult: timeout },
+          timestamp,
+        });
+      });
+      tick(30000);
+      expect(result.current.room.rematchRequestStatus).toBeNull();
+      act(ask);
+      expect(requested).toHaveBeenCalledTimes(1);
+      act(() => {
+        socket.emit('game_state', final);
+      });
+      act(() => result.current.room.requestRematch());
+      expect(requested).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it('clears a pending request when an abandoned board replaces the result', () => {
+    const { socket, result, requested } = finishedRoom();
+    act(() => result.current.room.requestRematch());
+    act(() => {
+      socket.emit('game_state', {
+        ...final,
+        data: { gameId, gameState: { ...ended, gameStatus: 'abandoned' } },
+      });
+    });
+    tick(30000);
+    expect(result.current.room.rematchRequestStatus).toBeNull();
+    expect(requested).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks another new rematch request in the same render and during a live offer', () => {
+    const { socket, result, requested } = finishedRoom();
+    const ask = result.current.room.requestRematch;
+    act(() => {
+      ask();
+      ask();
+      socket.emit('rematch_requested', offer());
+      ask();
+    });
+    expect(requested.mock.calls).toEqual([[{ gameId }]]);
+    expect(result.current.room.pendingRematchRequest?.id).toBe('challenge');
+  });
+
+  it('retires an unconfirmed rematch on disconnect without replaying it after return', () => {
+    const { socket, result, requested, loseAndReturn } = finishedRoom();
+    act(() => result.current.room.requestRematch());
+    expect(result.current.room.rematchRequestStatus).toBe('requesting');
+    loseAndReturn();
+    act(() => {
+      socket.emit('game_state', final);
+    });
+    tick(30000);
+    expect(result.current.room.rematchRequestStatus).toBeNull();
+    expect(requested).toHaveBeenCalledTimes(1);
+    act(() => result.current.room.requestRematch());
+    expect(requested).toHaveBeenCalledTimes(2);
+  });
+
   it('waits for the final board before sending a new rematch request', () => {
     const { socket, result, loseAndReturn, requested } = finishedRoom();
     const ask = result.current.room.requestRematch;

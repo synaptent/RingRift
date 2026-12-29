@@ -14,7 +14,7 @@ import {
   isErrorReportingEnabled,
   extractErrorMessage,
 } from '../utils/errorReporting';
-import { roomResult } from '../utils/roomResult';
+import { roomResult, roomSupportsRematch } from '../utils/roomResult';
 import { SocketGameConnection } from '../services/GameConnection';
 import { matchesChoiceWarning } from '../hooks/useDecisionCountdown';
 import { useOpponentPresence, type DisconnectedPlayer } from '../hooks/useOpponentPresence';
@@ -69,6 +69,15 @@ function cancelFallbackWait(pending: LiveFallback | null) {
   if (pending?.timer == null) return;
   clearTimeout(pending.timer);
   pending.timer = null;
+}
+
+// Give the server one offer lifetime to confirm a request. Never resend on timeout.
+const REMATCH_CONFIRMATION_MS = 30_000;
+type RematchRequestStatus = 'requesting' | 'unconfirmed' | null;
+
+interface ActiveRematch {
+  offer: RematchRequestPayload;
+  reply: 'accept' | 'decline' | null;
 }
 
 interface GameContextType {
@@ -131,6 +140,8 @@ interface GameContextType {
   // Rematch
   /** Pending rematch request, if any. */
   pendingRematchRequest: RematchRequestPayload | null;
+  rematchReply: ActiveRematch['reply'];
+  rematchRequestStatus: RematchRequestStatus;
   /** Request a rematch for the current completed game. */
   requestRematch: () => void;
   /** Accept a pending rematch request. */
@@ -421,12 +432,22 @@ export function GameProvider({
     updateChoice(null);
     setDecisionPhaseTimeoutWarning(null);
   }, [presence, retireSession, updateChoice]);
-  const [pendingRematchRequest, setPendingRematchRequest] = useState<RematchRequestPayload | null>(
-    null
-  );
-  // Room events can arrive in one render batch. Correlate them synchronously
-  // and remember superseded offers until leaving this game.
-  const activeRematch = useRef<{ offer: RematchRequestPayload; sending: boolean } | null>(null);
+  // A click and a room event can share a render. Use the same snapshot for both.
+  const [rematch, setRematch] = useState<ActiveRematch | null>(null);
+  const pendingRematchRequest = rematch?.offer ?? null;
+  const activeRematch = useRef<ActiveRematch | null>(null);
+  const rematchRequestBlocked = useRef(true);
+  const updateRematch = useCallback((next: ActiveRematch | null) => {
+    activeRematch.current = next;
+    setRematch(next);
+  }, []);
+  const [rematchRequestStatus, setRematchRequestStatus] = useState<RematchRequestStatus>(null);
+  const rematchWait = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const finishRematchRequest = useCallback(() => {
+    if (rematchWait.current !== null) clearTimeout(rematchWait.current);
+    rematchWait.current = null;
+    setRematchRequestStatus(null);
+  }, []);
   const retiredRematches = useRef(new Set<string>());
   const [rematchGameId, setRematchGameId] = useState<string | null>(null);
   const [rematchLastStatus, setRematchLastStatus] = useState<
@@ -452,6 +473,7 @@ export function GameProvider({
       connectionRef.current.disconnect();
     }
     setGameId(null);
+    rematchRequestBlocked.current = true;
     setGameState(null);
     setIsConnecting(false);
     setError(null);
@@ -463,13 +485,13 @@ export function GameProvider({
     setLastHeartbeatAt(null);
     setDecisionAutoResolved(null);
     updateFallback(null);
-    activeRematch.current = null;
+    updateRematch(null);
+    finishRematchRequest();
     retiredRematches.current.clear();
-    setPendingRematchRequest(null);
     setRematchGameId(null);
     setRematchLastStatus(null);
     setEvaluations([]);
-  }, [updateFallback, retireLiveBoard]);
+  }, [updateFallback, retireLiveBoard, updateRematch, finishRematchRequest]);
 
   const getConnection = useCallback((): GameConnection => {
     if (connectionRef.current) {
@@ -488,6 +510,14 @@ export function GameProvider({
     const matchesRoom = (data: GameStateUpdateMessage['data'] | GameOverMessage['data']) =>
       isCurrentGame(data?.gameId) &&
       (data.gameState?.id === undefined || data.gameState.id === data.gameId);
+
+    // Keep the latest roster and room status across result-only events.
+    // A completed room can still have abandonment as its outcome.
+    const receiveBoard = (board: GameState) => {
+      rematchRequestBlocked.current = !roomSupportsRematch(board);
+      if (rematchRequestBlocked.current) finishRematchRequest();
+      setGameState(board);
+    };
 
     const handlers: GameEventHandlers = {
       onGameState: (payload: GameStateUpdateMessage) => {
@@ -508,7 +538,7 @@ export function GameProvider({
         if (activeBoard.current) presence.reconcile(activeBoard.current);
         else if (['completed', 'finished', 'abandoned'].includes(board.gameStatus))
           presence.clear();
-        setGameState(board);
+        receiveBoard(board);
         setValidMoves(
           activeBoard.current && Array.isArray(data.validMoves) ? data.validMoves : null
         );
@@ -538,7 +568,7 @@ export function GameProvider({
         setGameId(data.gameId);
         if (data.gameState) {
           startedSeats.current = data.gameState.players?.length ?? startedSeats.current;
-          setGameState(hydrateGameState(data.gameState));
+          receiveBoard(hydrateGameState(data.gameState));
         } else if (data.gameResult) {
           // A waiting room is neither a playable board nor a final roster.
           // Show the result alone until the terminal snapshot arrives.
@@ -608,8 +638,9 @@ export function GameProvider({
             // invitation after the room disappeared or access was denied.
             disconnect();
           }
-          if (err.event === 'rematch_respond' && activeRematch.current) {
-            activeRematch.current.sending = false;
+          if (err.event === 'rematch_request') finishRematchRequest();
+          if (err.event === 'rematch_respond' && activeRematch.current?.reply) {
+            updateRematch({ offer: activeRematch.current.offer, reply: null });
           }
           if (err.event === 'ai_fallback_response') {
             // No outstanding reply means this error belongs to a retired offer.
@@ -654,8 +685,8 @@ export function GameProvider({
         if (liveFallback.current) updateFallback(null);
         // We can miss an answer during a disconnect. The server restores
         // a still-pending offer on rejoin, potentially with the same ID.
-        activeRematch.current = null;
-        setPendingRematchRequest(null);
+        updateRematch(null);
+        finishRematchRequest();
         setLastHeartbeatAt(null);
         if (reason !== 'io client disconnect' && isErrorReportingEnabled()) {
           void reportClientError(new Error(`Socket disconnected: ${reason}`), {
@@ -771,8 +802,9 @@ export function GameProvider({
           Date.now() < Date.parse(offer.expiresAt)
         )
           return;
-        activeRematch.current = { offer, sending: false };
-        setPendingRematchRequest(offer);
+        // An expired offer may be repeated while its replacement is in flight.
+        if (Date.now() < Date.parse(offer.expiresAt)) finishRematchRequest();
+        updateRematch({ offer, reply: null });
         // Another offer does not revoke the last accepted room. Multiplayer
         // seats may still be reviewing the result before opening it.
         setRematchLastStatus(null);
@@ -796,6 +828,8 @@ export function GameProvider({
         // a different offer is on screen, without changing the visible decision.
         retiredRematches.current.add(requestId);
         if (activeRematch.current !== null && activeRematch.current.offer.id !== requestId) return;
+        // A late expiry or decline of the old offer does not confirm a new request.
+        if (!activeRematch.current || nextGame !== undefined) finishRematchRequest();
         if (nextGame !== undefined) {
           setRematchGameId(nextGame);
           setRematchLastStatus('accepted');
@@ -807,8 +841,7 @@ export function GameProvider({
           setRematchLastStatus('expired');
           toast('The rematch request ran out of time');
         }
-        activeRematch.current = null;
-        setPendingRematchRequest(null);
+        updateRematch(null);
       },
       onPlayerJoined: (payload) => {
         // After grace expires the server announces an ordinary join. Clear
@@ -857,6 +890,8 @@ export function GameProvider({
     updateFallback,
     retireLiveBoard,
     retireSession,
+    updateRematch,
+    finishRematchRequest,
     viewerId,
   ]);
 
@@ -905,6 +940,8 @@ export function GameProvider({
   // Clean up on unmount
   useEffect(() => {
     return () => {
+      if (rematchWait.current !== null) clearTimeout(rematchWait.current);
+      rematchWait.current = null;
       cancelFallbackWait(liveFallback.current);
       liveFallback.current = null;
       activeBoard.current = null;
@@ -1053,10 +1090,34 @@ export function GameProvider({
       return;
     }
 
-    if (requestedGame.current?.gameId === gameId && connection.requestRematch() === false) {
+    const offer = activeRematch.current?.offer;
+    if (
+      requestedGame.current?.gameId !== gameId ||
+      rematchRequestBlocked.current ||
+      rematchWait.current !== null ||
+      (offer && Date.now() < Date.parse(offer.expiresAt))
+    )
+      return;
+
+    // Guard the emit itself. Another click or the room broadcast can arrive
+    // before React has replaced the request button.
+    const timer = setTimeout(() => {
+      if (rematchWait.current !== timer) return;
+      rematchWait.current = null;
+      setRematchRequestStatus('unconfirmed');
+    }, REMATCH_CONFIRMATION_MS);
+    rematchWait.current = timer;
+    setRematchRequestStatus('requesting');
+    let sent = false;
+    try {
+      sent = connection.requestRematch();
+    } finally {
+      if (!sent && rematchWait.current === timer) finishRematchRequest();
+    }
+    if (sent === false) {
       toast.error('Rematch request not sent. Reconnect and try again.', { id: 'rematch-offline' });
     }
-  }, [gameId]);
+  }, [gameId, finishRematchRequest]);
 
   // Receiving a terminal event can be valid without an offer. Answering
   // requires the displayed offer to still be active in this room.
@@ -1077,18 +1138,22 @@ export function GameProvider({
         pendingRematchRequest.gameId !== requestedGame.current?.gameId ||
         pendingRematchRequest.id !== requestId ||
         active?.offer !== pendingRematchRequest ||
-        active.sending
+        active.reply
       )
         return;
 
-      // A duplicate offer is not an acknowledgement. Keep the first answer
-      // pending until a result, rejection, replacement or disconnect.
-      active.sending = true;
+      // A duplicate offer is not an acknowledgement. Only undo this send
+      // if it failed before any newer room event arrived.
+      const sending: ActiveRematch = {
+        offer: pendingRematchRequest,
+        reply: accept ? 'accept' : 'decline',
+      };
+      updateRematch(sending);
       let sent = false;
       try {
         sent = connection.respondToRematch(requestId, accept);
       } finally {
-        if (!sent) active.sending = false;
+        if (!sent && activeRematch.current === sending) updateRematch(active);
       }
       if (sent === false && activeRematch.current === active) {
         toast.error('Rematch reply not sent. Try again if the offer is still open.', {
@@ -1096,7 +1161,7 @@ export function GameProvider({
         });
       }
     },
-    [pendingRematchRequest]
+    [pendingRematchRequest, updateRematch]
   );
 
   const acceptRematch = useCallback(
@@ -1165,6 +1230,8 @@ export function GameProvider({
     },
     decisionPhaseTimeoutWarning,
     pendingRematchRequest,
+    rematchReply: rematch?.reply ?? null,
+    rematchRequestStatus,
     requestRematch,
     acceptRematch,
     declineRematch,

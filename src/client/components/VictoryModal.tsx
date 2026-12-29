@@ -40,14 +40,23 @@ import { MarkerArt, RingArt, StackArt } from './board/pieces';
 import { BOARD_CHOICES } from './BoardPicker';
 import type { ColorVisionMode } from '../utils/playerTheme';
 
+const replyText = {
+  accept: 'Accepting the rematch…',
+  decline: 'Declining the rematch…',
+};
+
 /**
  * Status of a pending rematch request.
  */
 export interface RematchStatus {
   /** Whether a rematch request is currently pending */
   isPending: boolean;
+  /** Local answer awaiting confirmation from the server. */
+  reply?: 'accept' | 'decline';
   /** ID of the pending rematch request */
   requestId?: string;
+  /** Identity of the player who made the offer. */
+  requesterId?: string;
   /** Username of the player who requested the rematch */
   requesterUsername?: string;
   /** Whether the current user initiated the request */
@@ -55,7 +64,7 @@ export interface RematchStatus {
   /** Expiration timestamp (ISO-8601) */
   expiresAt?: string;
   /** Current status */
-  status?: 'pending' | 'accepted' | 'declined' | 'expired';
+  status?: 'requesting' | 'unconfirmed' | 'pending' | 'accepted' | 'declined' | 'expired';
 }
 
 /**
@@ -365,10 +374,12 @@ function useCountdown(deadline: number): number {
 /** Leave the board visible until the player chooses to review the invitation. */
 export function RematchNotice({
   offer,
+  reply,
   onReview,
   buttonRef,
 }: {
   offer: RematchRequestPayload;
+  reply?: RematchStatus['reply'] | null;
   onReview: () => void;
   buttonRef?: React.RefCallback<HTMLButtonElement>;
 }) {
@@ -408,7 +419,9 @@ export function RematchNotice({
       }
     >
       <span className="break-words">
-        {offer.requesterUsername || 'Your opponent'} invited you to a rematch.
+        {reply && seconds
+          ? replyText[reply]
+          : `${offer.requesterUsername || 'Your opponent'} invited you to a rematch.`}
       </span>
     </StatusBanner>
   );
@@ -475,12 +488,18 @@ function RematchSection({
     );
   }
 
-  // No rematch functionality available
-  if (!onRequestRematch) {
+  // A room can still have a live invitation even if it cannot create a new one.
+  if (
+    !onRequestRematch &&
+    !(rematchStatus?.isPending && rematchStatus.requestId && countdown > 0)
+  ) {
     return null;
   }
 
-  // The offer stays actionable until the server replies. Keep deliberate retries available.
+  if (rematchStatus?.status === 'requesting') {
+    return <p role="status">Requesting a rematch…</p>;
+  }
+
   function preventHeldEnter(event: React.KeyboardEvent<HTMLButtonElement>) {
     if (event.key === 'Enter' && event.repeat) event.preventDefault();
   }
@@ -506,10 +525,19 @@ function RematchSection({
     return <p role="status">The rematch was declined.</p>;
   }
 
-  if (rematchStatus?.status === 'expired' || (rematchStatus?.isPending && countdown <= 0)) {
+  const unconfirmed = rematchStatus?.status === 'unconfirmed';
+  if (
+    unconfirmed ||
+    rematchStatus?.status === 'expired' ||
+    (rematchStatus?.isPending && countdown <= 0)
+  ) {
     return (
       <div className="space-y-2">
-        <p role="status">The rematch offer ran out.</p>
+        <p role="status">
+          {unconfirmed
+            ? 'No confirmation from the server. You can try again.'
+            : 'The rematch offer ran out.'}
+        </p>
         {ask}
       </div>
     );
@@ -517,12 +545,21 @@ function RematchSection({
 
   // An offer from another player
   if (rematchStatus?.isPending && !rematchStatus.isRequester && rematchStatus.requestId) {
+    if (rematchStatus.reply) {
+      return <p role="status">{replyText[rematchStatus.reply]}</p>;
+    }
     const requestId = rematchStatus.requestId;
+    // A press must only answer the invitation it began on. Keep the same
+    // controls for countdown ticks and deadline updates from the same player.
+    const answerKey = JSON.stringify([
+      requestId,
+      rematchStatus.requesterId,
+      rematchStatus.requesterUsername,
+    ]);
     return (
       <div className="space-y-2">
         <p role="status">{rematchStatus.requesterUsername || 'Your opponent'} wants a rematch.</p>
-        {/* A press begun on the previous offer must not answer this one. */}
-        <div key={requestId} ref={trackRematch} className="grid grid-cols-2 gap-3">
+        <div key={answerKey} ref={trackRematch} className="grid grid-cols-2 gap-3">
           <Button
             type="button"
             size="lg"
@@ -1076,7 +1113,9 @@ export function VictoryModal({
                 {rematchStatus?.isPending ? 'Open previous rematch' : 'Open rematch'}
               </Button>
             )}
-            {(onRematch || onRequestRematch) && (
+            {(onRematch ||
+              onRequestRematch ||
+              (rematchStatus?.isPending && onAcceptRematch && onDeclineRematch)) && (
               <RematchSection
                 trackRematch={trackRematch}
                 rematchStatus={rematchStatus}

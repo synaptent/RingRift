@@ -2,6 +2,7 @@
 
 import { EventEmitter } from 'events';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import { io } from 'socket.io-client';
@@ -34,8 +35,10 @@ function nextSocket() {
   return { socket, join };
 }
 
-function openReturningGame(beforeDisconnect?: () => void) {
-  const game = createTestGameState({ numPlayers: 3, currentPlayer: 2 });
+function openReturningGame(
+  beforeDisconnect?: () => void,
+  game = createTestGameState({ numPlayers: 3, currentPlayer: 2 })
+) {
   jest
     .mocked(useAuth)
     .mockReturnValue({ user: game.players[0] } as unknown as ReturnType<typeof useAuth>);
@@ -283,6 +286,352 @@ it('waits for a corrected final board when the ending omits a move on rejoin', (
   finish([{ type: 'no_territory_action', player: 1, moveNumber: 1, to: { x: 0, y: 0 } }]);
   expect(screen.getByRole('dialog')).toBeVisible();
   expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+});
+
+function openRematchDialog(
+  gameStatus: 'completed' | 'finished' | 'abandoned' = 'completed',
+  reason: 'timeout' | 'abandonment' = 'timeout',
+  position?: ReturnType<typeof createTestGameState>
+) {
+  const { gameId, game, socket } = openReturningGame(undefined, position);
+  const request = {
+    id: 'rematch-123',
+    gameId,
+    requesterId: 'two',
+    requesterUsername: 'Second',
+    expiresAt: new Date(Date.now() + 60000).toISOString(),
+  };
+  act(() => {
+    socket.emit('game_over', {
+      type: 'game_over',
+      data: {
+        gameId,
+        gameResult: { winner: 2, reason },
+        gameState: {
+          ...game,
+          gameStatus,
+          winner: 2,
+          board: serializeBoardState(game.board),
+        },
+      },
+      timestamp: new Date().toISOString(),
+    });
+  });
+  return { socket, request, player: game.players[0], dialog: screen.getByRole('dialog') };
+}
+
+const askForRematch = (dialog: HTMLElement) =>
+  within(dialog).getByRole('button', { name: 'Ask for a rematch' });
+
+it.each(['completed', 'finished'] as const)(
+  'keeps rematches for an abandonment result in a %s room',
+  (gameStatus) => {
+    const { socket, request, dialog } = openRematchDialog(gameStatus, 'abandonment');
+    const sent = jest.fn();
+    socket.on('rematch_request', sent);
+    fireEvent.click(askForRematch(dialog));
+    expect(sent.mock.calls).toEqual([[{ gameId: request.gameId }]]);
+  }
+);
+
+it.each([2, 3, 4])(
+  'has no rematch to request against computers alone in a %i-seat room',
+  (numPlayers) => {
+    const position = createTestGameState({ numPlayers, currentPlayer: 2 });
+    for (const player of position.players.slice(1)) {
+      player.type = 'ai';
+      player.id = 'ai-' + position.id + '-' + player.playerNumber;
+    }
+    const { dialog } = openRematchDialog('completed', 'timeout', position);
+    expect(dialog).toBeVisible();
+    expect(within(dialog).queryByRole('button', { name: 'Ask for a rematch' })).toBeNull();
+  }
+);
+
+it('keeps rematch requests in a mixed room when the human opponent has no rings left', () => {
+  const position = createTestGameState({ numPlayers: 3, currentPlayer: 2 });
+  position.players[1].type = 'ai';
+  position.players[2].ringsInHand = 0;
+  const { dialog, socket } = openRematchDialog('completed', 'timeout', position);
+  const sent = jest.fn();
+  socket.on('rematch_request', sent);
+  fireEvent.click(askForRematch(dialog));
+  expect(sent.mock.calls).toEqual([[{ gameId: position.id }]]);
+});
+
+it('shows the abandoned room result without offering a new rematch', () => {
+  const { socket, request, dialog } = openRematchDialog('abandoned', 'abandonment');
+  const ask = () => within(dialog).queryByRole('button', { name: 'Ask for a rematch' });
+  expect(dialog).toBeVisible();
+  expect(ask()).toBeNull();
+
+  // A broadcast invitation can still be answered. Its expiry cannot
+  // make this room eligible to create another one.
+  act(() => {
+    socket.emit('rematch_requested', request);
+  });
+  expect(within(dialog).getByRole('button', { name: 'Accept' })).toBeEnabled();
+  act(() => {
+    jest.advanceTimersByTime(60000);
+  });
+  expect(within(dialog).queryByRole('button', { name: 'Accept' })).toBeNull();
+  expect(ask()).toBeNull();
+});
+
+it('keeps an accepted rematch accessible from an abandoned room', () => {
+  const { socket, request, dialog } = openRematchDialog('abandoned', 'abandonment');
+  act(() => {
+    socket.emit('rematch_response', {
+      gameId: request.gameId,
+      requestId: request.id,
+      status: 'accepted',
+      newGameId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+    });
+  });
+  expect(within(dialog).getByRole('button', { name: 'Open rematch' })).toBeEnabled();
+});
+
+it('waits for a new rematch request to be confirmed before showing the offer', () => {
+  const { socket, request, player, dialog } = openRematchDialog();
+  const sent = jest.fn();
+  socket.on('rematch_request', sent);
+  const ask = askForRematch(dialog);
+  fireEvent.click(ask);
+  fireEvent.click(ask);
+  expect(sent.mock.calls).toEqual([[{ gameId: request.gameId }]]);
+  expect(dialog).toHaveTextContent('Requesting a rematch…');
+  expect(ask).not.toBeInTheDocument();
+  act(() => {
+    socket.emit('rematch_requested', { ...request, requesterId: player?.id });
+  });
+  expect(dialog).not.toHaveTextContent('Requesting a rematch…');
+  expect(dialog).toHaveTextContent('Waiting for an answer');
+  act(() => {
+    jest.advanceTimersByTime(30000);
+  });
+  expect(dialog).not.toHaveTextContent('No confirmation');
+  expect(sent).toHaveBeenCalledTimes(1);
+});
+
+it('offers a manual retry for an unconfirmed rematch without sending one automatically', () => {
+  const { socket, request, dialog } = openRematchDialog();
+  const sent = jest.fn();
+  socket.on('rematch_request', sent);
+  fireEvent.click(askForRematch(dialog));
+  act(() => {
+    socket.emit('rematch_requested', { ...request, gameId: 'another-room' });
+    socket.emit('error', {
+      type: 'error',
+      event: 'chat_message',
+      code: 'INTERNAL_ERROR',
+      message: 'Chat unavailable',
+    });
+    jest.advanceTimersByTime(29999);
+  });
+  expect(dialog).toHaveTextContent('Requesting a rematch…');
+  act(() => {
+    jest.advanceTimersByTime(1);
+  });
+  expect(dialog).toHaveTextContent('No confirmation');
+  expect(sent).toHaveBeenCalledTimes(1);
+  fireEvent.click(askForRematch(dialog));
+  expect(sent).toHaveBeenCalledTimes(2);
+  act(() => {
+    socket.emit('error', {
+      type: 'error',
+      event: 'rematch_request',
+      code: 'INVALID_PAYLOAD',
+      message: 'Try again',
+    });
+  });
+  expect(askForRematch(dialog)).toBeEnabled();
+  act(() => {
+    jest.advanceTimersByTime(30000);
+  });
+  expect(dialog).not.toHaveTextContent('No confirmation');
+  expect(sent).toHaveBeenCalledTimes(2);
+});
+
+it('keeps an expired rematch invitation from unlocking a newer request', () => {
+  const { socket, request, dialog } = openRematchDialog();
+  const expired = { ...request, expiresAt: new Date(Date.now() - 1000).toISOString() };
+  act(() => {
+    socket.emit('rematch_requested', expired);
+  });
+  fireEvent.click(askForRematch(dialog));
+  act(() => {
+    socket.emit('rematch_requested', expired);
+    socket.emit('rematch_response', {
+      gameId: request.gameId,
+      requestId: request.id,
+      status: 'expired',
+    });
+  });
+  expect(dialog).toHaveTextContent('Requesting a rematch…');
+  act(() => {
+    socket.emit('rematch_requested', { ...request, id: 'other' });
+  });
+  expect(within(dialog).getByRole('button', { name: 'Accept' })).toBeEnabled();
+});
+
+function openRematchOffer() {
+  const { socket, request } = openRematchDialog();
+  const sent = jest.fn();
+  socket.on('rematch_respond', sent);
+  act(() => {
+    socket.emit('rematch_requested', request);
+  });
+  return { socket, sent, request };
+}
+
+it.each([
+  { name: 'Accept', correction: { requesterId: 'three' } },
+  { name: 'Decline', correction: { requesterUsername: 'Third' } },
+])(
+  'requires a fresh $name after a corrected inviter on the same rematch',
+  async ({ name, correction }) => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    const { socket, sent, request } = openRematchOffer();
+    const button = () => screen.getByRole('button', { name });
+    await user.pointer({ target: button(), keys: '[MouseLeft>]' });
+    act(() => {
+      socket.emit('rematch_requested', { ...request, ...correction });
+    });
+    await user.pointer({ target: button(), keys: '[/MouseLeft]' });
+    expect(sent).not.toHaveBeenCalled();
+
+    await user.click(button());
+    expect(sent.mock.calls).toEqual([[{ requestId: request.id, accept: name === 'Accept' }]]);
+  }
+);
+
+it('returns keyboard focus to the result after a corrected inviter during a press', async () => {
+  const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+  const { socket, sent, request } = openRematchOffer();
+  screen.getByRole('button', { name: 'Accept' }).focus();
+  await user.keyboard('[Space>]');
+  act(() => {
+    socket.emit('rematch_requested', {
+      ...request,
+      requesterId: 'three',
+      requesterUsername: 'Third',
+    });
+  });
+  act(() => jest.runAllTicks());
+  await user.keyboard('[/Space]');
+  expect(sent).not.toHaveBeenCalled();
+  const dialog = screen.getByRole('dialog');
+  expect(dialog).toHaveTextContent('Third');
+  expect(within(dialog).getByRole('heading', { level: 1 })).toHaveFocus();
+});
+
+it('keeps a held answer valid through a repeat, a new deadline and a rematch countdown tick', async () => {
+  const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+  const { socket, sent, request } = openRematchOffer();
+  const button = () => screen.getByRole('button', { name: 'Accept' });
+  const original = button();
+  await user.pointer({ target: original, keys: '[MouseLeft>]' });
+  act(() => {
+    socket.emit('rematch_requested', { ...request });
+  });
+  act(() => {
+    socket.emit('rematch_requested', {
+      ...request,
+      expiresAt: new Date(Date.now() + 45000).toISOString(),
+    });
+  });
+  act(() => {
+    jest.advanceTimersByTime(1000);
+  });
+  expect(button()).toBe(original);
+  await user.pointer({ target: button(), keys: '[/MouseLeft]' });
+  expect(sent.mock.calls).toEqual([[{ requestId: request.id, accept: true }]]);
+});
+
+it.each(['Accept', 'Decline'])(
+  'shows a pending rematch reply for %s and restores both choices on rejection',
+  async (answer) => {
+    const { socket, sent, request } = openRematchOffer();
+    const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 });
+    const button = (name: string) => within(dialog).getByRole('button', { name });
+    fireEvent.click(button(answer));
+    act(() => {
+      socket.emit('rematch_requested', { ...request });
+      socket.emit('error', {
+        type: 'error',
+        event: 'chat_message',
+        code: 'INTERNAL_ERROR',
+        message: 'Chat unavailable',
+      });
+    });
+    expect(sent.mock.calls).toEqual([[{ requestId: request.id, accept: answer === 'Accept' }]]);
+    expect(within(dialog).queryAllByRole('button', { name: /^(Accept|Decline)$/ })).toHaveLength(0);
+    expect(dialog).toHaveTextContent(
+      answer === 'Accept' ? 'Accepting the rematch…' : 'Declining the rematch…'
+    );
+    act(() => {
+      socket.emit('error', {
+        type: 'error',
+        event: 'rematch_respond',
+        code: 'INTERNAL_ERROR',
+        message: 'Please try again',
+      });
+    });
+    expect(button('Accept')).toBeEnabled();
+    expect(button('Decline')).toBeEnabled();
+    fireEvent.click(button(answer === 'Accept' ? 'Decline' : 'Accept'));
+    expect(sent).toHaveBeenLastCalledWith({ requestId: request.id, accept: answer !== 'Accept' });
+    expect(sent).toHaveBeenCalledTimes(2);
+  }
+);
+
+it('clears a pending rematch reply on replacement and ignores the old result', async () => {
+  const { socket, sent, request } = openRematchOffer();
+  const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Accept' }));
+  act(() => {
+    socket.emit('rematch_requested', { ...request, id: 'new-offer' });
+  });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Decline' }));
+  act(() => {
+    socket.emit('rematch_response', {
+      gameId: request.gameId,
+      requestId: request.id,
+      status: 'declined',
+    });
+  });
+  expect(dialog).toHaveTextContent('Declining the rematch…');
+  expect(sent.mock.calls).toEqual([
+    [{ requestId: request.id, accept: true }],
+    [{ requestId: 'new-offer', accept: false }],
+  ]);
+  act(() => {
+    socket.emit('rematch_response', {
+      gameId: request.gameId,
+      requestId: 'new-offer',
+      status: 'declined',
+    });
+  });
+  expect(dialog).toHaveTextContent(/rematch (was )?declined/i);
+});
+
+it('shows a pending rematch reply on the board and when reopened until expiry', () => {
+  const { sent } = openRematchOffer();
+  const dialog = screen.getByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Accept' }));
+  fireEvent.click(within(dialog).getByText('See the board'));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByText('Accepting the rematch…')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Review rematch' }));
+  const reopened = screen.getByRole('dialog');
+  expect(reopened).toHaveTextContent('Accepting the rematch…');
+  expect(within(reopened).queryAllByRole('button', { name: /^(Accept|Decline)$/ })).toHaveLength(0);
+  act(() => {
+    jest.advanceTimersByTime(60000);
+  });
+  expect(reopened).not.toHaveTextContent('Accepting the rematch…');
+  expect(reopened).toHaveTextContent(/rematch offer (expired|ran out)/i);
+  expect(sent).toHaveBeenCalledTimes(1);
 });
 
 it('keeps a dismissed result closed when the server resends the final board and scores', () => {

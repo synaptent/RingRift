@@ -89,6 +89,38 @@ describe('completed sandbox review', () => {
     }
   );
 
+  it.each(['square8', 'hex8', 'square19', 'hexagonal'] as const)(
+    'checks the rings left in each hand on the last %s snapshot',
+    async (boardType) => {
+      const engine = new ClientSandboxEngine({
+        config: { boardType, numPlayers: 2, playerKinds: ['human', 'human'] },
+        interactionHandler: { requestChoice: jest.fn() },
+      });
+      const to = boardType.startsWith('hex') ? { x: 0, y: 0, z: 0 } : { x: 3, y: 3 };
+      expect(await engine.tryPlaceRings(to, 1)).toBe(true);
+      expect(engine.forfeitOnTime(1)).toBe(true);
+      const game = engine.getGameState();
+      const result = engine.getVictoryResult();
+      const last = engine.getStateAtMoveIndex(1);
+      if (!last || !result) throw new Error('Missing final snapshot');
+      const review = (players: typeof game.players) =>
+        loadSandboxReview(
+          game,
+          (step) => (step === 1 ? { ...last, players } : engine.getStateAtMoveIndex(step)),
+          result
+        );
+      // Keep the total constant but debit the non-moving player for the placement.
+      const reversed = [...last.players].reverse();
+      const wrong = reversed.map((player) => ({
+        ...player,
+        ringsInHand: player.ringsInHand + (player.playerNumber === 1 ? 1 : -1),
+      }));
+      await expect(review(reversed)).resolves.toBeDefined();
+      await expect(review(wrong)).rejects.toThrow(/rings in hand/);
+      await expect(review(reversed)).resolves.toBeDefined();
+    }
+  );
+
   it('rejects an unsupported or inconsistent opening clock ending', async () => {
     const engine = new ClientSandboxEngine({
       config: { boardType: 'hex8', numPlayers: 2, playerKinds: ['human', 'ai'] },

@@ -53,7 +53,7 @@ import {
   resultHeadline,
   deriveBoardDecisionHighlights,
 } from '../adapters/gameViewModels';
-import { hasFinalScore } from '../utils/roomResult';
+import { hasFinalScore, roomSupportsRematch } from '../utils/roomResult';
 import { useAuth } from '../contexts/AuthContext';
 import { useAccessibility } from '../contexts/AccessibilityContext';
 import { useGame } from '../contexts/GameContext';
@@ -123,6 +123,8 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     choiceUnavailable,
     respondToAIFallback,
     pendingRematchRequest,
+    rematchReply,
+    rematchRequestStatus,
     requestRematch,
     acceptRematch,
     declineRematch,
@@ -591,11 +593,15 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
 
   // Rematch status - derives status from pending request or last status
   const rematchStatus: RematchStatus | undefined = useMemo(() => {
+    if (rematchRequestStatus) return { isPending: false, status: rematchRequestStatus };
+
     if (pendingRematchRequest) {
       const isRequester = user?.id === pendingRematchRequest.requesterId;
       return {
         isPending: true,
         requestId: pendingRematchRequest.id,
+        requesterId: pendingRematchRequest.requesterId,
+        ...(rematchReply && { reply: rematchReply }),
         requesterUsername: pendingRematchRequest.requesterUsername,
         isRequester,
         expiresAt: pendingRematchRequest.expiresAt,
@@ -611,7 +617,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     }
 
     return undefined;
-  }, [pendingRematchRequest, rematchLastStatus, user?.id]);
+  }, [pendingRematchRequest, rematchReply, rematchRequestStatus, rematchLastStatus, user?.id]);
 
   // ================== Extracted Hook: Board Handlers ==================
   const placementGesture = usePlacementGesture(submitMove);
@@ -1169,6 +1175,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
             <RematchNotice
               key={`offer-${pendingRematchRequest.id}`}
               offer={pendingRematchRequest}
+              reply={rematchReply}
               buttonRef={trackRematch}
               onReview={showVictoryModal}
             />
@@ -1300,7 +1307,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         onReturnToLobby={() => navigate('/lobby')}
         {...(availableRematch && { availableRematch })}
         {...(showRematchActions && {
-          onRequestRematch: requestRematch,
+          ...(roomSupportsRematch(gameState) && { onRequestRematch: requestRematch }),
           onAcceptRematch: acceptRematch,
           onDeclineRematch: declineRematch,
         })}

@@ -1,5 +1,13 @@
-import type { GameResult } from '../../shared/types/game';
+import type { GameResult, GameState } from '../../shared/types/game';
 import { readFinalScore } from '../../shared/engine/finalScore';
+
+// RematchService requires a different seated account to accept. AI seats
+// have game IDs but no account. Eliminated and disconnected humans still count.
+export function roomSupportsRematch(board: GameState): boolean {
+  if (board.gameStatus === 'abandoned' || !board.players?.length) return false;
+  const humans = board.players.filter((player) => player.type === 'human' && player.id);
+  return new Set(humans.map((player) => player.id)).size >= 2;
+}
 
 // A room can announce the outcome before sending its final board and scores.
 // The retained board may predate the winning move, so never score it locally.
