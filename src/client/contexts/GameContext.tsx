@@ -330,6 +330,17 @@ export function GameProvider({
   const updateFallback = useCallback((offer: AIFallbackMeta | null) => {
     const prior = liveFallback.current;
     if (prior && offer?.offerId && prior.offer.offerId === offer.offerId) {
+      // A repeated snapshot creates a new object. Keep the one held by the
+      // visible buttons until the offer actually changes, even before render.
+      const shown = prior.offer;
+      if (
+        shown.hostId === offer.hostId &&
+        shown.playerNumber === offer.playerNumber &&
+        shown.aiTier === offer.aiTier &&
+        shown.retryOnly === offer.retryOnly &&
+        shown.reason === offer.reason
+      )
+        return;
       prior.offer = offer;
     } else {
       cancelFallbackWait(prior);
@@ -357,7 +368,7 @@ export function GameProvider({
   );
   // Room events can arrive in one render batch. Correlate them synchronously
   // and remember superseded offers until leaving this game.
-  const activeRematch = useRef<RematchRequestPayload | null>(null);
+  const activeRematch = useRef<{ offer: RematchRequestPayload; sending: boolean } | null>(null);
   const retiredRematches = useRef(new Set<string>());
   const [rematchGameId, setRematchGameId] = useState<string | null>(null);
   const [rematchLastStatus, setRematchLastStatus] = useState<
@@ -518,6 +529,9 @@ export function GameProvider({
             // invitation after the room disappeared or access was denied.
             disconnect();
           }
+          if (err.event === 'rematch_respond' && activeRematch.current) {
+            activeRematch.current.sending = false;
+          }
           if (err.event === 'ai_fallback_response') {
             // No outstanding reply means this error belongs to a retired offer.
             if (liveFallback.current?.timer == null) return;
@@ -656,14 +670,26 @@ export function GameProvider({
           retiredRematches.current.has(payload.id)
         )
           return;
-        const prior = activeRematch.current;
+        const prior = activeRematch.current?.offer;
         if (prior && prior.id !== payload.id) retiredRematches.current.add(prior.id);
         const offer = {
           ...payload,
           requesterUsername:
             typeof payload.requesterUsername === 'string' ? payload.requesterUsername : '',
         };
-        activeRematch.current = offer;
+        // A reply is tied to the displayed object. Keep it across a duplicate
+        // broadcast, but require a fresh click after a correction or reconnect.
+        if (
+          prior &&
+          prior.gameId === offer.gameId &&
+          prior.id === offer.id &&
+          prior.requesterId === offer.requesterId &&
+          prior.requesterUsername === offer.requesterUsername &&
+          prior.expiresAt === offer.expiresAt &&
+          Date.now() < Date.parse(offer.expiresAt)
+        )
+          return;
+        activeRematch.current = { offer, sending: false };
         setPendingRematchRequest(offer);
         // Another offer does not revoke the last accepted room. Multiplayer
         // seats may still be reviewing the result before opening it.
@@ -687,7 +713,7 @@ export function GameProvider({
         // An answer can beat the offer lookup on rejoin. Retire that ID even if
         // a different offer is on screen, without changing the visible decision.
         retiredRematches.current.add(requestId);
-        if (activeRematch.current !== null && activeRematch.current.id !== requestId) return;
+        if (activeRematch.current !== null && activeRematch.current.offer.id !== requestId) return;
         if (nextGame !== undefined) {
           setRematchGameId(nextGame);
           setRematchLastStatus('accepted');
@@ -948,15 +974,26 @@ export function GameProvider({
         );
         return;
       }
+      const active = activeRematch.current;
       if (
         !pendingRematchRequest ||
         pendingRematchRequest.gameId !== requestedGame.current?.gameId ||
         pendingRematchRequest.id !== requestId ||
-        activeRematch.current !== pendingRematchRequest
+        active?.offer !== pendingRematchRequest ||
+        active.sending
       )
         return;
 
-      if (connection.respondToRematch(requestId, accept) === false) {
+      // A duplicate offer is not an acknowledgement. Keep the first answer
+      // pending until a result, rejection, replacement or disconnect.
+      active.sending = true;
+      let sent = false;
+      try {
+        sent = connection.respondToRematch(requestId, accept);
+      } finally {
+        if (!sent) active.sending = false;
+      }
+      if (sent === false && activeRematch.current === active) {
         toast.error('Rematch reply not sent. Try again if the offer is still open.', {
           id: 'rematch-offline',
         });

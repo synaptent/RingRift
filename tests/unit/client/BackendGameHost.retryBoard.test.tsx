@@ -12,6 +12,7 @@ import { gameApi } from '../../../src/client/services/api';
 import * as gameReview from '../../../src/client/services/gameReview';
 import { serializeBoardState } from '../../../src/shared/engine/contracts/serialization';
 import type { LineOrderChoice } from '../../../src/shared/types/game';
+import type { AIFallbackMeta } from '../../../src/shared/types/websocket';
 import { addMarker, createTestGameState } from '../../utils/fixtures';
 
 jest.mock('socket.io-client', () => ({ io: jest.fn() }));
@@ -134,6 +135,74 @@ it('removes the retry banner on a timely snapshot and never creates a replacemen
   expect(screen.getByTestId('board-view')).toBeVisible();
   expect(join).toHaveBeenCalledTimes(2);
   expect(io).toHaveBeenCalledTimes(1);
+});
+
+function returnToOpponentOffer() {
+  const { socket, game, gameId } = openReturningGame();
+  const replies = jest.fn();
+  socket.on('ai_fallback_response', replies);
+  const gameState = {
+    ...game,
+    board: serializeBoardState(game.board),
+    players: game.players.map((p) =>
+      p.playerNumber === 2 ? { ...p, type: 'ai', aiDifficulty: 7 } : p
+    ),
+  };
+  const host = game.players[0];
+  if (!host) throw new Error('Missing host');
+  const send = (changes: Partial<AIFallbackMeta> = {}) => {
+    const aiFallback = {
+      hostId: host.id,
+      offerId: 'first',
+      playerNumber: 2,
+      aiTier: 7,
+      reason: 'timeout',
+      ...changes,
+    };
+    socket.emit('game_state', {
+      type: 'game_update',
+      data: { gameId, gameState, validMoves: [], meta: { aiFallback } },
+      timestamp: new Date().toISOString(),
+    });
+  };
+  act(() => send());
+  return { send, replies, gameId };
+}
+
+it.each([
+  ['retry', 'Try level 7 again'],
+  ['local', 'Play a weaker opponent'],
+])(
+  "keeps the host's %s click when the same opponent offer arrives again before render",
+  (action, name) => {
+    const { send, replies, gameId } = returnToOpponentOffer();
+    const button = screen.getByRole('button', { name });
+    act(() => {
+      send();
+      button.click();
+      send();
+      button.click();
+    });
+    expect(replies.mock.calls).toEqual([[{ gameId, offerId: 'first', action }]]);
+    expect(screen.getByRole('button', { name })).toBeDisabled();
+  }
+);
+
+it.each([
+  ['replacement', { offerId: 'second' }],
+  ['level change', { aiTier: 8 }],
+  ['new host', { hostId: 'player-3' }],
+  ['retry restriction', { retryOnly: true }],
+  ['seat change', { playerNumber: 3 }],
+  ['reason change', { reason: 'requested_neural_net_unavailable' }],
+] as const)('ignores the old opponent button after a %s', (_, changes) => {
+  const { send, replies } = returnToOpponentOffer();
+  const retry = screen.getByRole('button', { name: 'Try level 7 again' });
+  act(() => {
+    send(changes);
+    retry.click();
+  });
+  expect(replies).not.toHaveBeenCalled();
 });
 
 it('requires fresh resignation intent after retrying a stalled three-seat return', () => {

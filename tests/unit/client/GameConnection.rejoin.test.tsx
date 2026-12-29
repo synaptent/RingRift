@@ -1105,6 +1105,104 @@ describe('rematches on a retained result', () => {
   });
 
   it.each(['acceptRematch', 'declineRematch'] as const)(
+    'keeps the displayed %s click when the same live offer arrives again',
+    (respond) => {
+      const { socket, result, answered } = finishedRoom();
+      const original = offer();
+      act(() => {
+        socket.emit('rematch_requested', original);
+      });
+      const reply = result.current.room[respond];
+      act(() => {
+        socket.emit('rematch_requested', { ...original });
+        reply(original.id);
+      });
+      expect(answered.mock.calls).toEqual([
+        [{ requestId: original.id, accept: respond === 'acceptRematch' }],
+      ]);
+    }
+  );
+
+  it.each([
+    { requesterId: 'three' },
+    { requesterUsername: 'Three' },
+    { expiresAt: new Date(Date.now() + 120000).toISOString() },
+  ])('requires a fresh click on a corrected rematch offer %j', (change) => {
+    const { socket, result, answered } = finishedRoom();
+    const original = offer();
+    act(() => {
+      socket.emit('rematch_requested', original);
+    });
+    const previous = result.current.room;
+    act(() => {
+      socket.emit('rematch_requested', { ...original, ...change });
+      previous.acceptRematch(original.id);
+      previous.declineRematch(original.id);
+    });
+    expect(answered).not.toHaveBeenCalled();
+    expect(result.current.room.pendingRematchRequest).toEqual({ ...original, ...change });
+    act(() => result.current.room.declineRematch(original.id));
+    expect(answered.mock.calls).toEqual([[{ requestId: original.id, accept: false }]]);
+  });
+
+  it.each(['acceptRematch', 'declineRematch'] as const)(
+    'does not send a second %s reply if the duplicate arrives just after a click',
+    (respond) => {
+      const { socket, result, answered } = finishedRoom();
+      const original = offer();
+      act(() => {
+        socket.emit('rematch_requested', original);
+      });
+      const reply = result.current.room[respond];
+      act(() => {
+        reply(original.id);
+        socket.emit('rematch_requested', { ...original });
+        reply(original.id);
+      });
+      expect(answered.mock.calls).toEqual([
+        [{ requestId: original.id, accept: respond === 'acceptRematch' }],
+      ]);
+    }
+  );
+
+  it('allows a fresh reply after a rematch send is rejected', () => {
+    const { socket, result, answered } = finishedRoom();
+    const original = offer();
+    act(() => {
+      socket.emit('rematch_requested', original);
+    });
+    act(() => result.current.room.acceptRematch(original.id));
+    act(() => {
+      socket.emit('error', {
+        type: 'error',
+        code: 'INTERNAL_ERROR',
+        event: 'rematch_respond',
+        message: 'Could not accept',
+      });
+    });
+    act(() => result.current.room.declineRematch(original.id));
+    expect(answered.mock.calls).toEqual([
+      [{ requestId: original.id, accept: true }],
+      [{ requestId: original.id, accept: false }],
+    ]);
+  });
+
+  it('does not carry a click across a duplicate expired rematch offer', () => {
+    const { socket, result, answered } = finishedRoom();
+    const original = offer();
+    act(() => {
+      socket.emit('rematch_requested', original);
+    });
+    const reply = result.current.room.acceptRematch;
+    jest.setSystemTime(Date.parse(original.expiresAt));
+    act(() => {
+      socket.emit('rematch_requested', { ...original });
+      reply(original.id);
+    });
+    expect(answered).not.toHaveBeenCalled();
+  });
+
+  it.each(['acceptRematch', 'declineRematch'] as const)(
     'requires a fresh %s click for a restored offer with the same ID',
     (respond) => {
       const { socket, result, loseAndReturn, answered } = finishedRoom();
