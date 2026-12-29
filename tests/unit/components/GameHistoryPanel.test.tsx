@@ -390,6 +390,131 @@ describe('GameHistoryPanel', () => {
       await expect(loadOnlineReview({ ...game, rulesOptions: {} })).rejects.toThrow(/clock/i);
     });
 
+    it.each([{ ringsPerPlayer: 24 }, { swapRuleEnabled: true }])(
+      'blocks stale opening rules after a room correction to %j and accepts the refreshed record',
+      async (rulesOptions) => {
+        const { state, load } = await fixture();
+        state.rulesOptions = rulesOptions;
+        await expect(load()).rejects.toThrow(/opening rules/i);
+        mockGetGameHistory.mockResolvedValue({
+          gameId: state.id,
+          moves: [createMove()],
+          totalMoves: 1,
+          result: { winner: 1, reason: 'resignation' },
+          rulesOptions,
+        });
+        const review = await load();
+        expect(review.resignationWinner).toBe(1);
+        const opening = review.stateAt?.(0);
+        expect(opening?.rulesOptions).toMatchObject(rulesOptions);
+        expect(opening?.players[0].ringsInHand).toBe(rulesOptions.ringsPerPlayer ?? 18);
+      }
+    );
+
+    it.each(['square8', 'hex8'] as const)(
+      'keeps the %s claim rule on retry even when the board, target and result agree',
+      async (boardType) => {
+        const { loadOnlineReview, sameReviewPosition } =
+          await import('../../../src/client/services/gameReview');
+        const { rulesForNewGame } = await import('../../../src/shared/engine/standardRules');
+        const { createTestGameState, addStack } = await import('../../utils/fixtures');
+        const state = createTestGameState({
+          id: 'game-1',
+          boardType,
+          gameStatus: 'completed',
+          winner: 1,
+        });
+        const to = boardType === 'hex8' ? { x: 0, y: 0, z: 0 } : { x: 3, y: 3 };
+        addStack(state.board, to, 1, 1);
+        state.turnPoints = { points: [0, 0], ringsAtTurnStart: 0 };
+        const standard = rulesForNewGame(boardType, 2);
+        const sudden = rulesForNewGame(boardType, 2, { claim: 'last-stack' });
+        expect(standard).toEqual({ ...sudden, territoryClaim: 'keep-a-stack' });
+        const save = (rulesOptions: typeof standard) =>
+          mockGetGameHistory.mockResolvedValue({
+            gameId: state.id,
+            moves: [
+              createMove({ moveData: { type: 'place_ring', player: 1, to, placementCount: 1 } }),
+            ],
+            totalMoves: 1,
+            rulesOptions,
+            result: { winner: 1, reason: 'resignation' },
+          });
+        mockGetGameDetails.mockResolvedValue(createGameDetails({ boardType, moveCount: 1 }));
+        save(standard);
+        const room = (await loadOnlineReview({ ...state, rulesOptions: standard })).stateAt?.(1);
+        if (!room) throw new Error('Missing standard result');
+        const changed = { ...room, rulesOptions: sudden };
+        expect(sameReviewPosition(room, changed)).toBe(false);
+        await expect(loadOnlineReview(changed)).rejects.toThrow(/rules differ/);
+        save(sudden);
+        await expect(loadOnlineReview(room)).rejects.toThrow(/rules differ/);
+        expect((await loadOnlineReview(changed)).stateAt?.(0)?.rulesOptions).toEqual(sudden);
+      }
+    );
+
+    function recordRounds(gameId: string, lpsRoundsRequired: number) {
+      mockGetGameHistory.mockResolvedValue({
+        gameId,
+        moves: [createMove()],
+        totalMoves: 1,
+        result: { winner: 1, reason: 'resignation' },
+        rulesOptions: { lpsRoundsRequired },
+      });
+    }
+
+    it('requires both room round counts to agree with the recording, including on retry', async () => {
+      const { state, load } = await fixture();
+      state.lpsRoundsRequired = 5;
+      await expect(load()).rejects.toThrow(/last.player.standing/i);
+      recordRounds(state.id, 5);
+      expect((await load()).stateAt?.(0)?.lpsRoundsRequired).toBe(5);
+      state.rulesOptions = { lpsRoundsRequired: 3 };
+      await expect(load()).rejects.toThrow(/last.player.standing/i);
+      state.lpsRoundsRequired = 3;
+      state.rulesOptions = { lpsRoundsRequired: 5 };
+      await expect(load()).rejects.toThrow(/last.player.standing/i);
+      delete state.lpsRoundsRequired;
+      expect((await load()).stateAt?.(1)?.lpsRoundsRequired).toBe(5);
+      delete state.rulesOptions;
+      await expect(load()).rejects.toThrow(/last.player.standing/i);
+    });
+
+    it('keeps the review open when a five-round room fills in its matching rules option', async () => {
+      const { sameReviewPosition } = await import('../../../src/client/services/gameReview');
+      const { state, load } = await fixture();
+      recordRounds(state.id, 5);
+      state.lpsRoundsRequired = 5;
+      const before = { ...state };
+      expect((await load()).stateAt?.(0)?.lpsRoundsRequired).toBe(5);
+      state.rulesOptions = { ...state.rulesOptions, lpsRoundsRequired: 5 };
+      expect((await load()).stateAt?.(0)?.lpsRoundsRequired).toBe(5);
+      expect(sameReviewPosition(before, state)).toBe(true);
+      expect(sameReviewPosition(state, before)).toBe(true);
+      state.rulesOptions.lpsRoundsRequired = 3;
+      expect(sameReviewPosition(before, state)).toBe(false);
+    });
+
+    it('accepts omitted and explicit three-round defaults interchangeably', async () => {
+      const { state, load } = await fixture();
+      state.rulesOptions = { lpsRoundsRequired: 3 };
+      expect((await load()).stateAt?.(0)?.lpsRoundsRequired).toBe(3);
+      delete state.rulesOptions;
+      delete state.lpsRoundsRequired;
+      recordRounds(state.id, 3);
+      expect((await load()).stateAt?.(0)?.lpsRoundsRequired).toBe(3);
+    });
+
+    it.each([0, -1, 1.5])(
+      'rejects even a matching invalid round count of %s',
+      async (lpsRoundsRequired) => {
+        const { state, load } = await fixture();
+        state.lpsRoundsRequired = lpsRoundsRequired;
+        recordRounds(state.id, lpsRoundsRequired);
+        await expect(load()).rejects.toThrow(/last.player.standing/i);
+      }
+    );
+
     it('checks how the room ended even when the board, moves and winner agree', async () => {
       const { state } = await fixture();
       const { loadOnlineReview } = await import('../../../src/client/services/gameReview');

@@ -1,5 +1,5 @@
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
-import { loadGuestReview } from '../../../src/client/services/gameReview';
+import { loadGuestReview, loadSandboxReview } from '../../../src/client/services/gameReview';
 import { getGuestGame, type LocalGameRecord } from '../../../src/client/services/LocalGameStorage';
 import { serializeGameState } from '../../../src/shared/engine/contracts/serialization';
 import { processTurn } from '../../../src/shared/engine/orchestration/turnOrchestrator';
@@ -89,7 +89,7 @@ async function finalAction(ringWin = false) {
   expect(finalState.winner).toBe(4);
   expect(finalState.moveHistory).toHaveLength(1);
   expect(finalState.board.stacks.size).toBe(0);
-  return { saved, rawReason: raw.victoryResult?.reason };
+  return { saved, rawReason: raw.victoryResult?.reason, sandbox };
 }
 describe('guest stalemate', () => {
   it('replays the exact terminal board through the guest reader', async () => {
@@ -140,5 +140,93 @@ describe('guest stalemate', () => {
     saved.finalState.players[0].territorySpaces++;
     jest.mocked(getGuestGame).mockResolvedValue(saved);
     await expect(loadGuestReview(saved.id)).rejects.toThrow(/score disagrees/);
+  });
+});
+
+describe('forced payment in practice review', () => {
+  it('verifies the forced payment against the actual sandbox snapshots', async () => {
+    const { saved, sandbox } = await finalAction();
+    const frame = (index: number) => sandbox.getStateAtMoveIndex(index);
+    expect(frame(0)?.currentPhase).toBe('forced_elimination');
+    const review = await loadSandboxReview(saved.finalState, frame, sandbox.getVictoryResult());
+    expect(review.boardAt(1)).toEqual(saved.finalState.board);
+  });
+
+  it.each(['[null]', '{"0":{"player":4,"count":1},"length":1}'])(
+    'rejects a malformed payment %s at the original move number',
+    async (json) => {
+      const { saved } = await finalAction();
+      const { initialState, finalState } = saved;
+      const entry = finalState.history[0];
+      const action = { ...entry.action, eliminatedRings: JSON.parse(json) };
+      finalState.history = [{ ...entry, action }];
+      await expect(
+        loadSandboxReview(finalState, (step) => (step ? finalState : initialState))
+      ).rejects.toThrow(/move 1.*forced elimination/i);
+      jest.mocked(getGuestGame).mockResolvedValue(saved);
+      await expect(loadGuestReview(saved.id)).rejects.toThrow(/move 1.*forced elimination/i);
+    }
+  );
+
+  it.each(['moves', 'history', 'both'])(
+    'rejects a two-ring payment from a one-ring stack in %s',
+    async (list) => {
+      const { saved } = await finalAction();
+      const { initialState, finalState } = saved;
+      const payment = { eliminatedRings: [{ player: 4, count: 2 }] };
+      const entry = finalState.history[0];
+      const changed = {
+        ...finalState,
+        moveHistory:
+          list === 'history'
+            ? finalState.moveHistory
+            : [{ ...finalState.moveHistory[0], ...payment }],
+        history:
+          list === 'moves'
+            ? finalState.history
+            : [{ ...entry, action: { ...entry.action, ...payment } }],
+      };
+      await expect(
+        loadSandboxReview(changed, (step) => (step ? finalState : initialState))
+      ).rejects.toThrow(/move 1.*forced elimination/i);
+    }
+  );
+
+  it.each(['stored moves', 'final moves', 'history'])(
+    'rejects an impossible stack height in %s when reopening a guest game',
+    async (list) => {
+      const { saved } = await finalAction();
+      const { finalState } = saved;
+      const move = finalState.moveHistory[0];
+      const source = { eliminationFromStack: { position: move.to, capHeight: 1, totalHeight: 3 } };
+      const badMove = { ...move, ...source };
+      if (list === 'stored moves') saved.moves = [badMove];
+      if (list === 'final moves') finalState.moveHistory = [badMove];
+      if (list === 'history') {
+        const entry = finalState.history[0];
+        finalState.history = [{ ...entry, action: { ...entry.action, ...source } }];
+      }
+      jest.mocked(getGuestGame).mockResolvedValue(saved);
+      await expect(loadGuestReview(saved.id)).rejects.toThrow(/move 1.*forced elimination/i);
+    }
+  );
+
+  it('permits an omitted payment in one list when the other matches the opening stack', async () => {
+    const { saved } = await finalAction();
+    const { initialState, finalState } = saved;
+    const move = { ...finalState.moveHistory[0] };
+    delete move.eliminatedRings;
+    const entry = finalState.history[0];
+    finalState.history = [
+      { ...entry, action: { ...entry.action, eliminatedRings: [{ player: 4, count: 1 }] } },
+    ];
+    finalState.moveHistory = [move];
+    saved.moves = finalState.moveHistory;
+    const review = await loadSandboxReview(finalState, (step) =>
+      step ? finalState : initialState
+    );
+    expect(review.boardAt(1)).toEqual(finalState.board);
+    jest.mocked(getGuestGame).mockResolvedValue(saved);
+    expect((await loadGuestReview(saved.id)).boardAt(1)).toEqual(finalState.board);
   });
 });
