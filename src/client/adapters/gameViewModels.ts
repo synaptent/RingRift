@@ -725,12 +725,10 @@ function toPlayerViewModel(
   currentUserId?: string,
   colorVisionMode?: ColorVisionMode,
   territorySpaces = player.territorySpaces ?? 0,
-  points?: number
+  points?: number,
+  isCurrentPlayer = false
 ): PlayerViewModel {
   const colors = getPlayerColors(player.playerNumber, colorVisionMode);
-  // Inactive snapshots retain the seat number even when nobody can act.
-  const isCurrentPlayer =
-    gameState.gameStatus === 'active' && player.playerNumber === gameState.currentPlayer;
   const departure = departureOf(gameState, player.playerNumber);
   return {
     id: player.id,
@@ -943,6 +941,9 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
   let phase = toPhaseViewModel(gameState.currentPhase);
   const territory = territoryBySeat(gameState);
   const points = boardPoints(gameState);
+  // game_over can arrive on its own. The last snapshot still describes
+  // the board and clock readings, but nobody has a live turn to play.
+  const playing = gameState.gameStatus === 'active' && !victoryState;
   const players = gameState.players.map((p, seat) =>
     toPlayerViewModel(
       p,
@@ -950,13 +951,14 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
       currentUserId,
       options.colorVisionMode,
       territory.get(p.playerNumber) ?? 0,
-      points?.[seat]
+      points?.[seat],
+      playing && p.playerNumber === gameState.currentPlayer
     )
   );
 
   // Precompute choice view model (if any) so we can reuse it for both HUD phase
   // styling and decision-phase metadata without duplicating mapping logic.
-  const pendingChoiceVm = pendingChoice ? getChoiceViewModel(pendingChoice) : null;
+  const pendingChoiceVm = playing && pendingChoice ? getChoiceViewModel(pendingChoice) : null;
 
   const { turnNumber, moveNumber } = getTurnProgress(gameState);
 
@@ -977,7 +979,7 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
   // instead of still asking the player to place.
   const lastMove = recent[recent.length - 1];
   if (
-    gameState.gameStatus === 'active' &&
+    playing &&
     gameState.currentPhase === 'ring_placement' &&
     lastMove?.type === 'place_ring' &&
     lastMove.player === gameState.currentPlayer
@@ -993,7 +995,7 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
   // A player who controls no stacks can still slide a marker (RR-CANON-R110).
   // The ordinary movement prompt asks for a stack they do not have.
   if (
-    gameState.gameStatus === 'active' &&
+    playing &&
     gameState.currentPhase === 'movement' &&
     hasAnyRecoveryMove(gameState, gameState.currentPlayer)
   ) {
@@ -1022,7 +1024,6 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
   // while keeping the underlying phaseKey aligned with engine semantics.
   if (
     pendingChoiceVm &&
-    gameState.gameStatus === 'active' &&
     (gameState.currentPhase === 'line_processing' ||
       gameState.currentPhase === 'territory_processing')
   ) {
@@ -1044,7 +1045,7 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
 
   // Decision-phase detail derived from pending PlayerChoice + choiceViewModels.
   let decisionPhase: HUDDecisionPhaseViewModel | undefined;
-  if (pendingChoice && pendingChoiceVm && gameState.gameStatus === 'active') {
+  if (pendingChoice && pendingChoiceVm) {
     const actingPlayer = gameState.players.find(
       (p) => p.playerNumber === pendingChoice.playerNumber
     );

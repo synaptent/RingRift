@@ -40,13 +40,13 @@ function openReturningGame(beforeDisconnect?: () => void) {
     .mocked(useAuth)
     .mockReturnValue({ user: game.players[0] } as unknown as ReturnType<typeof useAuth>);
   const { socket, join } = nextSocket();
-  const snapshot = (target: EventEmitter) =>
+  const snapshot = (target: EventEmitter, gameStatus = game.gameStatus) =>
     act(() => {
       target.emit('game_state', {
         type: 'game_update',
         data: {
           gameId: game.id,
-          gameState: { ...game, board: serializeBoardState(game.board) },
+          gameState: { ...game, gameStatus, board: serializeBoardState(game.board) },
           validMoves: [],
         },
         timestamp: new Date().toISOString(),
@@ -98,6 +98,50 @@ const completeScore = {
   territorySpaces: { 1: 0, 2: 12, 3: 1 },
   ringsRemaining: { 1: 10, 2: 9, 3: 10 },
 };
+
+it('stops the running clock after a result arrives without its final board', () => {
+  const { socket, gameId, game } = openReturningGame();
+  const board = serializeBoardState(game.board);
+  const sendBoard = (gameStatus: 'active' | 'completed', timeRemaining: number) => {
+    const players = game.players.map((p) => ({ ...p, timeRemaining }));
+    const gameState = { ...game, board, players, gameStatus };
+    act(() => {
+      socket.emit('game_state', {
+        type: 'game_update',
+        data: { gameId, gameState },
+        timestamp: new Date().toISOString(),
+      });
+    });
+  };
+  const advance = (ms: number) =>
+    act(() => {
+      jest.advanceTimersByTime(ms);
+    });
+  const clock = () => screen.getByTestId('player-clock-2').textContent;
+  sendBoard('active', 45_000);
+  expect(clock()).toBe('0:45');
+  advance(1000);
+  expect(clock()).toBe('0:44');
+
+  act(() => {
+    socket.emit('game_over', {
+      type: 'game_over',
+      data: { gameId, gameResult: { reason: 'resignation', winner: 1 } },
+      timestamp: new Date().toISOString(),
+    });
+  });
+  advance(2000);
+  expect(screen.getByRole('dialog')).toBeVisible();
+  const stopped = clock();
+  advance(4000);
+  expect(clock()).toBe(stopped);
+  expect(screen.getByTestId('player-panel-2')).not.toHaveAttribute('aria-current', 'true');
+
+  // A late authoritative reading can still correct the time.
+  sendBoard('completed', 39_000);
+  advance(2000);
+  expect(clock()).toBe('0:39');
+});
 
 it.each([
   ['no scores', undefined],
@@ -626,6 +670,59 @@ it('requires fresh resignation intent after retrying a stalled three-seat return
   expect(leave).toHaveBeenCalledWith(gameId, 'active', game.players[0].id);
 });
 
+function livePrompts() {
+  return screen
+    .queryAllByTestId(/^sr-announcer-/)
+    .map((region) => region.textContent)
+    .join('');
+}
+
+it('retires turn announcements during a pause on the same connection', () => {
+  const { socket, snapshot, join } = openReturningGame();
+  snapshot(socket);
+  expect(livePrompts()).toContain("TestPlayer2's turn");
+
+  snapshot(socket, 'paused');
+  expect(livePrompts()).not.toMatch(/turn|seconds remaining/i);
+  expect(screen.queryByText(/^(Game over|The last move|The game has ended)$/)).toBeNull();
+  expect(screen.getByText('Game paused')).toBeVisible();
+  expect(screen.queryByRole('dialog')).toBeNull();
+
+  snapshot(socket);
+  expect(screen.queryByText('Game paused')).toBeNull();
+  expect(livePrompts()).toContain("TestPlayer2's turn");
+  expect(join).toHaveBeenCalledTimes(2);
+});
+
+it('keeps a paused board until the server supplies a result without a new board', () => {
+  const { socket, gameId, snapshot } = openReturningGame();
+  snapshot(socket, 'paused');
+  expect(screen.queryByText('Game over')).toBeNull();
+  expect(screen.getByText('Game paused')).toBeVisible();
+
+  act(() => {
+    socket.emit('game_over', {
+      type: 'game_over',
+      data: { gameId, gameResult: { reason: 'timeout', winner: 2 } },
+      timestamp: new Date().toISOString(),
+    });
+  });
+  expect(screen.queryByText('Game paused')).toBeNull();
+  expect(livePrompts()).toBe('Game over. TestPlayer2 won on time.');
+  act(() => {
+    jest.advanceTimersByTime(2000);
+  });
+  expect(screen.getByRole('dialog')).toHaveTextContent('Player 2 won');
+  expect(screen.getByTestId('board-view')).toBeVisible();
+});
+
+it('a final snapshot cancels the turn prompt even before the result arrives', () => {
+  const { socket, snapshot } = openReturningGame();
+  snapshot(socket, 'completed');
+  expect(livePrompts()).not.toMatch(/turn|seconds remaining/i);
+  expect(screen.queryByText('Game paused')).toBeNull();
+});
+
 it('only answers the reissued choice after a paused game resumes', () => {
   const { socket, gameId, game } = openReturningGame();
   const replies = jest.fn();
@@ -662,11 +759,13 @@ it('only answers the reissued choice after a paused game resumes', () => {
   };
 
   act(() => restore('paused', 5000));
+  expect(screen.getByText('Game paused')).toBeVisible();
   expect(screen.getByTestId('board-view')).toBeVisible();
   expect(screen.queryAllByRole('option')).toHaveLength(0);
   expect(replies).not.toHaveBeenCalled();
 
   act(() => restore('active', 2000));
+  expect(screen.queryByText('Game paused')).toBeNull();
   const [previous] = screen.getAllByRole('option');
   if (!previous) throw new Error('Missing first line');
   act(() => {
@@ -674,6 +773,8 @@ it('only answers the reissued choice after a paused game resumes', () => {
     restore('paused', 1500);
     previous.click();
   });
+  expect(screen.getByText('Game paused')).toBeVisible();
+  expect(livePrompts()).not.toMatch(/turn|seconds remaining/i);
   expect(replies).not.toHaveBeenCalled();
   expect(screen.queryAllByRole('option')).toHaveLength(0);
 

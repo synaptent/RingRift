@@ -166,7 +166,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
 
   // What the board shows runs a little behind the game, so each move can be followed.
   const playback = useBoardPlayback(gameState, {
-    over: !!victoryState || (!!gameState && gameState.gameStatus !== 'active'),
+    over: !!victoryState || (!!gameState && isFinalBoard(gameState)),
     localSeats: (gameState?.players ?? [])
       .filter((p) => !!user && p.id === user.id)
       .map((p) => p.playerNumber),
@@ -1068,6 +1068,22 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     timeWarning.playerNumber === currentPlayer?.playerNumber &&
     timeWarning.choiceId === undefined;
 
+  const turnStatus = (() => {
+    if (playback.ending) {
+      return endedByMove(victoryState?.reason) ? LAST_MOVE_GUIDE : GAME_ENDED_GUIDE;
+    }
+    if (playing) return null;
+    // A result may arrive without replacing the last paused board.
+    if (gameState.gameStatus === 'paused' && !victoryState) {
+      return { title: 'Game paused', text: 'Wait for play to resume.', onShow: undefined };
+    }
+    return {
+      title: victoryViewModel?.title ?? 'Game over',
+      text: victoryViewModel?.description ?? '',
+      onShow: victoryState && isVictoryModalDismissed ? showVictoryModal : undefined,
+    };
+  })();
+
   const showChat =
     !isPlayer ||
     chatMessages.length > 0 ||
@@ -1100,8 +1116,8 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       </GameTopBar>
 
       <div className="grid gap-2 px-3 empty:hidden lg:px-[max(1rem,4vw)]">
-        {/* Screen reader live region for game announcements */}
-        <DecisionAnnouncements {...announcements} />
+        {/* Drop queued turns and timer warnings on pause or while awaiting a result. */}
+        {(playing || victoryState) && <DecisionAnnouncements {...announcements} />}
 
         {reconnectionBanner}
         {gameId === routeGameId &&
@@ -1332,20 +1348,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
               isMyTurn={isMyTurn}
               isConnected={isConnectionActive}
               isSendingMove={isSendingMove}
-              result={
-                playback.ending
-                  ? endedByMove(victoryState?.reason)
-                    ? LAST_MOVE_GUIDE
-                    : GAME_ENDED_GUIDE
-                  : playing
-                    ? null
-                    : {
-                        title: victoryViewModel?.title ?? 'Game over',
-                        text: victoryViewModel?.description ?? '',
-                        onShow:
-                          victoryState && isVictoryModalDismissed ? showVictoryModal : undefined,
-                      }
-              }
+              result={turnStatus}
               validMoves={Array.isArray(validMoves) ? validMoves : []}
               pendingChoice={pendingChoice}
               onChoose={respondToChoice}

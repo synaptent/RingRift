@@ -14,6 +14,78 @@ function view(state: GameState) {
   });
 }
 
+describe('result before the final snapshot', () => {
+  const result = {
+    winner: 2,
+    reason: 'timeout' as const,
+    finalScore: {
+      ringsEliminated: { 1: 0, 2: 0 },
+      ringsRemaining: { 1: 18, 2: 18 },
+      territorySpaces: { 1: 0, 2: 0 },
+    },
+  };
+
+  it.each([
+    ['current player wins', result],
+    ['other player wins', { ...result, winner: 1 }],
+    ['draw', { reason: 'draw' as const, finalScore: result.finalScore }],
+  ] as const)('stops every seat for a spectator (%s)', (_, victoryState) => {
+    const state = createTestGameState({ currentPlayer: 2 });
+    const hud = toHUDViewModel(state, {
+      connectionStatus: 'connected',
+      lastHeartbeatAt: null,
+      isSpectator: true,
+      victoryState,
+    });
+    for (const player of hud.players) {
+      expect(player).toMatchObject({ isCurrentPlayer: false, clockRunning: false });
+    }
+    // The retained snapshot still describes the live turn.
+    expect(view(state).players[1]).toMatchObject({ isCurrentPlayer: true, clockRunning: true });
+  });
+
+  it('keeps the winner and final score rows off the active clock', () => {
+    const state = createTestGameState({ currentPlayer: 2 });
+    const victory = toVictoryViewModel(result, state.players, state);
+    expect(victory?.winner).toMatchObject({
+      playerNumber: 2,
+      isCurrentPlayer: false,
+      clockRunning: false,
+    });
+    if (!victory) throw new Error('Missing result');
+    expect(victory.finalStats).toHaveLength(2);
+    for (const row of victory.finalStats) {
+      expect(row.player).toMatchObject({ isCurrentPlayer: false, clockRunning: false });
+    }
+  });
+
+  it('retires a pending decision when the result precedes its board', () => {
+    const state = createTestGameState({ currentPlayer: 2, currentPhase: 'line_processing' });
+    const options = {
+      connectionStatus: 'connected' as const,
+      lastHeartbeatAt: null,
+      isSpectator: false,
+      currentUserId: state.players[1]?.id,
+      choiceTimeRemainingMs: 3000,
+      pendingChoice: {
+        id: 'reward',
+        type: 'line_reward_option' as const,
+        gameId: state.id,
+        playerNumber: 2,
+        prompt: 'Choose a reward',
+        options: [
+          'option_1_collapse_all_and_eliminate' as const,
+          'option_2_min_collapse_no_elimination' as const,
+        ],
+      },
+    };
+    expect(toHUDViewModel(state, options).decisionPhase).toBeDefined();
+    expect(
+      toHUDViewModel(state, { ...options, victoryState: result }).decisionPhase
+    ).toBeUndefined();
+  });
+});
+
 const placement = createTestMove(1) as Move;
 const swap = createTestMove(2, { type: 'swap_sides', moveNumber: 2 }) as Move;
 
