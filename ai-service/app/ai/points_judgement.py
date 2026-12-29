@@ -8,7 +8,9 @@ from dataclasses import replace
 from ..config.ladder_config import LadderTierConfig
 from ..models import AIType, BoardType, GameState
 from ..rules.multiplier_scoring import points_target, uses_multiplier_scoring
-
+from ..utils.paths import MODELS_DIR
+from . import fast_turn_search
+from .bot_program import program_of
 
 # The new ladder for two players on square8, 24 rings each to 48 points, a claim leaves a stack:
 # ten approaches in the order of their strength, each measured against the one below it
@@ -30,6 +32,22 @@ NEW_LADDER: dict[int, dict] = {
 def new_ladder_enabled() -> bool:
     """Off unless RINGRIFT_NEW_LADDER=1."""
     return os.getenv("RINGRIFT_NEW_LADDER", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def new_ladder_missing() -> list[str]:
+    """What the levels of the new ladder need and this server lacks. Those levels play as without it."""
+    core = fast_turn_search.get_core()
+    missing = [] if core else ["the compiled turn search (app/ai/native/build.py)"]
+    for level, fields in NEW_LADDER.items():
+        bot, net = fields.get("whole_turn_bot"), fields.get("whole_turn_net")
+        if bot and not program_of(bot).is_file():
+            missing.append(f"level {level}: {program_of(bot)} (app/ai/native/build_bots.py)")
+        if net and core:
+            try:
+                core.net(MODELS_DIR / net)
+            except ValueError as error:
+                missing.append(f"level {level}: {error}")
+    return missing
 
 
 def _new_ladder_covers(state: GameState) -> bool:

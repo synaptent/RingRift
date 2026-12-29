@@ -11,6 +11,7 @@ from app import main
 from app.ai import (
     bot_program,
     fast_turn_search as fts,
+    points_judgement,
 )
 from app.ai.native import build, build_bots
 from app.ai.points_judgement import NEW_LADDER, points_level
@@ -366,6 +367,24 @@ def test_every_level_of_the_new_ladder_plays_a_turn(new_ladder, level):
             break
     else:
         pytest.fail("the turn did not end")
+
+
+def test_the_service_names_the_missing_parts_at_its_start(new_ladder, monkeypatch, tmp_path, caplog):
+    monkeypatch.setattr(points_judgement, "MODELS_DIR", tmp_path)
+    assert points_judgement.new_ladder_missing() == []
+    monkeypatch.setattr(bot_program, "_BOTS", tmp_path / "none")
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other" / NEW_LADDER[10]["whole_turn_net"]).write_bytes(b"not a network")
+    monkeypatch.setattr(points_judgement, "MODELS_DIR", tmp_path / "other")
+    assert [part.split(":")[0] for part in points_judgement.new_ladder_missing()] == [f"level {d}" for d in (3, 6, 9, 10)]
+    with TestClient(main.app):
+        pass
+    assert caplog.text.count("[New ladder] Missing") == 4
+    monkeypatch.delenv("RINGRIFT_NEW_LADDER")
+    caplog.clear()
+    with TestClient(main.app):
+        pass
+    assert "[New ladder]" not in caplog.text
 
 
 def tiers(state):

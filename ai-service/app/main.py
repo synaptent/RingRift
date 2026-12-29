@@ -86,7 +86,7 @@ from .board_manager import BoardManager
 from .errors import NetworkRequiredError
 from .game_engine import GameEngine
 from .ai.line_reward import line_reward_prefers_elimination
-from .ai.points_judgement import hand_judgement_is_better, points_level
+from .ai.points_judgement import hand_judgement_is_better, new_ladder_enabled, new_ladder_missing, points_level
 from .models import (
     AIConfig,
     AIType,
@@ -209,6 +209,9 @@ async def lifespan(app: FastAPI):
     del app
     # Startup
     run_daemons = _should_run_coordination_daemons()
+    if new_ladder_enabled():
+        for part in new_ladder_missing():
+            logger.error("[New ladder] Missing, its level plays as without the new ladder: %s", part)
 
     # Validate all configuration files before proceeding (December 2025)
     # Catches misconfigurations early before expensive operations begin
@@ -1658,7 +1661,10 @@ async def _whole_turn_move(
 
     It thinks once a turn and keeps its plan for the later steps in the AI cache.
     """
-    from .ai.bot_program import BOARDS as WHOLE_TURN_BOARDS, bot_player
+    from .ai.bot_program import (
+        BOARDS as WHOLE_TURN_BOARDS,
+        bot_player,
+    )
     from .ai.turn_race import TurnRaceAI
 
     state, player, level = request.game_state, request.player_number, request.difficulty

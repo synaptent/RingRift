@@ -1,6 +1,6 @@
 // tier: one player for every board and rule set; its strength is set only by the number of trial games per turn.
 // tier JOBS OUT SECONDS : job line "BOARD KIND RINGS TARGET TA LEVEL_A LEVEL_B FIRST LAST"; seed k = one random opening played twice, seats swapped.
-//  BOARD s8 h4 w8 x8; KIND 0 today's scoring, 2 rings x stacks; TA 3 = Armand's claim rule, else 0.
+//  BOARD s8 h4 w8 x8; KIND 0 today's scoring, 2 rings x stacks; TA 3 = a claim must leave a stack, else 0.
 //  LEVEL xN,UC,LEN,EXP,STACK,SCALE,K : the tree search with settings: curiosity, trial games end after LEN turns and are judged by the value, a position is opened after EXP visits, worth of a stack, steepness of the judgement, K random turns to choose from
 //  LEVEL wN,UC,LEN,EXP,K : the tree search with the judgement fitted to this rule set (weights/BOARD_KIND_RINGS_TARGET_TA.txt); hNN = gNN with that judgement
 //  LEVEL vN,... and iNN: the same as w and h with the second fit (weights2/, from games of the w players)

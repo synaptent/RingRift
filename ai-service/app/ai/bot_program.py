@@ -106,18 +106,23 @@ class BotProgramAI(TurnRaceAI):
         return answer
 
 
+def program_of(name: str) -> Path:
+    """The file that plays the bot ``name``."""
+    return _BOTS / ("_style_turn" if name == "styles" else "_tree")
+
+
 def bot_player(name: str, player_number: int, config: AIConfig, state: GameState) -> BotProgramAI:
     """The bot ``name`` (one of ``BOTS``) for this game, at the settings it was measured with. A board it does not know: KeyError."""
     board, target = _BOARD[state.board.type]
     if name in _TREE_SETTINGS:
         def command(seed: int) -> list[str]:
-            return [str(_BOTS / "_tree"), "turn", board, "2", "24", str(target), "3", _TREE_SETTINGS[name], str(seed)]
+            return [str(program_of(name)), "turn", board, "2", "24", str(target), "3", _TREE_SETTINGS[name], str(seed)]
     elif name == "styles":  # one style for the whole game, drawn by its name
         seconds = (config.think_time or DEFAULT_THINK_MS) / 2000  # half of its time: the rest of a turn is not limited
         style = STYLES[zlib.crc32(str(state.id).encode()) % len(STYLES)]
 
         def command(seed: int) -> list[str]:
-            return [str(_BOTS / "_style_turn"), board, str(target), str(style), "5", str(seed), str(seconds)]
+            return [str(program_of(name)), board, str(target), str(style), "5", str(seed), str(seconds)]
     else:
         raise ValueError(f"no bot program {name!r}")
     rules = {"scoring": "multiplier", "pointsTarget": target, "ringsPerPlayer": 24, "territoryClaim": "keep-a-stack"}
