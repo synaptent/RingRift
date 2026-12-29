@@ -2583,6 +2583,8 @@ _This example is a classic game: the number of eliminated rings wins._
 
 #### 16.9.8 Chain Reaction Example
 
+_This example is a classic game: the number of eliminated rings wins._
+
 1.  Initial Board State:
     • Player A has 82 Eliminated rings
     • Board is almost divided into three regions by collapsed spaces:
