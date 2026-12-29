@@ -329,7 +329,7 @@ We recommend beginning with the **8×8 version** - it has simpler rules but pres
 
 #### Setup in 30 Seconds
 
-- Each player takes the appropriate number of rings of their own color for the chosen version (18 for 8×8 or hex8, 72 for 19×19, 96 for Hexagonal); this is their entire personal ring supply for the game.
+- Each player takes the appropriate number of rings of their own color for the chosen version (24 for 8×8 or hex8, or 18 in a classic game, 72 for 19×19, 96 for Hexagonal); this is their entire personal ring supply for the game.
 - No rings start on the board - players place and move them during play.
 - Decide turn order and begin!
 
@@ -460,7 +460,7 @@ Before diving into the detailed rules, it's helpful to understand some core conc
 
 #### 3.2.1 Rings (19×19 Full Version)
 
-• Quantity: Each player has a fixed personal supply of rings of their own colour: 72 in the 19×19 version, 96 in the Hexagonal version, 18 in the 8×8 or hex8 version.
+• Quantity: Each player has a fixed personal supply of rings of their own colour: 72 in the 19×19 version, 96 in the Hexagonal version, 24 in the 8×8 or hex8 version (18 in a classic game).
 • Supply limit: At any time, the total number of rings of a player's colour that are in play (on the board in any stack, regardless of who controls those stacks, plus in that player's hand) can never exceed this limit. Captured rings of other colours in stacks you control do not count against your own supply—they still belong, by colour, to their original owner for conservation and victory accounting. A quick check (including eliminations): `ringsInHand + ringsOnBoardOfColor + eliminatedRingsOfColor = ringsPerPlayer` for that board size, so `ringsInHand + ringsOnBoardOfColor` can be less than `ringsPerPlayer` once eliminations occur.
 • Characteristics:
 • Begin "in hand" (off the board)
@@ -801,7 +801,7 @@ _In these examples, the Blue player controls both stacks (as Blue is on top). Ex
 
 ### 6.2 Placement on Empty Spaces
 
-- You may place **1–3 rings** on any empty, non-collapsed space, forming a stack. The exact number is constrained by both your remaining rings in hand and your supply limit for the board type (18 for 8×8 or hex8, 72 for 19×19, 96 for Hexagonal): the total number of rings of your color currently on the board in any stack, plus in your hand, must not exceed this limit. Captured opponent-color rings in stacks you control do not reduce this capacity.
+- You may place **1–3 rings** on any empty, non-collapsed space, forming a stack. The exact number is constrained by both your remaining rings in hand and your supply limit for the board type (24 for 8×8 or hex8, or 18 in a classic game, 72 for 19×19, 96 for Hexagonal): the total number of rings of your color currently on the board in any stack, plus in your hand, must not exceed this limit. Captured opponent-color rings in stacks you control do not reduce this capacity.
   • Before a placement is legal, the resulting stack must have at least one legal move or capture available according to the standard movement and capture rules (the **no-dead-placement** rule).
   • Must move the newly placed stack immediately.
   • The placed stack's movement follows standard rules for its initial height (e.g., placing 3 rings requires moving at least 3 spaces).
@@ -2167,9 +2167,9 @@ A19: Yes, RingRift can be played with 2, 3, or 4 players, though 3 players is th
 
 • 2 Players: The game retains most core mechanics but loses some of the alliance dynamics. Each player uses 72 rings in the 19×19 version and 24 rings in the 8×8/hex8 version. The points target is 120 for 19×19, 48 for 8×8 and 56 for hex8.
 
-• 3 Players: This is the preferred player count, using 72 rings per player in the 19×19 version (18 in the 8×8/hex8 version). The points target is 96 for 19×19 and 30 for 8×8 and hex8.
+• 3 Players: This is the preferred player count, using 72 rings per player in the 19×19 version (24 in the 8×8/hex8 version). The points target is 60 for 19×19, 24 for 8×8 and 36 for hex8.
 
-• 4 Players: The 19×19 version can accommodate 4 players, each using 72 rings (288 total). The points target is 96 for 19×19 and 30 for 8×8 and hex8. Four-player games create the richest alliance dynamics and strategic depth, but with longer playtimes.
+• 4 Players: The 19×19 version can accommodate 4 players, each using 72 rings (288 total). The points target is 48 for 19×19, 24 for 8×8 and 30 for hex8. Four-player games create the richest alliance dynamics and strategic depth, but with longer playtimes.
 
 Regardless of player count, the core mechanics remain the same, and victory can also be achieved through territory control (meeting the dual-condition rule in Section 13.2) or by Last Player Standing (Section 13.3).
 
@@ -2337,7 +2337,7 @@ Turn Flow Summary:
 
 ### 16.6 Winning Conditions (8×8)
 
-1.  Points Victory: Once a player's points reach 48/30/30 for 2/3/4 players, they win at the end of that turn (Section 13.1). In a classic game the same holds for 18/24/30 eliminated rings (RR-CANON-R061).
+1.  Points Victory: Once a player's points reach 48/24/24 for 2/3/4 players, they win at the end of that turn (Section 13.1). In a classic game the same holds for 18/24/30 eliminated rings (RR-CANON-R061).
 2.  Territory Victory: At the end of a turn you hold at least 33/22/17 collapsed spaces (2/3/4 players on 8×8) and more than all opponents combined (Section 13.2).
 3.  Last Player Standing: If you satisfy the Last Player Standing condition from Section 13.3 (for three consecutive full rounds you are the only player with a real action available), then you win by Last Player Standing.
 4.  Stalemate: If no player can act at all, not even by forced elimination, compare collapsed spaces (then ring Elimination totals, then markers, then which tied player most recently completed a turn action) to pick a winner.
@@ -2639,14 +2639,14 @@ Hex8 Version:
 • Dual adjacency: 8-dir Moore (movement & lines), 4-dir Von Neumann (territory disconnection).
 • Line formation requires **4+** markers.
 • Unified minimum-distance movement: Can land on any valid space beyond markers meeting stack height requirement.
-• 72 rings/player, victory threshold scales with player count per RR-CANON-R061 (72/96/120 for 2/3/4 players).
+• 72 rings per player. The points targets are in Section 13.1; in a classic game 72/96/120 eliminated rings win for 2/3/4 players (RR-CANON-R061).
 • Both orthogonal and diagonal movement and lines.
 • Richer, more advanced environment with higher branching factor and high tactical complexity.
 
 Hexagonal Version:
 • Regular hexagon with 13 spaces per side (469 total spaces).
 • 6-direction hexagonal adjacency used for movement, line formation, AND territory connectivity.
-• 96 rings/player, victory threshold scales with player count per RR-CANON-R061 (96/128/160 for 2/3/4 players).
+• 96 rings per player. The points targets are in Section 13.1; in a classic game 96/128/160 eliminated rings win for 2/3/4 players (RR-CANON-R061).
 • Movement landing rule: Min distance, any valid space beyond markers (Unified rule).
 • Capture landing rule: Min distance, any empty or marker beyond target (same as 19×19).
 • Unique spatial dynamics due to 6-directional movement and 3 line axes.
