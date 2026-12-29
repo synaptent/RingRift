@@ -266,6 +266,8 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
 
   const fieldId = React.useId();
   const titleRef = useRef<HTMLHeadingElement | null>(null);
+  const resultsRef = useRef<HTMLDivElement>(null);
+  const retryRef = useRef<HTMLButtonElement>(null);
   const failedLoadRef = useRef<HTMLButtonElement>(null);
   const afterError = useRef<(() => void) | null>(null);
 
@@ -280,6 +282,8 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
   }
 
   useLayoutEffect(() => {
+    // A list or recording request failed. Offer Retry only if the player is still waiting here.
+    if (error && document.activeElement === resultsRef.current) retryRef.current?.focus();
     const restore = afterError.current;
     afterError.current = null;
     restore?.();
@@ -412,8 +416,10 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
   ]);
 
   const handleLoadGame = useCallback(
-    async (game: SelfPlayGameSummary) => {
+    async (game: SelfPlayGameSummary, trigger?: HTMLButtonElement) => {
       if (!selectedDb) return;
+      // The focused Load button will be disabled for the duration of this request.
+      if (trigger === document.activeElement) resultsRef.current?.focus();
 
       detailRequest.current?.abort();
       const controller = new AbortController();
@@ -567,6 +573,12 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
     },
     [selectedDb, onSelectGame, onClose]
   );
+
+  function changePage(button: HTMLButtonElement, nextOffset: number) {
+    // The pager can disappear or become disabled. Keep Tab one step from the new rows.
+    if (document.activeElement === button) resultsRef.current?.focus();
+    setOffset(nextOffset);
+  }
 
   function retryFailedRequest(event: React.MouseEvent<HTMLButtonElement>) {
     if (!error) return;
@@ -755,7 +767,13 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
             title="Error"
             actions={
               <>
-                <Button type="button" variant="secondary" size="sm" onClick={retryFailedRequest}>
+                <Button
+                  ref={retryRef}
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={retryFailedRequest}
+                >
                   Retry
                 </Button>
                 {typeof error.retry !== 'string' && (
@@ -789,7 +807,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
             size="sm"
             variant="secondary"
             disabled={loading || offset === 0}
-            onClick={() => setOffset(offset - PAGE_SIZE)}
+            onClick={(event) => changePage(event.currentTarget, offset - PAGE_SIZE)}
           >
             Previous
           </Button>
@@ -805,7 +823,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
             size="sm"
             variant="secondary"
             disabled={loading || !hasMore || atOffsetLimit}
-            onClick={() => setOffset(offset + PAGE_SIZE)}
+            onClick={(event) => changePage(event.currentTarget, offset + PAGE_SIZE)}
           >
             Next
           </Button>
@@ -814,7 +832,14 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
       )}
 
       {/* Game List */}
-      <div className="flex-1 overflow-y-auto p-4">
+      <div
+        ref={resultsRef}
+        role="region"
+        aria-label="Recordings"
+        aria-busy={loading}
+        tabIndex={-1}
+        className="flex-1 overflow-y-auto p-4"
+      >
         {loading ? (
           <div className="text-center text-slate-400 py-8">Loading games...</div>
         ) : games.length === 0 && (error || partialPage) ? null : games.length === 0 ? (
@@ -863,7 +888,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
                       <Button
                         type="button"
                         ref={error?.retry === game ? failedLoadRef : null}
-                        onClick={() => handleLoadGame(game)}
+                        onClick={(event) => handleLoadGame(game, event.currentTarget)}
                         disabled={loadingGame === game.gameId}
                         size="sm"
                       >

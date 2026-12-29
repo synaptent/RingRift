@@ -33,8 +33,43 @@ describe.each(['square8', 'hex8'] as const)('%s touch across a replay', (boardTy
     const down = () => fireEvent.touchStart(cell, { touches: [{ identifier: 1 }] });
     const up = () => fireEvent.touchEnd(cell);
     const mode = (live: boolean) => rerender(view(live));
-    return { press, doubleTap, down, up, mode };
+    return { cell, press, doubleTap, down, up, mode };
   }
+
+  it.each(['onCellLongPress', 'onCellContextMenu'] as const)(
+    'uses the latest %s permission while a finger is held',
+    (handler) => {
+      const board = createTestBoard(boardType);
+      const place = jest.fn();
+      // The online host wraps both actions to block a second move while sending.
+      const view = (sending: boolean) => (
+        <BoardView
+          boardType={boardType}
+          board={board}
+          {...{ [handler]: () => !sending && place() }}
+        />
+      );
+      const { container, rerender } = render(view(false));
+      const cell = container.querySelector('button[data-x="0"][data-y="0"]');
+      if (!cell) throw new Error('Missing test cell');
+      fireEvent.touchStart(cell, { touches: [{ identifier: 1 }] });
+      rerender(view(true));
+      act(() => {
+        jest.advanceTimersByTime(600);
+      });
+      fireEvent.touchEnd(cell);
+      expect(place).not.toHaveBeenCalled();
+
+      rerender(view(false));
+      fireEvent.touchStart(cell, { touches: [{ identifier: 2 }] });
+      rerender(view(false));
+      act(() => {
+        jest.advanceTimersByTime(600);
+      });
+      fireEvent.touchEnd(cell);
+      expect(place).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it('cancels a live press before it can place a ring while watching a replay', () => {
     const { down, up, mode, press } = setup();
@@ -53,6 +88,21 @@ describe.each(['square8', 'hex8'] as const)('%s touch across a replay', (boardTy
       jest.advanceTimersByTime(600);
     });
     up();
+    expect(press).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a native touch menu from a replay after returning to play', () => {
+    const { cell, down, up, mode, press } = setup();
+    mode(false);
+    down();
+    mode(true);
+    up();
+    const menu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    Object.defineProperty(menu, 'pointerType', { value: 'touch' });
+    fireEvent(cell, menu);
+    expect(press).not.toHaveBeenCalled();
+
+    fireEvent.contextMenu(cell, { button: 2 });
     expect(press).toHaveBeenCalledTimes(1);
   });
 
