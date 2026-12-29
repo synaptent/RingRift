@@ -1,0 +1,78 @@
+"""Python gives a new game the same rules as TypeScript, on every board."""
+
+from __future__ import annotations
+
+import random
+import re
+from pathlib import Path
+
+import pytest
+
+from app.db.game_replay import _deserialize_state, _serialize_state
+from app.models import BoardType, GameStatus
+from app.rules.standard_rules import _STANDARD, rules_for_new_game
+from app.training.env import TrainingEnvConfig, make_env
+from app.training.initial_state import create_initial_state
+
+TYPESCRIPT = Path(__file__).parents[4] / "src/shared/engine/standardRules.ts"
+BOARDS = [(board, players) for board in BoardType for players in (2, 3, 4)]
+
+
+def test_rings_and_targets_are_those_of_typescript():
+    if not TYPESCRIPT.is_file():
+        pytest.skip("the TypeScript source isn't here")
+    rows = re.findall(r"(\w+): \{ rings: (\d+), targets: \[(\d+), (\d+), (\d+)\] \}", TYPESCRIPT.read_text())
+    assert {BoardType(board): (int(rings), tuple(map(int, targets))) for board, rings, *targets in rows} == _STANDARD
+
+
+def test_the_rules_are_written_as_typescript_writes_them():
+    two = {"swapRuleEnabled": False}
+    more = {"departureProtocol": "play-on-v1"}
+    points = {"ringsPerPlayer": 24, "scoring": "multiplier"}
+    keep = {"territoryClaim": "keep-a-stack"}
+    board = BoardType.SQUARE8
+    assert rules_for_new_game(board, 2) == {**two, **points, **keep, "pointsTarget": 48}
+    assert rules_for_new_game(board, 2, "sudden-death") == {**two, **points, "pointsTarget": 48}
+    assert rules_for_new_game(board, 4) == {**more, **points, **keep, "pointsTarget": 24}
+    assert rules_for_new_game(board, 2, "classic") == two
+    with pytest.raises(ValueError, match="rules must be"):
+        rules_for_new_game(board, 2, "new")
+
+
+@pytest.mark.parametrize("rules", ["standard", "sudden-death"])
+@pytest.mark.parametrize("board, players", BOARDS)
+def test_a_new_game_has_the_rules_and_keeps_them_when_saved(board, players, rules):
+    state = create_initial_state(board, players, rules=rules)
+    expected = rules_for_new_game(board, players, rules)
+    assert {key: state.rules_options[key] for key in expected} == expected
+    assert [player.rings_in_hand for player in state.players] == [expected["ringsPerPlayer"]] * players
+    assert _deserialize_state(_serialize_state(state)).rules_options == state.rules_options
+
+
+@pytest.mark.parametrize("board, players", BOARDS)
+def test_a_game_without_a_choice_stays_classic(board, players):
+    state = create_initial_state(board, players)
+    assert "scoring" not in (state.rules_options or {})
+    assert state == create_initial_state(board, players, rules="classic").model_copy(
+        update={"created_at": state.created_at, "last_move_at": state.last_move_at}
+    )
+
+
+def test_the_training_environment_plays_a_game_by_points():
+    env = make_env(TrainingEnvConfig(board_type=BoardType.SQUARE8, num_players=2, rules="standard"))
+    state = env.reset(seed=1)
+    assert state.rules_options["scoring"] == "multiplier"
+    choose = random.Random(1)
+    done = False
+    while not done:
+        state, _, done, info = env.step(choose.choice(env.legal_moves()))
+    assert state.game_status == GameStatus.COMPLETED
+    assert info["winner"] in (1, 2)
+
+
+def test_the_environment_leaves_time_for_the_rings_of_the_rules():
+    classic, standard = (
+        make_env(TrainingEnvConfig(board_type=BoardType.SQUARE8, num_players=2, rules=rules)).max_moves
+        for rules in ("classic", "standard")
+    )
+    assert standard > classic
