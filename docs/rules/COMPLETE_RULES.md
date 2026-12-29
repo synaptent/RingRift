@@ -299,7 +299,7 @@ The game's rich strategic depth, tension and drama emerge from the interplay bet
 | ------------------------ | ----------------------------------------------- | ----------------------------------------------- | ----------------------------------------------- | ----------------------------------------------- |
 | Board Size               | 361 spaces (19×19)                              | 64 spaces (8×8)                                 | 61 spaces (radius 4)                            | 469 spaces (13 per side)                        |
 | Rings per Player         | 72 rings                                        | 24 rings                                        | 24 rings                                        | 96 rings                                        |
-| Points that Win          | 120 (2p), 60 (3p), 48 (4p)                      | 48 (2p), 24 (3p), 24 (4p)                       | 56 (2p), 36 (3p), 30 (4p)                       | 336 (2p), 240 (3p), 168 (4p)                    |
+| Points that Win          | 120 (2p), 60 (3p), 48 (4p)                      | 48 (2p), 24 (3p), 24 (4p)                       | 60 (2p), 36 (3p), 30 (4p)                       | 336 (2p), 240 (3p), 168 (4p)                    |
 | Classic: Rings that Win  | 72 (2p), 96 (3p), 120 (4p)                      | 18 (2p), 24 (3p), 30 (4p)                       | 18 (2p), 24 (3p), 30 (4p)                       | 96 (2p), 128 (3p), 160 (4p)                     |
 | Movement Adjacency       | Moore (8-direction)                             | Moore (8-direction)                             | Hexagonal (6-direction)                         | Hexagonal (6-direction)                         |
 | Line Formation Adjacency | Moore (8-direction)                             | Moore (8-direction)                             | Hexagonal (6-direction)                         | Hexagonal (6-direction)                         |
@@ -1498,7 +1498,7 @@ RingRift offers three distinct paths to victory, with clear resolution mechanics
 | Board     | 2 players | 3 players | 4 players |
 | --------- | --------: | --------: | --------: |
 | 8×8       |        48 |        24 |        24 |
-| Hex8      |        56 |        36 |        30 |
+| Hex8      |        60 |        36 |        30 |
 | 19×19     |       120 |        60 |        48 |
 | Hexagonal |       336 |       240 |       168 |
 
@@ -2165,7 +2165,7 @@ A18:
 
 A19: Yes, RingRift can be played with 2, 3, or 4 players, though 3 players is the recommended count that best balances the game's social dynamics. When playing with different player counts:
 
-• 2 Players: The game retains most core mechanics but loses some of the alliance dynamics. Each player uses 72 rings in the 19×19 version and 24 rings in the 8×8/hex8 version. The points target is 120 for 19×19, 48 for 8×8 and 56 for hex8.
+• 2 Players: The game retains most core mechanics but loses some of the alliance dynamics. Each player uses 72 rings in the 19×19 version and 24 rings in the 8×8/hex8 version. The points target is 120 for 19×19, 48 for 8×8 and 60 for hex8.
 
 • 3 Players: This is the preferred player count, using 72 rings per player in the 19×19 version (18 in the 8×8/hex8 version). The points target is 96 for 19×19 and 30 for 8×8 and hex8.
 
@@ -2233,7 +2233,7 @@ Note that by definition, any stack you control must have at least one ring of yo
 | ------------------------ | ----------------------------------------------- | ----------------------------------------------- | ----------------------------------------------- | ----------------------------------------------- |
 | Board Size               | 361 spaces (19×19)                              | 64 spaces (8×8)                                 | 61 spaces (radius 4)                            | 469 spaces (13 per side)                        |
 | Rings per Player         | 72 rings                                        | 24 rings                                        | 24 rings                                        | 96 rings                                        |
-| Points that Win          | 120 (2p), 60 (3p), 48 (4p)                      | 48 (2p), 24 (3p), 24 (4p)                       | 56 (2p), 36 (3p), 30 (4p)                       | 336 (2p), 240 (3p), 168 (4p)                    |
+| Points that Win          | 120 (2p), 60 (3p), 48 (4p)                      | 48 (2p), 24 (3p), 24 (4p)                       | 60 (2p), 36 (3p), 30 (4p)                       | 336 (2p), 240 (3p), 168 (4p)                    |
 | Classic: Rings that Win  | 72 (2p), 96 (3p), 120 (4p)                      | 18 (2p), 24 (3p), 30 (4p)                       | 18 (2p), 24 (3p), 30 (4p)                       | 96 (2p), 128 (3p), 160 (4p)                     |
 | Movement Adjacency       | Moore (8-direction)                             | Moore (8-direction)                             | Hexagonal (6-direction)                         | Hexagonal (6-direction)                         |
 | Line Formation Adjacency | Moore (8-direction)                             | Moore (8-direction)                             | Hexagonal (6-direction)                         | Hexagonal (6-direction)                         |
