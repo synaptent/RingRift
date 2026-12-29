@@ -1,6 +1,5 @@
 import { expect, test } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
-import { ClientSandboxEngine } from '../../src/client/sandbox/ClientSandboxEngine';
 import { replayGameNotation, serializeGameNotation } from '../../src/shared/engine/gameNotation';
 import { getValidMoves } from '../../src/shared/engine/orchestration/turnOrchestrator';
 import { moveMatchKey } from '../../src/shared/engine/serviceMove';
@@ -10,6 +9,11 @@ test.describe.configure({ retries: 0 });
 
 // Same natural Hex8 win as the notation round-trip suite, not a declared result.
 async function recording() {
+  // The human sandbox schedules browser timers when a seat runs out of rings.
+  // Load it from the same Vite server as the app, inside Chromium.
+  const modulePath = '/sandbox/ClientSandboxEngine.ts';
+  const { ClientSandboxEngine }: typeof import('../../src/client/sandbox/ClientSandboxEngine') =
+    await import(modulePath);
   const game = new ClientSandboxEngine({
     config: { boardType: 'hex8', numPlayers: 2, playerKinds: ['human', 'human'] },
     interactionHandler: {
@@ -31,27 +35,28 @@ async function recording() {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
     await game.applyCanonicalMove(pool[seed % pool.length]);
   }
-  const final = game.getGameState();
-  expect(final.gameStatus).toBe('completed');
-  expect(final.winner).toBeDefined();
-  return serializeGameNotation({
-    boardType: 'hex8',
-    numPlayers: 2,
-    moves: final.moveHistory,
-    playerNames: { 1: 'Private Alice', 2: 'Private Bob' },
-    gameStatus: final.gameStatus,
-    ...(final.winner !== undefined && { winner: final.winner }),
-  });
+  const { moveHistory, gameStatus, winner } = game.getGameState();
+  return { moveHistory, gameStatus, winner };
 }
 
 for (const width of [375, 1280]) {
   test(`offline review request and reply at ${width}px`, async ({ page }, testInfo) => {
-    const file = await recording();
-    const { moves, states, finalState } = replayGameNotation(file);
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     await page.setViewportSize({ width, height: 812 });
     await goToSandbox(page);
+    const final = await page.evaluate(recording);
+    expect(final.gameStatus).toBe('completed');
+    expect(final.winner).toBeDefined();
+    const file = serializeGameNotation({
+      boardType: 'hex8',
+      numPlayers: 2,
+      moves: final.moveHistory,
+      playerNames: { 1: 'Private Alice', 2: 'Private Bob' },
+      gameStatus: final.gameStatus,
+      ...(final.winner !== undefined && { winner: final.winner }),
+    });
+    const { moves, states, finalState } = replayGameNotation(file);
     const button = (name: string) => page.getByRole('button', { name, exact: true });
     await button('Import notation (.rgn)').click();
     await page.getByLabel('RingRift Game Notation input').fill(file);
