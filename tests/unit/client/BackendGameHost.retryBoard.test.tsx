@@ -297,6 +297,74 @@ it('requires fresh resignation intent after retrying a stalled three-seat return
   expect(leave).toHaveBeenCalledWith(gameId, 'active', game.players[0].id);
 });
 
+it('only answers the reissued choice after a paused game resumes', () => {
+  const { socket, gameId, game } = openReturningGame();
+  const replies = jest.fn();
+  socket.on('player_choice_response', replies);
+  const choice: LineOrderChoice = {
+    id: 'lines',
+    gameId,
+    type: 'line_order',
+    playerNumber: 1,
+    prompt: 'Which line first?',
+    options: ['row', 'column'].map((lineId) => ({
+      lineId,
+      moveId: 'process-' + lineId,
+      markerPositions: [1, 2, 3].map((i) => (lineId === 'row' ? { x: i, y: 2 } : { x: 2, y: i })),
+    })),
+  };
+  for (const line of choice.options) {
+    for (const position of line.markerPositions) addMarker(game.board, position, 1);
+  }
+  const restore = (gameStatus: 'paused' | 'active', timeoutMs: number) => {
+    const gameState = {
+      ...game,
+      board: serializeBoardState(game.board),
+      gameStatus,
+      currentPlayer: 1,
+      currentPhase: 'line_processing',
+    };
+    socket.emit('game_state', {
+      type: 'game_update',
+      data: { gameId, gameState, validMoves: [] },
+      timestamp: new Date().toISOString(),
+    });
+    socket.emit('player_choice_required', { ...choice, timeoutMs });
+  };
+
+  act(() => restore('paused', 5000));
+  expect(screen.getByTestId('board-view')).toBeVisible();
+  expect(screen.queryAllByRole('option')).toHaveLength(0);
+  expect(replies).not.toHaveBeenCalled();
+
+  act(() => restore('active', 2000));
+  const [previous] = screen.getAllByRole('option');
+  if (!previous) throw new Error('Missing first line');
+  act(() => {
+    // A second pause can arrive before the old controls leave the screen.
+    restore('paused', 1500);
+    previous.click();
+  });
+  expect(replies).not.toHaveBeenCalled();
+  expect(screen.queryAllByRole('option')).toHaveLength(0);
+
+  act(() => restore('active', 1000));
+  const [, column] = screen.getAllByRole('option');
+  if (!column) throw new Error('Missing second line');
+  expect(column).toBeEnabled();
+  fireEvent.click(column);
+  expect(replies.mock.calls).toEqual([
+    [
+      {
+        choiceId: choice.id,
+        choiceType: choice.type,
+        playerNumber: 1,
+        selectedOption: choice.options[1],
+      },
+    ],
+  ]);
+});
+
 it('answers a refreshed line prompt only on the replacement socket after Retry', () => {
   const { gameId, socket } = openReturningGame();
   const oldReply = jest.fn();

@@ -465,6 +465,11 @@ export function GameProvider({
 
     const isCurrentGame = (id: string | undefined) => !!id && id === requestedGame.current?.gameId;
 
+    // Once joined, only an active board can receive a decision. Read the
+    // latest snapshot synchronously because socket events can share a render.
+    // Keep accepting early prompts on the initial join.
+    const acceptsDecision = () => !joinedRoom.current || activeBoard.current !== null;
+
     // Older result messages can omit the board ID. If the server supplies
     // both identities, they must agree before we touch the current room.
     const matchesRoom = (data: GameStateUpdateMessage['data'] | GameOverMessage['data']) =>
@@ -491,7 +496,9 @@ export function GameProvider({
         else if (['completed', 'finished', 'abandoned'].includes(board.gameStatus))
           presence.clear();
         setGameState(board);
-        setValidMoves(Array.isArray(data.validMoves) ? data.validMoves : null);
+        setValidMoves(
+          activeBoard.current && Array.isArray(data.validMoves) ? data.validMoves : null
+        );
         setIsConnecting(false);
         setError(null);
         setConnectionStatus('connected');
@@ -530,6 +537,7 @@ export function GameProvider({
         setDecisionAutoResolved(null);
       },
       onChoiceRequired: (choice: PlayerChoice) => {
+        if (!acceptsDecision()) return;
         if (!isCurrentGame(choice?.gameId)) return;
         const recipient =
           liveChoice.current?.choice.playerNumber ??
@@ -663,7 +671,7 @@ export function GameProvider({
         }
       },
       onDecisionPhaseTimeoutWarning: (payload) => {
-        if (!isCurrentGame(payload?.data?.gameId)) return;
+        if (!acceptsDecision() || !isCurrentGame(payload?.data?.gameId)) return;
         // Surface the latest timeout warning; BackendGameHost and other
         // consumers can use this for HUD banners and diagnostics logs.
         setDecisionPhaseTimeoutWarning(payload);
