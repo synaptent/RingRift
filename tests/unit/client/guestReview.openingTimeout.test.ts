@@ -168,6 +168,8 @@ describe('zero actions do not excuse an inconsistent result', () => {
     { turnProtocol: 'explicit-v2' as const },
     { scoring: 'multiplier' as const },
     { territoryClaim: 'keep-a-stack' as const },
+    { landTarget: 'alone' as const },
+    { claimStacks: 'one-player' as const },
     { territoryRules: 'land-target' as const },
     { realMoves: 'played' as const },
     { leaveRing: 'either' as const },

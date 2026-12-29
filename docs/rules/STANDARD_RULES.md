@@ -40,7 +40,9 @@ the server writes the options; single options from a client are refused.
 | `pointsTarget: 48`               | Points that win                                                                                                              | 36                                    |
 | `territoryClaim: 'keep-a-stack'` | A claim must leave you a stack after paying                                                                                  | One stack outside is enough           |
 | `ringsPerPlayer: 24`             | Rings at the start                                                                                                           | The classic number                    |
-| `territoryRules: 'land-target'`  | [Land target and claims](#decided-not-yet-in-the-game-three-and-four-players) for 3 and 4 players                            | The rules of today                    |
+| `landTarget: 'alone'`            | [Land target](#decided-not-yet-in-the-game-three-and-four-players) for 3 and 4 players                                       | More land than all others together    |
+| `claimStacks: 'one-player'`      | [Stricter claims](#decided-not-yet-in-the-game-three-and-four-players) for 3 and 4 players                                   | The rule of today                     |
+| `territoryRules: 'land-target'`  | Older name for the two options above together                                                                                |                                       |
 | `realMoves: 'played'`            | [A lost single ring](#decided-not-yet-in-the-game-a-lost-single-ring) is no real move, and a round without one ends the game | Rounds count the moves you could make |
 | `leaveRing: 'either'`            | [A stack may leave a ring](#an-option-leaving-a-ring-behind) instead of a marker                                             | Every step leaves a marker            |
 | `boardEdges: 'joined'`           | Left joins right and top joins bottom                                                                                        | Edges end the board                   |
@@ -209,8 +211,9 @@ between two players, 30% ended in other ways than territory or points without th
 ## Decided, not yet in the game: three and four players
 
 The project owner made these two rules official on 29 December 2026, for every board, to stay unless test games speak
-against them (RR-CANON-R064 and R147). Both engines know them as one option, `rulesOptions.territoryRules: 'land-target'`,
-which no new game gets yet. "Classic" keeps the earlier rules.
+against them (RR-CANON-R064 and R147). Each has its own option, so that either can be played without the other:
+`rulesOptions.landTarget: 'alone'` and `rulesOptions.claimStacks: 'one-player'`. No new game gets them yet. "Classic" keeps
+the earlier rules. Games saved with the older `territoryRules: 'land-target'` keep both rules.
 
 1. **Land target:** you win when you own **more than 2 / (players + 2) of the board**: 1/2 with two players, 2/5 with three,
    1/3 with four. You no longer need more than all others together.
@@ -220,7 +223,8 @@ which no new game gets yet. "Classic" keeps the earlier rules.
 **With two players both change nothing.** In 264 pairs of computer games (`square8` to 48 and `hex8` to 60) every game
 was the same with and without them.
 
-These points targets go with the two rules. They are provisional and may be used only together with them:
+These points targets go with the two rules. They are provisional and were **tested only with both rules on**. A game with one
+of the rules gets the same number of points, but nobody has tested how such games end:
 
 | Board       |  Rings | Spaces, 2 / 3 / 4 players | Points, 3 / 4 players | Endings with 3 players | Endings with 4 players |
 | ----------- | -----: | ------------------------- | --------------------- | ---------------------- | ---------------------- |
@@ -233,7 +237,7 @@ Endings are territory / points / other in percent, 264 games each, from several 
 counted more, together with the rule for a lost single ring. (1) About 120
 games so far; with four players territory is just below the aim of 30%. (2) With three and four players only. Two players
 keep 24 rings and 60 points. (3) The endings with four players are those of a target of 24. The project owner chose 27.
-Only the numbers of `square8` are in `standardRules.ts`; with the option the other boards still play to their present targets.
+Only the numbers of `square8` are in `standardRules.ts`; with the options the other boards still play to their present targets.
 
 **Not settled:** on `hex8` no tested target with 24 rings fits three or four players, so it needs 18 rings; other endings
 then come close to the limit of 20%. The large hexagon has too few games. All these games come from one test program.

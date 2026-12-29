@@ -265,10 +265,14 @@ export interface RulesOptions {
    * it, so one is left after paying. A claim in a recovery turn is not limited.
    */
   territoryClaim?: 'keep-a-stack';
+  /** 'alone' (RR-CANON-R064, off by default): more than 2 / (players + 2) of the board wins alone. */
+  landTarget?: 'alone';
   /**
-   * 'land-target' (RR-CANON-R064 and R147, off by default): more than 2 / (players + 2) of the
-   * board wins alone, and only a region with at most one player's stacks can be claimed.
+   * 'one-player' (RR-CANON-R147, off by default): only a region with at most one player's stacks
+   * can be claimed.
    */
+  claimStacks?: 'one-player';
+  /** The older name for `landTarget` and `claimStacks` together. Games that have it keep both. */
   territoryRules?: 'land-target';
   /**
    * 'played' (RR-CANON-R174, off by default): rounds are counted by the real moves players made,
@@ -962,7 +966,7 @@ export interface GameState {
    * Victory requires BOTH:
    *   1. Territory >= floor(totalSpaces / numPlayers) + 1 (this field)
    *   2. Territory > sum of all opponent territories
-   * With `rulesOptions.territoryRules` it is the land target of RR-CANON-R064, which needs only 1.
+   * With `rulesOptions.landTarget` it is the land target of RR-CANON-R064, which needs only 1.
    * Optional for backward compatibility with old game states.
    */
   territoryVictoryMinimum?: number;

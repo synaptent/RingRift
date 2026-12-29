@@ -17,7 +17,11 @@ import {
 import { replayGameNotation, serializeGameNotation } from '../../src/shared/engine/gameNotation';
 import { createInitialGameState } from '../../src/shared/engine/initialState';
 import { getValidMoves } from '../../src/shared/engine/orchestration/turnOrchestrator';
-import { hasTrialRules, rulesForNewGame } from '../../src/shared/engine/standardRules';
+import {
+  hasTrialRules,
+  rulesForNewGame,
+  type RulesChoice,
+} from '../../src/shared/engine/standardRules';
 import {
   BOARD_CONFIGS,
   type BoardType,
@@ -27,7 +31,10 @@ import {
 } from '../../src/shared/types/game';
 
 const BOARDS: BoardType[] = ['square8', 'hex8', 'square19', 'hexagonal'];
-const LAND: RulesOptions = { territoryRules: 'land-target' };
+const LAND: RulesOptions = { landTarget: 'alone' };
+const CLAIMS: RulesOptions = { claimStacks: 'one-player' };
+/** The older name for both rules together, as saved games may have it. */
+const OLD: RulesOptions = { territoryRules: 'land-target' };
 const at = (x: number, y: number) => `${x},${y}`;
 
 function start(board: BoardType, count: number, rules?: RulesOptions): GameState {
@@ -144,31 +151,31 @@ describe('claims with three or four players', () => {
 
   it('need a region with stacks of one player at most', () => {
     for (const count of [3, 4]) {
-      expect(claims([], LAND, count)).toBe(claims([], undefined, count));
-      expect(claims([[2]], LAND, count)).toBe(1);
-      expect(claims([[2], [2, 2]], LAND, count)).toBe(1);
+      expect(claims([], CLAIMS, count)).toBe(claims([], undefined, count));
+      expect(claims([[2]], CLAIMS, count)).toBe(1);
+      expect(claims([[2], [2, 2]], CLAIMS, count)).toBe(1);
       expect(claims([[2], [3]], undefined, count)).toBe(1);
-      expect(claims([[2], [3]], LAND, count)).toBe(0);
+      expect(claims([[2], [3]], CLAIMS, count)).toBe(0);
       expect(claims([[2], [1]], undefined, count)).toBe(1);
-      expect(claims([[2], [1]], LAND, count)).toBe(0);
+      expect(claims([[2], [1]], CLAIMS, count)).toBe(0);
     }
   });
 
   it('count who controls a stack, not the rings buried in it', () => {
-    expect(claims([[2, 3, 1], [2]], LAND)).toBe(1);
+    expect(claims([[2, 3, 1], [2]], CLAIMS)).toBe(1);
     expect(
       claims(
         [
           [2, 3],
           [3, 2],
         ],
-        LAND
+        CLAIMS
       )
     ).toBe(0);
   });
 
   it('follow the same rule after a recovery slide', () => {
-    const { board, ...rest } = start('square8', 3, LAND);
+    const { board, ...rest } = start('square8', 3, CLAIMS);
     const state = { ...rest, board };
     addStack(state, 0, 0, 2);
     addStack(state, 0, 1, 3);
@@ -190,9 +197,23 @@ describe('claims with three or four players', () => {
     expect(can(claimLimits(state))).toBe(true);
   });
 
+  it.each([
+    [{}, false, false],
+    [LAND, true, false],
+    [CLAIMS, false, true],
+    [{ ...LAND, ...CLAIMS }, true, true],
+    [OLD, true, true],
+  ])('and the land target are separate rules: %j', (rules, land, limited) => {
+    for (const count of [3, 4]) {
+      const spaces = [26, 20, 10, 0].slice(0, count);
+      expect(checkScoreThreshold(withLand(spaces, rules))?.winner).toBe(land ? 1 : undefined);
+      expect(claims([[2], [3]], rules, count)).toBe(limited ? 0 : 1);
+    }
+  });
+
   it('are limited only in a game with the option', () => {
-    expect(claimLimits({ rulesOptions: LAND })).toEqual({ oneOwner: true });
-    expect(claimLimits({ rulesOptions: { ...LAND, territoryClaim: 'keep-a-stack' } })).toEqual({
+    expect(claimLimits({ rulesOptions: CLAIMS })).toEqual({ oneOwner: true });
+    expect(claimLimits({ rulesOptions: { ...CLAIMS, territoryClaim: 'keep-a-stack' } })).toEqual({
       keepsStack: true,
       oneOwner: true,
     });
@@ -205,12 +226,20 @@ describe('a new game', () => {
     for (const board of BOARDS) {
       for (const count of [2, 3, 4]) {
         const usual = rulesForNewGame(board, count);
-        const land = rulesForNewGame(board, count, { landTarget: true });
-        expect(usual).not.toHaveProperty('territoryRules');
         expect(hasTrialRules(usual)).toBe(false);
-        expect(hasTrialRules(land)).toBe(count > 2);
         const target = board !== 'square8' ? usual.pointsTarget : { 2: 48, 3: 30, 4: 27 }[count];
-        expect(land).toEqual({ ...usual, ...(count > 2 && LAND), pointsTarget: target });
+        for (const [choice, written] of [
+          [{ landTarget: true }, LAND],
+          [{ claimStacks: true }, CLAIMS],
+          [
+            { landTarget: true, claimStacks: true },
+            { ...LAND, ...CLAIMS },
+          ],
+        ]) {
+          const rules = rulesForNewGame(board, count, choice as RulesChoice);
+          expect(hasTrialRules(rules)).toBe(count > 2);
+          expect(rules).toEqual({ ...usual, ...(count > 2 && written), pointsTarget: target });
+        }
       }
     }
     expect(rulesForNewGame('square8', 3, { classic: true, landTarget: true })).toEqual(
@@ -218,28 +247,36 @@ describe('a new game', () => {
     );
   });
 
-  it('keeps them in its notation and when it is saved', () => {
-    const rulesOptions = rulesForNewGame('square8', 4, { landTarget: true });
+  it.each([
+    [LAND, ['[LandTarget "alone"]'], 22],
+    [CLAIMS, ['[ClaimStacks "one-player"]'], 17],
+    [{ ...LAND, ...CLAIMS }, ['[LandTarget "alone"]', '[ClaimStacks "one-player"]'], 22],
+    [OLD, ['[TerritoryRules "land-target"]'], 22],
+  ])('keeps %j in its notation and when it is saved', (land, lines, spaces) => {
+    const rulesOptions = { ...rulesForNewGame('square8', 4), ...land };
     const text = serializeGameNotation({
       boardType: 'square8',
       numPlayers: 4,
       moves: [],
       rulesOptions,
     });
-    expect(text).toContain('[TerritoryRules "land-target"]');
+    expect(text.match(/\[(LandTarget|ClaimStacks|TerritoryRules) .*/g)).toEqual(lines);
     const { finalState } = replayGameNotation(text);
     expect(finalState.rulesOptions).toEqual(rulesOptions);
-    expect(finalState.territoryVictoryMinimum).toBe(22);
-    expect(() => replayGameNotation(text.replace('"land-target"', '"other"'))).toThrow(
-      /TerritoryRules/
-    );
+    expect(finalState.territoryVictoryMinimum).toBe(spaces);
+    for (const line of lines) {
+      const [name] = line.slice(1).split(' ');
+      expect(() => replayGameNotation(text.replace(line, `[${name} "other"]`))).toThrow(name);
+    }
 
     const saved = JSON.parse(JSON.stringify(serializeGameState(start('square8', 4, rulesOptions))));
     expect(ZodSerializedGameStateSchema.safeParse(saved).success).toBe(true);
     const loaded = deserializeGameState(saved);
     expect(loaded.rulesOptions).toEqual(rulesOptions);
-    expect(loaded.territoryVictoryMinimum).toBe(22);
-    saved.rulesOptions.territoryRules = 'other';
-    expect(ZodSerializedGameStateSchema.safeParse(saved).success).toBe(false);
+    expect(loaded.territoryVictoryMinimum).toBe(spaces);
+    for (const name of Object.keys(land)) {
+      const other = { ...saved, rulesOptions: { ...saved.rulesOptions, [name]: 'other' } };
+      expect(ZodSerializedGameStateSchema.safeParse(other).success).toBe(false);
+    }
   });
 });
