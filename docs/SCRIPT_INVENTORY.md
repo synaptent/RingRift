@@ -609,7 +609,6 @@ Operational note:
 | `ai-service/scripts/register_composite_models.py`             | training   | y   | 2026-01-23    |  312 |
 | `ai-service/scripts/regression_test_pipeline.py`              | training   | y   | 2026-04-05    | 1272 |
 | `ai-service/scripts/replay_infer_termination.py`              | training   | y   | 2026-01-12    |  451 |
-| `ai-service/scripts/run_canonical_diverse_selfplay.py`        | training   | y   | 2025-12-26    |  319 |
 | `ai-service/scripts/run_canonical_guards.py`                  | training   | y   | 2025-12-26    |  279 |
 | `ai-service/scripts/run_cmaes_optimization.py`                | training   | y   | 2026-04-02    | 2916 |
 | `ai-service/scripts/run_crossboard_tier_gating.py`            | training   | y   | 2025-12-20    |  265 |
