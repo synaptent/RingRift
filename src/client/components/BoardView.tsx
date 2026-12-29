@@ -865,8 +865,12 @@ export const BoardView: React.FC<BoardViewProps> = ({
   const travellingKey = travelling ? positionToString(pendingAnimation.to) : undefined;
 
   const pendingAnimationId = pendingAnimation?.id;
+  // A frame and the late timer can both report arrival before React
+  // commits it. The settled trace can also survive a parent refresh.
+  const reportedArrival = useRef<string | null>(null);
   const finishAnimation = useCallback(() => {
-    if (pendingAnimationId === undefined) return;
+    if (pendingAnimationId === undefined || reportedArrival.current === pendingAnimationId) return;
+    reportedArrival.current = pendingAnimationId;
     setArrivedAnimationId(pendingAnimationId);
     setDropped(null);
     onAnimationComplete?.();
@@ -1184,6 +1188,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
               <g
                 data-piece="marker"
                 data-player={marker}
+                opacity={travellingKey === key && pendingAnimation?.asMarker ? 0 : undefined}
                 {...(claimDelays?.has(key) && {
                   className: 'claimed-marker',
                   style: { animationDelay: `${claimDelays.get(key)}ms` },
@@ -1202,7 +1207,13 @@ export const BoardView: React.FC<BoardViewProps> = ({
                 className={`${getAnimationClass(key) ?? ''} ${
                   isEliminationTarget ? 'decision-elimination-stack-pulse' : ''
                 }`.trim()}
-                opacity={travellingKey === key ? 0 : draggedKey === key ? 0.3 : undefined}
+                opacity={
+                  travellingKey === key && !pendingAnimation?.asMarker
+                    ? 0
+                    : draggedKey === key
+                      ? 0.3
+                      : undefined
+                }
               >
                 <StackArt rings={rings} mode={colorVisionMode} />
               </g>

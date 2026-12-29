@@ -69,8 +69,10 @@ it.each(['object', 'json'])('shows payments across a swap (%s)', async (encoding
       };
     }),
   });
+  const animate = jest.fn();
   render(
     <ReplayPanel
+      onAnimationChange={animate}
       onStateChange={jest.fn()}
       onReplayModeChange={jest.fn()}
       onForkFromPosition={jest.fn()}
@@ -92,7 +94,22 @@ it.each(['object', 'json'])('shows payments across a swap (%s)', async (encoding
     fireEvent.click(row);
     expect(row).toHaveAttribute('aria-current', 'true');
     expect(screen.getByText(description)).toBeVisible();
+    const move = hosted.moves[step - 1];
+    if (move.type === 'recovery_slide') {
+      expect(animate).toHaveBeenLastCalledWith(
+        expect.objectContaining({ asMarker: true, playerNumber: 2, from: move.from, to: move.to })
+      );
+    }
   }
+  // The pass retains the marker's path without sending it across the board again.
+  fireEvent.click(screen.getByTitle(/^Move 138:/));
+  expect(animate).toHaveBeenLastCalledWith(
+    expect.objectContaining({ asMarker: true, settled: true, to: hosted.moves[136].to })
+  );
+  fireEvent.click(screen.getByTitle(/^Move 2:/));
+  const slide = animate.mock.calls.at(-1)?.[0];
+  expect(slide).toMatchObject({ type: 'move', playerNumber: 1 });
+  expect(slide.asMarker).toBeFalsy();
   fireEvent.click(screen.getByTitle(/^Move 1:/));
   expect(screen.queryByText(/P2 slid a marker/)).not.toBeInTheDocument();
   expect(screen.getByText('f3')).toBeVisible();

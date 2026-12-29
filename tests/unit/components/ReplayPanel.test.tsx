@@ -74,6 +74,7 @@ jest.mock('../../../src/client/services/ReplayService', () => ({
 // GameState shape, only that callbacks are invoked, so we stub this as well.
 jest.mock('../../../src/shared/engine/replayHelpers', () => ({
   reconstructStateAtMove: (...args: any[]) => mockReconstructStateAtMove(...args),
+  reconstructStateAtMoveWithOptions: (...args: unknown[]) => mockReconstructStateAtMove(...args),
 }));
 
 // Mock MoveHistory component - keep the contract (moves + onMoveClick) but
