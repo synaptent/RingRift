@@ -98,12 +98,14 @@ function recoveryLine(
   return { cells, names };
 }
 
+type ChoiceFormat = 'sentence' | 'second-person' | 'compact';
+
 // Resolve costs once for the compact move list, game log and review.
 // The caller supplies the player's name or seat at that step.
 export function describeRecordedPayment(
   move: PaymentMove,
   notationOptions?: MoveNotationOptions,
-  format: 'sentence' | 'compact' = 'sentence'
+  format: ChoiceFormat = 'sentence'
 ): string | null {
   switch (move.type) {
     case 'eliminate_rings_from_stack':
@@ -119,7 +121,8 @@ export function describeRecordedPayment(
         return rings ? `${stack} · Forced loss of ${rings}` : `${stack} · Forced cap loss`;
       }
       if (context === 'forced') {
-        return `was blocked and had to remove ${rings || 'a cap'}${where}`;
+        const verb = format === 'second-person' ? 'were' : 'was';
+        return `${verb} blocked and had to remove ${rings || 'a cap'}${where}`;
       }
       const reason =
         context === 'line'
@@ -340,7 +343,7 @@ export function reviewStepHighlights(
 export function describeRecordedChoice(
   move: Move,
   options?: MoveNotationOptions,
-  format: 'sentence' | 'compact' = 'sentence'
+  format: ChoiceFormat = 'sentence'
 ): string | null {
   if (move.type === 'choose_territory_option')
     return format === 'compact'
