@@ -28,6 +28,7 @@ import { sameReviewPosition, type GameReviewLoader } from '../services/gameRevie
 import { msToDisplaySeconds } from '../utils/countdown';
 import { GameReviewDialog } from './GameReviewDialog';
 import { Dialog } from './ui/Dialog';
+import { useRematchFocus } from '../hooks/useRematchFocus';
 import { Button } from './ui/Button';
 import { StatusBanner } from './ui/StatusBanner';
 import type { RematchRequestPayload } from '../../shared/types/websocket';
@@ -360,9 +361,11 @@ function useCountdown(deadline: number): number {
 export function RematchNotice({
   offer,
   onReview,
+  buttonRef,
 }: {
   offer: RematchRequestPayload;
   onReview: () => void;
+  buttonRef?: React.RefCallback<HTMLButtonElement>;
 }) {
   const deadline = Date.parse(offer.expiresAt);
   const seconds = useCountdown(deadline);
@@ -375,6 +378,7 @@ export function RematchNotice({
     <StatusBanner
       actions={
         <Button
+          ref={buttonRef}
           type="button"
           size="sm"
           className="min-h-11 aria-disabled:cursor-not-allowed"
@@ -406,6 +410,7 @@ export function RematchNotice({
 }
 
 function RematchSection({
+  trackRematch,
   rematchStatus,
   onCancelRematchCheck,
   onRematch,
@@ -413,6 +418,7 @@ function RematchSection({
   onAcceptRematch,
   onDeclineRematch,
 }: {
+  trackRematch: React.RefCallback<HTMLElement>;
   rematchStatus?: RematchStatus | undefined;
   onRematch?: (() => void) | undefined;
   onCancelRematchCheck?: (() => void) | undefined;
@@ -478,6 +484,7 @@ function RematchSection({
     <Button
       type="button"
       size="lg"
+      ref={trackRematch}
       fullWidth
       onKeyDown={preventHeldEnter}
       onClick={onRequestRematch}
@@ -510,7 +517,7 @@ function RematchSection({
       <div className="space-y-2">
         <p role="status">{rematchStatus.requesterUsername || 'Your opponent'} wants a rematch.</p>
         {/* A press begun on the previous offer must not answer this one. */}
-        <div key={requestId} className="grid grid-cols-2 gap-3">
+        <div key={requestId} ref={trackRematch} className="grid grid-cols-2 gap-3">
           <Button
             type="button"
             size="lg"
@@ -714,7 +721,7 @@ export function VictoryModal({
       });
   };
   const backToResult = useCallback(() => setReview(null), []);
-  const titleRef = useRef<HTMLHeadingElement>(null);
+  const { titleRef, trackRematch } = useRematchFocus();
 
   // Losing the recording or result closes the review. If it returns after a
   // resync, wait for another click instead of reopening the previous snapshot.
@@ -1044,6 +1051,7 @@ export function VictoryModal({
             {availableRematch && (
               <Button
                 key={availableRematch.gameId}
+                ref={trackRematch}
                 type="button"
                 size="lg"
                 onClick={availableRematch.open}
@@ -1053,6 +1061,7 @@ export function VictoryModal({
             )}
             {(onRematch || onRequestRematch) && (
               <RematchSection
+                trackRematch={trackRematch}
                 rematchStatus={rematchStatus}
                 onRematch={onRematch}
                 onCancelRematchCheck={onCancelRematchCheck}
