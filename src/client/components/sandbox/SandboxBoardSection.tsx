@@ -1,9 +1,10 @@
 import React from 'react';
+import { reviewStepHighlights } from '../../adapters/decisionHistory';
 import { BoardView, type MoveAnimationData } from '../BoardView';
 import type { BoardClaim, BoardDeparture } from '../../utils/boardPlayback';
 import type { PathStep } from '../board/geometry';
 import type { StackDrag } from '../board/useStackDrag';
-import type { BoardState, Position } from '../../../shared/types/game';
+import type { Move, BoardState, Position } from '../../../shared/types/game';
 import type {
   BoardViewModel,
   BoardDecisionHighlightsViewModel,
@@ -21,6 +22,8 @@ export interface SandboxBoardSectionProps {
   isViewingHistory?: boolean;
   pendingAnimation: MoveAnimationData | null;
   replayAnimation: MoveAnimationData | null;
+  /** The recorded action stays selected after the board clears the animation. */
+  replayMove?: Move | undefined;
   /** What the live game shows happening besides a move. */
   claim?: BoardClaim | undefined;
   leaving?: BoardDeparture | undefined;
@@ -58,6 +61,7 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
   isViewingHistory = false,
   pendingAnimation,
   replayAnimation,
+  replayMove,
   claim,
   leaving,
   chainCapturePath,
@@ -78,6 +82,23 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
   const mode = isViewingHistory ? 'history' : isInReplayMode ? 'replay' : 'live';
   const live = mode === 'live';
   const animation = live ? pendingAnimation : isViewingHistory ? null : replayAnimation;
+  // The movement trace alone doesn't show a jumped cell, the stack that
+  // paid for recovery, or which part of a line was scored.
+  const recorded =
+    !live &&
+    // History has no animated trace, even on an ordinary move.
+    ((isViewingHistory &&
+      (replayMove?.type === 'move_stack' || replayMove?.type === 'place_ring')) ||
+      replayMove?.type === 'process_line' ||
+      replayMove?.type === 'choose_line_option' ||
+      replayMove?.type === 'choose_territory_option' ||
+      replayMove?.type === 'overtaking_capture' ||
+      replayMove?.type === 'continue_capture_segment' ||
+      replayMove?.type === 'recovery_slide' ||
+      replayMove?.type === 'eliminate_rings_from_stack' ||
+      replayMove?.type === 'forced_elimination')
+      ? reviewStepHighlights(replayMove, boardState.type)
+      : undefined;
   return (
     <div className="flex min-w-0 justify-center overflow-clip">
       <BoardView
@@ -89,6 +110,7 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
         {...(live && { viewModel: boardViewModel })}
         {...(live && chainCapturePath && { chainCapturePath })}
         {...(live && decisionHighlights && { decisionHighlights })}
+        {...(recorded && { decisionHighlights: recorded })}
         selectedPosition={live ? selectedPosition : undefined}
         validTargets={live ? validTargets : []}
         onCellClick={live ? onCellClick : undefined}

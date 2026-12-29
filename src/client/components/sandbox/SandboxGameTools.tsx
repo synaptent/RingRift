@@ -208,6 +208,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
   const showSync = syncAvailable && (pendingLocalGames > 0 || syncState?.status === 'error');
   const retryHelpId = React.useId();
   const pausePlayback = React.useRef<(() => void) | null>(null);
+  const historyRegion = React.useRef<HTMLDivElement>(null);
   const syncFailed = showSync && syncState?.status === 'error';
   const retryAt = syncFailed ? syncState.nextRetryAt : null;
   const [now, setNow] = React.useState(Date.now);
@@ -351,7 +352,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
       </MoreSection>
 
       {!isInReplayMode && gameState && (
-        <div className="grid gap-3">
+        <div ref={historyRegion} className="grid gap-3">
           {gameState.moveHistory.length > 0 && (
             <HistoryPlaybackPanel
               totalMoves={gameState.moveHistory.length}
@@ -367,6 +368,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
               onEnterHistoryView={onEnterHistoryView}
               hasSnapshots={hasHistorySnapshots}
               pauseRef={pausePlayback}
+              historyRegionRef={historyRegion}
             />
           )}
           <MoveHistory
@@ -375,13 +377,15 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
             currentMoveIndex={
               isViewingHistory ? historyViewIndex - 1 : gameState.moveHistory.length - 1
             }
-            onMoveClick={(index) => {
-              if (hasHistorySnapshots) {
-                pausePlayback.current?.();
-                onEnterHistoryView();
-                onHistoryIndexChange(index + 1);
-              }
-            }}
+            onMoveClick={
+              hasHistorySnapshots
+                ? (index) => {
+                    pausePlayback.current?.();
+                    onEnterHistoryView();
+                    onHistoryIndexChange(index + 1);
+                  }
+                : undefined
+            }
             notationOptions={notationOptions}
           />
           <GameEventLog viewModel={eventLogViewModel} />

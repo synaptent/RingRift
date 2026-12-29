@@ -386,7 +386,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
   // Precompute a lookup map for decision highlights when provided. When
   // multiple highlights target the same cell, primary intensity wins.
   const highlightByKey = useMemo(() => {
-    type HighlightMeta = { intensity: 'primary' | 'secondary'; groupIds?: string[] };
+    type HighlightMeta = {
+      intensity: 'primary' | 'secondary';
+      groupIds?: string[];
+      reviewLabel?: string | undefined;
+    };
 
     const map = new Map<string, HighlightMeta>();
     if (effectiveDecisionHighlights) {
@@ -395,6 +399,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
         if (!existing) {
           const next: HighlightMeta = {
             intensity: h.intensity,
+            reviewLabel: h.reviewLabel,
           };
           if (h.groupId) {
             next.groupIds = [h.groupId];
@@ -403,8 +408,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
           continue;
         }
 
-        const nextIntensity =
-          existing.intensity === 'primary' || h.intensity === 'primary' ? 'primary' : 'secondary';
+        const preferred = existing.intensity === 'primary' ? existing : h;
 
         const nextGroupIds = existing.groupIds ? [...existing.groupIds] : [];
         if (h.groupId && !nextGroupIds.includes(h.groupId)) {
@@ -412,7 +416,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
         }
 
         const next: HighlightMeta = {
-          intensity: nextIntensity,
+          intensity: preferred.intensity,
+          reviewLabel: preferred.reviewLabel,
         };
         if (nextGroupIds.length > 0) {
           next.groupIds = nextGroupIds;
@@ -579,14 +584,6 @@ export const BoardView: React.FC<BoardViewProps> = ({
     [focusedPosition, findNeighbor, allPositions]
   );
 
-  // Clear selection handler
-  const clearSelection = useCallback(() => {
-    // Escape clears the selection while keyboard focus stays on the same cell.
-    onClearSelection?.();
-    // Announce to screen readers
-    setAnnouncement('Selection cleared');
-  }, [onClearSelection]);
-
   // Handle keyboard navigation
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -651,8 +648,12 @@ export const BoardView: React.FC<BoardViewProps> = ({
           }
           break;
         case 'Escape':
+          // A review has no selection to cancel. Leave Escape to its dialog.
+          if (!onClearSelection || isSpectator) return;
           e.preventDefault();
-          clearSelection();
+          if (e.repeat) return;
+          onClearSelection();
+          setAnnouncement('Selection cleared');
           break;
         case 'Home': {
           e.preventDefault();
@@ -700,7 +701,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
       isSpectator,
       board.stacks,
       moveFocus,
-      clearSelection,
+      onClearSelection,
       allPositions,
       onShowKeyboardHelp,
     ]
@@ -1055,6 +1056,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
           ? `Territory of player ${owner}`
           : 'Empty cell';
     const notes: string[] = [];
+    if (highlight?.reviewLabel) notes.push(highlight.reviewLabel);
     if (isCaptureLanding) notes.push('Capture landing, valid move target');
     else if (isCaptureTarget) notes.push('Capture target stack');
     if (isEliminationTarget) notes.push('Ring elimination candidate');
@@ -1232,6 +1234,15 @@ export const BoardView: React.FC<BoardViewProps> = ({
     );
   };
 
+  const keyboardHelp = [
+    'Use arrow keys to navigate',
+    !isSpectator && onCellClick && 'Enter or Space to select',
+    !isSpectator && onClearSelection && 'Escape to clear selection',
+    'Home or End to jump',
+    onShowKeyboardHelp && 'question mark for board controls and shortcuts',
+  ]
+    .filter(Boolean)
+    .join(', ');
   const boardAriaName =
     effectiveBoardType === 'square8'
       ? '8x8'
@@ -1280,7 +1291,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
       tabIndex={0}
       onKeyDown={handleKeyDown}
       role="region"
-      aria-label={`${boardAriaName} game board.${joined ? ' Its edges are joined: left to right and top to bottom.' : ''} Use arrow keys to navigate, Enter or Space to select, Escape to clear selection, Home or End to jump, question mark for board controls and shortcuts`}
+      aria-label={`${boardAriaName} game board.${joined ? ' Its edges are joined: left to right and top to bottom.' : ''} ${keyboardHelp}`}
     >
       {!boardSize || boardSize < 1 ? (
         <BoardError />

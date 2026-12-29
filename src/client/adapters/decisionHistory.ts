@@ -267,19 +267,29 @@ export function reviewStepHighlights(
   const options = { boardType };
   const highlights: BoardDecisionHighlightsViewModel['highlights'] = [];
   let selected: Position[] | undefined;
+  let selectedLabel = 'Move ended here';
   switch (move.type) {
     case 'process_line':
     case 'choose_line_option':
       selected = lineSelection(move, options)?.cells;
+      selectedLabel = 'Selected line';
       break;
     case 'choose_territory_option':
       selected = areaSelection(move, options)?.spaces;
+      selectedLabel = 'Selected area';
       break;
     default: {
       const from = historyCell(move.from, options);
       const to = historyCell(move.to, options);
       if (move.from && from)
-        highlights.push({ positionKey: positionToString(move.from), intensity: 'secondary' });
+        highlights.push({
+          positionKey: positionToString(move.from),
+          intensity: 'secondary',
+          reviewLabel: move.type === 'recovery_slide' ? 'Marker started here' : 'Move started here',
+        });
+      if (move.type === 'place_ring') selectedLabel = 'Ring placement';
+      if (move.type === 'forced_elimination') selectedLabel = 'Forced ring removal';
+      if (move.type === 'eliminate_rings_from_stack') selectedLabel = 'Ring payment';
       // A jump can remove the last ring. Use its recorded target even
       // when the post-move board has no stack left there.
       if (move.type === 'overtaking_capture' || move.type === 'continue_capture_segment') {
@@ -288,29 +298,42 @@ export function reviewStepHighlights(
           highlights.push({
             positionKey: positionToString(move.captureTarget),
             intensity: 'secondary',
+            reviewLabel: 'Jumped over this cell',
           });
       }
       if (move.type === 'recovery_slide') {
         const line = recoveryLine(move, to, options);
         selected = line?.cells;
+        selectedLabel = line
+          ? 'Selected line'
+          : move.recoveryMode === 'stack_strike'
+            ? 'Stack struck here'
+            : 'Marker moved here';
         // A strike can be paid from the struck stack itself. Keep its
         // primary mark and add only a distinct, recorded payment.
         const payer = recoveryPayer(move, options);
-        if (
-          payer &&
-          from &&
-          to &&
-          payer.name !== from &&
-          payer.name !== to &&
-          !line?.names.includes(payer.name)
-        )
-          highlights.push({ positionKey: payer.key, intensity: 'secondary' });
+        if (payer && from && to && payer.name !== from) {
+          const payment = 'Buried ring taken here';
+          if (payer.name === to && move.recoveryMode === 'stack_strike') {
+            selectedLabel += '. ' + payment;
+          } else if (payer.name !== to && !line?.names.includes(payer.name)) {
+            highlights.push({
+              positionKey: payer.key,
+              intensity: 'secondary',
+              reviewLabel: payment,
+            });
+          }
+        }
       }
       if (!selected && to) selected = [move.to];
     }
   }
   for (const cell of selected ?? [])
-    highlights.push({ positionKey: positionToString(cell), intensity: 'primary' });
+    highlights.push({
+      positionKey: positionToString(cell),
+      intensity: 'primary',
+      reviewLabel: selectedLabel,
+    });
   return highlights.length ? { choiceKind: 'other', highlights } : undefined;
 }
 

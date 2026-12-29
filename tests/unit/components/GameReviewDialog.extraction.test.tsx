@@ -83,9 +83,14 @@ describe('reviewing a Hex8 stack strike', () => {
       ).sort();
     expect(marks('primary')).toEqual([positionToString(target)]);
     expect(marks('secondary')).toEqual([positionToString(source), key].sort());
+    expect(screen.getByLabelText(/Buried ring taken here/)).toHaveAccessibleName(
+      new RegExp('^Cell ' + name + '.*Buried ring taken here')
+    );
+    expect(screen.getByLabelText(/Stack struck here/)).toHaveAccessibleName(/^Cell i9/);
     expect(screen.queryByLabelText(/valid move target|elimination candidate/i)).toBeNull();
     fireEvent.change(scrubber, { target: { value: '0' } });
     expect(marks('secondary')).toEqual([]);
+    expect(screen.queryByLabelText(/Buried ring taken here|Stack struck here/)).toBeNull();
   });
 });
 
@@ -109,7 +114,11 @@ it('keeps the selected line and omits a payer on a free or ambiguous recovery', 
   expect(marks(paid)?.filter((m) => m.intensity === 'primary')).toEqual(
     bare?.filter((m) => m.intensity === 'primary')
   );
-  expect(marks(paid)).toContainEqual({ positionKey: '7,7', intensity: 'secondary' });
+  expect(marks(paid)).toContainEqual({
+    positionKey: '7,7',
+    intensity: 'secondary',
+    reviewLabel: 'Buried ring taken here',
+  });
 });
 
 it('marks a fallback payment once and keeps a strike on the paying stack primary', () => {
@@ -121,13 +130,24 @@ it('marks a fallback payment once and keeps a strike on the paying stack primary
     to: { x: 2, y: 2 },
     extractionStacks: ['7,7'],
   };
-  const sourceMark = { positionKey: '2,1', intensity: 'secondary' };
-  const destination = { positionKey: '2,2', intensity: 'primary' };
+  const sourceMark = {
+    positionKey: '2,1',
+    intensity: 'secondary',
+    reviewLabel: 'Marker started here',
+  };
+  const destination = {
+    positionKey: '2,2',
+    intensity: 'primary',
+    reviewLabel: 'Marker moved here',
+  };
   expect(reviewStepHighlights(slide, 'square8')?.highlights).toEqual([
     sourceMark,
-    { positionKey: '7,7', intensity: 'secondary' },
+    { positionKey: '7,7', intensity: 'secondary', reviewLabel: 'Buried ring taken here' },
     destination,
   ]);
   const strike: Move = { ...slide, recoveryMode: 'stack_strike', extractionStacks: ['2,2'] };
-  expect(reviewStepHighlights(strike, 'square8')?.highlights).toEqual([sourceMark, destination]);
+  expect(reviewStepHighlights(strike, 'square8')?.highlights).toEqual([
+    sourceMark,
+    { ...destination, reviewLabel: 'Stack struck here. Buried ring taken here' },
+  ]);
 });

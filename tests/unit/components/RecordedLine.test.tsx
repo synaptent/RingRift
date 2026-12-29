@@ -62,6 +62,8 @@ it('identifies the actual selected segment in the review, even when the represen
   expect(caption).toHaveTextContent(/b6.*e6/i);
   expect(caption).not.toHaveTextContent('a6');
   expect(marked()).toEqual(['1,2', '2,2', '3,2', '4,2']);
+  expect(screen.getAllByLabelText(/Selected line/)).toHaveLength(4);
+  expect(screen.getByLabelText(/^Cell a6\./)).not.toHaveAccessibleName(/Selected line/);
   fireEvent.change(screen.getByLabelText('Move scrubber'), { target: { value: '0' } });
   expect(marked()).toEqual([]);
 });

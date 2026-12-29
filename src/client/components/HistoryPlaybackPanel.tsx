@@ -16,6 +16,7 @@ import {
   useState,
   type ChangeEvent,
   type Ref,
+  type RefObject,
 } from 'react';
 import { isSidebarPlaybackBlocked, shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
 import { schedulePlaybackStep } from '../utils/playbackTimer';
@@ -49,6 +50,8 @@ export interface HistoryPlaybackPanelProps {
   shortcutScope?: 'sidebar' | 'review';
   /** The adjacent move list can pause even when selecting the already highlighted row. */
   pauseRef?: Ref<() => void>;
+  /** The sandbox timeline and move list can both initiate a seek. */
+  historyRegionRef?: RefObject<HTMLElement | null>;
 }
 
 type PlaybackSpeed = 0.5 | 1 | 2 | 5;
@@ -71,6 +74,7 @@ export function HistoryPlaybackPanel({
   reviewOnly = false,
   shortcutScope = reviewOnly ? 'review' : 'sidebar',
   pauseRef,
+  historyRegionRef,
 }: HistoryPlaybackPanelProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const scrubber = useRef<HTMLInputElement>(null);
@@ -102,6 +106,20 @@ export function HistoryPlaybackPanel({
       restore(scrubber.current);
     }
   }, [currentMoveIndex, isViewingHistory, totalMoves, visible, hasSnapshots]);
+
+  // The sandbox checks the requested frame after render. Remember the focused
+  // control before a failed seek disables the whole timeline and its move list.
+  const unavailable = useRef<HTMLParagraphElement>(null);
+  const returnOnFailure = useRef<ReturnType<typeof captureFocusReturn>>(null);
+  useLayoutEffect(() => {
+    const restore = returnOnFailure.current;
+    returnOnFailure.current = null;
+    if (!isTimelineOpen(panelRef.current)) return;
+    if (unavailable.current) restore?.(unavailable.current);
+    else if (isViewingHistory && hasSnapshots && historyRegionRef?.current) {
+      returnOnFailure.current = captureFocusReturn(historyRegionRef.current);
+    }
+  }, [currentMoveIndex, isViewingHistory, hasSnapshots, historyRegionRef, visible, totalMoves]);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<PlaybackSpeed>(1);
@@ -229,7 +247,7 @@ export function HistoryPlaybackPanel({
       // Board controls can open over a finished review. The timeline keeps its keys
       // when a click beside the buttons has moved the focus to the page.
       if (shortcutScope === 'review' && !isInTopDialog(panelRef.current)) return;
-      if (!shouldHandlePlaybackKey(e, shortcutScope)) return;
+      if (!shouldHandlePlaybackKey(e, shortcutScope, scrubber.current)) return;
 
       switch (e.key) {
         case 'ArrowLeft':
@@ -378,6 +396,7 @@ export function HistoryPlaybackPanel({
           <button
             key={speed}
             type="button"
+            disabled={!hasSnapshots}
             onClick={() => setPlaybackSpeed(speed)}
             aria-pressed={playbackSpeed === speed}
             className="min-h-9 min-w-9 rounded-lg px-2 text-base font-medium hover:bg-raised aria-pressed:bg-ink aria-pressed:text-ground"
@@ -388,7 +407,9 @@ export function HistoryPlaybackPanel({
       </fieldset>
 
       {!hasSnapshots && (
-        <p className="text-soft">This position was saved without its earlier moves.</p>
+        <p ref={unavailable} role="status" tabIndex={-1} className="text-soft">
+          Earlier board positions are unavailable. You can still read the move list.
+        </p>
       )}
     </div>
   );

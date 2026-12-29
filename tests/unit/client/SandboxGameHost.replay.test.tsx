@@ -14,6 +14,18 @@ import React from 'react';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
+import { enumerateChooseLineOptionsForLine } from '../../../src/shared/engine/aggregates/LineAggregate';
+import { addMarker, createTestGameState } from '../../utils/fixtures';
+import {
+  getValidMoves,
+  processTurn,
+} from '../../../src/shared/engine/orchestration/turnOrchestrator';
+import {
+  reconstructStateAtMove,
+  reconstructStateAtMoveWithOptions,
+} from '../../../src/shared/engine/replayHelpers';
+import type { GameRecord } from '../../../src/shared/types/gameRecord';
+import hosted from '../../fixtures/hosted-recovery-712.json';
 import type { BoardState, GameResult, GameState, Position } from '../../../src/shared/types/game';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -628,6 +640,202 @@ describe('SandboxGameHost - Replay & Autosave', () => {
     });
   });
 
+  function recordedAt(n: number) {
+    return reconstructStateAtMove(hosted as unknown as GameRecord, n);
+  }
+
+  function openRecordedBoard() {
+    const sandboxState = createSandboxGameState({
+      currentPhase: 'movement',
+      gameStatus: 'active',
+    });
+    const engine = {
+      getGameState: jest.fn(() => sandboxState),
+      getVictoryResult: jest.fn(() => null as GameResult | null),
+      getGameEndExplanation: jest.fn(() => null),
+    };
+
+    mockSandboxValue = createMockSandboxContext({
+      isConfigured: true,
+      sandboxEngine: engine,
+    });
+
+    render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
+
+    expect(replayPanelProps).not.toBeNull();
+
+    const show = (state: GameState) => {
+      act(() => {
+        replayPanelProps.onStateChange(state);
+        replayPanelProps.onReplayModeChange(true);
+      });
+      expect(lastBoardViewProps.validTargets).toEqual([]);
+      expect(lastBoardViewProps.onCellClick).toBeUndefined();
+      return lastBoardViewProps.decisionHighlights;
+    };
+    return { sandboxState, show };
+  }
+
+  it('marks the selected sandbox move even when its board was saved before the move list updated', () => {
+    const live = recordedAt(153); // A recovery, different from the selected steps.
+    const back = recordedAt(17);
+    const frames = new Map([
+      [0, recordedAt(0)],
+      [1, recordedAt(1)],
+      [2, recordedAt(2)],
+      [17, { ...back, moveHistory: back.moveHistory.slice(0, -1) }],
+      [18, recordedAt(18)],
+      [131, recordedAt(131)],
+      [153, live],
+    ]);
+    mockSandboxValue = createMockSandboxContext({
+      isConfigured: true,
+      sandboxEngine: {
+        getGameState: () => live,
+        getStateAtMoveIndex: (index: number) => frames.get(index) ?? null,
+        canCurrentPlayerSwapSides: () => false,
+        getVictoryResult: () => null,
+        getGameEndExplanation: () => null,
+      },
+    });
+    render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
+
+    const seek = (step: number) => {
+      fireEvent.change(screen.getByLabelText('Move scrubber'), { target: { value: String(step) } });
+      return lastBoardViewProps.decisionHighlights;
+    };
+    expect(seek(17)?.highlights).toEqual([
+      { positionKey: '4,7', intensity: 'secondary', reviewLabel: 'Move started here' },
+      { positionKey: '1,4', intensity: 'secondary', reviewLabel: 'Jumped over this cell' },
+      { positionKey: '0,3', intensity: 'primary', reviewLabel: 'Move ended here' },
+    ]);
+    expect(lastBoardViewProps.board).toBe(back.board);
+    expect(lastBoardViewProps.pendingAnimation).toBeUndefined();
+    expect(lastBoardViewProps.onCellClick).toBeUndefined();
+    expect(seek(18)).toBeUndefined();
+    fireEvent.click(screen.getByTitle(/^Move 131:/));
+    expect(lastBoardViewProps.decisionHighlights?.highlights).toEqual([
+      { positionKey: '1,1', intensity: 'primary', reviewLabel: 'Forced ring removal' },
+    ]);
+    expect(seek(2)?.highlights).toEqual([
+      { positionKey: '5,5', intensity: 'secondary', reviewLabel: 'Move started here' },
+      { positionKey: '7,7', intensity: 'primary', reviewLabel: 'Move ended here' },
+    ]);
+    expect(seek(1)?.highlights).toEqual([
+      { positionKey: '5,5', intensity: 'primary', reviewLabel: 'Ring placement' },
+    ]);
+    expect(seek(0)).toBeUndefined();
+    seek(17);
+    seek(153);
+    expect(lastBoardViewProps.board).toBe(live.board);
+    expect(lastBoardViewProps.onCellClick).toBeDefined();
+    expect(lastBoardViewProps.decisionHighlights).toBeUndefined();
+    seek(131);
+    expect(seek(16)).toBeUndefined(); // The selected board is missing.
+    expect(screen.getByLabelText('Move scrubber')).toBeDisabled();
+  });
+
+  it('keeps the captured cell visible through a return jump and clears it on the no-line step', () => {
+    const { show } = openRecordedBoard();
+    const back = recordedAt(17);
+    expect(back.board.stacks.has('1,4')).toBe(false);
+    const marks = (from: string, to: string) => ({
+      choiceKind: 'other',
+      highlights: [
+        { positionKey: from, intensity: 'secondary', reviewLabel: 'Move started here' },
+        { positionKey: '1,4', intensity: 'secondary', reviewLabel: 'Jumped over this cell' },
+        { positionKey: to, intensity: 'primary', reviewLabel: 'Move ended here' },
+      ],
+    });
+    expect(show(recordedAt(16))).toEqual(marks('0,3', '4,7'));
+    expect(show(back)).toEqual(marks('4,7', '0,3'));
+    expect(show(recordedAt(18))).toBeUndefined();
+    expect(show(recordedAt(2))).toBeUndefined(); // Ordinary travel already has a trace.
+  });
+
+  it('replaces the payment mark when seeking between a recovery strike and a forced loss', () => {
+    const { show } = openRecordedBoard();
+    expect(show(recordedAt(153))).toEqual({
+      choiceKind: 'other',
+      highlights: [
+        { positionKey: '0,6', intensity: 'secondary', reviewLabel: 'Marker started here' },
+        { positionKey: '3,0', intensity: 'secondary', reviewLabel: 'Buried ring taken here' },
+        { positionKey: '0,7', intensity: 'primary', reviewLabel: 'Stack struck here' },
+      ],
+    });
+    expect(show(recordedAt(131))).toEqual({
+      choiceKind: 'other',
+      highlights: [
+        { positionKey: '1,1', intensity: 'primary', reviewLabel: 'Forced ring removal' },
+      ],
+    });
+    expect(show(recordedAt(5))).toBeUndefined(); // The swap has a placeholder coordinate.
+  });
+
+  it('marks only the recorded line or region in the sandbox replay, then clears it on seek', () => {
+    const { sandboxState, show } = openRecordedBoard();
+    const cells = [0, 1, 2, 3, 4].map((x) => ({ x, y: 2 }));
+    const options = enumerateChooseLineOptionsForLine(
+      sandboxState,
+      1,
+      {
+        positions: cells,
+        player: 1,
+        length: 5,
+        direction: { x: 1, y: 0 },
+      },
+      0
+    );
+    const chosen = options.find((m) => m.collapsedMarkers?.[0]?.x === 1);
+    if (!chosen) throw new Error('Missing right segment');
+    expect(chosen.to).toEqual(cells[0]);
+    const marks = (spaces: Position[], reviewLabel = 'Selected line') => ({
+      choiceKind: 'other',
+      highlights: spaces.map(({ x, y }) => ({
+        positionKey: x + ',' + y,
+        intensity: 'primary',
+        reviewLabel,
+      })),
+    });
+    expect(show({ ...sandboxState, moveHistory: [chosen] })).toEqual(marks(cells.slice(1)));
+    expect(
+      show({ ...sandboxState, moveHistory: [{ ...chosen, collapsedMarkers: [] }] })
+    ).toBeUndefined();
+    const line = createTestGameState({
+      boardType: 'square8',
+      currentPhase: 'line_processing',
+      currentPlayer: 1,
+      numPlayers: 2,
+    });
+    const exact = cells.slice(0, 4);
+    for (const position of exact) addMarker(line.board, position, 1);
+    const score = getValidMoves(line).find((m) => m.type === 'process_line');
+    if (!score) throw new Error('Missing exact line');
+    expect(show({ ...processTurn(line, score).nextState, moveHistory: [score] })).toEqual(
+      marks(exact)
+    );
+
+    // Take the six-space option in the synthetic game instead of declining.
+    const before = reconstructStateAtMoveWithOptions(hosted as unknown as GameRecord, 104, {});
+    const area = getValidMoves(before).find(
+      (m) => m.type === 'choose_territory_option' && m.disconnectedRegions?.[0].spaces.length === 6
+    );
+    if (!area?.disconnectedRegions) throw new Error('Missing region');
+    const after = processTurn(before, area).nextState;
+    expect(show({ ...after, moveHistory: [...before.moveHistory, area] })).toEqual(
+      marks(area.disconnectedRegions[0].spaces, 'Selected area')
+    );
+    expect(show({ ...sandboxState, moveHistory: [] })).toBeUndefined();
+  });
+
   it('uses the replay state board type when in replay mode', () => {
     const sandboxState = createSandboxGameState({
       currentPhase: 'movement',
@@ -676,6 +884,83 @@ describe('SandboxGameHost - Replay & Autosave', () => {
 
     expect(screen.getByLabelText('Hexagonal game board')).toBeInTheDocument();
   });
+
+  it.each(['move row', 'scrubber', 'outside'] as const)(
+    'handles a missing frame with focus on the %s and restores a fresh recording',
+    (origin) => {
+      const live = createSandboxGameState({
+        moveHistory: [
+          { id: 'a', type: 'place_ring', player: 1, moveNumber: 1, to: { x: 0, y: 0 } },
+          {
+            id: 'b',
+            type: 'move_stack',
+            player: 1,
+            moveNumber: 2,
+            from: { x: 0, y: 0 },
+            to: { x: 1, y: 1 },
+          },
+        ] as GameState['moveHistory'],
+      });
+      const prior = createSandboxGameState({ moveHistory: live.moveHistory.slice(0, 1) });
+      const first = () => screen.getByTitle(/^Move 1:/);
+      const second = () => screen.getByTitle(/^Move 2:/);
+      const seek = jest.fn((index: number) => (index === 1 ? null : live));
+      const engine = {
+        getGameState: () => live,
+        getStateAtMoveIndex: seek,
+        getVictoryResult: () => null,
+        getGameEndExplanation: () => null,
+      };
+      mockSandboxValue = createMockSandboxContext({ isConfigured: true, sandboxEngine: engine });
+      const { rerender } = render(
+        <MemoryRouter>
+          <SandboxGameHost />
+        </MemoryRouter>
+      );
+      expect(first()).toBeEnabled();
+      const slider = screen.getByLabelText('Move scrubber');
+      const outside = screen
+        .getByTestId('sandbox-advanced-sidebar-panels')
+        .querySelector('summary');
+      if (origin === 'move row') {
+        first().focus();
+        fireEvent.click(first());
+      } else {
+        if (origin === 'scrubber') slider.focus();
+        else {
+          if (!outside) throw new Error('Missing panel toggle');
+          outside.focus();
+          expect(outside).toHaveFocus();
+        }
+        fireEvent.change(slider, { target: { value: '1' } });
+      }
+      expect(seek).toHaveBeenCalledWith(1);
+      expect(lastBoardViewProps.board).toBe(live.board);
+      expect(screen.getByLabelText('Move scrubber')).toBeDisabled();
+      expect(first()).toBeDisabled();
+      expect(second()).toBeDisabled();
+      expect(second()).toHaveAttribute('aria-current', 'true');
+      if (origin === 'outside') expect(outside).toHaveFocus();
+      else expect(screen.getByText(/Earlier board positions are unavailable/)).toHaveFocus();
+
+      mockSandboxValue = createMockSandboxContext({
+        isConfigured: true,
+        sandboxEngine: {
+          ...engine,
+          getStateAtMoveIndex: (index: number) => (index === 1 ? prior : live),
+        },
+      });
+      rerender(
+        <MemoryRouter>
+          <SandboxGameHost />
+        </MemoryRouter>
+      );
+      expect(first()).toBeEnabled();
+      fireEvent.click(first());
+      expect(screen.getByLabelText('Move scrubber')).toHaveValue('1');
+      expect(lastBoardViewProps.board).toBe(prior.board);
+    }
+  );
 
   it.each([1, 2])('holds move %i when chosen from the list during playback', (move) => {
     jest.useFakeTimers();

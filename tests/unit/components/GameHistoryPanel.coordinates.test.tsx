@@ -2,10 +2,52 @@ import '@testing-library/jest-dom';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { GameHistoryPanel } from '../../../src/client/components/GameHistoryPanel';
 import { gameApi } from '../../../src/client/services/api';
+import type { BoardType } from '../../../src/shared/types/game';
 
 jest.mock('../../../src/client/services/api', () => ({
   gameApi: { getGameHistory: jest.fn(), getGameDetails: jest.fn() },
 }));
+
+async function openReplay(
+  boardType: BoardType,
+  moves: (Record<string, unknown> & { type: string; player: number })[]
+) {
+  const timestamp = '2026-01-01T00:00:00Z';
+  const game = {
+    id: 'sample',
+    boardType,
+    status: 'completed' as const,
+    maxPlayers: 2,
+    moveCount: moves.length,
+    createdAt: timestamp,
+  };
+  const players = [{ id: 'p1', username: 'First', rating: 1500 }];
+  if (moves.some((move) => move.player === 2))
+    players.push({ id: 'p2', username: 'Second', rating: 1500 });
+  jest.mocked(gameApi.getGameDetails).mockResolvedValueOnce({
+    ...game,
+    updatedAt: timestamp,
+    isRated: false,
+    allowSpectators: true,
+    players,
+  });
+  jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
+    gameId: game.id,
+    result: { winner: 1, reason: 'resignation' },
+    totalMoves: moves.length,
+    moves: moves.map((moveData, index) => ({
+      moveNumber: index + 1,
+      moveType: moveData.type,
+      moveData,
+      playerId: 'p' + moveData.player,
+      playerName: moveData.player === 1 ? 'First' : 'Second',
+      timestamp,
+    })),
+  });
+  render(<GameHistoryPanel gameId={game.id} />);
+  fireEvent.click(await screen.findByTestId('open-replay-button'));
+  return screen.findByLabelText('Move scrubber');
+}
 
 // The hosted board counts square ranks from the bottom. Hex files follow the r axis.
 it.each([
@@ -16,58 +58,69 @@ it.each([
 ] as const)(
   'keeps the hosted %s coordinates when replaying and scrubbing a completed game',
   async (boardType, start, end) => {
-    const timestamp = '2026-01-01T00:00:00Z';
-    const game = {
-      id: 'sample',
-      boardType,
-      status: 'completed' as const,
-      maxPlayers: 2,
-      moveCount: 2,
-      createdAt: timestamp,
-    };
-    jest.mocked(gameApi.getGameDetails).mockResolvedValueOnce({
-      ...game,
-      updatedAt: timestamp,
-      isRated: false,
-      allowSpectators: true,
-      players: [{ id: 'p1', username: 'First', rating: 1500 }],
-    });
-    const actor = { playerId: 'p1', playerName: 'First', timestamp };
     const hex = boardType.startsWith('hex');
     const from = hex ? { x: 0, y: 0, z: 0 } : { x: 0, y: 0 };
     const to = hex ? { x: 0, y: 1, z: -1 } : { x: 1, y: 0 };
-    jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
-      gameId: game.id,
-      result: { winner: 1, reason: 'resignation' },
-      totalMoves: 2,
-      moves: [
-        {
-          ...actor,
-          moveNumber: 1,
-          moveType: 'place_ring',
-          moveData: { type: 'place_ring', player: 1, to: from, placementCount: 1 },
-        },
-        {
-          ...actor,
-          moveNumber: 2,
-          moveType: 'move_stack',
-          moveData: { type: 'move_stack', player: 1, from, to },
-        },
-      ],
-    });
-
-    render(<GameHistoryPanel gameId={game.id} />);
-    fireEvent.click(await screen.findByTestId('open-replay-button'));
-    const movement = await screen.findByTitle(/^Move 2:/);
+    const scrubber = await openReplay(boardType, [
+      { type: 'place_ring', player: 1, to: from, placementCount: 1 },
+      { type: 'move_stack', player: 1, from, to },
+    ]);
+    const movement = screen.getByTitle(/^Move 2:/);
     const stackLabel = () =>
       screen.getByLabelText(/Stack height 1, cap 1, player 1/i).getAttribute('aria-label');
     expect(stackLabel()).toContain(end);
     expect(movement).toHaveTextContent(start);
     expect(movement).toHaveTextContent(end);
 
+    expect(screen.getByLabelText(/Move started here/)).toHaveAccessibleName(
+      new RegExp('^Cell ' + start + '\\.')
+    );
+    expect(stackLabel()).toContain('Move ended here');
+
     const placement = screen.getByTitle(/^Move 1:/);
     fireEvent.click(placement);
     expect(stackLabel()).toContain(start);
     expect(placement).toHaveTextContent(start);
+    expect(stackLabel()).toContain('Ring placement');
+    expect(screen.queryByLabelText(/Move started here|Move ended here/)).toBeNull();
+
+    fireEvent.change(scrubber, { target: { value: '0' } });
+    expect(document.querySelector('[data-decision-highlight]')).toBeNull();
+    fireEvent.click(screen.getByLabelText('Jump to end'));
+    expect(stackLabel()).toContain('Move ended here');
+  }
+);
+
+it.each(['square8', 'hex8'] as const)(
+  'marks a removed jump target only on the recorded capture on %s',
+  async (boardType) => {
+    const at = (i: number) =>
+      boardType === 'square8' ? { x: i, y: 0 } : { x: 0, y: i - 2, z: 2 - i };
+    const scrubber = await openReplay(boardType, [
+      { type: 'place_ring', player: 1, to: at(0), placementCount: 1 },
+      { type: 'move_stack', player: 1, from: at(0), to: at(2) },
+      { type: 'no_line_action', player: 1 },
+      { type: 'no_territory_action', player: 1 },
+      { type: 'place_ring', player: 2, to: at(1), placementCount: 1 },
+      { type: 'overtaking_capture', player: 2, from: at(1), captureTarget: at(2), to: at(3) },
+      { type: 'no_line_action', player: 2 },
+    ]);
+    expect(document.querySelector('[data-decision-highlight]')).toBeNull();
+    fireEvent.change(scrubber, { target: { value: '6' } });
+    const target = screen.getByLabelText(/Jumped over this cell/);
+    expect(target).toHaveAccessibleName(
+      boardType === 'square8' ? /^Cell c8\. Empty cell/ : /^Cell e5\. Empty cell/
+    );
+    expect(target).toHaveAttribute('data-decision-highlight', 'secondary');
+    expect(screen.queryByLabelText(/Capture target stack|valid move target/i)).toBeNull();
+    fireEvent.click(screen.getByLabelText('Step forward'));
+    expect(document.querySelector('[data-decision-highlight]')).toBeNull();
+
+    const list = screen.getByRole('list', { name: 'Move history' });
+    list.scrollTop = 80;
+    fireEvent.click(screen.getByLabelText('Jump to start'));
+    expect(scrubber).toHaveValue('0');
+    expect(list.querySelector('[aria-current]')).toBeNull();
+    expect(list.scrollTop).toBe(0);
   }
 );

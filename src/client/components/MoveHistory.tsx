@@ -19,7 +19,7 @@ export interface MoveHistoryProps {
   moves: Move[];
   /** Board type for position notation formatting */
   boardType: BoardType;
-  /** Current move index (0-based), usually moves.length - 1 for the latest */
+  /** Zero-based move index. Use -1 for the opening or omit to follow the latest move. */
   currentMoveIndex?: number | undefined;
   /** Optional callback when a move is clicked (for future position review) */
   onMoveClick?: ((index: number) => void) | undefined;
@@ -283,9 +283,15 @@ export function MoveHistory({
   // Follow the latest move by default. A replacement game can change the
   // highlighted row without changing its index. Cloned lists should not scroll.
   const effectiveCurrentIndex = currentMoveIndex ?? (moves?.length ?? 0) - 1;
-  const currentMoveId = moves?.[effectiveCurrentIndex]?.id;
+  // At the opening no row is selected. Follow the first entry so switching
+  // recordings also rewinds the list, while a refresh preserves manual scrolling.
+  const scrollAnchorId = moves?.[effectiveCurrentIndex === -1 ? 0 : effectiveCurrentIndex]?.id;
 
   useEffect(() => {
+    if (effectiveCurrentIndex === -1 && scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+      return;
+    }
     if (currentMoveRef.current && scrollRef.current) {
       const container = scrollRef.current;
       const element = currentMoveRef.current;
@@ -306,7 +312,7 @@ export function MoveHistory({
         });
       }
     }
-  }, [effectiveCurrentIndex, currentMoveId]);
+  }, [effectiveCurrentIndex, scrollAnchorId]);
 
   if (!moves || moves.length === 0) {
     return (

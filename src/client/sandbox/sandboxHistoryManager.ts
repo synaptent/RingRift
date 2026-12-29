@@ -121,8 +121,6 @@ export function appendHistoryEntry(
     hooks.setInitialStateSnapshot(cloneGameState(before));
   }
 
-  hooks.setStateSnapshots([...snapshots, cloneGameState(after)]);
-
   const newState: GameState = {
     ...after,
     // Keep moveHistory in sync with canonical actions so board
@@ -134,6 +132,8 @@ export function appendHistoryEntry(
     history: [...after.history, entry],
   };
 
+  // A player can save this board later. Include the action that produced it.
+  hooks.setStateSnapshots([...snapshots, cloneGameState(newState)]);
   hooks.updateGameState(newState);
 }
 

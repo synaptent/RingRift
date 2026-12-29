@@ -4,7 +4,7 @@ import { ReplayPanel } from '../../../src/client/components/ReplayPanel';
 import { MoveInfo } from '../../../src/client/components/ReplayPanel/MoveInfo';
 import { gameApi } from '../../../src/client/services/api';
 import type { ReplayMoveRecord } from '../../../src/client/types/replay';
-import type { Move } from '../../../src/shared/types/game';
+import type { GameState, Move } from '../../../src/shared/types/game';
 import { createTestMove } from '../../utils/fixtures';
 import hosted from '../../fixtures/hosted-recovery-712.json';
 
@@ -69,11 +69,12 @@ it.each(['object', 'json'])('shows payments across a swap (%s)', async (encoding
       };
     }),
   });
+  const show = jest.fn<void, [GameState | null]>();
   const animate = jest.fn();
   render(
     <ReplayPanel
       onAnimationChange={animate}
-      onStateChange={jest.fn()}
+      onStateChange={show}
       onReplayModeChange={jest.fn()}
       onForkFromPosition={jest.fn()}
       defaultCollapsed={false}
@@ -96,6 +97,9 @@ it.each(['object', 'json'])('shows payments across a swap (%s)', async (encoding
     expect(screen.getByText(description)).toBeVisible();
     const move = hosted.moves[step - 1];
     if (move.type === 'recovery_slide') {
+      expect(show.mock.calls.at(-1)?.[0]?.moveHistory.at(-1)?.extractionStacks).toEqual(
+        move.extractionStacks
+      );
       expect(animate).toHaveBeenLastCalledWith(
         expect.objectContaining({ asMarker: true, playerNumber: 2, from: move.from, to: move.to })
       );

@@ -59,11 +59,22 @@ it.each(['square8', 'hex8'] as const)(
       );
       expect(marked('primary')).toEqual([offset + (step === 1 ? 2 : 6)]);
       expect(marked('secondary')).toEqual([offset + (step === 1 ? 0 : 2), offset + target]);
+      const cell = (x: number) =>
+        screen
+          .getByRole('dialog')
+          .querySelector('button[data-x="' + (offset + x) + '"][data-y="0"]');
+      expect(cell(target)).toHaveAccessibleName(/Empty cell.*Jumped over this cell/);
+      expect(cell(step === 1 ? 0 : 2)).toHaveAccessibleName(/Move started here/);
+      expect(cell(step === 1 ? 2 : 6)).toHaveAccessibleName(/Move ended here/);
+      expect(screen.getAllByLabelText(/Jumped over this cell/)).toHaveLength(1);
       expect(screen.queryByLabelText(/Capture target stack|valid move target/i)).toBeNull();
     }
     fireEvent.change(slider, { target: { value: '0' } });
     expect(marked('secondary')).toEqual([]);
     expect(marked('primary')).toEqual([]);
+    expect(
+      screen.queryByLabelText(/Jumped over this cell|Move started here|Move ended here/)
+    ).toBeNull();
   }
 );
 

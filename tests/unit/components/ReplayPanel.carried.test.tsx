@@ -113,6 +113,7 @@ it.each(['square8', 'hex8'] as const)(
     );
 
     const after = show.mock.calls.at(-1)?.[0];
+    expect(after?.moveHistory.at(-1)?.captureTarget).toEqual(at(0));
     const flight = animate.mock.calls.at(-1)?.[0];
     if (!after || !flight) throw new Error('Missing landing or animation');
     const view = render(

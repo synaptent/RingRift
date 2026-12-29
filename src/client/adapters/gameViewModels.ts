@@ -379,6 +379,8 @@ export interface DecisionHighlight {
   positionKey: string;
   /** Visual intensity category for UI styling. */
   intensity: DecisionHighlightIntensity;
+  /** What happened here on a recorded step, distinct from a live offer. */
+  reviewLabel?: string | undefined;
   /**
    * Optional grouping identifier used by some decision kinds (e.g., territory
    * region order) to associate multiple highlighted cells with the same
