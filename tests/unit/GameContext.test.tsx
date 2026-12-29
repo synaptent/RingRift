@@ -2644,13 +2644,13 @@ describe('GameContext', () => {
         await result.current.connectToGame('game-123');
       });
 
-      // Set gameId via game state
+      // Join an active game before the server offers the choice.
       act(() => {
         capturedHandlers?.onGameState({
           type: 'game_update',
           data: {
             gameId: 'game-123',
-            gameState: { id: 'game-123' } as any,
+            gameState: createMockGameState({ id: 'game-123', gameStatus: 'active' }),
             validMoves: [],
           },
           timestamp: new Date().toISOString(),

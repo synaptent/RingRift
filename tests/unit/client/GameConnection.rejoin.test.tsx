@@ -724,6 +724,120 @@ it.each(['automatic', 'manual', 'replacement'])(
   }
 );
 
+it.each(['paused', 'waiting'] as const)(
+  'keeps the rejoined %s room connected without enabling decisions',
+  (gameStatus) => {
+    const inactive = { ...gameState, gameStatus };
+    const { socket, result } = session(inactive);
+    const sent = jest.fn();
+    socket.on('player_choice_response', sent);
+    const choice = {
+      id: 'reward',
+      type: 'line_reward_option' as const,
+      gameId,
+      playerNumber: 1,
+      prompt: 'Choose a reward',
+      options: [
+        'option_1_collapse_all_and_eliminate' as const,
+        'option_2_min_collapse_no_elimination' as const,
+      ],
+      timeoutMs: 4000,
+    };
+    const warning = {
+      type: 'decision_phase_timeout_warning',
+      data: { gameId, playerNumber: 1, phase: 'line_processing', remainingMs: 1000 },
+      timestamp,
+    };
+    const moves = [{ id: 'old', type: 'place_ring', player: 1, to: { x: 2, y: 3 } }];
+    act(() => {
+      socket.emit('game_state', {
+        ...snapshot,
+        data: { gameId, gameState: inactive, validMoves: moves },
+      });
+      socket.emit('player_choice_required', choice);
+      socket.emit('decision_phase_timeout_warning', warning);
+      socket.emit('chat_message', { sender: 'two', text: 'back', timestamp });
+      result.current.room.respondToChoice(choice, choice.options[0]);
+    });
+    expect(sent).not.toHaveBeenCalled();
+    expect(result.current.shell.connectionStatus).toBe('connected');
+    expect(result.current.room.chatMessages).toHaveLength(2);
+    expect(result.current.room.gameState?.gameStatus).toBe(gameStatus);
+    expect(result.current.room.boardSession).toBeNull();
+    expect(result.current.room.validMoves).toBeNull();
+    expect(result.current.room.pendingChoice).toBeNull();
+    expect(result.current.room.choiceDeadline).toBeNull();
+    expect(result.current.room.decisionPhaseTimeoutWarning).toBeNull();
+
+    tick(2000);
+    const resumed = { ...choice, timeoutMs: 2000 };
+    act(() => {
+      socket.emit('game_state', { ...snapshot, data: { gameId, gameState, validMoves: [] } });
+    });
+    expect(result.current.room.pendingChoice).toBeNull();
+    act(() => {
+      socket.emit('player_choice_required', resumed);
+      socket.emit('decision_phase_timeout_warning', warning);
+      socket.emit('error', {
+        type: 'error',
+        code: 'INVALID_MOVE',
+        event: 'player_move',
+        message: 'Stale move',
+      });
+    });
+    expect(result.current.room.boardSession?.aborted).toBe(false);
+    expect(result.current.room.pendingChoice).toBe(resumed);
+    expect(result.current.room.choiceDeadline).toBe(Date.now() + 2000);
+    expect(result.current.room.decisionPhaseTimeoutWarning).toEqual(warning);
+    act(() => {
+      result.current.room.respondToChoice(choice, choice.options[0]);
+      result.current.room.respondToChoice(resumed, resumed.options[1]);
+      result.current.room.respondToChoice(resumed, resumed.options[1]);
+    });
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveBeenCalledWith(
+      expect.objectContaining({ selectedOption: resumed.options[1] })
+    );
+  }
+);
+
+it('does not revive a canceled choice when the paused room resumes', () => {
+  const { socket, result } = session();
+  const sent = jest.fn();
+  socket.on('player_choice_response', sent);
+  const choice = {
+    gameId,
+    id: 'lines',
+    playerNumber: 1,
+    type: 'line_order' as const,
+    prompt: 'Line?',
+    options: [{ moveId: 'one', lineId: 'first', markerPositions: [] }],
+    timeoutMs: 1200,
+  };
+  act(() => {
+    socket.emit('game_state', snapshot);
+    socket.emit('player_choice_required', choice);
+  });
+  const answer = result.current.room.respondToChoice;
+  act(() => {
+    socket.emit('game_state', {
+      ...snapshot,
+      data: { gameId, gameState: { ...gameState, gameStatus: 'paused' } },
+    });
+    socket.emit('player_choice_required', choice);
+    answer(choice, choice.options[0]);
+    socket.emit('player_choice_canceled', choice.id);
+  });
+  tick(1500);
+  act(() => {
+    socket.emit('game_state', snapshot);
+    answer(choice, choice.options[0]);
+  });
+  expect(sent).not.toHaveBeenCalled();
+  expect(result.current.room.pendingChoice).toBeNull();
+  expect(result.current.room.choiceDeadline).toBeNull();
+});
+
 it('keeps a late decision warning off the retained board until the rejoin succeeds', () => {
   const { socket, result } = session();
   const warning = {
