@@ -18,6 +18,7 @@ but is enhanced with proper criteria checking and observability.
 from __future__ import annotations
 
 import asyncio
+import math
 import sys
 from typing import TYPE_CHECKING, Any
 
@@ -118,6 +119,39 @@ except ImportError:
     ClusterHealthMonitor = None
     check_local_health = None
     HealthStatus = None
+
+
+def _report_holdout(config: str, model_id: str, result: EvaluationResult | None) -> bool:
+    """Report the comparison and return whether it exceeded the existing threshold."""
+    if result is not None and HAS_PROMETHEUS:
+        HOLDOUT_LOSS.labels(config=config).set(result.holdout_loss)
+
+    if (
+        result is None
+        or not math.isfinite(result.train_loss)
+        or result.train_loss <= 0
+        or result.overfit_gap is None
+        or not math.isfinite(result.overfit_gap)
+    ):
+        print(f"[ModelPromoter] Holdout comparison skipped for {model_id} due to missing score or baseline")
+        if HAS_PROMETHEUS:
+            HOLDOUT_EVALUATIONS.labels(config=config, result="skipped").inc()
+        return False
+
+    gap = result.overfit_gap
+    if HAS_PROMETHEUS:
+        HOLDOUT_OVERFIT_GAP.labels(config=config).set(gap)
+    if gap > OVERFIT_THRESHOLD:
+        print(f"[ModelPromoter] Promotion BLOCKED for {model_id} with gap {gap:.4f} > {OVERFIT_THRESHOLD}")
+        if HAS_PROMETHEUS:
+            HOLDOUT_EVALUATIONS.labels(config=config, result="failed_overfit").inc()
+            PROMOTION_BLOCKED_OVERFIT.labels(config=config).inc()
+        return True
+
+    print(f"[ModelPromoter] Holdout validation PASSED for {model_id} with loss {result.holdout_loss:.4f}, gap {gap}")
+    if HAS_PROMETHEUS:
+        HOLDOUT_EVALUATIONS.labels(config=config, result="passed").inc()
+    return False
 
 
 class ModelPromoter:
@@ -314,27 +348,9 @@ class ModelPromoter:
                             )
                         )
 
-                        # Emit metrics
-                        if HAS_PROMETHEUS:
-                            HOLDOUT_LOSS.labels(config=config_key).set(eval_result.holdout_loss)
-                            if eval_result.overfit_gap is not None:
-                                HOLDOUT_OVERFIT_GAP.labels(config=config_key).set(eval_result.overfit_gap)
-
-                        # Check for overfitting
-                        if eval_result.overfit_gap is not None and eval_result.overfit_gap > OVERFIT_THRESHOLD:
-                            print(f"[ModelPromoter] Promotion BLOCKED for {candidate['model_id']}: "
-                                  f"overfit_gap={eval_result.overfit_gap:.4f} > threshold={OVERFIT_THRESHOLD}")
-                            if HAS_PROMETHEUS:
-                                HOLDOUT_EVALUATIONS.labels(config=config_key, result='failed_overfit').inc()
-                                PROMOTION_BLOCKED_OVERFIT.labels(config=config_key).inc()
-                            # Emit execution failure metrics
+                        if _report_holdout(config_key, candidate["model_id"], eval_result):
                             self._emit_execution_metrics(candidate, success=False)
                             return False
-
-                        print(f"[ModelPromoter] Holdout validation PASSED for {candidate['model_id']}: "
-                              f"holdout_loss={eval_result.holdout_loss:.4f}, gap={eval_result.overfit_gap}")
-                        if HAS_PROMETHEUS:
-                            HOLDOUT_EVALUATIONS.labels(config=config_key, result='passed').inc()
 
                     except Exception as e:
                         print(f"[ModelPromoter] Holdout validation error (proceeding anyway): {e}")
