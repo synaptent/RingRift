@@ -22,9 +22,16 @@ import numpy as np
 from ..models import BoardType, GamePhase, GameState, Move
 from ..rules.mutable_state import MoveUndo
 from .game_state_utils import infer_num_players
+from .heuristic_ai import RACE_VALUE_SCALE
 from .inference_evidence import record_fallback
 
 logger = logging.getLogger("app.ai.mcts_ai")
+
+# Heuristic scores -> [-1, 1] via tanh(score / scale); same scale as
+# gumbel_mcts_ai._HEURISTIC_NORMALIZATION_SCALE. Env override for A/B runs.
+_HEURISTIC_VALUE_SCALE = float(
+    os.environ.get("RINGRIFT_MCTS_HEURISTIC_VALUE_SCALE", "1000") or "1000"
+)
 
 # Module-level cache for NNUE policy models to avoid reloading per MCTSAI
 # instance. Key: (board_type.value, num_players) -> RingRiftNNUEWithPolicy model.
@@ -466,6 +473,11 @@ class _EvalBatchIncremental:
 
 class MCTSSearchSupportMixin:
     """Shared search-support helpers used by MCTSAI."""
+
+    def _squashed(self, score: float) -> float:
+        """A position score in [-1, 1]. Log-odds become twice the winning chance less one."""
+        in_log_odds = self.config.race_scoring and not getattr(self, "_race_warned", False)
+        return math.tanh(score / (2 * RACE_VALUE_SCALE if in_log_odds else _HEURISTIC_VALUE_SCALE))
 
     def _extract_visit_dist_legacy(
         self,

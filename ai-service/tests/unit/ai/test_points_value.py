@@ -2,13 +2,19 @@
 
 import math
 import random
+import time
 
 import pytest
 
+from app.ai import fast_turn_search
 from app.ai.descent_ai import DescentAI
+from app.ai.heuristic_ai import HeuristicAI
+from app.ai.maxn_ai import BRSAI, MaxNAI
+from app.ai.mcts_ai import MCTSAI
 from app.ai.minimax_ai import MinimaxAI
+from app.ai.native import build
 from app.ai.points_value import points_value
-from app.ai.turn_race import scored_value
+from app.ai.turn_race import scored_value, static_value
 from app.ai.turn_tactics import _moves_for
 from app.game_engine import GameEngine
 from app.models import AIConfig, BoardType, GameState, GameStatus
@@ -48,6 +54,22 @@ def test_one_players_gain_is_the_others_loss(board):
     assert len(set(values)) > 30
 
 
+@pytest.mark.parametrize("board", TARGETS)
+def test_the_compiled_whole_turn_search_judges_the_same(board, tmp_path, monkeypatch):
+    """Also in the middle of a turn, whose points are not counted yet."""
+    monkeypatch.setattr(fast_turn_search, "_core", fast_turn_search.Core(build.build(tmp_path / "_turn_search.so")))
+    monkeypatch.setattr(fast_turn_search, "_tried", True)
+    seen = set()
+    for state in positions(400, board):
+        compiled = static_value(state, 1)
+        if compiled is None:
+            continue
+        seen.add(state.current_phase)
+        assert compiled == pytest.approx(points_value(state, 1), abs=1e-4)
+        assert static_value(state, 2) == pytest.approx(-compiled)
+    assert len(seen) >= 4
+
+
 def test_it_matches_the_offline_program_it_was_fitted_in():
     """Terms counted by hand for one small position; the weights are the ones of the program."""
     state = start()
@@ -69,11 +91,58 @@ def test_other_games_are_not_covered(what):
     assert points_value(state, 1) is None
 
 
-@pytest.mark.parametrize("kind", (MinimaxAI, DescentAI))
-def test_the_searches_judge_by_it(kind):
+@pytest.mark.parametrize("kind", (HeuristicAI, MinimaxAI, DescentAI, MCTSAI, MaxNAI, BRSAI))
+def test_every_search_can_judge_by_it(kind):
     ai = player(kind)
     for state in positions(12):
         value = scored_value(ai, state)
         assert value == points_value(state, 1)
         expected = 0.99 * math.tanh(value / 2) if kind is DescentAI else 100 * value
         assert ai.evaluate_position(state) == pytest.approx(expected)
+
+
+def test_the_tree_search_reads_log_odds_as_a_winning_chance():
+    ai = player(MCTSAI)
+    assert ai._squashed(100 * math.log(3)) == pytest.approx(0.5)  # three to one: 75% wins
+    plain = MCTSAI(1, AIConfig(difficulty=7, think_time=100, rngSeed=1, use_neural_net=False))
+    assert plain._squashed(100.0) == pytest.approx(math.tanh(0.1))
+
+
+@pytest.fixture(scope="module")
+def core(tmp_path_factory):
+    return fast_turn_search.Core(build.build(tmp_path_factory.mktemp("native") / "_turn_search.so"))
+
+
+def about_to_win():
+    """A position in which no single step wins, but the rest of the turn can, with 47 of 48 points."""
+    rng, state = random.Random(9), start()
+    for _ in range(4000):
+        state = GameEngine.apply_move(state, rng.choice(_moves_for(state)))
+        if state.game_status != GameStatus.ACTIVE:
+            state = start()
+            continue
+        moves = _moves_for(state)
+        if state.current_phase != "ring_placement" or len(moves) < 30:
+            continue
+        points = (47, 0) if state.current_player == 1 else (0, 47)
+        near = state.model_copy(update={"turn_points": state.turn_points.model_copy(update={"points": points})})
+        if any(GameEngine.apply_move(near, m).game_status != GameStatus.ACTIVE for m in moves):
+            continue
+        found = fast_turn_search.search(near, near.current_player, time.time() + 5, 2**62, True)
+        if found and found[0]:
+            return near
+    raise AssertionError("no such position")
+
+
+@pytest.mark.parametrize("scored", (True, False))
+def test_max_n_finds_a_win_that_needs_the_rest_of_the_turn(scored, core, monkeypatch):
+    monkeypatch.setattr(fast_turn_search, "_core", core)
+    monkeypatch.setattr(fast_turn_search, "_tried", True)
+    state = about_to_win()
+    me = state.current_player
+    ai = MaxNAI(me, AIConfig(difficulty=9, think_time=3000, rngSeed=1, race_scoring=scored))
+    while state.game_status == GameStatus.ACTIVE and state.current_player == me:
+        moves = _moves_for(state)
+        state = GameEngine.apply_move(state, moves[0] if len(moves) == 1 else ai.select_move(state))
+    assert state.game_status != GameStatus.ACTIVE
+    assert state.winner == me

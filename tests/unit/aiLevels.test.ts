@@ -309,7 +309,7 @@ describe('describeLevel', () => {
     expect(describeLevel(tierOf({})).status).toBe('Unknown');
   });
 
-  // Six engines in the module's map; the dash is U+2014 (EM DASH).
+  // Eight engines in the module's map; the dash is U+2014 (EM DASH).
   test.each<[string, string]>([
     ['random', 'Random'],
     ['heuristic', 'Heuristic'],
@@ -317,6 +317,8 @@ describe('describeLevel', () => {
     ['descent', 'Descent'],
     ['mcts', 'MCTS'],
     ['gumbel_mcts', 'Gumbel MCTS'],
+    ['brs', 'Best reply'],
+    ['whole_turn', 'Whole-turn search'],
   ])('engine %s is shown as %s, with " + network" only for use_neural_net === true', (ai, name) => {
     expect(describeLevel(tierOf({ ai_type: ai, use_neural_net: true })).method).toBe(
       name + ' + network'
