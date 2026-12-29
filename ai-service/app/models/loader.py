@@ -219,6 +219,25 @@ class ModelLoader:
         self._device = device or self._detect_device()
         self._registry = None
 
+    @staticmethod
+    def read_registered_checkpoint(
+        path: str | Path,
+        file_hash: str,
+        device: str = "cpu",
+    ) -> dict[str, object]:
+        """Read the registry's exact copy without filename discovery or caching."""
+        from app.utils.torch_utils import safe_load_checkpoint, verify_model_checksum
+
+        # Registry copies are named by version and normally have no sidecar.
+        # Check the recorded digest and let the reader also check any sidecar.
+        if not file_hash:
+            raise ValueError("Missing registered checkpoint digest")
+        verify_model_checksum(path, expected_checksum=file_hash, strict=True)
+        checkpoint = safe_load_checkpoint(path, map_location=device, allow_unsafe=False)
+        if not isinstance(checkpoint, dict):
+            raise ValueError("Expected a checkpoint dictionary")
+        return checkpoint
+
     def _detect_base_path(self, base_path: Path | None) -> Path:
         """Detect the ai-service base path."""
         if base_path:
