@@ -1,8 +1,10 @@
-"""Synthetic child reports only. No game, SQLite connection or subprocess is started."""
+"""Synthetic reports only. No game, SQLite connection or subprocess is started."""
 
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -24,9 +26,7 @@ from scripts import generate_canonical_selfplay as generator
         (0, [], False),
     ],
 )
-def test_only_a_fresh_successful_child_can_pass(
-    monkeypatch, tmp_path, num_games, child_rc, new_report, should_pass
-):
+def test_only_a_fresh_successful_child_can_pass(monkeypatch, tmp_path, num_games, child_rc, new_report, should_pass):
     placeholder = tmp_path / "synthetic.db"
     placeholder.write_text("not a database", encoding="utf-8")
     public = tmp_path / "synthetic.db.parity_gate.json"
@@ -56,3 +56,45 @@ def test_only_a_fresh_successful_child_can_pass(
         assert public.read_text(encoding="utf-8") == previous
     elif should_pass:
         assert json.loads(public.read_text(encoding="utf-8")) == new_report
+
+
+@pytest.mark.parametrize("failure", ["missing_state", "unreadable", "replay", "config"])
+@pytest.mark.parametrize(
+    ("limit", "fail_fast", "expected"),
+    [(5, True, 2), (None, False, 3), (1, True, 1), (0, False, 0)],
+)
+def test_postcheck_reports_only_attempted_games(monkeypatch, tmp_path, failure, limit, fail_fast, expected):
+    ids = ["valid", "invalid", "later"]
+    db = MagicMock()
+    conn = db._get_conn.return_value.__enter__.return_value
+    conn.execute.return_value.fetchall.return_value = [{"game_id": gid} for gid in ids]
+    monkeypatch.setattr(generator, "GameReplayDB", lambda _: db)
+    visited = []
+
+    def initial(gid):
+        visited.append(gid)
+        return None if gid == "invalid" and failure == "missing_state" else gid
+
+    def moves(gid):
+        if gid == "invalid" and failure == "unreadable":
+            raise generator.UnreadableMovesError(gid, "broken row")
+        return [object()] if gid == "invalid" and failure == "replay" else []
+
+    def config(_db, gid):
+        visited.append(gid)
+        issue = SimpleNamespace(reason="wrong threshold", observed=1, expected=2)
+        return SimpleNamespace(is_canonical=gid != "invalid", issues=[issue])
+
+    def reject_move(*args, **kwargs):
+        raise ValueError("invalid move")
+
+    db.get_initial_state.side_effect = initial
+    db.get_moves.side_effect = moves
+    monkeypatch.setattr(generator, "GameEngine", SimpleNamespace(apply_move=reject_move))
+    monkeypatch.setattr(generator, "validate_canonical_config_for_game", config)
+    check = generator._run_canonical_config_check if failure == "config" else generator._run_canonical_history_check
+    report = check(db_path=tmp_path / "synthetic.db", max_games=limit, stop_after_first_failure=fail_fast)
+    assert visited == ids[:expected]
+    assert report["games_checked"] == len(visited)
+    assert report["non_canonical_games"] == int("invalid" in visited)
+    assert list(report["sample_issues"]) == (["invalid"] if "invalid" in visited else [])
