@@ -11,7 +11,7 @@
  * @jest-environment jsdom
  */
 
-import { createTestPlayer } from '../utils/fixtures';
+import { addStack, createTestGameState, createTestPlayer } from '../utils/fixtures';
 import { renderHook, act } from '@testing-library/react';
 import { useBackendBoardHandlers } from '../../src/client/hooks/useBackendBoardHandlers';
 import type { UseBackendBoardHandlersDeps } from '../../src/client/hooks/useBackendBoardHandlers';
@@ -1332,6 +1332,47 @@ describe('online board turn ownership', () => {
       expect(deps.submitMove).toHaveBeenCalledWith(expect.objectContaining({ type, from, to }));
     }
   });
+});
+
+describe('online forced elimination', () => {
+  it.each([
+    ['square8', { x: 2, y: 3 }],
+    ['hex8', { x: -2, y: 1, z: 1 }],
+  ] as const)('submits only the current %s cap by its server ID', (boardType, to) => {
+    const gameState = createTestGameState({
+      boardType,
+      currentPlayer: 1,
+      currentPhase: 'forced_elimination',
+    });
+    addStack(gameState.board, to, 1);
+    const forced = createMove('forced_elimination', 1, to, undefined, { id: 'pay-cap' });
+    const deps = createDeps({
+      gameState,
+      validMoves: [
+        createMove('eliminate_rings_from_stack', 1, to),
+        createMove('forced_elimination', 2, to),
+        forced,
+      ],
+    });
+    const { result } = renderHook(() => useBackendBoardHandlers(deps));
+    act(() => result.current.handleCellClick(to, gameState.board));
+    expect(deps.submitMoveById).toHaveBeenCalledTimes(1);
+    expect(deps.submitMoveById).toHaveBeenCalledWith(forced.id);
+    expect(deps.submitMove).not.toHaveBeenCalled();
+  });
+
+  it.each(['line_processing', 'territory_processing'] as const)(
+    'does not take a forced cap during %s',
+    (currentPhase) => {
+      const to = { x: 1, y: 1 };
+      const gameState = createGameState({ currentPhase });
+      const deps = createDeps({ gameState, validMoves: [createMove('forced_elimination', 1, to)] });
+      const { result } = renderHook(() => useBackendBoardHandlers(deps));
+      act(() => result.current.handleCellClick(to, gameState.board));
+      expect(deps.submitMoveById).not.toHaveBeenCalled();
+      expect(deps.submitMove).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('same-turn placement refresh', () => {

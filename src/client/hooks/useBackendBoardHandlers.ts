@@ -24,6 +24,7 @@
 
 import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { toast } from 'react-hot-toast';
+import { canEliminateInPhase, isMoveValidInPhase } from '../../shared/engine/phaseValidation';
 import type {
   Position,
   GameState,
@@ -372,6 +373,8 @@ export interface TerritoryRegionPromptState {
  * Return type for useBackendBoardHandlers hook.
  */
 export interface UseBackendBoardHandlersReturn {
+  /** Server moves shared by board highlights and direct elimination clicks. */
+  eliminationMoves: readonly Move[];
   /** Current ring placement count prompt state */
   ringPlacementCountPrompt: RingPlacementPrompt | null;
   /** Current territory region prompt state (for disambiguation) */
@@ -442,6 +445,22 @@ export function useBackendBoardHandlers(
     [offeredMoves, actor]
   );
   const chooseRecovery = useOnlineRecovery(deps);
+
+  // On reconnect, game_state can arrive without a separate ring_elimination
+  // question. A forced cap and a line or territory payment use different IDs.
+  const currentPhase = gameState?.currentPhase;
+  const eliminationMoves = useMemo(() => {
+    if (pendingChoice || !validMoves || !currentPhase || !canEliminateInPhase(currentPhase)) {
+      return [];
+    }
+    return validMoves.filter(
+      (move) =>
+        (move.type === 'forced_elimination' || move.type === 'eliminate_rings_from_stack') &&
+        isMoveValidInPhase(move.type, currentPhase) &&
+        move.to &&
+        move.id
+    );
+  }, [currentPhase, pendingChoice, validMoves]);
 
   // Ring placement count prompt state
   const [ringPlacementCountPrompt, setRingPlacementCountPrompt] =
@@ -1154,23 +1173,11 @@ export function useBackendBoardHandlers(
         }
       }
 
-      // Elimination phases: clicking valid elimination targets submits the elimination
-      if (
-        gameState.currentPhase === 'forced_elimination' ||
-        gameState.currentPhase === 'line_processing' ||
-        gameState.currentPhase === 'territory_processing'
-      ) {
-        if (!Array.isArray(validMoves) || validMoves.length === 0) {
-          return;
-        }
+      if (canEliminateInPhase(gameState.currentPhase)) {
+        if (!validMoves?.length || currentPendingChoice) return;
 
-        // Check for eliminate_rings_from_stack moves targeting this position
-        const elimMoves = validMoves.filter(
-          (m) => m.type === 'eliminate_rings_from_stack' && m.to && positionsEqual(m.to, pos)
-        );
-
-        if (elimMoves.length > 0) {
-          const elimMove = elimMoves[0];
+        const elimMove = eliminationMoves.find((move) => positionsEqual(move.to, pos));
+        if (elimMove) {
           submitMoveById(elimMove.id);
           setSelected(undefined);
           setValidTargets([]);
@@ -1306,6 +1313,7 @@ export function useBackendBoardHandlers(
       isMyTurn,
       triggerInvalidMove,
       chooseRecovery,
+      eliminationMoves,
       movementOwner,
       submitWithLanding,
       pendingChoice,
@@ -1480,6 +1488,7 @@ export function useBackendBoardHandlers(
   );
 
   return {
+    eliminationMoves,
     ringPlacementCountPrompt,
     territoryRegionPrompt,
     pendingRingPlacement,

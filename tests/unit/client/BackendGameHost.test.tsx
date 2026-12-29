@@ -18,7 +18,8 @@ import {
   groupLineDecisionOptions,
 } from '../../../src/shared/engine/lineDecisionChoices';
 import { BackendGameHost } from '../../../src/client/pages/BackendGameHost';
-import { inferTotalRingsInPlay } from '../../utils/fixtures';
+import { getValidMoves } from '../../../src/shared/engine/orchestration/turnOrchestrator';
+import { addStack, inferTotalRingsInPlay } from '../../utils/fixtures';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Mocks
@@ -2366,11 +2367,54 @@ describe('BackendGameHost (React host behaviour)', () => {
     // Clicking the highlighted cell on the board triggers the choice response.
     fireEvent.click(highlightedCell);
 
-    // The choice should be routed through the pending-choice responder
-    // (via the board click handler that detects the elimination choice).
-    // Note: The exact call may depend on board handlers, so we verify the
-    // decision highlight is set up correctly instead.
-    expect(highlightedCell).toHaveAttribute('data-decision-highlight', 'primary');
+    expect(mockRespondToChoice).toHaveBeenCalledTimes(1);
+    expect(mockRespondToChoice).toHaveBeenCalledWith(
+      expect.objectContaining({ moveId: 'eliminate-0-0' })
+    );
+    expect(mockSubmitMoveById).not.toHaveBeenCalled();
+  });
+
+  it('highlights and submits a canonical forced elimination without a transient question', () => {
+    const state = createGameState('forced_elimination');
+    state.players[0].ringsInHand = 0;
+    addStack(state.board, { x: 0, y: 0 }, 1);
+    for (const key of ['1,0', '0,1', '1,1']) state.board.collapsedSpaces.set(key, 2);
+    mockGameState = state;
+    mockPlayers = state.players;
+    mockCurrentPlayer = mockPlayers[0];
+    mockPendingChoice = null;
+    const moves = getValidMoves(state);
+    expect(moves.map((move) => move.type)).toEqual(['forced_elimination']);
+    mockValidMoves = moves;
+
+    render(<BackendGameHost gameId="game-123" />);
+    const cell = getSquareCell(0, 0);
+    expect(cell).toHaveAttribute('data-decision-highlight', 'primary');
+    fireEvent.click(cell);
+    expect(mockSubmitMoveById).toHaveBeenCalledTimes(1);
+    expect(mockSubmitMoveById).toHaveBeenCalledWith(moves[0].id);
+    expect(mockRespondToChoice).not.toHaveBeenCalled();
+  });
+
+  it('does not highlight an ordinary payment or a different player’s forced elimination', () => {
+    const stale = {
+      id: 'stale',
+      type: 'eliminate_rings_from_stack',
+      player: 1,
+      to: { x: 0, y: 0 },
+      timestamp: new Date(),
+      thinkTime: 0,
+      moveNumber: 1,
+    } as Move;
+    setBackendHostState({
+      phase: 'forced_elimination',
+      validMoves: [stale, { ...stale, id: 'other', type: 'forced_elimination', player: 2 }],
+    });
+    render(<BackendGameHost gameId="game-123" />);
+    const cell = getSquareCell(0, 0);
+    expect(cell).not.toHaveAttribute('data-decision-highlight', 'primary');
+    fireEvent.click(cell);
+    expect(mockSubmitMoveById).not.toHaveBeenCalled();
   });
 
   it('keeps canonical elimination moves visible while the transient choice event is absent', () => {
