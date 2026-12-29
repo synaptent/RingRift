@@ -1,4 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
+import {
+  announceReconnection,
+  chatPayload,
+  observePreview,
+  rematchPayload,
+  socketPlayer,
+} from './roomEvents';
 import { personalLobbyRoom, notifyPersonalLobbies } from './personalLobby';
 import { Server as SocketIOServer } from 'socket.io';
 import { Server as HTTPServer } from 'http';
@@ -31,7 +38,6 @@ import {
   ClientToServerEvents,
   ServerToClientEvents,
   DiagnosticPongPayload,
-  ChatMessagePersisted,
 } from '../../shared/types/websocket';
 import { webSocketConnectionsGauge } from '../utils/rulesParityMetrics';
 import { getMetricsService } from '../services/MetricsService';
@@ -42,8 +48,8 @@ import {
   markDisconnectedExpired,
   markDisconnectedPendingReconnect,
 } from '../../shared/stateMachines/connection';
-import { type ChatMessageDTO, getChatPersistenceService } from '../services/ChatPersistenceService';
-import { getRematchService, type RematchRequestDTO } from '../services/RematchService';
+import { getChatPersistenceService } from '../services/ChatPersistenceService';
+import { getRematchService } from '../services/RematchService';
 import { rematchSetup } from '../services/rematchSetup';
 import { generateGameSeed } from '../../shared/utils/rng';
 import { SOCKET_PING_INTERVAL_MS } from '../../shared/utils/socketTimings';
@@ -76,23 +82,6 @@ const seatSelection = {
   player3Id: true,
   player4Id: true,
 } as const;
-
-function socketPlayer(socket: AuthenticatedSocket) {
-  return { id: socket.userId ?? '', username: socket.username ?? '' };
-}
-
-function announceReconnection(socket: AuthenticatedSocket, gameId: string, playerNumber: number) {
-  socket.to(gameId).emit('player_reconnected', {
-    type: 'player_reconnected',
-    data: { gameId, player: socketPlayer(socket), playerNumber },
-    timestamp: new Date().toISOString(),
-  });
-}
-
-function chatPayload(messageRow: ChatMessageDTO): ChatMessagePersisted {
-  const { id, gameId, userId, username, message, createdAt } = messageRow;
-  return { id, gameId, userId, username, message, createdAt: createdAt.toISOString() };
-}
 
 export class WebSocketServer {
   private io: SocketIOServer<ClientToServerEvents, ServerToClientEvents>;
@@ -948,7 +937,7 @@ export class WebSocketServer {
           }
 
           // Broadcast to all players in the game room
-          this.io.to(payload.gameId).emit('rematch_requested', this.rematchPayload(result.request));
+          this.io.to(payload.gameId).emit('rematch_requested', rematchPayload(result.request));
 
           logger.info('Rematch request broadcast', {
             requestId: result.request.id,
@@ -1344,39 +1333,9 @@ export class WebSocketServer {
     // The choice can expire between the preview and the final deadline check.
     // The seat has already joined, so only refresh its settled board in that case.
     if (watching || !handler.resumeChoice(number, live.choice.id, socket.id)) {
-      return this.observePreview(socket, gameId, !!reconnect);
+      return observePreview(socket, gameId, !!reconnect);
     }
     return true;
-  }
-
-  // Subscribe synchronously after sending the preview, before yielding to the
-  // owning move. Only suppress updates actually sent to this socket.
-  private observePreview(socket: AuthenticatedSocket, gameId: string, announced: boolean) {
-    const sent: { state?: GameState; result?: boolean; offer?: string } = {};
-    const remember = (
-      event: string,
-      message: { gameId?: string; id?: string; data?: { gameId: string; gameState: GameState } }
-    ) => {
-      if (event === 'game_state' && message?.data?.gameId === gameId) {
-        sent.state = message.data.gameState;
-      } else if (event === 'game_over' && message?.data?.gameId === gameId) {
-        sent.result = true;
-      } else if (event === 'rematch_requested' && message?.gameId === gameId && message.id) {
-        sent.offer = message.id;
-      }
-    };
-    socket.onAnyOutgoing?.(remember);
-    return { announced, sent, stop: () => socket.offAnyOutgoing?.(remember) };
-  }
-
-  private rematchPayload(request: RematchRequestDTO) {
-    return {
-      id: request.id,
-      gameId: request.gameId,
-      requesterId: request.requesterId,
-      requesterUsername: request.requesterUsername,
-      expiresAt: request.expiresAt.toISOString(),
-    };
   }
 
   private trackGameRoom(socket: AuthenticatedSocket, gameId: string) {
@@ -1717,7 +1676,7 @@ export class WebSocketServer {
         !socket.disconnected &&
         this.gameRooms.get(gameId)?.has(socket.id)
       ) {
-        socket.emit('rematch_requested', this.rematchPayload(request));
+        socket.emit('rematch_requested', rematchPayload(request));
       }
     } catch (error) {
       logger.warn('Failed to restore pending rematch on join', {
