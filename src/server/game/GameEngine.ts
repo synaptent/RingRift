@@ -743,8 +743,8 @@ export class GameEngine {
               type: 'region_order',
               prompt:
                 territoryMoves.length > 1
-                  ? `Choose which territory region to claim (${territoryMoves.length} available). Each region costs your entire cap from a stack outside.`
-                  : 'Claim this territory region? It will cost your entire cap from a stack outside.',
+                  ? `Choose which territory region to claim (${territoryMoves.length} available). Each region costs your entire cap from a stack outside, or one buried ring after a marker slide.`
+                  : 'Claim this territory region? It will cost your entire cap from a stack outside, or one buried ring after a marker slide.',
               // RR-FIX-2026-01-18: Pass intermediate state for UI broadcast (only if defined)
               ...(decision.intermediateState && { intermediateState: decision.intermediateState }),
               options: territoryMoves.map((move, index) => {
@@ -1839,10 +1839,10 @@ export class GameEngine {
   // lineDecisionHelpers.ts.
 
   /**
-   * Eliminate entire cap from player's controlled stacks
+   * Eliminate rings from one of the player's controlled stacks
    * Rule Reference: Section 11.2 - Moving player chooses which stack cap to eliminate.
-   * For line/territory processing, we eliminate the entire cap (all consecutive top rings
-   * of the controlling color). For mixed-colour stacks, this exposes buried rings; for
+   * This helper always takes the entire cap (all consecutive top rings of the controlling
+   * color), the price of a territory claim. A line costs only one ring (RR-CANON-R122). For mixed-colour stacks, this exposes buried rings; for
    * single-colour stacks with height > 1, this eliminates all rings.
    */
   private eliminatePlayerRingOrCap(player: number, stackPosition?: Position): void {

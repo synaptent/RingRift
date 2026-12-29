@@ -100,6 +100,7 @@ If a player has **no global legal actions** (no legal placement, movement/captur
 
 - $\Delta S = 0$.
 - **Termination Condition:** If _all_ players have such no-op turns consecutively, the game is in **global stalemate** and ends (RR‑CANON‑R173).
+- **Decided change, not implemented:** RR‑CANON‑R174 will end the game sooner, after a full round without a real move. It only adds an ending, so games still end in finite time.
 
 ### 2.5 Conclusion on Termination
 

@@ -3356,7 +3356,7 @@ export function getValidMoves(state: GameState): Move[] {
 
     case 'chain_capture': {
       // Get capture continuations from the chain capture position.
-      // Per RR-CANON-R084/R085, chain captures must continue from the landing
+      // Per RR-CANON-R103, chain captures must continue from the landing
       // position of the previous capture segment, stored in chainCapturePosition.
       let chainPos = state.chainCapturePosition;
       if (!chainPos) {
@@ -3487,8 +3487,8 @@ export function hasValidMoves(state: GameState): boolean {
 /**
  * Determine whether the active player has performed any "real" actions during
  * the current turn, based on contiguous moveHistory entries for the current
- * player. Forced no-op bookkeeping moves (no_*_action) are ignored; voluntary
- * skips (skip_*) count as actions.
+ * player. Forced no-op moves (no_*_action) and voluntary skips (skip_*) do not
+ * count (see isNoActionBookkeepingMove).
  */
 function computeHadAnyActionThisTurn(
   state: GameState,

@@ -1016,7 +1016,8 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
       subPhaseDetail = `Scoring ${lineCount} line${lineCount !== 1 ? 's' : ''}`;
     }
   } else if (gameState.currentPhase === 'territory_processing') {
-    subPhaseDetail = 'Claiming disconnected regions — each costs one ring from your stacks.';
+    subPhaseDetail =
+      'Claiming disconnected regions — each costs your whole cap on one stack outside it.';
   }
 
   // When a line-related decision is active during line/territory processing,
@@ -1195,8 +1196,8 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
           type: weird.type,
           title: isUser ? 'You have no moves this turn' : `${label} has no moves`,
           body: isUser
-            ? 'You have stacks but nowhere to go this turn. Unless you can claim an area, you must choose one of your stacks and give up all your rings on top of it.'
-            : `${label} has stacks but nowhere to go. Unless they can claim an area, they must choose one of their stacks and give up all their rings on top of it.`,
+            ? 'You have stacks but nowhere to go this turn. Unless you claim an area, you must choose one of your stacks and give up all your rings on top of it.'
+            : `${label} has stacks but nowhere to go. Unless they claim an area, they must choose one of their stacks and give up all their rings on top of it.`,
           tone: 'warning',
         };
         break;

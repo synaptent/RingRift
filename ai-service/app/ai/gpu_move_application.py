@@ -1080,7 +1080,7 @@ def mark_real_action_batch(
     Real actions are: placement, movement, capture
     Non-real actions are: recovery, bookkeeping (NO_*_ACTION)
 
-    December 2025: Added for FORCED_ELIMINATION detection (RR-CANON-R160).
+    December 2025: Added for FORCED_ELIMINATION detection (RR-CANON-R100).
 
     Args:
         state: BatchGameState to modify
@@ -1124,7 +1124,7 @@ def check_and_apply_forced_elimination_batch(
 ) -> torch.Tensor:
     """Check for and apply FORCED_ELIMINATION for games in the mask.
 
-    FORCED_ELIMINATION occurs when (RR-CANON-R160):
+    FORCED_ELIMINATION occurs when (RR-CANON-R100):
     - Player had no real action this turn (no placement, movement, or capture)
     - Player still has stacks on the board
 

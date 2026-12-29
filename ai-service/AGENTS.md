@@ -749,14 +749,14 @@ dbs = discovery.find_databases_for_config("hex8", 2)
 
 ### 12.5 Board-Specific Constraints
 
-| Board Type  | Max Stack Height | Line Length | Recovery Threshold |
-| ----------- | ---------------- | ----------- | ------------------ |
-| `hex8`      | 4                | 4           | 3 buried pieces    |
-| `hexagonal` | 4                | 4           | 3 buried pieces    |
-| `square8`   | 4                | 4           | 3 buried pieces    |
-| `square19`  | 4                | 5           | 4 buried pieces    |
+| Board Type  | Line length, 2 players | Line length, 3-4 players |
+| ----------- | ---------------------- | ------------------------ |
+| `square8`   | 4                      | 3                        |
+| `hex8`      | 4                      | 3                        |
+| `square19`  | 4                      | 4                        |
+| `hexagonal` | 4                      | 4                        |
 
-These are defined in `src/shared/engine/rules/constants.ts` (TypeScript) and mirrored in `app/rules/constants.py` (Python).
+Stacks have no height limit. Recovery needs at least one buried ring (RR-CANON-R110). The values are defined in `src/shared/engine/rulesConfig.ts` (`getEffectiveLineLengthThreshold`) and `src/shared/types/game.ts` (`BOARD_CONFIGS`), and mirrored in `app/rules/core.py`.
 
 ---
 

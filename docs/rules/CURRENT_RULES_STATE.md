@@ -2,7 +2,7 @@
 
 A central navigation guide for developers to quickly locate all rules-related documentation, implementation details, and verification reports.
 
-**Last Updated:** 2026-12-28 (rules of new games: [STANDARD_RULES.md](STANDARD_RULES.md))
+**Last Updated:** 2026-12-29 (rules of new games: [STANDARD_RULES.md](STANDARD_RULES.md))
 
 > **Doc Status (2025-12-11): Active (with historical appendix)**
 > Index and navigation guide to rules specifications, implementation mapping, and verification/audit docs. This file is **not** a rules semantics SSoT; it points to the true SSoTs and their verification harnesses.
@@ -17,14 +17,16 @@ A central navigation guide for developers to quickly locate all rules-related do
 
 ## Quick Status Summary
 
-| Aspect              | Status                                 | Notes                                                                                                                   |
-| ------------------- | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| Rules of a new game | Points and keep a stack on every board | Decided 28 December 2026, some targets provisional: [STANDARD_RULES.md](STANDARD_RULES.md)                              |
-| Rules Engine        | ✅ Fully implemented                   | TS/Python parity verified (core flows)                                                                                  |
-| Orchestrator        | ✅ 100% rollout in CI                  | All environments use orchestrator adapter                                                                               |
-| Known Issues        | ⚠️ Frontend UX gaps                    | See [PASS18_ASSESSMENT_REPORT_PASS3.md](../archive/assessments/PASS18_ASSESSMENT_REPORT_PASS3.md)                       |
-| Weakest Aspect      | Frontend UX Polish                     | See [WEAKNESS_AND_HARDEST_PROBLEM_REPORT.md](../archive/assessments/WEAKNESS_AND_HARDEST_PROBLEM_REPORT.md) (Pass 18-3) |
-| Test Health         | ✅ 2,670 tests passing                 | 0 failing, 176 skipped (orchestrator-conditional + diagnostic)                                                          |
+| Aspect              | Status                                 | Notes                                                                                                                                                               |
+| ------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Rules of a new game | Points and keep a stack on every board | Decided 28 December 2026, some targets provisional: [STANDARD_RULES.md](STANDARD_RULES.md)                                                                          |
+| Lost single ring    | Decided, not implemented               | RR-CANON-R174, decided 29 December 2026: [STANDARD_RULES.md](STANDARD_RULES.md#decided-not-yet-in-the-game-a-lost-single-ring)                                      |
+| 3 and 4 players     | Decided, not implemented               | Land target and claims, RR-CANON-R064 and R147, decided 29 December 2026: [STANDARD_RULES.md](STANDARD_RULES.md#decided-not-yet-in-the-game-three-and-four-players) |
+| Rules Engine        | ✅ Fully implemented                   | TS/Python parity verified (core flows)                                                                                                                              |
+| Orchestrator        | ✅ 100% rollout in CI                  | All environments use orchestrator adapter                                                                                                                           |
+| Known Issues        | ⚠️ Frontend UX gaps                    | See [PASS18_ASSESSMENT_REPORT_PASS3.md](../archive/assessments/PASS18_ASSESSMENT_REPORT_PASS3.md)                                                                   |
+| Weakest Aspect      | Frontend UX Polish                     | See [WEAKNESS_AND_HARDEST_PROBLEM_REPORT.md](../archive/assessments/WEAKNESS_AND_HARDEST_PROBLEM_REPORT.md) (Pass 18-3)                                             |
+| Test Health         | ✅ 2,670 tests passing                 | 0 failing, 176 skipped (orchestrator-conditional + diagnostic)                                                                                                      |
 
 ---
 
@@ -105,7 +107,7 @@ Additional rules‑UX and onboarding specs:
 
 - **Backend TS & Python:** Both engines now treat `swap_sides` as a first‑class meta‑move for 2‑player games, with identical gating (P2’s ring_placement at the start of their first turn, `rulesOptions.swapRuleEnabled === true`, after P1’s first completed turn, and at most once per game). Production remains TS‑authoritative; Python is used for validation, AI, and training.
 - **Client sandbox:** `ClientSandboxEngine` mirrors the backend pie‑rule gate and applies `swap_sides` locally for 2‑player sandbox games, with `/sandbox` exposing a “Swap colours (pie rule)” control once for P2 after P1’s opening move.
-- **AI training/eval:** Python training and soak harnesses now enable production‑style pie‑rule availability **by default** for 2‑player games by setting `rulesOptions.swapRuleEnabled: true` on initial states. For experiments that must run without the pie rule, callers can explicitly opt out via the `RINGRIFT_TRAINING_DISABLE_SWAP_RULE=1` flag. CMA‑ES/GA evaluation pipelines emit lightweight diagnostics on how often AIs select `swap_sides` during runs.
+- **AI training/eval:** The pie rule is **off by default**, as in new games. `create_initial_state()` sets `swapRuleEnabled: false`, because the rule gave the second player a strong advantage in self‑play. `RINGRIFT_TRAINING_ENABLE_SWAP_RULE=1` turns it on for an experiment, and `RINGRIFT_TRAINING_DISABLE_SWAP_RULE=1` wins over that. CMA‑ES/GA evaluation pipelines emit lightweight diagnostics on how often AIs select `swap_sides` during runs.
   - **GPU self-play note:** `ai-service/app/ai/gpu_parallel_games.py` currently treats `swap_sides` as “offered but always declined” because GPU move histories do not yet record explicit `swap_sides` moves; see `ai-service/docs/roadmaps/GPU_PIPELINE_ROADMAP.md`.
 
 ---

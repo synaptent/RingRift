@@ -27,7 +27,7 @@ Single Source of Truth (SSoT) for the game.
   you must:
   - Update `game.ts` types and comments.
   - Update engine logic in `src/shared/engine/**`.
-  - Keep Python mirrors (`ai-service/app/models/core.py`, `ai-service/app/game_engine.py`) in sync.
+  - Keep Python mirrors (`ai-service/app/models/core.py`, `ai-service/app/game_engine/`) in sync.
   - Align the canonical spec docs (`RULES_CANONICAL_SPEC.md`, etc.).
 
 Do **not** hide rule changes only in client components or backend routes.

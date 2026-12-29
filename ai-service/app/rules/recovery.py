@@ -2,8 +2,8 @@
 Recovery Action Implementation for RingRift AI Service.
 
 This module implements the recovery action (RR-CANON-R110–R115) which allows
-temporarily eliminated players (no stacks, no rings in hand, but with markers
-and buried rings) to slide a marker to complete a line.
+players without stacks, but with markers and buried rings, to slide a marker.
+Rings in hand do not prevent it: such a player records skip_placement first.
 
 Mirrors src/shared/engine/aggregates/RecoveryAggregate.ts
 

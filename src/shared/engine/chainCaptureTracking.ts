@@ -6,7 +6,7 @@
  * ClientSandboxEngine. This module provides a clean abstraction over the
  * lower-level CaptureAggregate functions.
  *
- * Rule Reference: RR-CANON-R084, R085 - Chain captures (consecutive captures
+ * Rule Reference: RR-CANON-R103 - Chain captures (consecutive captures
  * from same stack, must extend from previous capture position)
  *
  * @module chainCaptureTracking

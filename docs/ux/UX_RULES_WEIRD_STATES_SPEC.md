@@ -165,7 +165,7 @@ Used when the local player has seen multiple successive FE events in a short per
 - **HUD title:**  
   `"Forced elimination is shrinking your stacks"`
 - **HUD body:**  
-  `"Because you control stacks but have no legal placements, movements or captures on some turns, you have to eliminate the whole cap of one of your stacks on each of those turns. Each elimination permanently eliminates rings and counts toward Ring Elimination."`
+  `"Because you control stacks but have no legal placements, movements or captures on some turns, you have to eliminate the whole cap of one of your stacks on each of those turns. Each elimination permanently eliminates rings."` In a classic game add: `"They count toward Ring Elimination."` In a standard game they score no points.
 
 #### RWS‑005 STRUCTURAL_STALEMATE_TIEBREAK
 
@@ -199,7 +199,7 @@ Typically used as a **sub‑section** within a longer VictoryModal explanation w
 
 - **Title:** `"Forced Elimination on your turns"`
 - **Body:**  
-  `"Several of your turns reached a state where you controlled stacks but had no legal placements, movements, or captures. On each of those turns you had to eliminate the whole cap of one of your stacks. These eliminations counted toward Ring Elimination and may have contributed to the final result."`
+  `"Several of your turns reached a state where you controlled stacks but had no legal placements, movements, or captures. On each of those turns you had to eliminate the whole cap of one of your stacks. These eliminations may have contributed to the final result."` In a classic game add: `"They counted toward Ring Elimination."` In a standard game they score no points.
 - **Doc anchor:** [`../rules/COMPLETE_RULES.md`](../rules/COMPLETE_RULES.md) §4.4 _Forced Elimination When Blocked_; [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md) R100.
 
 #### RWS‑005 STRUCTURAL_STALEMATE_TIEBREAK (Terminal reason)

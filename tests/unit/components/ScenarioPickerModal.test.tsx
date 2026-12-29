@@ -258,6 +258,22 @@ describe('ScenarioPickerModal', () => {
   });
 
   describe('scenario list', () => {
+    it('marks the positions that use the classic rules', async () => {
+      const standard = createMockScenario('standard', 'New Rules');
+      standard.state = {
+        rulesOptions: { scoring: 'multiplier', pointsTarget: 48 },
+      } as typeof standard.state;
+      mockLoadCuratedScenarios.mockResolvedValue([
+        standard,
+        createMockScenario('classic', 'Old Rules'),
+      ]);
+      await renderOpenModal();
+
+      expect(screen.getByText('New Rules')).toBeInTheDocument();
+      expect(screen.getByText('Old Rules')).toBeInTheDocument();
+      expect(screen.getAllByText('Classic rules')).toHaveLength(1);
+    });
+
     it('should display curated scenarios by default', async () => {
       await renderOpenModal();
 

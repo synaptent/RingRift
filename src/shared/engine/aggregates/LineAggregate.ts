@@ -14,11 +14,11 @@
  * Rule Reference: Section 11 - Line Formation & Collapse
  *
  * Key Rules:
- * - RR-CANON-R100: Line definition (3+ consecutive markers in straight line)
- * - RR-CANON-R101: Line length thresholds (square8: 3, square19/hex: 4)
- * - RR-CANON-R102: Line collapse process
- * - RR-CANON-R103: Player chooses which markers to remove
- * - RR-CANON-R104: Removed markers return to supply
+ * - RR-CANON-R120: Line definition: enough consecutive markers of one player in a straight
+ *   line. 4 with two players and on square19 and hexagonal, 3 on square8 and hex8 with 3-4 players
+ * - RR-CANON-R121: Line processing order
+ * - RR-CANON-R122: The markers become the player's territory and cost one ring. A longer line
+ *   may instead be taken at the required length for free
  * - Process all lines for current player before advancing turn
  *
  * Design principles:
@@ -651,7 +651,7 @@ function collapseLinePositions(
  *
  * CRITICAL: Lines are formed by MARKERS, not stacks.
  *
- * Rule Reference: RR-CANON-R100, RR-CANON-R101
+ * Rule Reference: RR-CANON-R120
  */
 export function findAllLines(board: BoardState): DetectedLine[] {
   const lines: DetectedLine[] = [];

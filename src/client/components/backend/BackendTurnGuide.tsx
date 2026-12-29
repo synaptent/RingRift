@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { isMoveValidInPhase } from '../../../shared/engine/phaseValidation';
+import { didCurrentTurnIncludeRecoverySlide } from '../../../shared/engine/turnHistory';
 import {
   positionToString,
   type GameState,
@@ -206,6 +207,7 @@ export function BackendTurnGuide({
       optionalStep,
       claimReason: whyClaimable(board, areasOnOffer(choice), nameOf),
       lastStackClaims: describeClaimCost(gameState, areasOnOffer(choice)),
+      claimAfterSlide: didCurrentTurnIncludeRecoverySlide(gameState, currentPlayer),
     });
   })();
 

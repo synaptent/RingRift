@@ -5,8 +5,8 @@ GameEngine._get_capture_moves to establish SSoT.
 
 Canonical Spec References:
 - RR-CANON-R076: Interactive decision moves only
-- RR-CANON-R095: Overtaking capture initiation
-- RR-CANON-R096: Chain capture continuation
+- RR-CANON-R101: Overtaking capture initiation
+- RR-CANON-R103: Chain capture continuation
 
 Architecture Note (2025-12):
     This generator wraps rules.capture_chain.enumerate_capture_moves_py,
@@ -73,7 +73,7 @@ class CaptureGenerator(Generator):
     ) -> list[Move]:
         """Enumerate chain capture continuation moves.
 
-        Per RR-CANON-R096: During chain capture, only the attacker at the
+        Per RR-CANON-R103: During chain capture, only the attacker at the
         chain's current position may continue capturing. visited_positions
         tracks "from" positions (where attacker jumped FROM), not landing
         positions - enabling "bouncing" patterns.
@@ -96,7 +96,7 @@ class CaptureGenerator(Generator):
     ) -> list[Move]:
         """Enumerate initial capture moves from all controlled stacks.
 
-        Per RR-CANON-R095: During movement phase, captures may initiate
+        Per RR-CANON-R101: During movement phase, captures may initiate
         from any stack controlled by the player. When must_move_from_stack_key
         is set (after place_ring), only captures from that stack are valid.
         """

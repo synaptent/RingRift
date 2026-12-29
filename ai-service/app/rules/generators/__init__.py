@@ -8,9 +8,9 @@ Generators (Phase 1 - December 2025):
 - TerritoryGenerator: Enumerates territory processing moves (RR-CANON-R076)
 
 Generators (Phase 2 - December 2025):
-- CaptureGenerator: Enumerates capture moves (RR-CANON-R095/R096)
-- MovementGenerator: Enumerates non-capture movement moves (RR-CANON-R085)
-- PlacementGenerator: Enumerates ring placement moves (RR-CANON-R050/R055/R060)
+- CaptureGenerator: Enumerates capture moves (RR-CANON-R101/R103)
+- MovementGenerator: Enumerates non-capture movement moves (RR-CANON-R091)
+- PlacementGenerator: Enumerates ring placement moves (RR-CANON-R080/R081/R082)
 
 Architecture Note (2025-12):
     These generators use BoardManager (SSoT) for detection and create

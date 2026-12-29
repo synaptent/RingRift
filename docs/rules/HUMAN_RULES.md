@@ -321,6 +321,10 @@ After lines, inspect the board for **disconnected regions**:
 
 You can only process a disconnected region if you can afford self elimination for it. A region is eligible for processing when it lacks representation from at least one active player (meaning at least one player with rings on the board controls no stack in that region). A player whose only rings are buried counts as active but controls nothing, so they are missing from every region. **Empty regions** (containing no stacks at all, only empty cells and/or markers) automatically lack representation from all players and are thus fully eligible for processing.
 
+> **Decided on 29 December 2026, not yet in the game (RR-CANON-R147).** You will
+> be able to claim a region only if **at most one player** has stacks in it.
+> With two players nothing changes. Classic games are unchanged.
+
 When you process a disconnected region:
 
 1. **Eliminate all stacks inside the region**:
@@ -417,6 +421,12 @@ Minimum thresholds by board and player count:
 Because the dominance condition requires strictly more territory than all
 opponents combined, only one player can satisfy this at a time.
 
+> **Decided on 29 December 2026, not yet in the game (RR-CANON-R064).** You
+> will need only one thing: more than 2 / (players + 2) of the board. That is
+> more than 1/2 with two players (as today), 2/5 with three and 1/3 with four:
+> 26 / 22 spaces on 8×8, 25 / 21 on Hex8, 145 / 121 on 19×19 and 188 / 157 on
+> the large hexagon with 3 / 4 players. Classic games are unchanged.
+
 ### 5.3 Last Player Standing (LPS)
 
 Last Player Standing is a third victory condition that depends on
@@ -497,6 +507,11 @@ If any temporarily inactive player regains a real action before **all three
 rounds** in the LPS condition have been completed, the LPS condition is
 not met and must be re‑established over fresh rounds.
 
+> **Decided on 29 December 2026, not yet in the game.** LPS will count the
+> real moves that are **played**. Placing one ring on an empty space and
+> losing it on a marker will not be one, unless the turn also forms a line or claims a region.
+> See the end of 5.4.
+
 ### 5.4 Global stalemate and tiebreakers
 
 If no victory by rings, territory, or LPS has triggered, but the game reaches
@@ -528,6 +543,13 @@ When this happens:
    4. If still tied: the tied player who most recently completed a turn action
       (placement, movement, capture, recovery slide, line or territory
       processing, or ring elimination; no-action moves and skips do not count).
+
+> **Decided on 29 December 2026, not yet in the game (RR-CANON-R174).** The
+> game will also end after a full round in which nobody makes a real move,
+> with the same tiebreakers. If you place one ring on an empty space and
+> lose it on a marker, without forming a line or claiming a region, that turn counts toward this ending **only if you had no real move**. If you
+> had one, the count starts again. It also starts again after a forced
+> elimination. Classic games are unchanged.
 
 This ensures that even in a stalemate, there is a **single, well‑defined
 winner**.

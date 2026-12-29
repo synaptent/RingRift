@@ -101,7 +101,7 @@ You may even jump your own stacks. When you land legally beyond it:
 - that captured ring goes to the **bottom** of your moving stack
 - the ring stays in play, but now it is buried inside your stack
 
-Starting a capture is optional, but once you do, if another capture is available from the new landing point, you must
+Starting a capture is optional, unless it is the only thing you can do. Once you start, if another capture is available from the new landing point, you must
 continue the chain until no further legal capture segment exists. You choose
 among the available jumps, even one that ends the chain.
 
@@ -154,8 +154,8 @@ requires sacrificing some of your own material too.
 If you control stacks but have no legal placement, movement, or capture anywhere
 on your turn, you are blocked.
 
-Unless you can claim a region that turn, you must eliminate the entire cap of
-one stack you control instead of passing.
+Unless you claim a region that turn, you must eliminate the entire cap of one
+stack you control instead of passing.
 
 That keeps the game progressing and also means "having no move" is not always
 safe.
@@ -220,6 +220,11 @@ To win on territory, you must satisfy both:
 
 So you need both a big footprint and true board dominance.
 
+**Decided on 29 December 2026, not yet in the game:** with three or four players you will need
+only more than 2/5 or 1/3 of the board, and no longer more than all others together. In return, a
+region can be claimed only if at most one player has stacks in it. With two players nothing
+changes. [Details](rules/STANDARD_RULES.md#decided-not-yet-in-the-game-three-and-four-players).
+
 ### Last player standing
 
 This victory is about **real actions**, not merely surviving.
@@ -238,6 +243,20 @@ stalemate. Territory breaks the tie first, then eliminated rings (rings left in 
 as eliminated for their owner, which rewards holding some back), then markers,
 then whichever tied player most recently completed a turn action (no-action
 bookkeeping moves and skips do not count).
+
+### Decided, not yet in the game: a lost single ring
+
+This was decided on 29 December 2026. Placing one ring on an empty space and losing it on a
+marker stays legal and still scores, but it will not be a real move, unless the turn also forms a line
+or claims a region.
+
+- The game will also end after a full round in which nobody makes a real move. The
+  tie-break above names the winner. **A lost ring counts toward that ending only if you
+  had no real move.** If you had one, the count starts again.
+- Last Player Standing will count the real moves that are played, not those that are
+  possible.
+
+[STANDARD_RULES.md](rules/STANDARD_RULES.md#decided-not-yet-in-the-game-a-lost-single-ring) has the details.
 
 ## 7. Why The Game Feels Different
 

@@ -209,7 +209,7 @@ AI‑only concern.
 - Count territory directly from `collapsedSpaces` map (not `player.territorySpaces`)
 - Do not add an immediate win when no other player has a ring anywhere. The rules give no such win (`RULES_CANONICAL_SPEC.md` §12.6)
   These changes align TS with Python's `_check_victory()` semantics. See [AI_PIPELINE_PARITY_FIXES.md](../ai/AI_PIPELINE_PARITY_FIXES.md) for details.
-- LPS victory is not evaluated during ANM sequences; Python defers LPS checks when `global_actions.is_anm_state(state)` is true to mirror TS.
+- LPS victory needs three full rounds and is declared at the start of the winner's turn, in TS (`lpsTracking.ts`) and in Python alike.
 
 ### 2.8 Turn Management
 

@@ -115,7 +115,7 @@ const CHOICE_VIEW_MODEL_MAP: Record<PlayerChoiceType, ChoiceViewModelConfig> = {
     copy: {
       title: 'Claim an area',
       description:
-        'Every space inside becomes yours, and the rings inside are knocked out. It costs all the rings of your colour on top of one stack outside it.',
+        'Every space inside becomes yours, and the rings inside are knocked out. It costs all the rings of your colour on top of one stack outside it, or one buried ring if you slid a marker this turn.',
       shortLabel: 'Area',
       spectatorLabel: ({ actingPlayerName }) =>
         `${formatActorName(actingPlayerName)} is choosing which territory to claim`,

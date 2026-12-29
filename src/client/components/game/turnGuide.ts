@@ -79,6 +79,8 @@ export interface TurnGuideInput {
   claimReason?: string | null | undefined;
   /** How many of the marked areas would cost the player their last stack. */
   lastStackClaims?: 'all' | 'some' | null | undefined;
+  /** The player slid a marker this turn, so an area costs one buried ring (RR-CANON-R114). */
+  claimAfterSlide?: boolean | undefined;
 }
 
 export interface TurnGuide {
@@ -148,7 +150,7 @@ function forPayment(reason: RingEliminationChoice['eliminationContext']): TurnGu
 function forChoice(
   choice: PlayerChoice,
   optional: boolean,
-  { claimReason, lastStackClaims }: TurnGuideInput
+  { claimReason, lastStackClaims, claimAfterSlide }: TurnGuideInput
 ): TurnGuide {
   switch (choice.type) {
     case 'line_order':
@@ -170,7 +172,10 @@ function forChoice(
         title: optional ? 'You can claim an area' : 'Claim an area',
         text: sentences(
           claimReason,
-          'Press a marked area to make it your territory. You pay with the rings you have on top of one stack outside it.',
+          'Press a marked area to make it your territory.',
+          claimAfterSlide
+            ? 'You pay with one of your rings inside a stack outside it.'
+            : 'You pay with the rings you have on top of one stack outside it.',
           lastStackClaims === 'all' && 'Careful: paying takes your last stack.',
           lastStackClaims === 'some' && 'Careful: some of these areas cost you your last stack.'
         ),

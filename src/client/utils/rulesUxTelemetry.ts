@@ -380,8 +380,8 @@ export interface TeachingTopicCopy {
 }
 
 /**
- * Canonical onboarding copy; see UX_RULES_COPY_SPEC.md §3 (victory) and §8
- * (sandbox phase‑copy summary). Non-rulesy intro text is kept short and
+ * Canonical onboarding copy; see UX_RULES_COPY_SPEC.md §3 (victory). The
+ * phase texts are owned here. Non-rulesy intro text is kept short and
  * UI-specific but centralised here to avoid ad-hoc duplication.
  */
 export const ONBOARDING_COPY: OnboardingCopy = {
@@ -394,19 +394,16 @@ export const ONBOARDING_COPY: OnboardingCopy = {
     {
       id: 'sandbox.phase.ring_placement',
       title: 'Ring Placement',
-      // UX_RULES_COPY_SPEC.md §8 – Ring Placement summary
       body: 'Place rings on an empty space or add one to a stack. You must be able to move or jump with that stack this turn.',
     },
     {
       id: 'sandbox.phase.movement',
       title: 'Movement',
-      // UX_RULES_COPY_SPEC.md §8 – Movement summary
       body: 'Pick a stack and move it in a straight line at least as far as its height, and farther if the path stays clear (stacks and territory block; markers do not).',
     },
     {
       id: 'sandbox.phase.capture',
       title: 'Capture',
-      // UX_RULES_COPY_SPEC.md §8 – Capture summary
       body: 'Start an overtaking capture by jumping in a straight line over one stack (yours or an opponent’s, adjacent or farther along a clear path) and landing on an empty or marker space beyond it, at least as far from your start as your stack is tall.',
     },
   ],
