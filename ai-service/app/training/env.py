@@ -53,6 +53,7 @@ from app.models import (
 from app.rules.core import get_max_game_moves
 from app.rules.default_engine import DefaultRulesEngine
 from app.rules.fsm import TurnFSM, get_fsm_mode
+from app.rules.standard_rules import RULES_CHOICES, rules_for_new_game
 from app.training.env_mixins import (
     BookkeepingMoveHandlerMixin,
     MoveGenerationMixin,
@@ -309,6 +310,9 @@ class TrainingEnvConfig:
         in turn delegates to :class:`app.game_engine.GameEngine` while
         running optional shadow contracts. When False, the environment
         falls back to calling :func:`GameEngine.apply_move` directly.
+    rules:
+        ``classic`` (default), or ``standard`` or ``sudden-death`` for the rules that new
+        games have had since 28 December 2026 (:mod:`app.rules.standard_rules`).
     """
 
     board_type: BoardType = BoardType.SQUARE8
@@ -321,8 +325,11 @@ class TrainingEnvConfig:
     rings_per_player: int | None = None  # Override default rings per player
     lps_rounds_required: int = 3  # LPS victory threshold (default: 3 consecutive rounds)
     allow_early_cutoff: bool = False
+    rules: str = "classic"
 
     def __post_init__(self) -> None:
+        if self.rules not in RULES_CHOICES:
+            raise ValueError(f"rules must be one of {', '.join(RULES_CHOICES)}, got {self.rules!r}")
         if isinstance(self.num_players, bool) or not isinstance(self.num_players, int) or not (2 <= self.num_players <= 4):
             raise ValueError(f"num_players must be in [2, 4], got {self.num_players!r}")
         if self.max_moves is not None and (
@@ -380,10 +387,12 @@ def make_env(config: TrainingEnvConfig | None = None) -> RingRiftEnv:
     if config.max_moves is not None:
         max_moves = config.max_moves
     else:
-        # Fall back to the theoretical limit for the given board / player count.
+        # Fall back to the theoretical limit for the given board / player count / rules.
+        rules_options = rules_for_new_game(config.board_type, config.num_players, config.rules)
         max_moves = get_theoretical_max_moves(
             config.board_type,
             config.num_players,
+            rules_options.get("ringsPerPlayer"),
         )
 
     return RingRiftEnv(
@@ -396,6 +405,7 @@ def make_env(config: TrainingEnvConfig | None = None) -> RingRiftEnv:
         rings_per_player=config.rings_per_player,
         lps_rounds_required=config.lps_rounds_required,
         allow_early_cutoff=config.allow_early_cutoff,
+        rules=config.rules,
     )
 
 
@@ -487,6 +497,7 @@ class RingRiftEnv(
         rings_per_player: int | None = None,
         lps_rounds_required: int = 3,
         allow_early_cutoff: bool = False,
+        rules: str = "classic",
     ):
         if isinstance(num_players, bool) or not isinstance(num_players, int) or not (2 <= num_players <= 4):
             raise ValueError(f"num_players must be in [2, 4], got {num_players!r}")
@@ -517,12 +528,18 @@ class RingRiftEnv(
         self.reward_on = reward_on
         self.num_players = num_players
 
+        # Other rules can come with more rings, and so with longer games
+        self._rules = rules
+        self._rings_per_player = rings_per_player
+        if rules != "classic" and rings_per_player is None:
+            self._rings_per_player = rules_for_new_game(board_type, num_players, rules)["ringsPerPlayer"]
+
         # Determine max_moves. The cap is never below the proven maximum game
         # length, so it can never end a legal game early. A lower cap is
         # honoured only when the caller explicitly asks for an early cutoff
         # (partial rollouts, tests).
         theoretical_max = get_theoretical_max_moves(
-            board_type, num_players, rings_per_player
+            board_type, num_players, self._rings_per_player
         )
         if max_moves is None:
             self.max_moves = theoretical_max
@@ -547,7 +564,6 @@ class RingRiftEnv(
         self._repetition_threshold = REPETITION_THRESHOLD
 
         # Experimental overrides for ablation studies
-        self._rings_per_player = rings_per_player
         self._lps_rounds_required = lps_rounds_required
 
         self._use_default_rules_engine = use_default_rules_engine
@@ -614,6 +630,7 @@ class RingRiftEnv(
             num_players=self.num_players,
             rings_per_player_override=self._rings_per_player,
             lps_rounds_required=self._lps_rounds_required,
+            rules=self._rules,
         )
         self._move_count = 0
 

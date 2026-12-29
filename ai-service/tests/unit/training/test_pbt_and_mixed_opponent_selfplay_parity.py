@@ -228,15 +228,16 @@ class TestPBTParity:
 class TestMixedOpponentSelfplayParity:
     """Parity and correctness regressions for app.training.mixed_opponent_selfplay."""
 
-    def test_mixed_opponent_pfsp_records_player1_win_correctly(self) -> None:
-        """Player 1 winning (winner == 1 in 1-indexed RingRift) must record current_model_won=True."""
-        cfg = SelfplayConfig(board_type="hex8", num_players=2, max_moves=1)
-        runner = MixedOpponentSelfplayRunner(cfg, opponent_mix={"random": 1.0})
+    def test_mixed_opponent_pfsp_records_wins_of_the_network_in_either_seat(self) -> None:
+        """The network sits at 1, 2, 1, ... (players are 1-indexed); its wins are current_model_won=True."""
+        cfg = SelfplayConfig(board_type="hex8", num_players=2, max_moves=1, earlier_networks=["model_v1"])
+        runner = MixedOpponentSelfplayRunner(cfg, opponent_mix={"earlier_network": 1.0})
+        runner._earlier_players = {"model_v1": MagicMock()}
 
         fake_state = SimpleNamespace(
             game_status=GameStatus.COMPLETED,
             current_player=1,
-            winner=1,  # Player 1 won!
+            winner=1,
         )
         recorded: list[tuple[str, str, bool, bool]] = []
         runner._engine = MagicMock()
@@ -251,7 +252,8 @@ class TestMixedOpponentSelfplayParity:
             ),
         ):
             runner.run_game(0)
-            fake_state.winner = 2  # Player 2 (opponent) won
+            runner.run_game(1)
+            fake_state.winner = 2
             runner.run_game(1)
             fake_state.winner = None  # Draw
             runner.run_game(2)
@@ -259,6 +261,7 @@ class TestMixedOpponentSelfplayParity:
         assert recorded == [
             ("model_v2", "model_v1", True, False),
             ("model_v2", "model_v1", False, False),
+            ("model_v2", "model_v1", True, False),
             ("model_v2", "model_v1", False, True),
         ]
 
@@ -374,7 +377,7 @@ class TestMixedOpponentSelfplayParity:
             ["m_good", "m_nan", "m_inf"],
             [0.8, float("nan"), float("inf")],
         )
-        runner._player1_mcts = p1_mcts
+        runner._network_mcts = p1_mcts
         runner._engine = MagicMock()
         runner._engine.apply_move.return_value = state1
 

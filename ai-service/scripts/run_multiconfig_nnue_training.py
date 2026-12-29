@@ -146,7 +146,6 @@ def train_single_config(
     db_paths: list[str],
     run_dir: str,
     epochs: int = 100,
-    force: bool = False,
 ) -> dict[str, Any]:
     """Train NNUE for a single configuration.
 
@@ -167,9 +166,6 @@ def train_single_config(
         "--epochs", str(epochs),
         "--run-dir", run_dir,
     ]
-
-    if force:
-        cmd.append("--force")
 
     try:
         result = subprocess.run(
@@ -233,7 +229,6 @@ def run_multiconfig_training(
     run_dir: str,
     parallel: int = 1,
     epochs: int = 100,
-    force: bool = False,
 ) -> list[dict[str, Any]]:
     """Run training for multiple configurations."""
     results = []
@@ -263,7 +258,6 @@ def run_multiconfig_training(
                     db_paths,
                     config_run_dir,
                     epochs,
-                    force,
                 )
                 futures[future] = config_key(status.board, status.num_players)
 
@@ -295,7 +289,6 @@ def run_multiconfig_training(
                 db_paths,
                 config_run_dir,
                 epochs,
-                force,
             )
             results.append(result)
 
@@ -514,7 +507,6 @@ def main(argv: list[str] | None = None) -> int:
         run_dir=training_run_dir,
         parallel=args.parallel,
         epochs=epochs,
-        force=args.force,
     )
 
     elapsed = time.time() - start_time

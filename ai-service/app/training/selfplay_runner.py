@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from ..db.write_lock import DatabaseWriteLock
 from ..errors import InvalidGameError, NetworkRequiredError
-from ..rules.core import host_move_cap
+from ..rules.core import effective_move_cap, host_move_cap
 from ..utils.program_version import program_version
 from .selfplay_config import SelfplayConfig, EngineMode, ENGINE_MODE_ALIASES, parse_selfplay_args
 from .search_policy import visit_policy
@@ -1153,7 +1153,7 @@ class SelfplayRunner(ABC):
             bootstrap_pfsp_opponents()  # Pre-populate with existing canonical models
             self._pfsp_enabled = True
 
-            if self._loaded_opponents:
+            if self._loaded_opponents or self.config.earlier_networks:
                 logger.info("[PFSP] Initialized opponent selector (enabled by default)")
             else:
                 logger.info(
@@ -1244,6 +1244,18 @@ class SelfplayRunner(ABC):
                 current_model_won=current_model_won,
                 draw=draw,
             )
+
+    def _new_game(self, board_type: BoardType) -> tuple[GameState, int]:
+        """The first position of a game with the configured rules, and the game's move cap."""
+        from .initial_state import create_initial_state
+
+        players, early = self.config.num_players, self.config.allow_early_cutoff
+        cap = host_move_cap(self.config.max_moves, board_type, players, allow_early_cutoff=early)
+        if self.config.rules == "classic":
+            return create_initial_state(board_type, players), cap
+        state = create_initial_state(board_type, players, rules=self.config.rules)
+        # Other rules can have more rings, and so longer games
+        return state, cap if early else effective_move_cap(cap, state)
 
     def _get_pfsp_context(self) -> tuple[str, str | None]:
         """Get PFSP context for a game: current model ID and selected opponent.
@@ -1752,7 +1764,6 @@ class HeuristicSelfplayRunner(SelfplayRunner):
 
     def run_game(self, game_idx: int) -> GameResult:
         import uuid
-        from ..training.initial_state import create_initial_state
         from ..models import BoardType, GameStatus
 
         start_time = time.time()
@@ -1762,17 +1773,11 @@ class HeuristicSelfplayRunner(SelfplayRunner):
         current_model, pfsp_opponent = self._get_pfsp_context()
 
         board_type = BoardType(self.config.board_type)
-        initial_state = create_initial_state(board_type, self.config.num_players)
+        initial_state, max_moves = self._new_game(board_type)
         state = initial_state
         moves = []
         move_objects = []  # Actual Move objects for DB storage
 
-        max_moves = host_move_cap(
-            self.config.max_moves,
-            board_type,
-            self.config.num_players,
-            allow_early_cutoff=self.config.allow_early_cutoff,
-        )
         while state.game_status != GameStatus.COMPLETED and len(moves) < max_moves:
             current_player = state.current_player
             ai = self._ais[current_player]
@@ -1966,7 +1971,8 @@ class GumbelMCTSSelfplayRunner(SelfplayRunner):
             )
             # Enable GPU tree search for 10-20x speedup (December 2025)
             # This accelerates the sequential halving loop using GPU tensor operations
-            if device.startswith("cuda"):
+            # The GPU engine knows the classic rules only
+            if device.startswith("cuda") and self.config.rules == "classic":
                 self._mcts_instances[p]._use_gpu_tree = True
 
         # Log if opponent strength differs from default
@@ -1979,7 +1985,6 @@ class GumbelMCTSSelfplayRunner(SelfplayRunner):
 
     def run_game(self, game_idx: int) -> GameResult:
         import uuid
-        from ..training.initial_state import create_initial_state
         from ..models import BoardType
         from ..game_engine import GameEngine
 
@@ -2014,7 +2019,7 @@ class GumbelMCTSSelfplayRunner(SelfplayRunner):
                     # December 2025: Pass loaded neural network for GPU batch evaluation
                     neural_net=getattr(self, '_neural_net', None),
                 )
-                if device.startswith("cuda"):
+                if device.startswith("cuda") and self.config.rules == "classic":
                     self._mcts_instances[p]._use_gpu_tree = True
 
         start_time = time.time()
@@ -2024,7 +2029,7 @@ class GumbelMCTSSelfplayRunner(SelfplayRunner):
         current_model, pfsp_opponent = self._get_pfsp_context()
 
         board_type = BoardType(self.config.board_type)
-        initial_state = create_initial_state(board_type, self.config.num_players)
+        initial_state, max_moves = self._new_game(board_type)
         state = initial_state
         moves = []
         move_objects = []  # Actual Move objects for DB storage
@@ -2034,12 +2039,6 @@ class GumbelMCTSSelfplayRunner(SelfplayRunner):
         search_stats_list = []  # Rich search stats per move
 
         from ..rules.core import GameStatus
-        max_moves = host_move_cap(
-            self.config.max_moves,
-            board_type,
-            self.config.num_players,
-            allow_early_cutoff=self.config.allow_early_cutoff,
-        )
         while state.game_status != GameStatus.COMPLETED and len(moves) < max_moves:
             valid_moves = GameEngine.get_valid_moves(state, state.current_player)
             if not valid_moves:
@@ -2211,7 +2210,6 @@ class GNNSelfplayRunner(SelfplayRunner):
         import random
         import torch
         import torch.nn.functional as F
-        from ..training.initial_state import create_initial_state
         from ..models import BoardType
         from ..game_engine import GameEngine
         from ..ai.neural_net.graph_encoding import board_to_graph, board_to_graph_hex
@@ -2223,7 +2221,7 @@ class GNNSelfplayRunner(SelfplayRunner):
         current_model, pfsp_opponent = self._get_pfsp_context()
 
         board_type = BoardType(self.config.board_type)
-        initial_state = create_initial_state(board_type, self.config.num_players)
+        initial_state, max_moves = self._new_game(board_type)
         state = initial_state
         moves = []
         move_objects = []  # Actual Move objects for DB storage
@@ -2237,12 +2235,6 @@ class GNNSelfplayRunner(SelfplayRunner):
         def is_game_over(s):
             return s.game_status == GameStatus.COMPLETED or s.current_phase == GamePhase.GAME_OVER
 
-        max_moves = host_move_cap(
-            self.config.max_moves,
-            board_type,
-            self.config.num_players,
-            allow_early_cutoff=self.config.allow_early_cutoff,
-        )
         while not is_game_over(state) and len(moves) < max_moves:
             valid_moves = GameEngine.get_valid_moves(state, state.current_player)
             if not valid_moves:

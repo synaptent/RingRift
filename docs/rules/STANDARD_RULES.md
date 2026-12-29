@@ -44,7 +44,9 @@ the server writes the options; single options from a client are refused.
 | Online games, rematches, saved games  | yes                             | no           |
 | Text notation                         | yes                             | no           |
 | Python rules and AI service           | yes, see the note               | no           |
-| Training, self-play, published levels | classic only                    | no           |
+| Self-play with mixed opponents        | yes, with `--rules`             | no           |
+| Other self-play, published levels     | classic only                    | no           |
+| Training of networks                  | classic only                    | no           |
 
 The strength levels of the computer opponents were measured with the classic rules, and their networks were trained on them.
 With the standard rules they play legal moves, but their strength is not known.

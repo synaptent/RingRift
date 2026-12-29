@@ -112,6 +112,15 @@ class DataValidationResult:
             self.errors = []
 
 
+def fresh_data_command(board_type: str, num_players: int) -> str:
+    """The command that fetches the games of the other computers and makes training data of them."""
+    return (
+        "python scripts/export_replay_dataset.py --use-discovery --include-remote "
+        f"--board-type {board_type} --num-players {num_players} "
+        f"--output data/training/{board_type}_{num_players}p_fresh.npz"
+    )
+
+
 def validate_training_data_freshness(
     board_type: str,
     num_players: int,
@@ -185,7 +194,7 @@ def validate_training_data_freshness(
             logger.warning(msg)
             logger.warning(
                 "Proceeding with stale data (--allow-stale-data specified). "
-                "Consider running data sync: python scripts/run_training_loop.py --sync-only"
+                f"For fresh data, run: {fresh_data_command(board_type, num_players)}"
             )
             return FreshnessResult(
                 is_fresh=False,
@@ -207,7 +216,7 @@ def validate_training_data_freshness(
         # Fail on stale data
         raise ValueError(
             f"{msg}. Use --allow-stale-data to proceed anyway, or "
-            "run data sync: python scripts/run_training_loop.py --sync-only"
+            f"get fresh data with: {fresh_data_command(board_type, num_players)}"
         )
 
     except ValueError:
