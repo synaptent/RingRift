@@ -2519,6 +2519,76 @@ describe('GameHistoryPanel', () => {
           }
         );
 
+        it.each([
+          'territory_control',
+          'ring_elimination',
+          'last_player_standing',
+          'draw',
+          'game_completed',
+        ] as const)(
+          'offers a manual reload for missing moves after %s without inventing a replay',
+          async (reason) => {
+            const game = room();
+            game.moveHistory = [];
+            const saved = {
+              gameId: game.id,
+              moves: [],
+              totalMoves: 0,
+              result: { reason, winner: 1 },
+            };
+            mockGetGameHistory.mockResolvedValue(saved);
+            render(panel(game, null));
+            await toggle();
+
+            expect(screen.getByText(/Player 1 won.*recording has no moves/i)).toBeVisible();
+            expect(screen.queryByText('No moves were recorded.')).toBeNull();
+            expect(screen.queryByTestId('open-replay-button')).toBeNull();
+            expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+            const reload = () => screen.getByRole('button', { name: 'Reload history' });
+            reload().focus();
+            await click(reload());
+            expect(reload()).toHaveFocus();
+            expect(mockGetGameHistory).toHaveBeenCalledTimes(2);
+            expect(mockGetGameDetails).not.toHaveBeenCalled();
+          }
+        );
+
+        it('does not award a win for missing moves while the room is still active', async () => {
+          const game = createTestGameState({ id: 'game-1', gameStatus: 'active', moveHistory: [] });
+          const empty = { gameId: game.id, totalMoves: 0, moves: [] };
+          mockGetGameHistory
+            .mockResolvedValueOnce({ ...empty, result: { reason: 'territory_control', winner: 1 } })
+            .mockResolvedValueOnce(empty);
+          render(panel(game, null));
+          await toggle();
+          expect(screen.queryByText('Won by player 1')).toBeNull();
+          expect(screen.getByText('This recording has no moves.')).toBeVisible();
+          await click(screen.getByRole('button', { name: 'Reload history' }));
+          expect(screen.getByText('No moves recorded yet.')).toBeVisible();
+          expect(screen.queryByRole('button', { name: 'Reload history' })).toBeNull();
+          expect(mockGetGameDetails).not.toHaveBeenCalled();
+        });
+
+        it('preserves an empty abandonment without offering a replay or reload', async () => {
+          const game = createTestGameState({
+            id: 'game-1',
+            gameStatus: 'abandoned',
+            moveHistory: [],
+          });
+          mockGetGameHistory.mockResolvedValue({
+            gameId: game.id,
+            totalMoves: 0,
+            moves: [],
+            result: { reason: 'abandonment', winner: null },
+          });
+          render(panel(game, null));
+          await toggle();
+          expect(screen.getByText('No moves were recorded.')).toBeVisible();
+          expect(screen.queryByRole('button', { name: 'Reload history' })).toBeNull();
+          expect(screen.queryByTestId('open-replay-button')).toBeNull();
+          expect(mockGetGameDetails).not.toHaveBeenCalled();
+        });
+
         it('can retry after an offline refresh before the first move', async () => {
           mockGetGameHistory
             .mockResolvedValueOnce({ gameId: 'game-1', moves: [], totalMoves: 0 })

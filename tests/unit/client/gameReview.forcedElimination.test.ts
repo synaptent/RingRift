@@ -116,6 +116,35 @@ const open = async () => {
   });
 };
 
+it('recovers missing moves after a rejoin and opens the full swap recording only on request', async () => {
+  const read = jest.mocked(gameApi.getGameHistory);
+  read
+    .mockResolvedValueOnce({ ...history, totalMoves: 0, moves: [] })
+    .mockRejectedValueOnce(new Error('Offline'));
+  render(panel({ ...game, moveHistory: [] }));
+  const reload = await screen.findByRole('button', { name: 'Reload history' });
+  expect(screen.getByText(/recording has no moves/i)).toBeVisible();
+  expect(screen.queryByText('Won by player 1')).toBeNull();
+  expect(screen.queryByTestId('open-replay-button')).toBeNull();
+  reload.focus();
+  await act(async () => {
+    fireEvent.click(reload);
+  });
+  expect(screen.getByText(/Offline/)).toBeVisible();
+  const retry = screen.getByRole('button', { name: 'Retry' });
+  expect(retry).toHaveFocus();
+  await act(async () => {
+    fireEvent.click(retry);
+  });
+  expect(screen.getByTestId('open-replay-button')).toHaveFocus();
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(gameApi.getGameDetails).not.toHaveBeenCalled();
+  await open();
+  expect(screen.getByLabelText('Move scrubber')).toHaveAttribute('max', '164');
+  expect(screen.getByText('Won by player 1')).toBeVisible();
+  expect(gameApi.getGameDetails).toHaveBeenCalledTimes(1);
+});
+
 it('checks an announced score by final seat after a swap, including when the old recording omits its score', async () => {
   jest.mocked(gameApi.getGameHistory).mockResolvedValue({
     ...history,
