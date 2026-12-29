@@ -8,10 +8,12 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.ai.inference_evidence import checked_values, observe_search
+from app.ai.serving_checkpoint import checkpoint_digest, checkpoint_permitted
 from app.models import AIConfig, BoardType, GameState, GameStatus, Move
 from app.rules.history_contract import validate_canonical_move
 
 router = APIRouter()
+_MODELS = Path(__file__).resolve().parents[2] / "models"
 
 
 class ReviewRequest(BaseModel):
@@ -68,14 +70,21 @@ def _replay(request: ReviewRequest):
 def _load(board: BoardType):
     from app.ai.neural_net import NeuralNetAI
 
-    path = Path(__file__).resolve().parents[2] / "models" / f"canonical_{board.value}_2p.pth"
+    # Check the alias, not just the resolved file: either may declare a checksum.
+    path = _MODELS / f"canonical_{board.value}_2p.pth"
     target = path.resolve(strict=True)
+    digest = checkpoint_digest(path)
+    if not digest or not checkpoint_permitted(path, digest):
+        raise RuntimeError("unavailable review checkpoint")
     config = AIConfig(difficulty=8, num_players=2, nn_model_id=str(target), allow_fresh_weights=False)
     net = NeuralNetAI(1, config, board_type=board, num_players=2)
     if (
-        not net.loaded_checkpoint_sha256
+        net.loaded_checkpoint_sha256 != digest
         or not net.loaded_checkpoint_path
         or Path(net.loaded_checkpoint_path).resolve() != target
+        or path.resolve(strict=True) != target
+        or checkpoint_digest(path) != digest
+        or not checkpoint_permitted(path, digest)
         or net.per_player_value_heads_trained
     ):
         raise RuntimeError("expected canonical mover-value checkpoint")

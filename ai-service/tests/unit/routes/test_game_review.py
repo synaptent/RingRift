@@ -1,10 +1,14 @@
 """Model fixtures exercise review wiring without downloading or claiming trained weights."""
 
+import hashlib
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+from app.ai import neural_net, serving_checkpoint
 from app.ai.inference_evidence import record_cnn_forward, record_fallback
 from app.ai.neural_net import encode_move_for_board, get_policy_size_for_board
 from app.models import BoardType, Move, MoveType, Position
@@ -75,6 +79,44 @@ def test_complete_recording_is_required_before_inference(monkeypatch):
     with pytest.raises(HTTPException) as error:
         game_review.review(body)
     assert error.value.status_code == 503
+
+
+@pytest.mark.parametrize("case", ["quarantine", "alias", "target", "loaded", "replaced", "revoked", "ok"])
+def test_review_checks_serving_policy_before_and_after_load(tmp_path, monkeypatch, case):
+    target = tmp_path / "weights.pth"
+    target.write_bytes(b"fixture")
+    digest = hashlib.sha256(b"fixture").hexdigest()
+    alias = tmp_path / "canonical_square8_2p.pth"
+    alias.symlink_to(target)
+    for name, path in [("alias", alias), ("target", target)]:
+        path.with_suffix(".pth.sha256").write_text("0" * 64 if case == name else digest)
+    if case == "quarantine":
+        monkeypatch.setattr(serving_checkpoint, "QUARANTINED", {digest})
+
+    def load(*args, **kwargs):
+        if case in {"quarantine", "alias", "target"}:
+            pytest.fail("disallowed weights reached the loader")
+        if case == "replaced":
+            target.write_bytes(b"changed")
+        if case == "revoked":
+            alias.with_suffix(".pth.sha256").write_text("invalid")
+        return SimpleNamespace(
+            loaded_checkpoint_path=str(target),
+            loaded_checkpoint_sha256="0" * 64 if case == "loaded" else digest,
+            per_player_value_heads_trained=False,
+        )
+
+    monkeypatch.setattr(game_review, "_MODELS", tmp_path)
+    monkeypatch.setattr(neural_net, "NeuralNetAI", load)
+    if case == "ok":
+        assert game_review._load(BoardType.SQUARE8).loaded_checkpoint_sha256 == digest
+        return
+    monkeypatch.setattr(game_review, "_replay", lambda request: ([], 1))
+    monkeypatch.setattr(game_review, "_trace", lambda *args: pytest.fail("unverified inference"))
+    with pytest.raises(HTTPException) as error:
+        game_review.review(request())
+    assert error.value.status_code == 503
+    assert error.value.detail == "Network review unavailable"
 
 
 class Network:
