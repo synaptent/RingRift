@@ -17,6 +17,7 @@ import { Dialog } from './ui/Dialog';
 import { Button } from './ui/Button';
 import { BoardView } from './BoardView';
 import { HistoryPlaybackPanel } from './HistoryPlaybackPanel';
+import { ReviewScoreChart } from './ReviewScoreChart';
 
 // Allow time for large recordings. A stalled read must still leave a way to retry.
 const REVIEW_TIMEOUT_MS = 30_000;
@@ -417,6 +418,7 @@ export function GameReviewDialog({
               onEnterHistoryView={() => {}}
               onExitHistoryView={onBack}
             />
+            <ReviewScoreChart review={review} step={step} onSeek={setStep} />
             {showExport && !exportedNotation && (
               <p role="status" className="rounded-xl bg-raised p-3">
                 {joinedEdges
