@@ -2,7 +2,11 @@ import { useLayoutEffect, useRef, type MouseEvent } from 'react';
 import { captureFocusReturn } from '../components/ui/Dialog';
 
 /** The guide disappears on return. Its keyboard user should land on the live board. */
-export function useHistoryReturn(viewingHistory: boolean, leave: () => void) {
+export function useHistoryReturn(
+  viewingHistory: boolean,
+  leave: () => void,
+  onManualNavigation: () => void
+) {
   const table = useRef<HTMLElement>(null);
   const returnFocus = useRef<ReturnType<typeof captureFocusReturn>>(null);
 
@@ -16,6 +20,7 @@ export function useHistoryReturn(viewingHistory: boolean, leave: () => void) {
 
   function backToGame(event: MouseEvent<HTMLButtonElement>) {
     returnFocus.current = captureFocusReturn(event.currentTarget);
+    onManualNavigation();
     leave();
   }
 

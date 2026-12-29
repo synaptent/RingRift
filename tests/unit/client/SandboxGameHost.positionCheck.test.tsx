@@ -272,3 +272,78 @@ it.each(['recording first', 'old check first', 'new load'])(
     expect(pending.engine().getGameState().currentPhase).toBe('movement');
   }
 );
+
+async function loadFromHistory() {
+  const pending = await pendingLoad();
+  await act(async () => {
+    fireEvent.click(getSquareCell(3, 2));
+  });
+  await pending.finish();
+  expect(pending.signal.aborted).toBe(true);
+  const slider = await showHistory();
+  const last = pending.engine().getGameState().moveHistory.length;
+  expect(last).toBeGreaterThan(1);
+  fireEvent.change(slider, { target: { value: '1' } });
+  expect(slider).toHaveValue('1');
+  const next = await pending.load();
+  expect(next.signal.aborted).toBe(false);
+  return { pending, next, slider, last };
+}
+
+it.each(['scrub', 'step back', 'timeline return', 'guide return'])(
+  'keeps a later decision during a load from history (%s)',
+  async (action) => {
+    const { pending, next, slider, last } = await loadFromHistory();
+    const returning = action.endsWith('return');
+    if (action === 'scrub') fireEvent.change(slider, { target: { value: '0' } });
+    else if (action === 'step back') fireEvent.click(screen.getByLabelText('Step back'));
+    else if (action === 'guide return') {
+      const back = within(screen.getByTestId('turn-guide')).getByText('Back to the game');
+      back.focus();
+      fireEvent.click(back);
+      expect(screen.getByTestId('board-view')).toHaveFocus();
+    } else {
+      const tools = within(screen.getByTestId('sandbox-advanced-sidebar-panels'));
+      fireEvent.click(tools.getByText('Back to the game'));
+    }
+    const chosen = returning ? String(last) : '0';
+    expect(slider).toHaveValue(chosen);
+    await next.finish();
+    expect(screen.getByLabelText('Move scrubber')).toHaveValue(chosen);
+    expect(next.signal.aborted).toBe(true);
+    expect(pending.engine()).toBe(pending.original);
+  }
+);
+
+it('resuming playback supersedes a pending load from history before the first tick', async () => {
+  const { pending, next, slider } = await loadFromHistory();
+  fireEvent.click(screen.getByLabelText('Play'));
+  expect(slider).toHaveValue('1');
+  expect(next.signal.aborted).toBe(true);
+  await next.finish();
+  expect(pending.engine()).toBe(pending.original);
+  expect(screen.getByLabelText('Pause')).toBeEnabled();
+});
+
+it('an automatic return to live play leaves a newer load from history alone', async () => {
+  const pending = await pendingLoad();
+  const slider = await showHistory();
+  fireEvent.change(slider, { target: { value: '0' } });
+  await pending.finish();
+  expect(pending.signal.aborted).toBe(true);
+  jest.useFakeTimers();
+  try {
+    fireEvent.click(screen.getByLabelText('Play'));
+    const next = await pending.load();
+    expect(next.signal.aborted).toBe(false);
+    await act(async () => {
+      jest.advanceTimersByTime(1100);
+    });
+    expect(slider).toHaveValue('1');
+    expect(next.signal.aborted).toBe(false);
+    await next.finish();
+    expect(pending.engine()).not.toBe(pending.original);
+  } finally {
+    jest.useRealTimers();
+  }
+});

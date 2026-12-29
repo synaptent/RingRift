@@ -1436,7 +1436,7 @@ export const SandboxGameHost: React.FC = () => {
     setIsViewingHistory(false);
     if (sandboxGameState) setHistoryViewIndex(sandboxGameState.moveHistory.length);
   }
-  const historyReturn = useHistoryReturn(isViewingHistory, exitHistory);
+  const historyReturn = useHistoryReturn(isViewingHistory, exitHistory, stopLoad);
 
   // Get historical state when viewing history (for fixture/scenario playback)
   const historyState: GameState | null =

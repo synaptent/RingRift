@@ -184,7 +184,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
   onForkFromReplay,
   onHistoryIndexChange,
   onExitHistoryView,
-  onEnterHistoryView: enterHistory,
+  onEnterHistoryView,
   onToggleMovementGrid,
   onToggleValidTargets,
   onToggleLineOverlays,
@@ -206,11 +206,6 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
   // replay client for hidden controls. This does not gate background saving.
   const panelOpen = showAdvancedSidebarPanels || isInReplayMode;
   const syncAvailable = panelOpen && isLoggedIn && getReplayService().isConfigured();
-  const onEnterHistoryView = () => {
-    onReviewRequest?.();
-    enterHistory();
-  };
-
   // A failed first read can leave the count at its initial zero.
   const showSync = syncAvailable && (pendingLocalGames > 0 || syncState?.status === 'error');
   const retryHelpId = React.useId();
@@ -371,6 +366,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
                   onExitHistoryView();
                 }
               }}
+              onManualNavigation={onReviewRequest}
               onExitHistoryView={onExitHistoryView}
               onEnterHistoryView={onEnterHistoryView}
               hasSnapshots={hasHistorySnapshots}
@@ -388,6 +384,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
               hasHistorySnapshots
                 ? (index) => {
                     pausePlayback.current?.();
+                    onReviewRequest?.();
                     onEnterHistoryView();
                     onHistoryIndexChange(index + 1);
                   }
