@@ -204,7 +204,7 @@ test.describe('Error Recovery - WebSocket Disconnection', () => {
     network.restore();
     await gamePage.reloadAndWait();
     await gamePage.assertRecentMovesVisible(45_000);
-    await gamePage.assertMoveLogged(/processed \d+ lines?|line processing/i);
+    await gamePage.assertMoveLogged(/\bselected the line a8–d8\b/);
     await expect(gamePage.turnGuide).not.toHaveAttribute('data-phase', 'line_processing');
   });
 });

@@ -66,6 +66,7 @@ import {
   type GameEndWeirdStateContext,
 } from '../../shared/engine/gameEndExplanation';
 import { getWeirdStateReasonForGameResult } from '../../shared/engine/weirdStateReasons';
+import { shouldOfferSwapSides } from '../../shared/engine/swapSidesHelpers';
 import { useGameState } from '../hooks/useGameState';
 import { useGameConnection } from '../hooks/useGameConnection';
 import { useGameActions, useChatMessages, type PartialMove } from '../hooks/useGameActions';
@@ -88,7 +89,7 @@ import { useBackendChat } from '../hooks/useBackendChat';
 import { useBackendTelemetry } from '../hooks/useBackendTelemetry';
 import { useBackendConnectionShell } from '../hooks/useBackendConnectionShell';
 import { useBackendDiagnosticsLog } from '../hooks/useBackendDiagnosticsLog';
-import { useAutoAdvancePhases } from '../hooks/useAutoAdvancePhases';
+import { usePassControls } from '../hooks/useAutoAdvancePhases';
 
 /** How long the board may take to catch up once a player's clock is running. */
 const TURN_LIMIT_MS = 2000;
@@ -644,7 +645,20 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     };
 
   // ================== Extracted Hook: Board Handlers ==================
-  const placementGesture = usePlacementGesture(submitMove);
+  // Auto-advance through no-action phases (matching sandbox behavior)
+  const { retryPass, submitBoardMove } = usePassControls(
+    gameState,
+    validMoves,
+    isMyTurn,
+    submitMove,
+    !isConnectionActive ||
+      !!pendingChoice ||
+      choiceUnavailable ||
+      !!aiFallback?.offerId ||
+      isSendingMove
+  );
+
+  const placementGesture = usePlacementGesture(submitBoardMove);
   const boardHandlers = useBackendBoardHandlers({
     gameState,
     validMoves,
@@ -661,6 +675,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     triggerInvalidMove,
     requestRecoveryChoice,
     pendingChoice,
+    choiceUnavailable,
     onRespondToChoice: respondToChoice,
   });
   const {
@@ -740,19 +755,6 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       window.removeEventListener('keydown', handleRingPlacementKeyDown);
     };
   }, [pendingRingPlacement, confirmPendingRingPlacement, clearPendingRingPlacement]);
-
-  // Auto-advance through no-action phases (matching sandbox behavior)
-  const retryPass = useAutoAdvancePhases(
-    gameState,
-    validMoves,
-    isMyTurn,
-    submitMove,
-    !isConnectionActive ||
-      !!pendingChoice ||
-      choiceUnavailable ||
-      !!aiFallback?.offerId ||
-      isSendingMove
-  );
 
   // ================== Skip Action Memos (must be before early returns) ==================
   // Extract currentPhase to avoid optional chaining in dependency arrays
@@ -1092,11 +1094,14 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
 
   const canSwapColours =
     isMyTurn &&
+    isConnectionActive &&
     myPlayer?.playerNumber === 2 &&
-    gameState.players.length === 2 &&
+    !pendingChoice &&
+    !choiceUnavailable &&
+    !isSendingMove &&
+    !aiFallback?.offerId &&
     gameState.rulesOptions?.swapRuleEnabled === true &&
-    gameState.moveHistory.some((m) => m.player === 1) &&
-    !gameState.moveHistory.some((m) => m.player === 2 || m.type === 'swap_sides');
+    shouldOfferSwapSides(gameState);
 
   // Warnings can arrive without a choice. One that names a choice must never
   // stand in for a later one.

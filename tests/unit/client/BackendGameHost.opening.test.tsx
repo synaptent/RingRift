@@ -1,0 +1,150 @@
+/** @jest-environment jsdom */
+import { EventEmitter } from 'events';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import '@testing-library/jest-dom';
+import { MemoryRouter } from 'react-router-dom';
+import { io } from 'socket.io-client';
+import { useAuth } from '../../../src/client/contexts/AuthContext';
+import { GameProvider } from '../../../src/client/contexts/GameContext';
+import { BackendGameHost } from '../../../src/client/pages/BackendGameHost';
+import { serializeBoardState } from '../../../src/shared/engine/contracts/serialization';
+import { getValidMoves } from '../../../src/shared/engine/orchestration/turnOrchestrator';
+import { reconstructStateAtMove } from '../../../src/shared/engine/replayHelpers';
+import { shouldOfferSwapSides } from '../../../src/shared/engine/swapSidesHelpers';
+import type { GameState } from '../../../src/shared/types/game';
+import type { GameRecord } from '../../../src/shared/types/gameRecord';
+import source from '../../fixtures/hosted-recovery-712.json';
+
+jest.mock('socket.io-client', () => ({ io: jest.fn() }));
+jest.mock('../../../src/client/contexts/AuthContext', () => ({ useAuth: jest.fn() }));
+jest.mock('../../../src/client/utils/errorReporting', () => ({
+  ...jest.requireActual('../../../src/client/utils/errorReporting'),
+  isErrorReportingEnabled: () => false,
+}));
+
+const swap = () => screen.queryByRole('button', { name: 'Swap colours' });
+function open(viewer = 2) {
+  // Rebuild the exact offer before the recorded swap, including both no-actions.
+  const record = source as unknown as GameRecord;
+  const before = record.moves.findIndex((m) => m.type === 'swap_sides');
+  const game = reconstructStateAtMove(record, before);
+  expect(shouldOfferSwapSides(game)).toBe(true);
+  const user = game.players[viewer - 1];
+  jest.mocked(useAuth).mockReturnValue({ user } as unknown as ReturnType<typeof useAuth>);
+  const socket = Object.assign(new EventEmitter(), {
+    io: new EventEmitter(),
+    connected: true,
+    disconnect: jest.fn(),
+  });
+  jest.mocked(io).mockReturnValueOnce(socket as unknown as ReturnType<typeof io>);
+  const sent = jest.fn();
+  const answered = jest.fn();
+  socket.on('player_move', sent);
+  socket.on('player_choice_response', answered);
+  const { container } = render(
+    <MemoryRouter>
+      <GameProvider>
+        <BackendGameHost gameId={game.id} />
+      </GameProvider>
+    </MemoryRouter>
+  );
+  const publish = (state: GameState) =>
+    act(() => {
+      socket.emit('game_state', {
+        type: 'game_update',
+        data: {
+          gameId: state.id,
+          gameState: { ...state, board: serializeBoardState(state.board) },
+          validMoves:
+            state.players[state.currentPlayer - 1].id === user.id ? getValidMoves(state) : [],
+        },
+        timestamp: new Date(0).toISOString(),
+      });
+    });
+  const ask = () =>
+    act(() => {
+      socket.emit('player_choice_required', {
+        gameId: game.id,
+        id: 'areas',
+        type: 'region_order',
+        playerNumber: 2,
+        prompt: 'Choose an area',
+        options: [
+          { regionId: '0', size: 2, representativePosition: { x: 1, y: 1 }, moveId: 'take' },
+          { regionId: 'skip', size: 0, representativePosition: { x: 0, y: 0 }, moveId: 'leave' },
+        ],
+      });
+    });
+  const cancel = () =>
+    act(() => {
+      socket.emit('player_choice_canceled', 'areas');
+    });
+  act(() => {
+    socket.emit('connect');
+  });
+  publish(game);
+  return {
+    game,
+    sent,
+    answered,
+    publish,
+    ask,
+    cancel,
+    container,
+    after: () => publish(reconstructStateAtMove(record, before + 1)),
+  };
+}
+
+it('never offers the first player the other seat’s swap', () => {
+  open(1);
+  expect(swap()).toBeNull();
+});
+
+it('follows the engine phase and retires the offer after a swap', () => {
+  const { game, publish, after, sent } = open();
+  expect(swap()).toBeEnabled();
+  const moved = { ...game, currentPhase: 'movement' as const };
+  expect(shouldOfferSwapSides(moved)).toBe(false);
+  publish(moved);
+  expect(swap()).toBeNull();
+  publish(game);
+  fireEvent.click(screen.getByRole('button', { name: 'Swap colours' }));
+  expect(sent).toHaveBeenCalledTimes(1);
+  expect(sent.mock.calls[0][0].move.moveType).toBe('swap_sides');
+  after();
+  expect(swap()).toBeNull();
+});
+
+it('yields to an incoming question until it is cancelled', () => {
+  const { ask, cancel, sent } = open();
+  expect(swap()).toBeEnabled();
+  ask();
+  expect(swap()).toBeNull();
+  cancel();
+  expect(swap()).toBeEnabled();
+  expect(sent).not.toHaveBeenCalled();
+});
+
+it('lets an incoming question replace a placement preview and keeps its own decline', () => {
+  const { ask, container, sent, answered } = open();
+  const cell = container.querySelector<HTMLElement>('[data-x="3"][data-y="4"]');
+  if (!cell) throw new Error('Missing placement cell');
+  fireEvent.click(cell);
+  fireEvent.click(cell);
+  expect(sent).not.toHaveBeenCalled();
+  const preview = () => screen.queryByRole('button', { name: /^(Place 2 rings|Take it back)$/ });
+  expect(preview()).toBeEnabled();
+  ask();
+  expect(preview()).toBeNull();
+  fireEvent.doubleClick(cell);
+  expect(sent).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: /^(Leave it for now|Skip Territory)$/ }));
+  expect(answered).toHaveBeenCalledWith(
+    expect.objectContaining({
+      choiceId: 'areas',
+      selectedOption: expect.objectContaining({ moveId: 'leave' }),
+    })
+  );
+  fireEvent.keyDown(document.body, { key: 'Enter' });
+  expect(sent).not.toHaveBeenCalled();
+});

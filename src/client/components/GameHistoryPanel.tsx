@@ -26,6 +26,7 @@ import { captureFocusReturn } from './ui/Dialog';
 import { readStoredMove } from '../../shared/replay/storedMove';
 import {
   describeRecordedPayment,
+  recordedArea,
   recordedLineCells,
   type PaymentMove,
 } from '../adapters/decisionHistory';
@@ -292,14 +293,21 @@ const paymentFields = ZodMoveSchema.pick({
 }).extend({ player: z.number().int().min(1).max(4) });
 
 function roomChoice(type: string, move: GameHistoryMove, boardType?: GameState['boardType']) {
-  if (type === 'choose_line_option') {
+  if (
+    type === 'process_line' ||
+    type === 'choose_line_option' ||
+    type === 'choose_territory_option'
+  ) {
     // A history list can open without room details. Use the stored move
-    // decoder for nested cells and never present the line anchor as a choice.
+    // decoder for nested cells and never show a lone anchor as the choice.
     const label = formatMoveType(type);
     if (!boardType) return label;
     try {
       const record = readStoredMove(move, move.moveNumber, 4);
-      const cells = recordedLineCells(record, { boardType, squareRankFromBottom: true });
+      const options = { boardType, squareRankFromBottom: true };
+      if (type === 'choose_territory_option')
+        return recordedArea(record, options, 'compact') ?? label;
+      const cells = recordedLineCells(record, options);
       return cells ? 'Line ' + cells : label;
     } catch {
       return label;
@@ -313,6 +321,12 @@ function roomChoice(type: string, move: GameHistoryMove, boardType?: GameState['
   if (source && typeof source === 'object' && 'position' in source) {
     fields.eliminationFromStack = { ...source, position: paymentCell(source.position) };
   }
+  // A bad or missing line should not hide a confirmed payment.
+  const cells = fields.collapsePositions;
+  const line =
+    type === 'recovery_slide' && Array.isArray(cells)
+      ? ZodMoveSchema.shape.collapsePositions.safeParse(cells.map(paymentCell))
+      : undefined;
   const parsed = paymentFields.safeParse({
     ...fields,
     type,
@@ -322,7 +336,7 @@ function roomChoice(type: string, move: GameHistoryMove, boardType?: GameState['
   if (!parsed.success) return null;
   // The schema allows explicit undefined on optional fields, unlike Move.
   return describeRecordedPayment(
-    parsed.data as PaymentMove,
+    { ...parsed.data, ...(line?.success && { collapsePositions: line.data }) } as PaymentMove,
     { boardType, squareRankFromBottom: true },
     'compact'
   );

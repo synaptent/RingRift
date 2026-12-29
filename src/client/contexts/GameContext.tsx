@@ -339,6 +339,7 @@ export function GameProvider({
   const activeBoard = useRef<GameState | null>(null);
   // A second press can arrive before React renders the pending move.
   const pendingSend = useRef<PendingSend | null>(null);
+  const shortcutInterrupted = useRef(false);
   const [awaitingMove, setAwaitingMove] = useState<PendingSend | null>(null);
   const cancelMove = useCallback((reason: DiscardReason) => {
     const pending = pendingSend.current;
@@ -571,6 +572,7 @@ export function GameProvider({
           // until the board hook checks the recorded move and legal landings.
           const fromPlacement = pendingSend.current?.board.currentPhase === 'ring_placement';
           if (
+            !shortcutInterrupted.current &&
             (!passKey || fromPlacement) &&
             activeBoard.current &&
             board.currentPhase === 'movement'
@@ -640,6 +642,9 @@ export function GameProvider({
           liveChoice.current?.choice.playerNumber ??
           activeBoard.current?.players.find((player) => player.id === viewerId)?.playerNumber;
         if (recipient !== undefined && choice.playerNumber !== recipient) return;
+        // A question can be followed by the next board before React paints.
+        // Keep the send pending, but do not carry a shortcut across the question.
+        if (pendingSend.current) shortcutInterrupted.current = true;
         updateChoice(choice);
       },
       onChoiceCanceled: (choiceId: string) => {
@@ -1083,6 +1088,7 @@ export function GameProvider({
       }
 
       const pending = { board: gameState, onDiscard, passKey };
+      shortcutInterrupted.current = false;
       pendingSend.current = pending;
       let sent = false;
       try {
