@@ -662,3 +662,40 @@ it.each(['answer after closing', 'error while browsing'])(
     expect(board()).toHaveAccessibleName(/^Hex 8/);
   }
 );
+
+it('keeps the timed-out board when a recording arrives before the result renders', async () => {
+  const { pending, select, deliver, board, read } = await recordingReady();
+  await select();
+  await pending.finish();
+  const engine = pending.original;
+  const moves = engine.getGameState().moveHistory.length;
+  await act(async () => {
+    expect(engine.forfeitOnTime(1)).toBe(true);
+    expect(engine.getGameState().moveHistory).toHaveLength(moves);
+    expect(read.mock.calls[0][1]?.aborted).toBe(false);
+    deliver();
+  });
+  expect(board()).toHaveAccessibleName(/^8x8/);
+  expect(read.mock.calls[0][1]?.aborted).toBe(true);
+  expect(engine.getVictoryResult()).toMatchObject({ winner: 2, reason: 'timeout' });
+});
+
+it('cancels a recording download as soon as the live clock expires', async () => {
+  jest.useFakeTimers();
+  try {
+    const { pending, select, fail, read } = await recordingReady();
+    await select();
+    await pending.finish();
+    expect(read.mock.calls[0][1]?.aborted).toBe(false);
+    // Jump the wall clock, keeping the replay request inside its own deadline.
+    jest.setSystemTime(Date.now() + 60 * 60 * 1000);
+    await act(async () => jest.advanceTimersByTimeAsync(1001));
+    expect(pending.original.getVictoryResult()).toMatchObject({ winner: 2, reason: 'timeout' });
+    expect(read.mock.calls[0][1]?.aborted).toBe(true);
+    await act(async () => fail());
+    expect(screen.queryByText(/Outdated recording/)).not.toBeInTheDocument();
+    expect(await screen.findByTestId('victory-modal', {}, { timeout: 5000 })).toBeVisible();
+  } finally {
+    jest.useRealTimers();
+  }
+});
