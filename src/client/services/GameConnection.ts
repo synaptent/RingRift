@@ -43,6 +43,10 @@ interface BoardRoom {
   ended: boolean;
 }
 
+function isRosterSeat(seat: number, seatCount: number): boolean {
+  return Number.isInteger(seat) && seat >= 1 && seat <= seatCount;
+}
+
 // Hydration defaults missing maps to empty ones. A partial frame must
 // neither erase the retained board nor end the wait for a room snapshot.
 function hasBoardSnapshot(
@@ -54,6 +58,11 @@ function hasBoardSnapshot(
   // A well-formed board for a different geometry cannot replace this room's board.
   if (room?.boardType !== undefined && state.boardType !== room.boardType) return false;
   if (!hasBoardSeats(state, room?.startedSeats)) return false;
+  if (
+    state.winner !== undefined &&
+    (!isFinalBoard(state) || !isRosterSeat(state.winner, state.players.length))
+  )
+    return false;
   if (!Number.isInteger(board.size) || board.size !== BOARD_CONFIGS[board.type]?.size) return false;
   return [board.stacks, board.markers, board.collapsedSpaces].every(
     (map) => map !== null && typeof map === 'object' && !Array.isArray(map)
@@ -116,10 +125,17 @@ function hasGameEnding(data: GameOverMessage['data'], room: BoardRoom | null): b
   if (gameState !== undefined) {
     if (!hasBoardSnapshot(gameState, room)) return false;
     if (!isFinalBoard(gameState)) return false;
+    // Compare only values sent together. A later result may correct a
+    // previous board, and older snapshots can omit the winner entirely.
+    if (gameState.winner !== undefined && gameState.winner !== gameResult.winner) return false;
   }
   const { winner } = gameResult;
+  // TurnEngineAdapter can label a stalemate tiebreak as a draw. Only
+  // accept its winning seat when the same final board confirms it.
+  if (gameResult.reason === 'draw' && winner !== undefined && gameState?.winner !== winner)
+    return false;
   const seatCount = gameState?.players.length ?? room?.startedSeats ?? room?.lobbySeats ?? 4;
-  return winner === undefined || (Number.isInteger(winner) && winner >= 1 && winner <= seatCount);
+  return winner === undefined || isRosterSeat(winner, seatCount);
 }
 
 // On wake, Socket.IO can detect a ping timeout inside emit() while
