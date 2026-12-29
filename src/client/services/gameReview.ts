@@ -86,6 +86,18 @@ export function reviewClock(
   return { expiredSeat, winner };
 }
 
+// Compare reserves at the end, after any swap. A snapshot can reorder
+// the seats without changing which player paid for the last placement.
+function reviewHandError(game: GameState, final: GameState): string | undefined {
+  for (const seat of final.players) {
+    const live = game.players.find((player) => player.playerNumber === seat.playerNumber);
+    if (live?.ringsInHand !== seat.ringsInHand) {
+      return 'The recorded rings in hand differ from the game.';
+    }
+  }
+  return undefined;
+}
+
 export async function loadSandboxReview(
   game: GameState,
   snapshot: (step: number) => GameState | null,
@@ -166,6 +178,8 @@ export async function loadSandboxReview(
       if (!samePlaybackOwners(game, state) || !sameBoardPoints(game, state)) {
         throw new Error('The recorded score or markers differ from the final snapshot.');
       }
+      const handError = reviewHandError(game, state);
+      if (handError) throw new Error(handError);
     }
     boards.push(state.board);
     states.push(state);
@@ -289,15 +303,7 @@ export function reviewBoardError(game: GameState, final: GameState): string | un
       return 'The recorded scoring rules differ from the game.';
     }
     if (!sameBoardPoints(final, game)) return 'The recorded points differ from the game.';
-    // The same stacks can leave different reserves. Match the final seats
-    // after any swap, even when the room did not announce a score.
-    for (const seat of final.players) {
-      const live = game.players.find((player) => player.playerNumber === seat.playerNumber);
-      if (live?.ringsInHand !== seat.ringsInHand) {
-        return 'The recorded rings in hand differ from the game.';
-      }
-    }
-    return undefined;
+    return reviewHandError(game, final);
   } catch {
     return 'Could not verify the final board.';
   }
