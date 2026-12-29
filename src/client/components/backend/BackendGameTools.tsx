@@ -1,4 +1,6 @@
 import type { GameResult, GameState } from '../../../shared/types/game';
+import { usesLandTarget } from '../../../shared/engine/core';
+import { countsRealMoves } from '../../../shared/engine/realMoves';
 import type { PositionEvaluationPayload } from '../../../shared/types/websocket';
 import type { EventLogViewModel } from '../../adapters/gameViewModels';
 import { liveHistoryRevision } from '../../utils/replayRead';
@@ -47,7 +49,13 @@ export function BackendGameTools({
   return (
     <MorePanel open={open} onToggle={onToggle} testId="backend-advanced-sidebar-panels">
       <MoreSection title="Three ways to win">
-        <WaysToWin ringGoal={ringGoal} pointsGoal={pointsGoal} territoryGoal={territoryGoal} />
+        <WaysToWin
+          ringGoal={ringGoal}
+          pointsGoal={pointsGoal}
+          territoryGoal={territoryGoal}
+          territoryAlone={usesLandTarget(gameState)}
+          realMovesOnly={countsRealMoves(gameState)}
+        />
       </MoreSection>
 
       {evaluationHistory && (

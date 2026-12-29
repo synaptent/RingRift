@@ -48,13 +48,13 @@ export default function LandingPage() {
           <HeroBoardIllustration className="mx-auto w-full max-w-xl" />
         </section>
 
-        <section className={`${BAND} grid gap-4 pb-14 lg:grid-cols-[minmax(0,1fr)_auto] lg:gap-8`}>
+        <section className={`${BAND} grid gap-4 pb-14 lg:gap-6`}>
           <LookPicker
             legend="Choose how your board looks"
             legendClassName="mb-3 font-display text-xl font-bold"
-            className="grid-cols-2 sm:grid-cols-4 lg:grid-cols-7"
+            className="grid-cols-2 sm:grid-cols-4 xl:grid-cols-7"
           />
-          <div className="grid content-start gap-4 sm:grid-cols-2 lg:grid-cols-1">
+          <div className="grid gap-4 sm:grid-cols-2 lg:max-w-3xl lg:gap-8">
             <StackPicker legendClassName="mb-3 font-display text-xl font-bold" />
             <BackgroundPicker legendClassName="mb-3 font-display text-xl font-bold" />
           </div>

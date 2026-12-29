@@ -27,18 +27,18 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import os
 import sys
+import zlib
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 # Add parent to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from app.game_engine import GameEngine
-from app.models import AIConfig, BoardType
+from app.models import AIConfig, BoardType, GameStatus
+from app.rules.core import host_move_cap
 from app.training.train_gmo_selfplay import create_initial_state
 
 logging.basicConfig(
@@ -81,6 +81,7 @@ def create_ai(
     checkpoint_path: str | None = None,
     device: str = "cuda",
     game_seed: int | None = None,
+    board_type: BoardType = BoardType.SQUARE8,
 ):
     """Create an AI instance based on model type.
 
@@ -90,6 +91,13 @@ def create_ai(
         game_seed: Optional per-game seed for varied randomness (Jan 2026 fix).
                    Without this, RandomAI/HeuristicAI produce identical games.
     """
+    if model_type in {"gmo", "gmo_v2", "gmo_gumbel", "ig_gmo", "ebmo"}:
+        # These encoders index an 8x8 square. Other boards silently lose or alias cells.
+        if board_type != BoardType.SQUARE8:
+            raise ValueError(f"{model_type} evaluation requires square8")
+        if checkpoint_path is not None and not Path(checkpoint_path).is_file():
+            raise FileNotFoundError(f"Missing {model_type} checkpoint: {checkpoint_path}")
+
     # Derive player-specific seed for varied but reproducible behavior
     rng_seed = None
     if game_seed is not None:
@@ -103,11 +111,22 @@ def create_ai(
         from app.ai.heuristic_ai import HeuristicAI
         return HeuristicAI(player_number=player_number, config=AIConfig(difficulty=3, rng_seed=rng_seed))
 
-    elif model_type == "mcts":
+    elif model_type in {"mcts", "mcts_d5", "mcts_d7"}:
         from app.ai.factory import AIFactory
         from app.models import AIType
-        config = AIConfig(difficulty=5, think_time=3000, use_neural_net=False)
-        return AIFactory.create(AIType.MCTS, player_number=player_number, config=config)
+
+        difficulty, think_time = {
+            "mcts": (5, 3000),
+            "mcts_d5": (5, 5000),
+            "mcts_d7": (7, 10000),
+        }[model_type]
+        config = AIConfig(
+            difficulty=difficulty, think_time=think_time,
+            use_neural_net=False, board_type=board_type.value,
+        )
+        return AIFactory.create(
+            AIType.MCTS, player_number=player_number, config=config, board_type=board_type
+        )
 
     elif model_type == "gmo":
         from app.ai.gmo_ai import GMOAI, GMOConfig
@@ -123,29 +142,31 @@ def create_ai(
 
     elif model_type == "gmo_v2":
         from app.ai.gmo_v2 import create_gmo_v2
-        return create_gmo_v2(
-            player_number=player_number,
-            device=device,
-            checkpoint_path=checkpoint_path,
-        )
+        ai = create_gmo_v2(player_number=player_number, device=device)
+        if checkpoint_path is not None:
+            ai.load_checkpoint(checkpoint_path, require_complete=True)
+        return ai
 
     elif model_type == "ig_gmo":
         from app.ai.ig_gmo import create_ig_gmo
-        path = Path(checkpoint_path) if checkpoint_path else None
-        return create_ig_gmo(
-            player_number=player_number,
-            device=device,
-            checkpoint_path=path,
-        )
+        ai = create_ig_gmo(player_number=player_number, device=device)
+        if checkpoint_path is not None:
+            ai.load_checkpoint(Path(checkpoint_path), require_complete=True)
+        return ai
 
     elif model_type == "ebmo":
         from app.ai.ebmo_ai import create_ebmo_ai
         ebmo_config = AIConfig(difficulty=6)
-        return create_ebmo_ai(
+        ai = create_ebmo_ai(
             player_number=player_number,
             config=ebmo_config,
             model_path=checkpoint_path,
+            device=device,
+            require_checkpoint=checkpoint_path is not None,
         )
+        if ai.ebmo_config.board_type != board_type or ai.ebmo_config.board_size != 8:
+            raise ValueError("EBMO checkpoint does not match the square8 encoder")
+        return ai
 
     elif model_type == "cnn":
         # Standalone CNN/NNUE neural network (no MCTS)
@@ -154,22 +175,8 @@ def create_ai(
         return NeuralNetAI(
             player_number=player_number,
             config=config,
-            board_type=BoardType.SQUARE8,
+            board_type=board_type,
         )
-
-    elif model_type == "mcts_d5":
-        # MCTS depth 5 without neural net
-        from app.ai.factory import AIFactory
-        from app.models import AIType
-        config = AIConfig(difficulty=5, think_time=5000, use_neural_net=False)
-        return AIFactory.create(AIType.MCTS, player_number=player_number, config=config)
-
-    elif model_type == "mcts_d7":
-        # MCTS depth 7 without neural net
-        from app.ai.factory import AIFactory
-        from app.models import AIType
-        config = AIConfig(difficulty=7, think_time=10000, use_neural_net=False)
-        return AIFactory.create(AIType.MCTS, player_number=player_number, config=config)
 
     elif model_type == "gmo_gumbel":
         # GMO + Gumbel MCTS hybrid
@@ -192,7 +199,7 @@ def create_ai(
             nn_model_id=checkpoint_path,
             gumbel_simulation_budget=150,
         )
-        return GumbelMCTSAI(player_number, config, BoardType.SQUARE8)
+        return GumbelMCTSAI(player_number, config, board_type)
 
     else:
         raise ValueError(f"Unknown model type: {model_type}")
@@ -203,37 +210,25 @@ def play_game(
     player2,
     game_id: str,
     board_type: BoardType = BoardType.SQUARE8,
-    max_moves: int = 600,
-) -> tuple[int | None, int]:
-    """Play a game between two AIs.
-
-    Returns:
-        Tuple of (winner player number or None, move count)
-    """
+    max_moves: int | None = None,
+) -> tuple[int, int]:
+    """Return the winner and record count. An explicit early cutoff never scores."""
+    limit = host_move_cap(max_moves, board_type, 2, allow_early_cutoff=max_moves is not None)
     state = create_initial_state(
         game_id=game_id,
         board_type=board_type,
-        rng_seed=hash(game_id) % (2**31),
+        rng_seed=zlib.crc32(game_id.encode()) % (2**31),
     )
 
     move_count = 0
-    while state.game_status.value == "active" and move_count < max_moves:
+    while state.game_status == GameStatus.ACTIVE and move_count < limit:
         current_player = state.current_player
         legal_moves = GameEngine.get_valid_moves(state, current_player)
 
-        if not legal_moves:
-            # Check for bookkeeping moves
-            requirement = GameEngine.get_phase_requirement(state, current_player)
-            if requirement is not None:
-                move = GameEngine.synthesize_bookkeeping_move(requirement, state)
-                if move:
-                    state = GameEngine.apply_move(state, move)
-                    move_count += 1
-                    continue
-            break
-
-        ai = player1 if current_player == 1 else player2
-        move = ai.select_move(state) if hasattr(ai, 'select_move') else ai.get_move(state)
+        move = None
+        if legal_moves:
+            ai = player1 if current_player == 1 else player2
+            move = ai.select_move(state) if hasattr(ai, "select_move") else ai.get_move(state)
 
         if move is None:
             requirement = GameEngine.get_phase_requirement(state, current_player)
@@ -246,6 +241,10 @@ def play_game(
         state = GameEngine.apply_move(state, move)
         move_count += 1
 
+    if state.game_status != GameStatus.COMPLETED:
+        raise RuntimeError(f"Unfinished game {game_id} after {move_count} moves")
+    if type(state.winner) is not int or state.winner not in (1, 2):
+        raise RuntimeError(f"Invalid winner for {game_id}: {state.winner!r}")
     return state.winner, move_count
 
 
@@ -263,85 +262,58 @@ def evaluate_model(
         model_type: Type of model (gmo, gmo_v2, ig_gmo, ebmo)
         model_checkpoint: Path to model checkpoint
         opponent_type: Type of opponent (random, heuristic, mcts)
-        num_games: Total number of games (split between P1 and P2)
+        num_games: Total games. P1 gets the extra game for odd counts.
         device: Device to use (cuda, mps, cpu)
         board_type: Board type for games
 
     Returns:
         EvaluationResult with aggregated statistics
     """
-    games_per_side = num_games // 2
-    wins_as_p1 = 0
-    wins_as_p2 = 0
-    total_moves = 0
+    if type(num_games) is not int or num_games < 1:
+        raise ValueError("num_games must be a positive integer")
 
+    seat_counts = ((num_games + 1) // 2, num_games // 2)
+    wins = [0, 0]
+    played = total_moves = 0
     model_name = f"{model_type}_{Path(model_checkpoint).stem}" if model_checkpoint else model_type
-
-    logger.info(f"Evaluating {model_name} vs {opponent_type} ({num_games} games)...")
-
-    # Play as P1
-    logger.info(f"  Playing as P1 ({games_per_side} games)...")
-    model_ai = create_ai(model_type, player_number=1, checkpoint_path=model_checkpoint, device=device)
-    opponent_ai = create_ai(opponent_type, player_number=2, device=device)
-
-    for i in range(games_per_side):
-        # Reset AIs with unique seeds per game for variety
-        if hasattr(model_ai, 'reset_for_new_game'):
-            model_ai.reset_for_new_game(rng_seed=i * 1000 + 1)
-        if hasattr(opponent_ai, 'reset_for_new_game'):
-            opponent_ai.reset_for_new_game(rng_seed=i * 1000 + 2)
-
-        winner, moves = play_game(
-            model_ai, opponent_ai,
-            game_id=f"{model_name}_p1_{i}",
-            board_type=board_type,
+    logger.info("Evaluating %s vs %s (%d games)", model_name, opponent_type, num_games)
+    for seat, count in enumerate(seat_counts, start=1):
+        if not count:
+            continue
+        model = create_ai(
+            model_type, player_number=seat, checkpoint_path=model_checkpoint,
+            device=device, board_type=board_type,
         )
-        if winner == 1:
-            wins_as_p1 += 1
-        total_moves += moves
-
-    # Play as P2
-    logger.info(f"  Playing as P2 ({games_per_side} games)...")
-    model_ai = create_ai(model_type, player_number=2, checkpoint_path=model_checkpoint, device=device)
-    opponent_ai = create_ai(opponent_type, player_number=1, device=device)
-
-    for i in range(games_per_side):
-        # Reset AIs with unique seeds per game for variety (offset to avoid overlap with P1 games)
-        if hasattr(opponent_ai, 'reset_for_new_game'):
-            opponent_ai.reset_for_new_game(rng_seed=(games_per_side + i) * 1000 + 1)
-        if hasattr(model_ai, 'reset_for_new_game'):
-            model_ai.reset_for_new_game(rng_seed=(games_per_side + i) * 1000 + 2)
-
-        winner, moves = play_game(
-            opponent_ai, model_ai,
-            game_id=f"{model_name}_p2_{i}",
-            board_type=board_type,
+        opponent = create_ai(
+            opponent_type, player_number=3 - seat, device=device, board_type=board_type
         )
-        if winner == 2:
-            wins_as_p2 += 1
-        total_moves += moves
+        players = (model, opponent) if seat == 1 else (opponent, model)
+        for i in range(count):
+            for number, actor in enumerate(players, start=1):
+                if hasattr(actor, "reset_for_new_game"):
+                    actor.reset_for_new_game(rng_seed=played * 1000 + number)
+            winner, moves = play_game(
+                *players, game_id=f"{model_name}_p{seat}_{i}", board_type=board_type
+            )
+            if winner == seat:
+                wins[seat - 1] += 1
+            played += 1
+            total_moves += moves
+        logger.info("P%d wins: %d/%d", seat, wins[seat - 1], count)
 
-    total_wins = wins_as_p1 + wins_as_p2
-
-    result = EvaluationResult(
+    return EvaluationResult(
         model_name=model_name,
         model_path=model_checkpoint,
         opponent_name=opponent_type,
-        games_played=num_games,
-        wins_as_p1=wins_as_p1,
-        wins_as_p2=wins_as_p2,
-        total_wins=total_wins,
-        win_rate=total_wins / num_games if num_games > 0 else 0,
-        win_rate_as_p1=wins_as_p1 / games_per_side if games_per_side > 0 else 0,
-        win_rate_as_p2=wins_as_p2 / games_per_side if games_per_side > 0 else 0,
-        avg_game_length=total_moves / num_games if num_games > 0 else 0,
+        games_played=played,
+        wins_as_p1=wins[0],
+        wins_as_p2=wins[1],
+        total_wins=sum(wins),
+        win_rate=sum(wins) / played,
+        win_rate_as_p1=wins[0] / seat_counts[0],
+        win_rate_as_p2=wins[1] / seat_counts[1] if seat_counts[1] else 0.0,
+        avg_game_length=total_moves / played,
     )
-
-    logger.info(f"  Result: {total_wins}/{num_games} wins ({result.win_rate*100:.1f}%)")
-    logger.info(f"    P1: {wins_as_p1}/{games_per_side} ({result.win_rate_as_p1*100:.0f}%)")
-    logger.info(f"    P2: {wins_as_p2}/{games_per_side} ({result.win_rate_as_p2*100:.0f}%)")
-
-    return result
 
 
 def run_tournament(
@@ -377,8 +349,8 @@ def run_tournament(
                     board_type=board_type,
                 )
                 results.append(result)
-            except Exception as e:
-                logger.error(f"Failed to evaluate {model_type} vs {baseline}: {e}")
+            except Exception:
+                logger.exception("Failed to evaluate %s vs %s", model_type, baseline)
 
     return results
 
@@ -404,7 +376,8 @@ def print_summary(results: list[EvaluationResult]) -> None:
 
         for r in model_results:
             bar = "█" * int(r.win_rate * 10) + "░" * (10 - int(r.win_rate * 10))
-            print(f"{r.opponent_name:<20} {bar} {r.win_rate*100:5.1f}% {r.win_rate_as_p1*100:5.0f}% {r.win_rate_as_p2*100:5.0f}%")
+            p2 = f"{r.win_rate_as_p2*100:5.0f}%" if r.games_played > 1 else "   n/a"
+            print(f"{r.opponent_name:<20} {bar} {r.win_rate*100:5.1f}% {r.win_rate_as_p1*100:5.0f}% {p2}")
 
     print("\n" + "=" * 80)
 
@@ -442,7 +415,7 @@ def main():
     )
     parser.add_argument(
         "--games", type=int, default=50,
-        help="Number of games per evaluation"
+        help="Games per pairing (odd extra game goes to P1)"
     )
     parser.add_argument(
         "--device", type=str, default="cuda",
@@ -450,7 +423,8 @@ def main():
     )
     parser.add_argument(
         "--board-type", type=str, default="square8",
-        help="Board type (square8, hexagonal, etc.)"
+        choices=[board.value for board in BoardType],
+        help="Board type (GMO and EBMO encoders require square8)"
     )
     parser.add_argument(
         "--output", type=str,
@@ -458,20 +432,17 @@ def main():
     )
     parser.add_argument(
         "--tournament", action="store_true",
-        help="Run full tournament with all available models"
+        help="Evaluate the three default checkpoints against random and heuristic. All files required."
     )
 
     args = parser.parse_args()
 
-    # Parse board type
-    board_type_map = {
-        "square8": BoardType.SQUARE8,
-        "hexagonal": BoardType.HEXAGONAL,
-    }
-    board_type = board_type_map.get(args.board_type, BoardType.SQUARE8)
-
-    # Parse baselines
+    if args.games < 1:
+        parser.error("--games must be positive")
+    board_type = BoardType(args.board_type)
     baselines = [b.strip() for b in args.baselines.split(",")]
+    if not all(baselines):
+        parser.error("--baselines must contain non-empty opponent names")
 
     # Build model list
     if args.tournament:
@@ -486,7 +457,7 @@ def main():
         checkpoints = args.checkpoints or [None] * len(args.models)
         if len(checkpoints) != len(args.models):
             parser.error("Number of --checkpoint must match number of --model")
-        models = list(zip(args.models, checkpoints))
+        models = list(zip(args.models, checkpoints, strict=True))
     else:
         parser.error("Either --model or --tournament is required")
 
@@ -505,6 +476,10 @@ def main():
 
     # Print summary
     print_summary(results)
+
+    expected = len(models) * len(baselines)
+    if len(results) != expected:
+        parser.error(f"Completed {len(results)} of {expected} pairings. Report not saved.")
 
     # Save results
     if args.output:

@@ -33,6 +33,7 @@ from .core import (
     Player,
     Position,
     ProgressSnapshot,
+    RealMoveCount,
     RegionOrderChoiceOption,
     RegionOrderChoiceRequest,
     RegionOrderChoiceResponse,

@@ -316,7 +316,11 @@ export { SQUARE_MOORE_DIRECTIONS, HEX_DIRECTIONS } from './core';
 export { calculateCapHeight, countRingsOnBoardForPlayer, countRingsInPlayForPlayer } from './core';
 
 // Victory Thresholds
-export { computeRingEliminationVictoryThreshold, computeTerritoryVictoryMinimum } from './core';
+export {
+  computeRingEliminationVictoryThreshold,
+  computeTerritoryVictoryMinimum,
+  usesLandTarget,
+} from './core';
 
 // Marker Effects
 export { applyMarkerEffectsAlongPathOnBoard } from './core';
@@ -785,6 +789,8 @@ export {
   pointsOf,
   scoreOfTurn,
 } from './multiplierScoring';
+
+export { countsRealMoves, endedWithoutRealMove, hasRealMove } from './realMoves';
 
 export type { ActionAvailabilityDelegates } from './playerStateHelpers';
 

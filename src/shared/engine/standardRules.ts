@@ -14,6 +14,16 @@ export interface RulesChoice {
   edges?: 'sides' | 'corners' | undefined;
   /** What a claim may cost: `keep-a-stack` is the standard, `last-stack` is "sudden death". */
   claim?: 'keep-a-stack' | 'last-stack' | undefined;
+  /**
+   * Three or four players: the land target and claim rule decided on 29 December 2026
+   * (RR-CANON-R064, R147), with their own points targets. Not offered to players yet.
+   */
+  landTarget?: boolean | undefined;
+  /**
+   * Rounds counted by the real moves players made, where placing one ring and losing it on a marker
+   * is none (RR-CANON-R174). Not offered to players yet.
+   */
+  realMoves?: boolean | undefined;
 }
 
 interface Standard {
@@ -34,6 +44,11 @@ const STANDARD: Record<BoardType, Standard> = {
   hexagonal: { rings: 96, targets: [336, 240, 168] },
 };
 
+/** Points for three and four players with the land target. Boards without tested ones keep theirs. */
+const LAND_TARGETS: Partial<Record<BoardType, readonly [three: number, four: number]>> = {
+  square8: [30, 27],
+};
+
 const JOINED_TARGET = { sides: 36, corners: 60 } as const;
 
 /** Joined edges exist for two players on the small square board. */
@@ -44,13 +59,15 @@ export const canJoinEdges = (boardType: BoardType, numPlayers: number): boolean 
 export function rulesForNewGame(
   boardType: BoardType,
   numPlayers: number,
-  { classic, edges, claim }: RulesChoice = {}
+  { classic, edges, claim, landTarget, realMoves }: RulesChoice = {}
 ): RulesOptions {
   const base: RulesOptions =
     numPlayers === 2 ? { swapRuleEnabled: false } : { ...departureRulesForNewGame(numPlayers) };
   if (classic) return base;
   const { rings, targets } = STANDARD[boardType];
-  const [two, three, four] = targets;
+  const land = landTarget && numPlayers > 2;
+  const [two] = targets;
+  const [three, four] = (land && LAND_TARGETS[boardType]) || targets.slice(1);
   const target = numPlayers === 2 ? two : numPlayers === 3 ? three : four;
   const joined = edges && canJoinEdges(boardType, numPlayers) ? edges : undefined;
   return {
@@ -59,6 +76,8 @@ export function rulesForNewGame(
     scoring: 'multiplier',
     pointsTarget: joined ? JOINED_TARGET[joined] : target,
     ...(claim !== 'last-stack' && { territoryClaim: 'keep-a-stack' }),
+    ...(land && { territoryRules: 'land-target' }),
+    ...(realMoves && { realMoves: 'played' }),
     ...(joined && { boardEdges: 'joined' }),
     ...(joined === 'corners' && { territoryJoins: 'corners' }),
   };
@@ -67,3 +86,11 @@ export function rulesForNewGame(
 /** Joined edges are known only to the practice board: not to saved games, notation or the AI service. */
 export const hasJoinedEdges = (rules: RulesOptions | undefined): boolean =>
   Boolean(rules?.boardEdges || rules?.territoryJoins);
+
+/** Rules that are decided but not yet in use (`landTarget`, `realMoves`). Only the practice board offers them. */
+export const hasTrialRules = (rules: RulesOptions | undefined): boolean =>
+  Boolean(rules?.territoryRules || rules?.realMoves);
+
+/** Rules for games that stay on this device, against its own computer player. */
+export const staysOnDevice = (rules: RulesOptions | undefined): boolean =>
+  hasJoinedEdges(rules) || hasTrialRules(rules);

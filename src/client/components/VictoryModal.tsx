@@ -165,7 +165,7 @@ function WinnersStack({
   const look = useLook();
   const fromAbove = useStackView() === 'above';
   if (look !== 'tabletop' || fromAbove) {
-    const box = fromAbove ? '-50 -50 100 100' : '-53 -58 106 106';
+    const box = fromAbove ? '-50 -50 100 100' : '-53 -55 106 106';
     return (
       <svg viewBox={box} className="w-24 shrink-0 sm:w-28" aria-hidden="true">
         <g className={drop ? 'result-ring-drop' : undefined}>
@@ -175,7 +175,7 @@ function WinnersStack({
     );
   }
   return (
-    <svg viewBox="-46 -46 92 92" className="w-24 shrink-0 sm:w-28" aria-hidden="true">
+    <svg viewBox="-48 -42 96 96" className="w-24 shrink-0 sm:w-28" aria-hidden="true">
       <ellipse cx={4} cy={35} rx={40} ry={9} fill="#000" opacity={0.22} />
       {[...rings].reverse().map((player, i) => (
         <g

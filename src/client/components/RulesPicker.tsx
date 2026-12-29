@@ -1,7 +1,15 @@
 import { useId } from 'react';
-import type { BoardType } from '../../shared/types/game';
+import { BOARD_CONFIGS, type BoardType } from '../../shared/types/game';
+import { computeTerritoryVictoryMinimum } from '../../shared/engine/core';
 import { getEffectiveRingsPerPlayer } from '../../shared/engine/rulesConfig';
+import { getClientEnv } from '../utils/clientEnv';
 import { canJoinEdges, rulesForNewGame, type RulesChoice } from '../../shared/engine/standardRules';
+
+/**
+ * Rules that are decided but not yet in use are offered only on the practice board of a local copy
+ * that was built or started with VITE_TRIAL_RULES=1.
+ */
+const offersTrialRules = (): boolean => getClientEnv().VITE_TRIAL_RULES === '1';
 
 type RulesId = 'standard' | 'sudden-death' | 'classic';
 
@@ -19,6 +27,8 @@ export function rulesName(
     id === 'classic' ? 'classic rules' : null,
     id === 'sudden-death' ? 'sudden death' : null,
     id !== 'classic' && choice.edges && canJoinEdges(boardType, numPlayers) ? 'joined edges' : null,
+    rulesForNewGame(boardType, numPlayers, choice).territoryRules ? 'new land rules' : null,
+    id !== 'classic' && choice.realMoves ? 'real moves only' : null,
   ].filter(Boolean);
   return names.length ? names.join(', ') : null;
 }
@@ -77,6 +87,10 @@ export function RulesPicker({
   const rules = rulesForNewGame(boardType, numPlayers, value);
   const joinable = !online && canJoinEdges(boardType, numPlayers);
   const edges = joinable ? value.edges : undefined;
+  const trials = [
+    ...(numPlayers > 2 ? ([['landTarget', 'Land target and stricter claims']] as const) : []),
+    ['realMoves', 'A lost single ring is no real move'],
+  ] as const;
   return (
     <div className="space-y-6">
       <Choices<RulesId>
@@ -95,7 +109,12 @@ export function RulesPicker({
           onChange(
             next === 'classic'
               ? { classic: true }
-              : { edges, ...(next === 'sudden-death' && { claim: 'last-stack' }) }
+              : {
+                  edges,
+                  landTarget: value.landTarget,
+                  realMoves: value.realMoves,
+                  ...(next === 'sudden-death' && { claim: 'last-stack' }),
+                }
           )
         }
       />
@@ -115,6 +134,22 @@ export function RulesPicker({
           onChange={(next) => onChange({ ...value, edges: next === 'normal' ? undefined : next })}
         />
       )}
+      {!online && id !== 'classic' && offersTrialRules() && (
+        <fieldset className="min-w-0">
+          <legend className="mb-3 font-display text-xl font-bold">New rules to try</legend>
+          {trials.map(([key, name]) => (
+            <label key={key} className="flex min-h-11 cursor-pointer items-center gap-3">
+              <input
+                type="checkbox"
+                checked={!!value[key]}
+                onChange={(e) => onChange({ ...value, [key]: e.target.checked || undefined })}
+                className="h-5 w-5 shrink-0"
+              />
+              {name}
+            </label>
+          ))}
+        </fieldset>
+      )}
       <ul className="list-disc space-y-1 pl-5" aria-live="polite">
         <li>Each player has {getEffectiveRingsPerPlayer(boardType, rules)} rings.</li>
         {rules.scoring && (
@@ -125,6 +160,32 @@ export function RulesPicker({
         )}
         {rules.territoryClaim && (
           <li>You may claim territory only if you still control a stack after paying.</li>
+        )}
+        {rules.territoryRules && (
+          <>
+            <li>
+              {computeTerritoryVictoryMinimum(
+                BOARD_CONFIGS[boardType].totalSpaces,
+                numPlayers,
+                rules
+              )}{' '}
+              spaces win, whatever the others hold.
+            </li>
+            <li>You may claim an area only if at most one player has stacks in it.</li>
+          </>
+        )}
+        {rules.realMoves && (
+          <>
+            <li>
+              Placing one ring and losing it on a marker is no real move, unless you also make a
+              line or claim an area. The ring still counts for points.
+            </li>
+            <li>
+              A full round without a real move ends the game, and the most territory wins. A lost
+              ring counts for this only if its player had no real move.
+            </li>
+            <li>If only you make real moves for 3 rounds, you win.</li>
+          </>
         )}
         {rules.boardEdges && (
           <>

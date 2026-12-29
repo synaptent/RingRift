@@ -144,3 +144,30 @@ it('distinguishes a one-ring line payment from a full cap at the same stack', as
   expect(seek(3)).toHaveTextContent('had to remove a cap from b7');
   expect(screen.getByTestId('review-step')).not.toHaveTextContent('2 rings');
 });
+
+it('uses the displayed name for a blocked player and keeps the recorded cost', async () => {
+  const loss: Move = {
+    ...createTestMove(1),
+    type: 'forced_elimination',
+    moveNumber: 1,
+    to: { x: 1, y: 1 },
+    eliminatedRings: [{ player: 1, count: 1 }],
+  };
+  const moves: Move[] = [
+    loss,
+    { ...loss, moveNumber: 2, player: 2, eliminatedRings: [{ player: 2, count: 2 }] },
+    { ...loss, moveNumber: 3, type: 'eliminate_rings_from_stack', eliminationContext: 'forced' },
+  ];
+  render(
+    <GameReviewDialog
+      load={async () => ({ moves, boardAt: () => createTestBoard('square8') })}
+      nameOf={(seat) => (seat === 1 ? 'You' : 'Young')}
+      onBack={jest.fn()}
+      offline
+    />
+  );
+  await screen.findByLabelText('Move scrubber');
+  expect(seek(1)).toHaveTextContent('You were blocked and had to remove 1 ring from b7.');
+  expect(seek(2)).toHaveTextContent('Young was blocked and had to remove 2 rings from b7.');
+  expect(seek(3)).toHaveTextContent('You were blocked and had to remove 1 ring from b7.');
+});

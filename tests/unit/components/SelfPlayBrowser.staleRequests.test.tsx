@@ -94,6 +94,79 @@ describe('SelfPlayBrowser request ownership', () => {
     global.fetch = originalFetch;
   });
 
+  it.each(['Retry', 'Dismiss'])('keeps keyboard focus in the browser after %s', async (label) => {
+    const { latest } = await withList();
+    await latest().reply(games);
+    const selected = screen.getAllByRole('button', { name: 'Load' })[1];
+    fireEvent.click(selected);
+    await latest().reply({ error: 'Archive busy' }, 503);
+    const action = screen.getByRole('button', { name: label });
+    action.focus();
+    fireEvent.click(action);
+    expect(action).not.toBeInTheDocument();
+    if (label === 'Dismiss') expect(selected).toHaveFocus();
+    else {
+      expect(selected).toBeDisabled();
+      expect(screen.getByRole('heading', { name: 'Self-Play Game Browser' })).toHaveFocus();
+    }
+  });
+
+  it.each(['databases', 'games'])(
+    'keeps keyboard focus in the browser on a %s retry',
+    async (step) => {
+      const { latest } = step === 'databases' ? browser() : await withList();
+      await latest().reply({ error: 'Archive busy' }, 503);
+      const retry = screen.getByRole('button', { name: 'Retry' });
+      retry.focus();
+      fireEvent.click(retry);
+      expect(screen.getByRole('heading', { name: 'Self-Play Game Browser' })).toHaveFocus();
+      const filter = screen.getByRole('combobox', { name: 'Board Type' });
+      filter.focus();
+      await latest().reply(step === 'databases' ? archives : games);
+      expect(filter).toHaveFocus();
+    }
+  );
+
+  it.each(['Retry', 'Dismiss'])('preserves filter focus on pointer %s', async (label) => {
+    const { latest } = await withList();
+    await latest().reply(games);
+    choose(1);
+    await latest().reply({ error: 'Archive busy' }, 503);
+    const filter = screen.getByRole('combobox', { name: 'Board Type' });
+    filter.focus();
+    fireEvent.click(screen.getByRole('button', { name: label }));
+    expect(filter).toHaveFocus();
+  });
+
+  it('keeps focus inside the archive during discovery and returns it on close', async () => {
+    const opener = document.createElement('button');
+    document.body.append(opener);
+    opener.focus();
+    try {
+      const { latest, toggle } = browser();
+      const title = screen.getByRole('heading', { name: 'Self-Play Game Browser' });
+      expect(title).toHaveFocus();
+      expect(screen.getByRole('combobox', { name: 'Database' })).toBeDisabled();
+      await latest().reply(archives);
+      expect(title).toHaveFocus();
+      const filter = screen.getByRole('combobox', { name: 'Board Type' });
+      filter.focus();
+      await latest().reply(games);
+      expect(filter).toHaveFocus();
+      toggle(false);
+      expect(opener).toHaveFocus();
+    } finally {
+      opener.remove();
+    }
+  });
+
+  it('names the database selector and all four recording filters', async () => {
+    await withList();
+    for (const name of ['Database', 'Board Type', 'Players', 'Source', 'Outcome']) {
+      expect(screen.getByRole('combobox', { name })).toBeEnabled();
+    }
+  });
+
   const finished = '2025-12-01T11:00:00Z';
   const outcomes = [
     { record: game('partial'), label: 'Unfinished' },
@@ -213,10 +286,45 @@ describe('SelfPlayBrowser request ownership', () => {
     await latest().reply({ success: true, game: game('second') });
     await first.reply({ success: true, game: game('first') });
     expect(select).toHaveBeenCalledTimes(1);
-    expect(select).toHaveBeenCalledWith(expect.objectContaining({ id: 'selfplay-second' }));
+    expect(select).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'selfplay-second' }),
+      expect.any(AbortSignal)
+    );
     expect(close).toHaveBeenCalledTimes(1);
     expect(first.signal?.aborted).toBe(true);
   });
+
+  it.each([true, false])(
+    'discards an old playback check after the database changes (accepted: %s)',
+    async (accepted) => {
+      const { latest, select, close } = await withList();
+      await latest().reply(games);
+      let finish!: () => void;
+      select.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = () => resolve(accepted ? undefined : { error: 'Old playback error' });
+        })
+      );
+      choose(0);
+      await latest().reply({ success: true, game: game('first') });
+      expect(close).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: 'Loading...' })).toBeDisabled();
+      const signal: AbortSignal = select.mock.calls[0][1];
+      expect(signal.aborted).toBe(false);
+      fireEvent.change(screen.getByRole('combobox', { name: 'Database' }), {
+        target: { value: 'two' },
+      });
+      expect(signal.aborted).toBe(true);
+      await latest().reply(games);
+      await act(async () => finish());
+      expect(close).not.toHaveBeenCalled();
+      expect(screen.queryByText('Old playback error')).not.toBeInTheDocument();
+      choose(1);
+      expect(latest().url).toContain('second?db=two');
+      await latest().reply({ success: true, game: game('second') });
+      expect(close).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it('keeps the new recording busy when a previous load fails', async () => {
     const { latest } = await withList();
@@ -296,7 +404,10 @@ describe('SelfPlayBrowser request ownership', () => {
           moves: Array.from({ length: page[100].totalMoves }, (_, index) => action(index + 1)),
         },
       });
-      expect(select).toHaveBeenCalledWith(expect.objectContaining({ id: 'selfplay-game-100' }));
+      expect(select).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'selfplay-game-100' }),
+        expect.any(AbortSignal)
+      );
     });
 
     it('retries the failed page and returns from an empty page after archive changes', async () => {

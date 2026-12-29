@@ -98,6 +98,15 @@ describe('replayMetadata: rules options', () => {
     expect(meta({ swapRuleEnabled: 1 }).rulesOptions).toBeUndefined();
   });
 
+  it('copies the land target and the count of real moves, and no other values', () => {
+    expect(meta({ territoryRules: 'land-target' }).rulesOptions).toEqual({
+      territoryRules: 'land-target',
+    });
+    expect(meta({ territoryRules: 'other' }).rulesOptions).toBeUndefined();
+    expect(meta({ realMoves: 'played' }).rulesOptions).toEqual({ realMoves: 'played' });
+    expect(meta({ realMoves: 'other' }).rulesOptions).toBeUndefined();
+  });
+
   it('copies ringsPerPlayer only when an integer (lines 34-35)', () => {
     expect(meta({ ringsPerPlayer: 18 }).rulesOptions).toEqual({ ringsPerPlayer: 18 });
     expect(meta({ ringsPerPlayer: 0 }).rulesOptions).toEqual({ ringsPerPlayer: 0 });

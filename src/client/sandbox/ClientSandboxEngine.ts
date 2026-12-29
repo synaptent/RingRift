@@ -27,7 +27,7 @@ import { didCurrentTurnIncludeRecoverySlide } from '../../shared/engine/turnHist
 import { v4 as uuid } from 'uuid';
 import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
 import { rankingForResult } from '../../shared/engine/finalRanking';
-import { hasJoinedEdges } from '../../shared/engine/standardRules';
+import { staysOnDevice } from '../../shared/engine/standardRules';
 import {
   departureRulesForNewGame,
   isDeparture,
@@ -119,7 +119,12 @@ import {
   restoreOpening,
   matchesSavedPosition,
 } from './sandboxHistoryManager';
-import { getSerializedState, reopenFinishedGame, startReopenedTurn } from './sandboxStateManager';
+import {
+  getLpsTrackingStateForUI,
+  getSerializedState,
+  reopenFinishedGame,
+  startReopenedTurn,
+} from './sandboxStateManager';
 import { humanSeat, type RecordedPlayback } from './recordedPlayback';
 // Shared action-availability predicates (canonical implementations)
 import {
@@ -569,7 +574,8 @@ export class ClientSandboxEngine {
       territoryVictoryThreshold: Math.floor(boardConfig.totalSpaces / 2) + 1,
       territoryVictoryMinimum: computeTerritoryVictoryMinimum(
         boardConfig.totalSpaces,
-        config.numPlayers
+        config.numPlayers,
+        config.rulesOptions
       ),
       lpsRoundsRequired: LPS_DEFAULT_REQUIRED_ROUNDS,
     };
@@ -1007,12 +1013,7 @@ export class ClientSandboxEngine {
     consecutiveExclusivePlayer: number | null;
     exclusivePlayerForCompletedRound: number | null;
   } {
-    return {
-      roundIndex: this._lpsState.roundIndex,
-      consecutiveExclusiveRounds: this._lpsState.consecutiveExclusiveRounds,
-      consecutiveExclusivePlayer: this._lpsState.consecutiveExclusivePlayer,
-      exclusivePlayerForCompletedRound: this._lpsState.exclusivePlayerForCompletedRound,
-    };
+    return getLpsTrackingStateForUI(this._lpsState, this.gameState.realMoves);
   }
 
   /**
@@ -1615,8 +1616,7 @@ export class ClientSandboxEngine {
   public configureOpponents(localOnly: boolean): void {
     this.cancelPendingAI();
     this.opponents = new SandboxOpponents(
-      // The AI service does not know joined edges.
-      localOnly || hasJoinedEdges(this.gameState.rulesOptions),
+      localOnly || staysOnDevice(this.gameState.rulesOptions),
       () => this.gameState.moveHistory.length,
       (id) => this.gameState.players.find((player) => player.id === id)?.playerNumber
     );

@@ -18,7 +18,7 @@ from app.core.zobrist import ZobristHash
 from app.models import GameState, Move, MoveType, Position
 from app.rules.elimination import EliminationContext, is_stack_eligible_for_elimination
 from app.rules.interfaces import Mutator
-from app.rules.multiplier_scoring import keeps_stack
+from app.rules.multiplier_scoring import has_several_owners, keeps_stack, one_owner_claims
 from app.rules.turn_history import did_current_turn_include_recovery_slide
 
 _ZOBRIST = ZobristHash()
@@ -197,6 +197,8 @@ class TerritoryMutator(Mutator):
         """
         board = state.board
         region_keys = {p.to_key() for p in region.spaces}
+        if one_owner_claims(state) and has_several_owners(board, region_keys):
+            return False
 
         if self._did_turn_include_recovery_slide(state, player_number):
             # RR-CANON-R114: Recovery context - check for buried ring targets

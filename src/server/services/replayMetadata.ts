@@ -103,6 +103,8 @@ export function replayMetadata(game: {
   }
   if (source?.territoryClaim === 'keep-a-stack')
     rulesOptions.territoryClaim = source.territoryClaim;
+  if (source?.territoryRules === 'land-target') rulesOptions.territoryRules = source.territoryRules;
+  if (source?.realMoves === 'played') rulesOptions.realMoves = source.realMoves;
   const seed = game.rngSeed ?? state.rngSeed ?? final.rngSeed;
   const config = {
     ...(typeof seed === 'number' && Number.isInteger(seed) && { rngSeed: seed }),

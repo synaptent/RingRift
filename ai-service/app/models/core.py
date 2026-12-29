@@ -282,6 +282,19 @@ class TurnPoints(BaseModel):
     rings_at_turn_start: int = Field(ge=0, alias="ringsAtTurnStart")
 
 
+class RealMoveCount(BaseModel):
+    """Real moves made so far, with ``rulesOptions.realMoves`` (RR-CANON-R174)."""
+    model_config = ConfigDict(populate_by_name=True, frozen=True)
+
+    #: Seats whose last turns, one after another, were no real move
+    idle: tuple[int, ...] = ()
+    #: The only player who made real moves lately, 0 for none, and on how many own turns in a row
+    solo: int = Field(0, ge=0)
+    solo_turns: int = Field(0, ge=0, alias="soloTurns")
+    #: What the open turn is so far
+    turn: Optional[Literal["real", "recovery", "forced", "lost", "lost-by-choice"]] = None
+
+
 class TimeControl(BaseModel):
     """Time control settings"""
     model_config = ConfigDict(populate_by_name=True)
@@ -491,7 +504,12 @@ class GameState(BaseModel):
         for name in ("boardEdges", "territoryJoins"):
             if options.get(name) is not None:
                 raise ValueError(f"rulesOptions.{name} (joined edges) is not supported by the Python engine")
-        for name, known in (("scoring", "multiplier"), ("territoryClaim", "keep-a-stack")):
+        for name, known in (
+            ("scoring", "multiplier"),
+            ("territoryClaim", "keep-a-stack"),
+            ("territoryRules", "land-target"),
+            ("realMoves", "played"),
+        ):
             if options.get(name) not in (None, known):
                 raise ValueError(f"Unknown rulesOptions.{name}: {options[name]!r}")
         target = options.get("pointsTarget")
@@ -629,6 +647,7 @@ class GameState(BaseModel):
     )
     # Only with rulesOptions.scoring, from the first move on.
     turn_points: Optional[TurnPoints] = Field(None, alias="turnPoints")
+    real_moves: Optional[RealMoveCount] = Field(None, alias="realMoves")
     # Per RR-CANON-R123: When True, player must choose a stack for line
     # elimination via an explicit eliminate_rings_from_stack move.
     # Set after process_line or choose_line_option (Option 1) applies.

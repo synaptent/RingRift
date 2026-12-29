@@ -265,6 +265,16 @@ export interface RulesOptions {
    * it, so one is left after paying. A claim in a recovery turn is not limited.
    */
   territoryClaim?: 'keep-a-stack';
+  /**
+   * 'land-target' (RR-CANON-R064 and R147, off by default): more than 2 / (players + 2) of the
+   * board wins alone, and only a region with at most one player's stacks can be claimed.
+   */
+  territoryRules?: 'land-target';
+  /**
+   * 'played' (RR-CANON-R174, off by default): rounds are counted by the real moves players made,
+   * and placing one ring and losing it on a marker is none. See engine/realMoves.ts.
+   */
+  realMoves?: 'played';
   /** 'joined': left joins right and top joins bottom. Square8 only; also off by default. */
   boardEdges?: 'joined';
   /** With joined edges: territory also connects over corners, not only over sides. */
@@ -865,11 +875,24 @@ export type TurnEvidence = [
   following: number,
 ];
 
+/** Real moves made so far (RR-CANON-R174). */
+export interface RealMoveCount {
+  /** Seats whose last turns, one after another, were no real move. */
+  idle: number[];
+  /** The only player who made real moves lately, 0 for none, and on how many own turns in a row. */
+  solo: number;
+  soloTurns: number;
+  /** What the open turn is so far. A ring is lost by choice if there was a real move. */
+  turn?: 'real' | 'recovery' | 'forced' | 'lost' | 'lost-by-choice';
+}
+
 export interface GameState {
   /** Bounded R172 turn evidence for explicit-v2. Omitted on v1 records. */
   turnEvidence?: TurnEvidence[];
   /** Points, under multiplier scoring only. Seat one first. */
   turnPoints?: { points: number[]; ringsAtTurnStart: number };
+  /** Under `rulesOptions.realMoves` only. */
+  realMoves?: RealMoveCount;
   id: string;
   boardType: BoardType;
   /** Per-game RNG seed for deterministic replay and testing */
@@ -932,6 +955,7 @@ export interface GameState {
    * Victory requires BOTH:
    *   1. Territory >= floor(totalSpaces / numPlayers) + 1 (this field)
    *   2. Territory > sum of all opponent territories
+   * With `rulesOptions.territoryRules` it is the land target of RR-CANON-R064, which needs only 1.
    * Optional for backward compatibility with old game states.
    */
   territoryVictoryMinimum?: number;

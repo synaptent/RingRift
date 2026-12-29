@@ -114,6 +114,9 @@ it('can still move the placed ring after a damaged save was refused', async () =
   await choose();
   expect(engine() === original).toBe(true);
   expect(checkOpponents).not.toHaveBeenCalled();
+  expect(screen.getByText(/player numbers do not match/i)).toBeVisible();
+  await userEvent.setup().keyboard('{Escape}');
+  expect(screen.queryByText('My move')).toBeNull();
   await act(async () => {
     fireEvent.click(getSquareCell(3, 2));
   });

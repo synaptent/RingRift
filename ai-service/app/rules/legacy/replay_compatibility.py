@@ -279,7 +279,7 @@ def _replay_with_legacy_engine(game_record: ReplayRecord) -> GameState:
     This constructs the starting state from ``initial_state`` when provided (or
     via ``create_initial_state`` from ``board_type``/``num_players``), coerces
     legacy move dicts/aliases into canonical ``Move`` objects, and replays them
-    via ``GameEngine.apply_move(..., trace_mode=True)``.
+    with explicit actions and the engine's recorded-game compatibility rules.
 
     Args:
         game_record: Normalized game record dictionary
@@ -333,7 +333,9 @@ def _replay_with_legacy_engine(game_record: ReplayRecord) -> GameState:
             move = move_data
         else:
             raise ValueError(f"Invalid move at index {i}")
-        state = GameEngine.apply_move(state, move, trace_mode=True)
+        # Match the DB reader. Trace mode alone also serves live AI and
+        # correctly refuses old blocked placement and no-slide recovery skips.
+        state = GameEngine.apply_move(state, move, trace_mode=True, recorded_replay=True)
 
     return state
 

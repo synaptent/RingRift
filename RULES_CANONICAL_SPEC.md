@@ -246,12 +246,12 @@ The canonical rules here are binding whenever the two source documents diverge. 
     1. `territorySpaces[P] >= territoryVictoryMinimum`
     2. `territorySpaces[P] > sum(territorySpaces[Q])` for all opponents Q ≠ P
   - This dual-condition rule makes territory victory achievable in multiplayer games (where >50% is impossible) while requiring clear dominance.
-  - **Decided change, not yet in the engines:** RR-CANON-R064 replaces both conditions by one land target.
+  - **Decided change, an option that is off by default:** RR-CANON-R064 replaces both conditions by one land target.
   - Legacy: The old `territoryVictoryThreshold = floor(totalSpaces / 2) + 1` is maintained for backward compatibility with 2-player serialized states but is not used for victory checks.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §1.4, §7.2; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§13.2, 16.2.
 
-- **[RR-CANON-R064] Land target (decided, not yet in the engines).**
-  - **Status:** decided by the project owner on 29 December 2026 as an official rule for every board, to stay unless test games speak against it. No engine applies it yet; until one does, games follow RR-CANON-R062, and no recording may claim this rule. Classic games keep RR-CANON-R062.
+- **[RR-CANON-R064] Land target (decided, off by default).**
+  - **Status:** decided by the project owner on 29 December 2026 as an official rule for every board, to stay unless test games speak against it. Both engines apply it, together with RR-CANON-R147, to a game with `rulesOptions.territoryRules = 'land-target'`. No new game gets that option by default yet. Every game without it, so also every classic game, follows RR-CANON-R062.
   - A player wins by Territory by owning **more than 2 / (players + 2) of all spaces**: more than 1/2 with two players, 2/5 with three, 1/3 with four. In numbers: `floor(2 × totalSpaces / (numPlayers + 2)) + 1`.
   - **Nothing else is needed.** Condition 2 of RR-CANON-R062 (more than all opponents together) is dropped.
   - **Two players:** nothing changes. The number is the same, and more than half of the board is always more than the opponent has.
@@ -275,7 +275,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
     | `hex8`                                                                   |    24 |     60 | keep a stack           | default       |
     | `hexagonal`                                                              |    96 |    336 | keep a stack           | claim decided |
 
-  - With three / four players, and the same rings and claim rule, the target is 24 / 24 on `square8`, 60 / 48 on `square19`, 36 / 30 on `hex8` and 240 / 168 on `hexagonal`. The two hex boards are provisional. Other targets will go with RR-CANON-R064 and R147 once the engines apply them.
+  - With three / four players, and the same rings and claim rule, the target is 24 / 24 on `square8`, 60 / 48 on `square19`, 36 / 30 on `hex8` and 240 / 168 on `hexagonal`. The two hex boards are provisional. With RR-CANON-R064 and R147 (`territoryRules: 'land-target'`) it is 30 / 27 on `square8`; the other boards keep their numbers for now.
   - The table's source is `src/shared/engine/standardRules.ts`. A game keeps the numbers it was started with.
   - References: [`docs/rules/STANDARD_RULES.md`](docs/rules/STANDARD_RULES.md); [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §7.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §13.1.
 
@@ -958,13 +958,13 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - Let RegionColors be the set of players that control at least one stack (by top ring) whose cell lies in R.
   - R is **color-disconnected** if RegionColors is a **strict subset** of ActiveColors.
   - If RegionColors == ActiveColors, R is **never** treated as disconnected, regardless of physical barriers.
-  - **Decided change, not yet in the engines:** RR-CANON-R147 adds that at most one player may control stacks in R.
+  - **Decided change, an option that is off by default:** RR-CANON-R147 adds that at most one player may control stacks in R.
   - The two sets are measured differently on purpose. A player whose only rings on the board are buried counts as active but cannot represent themselves in any region, so while such a player exists every enclosed region is color-disconnected.
   - **Empty regions:** If a region contains no stacks at all (only empty cells and/or markers), then RegionColors = ∅ (empty set). Since the empty set is always a strict subset of any non-empty ActiveColors set, an empty region automatically satisfies the color-disconnection criterion. Such regions are fully eligible for processing, subject to physical disconnection (RR-CANON-R141) and the self-elimination prerequisite (RR-CANON-R143).
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §6.2; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§12.1–12.2, 15.4 Q10, Q15.
 
-- **[RR-CANON-R147] At most one player's stacks in a claimed region (decided, not yet in the engines).**
-  - **Status:** decided by the project owner on 29 December 2026 as an official rule for every board, to stay unless test games speak against it. No engine applies it yet; until one does, RR-CANON-R142 alone decides, and no recording may claim this rule. Classic games keep RR-CANON-R142 as it is.
+- **[RR-CANON-R147] At most one player's stacks in a claimed region (decided, off by default).**
+  - **Status:** decided by the project owner on 29 December 2026 as an official rule for every board, to stay unless test games speak against it. Both engines apply it, together with RR-CANON-R064, to a game with `rulesOptions.territoryRules = 'land-target'`. No new game gets that option by default yet. In every game without it, so also in every classic game, RR-CANON-R142 alone decides.
   - A region R may be claimed only if, besides RR-CANON-R141 and R142, **at most one player controls stacks in R** (`|RegionColors| ≤ 1`). It may be any player, also the one who claims. Markers and buried rings in R do not count.
   - It also applies to claims in a recovery action.
   - **Two players:** nothing changes. A region with stacks of both players never meets RR-CANON-R142.
@@ -1031,7 +1031,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
     1. `territorySpaces[P] >= territoryVictoryMinimum`
     2. `territorySpaces[P] > sum(territorySpaces[Q])` for all opponents Q
   - Multiple players cannot simultaneously satisfy this because condition 2 requires strict dominance over all opponents combined.
-  - **Decided change, not yet in the engines:** RR-CANON-R064 needs only the land target. Two players still cannot reach it together, because only the player on turn gains spaces and the game ends at once.
+  - **Decided change, an option that is off by default:** RR-CANON-R064 needs only the land target. Two players still cannot reach it together, because only the player on turn gains spaces and the game ends at once.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §7.2; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§13.2, 16.2.
 
 - **[RR-CANON-R172] Last-player-standing victory.**
@@ -1058,7 +1058,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - **Empty/temporarily inactive seats still take turns:** All non-permanently-eliminated seats, including those with no stacks and no rings in hand, must still traverse every phase of their turn and record the canonical no-action/FE moves required by RR-CANON-R075. Permanently eliminated players are removed from turn rotation (RR‑CANON‑R201) and do not participate in the full-round count.
   - Temporarily inactive players prevent an LPS victory until they have been continuously in this "no real actions" state on each of their turns throughout all three qualifying rounds above. A temporarily inactive player can return to full activity if they regain a real action, most commonly by gaining control of a multicolour stack whose top ring becomes their colour or by reduction of the height of a stack they control so that it can move again. If any such player regains a real action before all three rounds have been completed, the last-player-standing condition is not met and must be re-established from that point.
   - **Optional explicit-v2 rule set (not the default):** recordings and studies that set `turnProtocol: "explicit-v2"` follow the earlier wording of this rule. The win is declared at the end of the third round, before the next round's first seat acts, and real actions must actually be **taken** (the winner places, moves or captures in every round; a blocked seat must not act). The default rule above differs on both counts: it checks at the start of P's next turn, and counts real actions that are available. explicit-v2 also skips one forced-elimination shortcut at the end of line processing. No game mode, server default, AI or training configuration enables it by default; it is opted into per recording or study (for example `qualify_search.py --explicit-turns`).
-  - **Decided change, not yet in the engines:** RR-CANON-R174 counts real moves that are played, and a single ring placed and lost on a marker is not one.
+  - **Decided change, an option that is off by default:** RR-CANON-R174 counts real moves that are played, and a single ring placed and lost on a marker is not one.
   - References: [`docs/rules/HUMAN_RULES.md`](docs/rules/HUMAN_RULES.md) §5.3; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §13.3.
 
 - **[RR-CANON-R173] Global stalemate and tiebreaks.**
@@ -1071,17 +1071,18 @@ The canonical rules here are binding whenever the two source documents diverge. 
       3. If still tied, most markers on the board.
       4. If still tied, the tied player who most recently completed a turn action (RR-CANON-R074, including `recovery_slide`; bookkeeping no-action moves and skips do not count).
     - Highest rank wins.
-  - **Decided change, not yet in the engines:** under RR-CANON-R174 a full round without a real move also ends the game, by this same ladder.
+  - **Decided change, an option that is off by default:** under RR-CANON-R174 a full round without a real move also ends the game, by this same ladder.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §7.4; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§13.4, 15.4 Q11.
 
-- **[RR-CANON-R174] Round without a real move (decided, not yet in the engines).**
-  - **Status:** decided by the project owner on 29 December 2026. No engine applies it yet. Until one does, games follow RR-CANON-R172 and R173 as written above, and no recording may claim this rule.
+- **[RR-CANON-R174] Round without a real move (decided, off by default).**
+  - **Status:** decided by the project owner on 29 December 2026. A game follows it only with `rulesOptions.realMoves: 'played'`, which no new game gets by default. Every other game follows RR-CANON-R172 and R173 as written above.
   - It is part of the standard rules, for every board and 2, 3 or 4 players. Classic games keep RR-CANON-R172 and R173 as they are.
   - **Real move.** A turn is a **real move** if the player places, moves or captures in it, or if a blocked player claims a region in it (RR-CANON-R072), with one exception, the **lost single ring**: the player places exactly **one** ring on an empty space, moves it onto a marker, and it is eliminated there (RR-CANON-R091, R092), and the turn forms no line and claims no region. Such a turn stays legal and its ring still scores, but it is not a real move. Placing two or three rings, or placing on a stack, is a real move, also when the stack lands on a marker. Recovery, forced elimination and turns without an action are not real moves.
   - **A round without a real move ends the game.** Count the turns in a row that were not real moves. When every player still in turn rotation has had such a turn in a row, the game ends and the ladder of RR-CANON-R173 names the winner, with rings in hand counted as eliminated. The count starts again after:
     - a real move,
     - a forced elimination, or
     - a lost single ring, if the player had a real move available at the start of that turn. **So a lost single ring counts toward ending the game only if the player had no real move.**
+  - **When a player leaves** (RR-CANON-R185), both counts of this rule start again, as the rounds of RR-CANON-R172 do.
   - **Available** means: some placement, movement or capture would be a real move, judged without looking at lines and claims.
   - **Last player standing is counted by real moves played.** Where this rule applies, it replaces "available, not taken" in RR-CANON-R172. At the start of P's turn, P wins if P made a real move on each of P's last three turns, no other player has made one since the first of those three, and P has a real move available. A lost single ring is never a real move here, whether or not the player had another choice.
   - **Why.** At the end of many games players only placed single rings and lost them on markers, which changed nothing. The condition "only if the player had no real move" is needed because otherwise one player could lose a ring, the next could copy it, and the leader would win on a nearly open board.

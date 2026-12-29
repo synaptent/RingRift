@@ -63,7 +63,7 @@ export interface ReplayPanelProps {
   /** Callback when replay state changes (pass null when exiting replay) */
   onStateChange: (state: GameState | null) => void;
   /** Retire an older position load on deliberate replay navigation, never on a playback tick. */
-  onManualNavigation?: (() => void) | undefined;
+  onManualNavigation?: ((action?: 'play') => void) | undefined;
   /** Callback when entering/exiting replay mode */
   onReplayModeChange: (inReplayMode: boolean) => void;
   /** The sandbox can also end replay after a successful fork or scenario load. */
@@ -72,6 +72,8 @@ export interface ReplayPanelProps {
   hostSession?: { getGameState(): GameState } | null;
   /** The live position, even when the board is showing a history frame. */
   hostGame?: GameState | null;
+  /** Opening Save or Load supersedes an older replay request. */
+  positionDialogOpen?: boolean;
   /** A local history seek, including returning to live, supersedes a pending replay. */
   hostHistoryIndex?: number | undefined;
   /** Callback when forking from current position */
@@ -411,6 +413,7 @@ function AccountReplayPanel({
   hostInReplayMode,
   hostSession,
   hostGame,
+  positionDialogOpen,
   hostHistoryIndex,
   onForkFromPosition,
   onAnimationChange,
@@ -862,7 +865,7 @@ function AccountReplayPanel({
 
   const togglePlay = useCallback(() => {
     if (!record || record.moves.length === 0) return;
-    onManualNavigation?.();
+    onManualNavigation?.(isPlaying ? undefined : 'play');
     if (isPlaying) {
       clearPlaybackTimer();
       setIsPlaying(false);
@@ -1114,11 +1117,11 @@ function AccountReplayPanel({
     if (before && hostGame && playedSince(before, hostGame)) cancelReplayLoad();
   }, [hostGame, cancelReplayLoad]);
 
-  // Retire the pending request when the player changes boards or seeks locally.
+  // Retire the pending request when the player changes boards, seeks or opens Save or Load.
   // They can still open a new recording from the same history position.
   useLayoutEffect(() => {
     if (activeReplay.current?.request) cancelReplayLoad();
-  }, [hostSession, hostHistoryIndex, cancelReplayLoad]);
+  }, [hostSession, hostHistoryIndex, positionDialogOpen, cancelReplayLoad]);
 
   // Select a game from the list
   const handleSelectGame = useCallback(
@@ -1146,15 +1149,15 @@ function AccountReplayPanel({
     setFilters(next);
   }
 
-  // Fork from current position into a new sandbox game.
   const handleFork = useCallback(() => {
     if (currentState?.gameStatus === 'active' && currentState.currentPhase !== 'game_over') {
       // Keep the chosen position available if the opponent check is declined.
       clearPlaybackTimer();
       setIsPlaying(false);
+      onManualNavigation?.();
       onForkFromPosition(currentState);
     }
-  }, [currentState, clearPlaybackTimer, onForkFromPosition]);
+  }, [currentState, clearPlaybackTimer, onManualNavigation, onForkFromPosition]);
 
   // ═══════════════════════════════════════════════════════════════════════════
   // Derived collections for GameList & MoveInfo

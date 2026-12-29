@@ -179,7 +179,7 @@ def create_initial_state(
         totalRingsEliminated=0,
         victoryThreshold=victory_threshold,
         territoryVictoryThreshold=territory_threshold,
-        territoryVictoryMinimum=get_territory_victory_minimum(board_type, num_players),
+        territoryVictoryMinimum=get_territory_victory_minimum(board_type, num_players, rules_options),
         chainCaptureState=None,
         mustMoveFromStackKey=None,
         rulesOptions=rules_options,

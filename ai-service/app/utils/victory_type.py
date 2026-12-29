@@ -87,7 +87,9 @@ def derive_stalemate_tiebreaker(game_state: GameState) -> str:
     if winner is None:
         return "unknown"
 
-    no_stacks_remaining = not game_state.board.stacks
+    from app.rules.real_moves import ended_without_real_move
+
+    hand_counts = not game_state.board.stacks or ended_without_real_move(game_state)
 
     # Calculate scores for all players
     scores = {}
@@ -99,7 +101,7 @@ def derive_stalemate_tiebreaker(game_state: GameState) -> str:
 
         # Eliminated rings
         eliminated = player.eliminated_rings
-        if no_stacks_remaining:
+        if hand_counts:
             eliminated += player.rings_in_hand
 
         # Markers
@@ -188,13 +190,20 @@ def derive_victory_type(
     opponent_territory = sum(
         tc for pid, tc in territory_counts.items() if pid != winner
     )
-    from app.rules.core import get_state_territory_victory_minimum
+    from app.rules.core import get_state_territory_victory_minimum, uses_land_target
 
     territory_threshold = get_state_territory_victory_minimum(game_state)
 
-    if winner_territory >= territory_threshold and winner_territory > opponent_territory:
+    if winner_territory >= territory_threshold and (
+        uses_land_target(game_state.rules_options) or winner_territory > opponent_territory
+    ):
         return ("territory", None)
 
+    # Rounds counted by the real moves played (RR-CANON-R174)
+    from app.rules.real_moves import counts_real_moves, ended_without_real_move
+
+    if ended_without_real_move(game_state):
+        return ("stalemate", derive_stalemate_tiebreaker(game_state))
     # Check if this is LPS (opponent(s) eliminated - total rings = 0)
     # vs stalemate (bare board resolved by tiebreaker ladder)
     def count_total_rings(player_number: int) -> int:
@@ -219,6 +228,9 @@ def derive_victory_type(
 
         if not GameEngine._has_any_legal_placement_on_bare_board(game_state, winner):
             return ("stalemate", derive_stalemate_tiebreaker(game_state))
+
+    if counts_real_moves(game_state):
+        return ("lps", None)
 
     # If canonical LPS tracking says the winner was exclusive for a completed
     # round, treat it as LPS.

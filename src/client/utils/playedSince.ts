@@ -9,6 +9,8 @@ export function activeHumanGame(game: GameState | null | undefined): GameState |
 
 /** Ignore ordinary computer replies, forced passes and clock ticks during a read. */
 export function playedSince(before: GameState, now: GameState): boolean {
+  // A live timeout can end the game without recording a move.
+  if (before.gameStatus !== now.gameStatus) return true;
   const start = before.moveHistory.length;
   const last = before.moveHistory[start - 1];
   // Adding another ring edits the placement instead of appending a move.

@@ -1111,7 +1111,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         if MCTSAI._session_key(a) != MCTSAI._session_key(b):
             return False
         if (
-            (a.rules_options, a.turn_points) != (b.rules_options, b.turn_points)
+            (a.rules_options, a.turn_points, a.real_moves) != (b.rules_options, b.turn_points, b.real_moves)
             or a.pending_line_reward_elimination != b.pending_line_reward_elimination
             or a.lps_rounds_required != b.lps_rounds_required
             or a.victory_threshold != b.victory_threshold
