@@ -1,10 +1,6 @@
 import type { GameState, GamePhase, BoardType, Position, Move } from '../types/game';
 import { positionToString } from '../types/game';
-import {
-  MovementBoardView,
-  hasAnyLegalMoveOrCaptureFromOnBoard,
-  computeProgressSnapshot,
-} from './core';
+import { hasAnyLegalMoveOrCaptureFromOnBoard, computeProgressSnapshot } from './core';
 import { hasAnyPlacementOption } from './aggregates/PlacementAggregate';
 import { isEligibleForRecovery } from './playerStateHelpers';
 import { hasAnyRecoveryMove } from './aggregates/RecoveryAggregate';
@@ -18,7 +14,8 @@ import {
   enumerateTerritoryEliminationMoves,
 } from './aggregates/TerritoryAggregate';
 import { applyEliminateRingsFromStackDecision } from './territoryDecisionHelpers';
-import { isValidPosition } from './validators/utils';
+import { createMovementBoardView, matchesStackKey } from './movementBoardView';
+import { positionKeys } from './positionKeys';
 
 /**
  * Summary of the global legal action surface G(state, P) for a player.
@@ -131,39 +128,6 @@ export function hasGlobalPlacementAction(state: GameState, player: number): bool
 }
 
 /**
- * Internal helper: build a MovementBoardView over the current GameState so we
- * can reuse hasAnyLegalMoveOrCaptureFromOnBoard without duplicating geometry.
- */
-function createMovementBoardView(state: GameState): MovementBoardView {
-  const board = state.board;
-  const boardType = board.type as BoardType;
-  const size = board.size;
-
-  return {
-    edges: board.edges,
-    isValidPosition: (pos: Position) => isValidPosition(pos, boardType, size),
-    isCollapsedSpace: (pos: Position) => board.collapsedSpaces.has(positionToString(pos)),
-    getStackAt: (pos: Position) => {
-      const key = positionToString(pos);
-      const stack = board.stacks.get(key);
-      if (!stack) {
-        return undefined;
-      }
-      return {
-        controllingPlayer: stack.controllingPlayer,
-        capHeight: stack.capHeight,
-        stackHeight: stack.stackHeight,
-      };
-    },
-    getMarkerOwner: (pos: Position) => {
-      const key = positionToString(pos);
-      const marker = board.markers.get(key);
-      return marker?.player;
-    },
-  };
-}
-
-/**
  * Internal helper: true when **any** non-capture movement or overtaking
  * capture exists for `player` somewhere on the board, irrespective of
  * state.currentPhase. This is used when evaluating forced-elimination
@@ -180,7 +144,7 @@ export function hasAnyGlobalMovementOrCapture(state: GameState, player: number):
   }
 
   const boardType = state.board.type as BoardType;
-  const view = createMovementBoardView(state);
+  const view = createMovementBoardView(state.board);
 
   for (const stack of state.board.stacks.values()) {
     if (stack.controllingPlayer !== player || stack.stackHeight <= 0) {
@@ -189,8 +153,10 @@ export function hasAnyGlobalMovementOrCapture(state: GameState, player: number):
 
     // When mustMoveFromStackKey is set, only that stack can move/capture.
     // This constraint is active after a place_ring until the turn ends.
-    const stackKey = positionToString(stack.position);
-    if (state.mustMoveFromStackKey && stackKey !== state.mustMoveFromStackKey) {
+    if (
+      state.mustMoveFromStackKey &&
+      !matchesStackKey(stack.position, state.mustMoveFromStackKey, boardType)
+    ) {
       continue;
     }
 
@@ -214,9 +180,9 @@ export function enumerateCapturePhaseCaptures(state: GameState, player: number):
   if (!attackerPos) {
     return [];
   }
-  const attackerKey = positionToString(attackerPos);
+  const attackerKeys = positionKeys(attackerPos, state.board.type);
   return enumerateAllCaptureMoves(state, player).filter(
-    (m) => m.from && positionToString(m.from) === attackerKey
+    (m) => m.from && attackerKeys.includes(positionToString(m.from))
   );
 }
 

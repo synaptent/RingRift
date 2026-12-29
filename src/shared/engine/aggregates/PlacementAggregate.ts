@@ -27,9 +27,10 @@ import {
   hasAnyLegalMoveOrCaptureFromOnBoard,
   MovementBoardView,
   countRingsOnBoardForPlayer,
-  calculateCapHeight,
 } from '../core';
 
+import { applyPlacementOnBoard } from '../mutators/PlacementMutator';
+import { positionKeys, storedKey } from '../positionKeys';
 import { isEligibleForRecovery } from '../playerStateHelpers';
 
 import { hasBoardCoordinates, isValidPosition } from '../validators/utils';
@@ -183,10 +184,11 @@ export function validatePlacementOnBoard(
     };
   }
 
-  const posKey = positionToString(to);
+  // A saved hex map can use axial keys even when the move uses cube coordinates.
+  const posKeys = positionKeys(to, ctx.boardType);
 
   // Collapsed territory spaces are never legal for placement.
-  if (board.collapsedSpaces.has(posKey)) {
+  if (posKeys.some((key) => board.collapsedSpaces.has(key))) {
     return {
       valid: false,
       reason: 'Cannot place on collapsed space',
@@ -196,7 +198,7 @@ export function validatePlacementOnBoard(
   }
 
   // Stack/marker exclusivity: never allow placement onto an existing marker.
-  if (board.markers.has(posKey)) {
+  if (posKeys.some((key) => board.markers.has(key))) {
     return {
       valid: false,
       reason: 'Cannot place on a marker',
@@ -205,7 +207,7 @@ export function validatePlacementOnBoard(
     };
   }
 
-  const existingStack = board.stacks.get(posKey);
+  const existingStack = board.stacks.get(storedKey(board.stacks, to, ctx.boardType));
   const isOccupied = !!(existingStack && existingStack.rings.length > 0);
 
   const ringsOnBoard =
@@ -271,13 +273,14 @@ export function validatePlacementOnBoard(
   const movementView: MovementBoardView = {
     edges: board.edges,
     isValidPosition: (pos: Position) => isValidPosition(pos, ctx.boardType, board.size),
-    isCollapsedSpace: (pos: Position) => board.collapsedSpaces.has(positionToString(pos)),
+    isCollapsedSpace: (pos: Position) =>
+      board.collapsedSpaces.has(storedKey(board.collapsedSpaces, pos, ctx.boardType)),
     getStackAt: (pos: Position) => {
       const key = positionToString(pos);
-      if (key === posKey) {
+      if (posKeys.includes(key)) {
         return hypotheticalStack;
       }
-      const stack = board.stacks.get(key);
+      const stack = board.stacks.get(storedKey(board.stacks, pos, ctx.boardType));
       if (!stack) return undefined;
       return {
         controllingPlayer: stack.controllingPlayer,
@@ -286,7 +289,7 @@ export function validatePlacementOnBoard(
       };
     },
     getMarkerOwner: (pos: Position) => {
-      const marker = board.markers.get(positionToString(pos));
+      const marker = board.markers.get(storedKey(board.markers, pos, ctx.boardType));
       return marker?.player;
     },
   };
@@ -377,105 +380,17 @@ export function validateSkipPlacement(
   state: GameState,
   action: SkipPlacementAction
 ): ValidationResult {
-  // 1. Phase check
-  if (state.currentPhase !== 'ring_placement') {
-    return { valid: false, reason: 'Not in ring placement phase', code: 'INVALID_PHASE' };
-  }
-
-  // 2. Turn check
-  if (action.playerId !== state.currentPlayer) {
-    return { valid: false, reason: 'Not your turn', code: 'NOT_YOUR_TURN' };
-  }
-
-  const player = state.players.find((p) => p.playerNumber === action.playerId);
-  if (!player) {
-    return { valid: false, reason: 'Player not found', code: 'PLAYER_NOT_FOUND' };
-  }
-
-  // 3. Supply: skip_placement is only valid when the player still holds rings.
-  if (player.ringsInHand <= 0) {
-    return {
-      valid: false,
-      reason: 'Cannot skip placement with no rings in hand; use no_placement_action',
-      code: 'NO_RINGS_IN_HAND',
-    };
-  }
-
-  // R075: skip_placement needs at least one legal placement to decline.
-  if (enumeratePlacementOptions(state, action.playerId).length === 0) {
-    return {
-      valid: false,
-      reason: 'Cannot skip placement when no legal placement exists; use no_placement_action',
-      code: 'NO_LEGAL_PLACEMENT',
-    };
-  }
-
-  const boardView: MovementBoardView = {
-    edges: state.board.edges,
-    isValidPosition: (pos: Position) => isValidPosition(pos, state.board.type, state.board.size),
-    isCollapsedSpace: (pos: Position) => state.board.collapsedSpaces.has(positionToString(pos)),
-    getStackAt: (pos: Position) => {
-      const key = positionToString(pos);
-      const stack = state.board.stacks.get(key);
-      if (!stack) return undefined;
-      return {
-        controllingPlayer: stack.controllingPlayer,
-        capHeight: stack.capHeight,
-        stackHeight: stack.stackHeight,
-      };
-    },
-    getMarkerOwner: (pos: Position) => {
-      const marker = state.board.markers.get(positionToString(pos));
-      return marker?.player;
-    },
+  const { eligible, code, reason } = evaluateSkipPlacementEligibility(state, action.playerId);
+  if (eligible) return { valid: true };
+  // Preserve the action API's forced no-op guidance.
+  return {
+    valid: false,
+    code: code ?? 'INVALID_SKIP_PLACEMENT',
+    reason:
+      code === 'NO_RINGS_IN_HAND'
+        ? 'Cannot skip placement with no rings in hand; use no_placement_action'
+        : (reason ?? 'Cannot skip placement'),
   };
-
-  let hasControlledStack = false;
-  let hasLegalActionFromStack = false;
-
-  for (const stack of state.board.stacks.values()) {
-    if (stack.controllingPlayer !== action.playerId || stack.stackHeight <= 0) {
-      continue;
-    }
-    hasControlledStack = true;
-
-    if (
-      hasAnyLegalMoveOrCaptureFromOnBoard(
-        state.board.type,
-        stack.position,
-        action.playerId,
-        boardView
-      )
-    ) {
-      hasLegalActionFromStack = true;
-      break;
-    }
-  }
-
-  if (!hasControlledStack) {
-    // RR-CANON-R201/RR-CANON-R110: Recovery eligibility is independent of rings
-    // in hand. A recovery-eligible player (no stacks, marker(s), buried ring)
-    // may voluntarily record skip_placement to reach movement and attempt a
-    // recovery slide.
-    if (isEligibleForRecovery(state, action.playerId)) {
-      return { valid: true };
-    }
-    return {
-      valid: false,
-      reason: 'Cannot skip placement when you control no stacks on the board',
-      code: 'NO_CONTROLLED_STACKS',
-    };
-  }
-
-  if (!hasLegalActionFromStack) {
-    return {
-      valid: false,
-      reason: 'Cannot skip placement when no legal moves or captures are available',
-      code: 'NO_LEGAL_ACTIONS',
-    };
-  }
-
-  return { valid: true };
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -532,7 +447,7 @@ export function enumeratePlacementOptions(state: GameState, player: number): Pla
   const size = board.size;
 
   const consider = (pos: Position): void => {
-    const stack = board.stacks.get(positionToString(pos));
+    const stack = board.stacks.get(storedKey(board.stacks, pos, boardType));
     const perCellCap = stack && stack.rings.length > 0 ? 1 : 3;
     const maxCount = Math.min(perCellCap, maxAvailableGlobal);
     const counts: number[] = [];
@@ -600,7 +515,7 @@ export function hasAnyPlacementOption(state: GameState, player: number): boolean
   const size = board.size;
 
   const cellHasOption = (pos: Position): boolean => {
-    const stack = board.stacks.get(positionToString(pos));
+    const stack = board.stacks.get(storedKey(board.stacks, pos, boardType));
     const perCellCap = stack && stack.rings.length > 0 ? 1 : 3;
     const maxCount = Math.min(perCellCap, maxAvailableGlobal);
     for (let count = 1; count <= maxCount; count++) {
@@ -723,9 +638,12 @@ export function evaluateSkipPlacementEligibility(
   const boardView: MovementBoardView = {
     edges: state.board.edges,
     isValidPosition: (pos: Position) => isValidPosition(pos, state.board.type, state.board.size),
-    isCollapsedSpace: (pos: Position) => state.board.collapsedSpaces.has(positionToString(pos)),
+    isCollapsedSpace: (pos: Position) =>
+      state.board.collapsedSpaces.has(
+        storedKey(state.board.collapsedSpaces, pos, state.board.type)
+      ),
     getStackAt: (pos: Position) => {
-      const key = positionToString(pos);
+      const key = storedKey(state.board.stacks, pos, state.board.type);
       const stack = state.board.stacks.get(key);
       if (!stack) return undefined;
       return {
@@ -735,7 +653,7 @@ export function evaluateSkipPlacementEligibility(
       };
     },
     getMarkerOwner: (pos: Position) => {
-      const marker = state.board.markers.get(positionToString(pos));
+      const marker = state.board.markers.get(storedKey(state.board.markers, pos, state.board.type));
       return marker?.player;
     },
   };
@@ -781,63 +699,8 @@ export function evaluateSkipPlacementEligibility(
 // Mutation Functions
 // ═══════════════════════════════════════════════════════════════════════════
 
-/**
- * Apply placement mutation to board only.
- *
- * Canonical board-level placement mutator used by both the shared GameEngine
- * and client/server hosts. This applies a placement for `playerId` at
- * `position` and returns a new BoardState with:
- *
- * - stack/marker exclusivity enforced (any marker at the destination is
- *   cleared before writing the stack),
- * - new rings added on top of the stack (front of the `rings` array),
- * - capHeight / stackHeight / controllingPlayer recomputed from the
- *   resulting ring sequence.
- */
-export function applyPlacementOnBoard(
-  board: BoardState,
-  position: Position,
-  playerId: number,
-  count: number
-): BoardState {
-  const effectiveCount = Math.max(1, count);
-
-  const newBoard: BoardState = {
-    ...board,
-    stacks: new Map(board.stacks),
-    markers: new Map(board.markers),
-  };
-
-  const posKey = positionToString(position);
-
-  // Maintain stack/marker exclusivity
-  newBoard.markers.delete(posKey);
-
-  const existingStack = newBoard.stacks.get(posKey);
-  const placementRings = new Array(effectiveCount).fill(playerId);
-
-  if (existingStack && existingStack.rings.length > 0) {
-    const rings = [...placementRings, ...existingStack.rings];
-    newBoard.stacks.set(posKey, {
-      ...existingStack,
-      rings,
-      stackHeight: rings.length,
-      capHeight: calculateCapHeight(rings),
-      controllingPlayer: rings[0],
-    });
-  } else {
-    const rings = placementRings;
-    newBoard.stacks.set(posKey, {
-      position,
-      rings,
-      stackHeight: rings.length,
-      capHeight: calculateCapHeight(rings),
-      controllingPlayer: rings[0],
-    });
-  }
-
-  return newBoard;
-}
+// The public board mutator preserves the spelling of existing hex keys.
+export { applyPlacementOnBoard };
 
 /**
  * Apply placement mutation to full GameState.
@@ -866,6 +729,18 @@ export function mutatePlacement(state: GameState, action: PlaceRingAction): Game
     action.playerId,
     toSpend
   );
+
+  // The board primitive preserves storage keys. A full turn needs the placed
+  // stack under the move's cube key for the mandatory movement or capture.
+  if (updatedBoard.type === 'hex8' || updatedBoard.type === 'hexagonal') {
+    const key = positionToString(action.position);
+    const stored = storedKey(updatedBoard.stacks, action.position, updatedBoard.type);
+    const placed = updatedBoard.stacks.get(stored);
+    if (placed && (stored !== key || positionToString(placed.position) !== key)) {
+      updatedBoard.stacks.delete(stored);
+      updatedBoard.stacks.set(key, { ...placed, position: action.position });
+    }
+  }
 
   // Defensive invariant: a ring placement must never "un-collapse" existing
   // territory. Collapsed spaces represent persistent territory control and

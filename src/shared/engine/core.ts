@@ -12,6 +12,7 @@ import {
 } from '../types/game';
 import { debugLog, flagEnabled } from '../utils/envFlags';
 import { planeAround, pointOnRay, squareOn } from './joinedEdges';
+import { storedKey, storedPosition } from './positionKeys';
 import { isDeparture, playsOnAfterDeparture } from './departures';
 
 /**
@@ -981,10 +982,12 @@ export function applyMarkerEffectsAlongPathOnBoard(
 
   const leaveDepartureMarker = options?.leaveDepartureMarker !== false;
 
-  const fromKey = positionToString(from);
   // Leave a marker on the departure space if it isn't already collapsed.
-  if (leaveDepartureMarker && !board.collapsedSpaces.has(fromKey)) {
-    const existing = board.markers.get(fromKey);
+  if (
+    leaveDepartureMarker &&
+    !board.collapsedSpaces.has(storedKey(board.collapsedSpaces, from, board.type))
+  ) {
+    const existing = board.markers.get(storedKey(board.markers, from, board.type));
     if (!existing) {
       helpers.setMarker(from, playerNumber, board);
     }
@@ -992,12 +995,11 @@ export function applyMarkerEffectsAlongPathOnBoard(
 
   // Process intermediate positions (excluding endpoints)
   for (let i = 1; i < path.length - 1; i++) {
-    const pos = path[i];
-    const key = positionToString(pos);
-    if (board.collapsedSpaces.has(key)) {
+    const pos = storedPosition(board.markers, path[i], board.type);
+    if (board.collapsedSpaces.has(storedKey(board.collapsedSpaces, pos, board.type))) {
       continue;
     }
-    const marker = board.markers.get(key);
+    const marker = board.markers.get(positionToString(pos));
     if (!marker) {
       continue;
     }
@@ -1011,7 +1013,7 @@ export function applyMarkerEffectsAlongPathOnBoard(
   }
 
   // Landing: remove own marker if present
-  const landingKey = positionToString(to);
+  const landingKey = storedKey(board.markers, to, board.type);
   const landingMarker = board.markers.get(landingKey);
   if (landingMarker && landingMarker.player === playerNumber) {
     board.markers.delete(landingKey);

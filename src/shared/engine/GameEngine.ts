@@ -20,10 +20,6 @@ import { validatePlacement, validateSkipPlacement } from './validators/Placement
 import { validateProcessLine, validateChooseLineReward } from './validators/LineValidator';
 import { validateCapture } from './validators/CaptureValidator';
 import { validateProcessTerritory, validateEliminateStack } from './validators/TerritoryValidator';
-// We need to import other validators (Capture, Territory) but they might not be implemented yet or I missed reading them.
-// I'll assume they exist or stub them if needed.
-// I read 'src/shared/engine/validators/index.ts' in the file list but didn't read content.
-// I'll use 'any' for now if imports fail, but better to try importing.
 
 import { mutateMovement } from './mutators/MovementMutator';
 import { mutatePlacement } from './mutators/PlacementMutator';
@@ -34,8 +30,8 @@ import { mutateTurnChange, mutatePhaseChange } from './mutators/TurnMutator';
 import { findLinesForPlayer } from './lineDetection';
 import { getProcessableTerritoryRegions } from './territoryProcessing';
 import { claimLimits } from './claimLimits';
-import { enumerateCaptureMoves, CaptureBoardAdapters } from './captureLogic';
-import { isValidPosition } from './validators/utils';
+import { enumerateCaptureMoves } from './captureLogic';
+import { createMovementBoardView, matchesStackKey } from './movementBoardView';
 import { positionToString } from '../types/game';
 
 function normalizePositionForBoard(pos: Position, boardType: BoardType): Position {
@@ -165,7 +161,7 @@ export class GameEngine {
       this.state.currentPhase === 'movement' &&
       this.state.mustMoveFromStackKey &&
       (action.type === 'MOVE_STACK' || action.type === 'OVERTAKING_CAPTURE') &&
-      normalizePositionKey(action.from, this.state.board.type) !== this.state.mustMoveFromStackKey
+      !matchesStackKey(action.from, this.state.mustMoveFromStackKey, this.state.board.type)
     ) {
       return {
         valid: false,
@@ -301,31 +297,11 @@ export class GameEngine {
     if (action.type === 'OVERTAKING_CAPTURE' || action.type === 'CONTINUE_CHAIN') {
       // Check if chain continues
       const boardType = this.state.board.type;
-      const adapters: CaptureBoardAdapters = {
-        edges: this.state.board.edges,
-        isValidPosition: (pos) => isValidPosition(pos, boardType, this.state.board.size),
-        isCollapsedSpace: (pos) =>
-          this.state.board.collapsedSpaces.has(normalizePositionKey(pos, boardType)),
-        getStackAt: (pos) => {
-          const stack = this.state.board.stacks.get(normalizePositionKey(pos, boardType));
-          if (!stack) return undefined;
-          return {
-            controllingPlayer: stack.controllingPlayer,
-            capHeight: stack.capHeight,
-            stackHeight: stack.stackHeight,
-          };
-        },
-        getMarkerOwner: (pos) => {
-          const marker = this.state.board.markers.get(normalizePositionKey(pos, boardType));
-          return marker?.player;
-        },
-      };
-
       const nextCaptures = enumerateCaptureMoves(
         boardType,
         action.to,
         action.playerId,
-        adapters,
+        createMovementBoardView(this.state.board),
         this.state.moveHistory.length + 1
       );
 

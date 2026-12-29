@@ -39,6 +39,8 @@ import {
 
 import { directionId, planeAround, squareAndDirection, squareOn } from '../joinedEdges';
 import { isValidPosition } from '../validators/utils';
+import { createMovementBoardView, matchesStackKey } from '../movementBoardView';
+import { positionKeys, storedKey } from '../positionKeys';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Types
@@ -242,68 +244,6 @@ export { validateCaptureSegmentOnBoard } from '../core';
 export type { CaptureSegmentBoardView } from '../core';
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Internal Helpers
-// ═══════════════════════════════════════════════════════════════════════════
-
-/**
- * Create a CaptureBoardAdapters adapter from a BoardState.
- */
-function createBoardAdapters(
-  board: BoardState,
-  boardType: BoardType,
-  size: number
-): CaptureBoardAdapters {
-  return {
-    edges: board.edges,
-    isValidPosition: (pos: Position) => isValidPosition(pos, boardType, size),
-    isCollapsedSpace: (pos: Position) => board.collapsedSpaces.has(positionToString(pos)),
-    getStackAt: (pos: Position) => {
-      const key = positionToString(pos);
-      const stack = board.stacks.get(key);
-      if (!stack) return undefined;
-      return {
-        controllingPlayer: stack.controllingPlayer,
-        capHeight: stack.capHeight,
-        stackHeight: stack.stackHeight,
-      };
-    },
-    getMarkerOwner: (pos: Position) => {
-      const marker = board.markers.get(positionToString(pos));
-      return marker?.player;
-    },
-  };
-}
-
-/**
- * Create a CaptureSegmentBoardView from a BoardState (used by validateCaptureSegmentOnBoard).
- */
-function createBoardView(
-  board: BoardState,
-  boardType: BoardType,
-  size: number
-): CaptureSegmentBoardView {
-  return {
-    edges: board.edges,
-    isValidPosition: (pos: Position) => isValidPosition(pos, boardType, size),
-    isCollapsedSpace: (pos: Position) => board.collapsedSpaces.has(positionToString(pos)),
-    getStackAt: (pos: Position) => {
-      const key = positionToString(pos);
-      const stack = board.stacks.get(key);
-      if (!stack) return undefined;
-      return {
-        controllingPlayer: stack.controllingPlayer,
-        capHeight: stack.capHeight,
-        stackHeight: stack.stackHeight,
-      };
-    },
-    getMarkerOwner: (pos: Position) => {
-      const marker = board.markers.get(positionToString(pos));
-      return marker?.player;
-    },
-  };
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
 // Validation Functions
 // ═══════════════════════════════════════════════════════════════════════════
 
@@ -394,7 +334,7 @@ export function validateCapture(
     state.currentPhase === 'movement'
       ? state.mustMoveFromStackKey
       : origin && positionToString(origin);
-  if (required && positionToString(action.from) !== required) {
+  if (required && !matchesStackKey(action.from, required, state.board.type)) {
     return {
       valid: false,
       reason: 'Capture must continue from the required stack',
@@ -412,7 +352,7 @@ export function validateCapture(
   }
 
   // 4. Use Shared Core Validator
-  const boardView = createBoardView(state.board, state.board.type, state.board.size);
+  const boardView = createMovementBoardView(state.board);
 
   const isValid = validateCaptureSegmentOnBoard(
     state.board.type,
@@ -583,7 +523,7 @@ export function enumerateCaptureMoves(
  */
 export function enumerateAllCaptureMoves(state: GameState, player: number): Move[] {
   const moves: Move[] = [];
-  const adapters = createBoardAdapters(state.board, state.board.type, state.board.size);
+  const adapters = createMovementBoardView(state.board);
   const moveNumber = state.moveHistory.length + 1;
 
   for (const stack of state.board.stacks.values()) {
@@ -623,7 +563,7 @@ export function enumerateChainCaptureSegments(
   snapshot: ChainCaptureStateSnapshot,
   options?: ChainCaptureEnumerationOptions
 ): Move[] {
-  const adapters = createBoardAdapters(state.board, state.board.type, state.board.size);
+  const adapters = createMovementBoardView(state.board);
   const moveNumber = options?.moveNumber ?? state.moveHistory.length + 1;
   const kind = options?.kind ?? 'continuation';
 
@@ -638,7 +578,9 @@ export function enumerateChainCaptureSegments(
 
   // Filter out revisited targets if requested
   if (options?.disallowRevisitedTargets && snapshot.capturedThisChain.length > 0) {
-    const visitedSet = new Set(snapshot.capturedThisChain.map(positionToString));
+    const visitedSet = new Set(
+      snapshot.capturedThisChain.flatMap((pos) => positionKeys(pos, state.board.type))
+    );
     moves = moves.filter((m) => {
       if (!m.captureTarget) return true;
       return !visitedSet.has(positionToString(m.captureTarget));
@@ -736,8 +678,8 @@ export function mutateCapture(
     lastMoveAt: Date;
   };
 
-  const fromKey = positionToString(action.from);
-  const targetKey = positionToString(action.captureTarget);
+  const fromKey = storedKey(state.board.stacks, action.from, state.board.type);
+  const targetKey = storedKey(state.board.stacks, action.captureTarget, state.board.type);
   const toKey = positionToString(action.to);
 
   const attacker = newState.board.stacks.get(fromKey);
@@ -751,7 +693,7 @@ export function mutateCapture(
   newState.board.stacks.delete(fromKey);
 
   // 2. Place marker at origin
-  newState.board.markers.set(fromKey, {
+  newState.board.markers.set(positionToString(action.from), {
     player: action.playerId,
     position: action.from,
     type: 'regular',
@@ -772,7 +714,7 @@ export function mutateCapture(
   let collapsedMarkerCount = 0;
 
   for (const pos of intermediatePositions) {
-    const key = positionToString(pos);
+    const key = storedKey(newState.board.markers, pos, state.board.type);
     const marker = newState.board.markers.get(key);
 
     if (marker) {
@@ -835,10 +777,11 @@ export function mutateCapture(
   // 5. Handle landing on marker (if applicable)
   // Per RR-CANON-R101/R102: landing on any marker (own or opponent) removes the marker
   // and eliminates the top ring of the attacking stack's cap.
-  const landingMarker = newState.board.markers.get(toKey);
+  const landingKey = storedKey(newState.board.markers, action.to, state.board.type);
+  const landingMarker = newState.board.markers.get(landingKey);
   if (landingMarker) {
     // Remove the marker (do not collapse it)
-    newState.board.markers.delete(toKey);
+    newState.board.markers.delete(landingKey);
 
     const currentStack = newState.board.stacks.get(toKey);
     if (!currentStack) {
