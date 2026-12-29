@@ -242,11 +242,15 @@ describe('zero actions do not excuse an inconsistent result', () => {
   it('treats null optional settings in saved JSON like omitted ones', async () => {
     const row = await save('square8', 2);
     const rulesOptions = JSON.parse(
-      '{"scoring":null,"territoryClaim":null,"boardEdges":null,"territoryJoins":null,"turnProtocol":null,"departureProtocol":null}'
+      '{"scoring":null,"territoryClaim":null,"boardEdges":null,"territoryJoins":null,"turnProtocol":null,"departureProtocol":null,"lpsRoundsRequired":null}'
     );
     jest.mocked(getGuestGame).mockResolvedValue({
       ...row,
-      finalState: { ...row.finalState, rulesOptions },
+      finalState: {
+        ...row.finalState,
+        board: { ...row.finalState.board, ...JSON.parse('{"edges":null,"territoryJoins":null}') },
+        rulesOptions,
+      },
     });
     expect((await loadGuestReview(row.id)).boardAt(0)).toEqual(row.initialState.board);
   });

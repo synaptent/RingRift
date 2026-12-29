@@ -1,0 +1,131 @@
+import { gameApi, type GameHistoryResponse } from '../../../src/client/services/api';
+import { loadOnlineReview, sameReviewPosition } from '../../../src/client/services/gameReview';
+import { reconstructStateAtMove } from '../../../src/shared/engine/replayHelpers';
+import type { GameState, Move } from '../../../src/shared/types/game';
+import type { GameRecord } from '../../../src/shared/types/gameRecord';
+import source from '../../fixtures/hosted-recovery-712.json';
+
+jest.mock('../../../src/client/services/api', () => ({
+  gameApi: { getGameHistory: jest.fn(), getGameDetails: jest.fn() },
+}));
+
+// A synthetic hosted game. After the swap, seat 2 pays a four-ring cap at
+// move 131. The engine still reaches the same winner if the room misreports it.
+const record = source as unknown as GameRecord;
+const swap = record.moves.find((m) => m.type === 'swap_sides')?.moveNumber ?? Infinity;
+const players = source.players.map((p) => ({ ...p, id: 'p' + p.playerNumber, rating: 1500 }));
+const history: GameHistoryResponse = {
+  gameId: source.id,
+  totalMoves: source.totalMoves,
+  rngSeed: source.rngSeed,
+  rulesOptions: source.rulesOptions,
+  moves: record.moves.map((move) => {
+    const player = players[(move.moveNumber > swap ? 3 - move.player : move.player) - 1];
+    return {
+      moveNumber: move.moveNumber,
+      moveType: move.type,
+      moveData: { ...move },
+      playerId: player.id,
+      playerName: player.username,
+      timestamp: source.startedAt,
+    };
+  }),
+  result: { winner: source.winner, reason: 'last_player_standing', finalScore: source.finalScore },
+};
+let game: GameState;
+beforeAll(() => {
+  game = reconstructStateAtMove(record, record.totalMoves);
+  expect(game.moveHistory[130]).toMatchObject({
+    type: 'forced_elimination',
+    eliminatedRings: [{ player: 2, count: 4 }],
+  });
+});
+beforeEach(() => {
+  jest.mocked(gameApi.getGameHistory).mockResolvedValue(history);
+  jest.mocked(gameApi.getGameDetails).mockResolvedValue({
+    id: source.id,
+    status: 'completed',
+    boardType: source.boardType,
+    maxPlayers: source.numPlayers,
+    players,
+    isRated: false,
+    allowSpectators: true,
+    moveCount: source.totalMoves,
+    winner: players[1],
+    createdAt: source.startedAt,
+    updatedAt: source.endedAt,
+  });
+});
+
+function corrected(change: (move: Move) => void) {
+  const moveHistory = game.moveHistory.slice();
+  const move = { ...moveHistory[130] };
+  change(move);
+  moveHistory[130] = move;
+  return { ...game, moveHistory };
+}
+
+it.each([
+  ['amount', { eliminatedRings: [{ player: 2, count: 1 }] }],
+  ['payer', { eliminatedRings: [{ player: 1, count: 4 }] }],
+  ['context', { eliminationContext: 'line' }],
+  ['source', { eliminationFromStack: { position: { x: 1, y: 1 }, capHeight: 1, totalHeight: 1 } }],
+] as const)(
+  'a corrected forced elimination %s invalidates an open review and blocks retry',
+  async (_, change) => {
+    const next = corrected((m) => Object.assign(m, change));
+    expect(sameReviewPosition(game, next)).toBe(false);
+    await expect(loadOnlineReview(next)).rejects.toThrow(/move 131/i);
+  }
+);
+
+it('checks the room payment even if the stored move omitted its cost', async () => {
+  const moves = history.moves.map((row) => {
+    if (row.moveNumber !== 131) return row;
+    const moveData = { ...row.moveData };
+    delete moveData.eliminatedRings;
+    return { ...row, moveData };
+  });
+  jest.mocked(gameApi.getGameHistory).mockResolvedValue({ ...history, moves });
+  const next = corrected((m) => {
+    m.eliminatedRings = [{ player: 2, count: 1 }];
+  });
+  await expect(loadOnlineReview(next)).rejects.toThrow(/move 131/i);
+  expect((await loadOnlineReview(game)).moves).toHaveLength(164);
+});
+
+it('accepts a verified cost, a legacy omission and new timestamps', async () => {
+  const refreshed = corrected((m) => {
+    m.timestamp = new Date(0);
+    m.id = 'new';
+    m.eliminatedRings = [{ count: 4, player: 2 }];
+  });
+  expect(sameReviewPosition(game, refreshed)).toBe(true);
+  const review = await loadOnlineReview(refreshed, undefined, 'last_player_standing');
+  expect(review.boardAt(164)).toEqual(game.board);
+  const legacy = corrected((m) => {
+    delete m.eliminatedRings;
+  });
+  expect((await loadOnlineReview(legacy)).moves).toHaveLength(164);
+});
+
+it.each(['draw', 'game_completed'] as const)(
+  'does not accept %s just because the winning seat agrees',
+  async (reason) => {
+    jest.mocked(gameApi.getGameHistory).mockResolvedValue({
+      ...history,
+      result: { reason, winner: source.winner, finalScore: source.finalScore },
+    });
+    await expect(loadOnlineReview(game, undefined, reason)).rejects.toThrow(/reason disagrees/i);
+  }
+);
+
+it('refuses an expired three-round review when the room requires five rounds', async () => {
+  const rulesOptions = { ...source.rulesOptions, lpsRoundsRequired: 5 };
+  const next = { ...game, rulesOptions, lpsRoundsRequired: 5 };
+  expect(sameReviewPosition(game, next)).toBe(false);
+  expect(() => reconstructStateAtMove({ ...record, rulesOptions }, record.totalMoves)).toThrow(
+    /still active/i
+  );
+  await expect(loadOnlineReview(next, undefined, 'last_player_standing')).rejects.toThrow(/rules/i);
+});
