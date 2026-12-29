@@ -61,8 +61,8 @@ import type {
 export interface ReplayPanelProps {
   /** Callback when replay state changes (pass null when exiting replay) */
   onStateChange: (state: GameState | null) => void;
-  /** Retire an older position load at selection, before either request can answer. */
-  onSelectReplay?: (() => void) | undefined;
+  /** Retire an older position load on deliberate replay navigation, never on a playback tick. */
+  onManualNavigation?: (() => void) | undefined;
   /** Callback when entering/exiting replay mode */
   onReplayModeChange: (inReplayMode: boolean) => void;
   /** The sandbox can also end replay after a successful fork or scenario load. */
@@ -402,7 +402,7 @@ export function ReplayPanel(props: ReplayPanelProps) {
 
 function AccountReplayPanel({
   userId,
-  onSelectReplay,
+  onManualNavigation,
   onStateChange,
   onReplayModeChange,
   hostInReplayMode,
@@ -696,6 +696,12 @@ function AccountReplayPanel({
     exitReplay();
   }, [exitReplay]);
 
+  // A failed read can also return to the list. Only an explicit exit wins over a pending load.
+  const leaveReplay = useCallback(() => {
+    onManualNavigation?.();
+    returnToGames();
+  }, [onManualNavigation, returnToGames]);
+
   // The sidebar can stay mounted when the host takes the board back. Only
   // react to an actual exit, not the initial render while a replay opens.
   const previousHostMode = useRef(hostInReplayMode);
@@ -800,6 +806,7 @@ function AccountReplayPanel({
   // A manual seek holds the chosen position, even if the same row was selected.
   const jumpToMove = useCallback(
     (target: number) => {
+      onManualNavigation?.();
       clearPlaybackTimer();
       setIsPlaying(false);
       // Clicking the highlighted row can replay its animation, but must not
@@ -811,6 +818,7 @@ function AccountReplayPanel({
       showMove(target);
     },
     [
+      onManualNavigation,
       clearPlaybackTimer,
       currentMoveIndex,
       frame,
@@ -848,7 +856,7 @@ function AccountReplayPanel({
 
   const togglePlay = useCallback(() => {
     if (!record || record.moves.length === 0) return;
-
+    onManualNavigation?.();
     if (isPlaying) {
       clearPlaybackTimer();
       setIsPlaying(false);
@@ -856,7 +864,7 @@ function AccountReplayPanel({
     }
     if (currentMoveIndex >= record.moves.length && !showMove(0)) return;
     setIsPlaying(true);
-  }, [record, isPlaying, currentMoveIndex, clearPlaybackTimer, showMove]);
+  }, [record, isPlaying, currentMoveIndex, clearPlaybackTimer, showMove, onManualNavigation]);
 
   // Auto-play timer
   useEffect(() => {
@@ -948,14 +956,14 @@ function AccountReplayPanel({
           break;
         case 'Escape':
           e.preventDefault();
-          returnToGames();
+          leaveReplay();
           break;
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [inReplayMode, stepBack, stepForward, togglePlay, goToStart, goToEnd, returnToGames]);
+  }, [inReplayMode, stepBack, stepForward, togglePlay, goToStart, goToEnd, leaveReplay]);
 
   /**
    * Load a specific game for replay by fetching history + details and projecting
@@ -1098,12 +1106,12 @@ function AccountReplayPanel({
     (gameId: string) => {
       const selected = userGames.find((g) => g.id === gameId);
       if (!selected) return;
-      onSelectReplay?.();
+      onManualNavigation?.();
       setSelectedGameId(gameId);
       setSelectedGameSource(replaySource(selected));
       void loadReplayForGame(selected);
     },
-    [userGames, loadReplayForGame, onSelectReplay]
+    [userGames, loadReplayForGame, onManualNavigation]
   );
 
   function browseGames(next: ReplayGameQueryParams) {
@@ -1438,7 +1446,7 @@ function AccountReplayPanel({
                     <Button
                       type="button"
                       onKeyDown={preventHeldEnter}
-                      onClick={returnToGames}
+                      onClick={leaveReplay}
                       variant="secondary"
                       size="sm"
                       className="flex-1"

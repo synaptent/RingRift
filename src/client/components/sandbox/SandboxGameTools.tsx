@@ -478,7 +478,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
       </MoreSection>
 
       <ReplayPanel
-        onSelectReplay={() => {
+        onManualNavigation={() => {
           // A timer tick must not look like a new seek during the download.
           pausePlayback.current?.();
           onReviewRequest?.();

@@ -6,7 +6,7 @@ import { SandboxProvider, useSandbox } from '../../../src/client/contexts/Sandbo
 import { SandboxGameHost } from '../../../src/client/pages/SandboxGameHost';
 import * as picker from '../../../src/client/components/ScenarioPickerModal';
 import { checkOpponents } from '../../../src/client/utils/aiOpponent';
-import { gameApi, type GameSummary } from '../../../src/client/services/api';
+import { gameApi, type GameHistoryMove, type GameSummary } from '../../../src/client/services/api';
 import * as local from '../../../src/client/services/LocalGameStorage';
 import { getSquareCell } from './SandboxGameHost.testUtils';
 
@@ -152,7 +152,7 @@ it('keeps a newer history selection when an old load finishes', async () => {
   expect(game.engine().getGameState().players[1].type).toBe('ai');
 });
 
-async function recordingReady() {
+async function recordingReady(moves: GameHistoryMove[] = []) {
   mockViewer = { id: 'first' };
   const game: GameSummary = {
     id: 'previous',
@@ -160,7 +160,7 @@ async function recordingReady() {
     status: 'completed',
     maxPlayers: 2,
     playerCount: 2,
-    moveCount: 0,
+    moveCount: moves.length,
     createdAt: '2026-01-01T00:00:00Z',
   };
   jest.spyOn(gameApi, 'getUserGames').mockResolvedValue({
@@ -174,7 +174,7 @@ async function recordingReady() {
     updatedAt: game.createdAt,
     players: [{ id: 'first', username: 'First', rating: 1200 }],
   });
-  const data = { gameId: game.id, totalMoves: 0, moves: [] };
+  const data = { gameId: game.id, totalMoves: moves.length, moves };
   let deliver!: () => void;
   let fail!: () => void;
   const read = jest
@@ -342,6 +342,74 @@ it('an automatic return to live play leaves a newer load from history alone', as
     expect(slider).toHaveValue('1');
     expect(next.signal.aborted).toBe(false);
     await next.finish();
+    expect(pending.engine()).not.toBe(pending.original);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+async function openRecording() {
+  const { pending, select, deliver, board } = await recordingReady([
+    {
+      moveNumber: 1,
+      playerId: 'first',
+      playerName: 'First',
+      moveType: 'place_ring',
+      moveData: { type: 'place_ring', player: 1, to: { x: 0, y: 0, z: 0 }, placementCount: 1 },
+      timestamp: '2026-01-01T00:00:00Z',
+    },
+  ]);
+  await select();
+  await pending.finish();
+  expect(pending.signal.aborted).toBe(true);
+  await act(async () => deliver());
+  expect(board()).toHaveAccessibleName(/^Hex 8/);
+  const slider = screen.getByLabelText('Playback position');
+  expect(slider).toHaveValue('1');
+  return { pending, board, slider };
+}
+
+it.each(['Exit Replay', 'Escape', 'Step backward', 'scrub', 'Play', 'Pause'])(
+  'keeps a newer recording choice during a position check (%s)',
+  async (action) => {
+    const { pending, board, slider } = await openRecording();
+    jest.useFakeTimers();
+    try {
+      if (action === 'Pause') fireEvent.click(screen.getByLabelText('Play'));
+      const next = await pending.load();
+      expect(next.signal.aborted).toBe(false);
+      if (action === 'Escape') fireEvent.keyDown(window, { key: 'Escape' });
+      else if (action === 'scrub') fireEvent.change(slider, { target: { value: '0' } });
+      else fireEvent.click(screen.getByRole('button', { name: action }));
+      const exit = action === 'Exit Replay' || action === 'Escape';
+      if (exit) expect(board()).toHaveAccessibleName(/^8x8/);
+      else expect(slider).toHaveValue('0');
+      await next.finish();
+      expect(pending.engine().getGameState().players[1].type).toBe('human');
+      expect(pending.engine()).toBe(pending.original);
+      expect(next.signal.aborted).toBe(true);
+      expect(board()).toHaveAccessibleName(exit ? /^8x8/ : /^Hex 8/);
+    } finally {
+      jest.useRealTimers();
+    }
+  }
+);
+
+it('a recording timer and an unavailable step leave a newer position check alone', async () => {
+  const { pending, slider } = await openRecording();
+  jest.useFakeTimers();
+  try {
+    fireEvent.click(screen.getByLabelText('Play'));
+    const next = await pending.load();
+    expect(slider).toHaveValue('0');
+    await act(async () => {
+      jest.advanceTimersByTime(1500);
+    });
+    expect(slider).toHaveValue('1');
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    expect(next.signal.aborted).toBe(false);
+    await next.finish();
+    expect(pending.engine().getGameState().players[1].type).toBe('ai');
     expect(pending.engine()).not.toBe(pending.original);
   } finally {
     jest.useRealTimers();
