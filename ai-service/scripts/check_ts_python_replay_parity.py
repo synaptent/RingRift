@@ -97,7 +97,7 @@ from app.models import BoardType, GameState
 from app.rules import global_actions as ga
 from app.rules.history_validation import validate_canonical_history_for_game
 from app.rules.serialization import serialize_game_state
-from scripts.check_canonical_phase_history import _has_replay_schema
+from scripts.check_canonical_phase_history import replay_database_kind
 
 
 def _load_create_initial_state():
@@ -1713,13 +1713,22 @@ def main() -> None:
             print(f"[parity-filter] {exc}", file=sys.stderr)
             sys.exit(2)
 
-    # GameReplayDB initializes its schema on open, even in an unrelated SQLite file.
-    if args.db and not args.json:
-        try:
-            if not _has_replay_schema(db_paths[0], for_migration=True):
-                parser.error(f"--db: not a recognized replay database: {args.db}")
-        except sqlite3.Error as exc:
-            parser.error(f"--db: cannot read replay database {args.db}: {exc}")
+    # Protect every candidate from summary writes above. Only then narrow the
+    # list, before GameReplayDB can initialize a schema in an unrelated file.
+    if not args.json:
+        replays = []
+        for path in db_paths:
+            try:
+                kind = replay_database_kind(path, for_migration=True)
+            except sqlite3.Error as exc:
+                parser.error(f"cannot read replay database {path}: {exc}")
+            if kind == "replay":
+                replays.append(path)
+            elif args.db or kind == "incomplete":
+                parser.error(f"not a recognized replay database: {path}")
+            else:
+                print(f"[parity] skipping unrelated database: {path}", file=sys.stderr)
+        db_paths = replays
 
     # Handle JSON input mode: import to temp DB and check single game
     temp_db_path: Path | None = None

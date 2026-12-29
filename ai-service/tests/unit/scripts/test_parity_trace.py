@@ -30,6 +30,7 @@ def trace(monkeypatch):
 @pytest.mark.parametrize("engine", ["TS", "Python"])
 def test_trace_command_fails_if_replay_cannot_run(monkeypatch, tmp_path, trace, capsys, engine):
     monkeypatch.setattr(parity, "find_dbs", lambda path: [tmp_path / "experimental_trace.db"])
+    monkeypatch.setattr(parity, "replay_database_kind", lambda *args, **kwargs: "replay")
     monkeypatch.setattr(sys, "argv", ["checker", "--trace-game", "sample"])
     trace[1 if engine == "TS" else 2].side_effect = RuntimeError("unavailable")
     with pytest.raises(SystemExit) as end:

@@ -25,6 +25,7 @@ import sqlite3
 import sys
 from contextlib import closing
 from pathlib import Path
+from typing import Literal
 
 from app.db.game_replay import GameReplayDB
 from app.db.replay_serialization import UnreadableMovesError
@@ -85,24 +86,40 @@ def check_db(db_path: str, game_ids: list[str] | None = None) -> int:
     return 0 if violations == 0 else 1
 
 
+ReplayDatabaseKind = Literal["replay", "unrelated", "incomplete"]
+
+
 def _has_replay_schema(path: Path, *, for_migration: bool = False) -> bool:
-    """Recognize a replay file before opening it for creation or migration."""
-    # On some SQLite builds, a checkpointed WAL file needs fresh sidecars.
-    # A migration can allow those, but neither mode may create the database.
-    mode = "rw" if for_migration else "ro"
+    return replay_database_kind(path, for_migration=for_migration) == "replay"
+
+
+def replay_database_kind(path: Path, *, for_migration: bool = False) -> ReplayDatabaseKind:
+    """Distinguish an unrelated database from a damaged replay during discovery."""
+    try:
+        return _inspect_schema(path, "ro")
+    except sqlite3.OperationalError as exc:
+        # Some SQLite builds need new sidecars for a checkpointed WAL file.
+        # Only a caller preparing for migration may allow that fallback.
+        if not for_migration or getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_CANTOPEN:
+            raise
+        return _inspect_schema(path, "rw")
+
+
+def _inspect_schema(path: Path, mode: str) -> ReplayDatabaseKind:
     with closing(sqlite3.connect(path.absolute().as_uri() + f"?mode={mode}", uri=True)) as conn:
         conn.execute("PRAGMA query_only=ON")
-        tables = {
-            row[0]
-            for row in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('games', 'game_moves')"
-            )
-        }
-        if "games" not in tables:
-            return False
+        schema = dict(conn.execute("SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view')"))
+        if not schema:
+            return "incomplete"
+        if not any(name == "games" or name.startswith("game_") for name in schema):
+            return "unrelated"
+        if schema.get("games") != "table":
+            return "incomplete"
         columns = {row[1] for row in conn.execute("PRAGMA table_info(games)")}
         # Older databases can store moves inline and predate schema_metadata.
-        return {"game_id", "board_type", "num_players"} <= columns and ("game_moves" in tables or "moves" in columns)
+        if not {"game_id", "board_type", "num_players"} <= columns:
+            return "incomplete"
+        return "replay" if schema.get("game_moves") == "table" or "moves" in columns else "incomplete"
 
 
 def main(argv: list[str] | None = None) -> int:
