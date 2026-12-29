@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Compare the Python and TypeScript engines on games with optional rules, move by move.
 
-The optional rules are ``scoring: multiplier``, ``pointsTarget`` and ``territoryClaim`` in
-``rulesOptions``. The TypeScript engine, the source of truth, plays random games
+The optional rules are ``scoring: multiplier``, ``pointsTarget``, ``territoryClaim`` and
+``territoryRules`` in ``rulesOptions``. The TypeScript engine, the source of truth, plays random games
 (scripts/optional-rules-games.ts). Python replays them and compares, at every position, the
 allowed moves, and after every move the board, points, eliminated rings, phase, player and winner.
 
@@ -29,7 +29,7 @@ from typing import Any
 
 from app.game_engine import GameEngine
 from app.models import BoardType, GameState, GameStatus, Move, Position
-from app.rules.core import get_victory_threshold, hash_game_state
+from app.rules.core import get_territory_victory_minimum, get_victory_threshold, hash_game_state
 from app.rules.multiplier_scoring import points_of
 from app.training.initial_state import create_initial_state
 
@@ -129,7 +129,10 @@ def start(game: dict[str, Any], drop: str | None = None) -> GameState:
     rings = rules.get("ringsPerPlayer")
     state = create_initial_state(board, game["players"], rings_per_player_override=rings)
     assert state.victory_threshold == get_victory_threshold(board, game["players"], rings_per_player_override=rings)
-    return GameState.model_validate({**state.model_dump(by_alias=True), "rulesOptions": rules})
+    minimum = get_territory_victory_minimum(board, game["players"], rules)
+    return GameState.model_validate(
+        {**state.model_dump(by_alias=True), "rulesOptions": rules, "territoryVictoryMinimum": minimum}
+    )
 
 
 def replay(game: dict[str, Any], drop: str | None = None, trace_mode: bool = False) -> dict[str, Any] | None:
@@ -160,7 +163,9 @@ def replay(game: dict[str, Any], drop: str | None = None, trace_mode: bool = Fal
     return None
 
 
-def plans(games: int, first_seed: int, departures: bool, only: str, standard: bool) -> Iterator[dict[str, Any]]:
+def plans(
+    games: int, first_seed: int, departures: bool, only: str, standard: bool, extra: dict[str, Any]
+) -> Iterator[dict[str, Any]]:
     """Games per board and player count that cover the options in turn, or all have the rules of new games."""
     for board, players, rings, moves, share in BOARDS:
         if only not in f"{board} {players}p":
@@ -177,12 +182,13 @@ def plans(games: int, first_seed: int, departures: bool, only: str, standard: bo
                 rules["ringsPerPlayer"] = rings * 4 // 3 if rings == 18 else rings // 2
             if players > 2 and (departures or i % 2):
                 rules["departureProtocol"] = "play-on-v1"
+            rules |= extra
             leaving = departures or (standard and (first_seed + i) % 2)
             leave = 0.02 if leaving and players > 2 else 0
             if departures and not leave:
                 break
             yield {"board": board, "players": players, "seed": first_seed + i, "rules": "standard" if standard else rules,
-                   "maxMoves": moves, "leave": leave}
+                   "extra": extra, "maxMoves": moves, "leave": leave}
 
 
 def play(wanted: list[dict[str, Any]], repo: Path, list_moves: bool = True) -> Iterator[dict[str, Any]]:
@@ -201,12 +207,14 @@ def main() -> int:
     parser.add_argument("--only", default="", help="for example 'hex8 3p'")
     parser.add_argument("--departures", action="store_true", help="games of 3 or 4 in which players leave")
     parser.add_argument("--standard", action="store_true", help="the rules of new games (standardRules.ts)")
+    parser.add_argument("--land-target", action="store_true", help="territoryRules in every game")
     parser.add_argument("--drop", help="control: leave this option out in Python only")
     parser.add_argument("--repo", type=Path, default=REPO, help="another checkout to take the TypeScript engine from")
     parser.add_argument("--save", type=Path, help="write the games for a test")
     args = parser.parse_args()
 
-    wanted = list(plans(args.games, args.seed, args.departures, args.only, args.standard))
+    extra = {"territoryRules": "land-target"} if args.land_target else {}
+    wanted = list(plans(args.games, args.seed, args.departures, args.only, args.standard, extra))
     count: Counter[str] = Counter()
     ended: Counter[str] = Counter()
     different = []

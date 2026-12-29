@@ -94,6 +94,8 @@ describe('server games with the rules of a new game', () => {
     ['square8', 2, { claim: 'last-stack' }],
     ['square8', 3, undefined],
     ['square8', 4, undefined],
+    ['square8', 3, { landTarget: true }],
+    ['hex8', 4, { landTarget: true }],
     ['hex8', 2, undefined],
     ['hex8', 2, { claim: 'last-stack' }],
     ['hex8', 3, undefined],

@@ -49,7 +49,7 @@ from app.models import (
     TimeControl,
     TurnPoints,
 )
-from app.rules.core import get_effective_line_length
+from app.rules.core import get_effective_line_length, uses_land_target
 from app.rules.multiplier_scoring import points_target, uses_multiplier_scoring
 from app.rules.recorded_departure import departed_seats
 
@@ -1739,15 +1739,19 @@ class MutableGameState:
         return True
 
     def _territory_winner(self) -> int | None:
-        """The seat with territory >= the minimum and more than all others together."""
+        """The seat with territory >= the minimum and more than all others together.
+
+        With the land target (RR-CANON-R064) the minimum is enough.
+        """
         if not self._collapsed:
             return None
         territory_counts = Counter(self._collapsed.values())
         territory_minimum = self._state_territory_minimum()
+        alone = uses_land_target(self.rules_options)
         for pn, player_territory in territory_counts.items():
             if player_territory < territory_minimum or pn in self._departed:
                 continue
-            if player_territory > len(self._collapsed) - player_territory:
+            if alone or player_territory > len(self._collapsed) - player_territory:
                 return pn
         return None
 
@@ -1759,7 +1763,7 @@ class MutableGameState:
             return self._territory_victory_minimum
         legacy = self._territory_victory_threshold
         try:
-            derived = get_territory_victory_minimum(self._board_type, len(self._players))
+            derived = get_territory_victory_minimum(self._board_type, len(self._players), self.rules_options)
         except (KeyError, TypeError):
             return legacy
         return min(derived, legacy) if isinstance(legacy, int) else derived

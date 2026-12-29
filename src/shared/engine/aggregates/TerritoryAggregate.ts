@@ -64,7 +64,7 @@ import {
   matchesLegacyIslandLabel,
 } from '../territoryDetection';
 import { didCurrentTurnIncludeRecoverySlide } from '../turnHistory';
-import { claimLimits } from '../claimLimits';
+import { claimLimits, hasSeveralOwners, type ClaimLimits } from '../claimLimits';
 import { getBorderMarkerPositionsForRegion as getSharedBorderMarkerPositions } from '../territoryBorders';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -118,7 +118,7 @@ export type TerritoryMutationResult =
 /**
  * Minimal context required to process a region on a given board.
  */
-export interface TerritoryProcessingContext {
+export interface TerritoryProcessingContext extends ClaimLimits {
   /** Player who is claiming the region and receiving credited eliminations. */
   player: number;
   /** Optional board type override */
@@ -130,11 +130,6 @@ export interface TerritoryProcessingContext {
    * - 'recovery': buried-ring extraction from any stack outside the region that contains a buried ring of P.
    */
   eliminationContext?: 'territory' | 'recovery';
-  /**
-   * Optional rule: a normal claim needs two eligible stacks outside the region, so
-   * that one is left after paying. Take it from {@link claimLimits}.
-   */
-  keepsStack?: boolean;
 }
 
 /**
@@ -747,6 +742,7 @@ export function canProcessTerritoryRegion(
 ): boolean {
   const isHex = board.type === 'hexagonal' || board.type === 'hex8';
   const regionKeySet = buildRegionKeySet(region.spaces, isHex);
+  if (ctx.oneOwner && hasSeveralOwners(board, regionKeySet)) return false;
   const eliminationContext = ctx.eliminationContext ?? 'territory';
   let eligible = 0;
 

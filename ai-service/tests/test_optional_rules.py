@@ -108,6 +108,7 @@ def _with(rules: dict, **fields) -> GameState:
         {"territoryJoins": "corners"},
         {"scoring": "something else"},
         {"territoryClaim": "something else"},
+        {"territoryRules": "something else"},
         {"scoring": "multiplier", "pointsTarget": 0},
         {"scoring": "multiplier", "pointsTarget": 1001},
         {"scoring": "multiplier", "pointsTarget": 36.5},

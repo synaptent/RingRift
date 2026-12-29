@@ -24,7 +24,7 @@ import numpy as np
 import torch
 
 from app.rules.legacy.move_type_aliases import convert_legacy_move_type
-from app.rules.multiplier_scoring import keeps_stack, uses_multiplier_scoring
+from app.rules.multiplier_scoring import keeps_stack, one_owner_claims, uses_multiplier_scoring
 from app.utils.victory_type import STALEMATE_TURN_ACTIONS
 
 from .gpu_batch import get_device
@@ -582,8 +582,10 @@ class BatchGameState:
 
         if not game_states:
             raise ValueError("game_states list cannot be empty")
-        if any(uses_multiplier_scoring(state) or keeps_stack(state) for state in game_states):
-            raise ValueError("The GPU engine does not know rulesOptions.scoring and territoryClaim")
+        if any(
+            uses_multiplier_scoring(state) or keeps_stack(state) or one_owner_claims(state) for state in game_states
+        ):
+            raise ValueError("The GPU engine does not know rulesOptions.scoring, territoryClaim and territoryRules")
 
         from app.models import BoardType
         from app.rules.core import get_rings_per_player

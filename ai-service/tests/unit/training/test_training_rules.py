@@ -73,6 +73,7 @@ def database(tmp_path, games):
     ({"swapRuleEnabled": True, "scoring": None, "ringsPerPlayer": 18, "lpsRoundsRequired": 3}, []),
     ({"scoring": "multiplier"}, ["scoring"]),
     ({"territoryClaim": "keep-a-stack"}, ["territoryClaim"]),
+    ({"territoryRules": "land-target"}, ["territoryRules"]),
     ({"ringsPerPlayer": 24}, ["ringsPerPlayer"]),
     ({"lpsRoundsRequired": 2}, ["lpsRoundsRequired"]),
 ])

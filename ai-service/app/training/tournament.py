@@ -95,14 +95,15 @@ def infer_victory_reason(game_state: GameState) -> str:
     territory_counts: dict[int, int] = {}
     for p_id in game_state.board.collapsed_spaces.values():
         territory_counts[p_id] = territory_counts.get(p_id, 0) + 1
-    from app.rules.core import get_state_territory_victory_minimum
+    from app.rules.core import get_state_territory_victory_minimum, uses_land_target
 
     threshold = get_state_territory_victory_minimum(game_state)
     winner_territory = territory_counts.get(winner, 0)
     opponent_territory = sum(
         tc for pid, tc in territory_counts.items() if pid != winner
     )
-    if winner_territory >= threshold and winner_territory > opponent_territory:
+    alone = uses_land_target(game_state.rules_options)
+    if winner_territory >= threshold and (alone or winner_territory > opponent_territory):
         return "territory"
 
     # Check LPS victory (R172).

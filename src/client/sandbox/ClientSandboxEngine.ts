@@ -27,7 +27,7 @@ import { didCurrentTurnIncludeRecoverySlide } from '../../shared/engine/turnHist
 import { v4 as uuid } from 'uuid';
 import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
 import { rankingForResult } from '../../shared/engine/finalRanking';
-import { hasJoinedEdges } from '../../shared/engine/standardRules';
+import { staysOnDevice } from '../../shared/engine/standardRules';
 import {
   departureRulesForNewGame,
   isDeparture,
@@ -569,7 +569,8 @@ export class ClientSandboxEngine {
       territoryVictoryThreshold: Math.floor(boardConfig.totalSpaces / 2) + 1,
       territoryVictoryMinimum: computeTerritoryVictoryMinimum(
         boardConfig.totalSpaces,
-        config.numPlayers
+        config.numPlayers,
+        config.rulesOptions
       ),
       lpsRoundsRequired: LPS_DEFAULT_REQUIRED_ROUNDS,
     };
@@ -1615,8 +1616,8 @@ export class ClientSandboxEngine {
   public configureOpponents(localOnly: boolean): void {
     this.cancelPendingAI();
     this.opponents = new SandboxOpponents(
-      // The AI service does not know joined edges.
-      localOnly || hasJoinedEdges(this.gameState.rulesOptions),
+      // The AI service does not know every rule.
+      localOnly || staysOnDevice(this.gameState.rulesOptions),
       () => this.gameState.moveHistory.length,
       (id) => this.gameState.players.find((player) => player.id === id)?.playerNumber
     );

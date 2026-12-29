@@ -116,6 +116,18 @@ describe('describeGameResult', () => {
     ).toBe(
       'You claimed 35 spaces of territory, and 33 wins with more than everyone else together.'
     );
+    // With the land target the spaces win alone.
+    expect(
+      describeEnd('territory_control', {
+        names: ['You', 'Computer 2', 'Computer 3'],
+        rings: [0, 0, 0],
+        land: [33, 20, 14],
+        rulesOptions: { territoryRules: 'land-target' },
+      })
+    ).toMatchObject({
+      reason: 'You claimed 33 spaces of territory, and 33 wins.',
+      decidedBy: 'territory',
+    });
   });
 
   it('never claims a target was reached when a blocked game was decided on the scores', () => {

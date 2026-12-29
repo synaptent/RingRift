@@ -11,6 +11,7 @@ import {
   toHUDViewModel,
   toVictoryViewModel,
 } from '../../../src/client/adapters/gameViewModels';
+import { getClientEnv } from '../../../src/client/utils/clientEnv';
 import type { SandboxOpponents } from '../../../src/client/utils/aiOpponent';
 import { describeGameResult } from '../../../src/client/utils/gameResultText';
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
@@ -136,6 +137,46 @@ describe('practice games with the standard rules', () => {
     expect(screen.queryByText('Board edges')).toBeNull();
   });
 
+  it('offer the new land rules only in a local copy that asks for them', () => {
+    const onChange = jest.fn();
+    const picker = (players: number, value?: RulesChoice, online = false) => (
+      <RulesPicker
+        boardType="square8"
+        numPlayers={players}
+        value={value}
+        onChange={onChange}
+        online={online}
+      />
+    );
+    const box = () => screen.queryByLabelText('Land target and stricter claims');
+    const { rerender } = render(picker(3));
+    expect(box()).toBeNull();
+    getClientEnv().VITE_TRIAL_RULES = '1';
+    try {
+      rerender(picker(2));
+      expect(box()).toBeNull();
+      rerender(picker(3, undefined, true));
+      expect(box()).toBeNull();
+      rerender(picker(3, { classic: true }));
+      expect(box()).toBeNull();
+      rerender(picker(3));
+      expect(box()).not.toBeChecked();
+      fireEvent.click(box()!);
+      expect(onChange).toHaveBeenLastCalledWith({ landTarget: true });
+      rerender(picker(3, { landTarget: true }));
+      expect(screen.getByText(/30 points win/)).toBeInTheDocument();
+      expect(screen.getByText('26 spaces win, whatever the others hold.')).toBeInTheDocument();
+      expect(rulesName('square8', 3, { landTarget: true })).toBe('new land rules');
+      expect(rulesName('square8', 2, { landTarget: true })).toBeNull();
+      rerender(picker(4, { landTarget: true }));
+      expect(screen.getByText(/27 points win/)).toBeInTheDocument();
+      fireEvent.click(box()!);
+      expect(onChange).toHaveBeenLastCalledWith({ landTarget: undefined });
+    } finally {
+      delete getClientEnv().VITE_TRIAL_RULES;
+    }
+  });
+
   it('are named in the summary only when they are not the standard ones', () => {
     expect(rulesName('square8', 2)).toBeNull();
     expect(rulesName('square8', 2, { claim: 'keep-a-stack' })).toBeNull();
@@ -167,6 +208,7 @@ describe('joined edges stay on the practice board', () => {
     expect(localOnly(rulesForNewGame('square8', 2))).toBe(false);
     expect(localOnly(rulesForNewGame('square8', 2, { edges: 'corners' }))).toBe(true);
     expect(localOnly({ boardEdges: 'joined' })).toBe(true);
+    expect(localOnly({ territoryRules: 'land-target' })).toBe(true);
     expect(localOnly(undefined)).toBe(false);
   });
 

@@ -8,6 +8,7 @@ import {
   positionToString,
   type GameStatus,
   type GamePhase,
+  type RulesOptions,
 } from '../types/game';
 import { debugLog, flagEnabled } from '../utils/envFlags';
 import { planeAround, pointOnRay, squareOn } from './joinedEdges';
@@ -141,22 +142,36 @@ export function computeRingEliminationVictoryThreshold(
   return Math.round(ringsPerPlayer * (2 / 3 + (1 / 3) * (numPlayers - 1)));
 }
 
+/** Whether the game has the land target of RR-CANON-R064 and the claim rule of R147. */
+export function usesLandTarget(state: { rulesOptions?: RulesOptions | undefined }): boolean {
+  return state.rulesOptions?.territoryRules === 'land-target';
+}
+
 /**
  * Calculate the minimum territory spaces required for territory victory.
  * Rule Reference: RR-CANON-R062-v2 – Territory victory threshold (dynamic).
  *
- * The new territory victory rule requires BOTH:
+ * The territory victory rule requires BOTH:
  *   1. Territory >= floor(totalSpaces / numPlayers) + 1 (this function)
  *   2. Territory > sum of all opponent territories (checked at evaluation)
  *
  * This dual-condition rule makes territory victory more achievable in
  * multiplayer games while maintaining balance through the dominance check.
  *
+ * With `territoryRules: 'land-target'` it is the land target of RR-CANON-R064, more than
+ * 2 / (players + 2) of the board, and condition 2 does not apply.
+ *
  * @param totalSpaces - Total number of spaces on the board
  * @param numPlayers - Number of players in the game
+ * @param rulesOptions - The game's rules
  * @returns Minimum territory spaces required for victory consideration
  */
-export function computeTerritoryVictoryMinimum(totalSpaces: number, numPlayers: number): number {
+export function computeTerritoryVictoryMinimum(
+  totalSpaces: number,
+  numPlayers: number,
+  rulesOptions?: RulesOptions
+): number {
+  if (usesLandTarget({ rulesOptions })) return Math.floor((2 * totalSpaces) / (numPlayers + 2)) + 1;
   return Math.floor(totalSpaces / numPlayers) + 1;
 }
 

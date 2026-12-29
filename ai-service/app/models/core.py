@@ -491,7 +491,11 @@ class GameState(BaseModel):
         for name in ("boardEdges", "territoryJoins"):
             if options.get(name) is not None:
                 raise ValueError(f"rulesOptions.{name} (joined edges) is not supported by the Python engine")
-        for name, known in (("scoring", "multiplier"), ("territoryClaim", "keep-a-stack")):
+        for name, known in (
+            ("scoring", "multiplier"),
+            ("territoryClaim", "keep-a-stack"),
+            ("territoryRules", "land-target"),
+        ):
             if options.get(name) not in (None, known):
                 raise ValueError(f"Unknown rulesOptions.{name}: {options[name]!r}")
         target = options.get("pointsTarget")

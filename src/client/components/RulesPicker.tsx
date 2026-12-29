@@ -1,7 +1,15 @@
 import { useId } from 'react';
-import type { BoardType } from '../../shared/types/game';
+import { BOARD_CONFIGS, type BoardType } from '../../shared/types/game';
+import { computeTerritoryVictoryMinimum } from '../../shared/engine/core';
 import { getEffectiveRingsPerPlayer } from '../../shared/engine/rulesConfig';
+import { getClientEnv } from '../utils/clientEnv';
 import { canJoinEdges, rulesForNewGame, type RulesChoice } from '../../shared/engine/standardRules';
+
+/**
+ * Rules that are decided but not yet in use are offered only on the practice board of a local copy
+ * that was built or started with VITE_TRIAL_RULES=1.
+ */
+const offersTrialRules = (): boolean => getClientEnv().VITE_TRIAL_RULES === '1';
 
 type RulesId = 'standard' | 'sudden-death' | 'classic';
 
@@ -19,6 +27,7 @@ export function rulesName(
     id === 'classic' ? 'classic rules' : null,
     id === 'sudden-death' ? 'sudden death' : null,
     id !== 'classic' && choice.edges && canJoinEdges(boardType, numPlayers) ? 'joined edges' : null,
+    rulesForNewGame(boardType, numPlayers, choice).territoryRules ? 'new land rules' : null,
   ].filter(Boolean);
   return names.length ? names.join(', ') : null;
 }
@@ -77,6 +86,7 @@ export function RulesPicker({
   const rules = rulesForNewGame(boardType, numPlayers, value);
   const joinable = !online && canJoinEdges(boardType, numPlayers);
   const edges = joinable ? value.edges : undefined;
+  const trial = !online && id !== 'classic' && numPlayers > 2 && offersTrialRules();
   return (
     <div className="space-y-6">
       <Choices<RulesId>
@@ -95,7 +105,11 @@ export function RulesPicker({
           onChange(
             next === 'classic'
               ? { classic: true }
-              : { edges, ...(next === 'sudden-death' && { claim: 'last-stack' }) }
+              : {
+                  edges,
+                  landTarget: value.landTarget,
+                  ...(next === 'sudden-death' && { claim: 'last-stack' }),
+                }
           )
         }
       />
@@ -115,6 +129,20 @@ export function RulesPicker({
           onChange={(next) => onChange({ ...value, edges: next === 'normal' ? undefined : next })}
         />
       )}
+      {trial && (
+        <fieldset className="min-w-0">
+          <legend className="mb-3 font-display text-xl font-bold">New rules to try</legend>
+          <label className="flex min-h-11 cursor-pointer items-center gap-3">
+            <input
+              type="checkbox"
+              checked={!!value.landTarget}
+              onChange={(e) => onChange({ ...value, landTarget: e.target.checked || undefined })}
+              className="h-5 w-5 shrink-0"
+            />
+            Land target and stricter claims
+          </label>
+        </fieldset>
+      )}
       <ul className="list-disc space-y-1 pl-5" aria-live="polite">
         <li>Each player has {getEffectiveRingsPerPlayer(boardType, rules)} rings.</li>
         {rules.scoring && (
@@ -125,6 +153,19 @@ export function RulesPicker({
         )}
         {rules.territoryClaim && (
           <li>You may claim territory only if you still control a stack after paying.</li>
+        )}
+        {rules.territoryRules && (
+          <>
+            <li>
+              {computeTerritoryVictoryMinimum(
+                BOARD_CONFIGS[boardType].totalSpaces,
+                numPlayers,
+                rules
+              )}{' '}
+              spaces win, whatever the others hold.
+            </li>
+            <li>You may claim an area only if at most one player has stacks in it.</li>
+          </>
         )}
         {rules.boardEdges && (
           <>

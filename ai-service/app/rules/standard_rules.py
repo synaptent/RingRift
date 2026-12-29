@@ -19,10 +19,17 @@ _STANDARD: dict[BoardType, tuple[int, tuple[int, int, int]]] = {
     BoardType.HEX8: (24, (60, 36, 30)),
     BoardType.HEXAGONAL: (96, (336, 240, 168)),
 }
+# Points for three and four players with the land target. Boards without tested ones keep theirs.
+_LAND_TARGETS: dict[BoardType, tuple[int, int]] = {BoardType.SQUARE8: (30, 27)}
 
 
-def rules_for_new_game(board_type: BoardType, num_players: int, rules: str = "standard") -> dict[str, bool | int | str]:
-    """The ``rulesOptions`` of a new game, as the TypeScript ``rulesForNewGame`` writes them."""
+def rules_for_new_game(
+    board_type: BoardType, num_players: int, rules: str = "standard", land_target: bool = False
+) -> dict[str, bool | int | str]:
+    """The ``rulesOptions`` of a new game, as the TypeScript ``rulesForNewGame`` writes them.
+
+    ``land_target``: with three or four players, the rules decided on 29 December 2026 (RR-CANON-R064, R147).
+    """
     if rules not in RULES_CHOICES:
         raise ValueError(f"rules must be one of {', '.join(RULES_CHOICES)}, got {rules!r}")
     options: dict[str, bool | int | str] = (
@@ -31,7 +38,12 @@ def rules_for_new_game(board_type: BoardType, num_players: int, rules: str = "st
     if rules == "classic":
         return options
     rings, targets = _STANDARD[board_type]
+    land = land_target and num_players > 2
+    if land and board_type in _LAND_TARGETS:
+        targets = (targets[0], *_LAND_TARGETS[board_type])
     options.update(ringsPerPlayer=rings, scoring="multiplier", pointsTarget=targets[num_players - 2])
     if rules == "standard":
         options["territoryClaim"] = "keep-a-stack"
+    if land:
+        options["territoryRules"] = "land-target"
     return options
