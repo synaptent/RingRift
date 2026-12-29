@@ -67,6 +67,8 @@ it.each([
   const marked = screen
     .getByRole('dialog')
     .querySelectorAll<HTMLButtonElement>('[data-decision-highlight="primary"]');
+  for (const cell of Array.from(marked)) expect(cell).toHaveAccessibleName(/Selected area/);
+  expect(screen.getAllByLabelText(/Selected area/)).toHaveLength(size);
   const markedCells = Array.from(
     marked,
     (button) => button.dataset.x + ',' + button.dataset.y

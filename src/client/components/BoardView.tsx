@@ -386,7 +386,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
   // Precompute a lookup map for decision highlights when provided. When
   // multiple highlights target the same cell, primary intensity wins.
   const highlightByKey = useMemo(() => {
-    type HighlightMeta = { intensity: 'primary' | 'secondary'; groupIds?: string[] };
+    type HighlightMeta = {
+      intensity: 'primary' | 'secondary';
+      groupIds?: string[];
+      reviewLabel?: string | undefined;
+    };
 
     const map = new Map<string, HighlightMeta>();
     if (effectiveDecisionHighlights) {
@@ -395,6 +399,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
         if (!existing) {
           const next: HighlightMeta = {
             intensity: h.intensity,
+            reviewLabel: h.reviewLabel,
           };
           if (h.groupId) {
             next.groupIds = [h.groupId];
@@ -403,8 +408,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
           continue;
         }
 
-        const nextIntensity =
-          existing.intensity === 'primary' || h.intensity === 'primary' ? 'primary' : 'secondary';
+        const preferred = existing.intensity === 'primary' ? existing : h;
 
         const nextGroupIds = existing.groupIds ? [...existing.groupIds] : [];
         if (h.groupId && !nextGroupIds.includes(h.groupId)) {
@@ -412,7 +416,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
         }
 
         const next: HighlightMeta = {
-          intensity: nextIntensity,
+          intensity: preferred.intensity,
+          reviewLabel: preferred.reviewLabel,
         };
         if (nextGroupIds.length > 0) {
           next.groupIds = nextGroupIds;
@@ -1051,6 +1056,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
           ? `Territory of player ${owner}`
           : 'Empty cell';
     const notes: string[] = [];
+    if (highlight?.reviewLabel) notes.push(highlight.reviewLabel);
     if (isCaptureLanding) notes.push('Capture landing, valid move target');
     else if (isCaptureTarget) notes.push('Capture target stack');
     if (isEliminationTarget) notes.push('Ring elimination candidate');

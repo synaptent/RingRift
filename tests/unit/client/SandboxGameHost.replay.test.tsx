@@ -687,9 +687,9 @@ describe('SandboxGameHost - Replay & Autosave', () => {
     const marks = (from: string, to: string) => ({
       choiceKind: 'other',
       highlights: [
-        { positionKey: from, intensity: 'secondary' },
-        { positionKey: '1,4', intensity: 'secondary' },
-        { positionKey: to, intensity: 'primary' },
+        { positionKey: from, intensity: 'secondary', reviewLabel: 'Move started here' },
+        { positionKey: '1,4', intensity: 'secondary', reviewLabel: 'Jumped over this cell' },
+        { positionKey: to, intensity: 'primary', reviewLabel: 'Move ended here' },
       ],
     });
     expect(show(recordedAt(16))).toEqual(marks('0,3', '4,7'));
@@ -703,14 +703,16 @@ describe('SandboxGameHost - Replay & Autosave', () => {
     expect(show(recordedAt(153))).toEqual({
       choiceKind: 'other',
       highlights: [
-        { positionKey: '0,6', intensity: 'secondary' },
-        { positionKey: '3,0', intensity: 'secondary' },
-        { positionKey: '0,7', intensity: 'primary' },
+        { positionKey: '0,6', intensity: 'secondary', reviewLabel: 'Marker started here' },
+        { positionKey: '3,0', intensity: 'secondary', reviewLabel: 'Buried ring taken here' },
+        { positionKey: '0,7', intensity: 'primary', reviewLabel: 'Stack struck here' },
       ],
     });
     expect(show(recordedAt(131))).toEqual({
       choiceKind: 'other',
-      highlights: [{ positionKey: '1,1', intensity: 'primary' }],
+      highlights: [
+        { positionKey: '1,1', intensity: 'primary', reviewLabel: 'Forced ring removal' },
+      ],
     });
     expect(show(recordedAt(5))).toBeUndefined(); // The swap has a placeholder coordinate.
   });
@@ -732,9 +734,13 @@ describe('SandboxGameHost - Replay & Autosave', () => {
     const chosen = options.find((m) => m.collapsedMarkers?.[0]?.x === 1);
     if (!chosen) throw new Error('Missing right segment');
     expect(chosen.to).toEqual(cells[0]);
-    const marks = (spaces: Position[]) => ({
+    const marks = (spaces: Position[], reviewLabel = 'Selected line') => ({
       choiceKind: 'other',
-      highlights: spaces.map(({ x, y }) => ({ positionKey: x + ',' + y, intensity: 'primary' })),
+      highlights: spaces.map(({ x, y }) => ({
+        positionKey: x + ',' + y,
+        intensity: 'primary',
+        reviewLabel,
+      })),
     });
     expect(show({ ...sandboxState, moveHistory: [chosen] })).toEqual(marks(cells.slice(1)));
     expect(
@@ -762,7 +768,7 @@ describe('SandboxGameHost - Replay & Autosave', () => {
     if (!area?.disconnectedRegions) throw new Error('Missing region');
     const after = processTurn(before, area).nextState;
     expect(show({ ...after, moveHistory: [...before.moveHistory, area] })).toEqual(
-      marks(area.disconnectedRegions[0].spaces)
+      marks(area.disconnectedRegions[0].spaces, 'Selected area')
     );
     expect(show({ ...sandboxState, moveHistory: [] })).toBeUndefined();
   });
