@@ -176,6 +176,32 @@ class TestUnifiedModelStoreParityFixes:
         assert reader.get_stats()["loader_available"] is True
         assert store.get_stats()["models_loaded"] == 0
 
+    def test_load_production_version_with_matching_sidecar(self, tmp_path: Path) -> None:
+        from app.utils.torch_utils import write_checksum_file
+
+        store = UnifiedModelStore(tmp_path / "registry")
+        source = tmp_path / "weights.pt"
+        torch.save({"w": torch.ones(1)}, source)
+        mid, first = self._register_copy(store, source)
+        with patch.object(store, "_emit_model_event"):
+            assert store.promote(mid, "staging", first)
+            assert store.promote(mid, "production", first)
+        torch.save({"w": torch.zeros(1)}, source)
+        self._register_copy(store, source)
+
+        production = store.get_production()
+        assert production is not None and production.version == first
+        write_checksum_file(production.model_path)
+        weights = store.load_model(production.model_id, production.version)
+        assert weights is not None and weights["w"].item() == 1
+
+    def test_skip_model_loader_without_torch(self, tmp_path: Path) -> None:
+        with patch("app.training.unified_model_store.HAS_TORCH", False):
+            store = UnifiedModelStore(tmp_path / "registry")
+            assert store.load_model("synthetic") is None
+            assert store.get_stats()["loader_available"] is False
+            assert store.get_stats()["registry_available"] is False
+
     @pytest.mark.parametrize("version", [True, 2**63])
     def test_load_rejects_invalid_version(self, tmp_path: Path, version: int) -> None:
         store = UnifiedModelStore(tmp_path / "registry")

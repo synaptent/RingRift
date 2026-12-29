@@ -56,8 +56,6 @@ from app.utils.torch_utils import (
     HAS_TORCH,
     InvalidCheckpointFormatError,
     ModelCorruptionError,
-    safe_load_checkpoint,
-    verify_model_checksum,
 )
 
 logger = logging.getLogger(__name__)
@@ -470,6 +468,8 @@ class UnifiedModelStore:
         With no version, use the latest registration regardless of stage. Return
         weights and metadata as saved, without constructing an inference network.
         """
+        if not HAS_TORCH:
+            return None
         # SQLite treats True as version 1 and cannot bind oversized integers.
         if version is not None and (type(version) is not int or not 1 <= version < 2**63):
             return None
@@ -478,17 +478,12 @@ class UnifiedModelStore:
             if registry is None:
                 return None
             record = registry.get_model(model_id, version)
-            if record is None or not record.file_path or not record.file_hash:
+            if record is None or not record.file_path:
                 return None
 
-            # Registry copies are named by version and normally have no sidecar.
-            # Check the recorded digest and let the reader also check any sidecar.
-            verify_model_checksum(record.file_path, expected_checksum=record.file_hash, strict=True)
-            checkpoint = safe_load_checkpoint(
-                record.file_path,
-                map_location=device,
-                allow_unsafe=False,
-            )
+            from app.models.loader import ModelLoader
+
+            checkpoint = ModelLoader.read_registered_checkpoint(record.file_path, record.file_hash, device)
         except (
             ImportError,
             OSError,
@@ -504,8 +499,6 @@ class UnifiedModelStore:
             logger.error(f"[UnifiedModelStore] Load failed: {e}")
             return None
 
-        if not isinstance(checkpoint, dict):
-            return None
         self._models_loaded += 1
         return checkpoint
 
