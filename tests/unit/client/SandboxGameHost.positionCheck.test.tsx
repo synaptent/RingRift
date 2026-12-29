@@ -1,16 +1,18 @@
 import '@testing-library/jest-dom';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
 import { SandboxProvider, useSandbox } from '../../../src/client/contexts/SandboxContext';
 import { SandboxGameHost } from '../../../src/client/pages/SandboxGameHost';
 import * as picker from '../../../src/client/components/ScenarioPickerModal';
 import { checkOpponents } from '../../../src/client/utils/aiOpponent';
+import { gameApi, type GameSummary } from '../../../src/client/services/api';
 import * as local from '../../../src/client/services/LocalGameStorage';
 import { getSquareCell } from './SandboxGameHost.testUtils';
 
+let mockViewer: { id: string } | null = null;
 jest.mock('../../../src/client/contexts/AuthContext', () => ({
-  useAuth: () => ({ user: null }),
+  useAuth: () => ({ user: mockViewer }),
 }));
 jest.mock('../../../src/client/utils/aiOpponent', () => ({
   ...jest.requireActual('../../../src/client/utils/aiOpponent'),
@@ -19,6 +21,7 @@ jest.mock('../../../src/client/utils/aiOpponent', () => ({
 
 const savedFetch = global.fetch;
 afterEach(() => {
+  mockViewer = null;
   global.fetch = savedFetch;
   jest.restoreAllMocks();
   localStorage.clear();
@@ -122,3 +125,89 @@ it('keeps checking when a click made no move', async () => {
   expect(game.engine()).not.toBe(game.original);
   expect(game.engine().getGameState().players[1].type).toBe('ai');
 });
+
+async function showHistory() {
+  const tools = screen.getByTestId('sandbox-advanced-sidebar-panels');
+  if (!tools.hasAttribute('open')) fireEvent.click(within(tools).getByText('More'));
+  return screen.findByLabelText('Move scrubber');
+}
+
+it('keeps a newer history selection when an old load finishes', async () => {
+  const game = await pendingLoad();
+  const slider = await showHistory();
+  expect(slider).toHaveValue('1');
+  expect(game.signal.aborted).toBe(false);
+  fireEvent.change(slider, { target: { value: '0' } });
+  expect(slider).toHaveValue('0');
+  await game.finish();
+  expect(screen.getByLabelText('Move scrubber')).toHaveValue('0');
+  expect(game.signal.aborted).toBe(true);
+  expect(game.engine()).toBe(game.original);
+
+  // A deliberate new selection from history still loads normally.
+  const next = await game.load();
+  expect(next.signal.aborted).toBe(false);
+  await next.finish();
+  expect(game.engine()).not.toBe(game.original);
+  expect(game.engine().getGameState().players[1].type).toBe('ai');
+});
+
+it.each(['recording first', 'old check first', 'new load'])(
+  'honours the latest request while opening a recording (%s)',
+  async (order) => {
+    mockViewer = { id: 'first' };
+    const game: GameSummary = {
+      id: 'previous',
+      boardType: 'hex8',
+      status: 'completed',
+      maxPlayers: 2,
+      playerCount: 2,
+      moveCount: 0,
+      createdAt: '2026-01-01T00:00:00Z',
+    };
+    jest.spyOn(gameApi, 'getUserGames').mockResolvedValue({
+      games: [game],
+      pagination: { total: 1, offset: 0, limit: 100, hasMore: false },
+    });
+    jest.spyOn(gameApi, 'getGameDetails').mockResolvedValue({
+      ...game,
+      isRated: false,
+      allowSpectators: false,
+      updatedAt: game.createdAt,
+      players: [{ id: 'first', username: 'First', rating: 1200 }],
+    });
+    let deliver!: () => void;
+    jest.spyOn(gameApi, 'getGameHistory').mockReturnValue(
+      new Promise((resolve) => {
+        deliver = () => resolve({ gameId: game.id, totalMoves: 0, moves: [] });
+      })
+    );
+    const pending = await pendingLoad();
+    await showHistory();
+    fireEvent.click(await screen.findByText('Game Replay'));
+    const row = await screen.findByText(game.id);
+    await act(async () => {
+      fireEvent.click(row);
+    });
+    const board = () => screen.getByTestId('board-view');
+    if (order === 'old check first') await pending.finish();
+    const newer = order === 'new load' ? await pending.load() : null;
+    await act(async () => deliver());
+    expect(board()).toHaveAccessibleName(/^Hex 8/);
+    if (order !== 'old check first') await pending.finish();
+    expect(board()).toHaveAccessibleName(/^Hex 8/);
+    expect(pending.signal.aborted).toBe(true);
+    if (newer) {
+      expect(newer.signal.aborted).toBe(false);
+      await newer.finish();
+      expect(board()).toHaveAccessibleName(/^8x8/);
+      expect(pending.engine()).not.toBe(pending.original);
+      expect(pending.engine().getGameState().players[1].type).toBe('ai');
+      return;
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Exit Replay' }));
+    expect(board()).toHaveAccessibleName(/^8x8/);
+    expect(pending.engine()).toBe(pending.original);
+    expect(pending.engine().getGameState().currentPhase).toBe('movement');
+  }
+);

@@ -659,7 +659,6 @@ export const SandboxGameHost: React.FC = () => {
     ]
   );
 
-  // Callback when scenario is loaded (for telemetry)
   const handleScenarioLoadComplete = useCallback((scenario: LoadedScenario) => {
     void logSandboxScenarioLoaded(scenario as LoadableScenario);
   }, []);
@@ -2944,6 +2943,7 @@ export const SandboxGameHost: React.FC = () => {
                   isEvaluating={isSandboxAnalysisRunning}
                   eventLogViewModel={sandboxEventLogViewModel}
                   sandboxEngine={sandboxEngine}
+                  onReviewRequest={stopLoad}
                   onReplayStateChange={setReplayState}
                   onReplayModeChange={setIsInReplayMode}
                   onReplayAnimationChange={setReplayAnimation}

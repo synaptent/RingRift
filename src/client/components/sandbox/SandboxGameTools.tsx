@@ -104,6 +104,7 @@ export interface SandboxGameToolsProps {
   sandboxEngine: ClientSandboxEngine | null;
 
   // Handlers - Replay/History
+  onReviewRequest?: () => void;
   onReplayStateChange: (state: GameState | null) => void;
   onReplayModeChange: (mode: boolean) => void;
   onReplayAnimationChange: (animation: MoveAnimationData | null) => void;
@@ -176,13 +177,14 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
   isEvaluating,
   eventLogViewModel,
   sandboxEngine,
+  onReviewRequest,
   onReplayStateChange,
   onReplayModeChange,
   onReplayAnimationChange,
   onForkFromReplay,
   onHistoryIndexChange,
   onExitHistoryView,
-  onEnterHistoryView,
+  onEnterHistoryView: enterHistory,
   onToggleMovementGrid,
   onToggleValidTargets,
   onToggleLineOverlays,
@@ -204,6 +206,11 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
   // replay client for hidden controls. This does not gate background saving.
   const panelOpen = showAdvancedSidebarPanels || isInReplayMode;
   const syncAvailable = panelOpen && isLoggedIn && getReplayService().isConfigured();
+  const onEnterHistoryView = () => {
+    onReviewRequest?.();
+    enterHistory();
+  };
+
   // A failed first read can leave the count at its initial zero.
   const showSync = syncAvailable && (pendingLocalGames > 0 || syncState?.status === 'error');
   const retryHelpId = React.useId();
@@ -474,6 +481,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
       </MoreSection>
 
       <ReplayPanel
+        onSelectReplay={onReviewRequest}
         onStateChange={onReplayStateChange}
         onReplayModeChange={onReplayModeChange}
         hostInReplayMode={isInReplayMode}

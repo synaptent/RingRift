@@ -61,6 +61,8 @@ import type {
 export interface ReplayPanelProps {
   /** Callback when replay state changes (pass null when exiting replay) */
   onStateChange: (state: GameState | null) => void;
+  /** Retire an older position load at selection, before either request can answer. */
+  onSelectReplay?: (() => void) | undefined;
   /** Callback when entering/exiting replay mode */
   onReplayModeChange: (inReplayMode: boolean) => void;
   /** The sandbox can also end replay after a successful fork or scenario load. */
@@ -398,6 +400,7 @@ export function ReplayPanel(props: ReplayPanelProps) {
 
 function AccountReplayPanel({
   userId,
+  onSelectReplay,
   onStateChange,
   onReplayModeChange,
   hostInReplayMode,
@@ -1092,11 +1095,12 @@ function AccountReplayPanel({
     (gameId: string) => {
       const selected = userGames.find((g) => g.id === gameId);
       if (!selected) return;
+      onSelectReplay?.();
       setSelectedGameId(gameId);
       setSelectedGameSource(replaySource(selected));
       void loadReplayForGame(selected);
     },
-    [userGames, loadReplayForGame]
+    [userGames, loadReplayForGame, onSelectReplay]
   );
 
   function browseGames(next: ReplayGameQueryParams) {
