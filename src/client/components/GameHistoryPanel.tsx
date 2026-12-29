@@ -23,7 +23,7 @@ import { reconstructStateAtMove } from '../../shared/engine/replayHelpers';
 import { reviewClock } from '../services/gameReview';
 import { adaptHistoryToGameRecord } from '../services/ReplayService';
 import type { GameRecord } from '../../shared/types/gameRecord';
-import { BOARD_CONFIGS, type BoardType, type Move } from '../../shared/types/game';
+import { BOARD_CONFIGS, type BoardType, type GameStatus, type Move } from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
 import { hasBoardCoordinates, isValidPosition } from '../../shared/engine/validators/utils';
 import { formatMoveTypeLabel, positionlessMoveLabel } from '../utils/moveTypeLabels';
@@ -39,6 +39,8 @@ export interface GameHistoryPanelProps {
   boardType?: BoardType | undefined;
   /** Changes when a live move or the game result changes. */
   historyRevision?: string;
+  /** A rejoined final board can have neither an announcement nor a winner. */
+  roomStatus?: GameStatus;
   /** An announcement may correct the last board without replacing it. */
   roomReason?: NonNullable<GameHistoryResponse['result']>['reason'] | undefined;
   /** The final seat, null for a winnerless result, undefined when unknown. */
@@ -365,6 +367,7 @@ export function GameHistoryPanel({
   gameId,
   boardType,
   historyRevision: revision,
+  roomStatus,
   roomReason,
   roomWinner,
   defaultCollapsed = false,
@@ -376,8 +379,8 @@ export function GameHistoryPanel({
   // A recovered replay can change seats even when the saved JSON and
   // caller's move revision are identical. Retire its details as well.
   const historyRevision = useMemo(
-    () => ({ revision, roomReason, roomWinner }),
-    [revision, roomReason, roomWinner]
+    () => ({ revision, roomStatus, roomReason, roomWinner }),
+    [revision, roomStatus, roomReason, roomWinner]
   );
   // A new turn or room renders before the previous request's effects are
   // cleaned up. Neither its recording nor its error belongs to that render.
@@ -564,6 +567,13 @@ export function GameHistoryPanel({
   // Older histories can omit the seat. Only a replay that opens successfully
   // can recover it from the winning account, including after a swap.
   const result = history?.result;
+  // The room may finish before the history endpoint has its result.
+  // Keep the moves readable, including older saves with no recorded ending.
+  const roomEnded =
+    roomReason !== undefined ||
+    roomWinner !== undefined ||
+    (roomStatus !== undefined && isTerminalReplayStatus(roomStatus));
+  const missingResult = roomEnded && history && !result;
   const unconfirmed =
     failure?.disputed ||
     (result?.reason === 'draw' && result.winner === undefined && !replayGameState);
@@ -572,7 +582,7 @@ export function GameHistoryPanel({
     : result?.winner === undefined && replayGameState
       ? replayRecord?.winner
       : result?.winner;
-  // Fetch the moves again when the cached list itself could not be replayed.
+  // Fetch the moves again when the recording is incomplete or cannot be replayed.
   // Retrying metadata alone would keep rejecting the same recording.
   const reloadHistory = (event: MouseEvent<HTMLButtonElement>) => {
     restoreFocus.current = captureFocusReturn(event.currentTarget);
@@ -850,23 +860,32 @@ export function GameHistoryPanel({
             </p>
           )}
 
-          {/* Error state */}
-          {error && !loading && (
+          {/* History recovery */}
+          {!loading && (error || missingResult) && (
             <div className="grid justify-items-start gap-1 px-3 py-3">
-              <p className="text-red-300">{error}</p>
+              {error ? (
+                <p className="text-red-300">{error}</p>
+              ) : (
+                <p role="status" className="text-soft">
+                  {history?.moves.length
+                    ? 'This recording has no final result.'
+                    : 'This recording has no moves or final result.'}
+                </p>
+              )}
               <button
+                type="button"
                 className="min-h-11 font-bold underline underline-offset-4"
                 ref={retryOrReplay}
                 onKeyDown={preventHeldEnter}
                 onClick={reloadHistory}
               >
-                Retry
+                {error ? 'Retry' : 'Reload history'}
               </button>
             </div>
           )}
 
           {/* Empty state */}
-          {!loading && !error && history && history.moves.length === 0 && !canReplay && (
+          {!loading && !missingResult && history && history.moves.length === 0 && !canReplay && (
             <div className="px-3 py-4 text-soft">
               {history.result ? 'No moves were recorded.' : 'No moves recorded yet.'}
             </div>
