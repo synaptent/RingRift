@@ -10,6 +10,7 @@ import { GameProvider } from '../../../src/client/contexts/GameContext';
 import { BackendGameHost } from '../../../src/client/pages/BackendGameHost';
 import { gameApi } from '../../../src/client/services/api';
 import * as gameReview from '../../../src/client/services/gameReview';
+import { scorePosition } from '../../../src/shared/engine/finalScore';
 import { serializeBoardState } from '../../../src/shared/engine/contracts/serialization';
 import type { LineOrderChoice } from '../../../src/shared/types/game';
 import type { AIFallbackMeta } from '../../../src/shared/types/websocket';
@@ -1148,6 +1149,73 @@ describe('waiting room reconnect', () => {
       visible.mockRestore();
     }
   });
+
+  it.each([
+    ['draw', undefined, 'Draw'],
+    ['timeout', 2, 'Player 2 won'],
+  ] as const)(
+    'replaces the rejoined lobby with the %s result before the board',
+    async (reason, winner, headline) => {
+      const { get, socket, join } = await returnToRoom();
+      const timestamp = new Date().toISOString();
+      act(() => {
+        socket.emit('game_over', {
+          type: 'game_over',
+          data: { gameId: game.id, gameResult: { reason: 'timeout', winner: 5 } },
+          timestamp,
+        });
+      });
+      expect(retryButton()).toBeDisabled();
+      act(() => {
+        socket.emit('game_over', {
+          type: 'game_over',
+          data: {
+            gameId: game.id,
+            gameResult: { reason, winner, finalScore: scorePosition(game) },
+          },
+          timestamp,
+        });
+      });
+      expect(screen.queryByTestId('waiting-room')).toBeNull();
+      expect(screen.queryByText(/join\/invite-a/)).toBeNull();
+      act(() => send(socket, true));
+      expect(screen.getByRole('heading', { name: headline })).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Review game' })).toBeNull();
+      expect(screen.getByText('The final board is unavailable.')).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Lobby' })).toBeEnabled();
+      expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+
+      act(() => {
+        socket.emit('game_state', {
+          type: 'game_update',
+          data: {
+            gameId: game.id,
+            gameState: {
+              ...game,
+              board,
+              players: game.players.map((p) =>
+                winner && p.playerNumber === 1 ? { ...p, timeRemaining: 0 } : p
+              ),
+              gameStatus: 'completed',
+              currentPhase: 'game_over',
+              winner,
+            },
+          },
+          timestamp,
+        });
+      });
+      expect(screen.getByTestId('board-view')).toBeVisible();
+      const dialog = screen.getByRole('dialog');
+      expect(dialog).toHaveTextContent(winner ? 'TestPlayer2 (winner)' : 'A draw');
+      const scores = within(dialog).getByRole('table');
+      expect(within(scores).getAllByRole('row')).toHaveLength(4);
+      expect(scores).toHaveTextContent('TestPlayer3');
+      if (winner) expect(within(dialog).getByRole('button', { name: 'Review game' })).toBeEnabled();
+      expect(screen.queryByText('The final board is unavailable.')).toBeNull();
+      expect(join).toHaveBeenCalledTimes(2);
+      expect(get).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it('retires the invite until the returning game board arrives', async () => {
     const { get, socket, join } = await returnToRoom();

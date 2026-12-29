@@ -539,6 +539,10 @@ export function GameProvider({
         if (data.gameState) {
           startedSeats.current = data.gameState.players?.length ?? startedSeats.current;
           setGameState(hydrateGameState(data.gameState));
+        } else if (data.gameResult) {
+          // A waiting room is neither a playable board nor a final roster.
+          // Show the result alone until the terminal snapshot arrives.
+          setGameState((board) => (board?.gameStatus === 'waiting' ? null : board));
         }
         if (data.gameResult) {
           const seats = startedSeats.current;

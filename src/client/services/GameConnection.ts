@@ -38,7 +38,6 @@ import type { GameConnection, GameEventHandlers, ConnectionStatus } from '../dom
 interface BoardRoom {
   id: string;
   boardType: BoardType | undefined;
-  lobbySeats: number | undefined;
   startedSeats: number | undefined;
   ended: boolean;
 }
@@ -147,7 +146,9 @@ function hasGameEnding(data: GameOverMessage['data'], room: BoardRoom | null): b
   // accept its winning seat when the same final board confirms it.
   if (gameResult.reason === 'draw' && winner !== undefined && gameState?.winner !== winner)
     return false;
-  const seatCount = gameState?.players.length ?? room?.startedSeats ?? room?.lobbySeats ?? 4;
+  // A reconnect can miss the lobby filling and the entire game. Only a
+  // started roster can bound the winner more tightly than the game limit.
+  const seatCount = gameState?.players.length ?? room?.startedSeats ?? 4;
   return winner === undefined || isRosterSeat(winner, seatCount);
 }
 
@@ -355,7 +356,6 @@ export class SocketGameConnection implements GameConnection {
       this.boardRoom = {
         id: targetGameId,
         boardType: gameState.boardType,
-        lobbySeats: waiting ? gameState.players.length : undefined,
         startedSeats: waiting ? undefined : gameState.players.length,
         ended,
       };
@@ -370,7 +370,6 @@ export class SocketGameConnection implements GameConnection {
       this.boardRoom = {
         id: targetGameId,
         boardType: payload.data.gameState?.boardType ?? this.boardRoom?.boardType,
-        lobbySeats: this.boardRoom?.lobbySeats,
         startedSeats: payload.data.gameState?.players.length ?? this.boardRoom?.startedSeats,
         ended: true,
       };
