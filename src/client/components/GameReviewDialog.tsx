@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { GameReview, GameReviewLoader } from '../services/gameReview';
-import { type BoardType, type Move, type Position } from '../../shared/types/game';
+import { type BoardState, type Move, type Position } from '../../shared/types/game';
+import { getPathOnBoard } from '../../shared/engine/core';
 import { formatPosition } from '../../shared/engine/notation';
 import { describeRecordedChoice, reviewStepHighlights } from '../adapters/decisionHistory';
 import { getValidMoves } from '../../shared/engine/orchestration/turnOrchestrator';
@@ -18,15 +19,37 @@ import { ReviewScoreChart } from './ReviewScoreChart';
 // Allow time for large recordings. A stalled read must still leave a way to retry.
 const REVIEW_TIMEOUT_MS = 30_000;
 
+// On a joined board the same endpoints can flip different markers.
+// Name the first intermediate cell, following the player's recorded ray.
+function viaCell(move: Move, board: BoardState): Position | undefined {
+  if (
+    move.type !== 'move_stack' ||
+    board.edges !== 'joined' ||
+    !move.from ||
+    !move.to ||
+    !move.direction
+  )
+    return undefined;
+  try {
+    const route = getPathOnBoard(board, move.from, move.to, move.direction);
+    return route.length > 2 ? route[1] : undefined;
+  } catch {
+    // An incomplete recording cannot establish which path was taken.
+    return undefined;
+  }
+}
+
 /** One recorded step as a sentence, such as "Ada moved a stack from c4 to e4." */
-function describeStep(move: Move, boardType: BoardType, nameOf: (player: number) => string) {
-  const notation = { boardType, squareRankFromBottom: true };
+function describeStep(move: Move, board: BoardState, nameOf: (player: number) => string) {
+  const notation = { boardType: board.type, squareRankFromBottom: true };
   const choice = describeRecordedChoice(move, notation);
   if (choice) return `${nameOf(move.player)} ${choice}.`;
 
   const at = (position: Position) => formatPosition(position, notation);
   const to = move.to ? at(move.to) : '';
-  const path = move.from && to ? ` from ${at(move.from)} to ${to}` : '';
+  const via = viaCell(move, board);
+  const path =
+    move.from && to ? ` from ${at(move.from)}${via ? ' via ' + at(via) : ''} to ${to}` : '';
   const rings = move.placementCount ?? 1;
 
   const did = (): string => {
@@ -429,7 +452,7 @@ export function GameReviewDialog({
               data-testid="review-step"
               className="min-h-12 text-center text-base wrap-anywhere"
             >
-              {last && describeStep(last, board.type, nameAtStep)}
+              {last && describeStep(last, board, nameAtStep)}
               {alternative && ` ${alternative}`}
               {ending ? `${last ? ' ' : ''}${ending}` : !last && 'The board before the first move.'}
             </p>
