@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from app.ai import neural_net, serving_checkpoint
 from app.ai.inference_evidence import record_cnn_forward, record_fallback
 from app.ai.neural_net import encode_move_for_board, get_policy_size_for_board
-from app.models import BoardType, Move, MoveType, Position
+from app.models import BoardType, Move, MoveType, Position, Territory
 from app.routes import game_review, include_all_routes
 from app.training.initial_state import create_initial_state
 
@@ -36,6 +36,26 @@ def test_positionless_pass_and_default_count_but_not_a_different_action():
     assert action(one) == action(one.model_copy(update={"placement_count": None}))
     assert action(one) != action(one.model_copy(update={"placement_count": 0}))
     assert action(one) != action(placement(2))
+
+
+def test_hex_territory_matches_the_region_not_flood_fill_order():
+    a = Position(x=3, y=-4, z=1)
+    b = Position(x=4, y=-4, z=0)
+    other = Position(x=2, y=-4, z=2)
+
+    def choice(rep, cells, player=2):
+        region = Territory(spaces=cells, controlling_player=2, is_disconnected=True)
+        return Move(id="region", type=MoveType.CHOOSE_TERRITORY_OPTION, player=player,
+                    to=rep, disconnected_regions=(region,))
+
+    action = game_review._action
+    legal = action(choice(b, [b, a]))
+    assert action(choice(a, [a, b])) == legal
+    assert action(choice(a, [a, b], player=1)) != legal
+    assert action(choice(a, [a, other])) != legal
+    assert action(choice(a, [a, b, b])) != legal
+    with pytest.raises(ValueError, match="representative"):
+        action(choice(other, [a, b]))
 
 
 def test_private_and_unfinished(monkeypatch):

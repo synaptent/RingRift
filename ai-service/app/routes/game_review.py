@@ -34,6 +34,14 @@ def _action(move: Move):
     if move.type.value == "place_ring":
         count = 1 if move.placement_count is None else move.placement_count
         return move.type, move.player, move.to, count
+    if move.type.value == "choose_territory_option":
+        # Each host uses its first flood-fill cell as the representative.
+        # Keep the full region key (including multiplicity) and actor, not
+        # traversal order. Never accept a pointer outside the chosen region.
+        regions = move.disconnected_regions
+        if not regions or len(regions) != 1 or move.to not in regions[0].spaces:
+            raise ValueError("invalid territory representative")
+        return _move_key(move.model_copy(update={"to": None}))
     return _move_key(move)
 
 
