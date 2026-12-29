@@ -152,44 +152,105 @@ it('keeps a newer history selection when an old load finishes', async () => {
   expect(game.engine().getGameState().players[1].type).toBe('ai');
 });
 
-it.each(['recording first', 'old check first', 'new load'])(
-  'honours the latest request while opening a recording (%s)',
-  async (order) => {
-    mockViewer = { id: 'first' };
-    const game: GameSummary = {
-      id: 'previous',
-      boardType: 'hex8',
-      status: 'completed',
-      maxPlayers: 2,
-      playerCount: 2,
-      moveCount: 0,
-      createdAt: '2026-01-01T00:00:00Z',
-    };
-    jest.spyOn(gameApi, 'getUserGames').mockResolvedValue({
-      games: [game],
-      pagination: { total: 1, offset: 0, limit: 100, hasMore: false },
-    });
-    jest.spyOn(gameApi, 'getGameDetails').mockResolvedValue({
-      ...game,
-      isRated: false,
-      allowSpectators: false,
-      updatedAt: game.createdAt,
-      players: [{ id: 'first', username: 'First', rating: 1200 }],
-    });
-    let deliver!: () => void;
-    jest.spyOn(gameApi, 'getGameHistory').mockReturnValue(
-      new Promise((resolve) => {
-        deliver = () => resolve({ gameId: game.id, totalMoves: 0, moves: [] });
+async function recordingReady() {
+  mockViewer = { id: 'first' };
+  const game: GameSummary = {
+    id: 'previous',
+    boardType: 'hex8',
+    status: 'completed',
+    maxPlayers: 2,
+    playerCount: 2,
+    moveCount: 0,
+    createdAt: '2026-01-01T00:00:00Z',
+  };
+  jest.spyOn(gameApi, 'getUserGames').mockResolvedValue({
+    games: [game],
+    pagination: { total: 1, offset: 0, limit: 100, hasMore: false },
+  });
+  jest.spyOn(gameApi, 'getGameDetails').mockResolvedValue({
+    ...game,
+    isRated: false,
+    allowSpectators: false,
+    updatedAt: game.createdAt,
+    players: [{ id: 'first', username: 'First', rating: 1200 }],
+  });
+  const data = { gameId: game.id, totalMoves: 0, moves: [] };
+  let deliver!: () => void;
+  let fail!: () => void;
+  const read = jest
+    .spyOn(gameApi, 'getGameHistory')
+    .mockReturnValueOnce(
+      new Promise((resolve, reject) => {
+        deliver = () => resolve(data);
+        fail = () => reject(new Error('Outdated recording'));
       })
-    );
-    const pending = await pendingLoad();
-    await showHistory();
-    fireEvent.click(await screen.findByText('Game Replay'));
+    )
+    .mockResolvedValue(data);
+  const pending = await pendingLoad();
+  const slider = await showHistory();
+  fireEvent.click(await screen.findByText('Game Replay'));
+  const select = async () => {
     const row = await screen.findByText(game.id);
     await act(async () => {
       fireEvent.click(row);
     });
-    const board = () => screen.getByTestId('board-view');
+  };
+  const board = () => screen.getByTestId('board-view');
+  return { pending, slider, select, board, read, deliver, fail };
+}
+
+it.each(['rewind', 'seek again', 'return to live', 'late error'])(
+  'keeps local history ahead of a pending recording (%s)',
+  async (action) => {
+    const { pending, slider, select, board, read, deliver, fail } = await recordingReady();
+    const exit = action === 'return to live';
+    const seek = (value: string) => {
+      fireEvent.change(slider, { target: { value } });
+    };
+    if (action === 'seek again') {
+      await act(async () => {
+        fireEvent.click(getSquareCell(3, 2));
+      });
+      expect(Number(slider.getAttribute('max'))).toBeGreaterThan(1);
+      seek('1');
+      expect(slider).toHaveValue('1');
+    }
+    if (exit) seek('0');
+    await select();
+    await pending.finish();
+    expect(read.mock.calls[0][1]?.aborted).toBe(false);
+    if (exit)
+      fireEvent.click(
+        within(screen.getByTestId('sandbox-advanced-sidebar-panels')).getByText('Back to the game')
+      );
+    else seek('0');
+    await act(async () => (action === 'late error' ? fail() : deliver()));
+    expect(board()).toHaveAccessibleName(/^8x8/);
+    expect(screen.getByLabelText('Move scrubber')).toHaveValue(exit ? '1' : '0');
+    expect(read.mock.calls[0][1]?.aborted).toBe(true);
+    expect(screen.queryByText(/Outdated recording/)).not.toBeInTheDocument();
+    expect(pending.engine()).toBe(pending.original);
+    await select();
+    expect(board()).toHaveAccessibleName(/^Hex 8/);
+  }
+);
+
+it('pauses local history when the player chooses a recording', async () => {
+  const { pending, select, board, deliver } = await recordingReady();
+  fireEvent.click(screen.getByLabelText('Play'));
+  expect(screen.getByLabelText('Pause')).toBeEnabled();
+  await select();
+  expect(screen.getByLabelText('Play')).toBeEnabled();
+  await pending.finish();
+  await act(async () => deliver());
+  expect(board()).toHaveAccessibleName(/^Hex 8/);
+});
+
+it.each(['recording first', 'old check first', 'new load'])(
+  'honours the latest request while opening a recording (%s)',
+  async (order) => {
+    const { pending, select, board, deliver } = await recordingReady();
+    await select();
     if (order === 'old check first') await pending.finish();
     const newer = order === 'new load' ? await pending.load() : null;
     await act(async () => deliver());

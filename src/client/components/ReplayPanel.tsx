@@ -69,6 +69,8 @@ export interface ReplayPanelProps {
   hostInReplayMode?: boolean;
   /** Stable identity of the live sandbox, even when a scenario reuses a game ID. */
   hostSession?: object | null;
+  /** A local history seek, including returning to live, supersedes a pending replay. */
+  hostHistoryIndex?: number | undefined;
   /** Callback when forking from current position */
   onForkFromPosition: (state: GameState) => void;
   /** Callback for move animations */
@@ -405,6 +407,7 @@ function AccountReplayPanel({
   onReplayModeChange,
   hostInReplayMode,
   hostSession,
+  hostHistoryIndex,
   onForkFromPosition,
   onAnimationChange,
   defaultCollapsed = true,
@@ -1084,11 +1087,11 @@ function AccountReplayPanel({
     ]
   );
 
-  // A pending request has not yet entered replay mode. Replacing the sandbox
-  // must retire it before its response can take over the new board.
+  // Retire the pending request when the player changes boards or seeks locally.
+  // They can still open a new recording from the same history position.
   useLayoutEffect(() => {
     if (activeReplay.current?.request) cancelReplayLoad();
-  }, [hostSession, cancelReplayLoad]);
+  }, [hostSession, hostHistoryIndex, cancelReplayLoad]);
 
   // Select a game from the list
   const handleSelectGame = useCallback(

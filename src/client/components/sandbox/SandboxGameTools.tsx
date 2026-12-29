@@ -481,11 +481,16 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
       </MoreSection>
 
       <ReplayPanel
-        onSelectReplay={onReviewRequest}
+        onSelectReplay={() => {
+          // A timer tick must not look like a new seek during the download.
+          pausePlayback.current?.();
+          onReviewRequest?.();
+        }}
         onStateChange={onReplayStateChange}
         onReplayModeChange={onReplayModeChange}
         hostInReplayMode={isInReplayMode}
         hostSession={sandboxEngine}
+        hostHistoryIndex={isViewingHistory ? historyViewIndex : undefined}
         onForkFromPosition={onForkFromReplay}
         onAnimationChange={onReplayAnimationChange}
         defaultCollapsed={true}
