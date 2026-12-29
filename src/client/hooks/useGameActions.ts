@@ -166,20 +166,20 @@ export function useGameActions() {
   // callers bypass the exported capabilities flags.
   const submitMove = useCallback(
     (...args: Parameters<SubmitMove>) => {
-      const [, cancelLanding] = args;
+      const [, onDiscard] = args;
       if (!gameId || !gameState) {
         // Preserve defensive behaviour when no active game is connected.
         // GameContext.submitMove will also warn, but we short-circuit here.
         // This keeps the hook safe to call even during transient reconnects.
 
         console.warn('submitMove called without active game');
-        cancelLanding?.();
+        onDiscard?.('superseded');
         return;
       }
 
       if (!isUserPlayer(gameState, user?.id)) {
         console.warn('submitMove called by spectator – ignoring');
-        cancelLanding?.();
+        onDiscard?.('superseded');
         return;
       }
 
