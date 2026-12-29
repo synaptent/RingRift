@@ -155,6 +155,22 @@ describe.each(['square8', 'hex8'] as const)('online %s double tap', (boardType) 
     return fireEvent.touchEnd(button, { touches: [], cancelable: true });
   }
 
+  it('does not confirm a ring preview with a tap after a cancelled touch', () => {
+    const { submitMove, cell, first } = table(boardType);
+    const space = cell(first);
+    tap(space);
+    fireEvent.click(space, { detail: 1 });
+    expect(submitMove).not.toHaveBeenCalled();
+
+    fireEvent.touchStart(space, { touches: [{ identifier: 2 }] });
+    fireEvent.touchCancel(space);
+    tap(space);
+    expect(submitMove.mock.calls.map(([move]) => move.placementCount)).toEqual([]);
+
+    tap(space);
+    expect(submitMove.mock.calls.map(([move]) => move.placementCount)).toEqual([1]);
+  });
+
   it('skips placement just once when a double tap chooses a landing for an existing stack', () => {
     const { first, cell, submitMove, acknowledgeSkip } = table(boardType, 17);
     const landing = boardType === 'square8' ? { x: 4, y: 4 } : { x: 2, y: 1, z: -3 };

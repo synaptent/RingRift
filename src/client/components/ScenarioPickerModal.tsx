@@ -5,6 +5,7 @@ import { CATEGORY_LABELS, DIFFICULTY_LABELS } from '../sandbox/scenarioTypes';
 import { scenarioPositionError } from '../sandbox/scenarioValidation';
 import {
   type DeviceSaveIssue,
+  type ScenarioCatalogRequest,
   loadVectorScenarios,
   loadCuratedScenarios,
   loadCustomScenarios,
@@ -27,11 +28,12 @@ const CATALOG_ERROR = 'Failed to load scenarios';
 // requests, including retries, without tying the two downloads together.
 function useScenarioCatalog(
   isOpen: boolean,
-  load: (onIssue: () => void) => Promise<LoadableScenario[]>,
+  load: (onIssue: () => void, request: ScenarioCatalogRequest) => Promise<LoadableScenario[]>,
   onError: (message: string) => void
 ) {
   const [result, setResult] = useState<{
     rows: LoadableScenario[];
+    bundles: Map<string, LoadableScenario[]>;
     incomplete: boolean;
     retrying?: boolean;
   } | null>(null);
@@ -41,30 +43,38 @@ function useScenarioCatalog(
       return;
     }
     if (result && !result.retrying) return;
-    let cancelled = false;
+    const controller = new AbortController();
     const download = async () => {
       let incomplete = false;
       try {
-        const rows = await load(() => {
-          incomplete = true;
-        });
-        if (cancelled) return;
-        // Losing the connection on retry must not take already playable
-        // cards away. A successful empty download still replaces them.
-        setResult({ rows: incomplete && !rows.length && result ? result.rows : rows, incomplete });
+        // Only publish files from this attempt if the picker is still open.
+        const bundles = new Map(result?.bundles);
+        const rows = await load(
+          () => {
+            incomplete = true;
+          },
+          { signal: controller.signal, bundles }
+        );
+        if (controller.signal.aborted) return;
+        // Learning is one file. Test scenarios already recover per file, even
+        // when one bundle was emptied and another is still offline.
+        const unavailable = incomplete && !bundles.size && !rows.length;
+        setResult({ rows: unavailable && result ? result.rows : rows, bundles, incomplete });
       } catch (err) {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         onError(CATALOG_ERROR);
         if (process.env.NODE_ENV !== 'test') {
           console.error('Failed to load scenarios:', err);
         }
-        setResult({ rows: result?.rows ?? [], incomplete: true });
+        setResult({
+          rows: result?.rows ?? [],
+          bundles: result?.bundles ?? new Map(),
+          incomplete: true,
+        });
       }
     };
     void download();
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [isOpen, load, onError, result]);
 
   return {
