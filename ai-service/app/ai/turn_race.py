@@ -25,7 +25,7 @@ import logging
 import time
 from collections.abc import Mapping
 
-from ..models import AIConfig, BoardType, GameState, GameStatus, Move
+from ..models import AIConfig, BoardType, GamePhase, GameState, GameStatus, Move
 from ..rules.multiplier_scoring import uses_multiplier_scoring
 from . import fast_turn_search as fts
 from .base import BaseAI
@@ -109,6 +109,8 @@ def _encode(state: GameState) -> fts.RtState:
 class TurnRaceAI(BaseAI):
     """Whole-turn search. ``thoughts`` holds what each search found, latest last."""
 
+    plans_mid_turn = True  # so a forced first step needs no thought; the next step can be planned then
+
     def __init__(self, player_number: int, config: AIConfig, **search_options) -> None:
         super().__init__(player_number, config)
         self.search_options = search_options
@@ -149,11 +151,19 @@ class TurnRaceAI(BaseAI):
             move = self._find(state, moves, key) if before == here else None
             if move is not None:
                 return move
-        core = fts.get_core()
-        if core is None:
+        if fts.get_core() is None:
             raise fts.Unsupported
-        if len(moves) == 1:
+        if len(moves) == 1 and (self.plans_mid_turn or state.current_phase != GamePhase.RING_PLACEMENT):
             return moves[0]
+        self.plan = self._new_plan(state, encoded)
+        move = self._find(state, moves, self.plan.pop(0)[1])
+        if move is None:
+            raise fts.Unsupported
+        return move
+
+    def _new_plan(self, state: GameState, encoded: fts.RtState) -> list[tuple[tuple, tuple]]:
+        """Think about this turn: its steps, each with the position before it."""
+        core = fts.get_core()
         seconds = (self.config.think_time or DEFAULT_THINK_MS) / 1000
         deadline = active_deadline()  # of a budget around this decision, if any
         if deadline is not None:
@@ -176,11 +186,7 @@ class TurnRaceAI(BaseAI):
             "all_listed": bool(found.root_complete), "nodes": found.nodes, "steps": len(line),
             "judged": found.judged, "safe": found.safe, "bytes": found.bytes, "rated": found.rated,
         })
-        self.plan = self._confirm(state, line, after)
-        move = self._find(state, moves, self.plan.pop(0)[1])
-        if move is None:
-            raise fts.Unsupported
-        return move
+        return self._confirm(state, line, after)
 
     @staticmethod
     def _find(state: GameState, moves: list[Move], key: tuple) -> Move | None:
