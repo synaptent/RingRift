@@ -118,6 +118,7 @@ jobs:
         with:
           python-version: '3.11'
           extra-index-url: ''
+          cpu-torch: 'true'
 
       - name: Verify the standalone ringrift-env install on package changes
         shell: bash
