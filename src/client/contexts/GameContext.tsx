@@ -323,6 +323,8 @@ export function GameProvider({
   // Submissions belong to the rendered board. The socket is reused across
   // rooms and can receive another snapshot before React renders it.
   const activeBoard = useRef<GameState | null>(null);
+  // A second press can arrive before React renders the pending move.
+  const sentBoard = useRef<GameState | null>(null);
   // The socket connects before join_game returns. Keep the previous board
   // visible, but retire its actions even if React batches the whole reconnect.
   const liveSession = useRef<AbortController | null>(null);
@@ -431,6 +433,7 @@ export function GameProvider({
   // manual actions until the server sends the next authoritative snapshot.
   const retireLiveBoard = useCallback(() => {
     activeBoard.current = null;
+    sentBoard.current = null;
     retireSession();
     setValidMoves(null);
     setSentFrom(null);
@@ -538,6 +541,7 @@ export function GameProvider({
         joinedRoom.current = board.gameStatus === 'waiting' ? 'waiting' : 'started';
         startedSeats.current = board.gameStatus === 'waiting' ? undefined : board.players?.length;
         activeBoard.current = board.gameStatus === 'active' ? board : null;
+        sentBoard.current = null;
         if (!activeBoard.current) {
           retireSession();
         } else if (!liveSession.current) {
@@ -628,6 +632,16 @@ export function GameProvider({
         let message: string;
         // Type guard for extracting optional properties from unknown payloads
         const asRecord = payload as Record<string, unknown> | null | undefined;
+        // Older refusals name the move without a type. A failed save can
+        // reach the whole room as a typed error without an event.
+        if (
+          asRecord?.event === 'player_move' ||
+          asRecord?.event === 'player_move_by_id' ||
+          (asRecord?.type === 'error' && asRecord.code && !asRecord.event)
+        ) {
+          sentBoard.current = null;
+          setSentFrom(null);
+        }
 
         if (
           payload &&
@@ -656,10 +670,6 @@ export function GameProvider({
             if (liveFallback.current?.timer == null) return;
             cancelFallbackWait(liveFallback.current);
             setAiFallbackStatus('failed');
-          }
-          // A failed save reaches the whole room without naming an event.
-          if (!err.event || err.event === 'player_move' || err.event === 'player_move_by_id') {
-            setSentFrom(null);
           }
           console.warn('Game socket error', err.code, err.event, err.message);
           message = err.message || 'Game error';
@@ -955,6 +965,7 @@ export function GameProvider({
       cancelFallbackWait(liveFallback.current);
       liveFallback.current = null;
       activeBoard.current = null;
+      sentBoard.current = null;
       liveSession.current?.abort();
       liveSession.current = null;
       requestedGame.current = null;
@@ -1020,11 +1031,21 @@ export function GameProvider({
   // A send can retire the viewer synchronously. Never show the old room's
   // failure on a replacement board or retry a move on the player's behalf.
   const handleMoveSend = useCallback(
-    (sent: boolean, automatic = false) => {
-      if (!gameState || activeBoard.current !== gameState) return;
+    (send: () => boolean, automatic = false) => {
+      if (!gameState || activeBoard.current !== gameState || sentBoard.current === gameState)
+        return;
+
+      sentBoard.current = gameState;
+      let sent = false;
+      try {
+        sent = send();
+      } finally {
+        if (!sent && sentBoard.current === gameState) sentBoard.current = null;
+      }
+      if (activeBoard.current !== gameState) return;
       if (sent === false) {
         toast.error('Move not sent. Check the board after reconnecting.', { id: 'move-offline' });
-      } else if (!automatic) {
+      } else if (!automatic && sentBoard.current === gameState) {
         setSentFrom(gameState);
       }
     },
@@ -1057,7 +1078,7 @@ export function GameProvider({
       };
 
       // The page itself sends the steps that the rules pass over ('no_…').
-      handleMoveSend(connection.submitMove(move), move.type.startsWith('no_'));
+      handleMoveSend(() => connection.submitMove(move), move.type.startsWith('no_'));
     },
     [gameId, gameState, handleMoveSend]
   );
@@ -1070,10 +1091,9 @@ export function GameProvider({
         return;
       }
 
-      if (!gameState || activeBoard.current !== gameState) return;
-      handleMoveSend(connection.submitMoveById(moveId));
+      handleMoveSend(() => connection.submitMoveById(moveId));
     },
-    [gameId, gameState, handleMoveSend]
+    [gameId, handleMoveSend]
   );
 
   const sendChatMessage = useCallback(
