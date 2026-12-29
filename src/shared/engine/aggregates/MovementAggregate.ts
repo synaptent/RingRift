@@ -14,9 +14,8 @@
  * Rule Reference: Section 8 - Movement
  *
  * Key Rules:
- * - RR-CANON-R062: Minimum move distance equal to stack height
- * - RR-CANON-R063: Stack height determines max distance
- * - RR-CANON-R067: Must leave marker at origin (via SharedCore)
+ * - RR-CANON-R091: Minimum move distance equal to stack height, no maximum on a clear path
+ * - RR-CANON-R092: Marker left at the origin, effects on markers passed or landed on (via SharedCore)
  * - Path must be unobstructed along straight line
  * - Cannot land on occupied position (except for captures - different aggregate)
  *
@@ -551,7 +550,7 @@ export function mutateMovement(state: GameState, action: MoveStackAction): GameS
  *   - Own markers collapse to territory
  *   - Opponent markers flip to mover's color
  * - Move or merge the stack at `from` into `to`
- * - Handle the "landing on own marker eliminates the bottom ring" rule
+ * - Handle the "landing on any marker eliminates the top ring" rule
  * - Update per-player and global elimination counters
  *
  * Preconditions:

@@ -4,6 +4,7 @@ import {
   loadVectorScenarios,
   loadCuratedScenarios,
 } from '../../../src/client/sandbox/scenarioLoader';
+import { CLASSIC_POSITION_NOTE } from '../../../src/client/sandbox/scenarioRules';
 import React from 'react';
 import { toast } from 'react-hot-toast';
 import { getSquareCell } from './SandboxGameHost.testUtils';
@@ -274,6 +275,17 @@ describe('sandbox choice lifetime across game boundaries', () => {
   afterEach(() => {
     jest.restoreAllMocks();
     mockSignedIn = false;
+  });
+
+  it('says which practice positions use the classic rules', async () => {
+    const game = setup(2, true, 'Close the square along the top edge.');
+    await game.restore(false);
+    expect(screen.getByText('Scenario: Territory')).toBeVisible();
+    expect(screen.queryByText(CLASSIC_POSITION_NOTE)).toBeNull();
+
+    const { rulesOptions: _, ...classic } = game.engine().getGameState();
+    await game.restore(false, classic);
+    expect(screen.getByText(CLASSIC_POSITION_NOTE)).toBeVisible();
   });
 
   it('keeps the practice lesson with its original board across replay', async () => {

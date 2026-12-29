@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { CLASSIC_POSITION_NOTE, usesClassicRules } from '../sandbox/scenarioRules';
 import type { LoadableScenario, ScenarioCategory } from '../sandbox/scenarioTypes';
 import { CATEGORY_LABELS, DIFFICULTY_LABELS } from '../sandbox/scenarioTypes';
 import {
@@ -593,6 +594,14 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
           <span className="px-2 py-0.5 text-xs rounded-full bg-slate-700 text-slate-300">
             {scenario.playerCount}P
           </span>
+          {usesClassicRules(scenario.state) && (
+            <span
+              className="px-2 py-0.5 text-xs rounded-full bg-slate-700 text-slate-300"
+              title={CLASSIC_POSITION_NOTE}
+            >
+              Classic rules
+            </span>
+          )}
           {scenario.difficulty && (
             <span
               className={`px-2 py-0.5 text-xs rounded-full ${

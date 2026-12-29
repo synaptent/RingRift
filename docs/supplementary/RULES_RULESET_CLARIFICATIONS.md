@@ -9,15 +9,16 @@ It is intended to complement the canonical rules in [`RULES_CANONICAL_SPEC.md`](
 - [`archive/RULES_DYNAMIC_VERIFICATION.md`](../../archive/RULES_DYNAMIC_VERIFICATION.md)
 - [`docs/supplementary/RULES_CONSISTENCY_EDGE_CASES.md`](RULES_CONSISTENCY_EDGE_CASES.md)
 
-All three items below are **resolved**. They are kept as a record of how the rules were settled; the "candidate interpretations", "current implementation" and "questions" parts describe the situation before the decision. They were raised because they were not resolved in Sections 11–12 of [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md) at the time. Each CLAR entry is structured for use by an orchestrator agent to ask the human rules author targeted questions.
+CLAR-001 to CLAR-003 are **resolved**; CLAR-004 is decided but not yet built. RR-CANON-R064 and R147 (land target and claims with three and four players) are also decided and not yet built; they need no clarification. The resolved items are kept as a record of how the rules were settled; the "candidate interpretations", "current implementation" and "questions" parts describe the situation before the decision. They were raised because they were not resolved in Sections 11–12 of [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md) at the time. Each CLAR entry is structured for use by an orchestrator agent to ask the human rules author targeted questions.
 
 ## 1. CLAR Items Overview
 
-| ID       | Type                                           | Status   | Priority | Short description                                                                                                                                                                     |
-| :------- | :--------------------------------------------- | :------- | :------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| CLAR-001 | Ambiguity / underspecification                 | Resolved | Low      | RR-CANON-R090 references non-existent RR-CANON-R093 in movement availability text.                                                                                                    |
-| CLAR-002 | Cross-document contradiction / design decision | Resolved | High     | Last-player-standing victory (RR-CANON-R172) is specified in rules texts and now implemented: three rounds, a real action available, declared at the start of the winner’s next turn. |
-| CLAR-003 | Ambiguity / underspecification                 | Resolved | Medium   | Per-player ring cap semantics with captured rings (RR-CANON-R020, R080–R082) settled: only own-colour rings count.                                                                    |
+| ID       | Type                                           | Status                   | Priority | Short description                                                                                                                                                                     |
+| :------- | :--------------------------------------------- | :----------------------- | :------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| CLAR-001 | Ambiguity / underspecification                 | Resolved                 | Low      | RR-CANON-R090 references non-existent RR-CANON-R093 in movement availability text.                                                                                                    |
+| CLAR-002 | Cross-document contradiction / design decision | Resolved                 | High     | Last-player-standing victory (RR-CANON-R172) is specified in rules texts and now implemented: three rounds, a real action available, declared at the start of the winner’s next turn. |
+| CLAR-003 | Ambiguity / underspecification                 | Resolved                 | Medium   | Per-player ring cap semantics with captured rings (RR-CANON-R020, R080–R082) settled: only own-colour rings count.                                                                    |
+| CLAR-004 | Design decision                                | Decided, not implemented | Medium   | A single ring placed and lost on a marker is not a real move; it counts toward ending the game only if the player had no real move (RR-CANON-R174).                                   |
 
 ## 2. Detailed Clarifications
 
@@ -92,7 +93,7 @@ This resolves the earlier ambiguity where engines played to completion and relie
 - The rules text (Complete, Simple, Canonical) and the engines are now aligned on **Interpretation A**:
   - RR-CANON-R172 is a binding early termination rule.
   - As soon as the R172 condition holds after **three consecutive full rounds** (exactly one player has real actions during all three rounds, all others with material have none), and P still has one at the start of P’s next turn, the game ends with a Last Player Standing victory, even if elimination or territory thresholds have not yet been reached.
-- `VictoryAggregate.evaluateVictory` in the shared TS engine and `GameEngine._check_victory` in Python both consult the shared LPS tracking state to implement this behaviour.
+- The shared TS engine decides it in `lpsTracking.ts` at the start of a turn, not in `VictoryAggregate.evaluateVictory`. Python does the same in `GameEngine._maybe_apply_lps_victory_at_turn_start`.
 
 ---
 
@@ -107,14 +108,14 @@ This resolves the earlier ambiguity where engines played to completion and relie
 **Sources**
 
 - [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md) – RR-CANON-R020 rings per player; [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md) RR-CANON-R081 and [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md) RR-CANON-R082 reference a per-player `ringsPerPlayer` maximum when placing.
-- [`../rules/COMPACT_RULES.md`](../rules/COMPACT_RULES.md) §1.1 version table – defines `ringsPerPlayer` = 18 (square8/hex8), 72 (square19), or 96 (hexagonal radius 12).
-- [`../rules/COMPLETE_RULES.md`](../rules/COMPLETE_RULES.md) §3.2.1 – states the fixed personal ring supply: 72 (19×19), 96 (hexagonal), 18 (8×8/hex8).
+- [`../rules/COMPACT_RULES.md`](../rules/COMPACT_RULES.md) §1.1 version table – defines `ringsPerPlayer` = 18 (square8/hex8), 72 (square19), or 96 (hexagonal radius 12) for classic games; standard games use 24 on square8/hex8.
+- [`../rules/COMPLETE_RULES.md`](../rules/COMPLETE_RULES.md) §3.2.1 – states the fixed personal ring supply: 72 (19×19), 96 (hexagonal), 24 (8×8/hex8; 18 in classic games).
 - [`archive/RULES_STATIC_VERIFICATION.md`](../../archive/RULES_STATIC_VERIFICATION.md) §2.3.3 – describes the approximation used in 2025: per-player ring cap counts **all rings in stacks controlled by a player**, including captured rings of other colours, when deciding whether further placements are allowed (CCE-002).
 - [`docs/supplementary/RULES_CONSISTENCY_EDGE_CASES.md`](RULES_CONSISTENCY_EDGE_CASES.md) CCE-002 – classifies this as an "implementation compromise" and recommends either canonising or tightening it.
 
 **Problem description**
 
-The rules texts clearly define a per-player ring budget `ringsPerPlayer` (18 / 72 / 96 depending on board type), and R081/R082 use this to limit **placements** ("must not exceed ... the per-player `ringsPerPlayer` maximum for the board"). However, it is not fully specified how this interacts with **captured rings** and mixed-colour stacks:
+The rules texts clearly define a per-player ring budget `ringsPerPlayer` (18 / 72 / 96 depending on board type at the time; 24 on the small boards since 28 December 2026), and R081/R082 use this to limit **placements** ("must not exceed ... the per-player `ringsPerPlayer` maximum for the board"). However, it is not fully specified how this interacts with **captured rings** and mixed-colour stacks:
 
 - Does `ringsPerPlayer` constrain only rings of a player’s own colour they may **introduce from hand to the board** (i.e., initial supply), or
 - Does it also limit how many rings they may **control or be associated with** in stacks, including captured rings of other colours?
@@ -158,10 +159,19 @@ The implementation at the time adopted a conservative approximation: it treats t
 - **If a hybrid or alternative approach (Interpretation C) is preferred:**
   - "Please specify the exact intended relationship between own-colour ring budgets, captured rings, and any control-based caps so we can encode this precisely in RR-CANON and in the engines."
 
+### 2.4 CLAR-004 – A Round Without a Real Move (RR-CANON-R174)
+
+- **ID:** CLAR-004
+- **Type:** Design decision
+- **Status:** Decided by the project owner on 29 December 2026, not implemented
+- **Resolution:** A turn that only places one ring and loses it on a marker is legal and scores, but is not a real move. A full round without a real move ends the game by the ladder of RR-CANON-R173. The lost ring counts toward that ending only if the player had no real move; if there was one, the count starts again. Last-player-standing counts real moves that are played.
+- **Until it is implemented:** RR-CANON-R172 and R173 apply unchanged.
+
 ---
 
 ## 3. Status Summary
 
 - CLAR-001, CLAR-002, and CLAR-003 are now **Resolved**, and their chosen interpretations have been integrated into [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md), [`../rules/COMPLETE_RULES.md`](../rules/COMPLETE_RULES.md), and [`../rules/COMPACT_RULES.md`](../rules/COMPACT_RULES.md).
 - There are currently **no** open CLAR items that block implementation or documentation work on Last-Player-Standing victory or per-player ring caps.
+- CLAR-004 is decided and waits for its implementation.
 - Future clarification items, if any, should be added as new `CLAR-00X` entries below, with their own status and resolution notes.

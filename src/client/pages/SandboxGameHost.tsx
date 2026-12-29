@@ -61,6 +61,7 @@ import {
 } from '../components/game/turnGuide';
 import { StatusBanner } from '../components/ui/StatusBanner';
 import { Button } from '../components/ui/Button';
+import { PracticeNotes } from '../components/sandbox/PracticeNotes';
 import { SandboxResultGuide } from '../components/sandbox/SandboxResultGuide';
 import { OnboardingModal } from '../components/OnboardingModal';
 // Sandbox components for decomposed view
@@ -2471,6 +2472,10 @@ export const SandboxGameHost: React.FC = () => {
       optionalStep,
       claimReason: whyClaimable(sandboxGameState.board, areasOnOffer(activePendingChoice), nameOf),
       lastStackClaims: describeClaimCost(sandboxGameState, areasOnOffer(activePendingChoice)),
+      claimAfterSlide: didCurrentTurnIncludeRecoverySlide(
+        sandboxGameState,
+        sandboxGameState.currentPlayer
+      ),
     });
 
     return (
@@ -2907,13 +2912,7 @@ export const SandboxGameHost: React.FC = () => {
             guide={renderGuide()}
             tools={
               <>
-                {practice?.rulesSnippet && (
-                  <section className="grid gap-1.5 pb-3">
-                    <h2 className="text-xl">Scenario: {practice.name}</h2>
-                    {practice.description && <p>{practice.description}</p>}
-                    <p className="text-soft">{practice.rulesSnippet}</p>
-                  </section>
-                )}
+                <PracticeNotes practice={practice} state={sandboxGameState} />
                 <SandboxGameTools
                   gameState={sandboxGameState}
                   config={config}

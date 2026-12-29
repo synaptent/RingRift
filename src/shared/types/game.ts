@@ -19,7 +19,7 @@ export type BoardType = 'square8' | 'square19' | 'hex8' | 'hexagonal';
  *                            or capture is already available (no board change).
  *     - 'no_placement_action' – forced no-op when the player has no legal placement
  *                              (RR-CANON-R075).
- *     - 'swap_sides'      – pie rule meta-move for 2p (RR-CANON-R180–R184).
+ *     - 'swap_sides'      – pie rule meta-move for 2p (RR-CANON-R180).
  * - 'movement'
  *   - Legal MoveType values:
  *     - 'move_stack'               – non-capture movement of an entire stack.
@@ -252,8 +252,9 @@ export interface RulesOptions {
   /** Override LPS victory rounds (default 3). */
   lpsRoundsRequired?: number;
   /**
-   * Optional Square8 modes, off by default (docs/rules/STANDARD_RULES.md).
-   * 'multiplier': two players score rings eliminated in a turn × stacks controlled at
+   * Points instead of a ring count (RR-CANON-R063, docs/rules/STANDARD_RULES.md).
+   * Every new game on every board sets it; without it the game is a classic one.
+   * 'multiplier': players score rings eliminated in a turn × stacks controlled at
    * its end, and `pointsTarget` points win instead of the ring count.
    */
   scoring?: 'multiplier';
@@ -923,7 +924,7 @@ export interface GameState {
   // RingRift specific state
   totalRingsInPlay: number; // Total ring pool (in hand + on board); decremented when rings collapse out of play
   totalRingsEliminated: number; // Total rings eliminated from game
-  victoryThreshold: number; // Rings needed to win (per RR-CANON-R061: round(ringsPerPlayer × (2/3 + 1/3 × (numPlayers - 1))))
+  victoryThreshold: number; // Rings needed to win a classic game (per RR-CANON-R061: round(ringsPerPlayer × (2/3 + 1/3 × (numPlayers - 1))))
   /** @deprecated Kept for backward compatibility. Use territoryVictoryMinimum for new logic. */
   territoryVictoryThreshold: number; // Legacy: Territory spaces needed to win (>50% of board)
   /**

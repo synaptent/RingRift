@@ -13,11 +13,9 @@
  * Rule Reference: Section 10 - Overtaking Capture
  *
  * Key Rules:
- * - RR-CANON-R070: Overtaking capture (attacker cap height >= target cap height)
- * - RR-CANON-R071: Capture execution (remove target, move attacker stack, leave marker)
- * - RR-CANON-R072: Cap height comparison uses current game state
- * - RR-CANON-R084: Chain captures (consecutive captures from same stack)
- * - RR-CANON-R085: Chain capture must extend from previous capture position
+ * - RR-CANON-R101: Overtaking capture (attacker cap height >= target cap height)
+ * - RR-CANON-R102: Capture execution (take the target's top ring, move attacker stack, leave marker)
+ * - RR-CANON-R103: Chain captures (same stack, from its last landing position, while one is legal)
  * - Self-capture is legal (can overtake own stacks)
  *
  * Design principles:
@@ -711,9 +709,9 @@ export function enumerateChainCaptures(
  * - Removing the attacker stack from origin
  * - Placing a marker at origin
  * - Processing markers along the path (flip opponent's, collapse own)
- * - Removing the target stack and transferring rings
+ * - Moving the target's top ring to the bottom of the attacking stack
  * - Moving the combined stack to landing position
- * - Handling landing on own marker (eliminate bottom ring)
+ * - Handling landing on any marker (eliminate top ring)
  *
  * Preconditions: The move has been validated by validateCapture.
  */

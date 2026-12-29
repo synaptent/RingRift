@@ -461,7 +461,7 @@ class ParallelGameRunner(
             state_validation: Enable CPU oracle mode (state validation)
             state_sample_rate: Fraction of states to validate (0.0-1.0)
             state_threshold: Maximum state divergence rate before halt
-            swap_enabled: Enable pie rule (swap_sides) for 2-player games (RR-CANON R180-R184)
+            swap_enabled: Enable pie rule (swap_sides) for 2-player games (RR-CANON-R180)
             lps_victory_rounds: Number of consecutive rounds one player must have exclusive
                                real actions to win via LPS (None = board default, respects env vars)
             rings_per_player: Starting rings per player (None = board default, respects env vars)
@@ -2398,7 +2398,7 @@ class ParallelGameRunner(
             self.state.current_phase[cascade_games] = GamePhase.LINE_PROCESSING
             # Games without new lines: check for forced elimination before END_TURN
             no_cascade = games_to_check & ~cascade_games
-            # December 2025: Forced elimination check (RR-CANON-R160)
+            # December 2025: Forced elimination check (RR-CANON-R100)
             # If player had no real action this turn but has stacks, record forced_elimination
             check_and_apply_forced_elimination_batch(self.state, no_cascade)
             # Games still in TERRITORY_PROCESSING advance to END_TURN
@@ -2407,7 +2407,7 @@ class ParallelGameRunner(
             self.state.current_phase[still_territory] = GamePhase.END_TURN
         else:
             # No cascade needed, check for forced elimination before END_TURN
-            # December 2025: Forced elimination check (RR-CANON-R160)
+            # December 2025: Forced elimination check (RR-CANON-R100)
             check_and_apply_forced_elimination_batch(self.state, games_to_check)
             # Games still in TERRITORY_PROCESSING advance to END_TURN
             still_territory = games_to_check & (self.state.current_phase == GamePhase.TERRITORY_PROCESSING)
@@ -2700,7 +2700,7 @@ class ParallelGameRunner(
         # This resets turn_had_real_action, capture chain tracking
         reset_turn_tracking_batch(self.state, mask)
 
-        # Swap sides (pie rule) check for 2-player games (RR-CANON R180-R184)
+        # Swap sides (pie rule) check for 2-player games (RR-CANON-R180)
         # Offered to P2 immediately after P1's first complete turn
         if self.num_players == 2 and self.swap_enabled:
             self._check_and_apply_swap_sides(mask)
@@ -2708,7 +2708,7 @@ class ParallelGameRunner(
     def _check_and_apply_swap_sides(self, mask: torch.Tensor) -> None:
         """Check for swap_sides eligibility and mark it as offered.
 
-        Per RR-CANON R180-R184: The pie rule allows P2 to swap colours/seats
+        Per RR-CANON-R180: The pie rule allows P2 to swap colours/seats
         with P1 immediately after P1's first complete turn.
 
         Conditions for swap eligibility:

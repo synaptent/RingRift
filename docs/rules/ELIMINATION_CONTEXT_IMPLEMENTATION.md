@@ -31,20 +31,20 @@ The elimination cost for processing lines vs territories differs:
 
 ### TypeScript Implementation
 
-| Component                | File                                                     | Status      | Notes                                                    |
-| ------------------------ | -------------------------------------------------------- | ----------- | -------------------------------------------------------- |
-| Type Definition          | `src/shared/engine/types.ts:114`                         | ✅ Complete | `eliminationContext?: 'line' \| 'territory' \| 'forced'` |
-| TerritoryMutator         | `src/shared/engine/mutators/TerritoryMutator.ts:116-120` | ✅ Complete | Checks context, eliminates 1 for line                    |
-| TerritoryAggregate       | `src/shared/engine/aggregates/TerritoryAggregate.ts`     | ✅ Complete | Same logic as mutator                                    |
-| sandboxElimination       | `src/client/sandbox/sandboxElimination.ts:79-104`        | ✅ Complete | Accepts `eliminationContext` parameter                   |
-| ClientSandboxEngine      | `src/client/sandbox/ClientSandboxEngine.ts`              | ✅ Complete | Renamed to `eliminateRingForLineReward`, passes `'line'` |
-| territoryDecisionHelpers | `src/shared/engine/territoryDecisionHelpers.ts:603-607`  | ✅ Complete | Already had correct logic                                |
+| Component                | File                                                 | Status      | Notes                                                                  |
+| ------------------------ | ---------------------------------------------------- | ----------- | ---------------------------------------------------------------------- |
+| Type Definition          | `src/shared/engine/types.ts`                         | ✅ Complete | `eliminationContext?: 'line' \| 'territory' \| 'forced' \| 'recovery'` |
+| TerritoryMutator         | `src/shared/engine/mutators/TerritoryMutator.ts`     | ✅ Complete | Checks context, eliminates 1 for line                                  |
+| TerritoryAggregate       | `src/shared/engine/aggregates/TerritoryAggregate.ts` | ✅ Complete | Same logic as mutator                                                  |
+| sandboxElimination       | `src/client/sandbox/sandboxElimination.ts`           | ✅ Complete | Accepts `eliminationContext` parameter                                 |
+| ClientSandboxEngine      | `src/client/sandbox/ClientSandboxEngine.ts`          | ✅ Complete | Renamed to `eliminateRingForLineReward`, passes `'line'`               |
+| territoryDecisionHelpers | `src/shared/engine/territoryDecisionHelpers.ts`      | ✅ Complete | Already had correct logic                                              |
 
 ### Python Implementation
 
-| Component  | File                                               | Status      | Notes                     |
-| ---------- | -------------------------------------------------- | ----------- | ------------------------- |
-| GameEngine | `ai-service/app/game_engine/__init__.py:4003-4008` | ✅ Complete | Already had correct logic |
+| Component  | File                                     | Status      | Notes                     |
+| ---------- | ---------------------------------------- | ----------- | ------------------------- |
+| GameEngine | `ai-service/app/game_engine/__init__.py` | ✅ Complete | Already had correct logic |
 
 ---
 
@@ -109,7 +109,7 @@ The `eliminationContext` field was added to `EliminateStackAction` to explicitly
 **Cons:**
 
 - Requires all callers to set the context correctly
-- Default behavior (undefined → 'territory') may mask bugs
+- The default differs by place (undefined → 'territory' in the aggregate and helpers, 'forced' in `TerritoryMutator`), which may mask bugs
 
 **Alternative Considered:**
 

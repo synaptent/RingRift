@@ -235,7 +235,7 @@ Given a stack at `from` with `height = H` (stackHeight):
 3. Landing cell `pk` must:
    - Not be a collapsed space.
    - Not contain any stack.
-   - May contain any marker (own or opponent). Landing on any marker is legal but incurs a cap-elimination cost (see Section 3.2).
+   - May contain any marker (own or opponent). Landing on any marker is legal but costs the top ring of the moving stack (see Section 3.2).
 
 ### 3.2 Marker interaction (movement)
 
@@ -287,7 +287,7 @@ A single overtaking capture segment is defined by `(from, target, landing)`:
 5. **Landing cell**:
    - Not a collapsed space.
    - Does not contain a stack.
-   - May contain any marker (own or opponent). Landing on a marker incurs a cap-elimination cost (see Section 4.2).
+   - May contain any marker (own or opponent). Landing on a marker costs the top ring of the capturing stack (see Section 4.2).
 
 6. **Markers on path**:
    - Process as in non-capture movement:
@@ -410,6 +410,8 @@ For region `R`, define `RegionColors` = set of players that control at least one
 
 - At least one active player has no stack in `R`.
 
+> **Decided on 29 December 2026, not yet in the game.** With RR-CANON-R147, `|RegionColors| ≤ 1` is needed as well: at most one player may control stacks in `R`. With two players nothing changes. Classic games are unchanged.
+
 **Empty regions:** If a region contains no stacks at all (only empty cells and/or markers), then `RegionColors = {}` (empty set). Since the empty set is always a proper subset of any non-empty `ActiveColors` set, an empty region automatically satisfies the color-disconnection criterion. Such regions are fully eligible for processing, subject to physical disconnection (Section 6.1) and the self-elimination prerequisite (Section 6.3).
 
 **Important rule:** If `RegionColors == ActiveColors` (all active players have representation in `R`), `R` is **never** disconnected, regardless of border.
@@ -501,6 +503,8 @@ For player `P`:
   2. `territorySpaces[P] > opponentTerritory` (strict dominance over all opponents combined)
 - This dual-condition rule makes territory victory achievable in multiplayer games while requiring clear dominance.
 
+> **Decided on 29 December 2026, not yet in the game.** With RR-CANON-R064 one condition is left: `territorySpaces[P] >= floor(2 * totalSpaces / (numPlayers + 2)) + 1`. With two players nothing changes. Classic games are unchanged.
+
 ### 7.3 Last-player-standing victory
 
 Last-player-standing is a **third formal victory condition**, alongside ring-elimination (Section 7.1) and territory-control (Section 7.2).
@@ -539,6 +543,8 @@ A player is **permanently eliminated** (removed from turn rotation) when:
 - They have no stacks or rings anywhere on the board AND
 - They have `ringsInHand == 0`
 
+> **Decided on 29 December 2026, not yet in the game.** With RR-CANON-R174, last-player-standing counts real moves that are **played**: `P` wins at the start of a turn if `P` made a real move on each of the last three turns, nobody else has made one since the first of them, and `P` has one available. Placing one ring on an empty space and losing it on a marker is not a real move, unless the turn also forms a line or claims a region.
+
 ### 7.4 Stalemate resolution
 
 If **no** player has any legal placement, movement, capture, or forced elimination available (global stalemate):
@@ -552,6 +558,8 @@ If **no** player has any legal placement, movement, capture, or forced eliminati
    3. If still tied, **most markers** on the board.
    4. If still tied, the **tied player who most recently completed a turn action** (placement, movement, capture, recovery slide, line or Territory processing, or ring elimination; no-action bookkeeping moves and skips do not count).
 3. Highest rank wins.
+
+> **Decided on 29 December 2026, not yet in the game.** With RR-CANON-R174, a full round without a real move also ends the game by this ranking. A single ring placed and lost on a marker counts toward that ending only if the player had no real move available; otherwise the count starts again. A forced elimination starts it again too. Classic games are unchanged.
 
 ### 7.5 Players who leave
 

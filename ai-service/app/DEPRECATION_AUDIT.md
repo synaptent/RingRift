@@ -92,9 +92,9 @@ generators:
 
 | Component            | Location                            | Purpose                                              |
 | -------------------- | ----------------------------------- | ---------------------------------------------------- |
-| `CaptureGenerator`   | `app/rules/generators/capture.py`   | Capture move enumeration (RR-CANON-R095/R096)        |
-| `MovementGenerator`  | `app/rules/generators/movement.py`  | Non-capture movement enumeration (RR-CANON-R085)     |
-| `PlacementGenerator` | `app/rules/generators/placement.py` | Ring placement enumeration (RR-CANON-R050/R055/R060) |
+| `CaptureGenerator`   | `app/rules/generators/capture.py`   | Capture move enumeration (RR-CANON-R101/R103)        |
+| `MovementGenerator`  | `app/rules/generators/movement.py`  | Non-capture movement enumeration (RR-CANON-R091)     |
+| `PlacementGenerator` | `app/rules/generators/placement.py` | Ring placement enumeration (RR-CANON-R080/R081/R082) |
 
 **GameEngine now delegates to generators:**
 

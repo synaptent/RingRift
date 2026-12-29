@@ -70,6 +70,9 @@ print(env.infos)     # winner, victory_reason, move_count
 - **Rewards** (terminal only): winner `+1.0`, all others `-1.0`;
   truncations give everyone `0.0`. A stalemate always has one winner,
   chosen by the tie-break ladder (RR-CANON-R173), and is scored like any other win.
+- **Rules**: the env plays _classic_ games: enough eliminated rings win
+  (RR-CANON-R061). New games on RingRift are won by points instead
+  (RR-CANON-R063); the env does not offer them.
 - **Termination vs truncation**: rules-engine game end (ring elimination,
   territory control, last-player-standing, structural stalemate) sets
   `terminations`. Omit `max_moves` for a full game. An explicit cap counts
@@ -100,7 +103,7 @@ is ≈ 2584. See
 
 ## Scope and roadmap
 
-Current (v0.1): rules-complete env, integer action space with exact masks,
+Current (v0.1): env for the complete classic rules, integer action space with exact masks,
 all 4 boards × 2–4 players, deterministic replay, torch-free install.
 
 Planned (tracked in the RingRift repo, issue #100): tensor observation

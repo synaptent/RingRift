@@ -1135,9 +1135,9 @@ export type PhaseAfterTerritoryProcessing = 'forced_elimination' | 'turn_end';
  * - hadAnyActionThisTurn:
  *     Whether the player has performed any non-`no_*` action in any phase of
  *     the current turn so far (placement, movement/capture, line, territory).
- *     Voluntary skips (e.g. skip_capture) count as actions; forced no-ops
+ *     Voluntary skips (e.g. skip_capture) and forced no-ops
  *     (`no_placement_action`, `no_movement_action`, `no_line_action`,
- *     `no_territory_action`) do not.
+ *     `no_territory_action`) do not count.
  * - playerHasStacks:
  *     Whether the player still controls at least one stack on the board at
  *     this point in the turn.

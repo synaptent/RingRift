@@ -706,7 +706,7 @@ export { reconstructStateAtMove } from './replayHelpers';
 // =============================================================================
 // Location: swapSidesHelpers.ts
 // Shared swap sides eligibility and validation helpers
-// Rule Reference: RR-CANON R180-R184 (Pie Rule / Swap Sides)
+// Rule Reference: RR-CANON-R180 (Pie Rule / Swap Sides)
 
 export {
   shouldOfferSwapSides,
@@ -744,7 +744,7 @@ export {
 // =============================================================================
 // Location: chainCaptureTracking.ts
 // Shared chain capture state management helpers
-// Rule Reference: RR-CANON R084, R085 (Chain captures)
+// Rule Reference: RR-CANON-R103 (Chain captures)
 
 export type { MinimalChainCaptureState, ChainCaptureEvaluation } from './chainCaptureTracking';
 

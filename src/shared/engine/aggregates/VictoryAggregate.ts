@@ -10,11 +10,11 @@
  * Rule Reference: Section 13 - Victory Conditions
  *
  * Key Rules:
- * - RR-CANON-R170: Score threshold (1 point per line collapse, win at 3/4/5 points based on board)
- * - RR-CANON-R171: Marker threshold (win with 7+ markers on board)
- * - RR-CANON-R172: Last player standing (all opponents eliminated)
- * - RR-CANON-R173: Game termination conditions
- * - RR-CANON-R174: Tie-breaking rules (most markers → most rings → shared victory)
+ * - RR-CANON-R170: Points (multiplierScoring.ts), or enough eliminated rings in a classic game
+ * - RR-CANON-R171: Territory control (minimum share and more than all opponents together)
+ * - RR-CANON-R172: Last player standing (three full rounds, see below)
+ * - RR-CANON-R173: Global stalemate and its tie-break
+ * - RR-CANON-R174: Round without a real move (decided 29 December 2026, not implemented here)
  *
  * ═══════════════════════════════════════════════════════════════════════════
  * ARCHITECTURAL NOTE: LPS Tracking Separation
@@ -385,8 +385,10 @@ function getTerritoryVictoryMinimum(state: GameState): number {
  *
  * Responsibilities:
  * - Primary victories:
- *   - Ring-elimination (Section 13.1) via GameState.victoryThreshold.
- *   - Territory-control (Section 13.2) via GameState.territoryVictoryThreshold.
+ *   - Ring-elimination (Section 13.1) via GameState.victoryThreshold, in classic games only.
+ *     Standard games are won by points: see `pointsWinner` in multiplierScoring.ts.
+ *   - Territory-control (Section 13.2) via GameState.territoryVictoryMinimum and more
+ *     territory than all opponents together (RR-CANON-R062).
  * - Structural terminality on a bare board:
  *   - If any player still has a legal ring placement (respecting the
  *     no-dead-placement rule via hasAnyLegalMoveOrCaptureFromOnBoard),
@@ -411,7 +413,7 @@ export function evaluateVictory(state: GameState): VictoryResult {
   }
 
   // 1) Ring-elimination victory: a player reaches GameState.victoryThreshold
-  // (RR-CANON-R061). In 2-player games this equals the player's starting ring
+  // (RR-CANON-R061, classic games only). In 2-player games this equals the player's starting ring
   // supply; in 3–4 player games it scales with player count.
   const ringWinner = players.find((p) => p.eliminatedRings >= winningRingCount(state));
   if (ringWinner) {
@@ -676,7 +678,9 @@ export function checkLastPlayerStanding(state: GameState): VictoryResult | null 
     (p) => p.ringsInHand > 0 || playersWithStacks.has(p.playerNumber)
   );
 
-  // If only one player has rings remaining, they win
+  // Only one player controls a stack or has rings in hand. This helper is a
+  // material check. It is not RR-CANON-R172, which needs three full rounds
+  // (lpsTracking.ts), and the rules give no immediate win for it.
   if (playersWithRings.length === 1) {
     return {
       isGameOver: true,
@@ -739,7 +743,7 @@ export function checkScoreThreshold(state: GameState): VictoryResult | null {
 }
 
 /**
- * Calculate a player's current score.
+ * A player's eliminated rings. The points of a standard game are in multiplierScoring.ts.
  *
  * @param state Current game state
  * @param playerNumber Player to calculate score for

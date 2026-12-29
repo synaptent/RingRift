@@ -3150,9 +3150,8 @@ class GameEngine:
         non-capture movement, or overtaking capture available on their turn.
 
         Recovery actions are NOT counted as real actions for LPS purposes.
-        This creates strategic tension: rings in hand become a "survival budget" -
-        players can use recovery moves but must place at least one ring every 3
-        rounds to avoid LPS loss.
+        Only availability counts: a player who could place a ring has a real
+        action even if they choose a recovery move instead.
 
         Forced elimination and line/territory decision moves also do not count.
 
@@ -3512,8 +3511,9 @@ class GameEngine:
 
         Mirrors TS canProcessTerritoryRegion:
 
-        - Normal territory context (RR-CANON-R145): Player must have at least one
-          eligible cap target outside the region.
+        - Normal territory context (RR-CANON-R143, R145): Player must have at least
+          one eligible cap target outside the region, and in a standard game a second
+          stack that is left after paying.
         - Recovery context (RR-CANON-R114): Player must have at least one eligible
           buried-ring extraction target outside the region (stack need not be controlled).
         """

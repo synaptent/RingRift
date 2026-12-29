@@ -4,7 +4,7 @@
  * The LPS victory condition (R172) fires when exactly one player has any real
  * actions available for THREE CONSECUTIVE full rounds while all other players
  * with material are blocked. After the third round completes, the exclusive
- * player wins by LPS.
+ * player wins by LPS at the start of their next turn, if they can still act.
  *
  * Real actions are: ring placement, non-capture movement, and overtaking capture.
  * Non-real actions (do not count for LPS): recovery_slide, forced_elimination,
@@ -419,7 +419,7 @@ export function evaluateLpsVictory(options: LpsEvaluationOptions): LpsEvaluation
     return { isVictory: false, reason: 'candidate_departed' };
   }
 
-  // Must be the candidate's turn (start of the round after the 2 qualifying rounds)
+  // Must be the candidate's turn (start of the round after the 3 qualifying rounds)
   if (gameState.currentPlayer !== candidate) {
     return { isVictory: false, reason: 'not_candidate_turn' };
   }

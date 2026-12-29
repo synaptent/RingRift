@@ -126,8 +126,8 @@ class MoveType(str, Enum):
     CHOOSE_TERRITORY_OPTION = "choose_territory_option"
 
     # Recovery (RR-CANON-R110–R115)
-    # Temporarily eliminated players (no stacks, no rings in hand, has markers
-    # and buried rings) can perform recovery actions.
+    # Players without stacks, but with markers and buried rings, can perform
+    # recovery actions. Rings in hand do not prevent it.
     RECOVERY_SLIDE = "recovery_slide"
     # Skip recovery: player chooses to pass their turn without moving a marker
     # or extracting a buried ring. Per RR-CANON-R112 skip option.

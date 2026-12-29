@@ -197,7 +197,9 @@ const ctx: PlacementContext = {
   boardType: state.board.type,
   player: currentPlayer,
   ringsInHand: player.ringsInHand,
-  ringsPerPlayerCap: BOARD_CONFIGS[state.board.type].ringsPerPlayer,
+  // The game's own number first: BOARD_CONFIGS holds the classic one.
+  ringsPerPlayerCap:
+    state.rulesOptions?.ringsPerPlayer ?? BOARD_CONFIGS[state.board.type].ringsPerPlayer,
 };
 
 const result = validatePlacementOnBoard(state.board, targetPos, 1, ctx);
@@ -490,10 +492,7 @@ interface VictoryResult {
 }
 
 type VictoryReason =
-  | 'ring_elimination'
-  | 'territory_control'
-  | 'last_player_standing'
-  | 'game_completed';
+  'ring_elimination' | 'territory_control' | 'last_player_standing' | 'game_completed';
 ```
 
 **Usage Pattern:**
@@ -741,8 +740,8 @@ interface PendingDecision {
 > **Victory reasons:** The orchestrator's `VictoryState.reason` union is a superset of the
 > rules-level `VictoryResult.reason` from `VictoryAggregate.ts`—it adds host/transport reasons
 > such as `'stalemate_resolution'` and `'resignation'`. Rules semantics for ring-elimination
-> and territory-control victories, last-player-standing, and `game_completed` remain anchored
-> to `evaluateVictory(...)` in the shared engine; adapters may layer additional host-level
+> and territory-control victories and `game_completed` remain anchored to `evaluateVictory(...)`
+> in the shared engine, points to `multiplierScoring.ts` and last-player-standing to `lpsTracking.ts`; adapters may layer additional host-level
 > reasons without redefining rules.
 
 **FSM (Finite State Machine) Integration:**
@@ -871,7 +870,7 @@ Beneath the orchestrator, the domain aggregates and helper modules under `src/sh
 - [`PlacementAggregate`](../../src/shared/engine/aggregates/PlacementAggregate.ts) together with [`placementHelpers.ts`](../../src/shared/engine/placementHelpers.ts) for placement, multi-ring placement on empty cells, stacking rules, and the no-dead-placement rule.
 - [`LineAggregate`](../../src/shared/engine/aggregates/LineAggregate.ts) together with helpers such as [`lineDetection.ts`](../../src/shared/engine/lineDetection.ts) and [`lineDecisionHelpers.ts`](../../src/shared/engine/lineDecisionHelpers.ts) for line detection and line-reward decisions.
 - [`TerritoryAggregate`](../../src/shared/engine/aggregates/TerritoryAggregate.ts) together with helpers such as [`territoryDetection.ts`](../../src/shared/engine/territoryDetection.ts), [`territoryProcessing.ts`](../../src/shared/engine/territoryProcessing.ts), and [`territoryDecisionHelpers.ts`](../../src/shared/engine/territoryDecisionHelpers.ts) for Territory disconnection, Q23 self-elimination prerequisites, and explicit Territory decisions.
-- [`VictoryAggregate`](../../src/shared/engine/aggregates/VictoryAggregate.ts) for ring-elimination, territory-control, and last-player-standing victory semantics.
+- [`VictoryAggregate`](../../src/shared/engine/aggregates/VictoryAggregate.ts) for ring-elimination, territory-control and stalemate semantics, with [`multiplierScoring.ts`](../../src/shared/engine/multiplierScoring.ts) for points and [`lpsTracking.ts`](../../src/shared/engine/lpsTracking.ts) for last player standing.
 
 Hosts (backend and sandbox) must treat these aggregates and helpers as the **only authoritative implementation** of movement, capture, placement, line, Territory, and victory rules semantics. Production hosts must go through the orchestrator (`processTurn` / `processTurnAsync` together with `validateMove` / `getValidMoves` / `hasValidMoves`) via [`TurnEngineAdapter`](../../src/server/game/turn/TurnEngineAdapter.ts) or [`SandboxOrchestratorAdapter`](../../src/client/sandbox/SandboxOrchestratorAdapter.ts); direct calls into aggregates or helpers are reserved for tests, diagnostics, and tooling. For a design-level view of these aggregates see [`docs/architecture/DOMAIN_AGGREGATE_DESIGN.md`](DOMAIN_AGGREGATE_DESIGN.md), and for rule-ID → implementation mapping see [`docs/rules/RULES_IMPLEMENTATION_MAPPING.md`](../rules/RULES_IMPLEMENTATION_MAPPING.md). For consolidation and rollout details, see [`docs/architecture/SHARED_ENGINE_CONSOLIDATION_PLAN.md`](SHARED_ENGINE_CONSOLIDATION_PLAN.md) and [`docs/architecture/ORCHESTRATOR_ROLLOUT_PLAN.md`](ORCHESTRATOR_ROLLOUT_PLAN.md).
 
@@ -1541,11 +1540,11 @@ The following remain internal implementation details:
 
 ### 4.2 Future Extensions (Reserved)
 
-| Module                            | Purpose                              |
-| --------------------------------- | ------------------------------------ |
-| `lpsTracker.ts` (proposed)        | Last Player Standing state machine   |
-| `gameStateMachine.ts` (proposed)  | Unified game lifecycle state machine |
-| `chainCaptureLogic.ts` (proposed) | Chain capture state management       |
+| Module                           | Purpose                              |
+| -------------------------------- | ------------------------------------ |
+| `gameStateMachine.ts` (proposed) | Unified game lifecycle state machine |
+
+Last player standing (`lpsTracking.ts`) and chain captures (`chainCaptureTracking.ts`) already have their own modules.
 
 ### 4.3 New Modules (Implemented)
 

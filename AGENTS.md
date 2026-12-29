@@ -118,7 +118,7 @@ Canonically:
    - No silent transitions between phases.
    - Even “no action possible” must be recorded with `no_*_action` move types.
 2. **All players must traverse all phases** each turn:
-   - Even eliminated/blocked players record “no action” or forced‑elimination moves as appropriate.
+   - Blocked and temporarily eliminated players record “no action” or forced‑elimination moves as appropriate. Only a player without any ring left takes no turns (RR-CANON-R201).
 3. **Voluntary skip vs forced no‑op must be distinguished**:
    - Voluntary skips use `skip_*` move types.
    - Forced no‑ops (no legal actions) use `no_*_action` move types.

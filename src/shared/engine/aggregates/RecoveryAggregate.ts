@@ -17,8 +17,7 @@
  *   - Option 2 (collapse lineLength, overlength only): 0 (free)
  *   **Note:** Recovery moves use buried ring extraction, NOT stack cap elimination.
  *   This is intentionally cheaper than normal territory processing which requires
- *   an entire stack cap. Stack cap eligibility: mixed-colour (buried rings of
- *   other colours beneath) OR single-colour height > 1.
+ *   an entire stack cap.
  * - RR-CANON-R114: Cascade processing (territory regions after line collapse)
  *   **Note:** Recovery moves CAN cause territory disconnection. If a recovery slide
  *   (line or fallback) results in territory disconnection, the triggered territory
@@ -63,8 +62,8 @@ export type RecoveryOption = 1 | 2;
  * Recovery mode type - which success criterion was met (RR-CANON-R112).
  * - "line": Condition (a) - completes a line of at least lineLength markers
  * - "fallback": Condition (b) - no line available, any adjacent slide is permitted (including territory disconnection)
- * - "stack_strike": Experimental (v1) fallback-class recovery. When enabled via
- *   RINGRIFT_RECOVERY_STACK_STRIKE_V1=1 and no line-forming recovery exists,
+ * - "stack_strike": Fallback-class recovery (RR-CANON-R112). On by default;
+ *   RINGRIFT_RECOVERY_STACK_STRIKE_V1=0 turns it off. When no line-forming recovery exists,
  *   a player may slide a marker onto an adjacent stack to eliminate that stack's
  *   top ring; the marker is removed. Costs 1 buried ring extraction.
  */
