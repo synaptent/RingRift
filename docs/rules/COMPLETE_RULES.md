@@ -2289,7 +2289,7 @@ Despite these changes from the full version, we preserve:
 • Markers: Enough markers for each space. Each marker has faces for 3 colors + 3 collapsed color sides (if you like the physical version). A physical four-player game needs markers with a fourth color.
 • Initial Setup:
 
-1.  No rings on the board initially; each player has 18 in hand.
+1.  No rings on the board initially; each player has 24 in hand.
 2.  Decide turn order (A → B → C → A → … for 3 players).
 
 ### 16.5 Key Rules & Turn Flow (Simplified)
