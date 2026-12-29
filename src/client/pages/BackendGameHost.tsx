@@ -768,13 +768,16 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     submitMove({ type: 'skip_territory_processing', to: { x: 0, y: 0 } } as PartialMove);
   }, [submitMove]);
 
-  // Early-loading states
+  // A result can arrive without a board. A connected room ignores another
+  // join, but a failed reconnect can still recover the missing board.
+  const canRetryJoin =
+    !victoryState || (gameId === routeGameId && connectionStatus === 'disconnected');
   const problemPage = (title: string, text?: string) => (
     <Layout>
       <h1 className="text-3xl">{title}</h1>
       {text && <p className="mt-2 text-soft">{text}</p>}
       <div className="mt-5 flex flex-wrap gap-2">
-        {!isConnecting && routeGameId && !victoryState && (
+        {!isConnecting && routeGameId && canRetryJoin && (
           <Button type="button" onClick={connection.reconnect}>
             Retry
           </Button>
@@ -787,7 +790,10 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   );
 
   if (!gameState && victoryState && gameId === routeGameId) {
-    return problemPage(resultHeadline(victoryState), 'The final board is unavailable.');
+    return problemPage(
+      resultHeadline(victoryState),
+      isConnecting ? 'Reconnecting to the final board…' : 'The final board is unavailable.'
+    );
   }
   if (isConnecting && !gameState) return problemPage('Connecting to game…');
   if (error && !gameState) return problemPage('Unable to load game', error);

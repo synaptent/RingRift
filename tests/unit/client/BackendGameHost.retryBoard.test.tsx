@@ -329,6 +329,79 @@ it('shows a draw before the first board without offering an ineffective Retry', 
   expect(screen.getByTestId('board-view')).toBeInTheDocument();
 });
 
+it.each(['late reply', 'manual retry'])(
+  'recovers the missing final board after the room times out (%s)',
+  (recovery) => {
+    const game = createTestGameState({ numPlayers: 2, currentPlayer: 1 });
+    const gameId = game.id;
+    const timestamp = new Date().toISOString();
+    jest
+      .mocked(useAuth)
+      .mockReturnValue({ user: game.players[0] } as unknown as ReturnType<typeof useAuth>);
+    const { socket, join } = nextSocket();
+    render(
+      <MemoryRouter>
+        <GameProvider>
+          <BackendGameHost gameId={gameId} />
+        </GameProvider>
+      </MemoryRouter>
+    );
+    const retry = () => screen.queryByRole('button', { name: 'Retry' });
+    act(() => {
+      socket.emit('connect');
+      socket.emit('game_over', {
+        type: 'game_over',
+        data: { gameId, gameResult: { reason: 'draw' } },
+        timestamp,
+      });
+    });
+    expect(retry()).toBeNull();
+    act(() => {
+      socket.connected = false;
+      socket.emit('disconnect', 'transport close');
+      socket.io.emit('reconnect_attempt', 1);
+      socket.connected = true;
+      socket.emit('connect');
+      jest.advanceTimersByTime(9999);
+    });
+    expect(retry()).toBeNull();
+    act(() => {
+      jest.advanceTimersByTime(1);
+    });
+    expect(screen.getByRole('heading', { name: 'Draw' })).toBeVisible();
+    expect(join).toHaveBeenCalledTimes(2);
+    expect(retry()).toBeEnabled();
+
+    let current = socket;
+    if (recovery === 'manual retry') {
+      const replacement = nextSocket();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      current = replacement.socket;
+      act(() => {
+        current.emit('connect');
+      });
+      expect(replacement.join.mock.calls).toEqual([[{ gameId }]]);
+      expect(screen.getByText('Reconnecting to the final board…')).toBeVisible();
+      expect(retry()).toBeNull();
+      expect(screen.getByRole('heading', { name: 'Draw' })).toBeVisible();
+    }
+    act(() => {
+      current.emit('game_state', {
+        type: 'game_update',
+        data: {
+          gameId,
+          gameState: { ...game, gameStatus: 'completed', board: serializeBoardState(game.board) },
+        },
+        timestamp,
+      });
+    });
+    expect(screen.getByTestId('board-view')).toBeVisible();
+    expect(screen.getByRole('dialog')).toHaveTextContent('Draw');
+    expect(retry()).toBeNull();
+    expect(io).toHaveBeenCalledTimes(recovery === 'manual retry' ? 2 : 1);
+  }
+);
+
 it('keeps the visible board and enables Retry only after the returning room times out', () => {
   const { gameId, join, snapshot } = openReturningGame();
   expect(retryButton()).toBeDisabled();
