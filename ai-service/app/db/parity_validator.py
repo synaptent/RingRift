@@ -32,11 +32,9 @@ from pathlib import Path
 from typing import Any
 
 from app.db.game_replay import GameReplayDB, _compute_state_hash
-from app.db.replay_serialization import UnreadableMovesError
+from app.db.replay_serialization import UnreadableInitialStateError, UnreadableMovesError
 from app.game_engine import GameEngine
-from app.models import BoardType
-
-# NOTE: create_initial_state is imported lazily inside functions to avoid circular imports
+from app.models import BoardType, GameState
 from app.rules.serialization import serialize_game_state
 
 logger = logging.getLogger(__name__)
@@ -466,19 +464,7 @@ def _summarize_python_state(db: GameReplayDB, game_id: str, move_index: int) -> 
 
 def _summarize_python_initial_state(db: GameReplayDB, game_id: str) -> StateSummary:
     """Summarize the initial state BEFORE any moves are applied."""
-    state = db.get_initial_state(game_id)
-    if state is None:
-        # Lazy import to avoid circular dependency
-        from app.training.generate_data import create_initial_state
-
-        metadata = db.get_game_metadata(game_id)
-        if metadata is None:
-            raise RuntimeError(f"No initial_state and no metadata for {game_id}")
-        board_type_str = metadata.get("board_type", "square8")
-        num_players = metadata.get("num_players", 2)
-        board_type = _parse_board_type(board_type_str)
-        state = create_initial_state(board_type=board_type, num_players=num_players)
-
+    state = _get_python_initial_state_for_replay(db, game_id)
     return StateSummary(
         move_index=0,
         current_player=state.current_player,
@@ -492,27 +478,12 @@ def _summarize_python_initial_state(db: GameReplayDB, game_id: str) -> StateSumm
     )
 
 
-def _get_python_initial_state_for_replay(db: GameReplayDB, game_id: str):
-    """Return the initial GameState for replay, falling back deterministically.
-
-    This mirrors :func:`_summarize_python_initial_state` but returns the full
-    GameState so callers can perform a single-pass replay (O(n)) instead of
-    repeatedly invoking get_state_at_move (O(n^2)).
-    """
+def _get_python_initial_state_for_replay(db: GameReplayDB, game_id: str) -> GameState:
+    """Only the DB reader decides when an absent legacy opening may be synthesized."""
     state = db.get_initial_state(game_id)
-    if state is not None:
-        return state
-
-    # Lazy import to avoid circular dependency
-    from app.training.generate_data import create_initial_state
-
-    metadata = db.get_game_metadata(game_id)
-    if metadata is None:
-        raise RuntimeError(f"No initial_state and no metadata for {game_id}")
-    board_type_str = metadata.get("board_type", "square8")
-    num_players = metadata.get("num_players", 2)
-    board_type = _parse_board_type(board_type_str)
-    return create_initial_state(board_type=board_type, num_players=num_players)
+    if state is None:
+        raise UnreadableInitialStateError(f"Missing initial state for game {game_id}")
+    return state
 
 
 def _run_ts_replay(db_path: Path, game_id: str) -> tuple[int, dict[int, StateSummary]]:
@@ -607,19 +578,7 @@ def _get_python_state_for_ts_k(
 ):
     """Return the Python GameState corresponding to TS step k, or None if unavailable."""
     if ts_k <= 0:
-        state = db.get_initial_state(game_id)
-        if state is None:
-            # Lazy import to avoid circular dependency
-            from app.training.generate_data import create_initial_state
-
-            metadata = db.get_game_metadata(game_id)
-            if metadata is None:
-                raise RuntimeError(f"No initial_state and no metadata for {game_id}")
-            board_type_str = metadata.get("board_type", "square8")
-            num_players = metadata.get("num_players", 2)
-            board_type = _parse_board_type(board_type_str)
-            state = create_initial_state(board_type=board_type, num_players=num_players)
-        return state
+        return _get_python_initial_state_for_replay(db, game_id)
 
     py_index = ts_k - 1
     if py_index < 0 or py_index >= total_moves_py:
@@ -1148,7 +1107,8 @@ def validate_game_python_only(
 
     try:
         moves = db.get_moves(game_id)
-    except UnreadableMovesError as e:
+        state = _get_python_initial_state_for_replay(db, game_id)
+    except (UnreadableInitialStateError, UnreadableMovesError) as e:
         return PythonParityResult(
             game_id=game_id,
             passed=False,
@@ -1167,9 +1127,6 @@ def validate_game_python_only(
             total_moves=0,
             replay_time_ms=(time.time() - start_time) * 1000,
         )
-
-    # Get initial state
-    state = _get_python_initial_state_for_replay(db, game_id)
 
     # Replay all moves
     for i, move in enumerate(moves):
@@ -1648,7 +1605,8 @@ def validate_game_against_ts_hashes(
     # Get moves
     try:
         moves = db.get_moves(game_id)
-    except UnreadableMovesError as e:
+        state = _get_python_initial_state_for_replay(db, game_id)
+    except (UnreadableInitialStateError, UnreadableMovesError) as e:
         return TSHashParityResult(
             game_id=game_id,
             passed=False,
@@ -1664,9 +1622,6 @@ def validate_game_against_ts_hashes(
             total_ts_hashes=total_ts_hashes,
             error_message="No moves found for this game",
         )
-
-    # Get initial state
-    state = _get_python_initial_state_for_replay(db, game_id)
 
     # Check initial state (k=0)
     if 0 in ts_hashes:

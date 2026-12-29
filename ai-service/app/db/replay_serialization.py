@@ -26,7 +26,7 @@ def _serialize_state(state: GameState) -> str:
     return state.model_dump_json(by_alias=True)
 
 
-def _deserialize_state(json_str: str) -> GameState:
+def _deserialize_state(json_str: str | bytes) -> GameState:
     """Deserialize JSON string to GameState."""
     try:
         data = json.loads(json_str)
@@ -52,6 +52,10 @@ def _serialize_move(move: Move) -> str:
             move_type=move.type.value,
         )
     return move.model_dump_json(by_alias=True)
+
+
+class UnreadableInitialStateError(ValueError):
+    """An opening could not be decoded or built from legacy metadata."""
 
 
 class UnreadableMovesError(ValueError):
