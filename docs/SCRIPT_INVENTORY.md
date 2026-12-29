@@ -176,7 +176,6 @@ Operational note:
 | `ai-service/scripts/convert_hetzner_jsonl.py`                 | deployment | n   | 2025-12-25    |  142 |
 | `ai-service/scripts/convert_local_jsonl.py`                   | deployment | y   | 2026-01-12    |  167 |
 | `ai-service/scripts/coordinator_s3_backup.py`                 | deployment | y   | 2025-12-28    |  376 |
-| `ai-service/scripts/copy_missing_moves.py`                    | deployment | n   | 2025-12-29    |  105 |
 | `ai-service/scripts/cross_board_transfer.py`                  | deployment | y   | 2026-01-23    |  208 |
 | `ai-service/scripts/daemon_health_monitor.py`                 | deployment | y   | 2026-01-12    |  326 |
 | `ai-service/scripts/dashboard.py`                             | deployment | y   | 2025-12-26    |  433 |
@@ -252,7 +251,6 @@ Operational note:
 | `ai-service/scripts/monitor_cluster_10h.py`                   | deployment | y   | 2026-01-12    |  308 |
 | `ai-service/scripts/monitor_cluster_jobs.py`                  | deployment | n   | 2025-12-25    |  135 |
 | `ai-service/scripts/monitor_gpu_mcts_jobs.py`                 | deployment | y   | 2025-12-25    |  216 |
-| `ai-service/scripts/monitor_hex8_2p.py`                       | deployment | n   | 2025-12-26    |  127 |
 | `ai-service/scripts/monitor_p2p_cluster.py`                   | deployment | y   | 2026-01-24    |  216 |
 | `ai-service/scripts/monitor_p2p_stability.py`                 | deployment | y   | 2026-01-23    |  106 |
 | `ai-service/scripts/monitor_selfplay_jobs.py`                 | deployment | y   | 2025-12-28    |  282 |
@@ -279,7 +277,6 @@ Operational note:
 | `ai-service/scripts/recover_tailscale_nodes.py`               | deployment | y   | 2025-12-29    |  382 |
 | `ai-service/scripts/refresh_stale_elo.py`                     | deployment | y   | 2026-01-11    |  249 |
 | `ai-service/scripts/register_node.py`                         | deployment | y   | 2025-12-26    |  238 |
-| `ai-service/scripts/remote_watchdog.py`                       | deployment | n   | 2025-12-26    |  185 |
 | `ai-service/scripts/resource_aware_router.py`                 | deployment | y   | 2025-12-24    |  752 |
 | `ai-service/scripts/restart_all_p2p.py`                       | deployment | y   | 2026-01-20    |  677 |
 | `ai-service/scripts/restart_p2p_cluster.py`                   | deployment | y   | 2026-01-27    |  402 |
@@ -387,7 +384,6 @@ Operational note:
 | `ai-service/scripts/cleanup_useless_replay_dbs.py`            | monitoring | y   | 2025-12-20    |  291 |
 | `ai-service/scripts/compare_at_move.py`                       | monitoring | y   | 2025-12-22    |  135 |
 | `ai-service/scripts/convert_selfplay_to_state_pool.py`        | monitoring | y   | 2025-12-20    |  230 |
-| `ai-service/scripts/cpu_capture_check.py`                     | monitoring | n   | 2025-12-22    |  134 |
 | `ai-service/scripts/data_quality_monitor.py`                  | monitoring | y   | 2025-12-20    |  739 |
 | `ai-service/scripts/db_health_check.py`                       | monitoring | y   | 2025-12-20    |  348 |
 | `ai-service/scripts/debug_rng_tiebreak.py`                    | monitoring | n   | 2025-12-29    |   95 |
@@ -440,7 +436,6 @@ Operational note:
 | `ai-service/scripts/run_parity_healthcheck.py`                | monitoring | y   | 2025-12-21    |  437 |
 | `ai-service/scripts/run_profile_tournament.py`                | monitoring | y   | 2026-01-12    |  407 |
 | `ai-service/scripts/run_self_play_soak.py`                    | monitoring | y   | 2026-01-01    | 3870 |
-| `ai-service/scripts/run_simple_soft_targets.py`               | monitoring | n   | 2025-12-24    |  159 |
 | `ai-service/scripts/run_weight_sensitivity_test.py`           | monitoring | y   | 2026-01-01    |  495 |
 | `ai-service/scripts/show_all_moves_29256.py`                  | monitoring | n   | 2025-12-26    |   20 |
 | `ai-service/scripts/show_moves.py`                            | monitoring | y   | 2025-12-22    |   52 |
@@ -474,7 +469,6 @@ Operational note:
 | `ai-service/scripts/analyze_recovery_across_games.py`         | training   | y   | 2026-01-12    |  513 |
 | `ai-service/scripts/analyze_recovery_eligibility.py`          | training   | n   | 2025-12-20    |  249 |
 | `ai-service/scripts/analyze_recovery_opportunities.py`        | training   | y   | 2026-01-12    |  440 |
-| `ai-service/scripts/analyze_smoke_test.py`                    | training   | n   | 2025-12-24    |   69 |
 | `ai-service/scripts/analyze_surprise_from_npz.py`             | training   | y   | 2025-12-26    |  299 |
 | `ai-service/scripts/analyze_surprise_metric.py`               | training   | y   | 2025-12-26    |  347 |
 | `ai-service/scripts/analyze_training_run.py`                  | training   | y   | 2025-12-24    |  432 |
@@ -495,7 +489,6 @@ Operational note:
 | `ai-service/scripts/benchmark_search_algorithms.py`           | training   | y   | 2026-01-21    |  620 |
 | `ai-service/scripts/benchmark_search_board_large_board.py`    | training   | n   | 2025-12-20    |  257 |
 | `ai-service/scripts/build_canonical_dataset.py`               | training   | y   | 2025-12-20    |  237 |
-| `ai-service/scripts/check_board_after_13.py`                  | training   | n   | 2025-12-20    |  130 |
 | `ai-service/scripts/check_canonical_phase_history.py`         | training   | y   | 2025-12-20    |   78 |
 | `ai-service/scripts/check_database_integrity.py`              | training   | y   | 2026-01-12    |  374 |
 | `ai-service/scripts/check_production_candidates.py`           | training   | y   | 2025-12-21    |  155 |
@@ -505,7 +498,6 @@ Operational note:
 | `ai-service/scripts/cleanup_games_without_moves.py`           | training   | y   | 2025-12-28    |  405 |
 | `ai-service/scripts/cleanup_models.py`                        | training   | y   | 2026-02-17    |  348 |
 | `ai-service/scripts/compare_architectures.py`                 | training   | y   | 2025-12-30    |  728 |
-| `ai-service/scripts/compare_gpu_cpu_states.py`                | training   | n   | 2025-12-20    |  143 |
 | `ai-service/scripts/compare_models_elo.py`                    | training   | y   | 2025-12-26    |  659 |
 | `ai-service/scripts/compare_nnue_models.py`                   | training   | y   | 2026-01-12    |  338 |
 | `ai-service/scripts/compare_soft_hard_policy.py`              | training   | y   | 2025-12-24    |  192 |
@@ -630,8 +622,6 @@ Operational note:
 | `ai-service/scripts/run_parity_validation.py`                 | training   | y   | 2026-01-12    |  279 |
 | `ai-service/scripts/run_persona_tournament.py`                | training   | y   | 2025-12-26    |  519 |
 | `ai-service/scripts/run_policy_selfplay.py`                   | training   | y   | 2025-12-29    |  155 |
-| `ai-service/scripts/run_soft_fast.py`                         | training   | n   | 2025-12-24    |   68 |
-| `ai-service/scripts/run_soft_targets_gpu.py`                  | training   | n   | 2025-12-24    |   97 |
 | `ai-service/scripts/run_strength_regression_gate.py`          | training   | y   | 2026-01-01    |  631 |
 | `ai-service/scripts/run_tier_evaluation.py`                   | training   | y   | 2025-12-20    |  168 |
 | `ai-service/scripts/run_tier_gate.py`                         | training   | y   | 2025-12-26    |  553 |
@@ -672,7 +662,6 @@ Operational note:
 | `ai-service/scripts/verify_freshness_check.py`                | training   | n   | 2025-12-26    |  215 |
 | `ai-service/scripts/verify_position_mismatch.py`              | training   | n   | 2025-12-20    |  100 |
 | `ai-service/scripts/archive_processed_jsonl.py`               | utility    | y   | 2025-12-20    |  237 |
-| `ai-service/scripts/check_gpu_before_51.py`                   | utility    | n   | 2025-12-20    |   74 |
 | `ai-service/scripts/check_layer_violations.py`                | utility    | n   | 2025-12-27    |   53 |
 | `ai-service/scripts/cleanup_victory_types.py`                 | utility    | y   | 2026-12-24    |  110 |
 | `ai-service/scripts/convert_single.py`                        | utility    | n   | 2025-12-26    |  105 |
