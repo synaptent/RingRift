@@ -42,8 +42,9 @@ export function applyRecordedDeparture(state: GameState, move: Move): GameState 
   }
   // Changing the set of seats interrupts any R172 observation. The partial
   // turn supplies neither an exclusive round nor an obligation to pay.
+  const { realMoves: _countedAfresh, ...kept } = state;
   const next: GameState = {
-    ...state,
+    ...kept,
     ...(!playOn && { turnEvidence: [] }),
     mustMoveFromStackKey: undefined,
     pendingLineRewardElimination: false,

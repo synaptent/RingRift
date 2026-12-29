@@ -24,11 +24,16 @@ _LAND_TARGETS: dict[BoardType, tuple[int, int]] = {BoardType.SQUARE8: (30, 27)}
 
 
 def rules_for_new_game(
-    board_type: BoardType, num_players: int, rules: str = "standard", land_target: bool = False
+    board_type: BoardType,
+    num_players: int,
+    rules: str = "standard",
+    land_target: bool = False,
+    real_moves: bool = False,
 ) -> dict[str, bool | int | str]:
     """The ``rulesOptions`` of a new game, as the TypeScript ``rulesForNewGame`` writes them.
 
     ``land_target``: with three or four players, the rules decided on 29 December 2026 (RR-CANON-R064, R147).
+    ``real_moves``: rounds counted by the real moves players made (RR-CANON-R174).
     """
     if rules not in RULES_CHOICES:
         raise ValueError(f"rules must be one of {', '.join(RULES_CHOICES)}, got {rules!r}")
@@ -46,4 +51,6 @@ def rules_for_new_game(
         options["territoryClaim"] = "keep-a-stack"
     if land:
         options["territoryRules"] = "land-target"
+    if real_moves:
+        options["realMoves"] = "played"
     return options

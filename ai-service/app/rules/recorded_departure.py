@@ -63,6 +63,7 @@ def apply_recorded_departure(state: GameState, move: Move) -> GameState:
     updated.pending_line_reward_elimination = False
     updated.must_move_from_stack_key = None
     updated.chain_capture_state = None
+    updated.real_moves = None  # counted afresh, like R172's rounds
     if len(state.players) == 2:
         remaining = [p.player_number for p in state.players if p.player_number != who]
     else:

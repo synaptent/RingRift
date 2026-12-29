@@ -15,6 +15,7 @@ from app.models import GamePhase, GameState, GameStatus, Move, MoveType
 
 from .interfaces import Mutator, RulesEngine, Validator
 from .multiplier_scoring import score_move
+from .real_moves import count_real_moves
 from .mutators.capture import CaptureMutator
 from .mutators.line import LineMutator
 from .mutators.movement import MovementMutator
@@ -559,6 +560,7 @@ class DefaultRulesEngine(RulesEngine):
 
         GameEngine._check_victory(new_state)
         score_move(state, move, new_state)
+        count_real_moves(state, move, new_state)
 
         return new_state
 

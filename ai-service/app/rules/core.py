@@ -603,6 +603,9 @@ def legacy_game_fingerprint(state: GameState) -> str:
     if scoring and state.turn_points:
         points = ",".join(map(str, state.turn_points.points))
         meta += f":{scoring}:{points}:{state.turn_points.rings_at_turn_start}"
+    count = getattr(state, "real_moves", None)
+    if count:
+        meta += f":real:{','.join(map(str, count.idle))}:{count.solo}:{count.solo_turns}:{count.turn or ''}"
 
     return "#".join(
         [

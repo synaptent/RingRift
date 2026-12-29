@@ -80,6 +80,7 @@ def noncanonical_rules_options(rules_options: object, board_type: BoardType | st
         "scoring": None,
         "territoryClaim": None,
         "territoryRules": None,
+        "realMoves": None,
     }
     return [
         (name, rules_options[name], value)

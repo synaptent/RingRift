@@ -13,12 +13,12 @@ CLAR-001 to CLAR-003 are **resolved**; CLAR-004 is decided but not yet built. RR
 
 ## 1. CLAR Items Overview
 
-| ID       | Type                                           | Status                   | Priority | Short description                                                                                                                                                                     |
-| :------- | :--------------------------------------------- | :----------------------- | :------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| CLAR-001 | Ambiguity / underspecification                 | Resolved                 | Low      | RR-CANON-R090 references non-existent RR-CANON-R093 in movement availability text.                                                                                                    |
-| CLAR-002 | Cross-document contradiction / design decision | Resolved                 | High     | Last-player-standing victory (RR-CANON-R172) is specified in rules texts and now implemented: three rounds, a real action available, declared at the start of the winner’s next turn. |
-| CLAR-003 | Ambiguity / underspecification                 | Resolved                 | Medium   | Per-player ring cap semantics with captured rings (RR-CANON-R020, R080–R082) settled: only own-colour rings count.                                                                    |
-| CLAR-004 | Design decision                                | Decided, not implemented | Medium   | A single ring placed and lost on a marker is not a real move; it counts toward ending the game only if the player had no real move (RR-CANON-R174).                                   |
+| ID       | Type                                           | Status                  | Priority | Short description                                                                                                                                                                     |
+| :------- | :--------------------------------------------- | :---------------------- | :------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| CLAR-001 | Ambiguity / underspecification                 | Resolved                | Low      | RR-CANON-R090 references non-existent RR-CANON-R093 in movement availability text.                                                                                                    |
+| CLAR-002 | Cross-document contradiction / design decision | Resolved                | High     | Last-player-standing victory (RR-CANON-R172) is specified in rules texts and now implemented: three rounds, a real action available, declared at the start of the winner’s next turn. |
+| CLAR-003 | Ambiguity / underspecification                 | Resolved                | Medium   | Per-player ring cap semantics with captured rings (RR-CANON-R020, R080–R082) settled: only own-colour rings count.                                                                    |
+| CLAR-004 | Design decision                                | Decided, off by default | Medium   | A single ring placed and lost on a marker is not a real move; it counts toward ending the game only if the player had no real move (RR-CANON-R174).                                   |
 
 ## 2. Detailed Clarifications
 
@@ -163,9 +163,9 @@ The implementation at the time adopted a conservative approximation: it treats t
 
 - **ID:** CLAR-004
 - **Type:** Design decision
-- **Status:** Decided by the project owner on 29 December 2026, not implemented
+- **Status:** Decided by the project owner on 29 December 2026; in the engines as an option, `rulesOptions.realMoves: 'played'`, off by default
 - **Resolution:** A turn that only places one ring and loses it on a marker is legal and scores, but is not a real move. A full round without a real move ends the game by the ladder of RR-CANON-R173. The lost ring counts toward that ending only if the player had no real move; if there was one, the count starts again. Last-player-standing counts real moves that are played.
-- **Until it is implemented:** RR-CANON-R172 and R173 apply unchanged.
+- **Without the option:** RR-CANON-R172 and R173 apply unchanged.
 
 ---
 

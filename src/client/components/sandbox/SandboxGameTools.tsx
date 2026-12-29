@@ -11,6 +11,7 @@ import { Button } from '../ui/Button';
 import { GameSyncService } from '../../services/GameSyncService';
 import { getReplayService } from '../../services/ReplayService';
 import { usesLandTarget } from '../../../shared/engine/core';
+import { countsRealMoves } from '../../../shared/engine/realMoves';
 import { hasJoinedEdges } from '../../../shared/engine/standardRules';
 import type { MoveNotationOptions } from '../../../shared/engine/notation';
 import type { GameState } from '../../../shared/types/game';
@@ -355,6 +356,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
           ringGoal={ringGoal}
           territoryGoal={territoryGoal}
           territoryAlone={!!gameState && usesLandTarget(gameState)}
+          realMovesOnly={!!gameState && countsRealMoves(gameState)}
           pointsGoal={pointsGoal}
         />
       </MoreSection>

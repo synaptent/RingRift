@@ -20,6 +20,7 @@ function describeEnd(
     hands?: number[];
     lpsRoundsRequired?: number;
     rulesOptions?: GameState['rulesOptions'];
+    realMoves?: GameState['realMoves'];
   } = {}
 ) {
   const { names = ['You', 'Computer'], rings = [4, 2], land = [3, 1] } = options;
@@ -29,6 +30,7 @@ function describeEnd(
     victoryThreshold: 18,
     territoryVictoryMinimum: 33,
     rulesOptions: options.rulesOptions,
+    realMoves: options.realMoves,
     turnPoints: options.points && { points: options.points, ringsAtTurnStart: 0 },
     players: seats.map((_, i) => player(i + 1, options.hands?.[i])),
     board: {
@@ -88,6 +90,27 @@ describe('describeGameResult', () => {
         decidedBy: null,
       });
     }
+  });
+
+  it('explains the endings that count real moves', () => {
+    const end = {
+      rulesOptions: { scoring: 'multiplier', pointsTarget: 48, realMoves: 'played' } as const,
+      points: [7, 9],
+      hands: [1, 1],
+    };
+    const quiet = { ...end, realMoves: { idle: [1, 2], solo: 0, soloTurns: 0 } };
+    expect(describeEnd('territory_control', { ...quiet, land: [12, 9] })).toMatchObject({
+      reason:
+        'Nobody made a real move for a full round, so the most territory wins. You claimed 12 spaces.',
+      decidedBy: 'territory',
+    });
+    expect(describeEnd('ring_elimination', { ...quiet, land: [9, 9] }).reason).toMatch(
+      /^Nobody made a real move for a full round and territory was level/
+    );
+    const alone = { ...end, realMoves: { idle: [2], solo: 1, soloTurns: 3 } };
+    expect(describeEnd('last_player_standing', { ...alone, lpsRoundsRequired: 3 }).reason).toBe(
+      'For 3 full rounds, only you made real moves.'
+    );
   });
 
   it('gives the score and the target for a win on rings', () => {
