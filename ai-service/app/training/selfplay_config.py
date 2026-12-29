@@ -23,6 +23,7 @@ from typing import Any
 
 from app.config.thresholds import DISK_PRODUCTION_HALT_PERCENT, DISK_SYNC_TARGET_PERCENT
 from app.models import BoardType
+from app.rules.standard_rules import RULES_CHOICES, RULES_HELP
 from app.utils.canonical_naming import normalize_board_type as _canonical_normalize
 from app.utils.parallel_defaults import get_default_workers, get_parallel_games_default
 
@@ -297,6 +298,7 @@ class SelfplayConfig:
     shadow_threshold: float = 0.001
 
     # Game rules customization
+    rules: str = "classic"  # Or "standard" / "sudden-death", see app/rules/standard_rules.py
     lps_victory_rounds: int = 3
     min_game_length: int = 0
     random_opening_moves: int = 0
@@ -323,6 +325,7 @@ class SelfplayConfig:
     # Mixed opponent diversity (December 2025)
     mixed_opponents: bool = False  # Enable mixed opponent training
     opponent_mix: dict[str, float] | None = None  # Custom opponent mix distribution
+    earlier_networks: list[str] | None = None  # Earlier networks that play as opponents (mixed mode)
 
     # Per-player AI configuration (December 2025)
     # Enables heterogeneous opponents where each player uses a different AI type
@@ -341,6 +344,8 @@ class SelfplayConfig:
         # Validate core game & sampling parameters
         if self.num_players not in (2, 3, 4):
             raise ValueError(f"num_players must be 2, 3, or 4, got {self.num_players}")
+        if self.rules not in RULES_CHOICES:
+            raise ValueError(f"rules must be one of {', '.join(RULES_CHOICES)}, got {self.rules!r}")
         if (
             not isinstance(self.temperature, (int, float))
             or isinstance(self.temperature, bool)
@@ -369,13 +374,12 @@ class SelfplayConfig:
         if isinstance(self.output_format, str) and not isinstance(self.output_format, OutputFormat):
             self.output_format = OutputFormat(self.output_format.strip().lower())
 
-        # Set default output directory based on board type
+        # Default files. Games with other rules don't go into those of the classic games.
+        name = self.config_key if self.rules == "classic" else f"{self.config_key}_{self.rules}"
         if self.output_dir is None:
-            self.output_dir = f"data/selfplay/{self.config_key}"
-
-        # Set default database path
+            self.output_dir = f"data/selfplay/{name}"
         if self.record_db is None and self.output_format == OutputFormat.DB:
-            self.record_db = f"data/games/{self.config_key}.db"
+            self.record_db = f"data/games/{name}.db"
 
     @staticmethod
     def _normalize_board_type(board_type: str) -> str:
@@ -915,7 +919,20 @@ def parse_selfplay_args(
         Configured SelfplayConfig instance
     """
     parser = create_argument_parser(description)
+    # Not in the shared parser: its other users play the classic rules only and would ignore these
+    parser.add_argument("--rules", choices=RULES_CHOICES, default="classic", help=RULES_HELP)
+    parser.add_argument(
+        "--earlier-networks",
+        nargs="+",
+        default=None,
+        metavar="NETWORK",
+        help="Earlier networks that play as opponents: files, or names in models/. They get a quarter "
+             "of the games, or the share of 'earlier_network' in --opponent-mix. "
+             "Only used with --mixed-opponents.",
+    )
     parsed = parser.parse_args(args)
+    if parsed.earlier_networks and not parsed.mixed_opponents:
+        parser.error("--earlier-networks needs --mixed-opponents")
 
     # Extract board_type before config construction (needed for _get_batch_size)
     board_type = parsed.board
@@ -981,6 +998,7 @@ def parse_selfplay_args(
         shadow_validation=getattr(parsed, "shadow_validation", False),
         shadow_sample_rate=getattr(parsed, "shadow_sample_rate", 0.05),
         # Game rules customization
+        rules=parsed.rules,
         lps_victory_rounds=getattr(parsed, "lps_victory_rounds", 3),
         min_game_length=getattr(parsed, "min_game_length", 0),
         random_opening_moves=getattr(parsed, "random_opening_moves", 0),
@@ -999,6 +1017,7 @@ def parse_selfplay_args(
         # Override engine mode to MIXED
         config.engine_mode = EngineMode.MIXED
         config.mixed_opponents = True
+        config.earlier_networks = parsed.earlier_networks
 
         # Parse custom opponent mix if provided
         opponent_mix_str = getattr(parsed, "opponent_mix", None)

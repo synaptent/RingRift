@@ -11,8 +11,11 @@ All search algorithms support 2-4 players as of December 2025:
 - BRS opponents - Best Reply Search (fast approximation)
 - PolicyOnly opponents - Direct neural network policy sampling
 - Descent opponents - Gradient-based move selection
+- Earlier networks - Files named in config.earlier_networks, chosen by PFSP
 
-Default mix (unified for all player counts):
+The network whose policy is recorded sits in another seat each game.
+
+Default mix (another one for square8 and for 3 players):
   random(10%), heuristic(15%), mcts(20%), minimax(15%),
   maxn(10%), brs(10%), policy_only(10%), descent(10%)
 
@@ -41,6 +44,7 @@ import math
 import random
 import time
 import uuid
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..ai.inference_evidence import observe_search, record_fallback
@@ -158,7 +162,11 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
         "brs": (2, 4),         # 2-4 players (best-reply)
         "policy_only": (2, 4), # All player counts
         "descent": (2, 4),     # All player counts
+        "earlier_network": (2, 4),  # One of config.earlier_networks, chosen by PFSP
     }
+
+    # Share of the games against earlier networks, if the mix doesn't give them one
+    EARLIER_NETWORK_SHARE = 0.25
 
     def __init__(self, config: SelfplayConfig, opponent_mix: dict[str, float] | None = None):
         """Initialize mixed opponent selfplay.
@@ -166,7 +174,7 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
         Args:
             config: Selfplay configuration
             opponent_mix: Dict mapping opponent type to probability.
-                         If None, uses player-count-appropriate defaults.
+                         If None, uses config.opponent_mix, or else player-count-appropriate defaults.
         """
         # Set engine mode to MIXED for metadata tracking
         config.engine_mode = EngineMode.MIXED
@@ -180,9 +188,18 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
         # Square8 uses reduced heuristic (30% vs 50%) due to stronger heuristic AI
         # Jan 27, 2026: 3-player games use OPPONENT_MIX_3P to break RPS dynamics
         if opponent_mix is None:
+            opponent_mix = config.opponent_mix
+        if opponent_mix is None:
             opponent_mix = self.get_opponent_mix_for_board(
                 config.board_type, config.num_players
             )
+        if config.earlier_networks and "earlier_network" not in opponent_mix:
+            share = self.EARLIER_NETWORK_SHARE
+            total = sum(opponent_mix.values())
+            opponent_mix = {k: v * (1 - share) for k, v in opponent_mix.items()}
+            opponent_mix["earlier_network"] = share * total
+        elif opponent_mix.get("earlier_network") and not config.earlier_networks:
+            raise ValueError("The opponent mix has 'earlier_network', but no earlier networks are named")
 
         # Validate & filter out opponents incompatible with this player count
         self.opponent_mix = self._filter_compatible_opponents(opponent_mix, config.num_players)
@@ -210,7 +227,9 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
         self._opponent_counts = dict.fromkeys(self.opponent_mix, 0)
 
         # AI engines - initialized in setup()
-        self._player1_mcts = None  # Jan 14, 2026: Always use MCTS for player 1 move_probs
+        self._network_mcts = None  # The player whose policy is recorded, in another seat each game
+        self._earlier_players: dict[str, Any] = {}  # Earlier networks by name
+        self._earlier_player = None  # The one that plays in this game
         self._random_ai = None
         self._heuristic_ais = {}
         self._mcts_ai = None
@@ -279,7 +298,7 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
             raise
 
     def _load_players(self) -> None:
-        """Load player 1 and every opponent of the mix, or raise."""
+        """Load the network player and every opponent of the mix, or raise."""
         from ..ai.factory import AIFactory, create_mcts
         from ..ai.gumbel_common import GUMBEL_BUDGET_QUALITY, GUMBEL_BUDGET_STANDARD
         from ..ai.harness import HarnessType
@@ -301,23 +320,42 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
             "auto" if getattr(self.config, "use_gpu", True) else "cpu"
         )
 
-        # Jan 14, 2026: CRITICAL FIX - Always initialize MCTS for player 1
-        # This ensures we capture move_probs (policy targets) for ALL games, not just
-        # the 15% that use MCTS opponents. Player 1 uses Gumbel MCTS to generate
-        # high-quality policy targets, while opponents use the mixed strategy.
+        # One player of every game is the network with Gumbel MCTS. This captures move_probs
+        # (policy targets) in ALL games, not just in those with MCTS opponents.
         # This matches AlphaZero training where MCTS is always used for policy generation.
         budget = self.config.simulation_budget or GUMBEL_BUDGET_QUALITY
-        self._player1_mcts = create_mcts(
+        self._network_mcts = create_mcts(
             board_type=board_type.value,
             num_players=self.config.num_players,
-            player_number=1,  # Critical: player 1's perspective
+            player_number=1,  # run_game() sets the seat
             mode="standard",
             simulation_budget=budget,
             device=device,
             nn_model_id=named_network,
         )
-        self._require_network("player 1 (mcts)", self._player1_mcts, board_type)
-        logger.info(f"  Initialized Player 1 MCTS (budget={budget}) for move_probs generation")
+        self._require_network("the network player (mcts)", self._network_mcts, board_type)
+        logger.info(f"  Initialized the network player's MCTS (budget={budget}) for move_probs generation")
+
+        # Earlier networks play with the same search. From here on PFSP may choose them.
+        for named in self.config.earlier_networks or ():
+            path = self._find_network(named)
+            name = Path(path).stem
+            if name in self._earlier_players:
+                raise RuntimeError(f"Two earlier networks are called {name}, so no games are played")
+            player = create_mcts(
+                board_type=board_type.value,
+                num_players=self.config.num_players,
+                mode="standard",
+                simulation_budget=budget,
+                device=device,
+                nn_model_id=path,
+            )
+            self._require_network(f"the earlier network {name}", player, board_type)
+            self._earlier_players[name] = player
+            self._loaded_opponents.add(name)
+            config_key = f"{self.config.board_type}_{self.config.num_players}p"
+            if self._pfsp_selector and name not in self._pfsp_selector.get_available_opponents(config_key):
+                self._pfsp_selector.register_model(name, config_key)
 
         # Initialize random AI (if needed)
         if self.opponent_mix.get("random", 0) > 0:
@@ -427,7 +465,7 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
             harness = create_harness(
                 harness_type, board_type=board_type, num_players=self.config.num_players, **options
             )
-            # Player 1 is always the MCTS player, so the first opponent is player 2
+            # evaluate() is told the seat at every move
             harness._underlying_ai = harness._create_underlying_ai(2)
         except Exception as e:
             raise RuntimeError(f"Opponent {name} can't be loaded, so no games are played: {e}") from e
@@ -461,6 +499,20 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
                 )
         raise RuntimeError(f"{name} can't play as itself, so no games are played: {reason}")
 
+    @staticmethod
+    def _find_network(named: str) -> str:
+        """The path of a network named in the config: a file, or a name in models/."""
+        model_dir = Path(__file__).parent.parent.parent / "models"
+        file = Path(named if named.endswith(".pth") else f"{named}.pth").expanduser()
+        for path in (Path.cwd() / file, model_dir.parent / file, model_dir / file):
+            if path.is_file():
+                return str(path)
+        raise RuntimeError(f"The network {named} can't be found, so no games are played")
+
+    def _choose_earlier_network(self) -> str:
+        """The earlier network for the next game: by PFSP, or by lot if that is switched off."""
+        return self._get_pfsp_context()[1] or self._rng.choice(list(self._earlier_players))
+
     def _get_model_path(self) -> str | None:
         """Get the model path for neural network-based opponents.
 
@@ -470,17 +522,9 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
         Raises:
             RuntimeError: The config names a network (nn_model_id) that isn't there.
         """
-        from pathlib import Path
-
+        if self.config.nn_model_id:
+            return self._find_network(self.config.nn_model_id)
         model_dir = Path(__file__).parent.parent.parent / "models"
-
-        # A network named in the config: a file, or a name in models/
-        if named := self.config.nn_model_id:
-            file = Path(named if named.endswith(".pth") else f"{named}.pth").expanduser()
-            for path in (Path.cwd() / file, model_dir.parent / file, model_dir / file):
-                if path.is_file():
-                    return str(path)
-            raise RuntimeError(f"The network {named} can't be found, so no games are played")
 
         # Try to find canonical model for this config
         config_key = f"{self.config.board_type}_{self.config.num_players}p"
@@ -523,8 +567,6 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
             GameResult with game metadata including opponent type
         """
         from ..models import BoardType, GameStatus
-        from ..rules.core import host_move_cap
-        from ..training.initial_state import create_initial_state
 
         start_time = time.time()
         game_id = str(uuid.uuid4())
@@ -532,11 +574,18 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
         # Select opponent type for this game
         opponent_type = self.select_opponent_for_game()
 
-        # PFSP opponent selection (Phase 7 - December 2025)
-        current_model, pfsp_opponent = self._get_pfsp_context()
+        # The other opponents aren't networks that PFSP could choose
+        earlier_network = None
+        if opponent_type == "earlier_network":
+            earlier_network = self._choose_earlier_network()
+            self._earlier_player = self._earlier_players[earlier_network]
 
-        board_type = BoardType(self.config.board_type)
-        initial_state = create_initial_state(board_type, self.config.num_players)
+        # The network starts in another seat each game, so that it learns from all of them
+        network_seat = game_idx % self.config.num_players + 1
+        if self._network_mcts is not None:
+            self._network_mcts.player_number = network_seat
+
+        initial_state, max_moves = self._new_game(BoardType(self.config.board_type))
         state = initial_state
         moves = []
         move_objects = []
@@ -544,23 +593,16 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
         move_origins = []  # How each move was chosen
         opponent_fallbacks = 0
 
-        max_moves = host_move_cap(
-            self.config.max_moves,
-            board_type,
-            self.config.num_players,
-            allow_early_cutoff=self.config.allow_early_cutoff,
-        )
-
         while state.game_status != GameStatus.COMPLETED and len(moves) < max_moves:
             current_player = state.current_player
+            is_opponent = current_player != network_seat
 
-            # Jan 14, 2026: CRITICAL FIX - Player 1 always uses MCTS for move_probs
-            # This ensures we capture high-quality policy targets for training.
-            # Opponents (players 2+) use the mixed strategy for diverse training signal.
+            # The network always uses MCTS, whose move_probs are the policy targets for training.
+            # The other players use the mixed strategy for diverse training signal.
             move_probs = None
             with observe_search() as evidence:
-                if current_player == 1:
-                    move, move_probs = self._get_player1_move(state)
+                if not is_opponent:
+                    move, move_probs = self._get_network_move(state)
                 else:
                     move = self._get_move_for_opponent(opponent_type, state, current_player)
 
@@ -571,12 +613,12 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
                 # Another player stood in, or the search or its network failed
                 origin = "fallback"
                 move_probs = None  # Not what the network's search would teach
-                opponent_fallbacks += current_player != 1
+                opponent_fallbacks += is_opponent
             elif evidence.no_search == "only move":
                 origin = "forced"
-            elif evidence.no_search == "random move" or (current_player != 1 and opponent_type == "random"):
+            elif evidence.no_search == "random move" or (is_opponent and opponent_type == "random"):
                 origin = "random"
-            elif current_player != 1 and opponent_type == "policy_only":
+            elif is_opponent and opponent_type == "policy_only":
                 origin = "drawn"  # By lot, with the network's probabilities
             else:
                 origin = "search"
@@ -597,12 +639,11 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
                 f"{opponent_fallbacks} of them for the opponent {opponent_type}"
             )
 
-        # Record PFSP result (RingRift players are 1-indexed; current model is Player 1).
-        # With fallbacks, the result isn't one between these two.
-        if pfsp_opponent is not None and not fallbacks:
-            current_model_won = winner == 1
+        # Record PFSP result. With fallbacks, the result isn't one between these two.
+        if earlier_network is not None and not fallbacks:
+            current_model, _ = self._get_pfsp_context()
             is_draw = winner is None or winner <= 0
-            self.record_pfsp_result(current_model, pfsp_opponent, current_model_won, is_draw)
+            self.record_pfsp_result(current_model, earlier_network, winner == network_seat, is_draw)
 
         return GameResult(
             game_id=game_id,
@@ -619,7 +660,8 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
                 "board_type": self.config.board_type,
                 "num_players": self.config.num_players,
                 "source": self.config.source,
-                "pfsp_opponent": pfsp_opponent,
+                "network_seat": network_seat,
+                "opponent_model_id": earlier_network,
             },
             initial_state=initial_state,
             final_state=state,
@@ -627,23 +669,23 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
             move_probs=move_probs_list,  # Jan 2026: Include MCTS policy distributions
         )
 
-    def _get_player1_move(self, state: GameState) -> tuple[Move | None, dict[str, float] | None]:
-        """Get player 1's MCTS move and its visit distribution, the policy training target.
+    def _get_network_move(self, state: GameState) -> tuple[Move | None, dict[str, float] | None]:
+        """Get the network player's MCTS move and its visit distribution, the policy training target.
 
         If the search fails, another player stands in and the move is recorded as a fallback.
         """
         try:
-            if self._player1_mcts is None:
+            if self._network_mcts is None:
                 raise RuntimeError("it isn't loaded")
-            move = self._player1_mcts.select_move(state)
+            move = self._network_mcts.select_move(state)
         except (RuntimeError, ValueError, TypeError, AttributeError, KeyError, OSError) as e:
-            logger.debug(f"Player 1 MCTS failed: {e}")
-            return self._get_stand_in_move("mcts", state, 1), None
+            logger.debug(f"The network player's MCTS failed: {e}")
+            return self._get_stand_in_move("mcts", state, state.current_player), None
         if not move:
             return None, None
 
         try:
-            moves_list, probs_list = self._player1_mcts.get_visit_distribution()
+            moves_list, probs_list = self._network_mcts.get_visit_distribution()
             if moves_list and probs_list:
                 from app.training.mcts_labeling import build_move_key
                 filtered_probs = {
@@ -686,6 +728,10 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
             if self._mcts_ai is not None:
                 self._mcts_ai.player_number = current_player
                 return self._mcts_ai.select_move(state)
+        elif opponent_type == "earlier_network":
+            if self._earlier_player is not None:
+                self._earlier_player.player_number = current_player
+                return self._earlier_player.select_move(state)
         else:
             # Harness-based AI types using evaluate() interface
             harness_map = {

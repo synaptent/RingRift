@@ -4,15 +4,21 @@
 
 Mixed opponent selfplay enables training data generation against diverse opponent strengths, improving model robustness and generalization. Instead of always playing against the same engine, the model faces a mix of:
 
-- **Random opponents (30% default)** - Maximum exploration and position diversity
-- **Heuristic opponents (40% default)** - Fast tactical play and common patterns
-- **MCTS opponents (30% default)** - Strong strategic depth
+- **Random opponents** - Maximum exploration and position diversity
+- **Heuristic opponents** - Fast tactical play and common patterns
+- **MCTS opponents** - Strong strategic depth
+- **Minimax, MaxN and BRS opponents** - Tree search with the hand-written evaluation
+- **Policy-only and descent opponents** - The network without a tree, and with best-first search
+- **Earlier networks** - Only those you name, [see below](#pfsp-prioritized-fictitious-self-play)
+
+One player of every game is the network with Gumbel MCTS. Only its moves carry a policy target. It sits in seat 1 in the
+first game, in seat 2 in the second and so on, so that it learns from every seat.
 
 ## Quick Start
 
 ### Command Line
 
-Default mix (30% random, 40% heuristic, 30% MCTS):
+Default mix, which depends on the board and the number of players (`get_opponent_mix_for_board`):
 
 ```bash
 python scripts/selfplay.py --board hex8 --num-players 2 --num-games 1000 --mixed-opponents
@@ -23,6 +29,13 @@ Custom mix (50% random, 30% heuristic, 20% MCTS):
 ```bash
 python scripts/selfplay.py --board square8 --num-players 2 --num-games 500 \
   --mixed-opponents --opponent-mix "random:0.5,heuristic:0.3,mcts:0.2"
+```
+
+The [rules that new games have had since 28 December 2026](../../docs/rules/STANDARD_RULES.md) (without `--rules` the games
+are classic). By default these games go into files of their own, apart from the classic ones:
+
+```bash
+python scripts/selfplay.py --board hex8 --num-players 2 --num-games 1000 --mixed-opponents --rules standard
 ```
 
 ### Programmatic Usage
@@ -64,7 +77,7 @@ config = get_curriculum_config("robust_diverse", board_type="hex8", num_players=
 # - Temperature 1.0
 # - 400 MCTS simulations (for MCTS opponents)
 # - 1 random opening move
-# - Default 30/40/30 opponent mix
+# - The default opponent mix of the board
 ```
 
 ## Configuration Options
@@ -101,18 +114,17 @@ config.opponent_mix = {
 
 ### PFSP (Prioritized Fictitious Self-Play)
 
-Mixed opponent selfplay is fully compatible with PFSP. The opponent type refers to the **engine**, while PFSP selects specific **model checkpoints**:
+PFSP chooses among earlier networks and favours those that are hardest to beat. It can only choose networks that you name,
+because only those are loaded:
 
-```python
-# PFSP selects model versions automatically
-# Mixed opponents determine engine type per game
-config = SelfplayConfig(
-    board_type="hex8",
-    num_players=2,
-    mixed_opponents=True,
-    use_pfsp=True  # Enabled by default
-)
+```bash
+python scripts/selfplay.py --board hex8 --num-players 2 --num-games 1000 --mixed-opponents \
+  --earlier-networks models/week1.pth models/week2.pth
 ```
+
+They get a quarter of the games, or the share of `earlier_network` in `--opponent-mix`. The game database names the one
+that played in `opponent_model_id`. With `--disable-pfsp` they are drawn by lot. If a network is missing, or was made for
+another number of players, no game is played.
 
 ### Temperature Scheduling
 
@@ -172,11 +184,8 @@ instead (JSON1 extension required).
 
 ### Speed
 
-- **Random opponents**: ~100-200 games/sec (fastest)
-- **Heuristic opponents**: ~20-50 games/sec (fast)
-- **MCTS opponents**: ~2-5 games/sec (slower, higher quality)
-
-Default 30/40/30 mix balances speed (~30 games/sec average) with quality.
+The network player searches in every game, so no mix is faster than its search allows. Random and heuristic opponents add
+almost no time; the searching opponents and the earlier networks do.
 
 ### Quality vs. Throughput
 
@@ -194,7 +203,7 @@ opponent_mix = {"random": 0.6, "heuristic": 0.3, "mcts": 0.1}
 opponent_mix = {"random": 0.1, "heuristic": 0.3, "mcts": 0.6}
 ```
 
-**Balanced training** (default):
+**Balanced training**:
 
 ```python
 opponent_mix = {"random": 0.3, "heuristic": 0.4, "mcts": 0.3}
@@ -202,10 +211,10 @@ opponent_mix = {"random": 0.3, "heuristic": 0.4, "mcts": 0.3}
 
 ## Best Practices
 
-1. **Start with default mix** - The 30/40/30 split is well-tested and balanced
+1. **Start with the default mix** of the board
 2. **Use during mid-training** - After bootstrap, before fine-tuning
 3. **Monitor distribution** - Check actual vs target opponent percentages
-4. **Combine with PFSP** - Let PFSP select model checkpoints, mix selects engine
+4. **Name earlier networks** - PFSP then chooses among them
 5. **Track metadata** - Store opponent_type for downstream analysis
 
 ## Troubleshooting
@@ -271,7 +280,6 @@ config = SelfplayConfig(
     num_players=4,
     num_games=5000,
     mixed_opponents=True,
-    # Default 30/40/30 mix used
     record_db="data/games/square8_4p_mixed.db"
 )
 
