@@ -905,11 +905,13 @@ export interface ToHUDViewModelOptions {
 export function getTurnProgress(state: GameState) {
   const moves = state.moveHistory;
   const actors = moves?.length
-    ? moves.map((m) => m.player)
-    : (state.history ?? []).map((e) => e.actor);
+    ? moves.map((m) => m?.player)
+    : (state.history ?? []).map((e) => e?.actor);
   let turnNumber = 0;
   let previous: number | undefined;
   for (const actor of actors) {
+    // A missing row keeps its place in the record but cannot start a turn.
+    if (actor == null) continue;
     if (actor !== previous) turnNumber++;
     previous = actor;
   }
@@ -958,28 +960,22 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
 
   const { turnNumber, moveNumber } = getTurnProgress(gameState);
 
-  // Surface a short "pie rule used" summary for a few moves after a
-  // swap_sides action so spectators understand any seat/colour changes.
-  let pieRuleSummary: string | undefined;
-  if (gameState.history && gameState.history.length > 0) {
-    const lastSwapEntry = [...gameState.history]
-      .slice()
-      .reverse()
-      .find((entry) => entry.action.type === 'swap_sides');
-    if (lastSwapEntry) {
-      const movesSinceSwap = gameState.history.length - lastSwapEntry.moveNumber;
-      if (movesSinceSwap <= 3) {
-        const actor = lastSwapEntry.action.player;
-        const otherSeat = actor === 1 ? 2 : 1;
-        pieRuleSummary = `P${actor} swapped colours with P${otherSeat}`;
-      }
-    }
-  }
+  // A restore can restart the structured log or omit its actions. Use the
+  // same timeline as the turn count, through three actions after a swap.
+  const recent = gameState.moveHistory?.length
+    ? gameState.moveHistory.slice(-4)
+    : (gameState.history ?? []).slice(-4).map((entry) => entry?.action);
+  const swap = recent.find(
+    (move) => move?.type === 'swap_sides' && (move.player === 1 || move.player === 2)
+  );
+  const pieRuleSummary = swap
+    ? `P${swap.player} swapped colours with P${swap.player === 1 ? 2 : 1}`
+    : undefined;
 
   // The sandbox keeps ring_placement after a placement so a second click can
   // add another ring, but the turn goes on with moving that stack. Say so,
   // instead of still asking the player to place.
-  const lastMove = gameState.moveHistory[gameState.moveHistory.length - 1];
+  const lastMove = recent[recent.length - 1];
   if (
     gameState.gameStatus === 'active' &&
     gameState.currentPhase === 'ring_placement' &&
@@ -1494,6 +1490,15 @@ function describeHistoryEntry(
 ): string {
   const { action } = entry;
   const moveLabel = `#${entry.moveNumber}`;
+  if (
+    typeof action?.type !== 'string' ||
+    !action.type.trim() ||
+    !Number.isInteger(action.player) ||
+    action.player < 1 ||
+    action.player > 4
+  )
+    return `${moveLabel} — Move details unavailable`;
+
   const playerLabel = `P${action.player}`;
 
   switch (action.type) {
@@ -1674,6 +1679,7 @@ export function toEventLogViewModel(
   // Recent moves (most recent first)
   const recentMoves = (history || []).slice(-maxEntries).reverse();
   for (const entry of recentMoves) {
+    if (entry?.moveNumber == null) continue;
     entries.push({
       key: `move-${entry.moveNumber}`,
       text: describeHistoryEntry(entry, notationOptions),
@@ -1902,8 +1908,8 @@ function countRingsOnBoard(playerNumber: number, gameState: GameState): number {
 
 function countPlayerMoves(playerNumber: number, gameState: GameState): number {
   if (gameState.moveHistory?.length)
-    return gameState.moveHistory.filter((move) => move.player === playerNumber).length;
-  return (gameState.history ?? []).filter((entry) => entry.actor === playerNumber).length;
+    return gameState.moveHistory.filter((move) => move?.player === playerNumber).length;
+  return (gameState.history ?? []).filter((entry) => entry?.actor === playerNumber).length;
 }
 
 export function resultHeadline(result: GameResult): string {

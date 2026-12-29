@@ -145,3 +145,15 @@ it('does not announce a zero when the reconnected board already contains a claim
   rerender(table(updated));
   expect(panel()).toHaveTextContent('Points0 of 48');
 });
+
+it('keeps restored player panels visible through a missing action and a corrected seat order', () => {
+  const state = position();
+  Object.assign(state, { history: [{ moveNumber: 1, actor: 1 }] });
+  const { rerender } = render(table(state));
+  expect(panel()).toHaveTextContent('PointsUnavailable');
+  const restored = position([2, 9], true);
+  restored.players.reverse();
+  rerender(table(restored));
+  expect(panel()).toHaveTextContent('Points9 of 48');
+  expect(screen.getByTestId('player-panel-2')).toHaveTextContent('Points2 of 48');
+});

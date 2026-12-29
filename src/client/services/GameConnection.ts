@@ -55,6 +55,19 @@ function hasBoardSnapshot(
 ): boolean {
   const board = state?.board;
   if (!board || board.type !== state.boardType || !Array.isArray(state.players)) return false;
+  // Playback and turn counts need a move type and actor at every index.
+  // Filtering invalid rows would shift later replay positions. The extra
+  // history log can be incomplete after a restore.
+  if (!Array.isArray(state.moveHistory)) return false;
+  for (const move of state.moveHistory) {
+    if (
+      typeof move?.type !== 'string' ||
+      !move.type.trim() ||
+      !isRosterSeat(move.player, state.players.length)
+    )
+      return false;
+  }
+  if (state.history != null && !Array.isArray(state.history)) return false;
   // A well-formed board for a different geometry cannot replace this room's board.
   if (room?.boardType !== undefined && state.boardType !== room.boardType) return false;
   if (!hasBoardSeats(state, room?.startedSeats)) return false;
