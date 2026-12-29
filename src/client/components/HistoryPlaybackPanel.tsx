@@ -79,6 +79,13 @@ export function HistoryPlaybackPanel({
   const canAdvance =
     showTimeline && hasSnapshots && isViewingHistory && currentMoveIndex < totalMoves;
 
+  // A speed change can restart the timer while the parent is still loading
+  // the next snapshot. Only a new position or a new Play should rearm it.
+  const advanceRequested = useRef(false);
+  useEffect(() => {
+    advanceRequested.current = false;
+  }, [currentMoveIndex, isPlaying]);
+
   // Parents may supply a fresh handler on every render. Use the latest
   // handler without restarting the delay until the displayed move changes.
   const advance = useEffectEvent((index: number) => {
@@ -91,6 +98,8 @@ export function HistoryPlaybackPanel({
       setIsPlaying(false);
       return;
     }
+    if (advanceRequested.current) return;
+    advanceRequested.current = true;
     onMoveIndexChange(index);
   });
   useEffect(() => {
