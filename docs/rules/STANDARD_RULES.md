@@ -213,18 +213,20 @@ was the same with and without them.
 
 These points targets go with the two rules. They are provisional and may be used only together with them:
 
-| Board       | Rings | Spaces, 2 / 3 / 4 players | Points, 3 / 4 players | Endings with 3 players | Endings with 4 players |
-| ----------- | ----: | ------------------------- | --------------------- | ---------------------- | ---------------------- |
-| `square8`   |    24 | 33 / 26 / 22              | 30 / 24               | 39 / 50 / 12           | 36 / 56 / 8            |
-| `hex8`      |    24 | 31 / 25 / 21              | 48 / 42               | 28 / 55 / 17, outside  | 23 / 55 / 22, outside  |
-| `square19`  |    72 | 181 / 145 / 121           | 120 / 96              | 38 / 50 / 12 (1)       | 46 / 41 / 12 (1)       |
-| `hexagonal` |    96 | 235 / 188 / 157           | open                  | being tested           | being tested           |
+| Board       |  Rings | Spaces, 2 / 3 / 4 players | Points, 3 / 4 players | Endings with 3 players | Endings with 4 players |
+| ----------- | -----: | ------------------------- | --------------------- | ---------------------- | ---------------------- |
+| `square8`   |     24 | 33 / 26 / 22              | 30 / 24               | 39 / 50 / 12           | 36 / 56 / 8            |
+| `hex8`      | 18 (2) | 31 / 25 / 21              | 36 / 36               | 34 / 50 / 16           | 33 / 51 / 17           |
+| `square19`  |     72 | 181 / 145 / 121           | 120 / 96              | 46 / 53 / 1 (1)        | 29 / 60 / 11 (1)       |
+| `hexagonal` |     96 | 235 / 188 / 157           | open                  | being tested           | being tested           |
 
 Endings are territory / points / other in percent, 264 games each, from several kinds of computer player with strong ones
-counted more, together with the rule for a lost single ring. (1) 64 games, with an earlier wording of that rule.
+counted more, together with the rule for a lost single ring. (1) About 120
+games so far; with four players territory is just below the aim of 30%. (2) With three and four players only. Two players
+keep 24 rings and 60 points.
 
-**Not settled:** on `hex8` territory wins stay below the aim of 30%. With four players it is reached only at 16 to 18 spaces
-instead of 21. The large hexagon has too few games. All these games come from one test program.
+**Not settled:** on `hex8` no tested target with 24 rings fits three or four players, so it needs 18 rings; other endings
+then come close to the limit of 20%. The large hexagon has too few games. All these games come from one test program.
 
 ## A tested option: the 10x10 board
 
