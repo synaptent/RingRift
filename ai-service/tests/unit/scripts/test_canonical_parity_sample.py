@@ -1,7 +1,9 @@
 """Synthetic checks for the canonical sample and its filtered parity subprocess."""
 
 import json
+import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -121,6 +123,90 @@ def invoke(monkeypatch, db, *extra):
     else:
         code = 0
     return code, json.loads(report.read_text()) if report.exists() else None
+
+
+@pytest.mark.parametrize("option", ["--db", "--json", "--trace-game"])
+def test_empty_selector_never_expands_to_a_sweep(monkeypatch, games, compare, capsys, option):
+    discovered = []
+
+    def discover(path):
+        discovered.append(path)
+        return [games]
+
+    monkeypatch.setattr(parity, "find_dbs", discover)
+    monkeypatch.setattr(sys, "argv", ["checker", option, ""])
+    with pytest.raises(SystemExit) as end:
+        parity.main()
+    assert end.value.code == 2 and option in capsys.readouterr().err
+    assert discovered == compare == []
+
+
+@pytest.mark.parametrize("option", ["--db", "--json"])
+def test_directory_is_not_a_replay_input(monkeypatch, tmp_path, capsys, option):
+    monkeypatch.setattr(sys, "argv", ["checker", option, str(tmp_path)])
+    with pytest.raises(SystemExit) as end:
+        parity.main()
+    assert end.value.code == 2 and f"{option}: expected an existing file" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("extra", [[], ["--mode", "legacy"], ["--trace-game", "lost"]])
+def test_missing_database_never_creates_a_replay(monkeypatch, tmp_path, compare, extra):
+    missing = tmp_path / "missing" / "experimental_typo.db"
+    code, report = invoke(monkeypatch, missing, *extra)
+    assert not missing.parent.exists()
+    assert code == 2 and report is None and not compare
+
+
+def test_unrelated_database_is_not_migrated(monkeypatch, tmp_path, compare):
+    path = tmp_path / "jobs.db"
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE TABLE jobs(id INTEGER)")
+    original = path.read_bytes()
+    code, report = invoke(monkeypatch, path)
+    assert path.read_bytes() == original
+    assert code == 2 and report is None and not compare
+
+
+def test_checkpointed_wal_copy_without_sidecars_can_be_checked(monkeypatch, games, compare):
+    # A closed database can be copied without the empty WAL and shared memory.
+    with closing(sqlite3.connect(games)) as db:
+        assert db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        assert db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
+    copy = games.with_name("experimental_copy.db")
+    copy.write_bytes(games.read_bytes())
+    code, report = invoke(monkeypatch, copy)
+    assert code == 0 and report["passed_canonical_parity_gate"] and len(compare) == 2
+
+
+def test_literal_relative_replay_path_still_works(monkeypatch, games, compare):
+    monkeypatch.chdir(games.parent)
+    alias = Path("experimental #1?100%.db")
+    alias.symlink_to(games)
+    code, report = invoke(monkeypatch, alias)
+    assert code == 0 and report["passed_canonical_parity_gate"] and len(compare) == 2
+
+
+def test_missing_trace_is_an_error_but_a_later_database_can_match(monkeypatch, tmp_path, games, compare, capsys):
+    first = tmp_path / "experimental_empty.db"
+    with GameReplayDB(str(first)):
+        pass
+    traced = []
+    monkeypatch.setattr(parity, "find_dbs", lambda path: [first, games])
+
+    def record_trace(path, game, **kwargs):
+        traced.append((path, game))
+        return True
+
+    monkeypatch.setattr(parity, "trace_game", record_trace)
+    monkeypatch.setattr(sys, "argv", ["checker", "--trace-game", "game-1"])
+    parity.main()
+    assert traced == [(games, "game-1")] and not compare
+    monkeypatch.setattr(sys, "argv", ["checker", "--trace-game", "lost"])
+    with pytest.raises(SystemExit) as end:
+        parity.main()
+    message = capsys.readouterr().err
+    assert end.value.code == 1 and "lost" in message and "2 databases" in message
+    assert len(traced) == 1 and not compare
 
 
 @pytest.mark.parametrize("mode", ["canonical", "legacy"])

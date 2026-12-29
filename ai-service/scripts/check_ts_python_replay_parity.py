@@ -97,6 +97,7 @@ from app.models import BoardType, GameState
 from app.rules import global_actions as ga
 from app.rules.history_validation import validate_canonical_history_for_game
 from app.rules.serialization import serialize_game_state
+from scripts.check_canonical_phase_history import _has_replay_schema
 
 
 def _load_create_initial_state():
@@ -172,6 +173,18 @@ def _canonicalize_status(status: str | None) -> str:
     if s == "finished":
         return "completed"
     return s
+
+
+def _nonempty(value: str) -> str:
+    if not value:
+        raise argparse.ArgumentTypeError("expected a nonempty value")
+    return value
+
+
+def _input_file(value: str) -> str:
+    if not Path(_nonempty(value)).is_file():
+        raise argparse.ArgumentTypeError(f"expected an existing file: {value}")
+    return value
 
 
 def find_dbs(explicit_db: str | None = None) -> list[Path]:
@@ -1353,8 +1366,8 @@ def trace_game(
     view: str = "post_move",
     *,
     enforce_canonical_history: bool = True,
-) -> None:
-    """Emit a per-step TS vs Python trace for a single game.
+) -> bool:
+    """Return whether the trace ran, even if it found disagreements.
 
     This is a focused debugging helper: it prints one line per TS step k,
     including the corresponding Python state (when available) and basic
@@ -1364,8 +1377,8 @@ def trace_game(
     db = GameReplayDB(str(db_path), enforce_canonical_history=enforce_canonical_history)
     meta = db.get_game_metadata(game_id)
     if not meta:
-        print(f"[trace] game {game_id} not found in {db_path}")
-        return
+        print(f"[trace] game {game_id} not found in {db_path}", file=sys.stderr)
+        return False
 
     structure, structure_reason = classify_game_structure(db, game_id)
     total_moves_py = int(meta.get("total_moves", 0))
@@ -1375,8 +1388,11 @@ def trace_game(
             db_path, game_id, view_mode=view, strict=enforce_canonical_history
         )
     except Exception as exc:
-        print("[trace] TS replay failed " f"for db={db_path} game={game_id}: {exc}")
-        return
+        print(f"[trace] TS replay failed for db={db_path} game={game_id}: {exc}", file=sys.stderr)
+        return False
+    if not ts_summaries:
+        print(f"[trace] TS replay returned no states for db={db_path} game={game_id}", file=sys.stderr)
+        return False
 
     print(
         "TRACE-HEADER "
@@ -1439,8 +1455,8 @@ def trace_game(
             strict=enforce_canonical_history,
         )
     except Exception as exc:
-        print("[trace] Python replay failed " f"for db={db_path} game={game_id}: {exc}")
-        return
+        print(f"[trace] Python replay failed for db={db_path} game={game_id}: {exc}", file=sys.stderr)
+        return False
 
     for ts_k in range(1, limit_k + 1):
         py_index = ts_k - 1
@@ -1511,19 +1527,20 @@ def trace_game(
             f"dims={','.join(dims)}"
         )
         print(line)
+    return True
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Check TS vs Python replay parity for all self-play GameReplayDBs.")
     parser.add_argument(
         "--db",
-        type=str,
+        type=_input_file,
         default=None,
-        help="Optional path to a single games.db to inspect. " "When omitted, scans all known self-play locations.",
+        help="Check an existing replay database. Omit both --db and --json to scan known self-play locations.",
     )
     parser.add_argument(
         "--json",
-        type=str,
+        type=_input_file,
         default=None,
         help=(
             "Path to a JSON scenario/fixture file to check. "
@@ -1588,11 +1605,11 @@ def main() -> None:
     )
     parser.add_argument(
         "--trace-game",
-        type=str,
+        type=_nonempty,
         default=None,
         help=(
             "If set, emit a per-step TS vs Python trace for a single game_id and exit. "
-            "Respects --db when provided; otherwise searches all known DB locations."
+            "Exits nonzero if the game is missing or replay fails. Differences are diagnostic."
         ),
     )
     parser.add_argument(
@@ -1696,6 +1713,14 @@ def main() -> None:
             print(f"[parity-filter] {exc}", file=sys.stderr)
             sys.exit(2)
 
+    # GameReplayDB initializes its schema on open, even in an unrelated SQLite file.
+    if args.db and not args.json:
+        try:
+            if not _has_replay_schema(db_paths[0], for_migration=True):
+                parser.error(f"--db: not a recognized replay database: {args.db}")
+        except sqlite3.Error as exc:
+            parser.error(f"--db: cannot read replay database {args.db}: {exc}")
+
     # Handle JSON input mode: import to temp DB and check single game
     temp_db_path: Path | None = None
     json_game_id: str | None = None
@@ -1760,17 +1785,19 @@ def main() -> None:
                 meta = None
             if meta:
                 max_k = args.trace_max_k if args.trace_max_k and args.trace_max_k > 0 else None
-                trace_game(
+                traced = trace_game(
                     db_path,
                     args.trace_game,
                     max_k=max_k,
                     view=args.view,
                     enforce_canonical_history=enforce_canonical_history,
                 )
+                if not traced:
+                    sys.exit(1)
                 return
 
-        print(f"[trace] game {args.trace_game} not found in any GameReplayDB " f"(searched {len(db_paths)} databases)")
-        return
+        print(f"[trace] game {args.trace_game} not found (searched {len(db_paths)} databases)", file=sys.stderr)
+        sys.exit(1)
 
     filtered_found_game_ids: set[str] = set()
 

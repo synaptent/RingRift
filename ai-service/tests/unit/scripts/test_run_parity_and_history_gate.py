@@ -93,7 +93,7 @@ def test_forwarded_options_cannot_switch_the_input_behind_the_report(monkeypatch
 
 
 @pytest.mark.parametrize("source", ["explicit", "discovered", "json", "both", "filter"])
-def test_standalone_summary_cannot_replace_an_input(monkeypatch, tmp_path, source):
+def test_standalone_summary_cannot_replace_an_input(monkeypatch, tmp_path, capsys, source):
     from scripts import check_ts_python_replay_parity as parity
 
     db = tmp_path / "experimental.db"
@@ -104,8 +104,10 @@ def test_standalone_summary_cannot_replace_an_input(monkeypatch, tmp_path, sourc
     if source == "discovered":
         monkeypatch.setattr(parity, "find_dbs", lambda _: [tmp_path / "first.db", db])
     elif source == "both":
+        (tmp_path / "fixture.json").write_text("{}")
         argv += ["--db", str(db), "--json", str(tmp_path / "fixture.json")]
     elif source == "filter":
+        (tmp_path / "first.db").touch()
         argv += ["--db", str(tmp_path / "first.db"), "--include-game-ids-file", str(db)]
     else:
         argv += ["--json" if source == "json" else "--db", str(db)]
@@ -115,6 +117,7 @@ def test_standalone_summary_cannot_replace_an_input(monkeypatch, tmp_path, sourc
     with pytest.raises(SystemExit) as exc:
         parity.main()
     assert exc.value.code == 2
+    assert "--summary-json must be separate" in capsys.readouterr().err
     assert db.read_bytes() == b"replay"
 
 
