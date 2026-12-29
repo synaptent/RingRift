@@ -1,3 +1,4 @@
+import { preventRepeatedChoice, useMoveChoiceControls } from '../hooks/useChoiceRevision';
 import { Dialog } from './ui/Dialog';
 import { Button } from './ui/Button';
 import { SpacesPicture, eachSpaceOnce } from './SpacesPicture';
@@ -32,12 +33,15 @@ export function TerritoryRegionChoiceDialog({
   onClose,
   onConfirm,
 }: TerritoryRegionChoiceDialogProps) {
+  const { revision, firstRef } = useMoveChoiceControls(isOpen ? options : null);
   const all = eachSpaceOnce(options.map((option) => option.spaces));
 
   return (
     <Dialog
       isOpen={isOpen}
       onClose={onClose}
+      initialFocusRef={firstRef}
+      onKeyDown={preventRepeatedChoice}
       labelledBy="territory-region-choice-title"
       describedBy="territory-region-choice-description"
       className="mx-4 max-h-[calc(100dvh-2rem)] w-full max-w-sm space-y-4 overflow-y-auto rounded-2xl bg-raised p-6 text-ink"
@@ -52,11 +56,12 @@ export function TerritoryRegionChoiceDialog({
         </p>
       </div>
 
-      <div className="space-y-2">
-        {options.map((option) => (
+      <div key={revision} className="space-y-2">
+        {options.map((option, index) => (
           <button
             key={option.regionId}
             type="button"
+            ref={index === 0 ? firstRef : undefined}
             onClick={() => onConfirm(option)}
             className="flex w-full items-center gap-4 rounded-xl border-2 border-line px-4 py-3 text-left hover:border-accent"
           >
@@ -86,7 +91,7 @@ export function TerritoryRegionChoiceDialog({
         ))}
       </div>
 
-      <Button type="button" variant="secondary" onClick={onClose}>
+      <Button key={'back-' + revision} type="button" variant="secondary" onClick={onClose}>
         Back to the board
       </Button>
     </Dialog>

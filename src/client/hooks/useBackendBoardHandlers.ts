@@ -46,6 +46,7 @@ import {
   type InvalidMoveReason,
 } from './useInvalidMoveFeedback';
 import type { TerritoryRegionOption } from '../components/TerritoryRegionChoiceDialog';
+import { lineRewardFromClick } from '../utils/lineRewardClick';
 import { territoryChoicesAt } from '../utils/territoryChoiceSpaces';
 import { useOnlineRecovery } from './useOnlineRecovery';
 import { usePendingMovement } from './usePendingMovement';
@@ -257,6 +258,38 @@ function computeValidLandingsForExistingStack(
   }
 
   return allLandings;
+}
+
+// Each gesture should offer the same counts in ascending order. Keep the
+// first matching move for each count without sorting the shared move list.
+function placementsAt(moves: readonly Move[], pos: Position, player: number): Move[] {
+  const byCount = new Map<number, Move>();
+  for (const move of moves) {
+    if (move.type !== 'place_ring' || move.player !== player || !positionsEqual(move.to, pos))
+      continue;
+    const count = move.placementCount ?? 1;
+    if (!byCount.has(count)) byCount.set(count, move);
+  }
+  return [...byCount.values()].sort((a, b) => (a.placementCount ?? 1) - (b.placementCount ?? 1));
+}
+
+// The server may reorder or reissue moves without changing the choices.
+// Compare only this player's sorted, distinct placements on the chosen cell.
+function samePlacementOptions(
+  displayed: readonly Move[],
+  validMoves: readonly Move[] | null
+): boolean {
+  const first = displayed[0];
+  if (!first || !validMoves) return false;
+  const current = placementsAt(validMoves, first.to, first.player);
+  return (
+    current.length === displayed.length &&
+    current.every(
+      (move, i) =>
+        (move.placementCount ?? 1) === (displayed[i].placementCount ?? 1) &&
+        !!move.placedOnStack === !!displayed[i].placedOnStack
+    )
+  );
 }
 
 /**
@@ -471,24 +504,13 @@ export function useBackendBoardHandlers(
   useLayoutEffect(() => {
     const prompt = ringPlacementCountPrompt;
     if (!prompt) return;
-    // A refresh can replace move IDs without changing the choices offered.
-    // Keep the dialog only while each displayed placement is still legal.
     if (
       !movementOwner ||
       gameState?.currentPhase !== 'ring_placement' ||
       gameState.id !== prompt.gameId ||
       gameState.currentPlayer !== prompt.playerNumber ||
       gameState.moveHistory.length !== prompt.historyLength ||
-      !prompt.placeMovesAtPos.every((option) =>
-        validMoves?.some(
-          (move) =>
-            move.type === 'place_ring' &&
-            move.player === prompt.playerNumber &&
-            positionsEqual(move.to, option.to) &&
-            (move.placementCount ?? 1) === (option.placementCount ?? 1) &&
-            !!move.placedOnStack === !!option.placedOnStack
-        )
-      )
+      !samePlacementOptions(prompt.placeMovesAtPos, validMoves)
     ) {
       setRingPlacementCountPrompt(null);
       return;
@@ -551,7 +573,8 @@ export function useBackendBoardHandlers(
       gameState.currentPhase !== 'ring_placement' ||
       gameState.id !== pendingRingPlacement.gameId ||
       gameState.currentPlayer !== pendingRingPlacement.playerNumber ||
-      gameState.moveHistory.length !== pendingRingPlacement.historyLength
+      gameState.moveHistory.length !== pendingRingPlacement.historyLength ||
+      !samePlacementOptions(pendingRingPlacement.placeMovesAtPos, validMoves)
     ) {
       openPendingPlacement.current = null;
       setPendingRingPlacement(null);
@@ -562,7 +585,15 @@ export function useBackendBoardHandlers(
     return () => {
       openPendingPlacement.current = null;
     };
-  }, [gameState, isPlayer, isConnectionActive, isMyTurn, pendingRingPlacement, setSelected]);
+  }, [
+    gameState,
+    isPlayer,
+    isConnectionActive,
+    isMyTurn,
+    pendingRingPlacement,
+    setSelected,
+    validMoves,
+  ]);
 
   // Effect to auto-select capture source when entering capture or chain_capture phase
   // Mirrors sandbox's direct landing click pattern - user only needs to click the target
@@ -665,6 +696,7 @@ export function useBackendBoardHandlers(
     (count: number) => {
       if (
         !gameState ||
+        openPendingPlacement.current !== pendingRingPlacement ||
         !pendingRingPlacement?.placeMovesAtPos.some((m) => (m.placementCount ?? 1) === count)
       )
         return;
@@ -728,6 +760,12 @@ export function useBackendBoardHandlers(
       // Use refs to avoid stale closure issues - the callback may have captured old values
       const currentPendingChoice = pendingChoiceRef.current;
       const currentRespondToChoice = onRespondToChoiceRef.current;
+      if (currentPendingChoice?.type === 'line_reward_option') {
+        const option = lineRewardFromClick(currentPendingChoice, pos);
+        if (option) currentRespondToChoice?.(currentPendingChoice, option);
+        // A missed or shared marker must not submit a separate elimination.
+        return;
+      }
       if (currentPendingChoice && currentRespondToChoice) {
         // Handle region_order choice (territory region selection)
         if (currentPendingChoice.type === 'region_order') {
@@ -761,32 +799,12 @@ export function useBackendBoardHandlers(
             return;
           }
         }
-
-        // Handle line_reward_option choice with segments
-        if (
-          currentPendingChoice.type === 'line_reward_option' &&
-          currentPendingChoice.segments &&
-          currentPendingChoice.segments.length > 0
-        ) {
-          const segments = currentPendingChoice.segments;
-          const clickedSegment = segments.find((segment) =>
-            segment.positions.some((p) => positionsEqual(p, pos))
-          );
-          if (clickedSegment) {
-            // When using segments, optionId is a move ID that maps to one of the canonical options
-            currentRespondToChoice(
-              currentPendingChoice,
-              clickedSegment.optionId as
-                'option_1_collapse_all_and_eliminate' | 'option_2_min_collapse_no_elimination'
-            );
-            return;
-          }
-          // Click was not on a highlighted segment - don't block other handlers
-        }
       }
 
       // Ring placement phase: attempt canonical 1-ring placement on empties
       if (gameState.currentPhase === 'ring_placement') {
+        // A delayed tap must not revive an old preview or use its landings.
+        if (openPendingPlacement.current !== pendingRingPlacement) return;
         if (!Array.isArray(validMoves) || validMoves.length === 0) {
           return;
         }
@@ -834,9 +852,7 @@ export function useBackendBoardHandlers(
         // - Click elsewhere: show error or start new pending at that position
         // - Press Enter/Escape: confirm or cancel pending (handled in keyboard effect)
 
-        const placeMovesAtPos = validMoves.filter(
-          (m) => m.type === 'place_ring' && positionsEqual(m.to, pos)
-        );
+        const placeMovesAtPos = placementsAt(validMoves, pos, gameState.currentPlayer);
 
         // Case 1: Clicking on same position as pending placement - increment count
         if (pendingRingPlacement && positionsEqual(pendingRingPlacement.position, pos)) {
@@ -1339,28 +1355,9 @@ export function useBackendBoardHandlers(
 
       const posKey = positionToString(pos);
 
-      // If there's a pending placement at this position, confirm it with accumulated count
-      if (
-        pendingRingPlacement &&
-        openPendingPlacement.current === pendingRingPlacement &&
-        positionsEqual(pendingRingPlacement.position, pos)
-      ) {
-        const chosen =
-          pendingRingPlacement.placeMovesAtPos.find(
-            (m) => (m.placementCount ?? 1) === pendingRingPlacement.currentCount
-          ) ?? pendingRingPlacement.placeMovesAtPos[0];
-        if (chosen) {
-          openPendingPlacement.current = null;
-          submitMove({
-            type: 'place_ring',
-            to: chosen.to,
-            placementCount: pendingRingPlacement.currentCount,
-            placedOnStack: chosen.placedOnStack,
-          } as PartialMove);
-          setPendingRingPlacement(null);
-          setSelected(undefined);
-          setValidTargets([]);
-        }
+      if (openPendingPlacement.current !== pendingRingPlacement) return;
+      if (pendingRingPlacement && positionsEqual(pendingRingPlacement.position, pos)) {
+        confirmPendingRingPlacement();
         return;
       }
 
@@ -1371,12 +1368,7 @@ export function useBackendBoardHandlers(
 
       const hasStack = !!board.stacks.get(posKey);
 
-      const placeMovesAtPos = validMoves.filter(
-        (m) =>
-          m.type === 'place_ring' &&
-          m.player === gameState.currentPlayer &&
-          positionsEqual(m.to, pos)
-      );
+      const placeMovesAtPos = placementsAt(validMoves, pos, gameState.currentPlayer);
       if (placeMovesAtPos.length === 0) {
         return;
       }
@@ -1406,6 +1398,7 @@ export function useBackendBoardHandlers(
       submitMove,
       setSelected,
       setValidTargets,
+      confirmPendingRingPlacement,
       pendingRingPlacement,
       setPendingRingPlacement,
     ]
@@ -1432,12 +1425,7 @@ export function useBackendBoardHandlers(
       const key = positionToString(pos);
       const hasStack = !!board.stacks.get(key);
 
-      const placeMovesAtPos = validMoves.filter(
-        (m) =>
-          m.type === 'place_ring' &&
-          m.player === gameState.currentPlayer &&
-          positionsEqual(m.to, pos)
-      );
+      const placeMovesAtPos = placementsAt(validMoves, pos, gameState.currentPlayer);
       if (placeMovesAtPos.length === 0) {
         return;
       }

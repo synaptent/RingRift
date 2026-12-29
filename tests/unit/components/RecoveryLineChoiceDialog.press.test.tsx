@@ -1,0 +1,86 @@
+import userEvent from '@testing-library/user-event';
+import { act, render, renderHook, screen, fireEvent } from '@testing-library/react';
+import '@testing-library/jest-dom';
+import { useRecoveryChoice } from '../../../src/client/hooks/useRecoveryChoice';
+import { Dialog } from '../../../src/client/components/ui/Dialog';
+import { RecoveryLineChoiceDialog } from '../../../src/client/components/RecoveryLineChoiceDialog';
+import type { Move } from '../../../src/shared/types/game';
+
+const payments: Move[] = ['0,0', '7,7'].map((stack) => ({
+  id: 'pay-' + stack,
+  type: 'recovery_slide',
+  player: 1,
+  recoveryMode: 'line',
+  recoveryOption: 1,
+  extractionStacks: [stack],
+  from: { x: 3, y: 2 },
+  to: { x: 3, y: 3 },
+  moveNumber: 1,
+  thinkTime: 0,
+  timestamp: new Date(0),
+}));
+
+it.each(['payment', 'cancel'])(
+  'a stale %s press cannot answer a reissued recovery',
+  async (action) => {
+    const { result } = renderHook(() => useRecoveryChoice('game', 1));
+    const offer = () => {
+      let answer!: Promise<Move | null>;
+      act(() => {
+        answer = result.current.requestRecoveryChoice(payments);
+      });
+      return answer;
+    };
+    const prompt = () => (
+      <RecoveryLineChoiceDialog
+        boardType="square8"
+        choices={result.current.recoveryChoices}
+        onChoose={result.current.resolveRecoveryChoice}
+      />
+    );
+    const first = offer();
+    const { rerender } = render(prompt());
+    const buttons = () => screen.getAllByRole('button');
+    const user = userEvent.setup();
+    const target = () => buttons()[action === 'payment' ? 1 : 2];
+    const old = target();
+    await user.pointer({ target: old, keys: '[MouseLeft>]' });
+    rerender(prompt());
+    expect(old).toHaveFocus();
+
+    // The caller can reuse the same moves and IDs in a new request.
+    const second = offer();
+    rerender(prompt());
+    await expect(first).resolves.toBeNull();
+    await user.pointer({ target: target(), keys: '[/MouseLeft]' });
+    expect(result.current.recoveryChoicePromptOpen).toBe(true);
+    expect(buttons()[0]).toHaveFocus();
+    await user.click(target());
+    await expect(second).resolves.toBe(action === 'payment' ? payments[1] : null);
+  }
+);
+
+it('blocks a repeating key at a recovery payment but allows a fresh press', () => {
+  render(<RecoveryLineChoiceDialog boardType="square8" choices={payments} onChoose={jest.fn()} />);
+  const pay = screen.getAllByRole('button')[0];
+  for (const key of ['Enter', ' ']) {
+    expect(fireEvent.keyDown(pay, { key, repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(pay, { key })).toBe(true);
+  }
+});
+
+it('refreshes payment controls without stealing focus from a covering dialog', () => {
+  const show = (choices: Move[]) => (
+    <>
+      <RecoveryLineChoiceDialog boardType="square8" choices={choices} onChoose={jest.fn()} />
+      <Dialog isOpen onClose={jest.fn()} ariaLabel="Help">
+        <button>Close help</button>
+      </Dialog>
+    </>
+  );
+  const { rerender } = render(show(payments));
+  const close = screen.getByRole('button', { name: 'Close help' });
+  expect(close).toHaveFocus();
+  rerender(show(payments.slice()));
+  expect(close).toHaveFocus();
+});

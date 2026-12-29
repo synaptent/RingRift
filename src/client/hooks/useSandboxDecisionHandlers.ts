@@ -19,6 +19,7 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
+import { lineRewardFromClick } from '../utils/lineRewardClick';
 import { territoryChoicesAt } from '../utils/territoryChoiceSpaces';
 import { useRecoveryChoice } from './useRecoveryChoice';
 import { useState, useCallback, useLayoutEffect, useRef } from 'react';
@@ -278,39 +279,21 @@ export function useSandboxDecisionHandlers({
         return true;
       }
 
-      // RR-FIX-2026-01-12: Handle line_reward_option choice with segments (graphical selection)
-      if (
-        sandboxPendingChoice &&
-        sandboxPendingChoice.type === 'line_reward_option' &&
-        sandboxPendingChoice.segments &&
-        sandboxPendingChoice.segments.length > 0
-      ) {
-        const currentChoice = sandboxPendingChoice;
-        const segments = currentChoice.segments!;
-
-        // Find the segment containing the clicked position
-        const clickedSegment = segments.find((segment) =>
-          segment.positions.some((p) => positionsEqual(p, pos))
-        );
-
-        if (clickedSegment) {
-          const resolver = choiceResolverRef.current;
-          if (resolver) {
-            // When using segments, optionId is a move ID that maps to one of the canonical options
-            resolver({
-              choiceId: currentChoice.id,
-              playerNumber: currentChoice.playerNumber,
-              choiceType: currentChoice.type,
-              selectedOption: clickedSegment.optionId as
-                'option_1_collapse_all_and_eliminate' | 'option_2_min_collapse_no_elimination',
-            } as PlayerChoiceResponseFor<PlayerChoice>);
-          }
+      if (sandboxPendingChoice?.type === 'line_reward_option') {
+        const resolver = choiceResolverRef.current;
+        if (!resolver) return true;
+        const selectedOption = lineRewardFromClick(sandboxPendingChoice, pos);
+        if (selectedOption) {
           choiceResolverRef.current = null;
-          scheduleFollowUp(currentChoice);
-          return true;
+          resolver({
+            choiceId: sandboxPendingChoice.id,
+            playerNumber: sandboxPendingChoice.playerNumber,
+            choiceType: sandboxPendingChoice.type,
+            selectedOption,
+          });
+          scheduleFollowUp(sandboxPendingChoice);
         }
-        // Click was not on a highlighted segment, let other handlers try
-        return false;
+        return true;
       }
 
       return false;

@@ -32,33 +32,43 @@ function line(y: number) {
 
 describe('line reward choices during a live update', () => {
   it.each([
-    ['Take all 5 spaces for a ring', 'whole-1'],
-    ['Take 4 spaces for free (part 1)', 'first'],
-  ])('requires a new press for %s after a different line is offered', async (name, expected) => {
-    const user = userEvent.setup();
-    const answer = jest.fn();
-    const view = (choice: LineRewardChoice) => (
-      <LineRewardChoices choice={choice} onSelect={(option) => answer(choice, option)} />
-    );
-    const { rerender } = render(view(line(0)));
-    const button = () => screen.getByRole('button', { name });
-    await user.pointer({ target: button(), keys: '[MouseLeft>]' });
-    const replacement = line(1);
-    rerender(view(replacement));
-    await user.pointer({ target: button(), keys: '[/MouseLeft]' });
-    expect(answer).not.toHaveBeenCalled();
+    ['Take all 5 spaces for a ring', 'Take all 5 spaces for a ring', 'whole-1'],
+    ['Take 4 spaces for free (a8–d8)', 'Take 4 spaces for free (a7–d7)', 'first'],
+  ])(
+    'requires a new press for %s after a different line is offered',
+    async (name, nextName, expected) => {
+      const user = userEvent.setup();
+      const answer = jest.fn();
+      const view = (choice: LineRewardChoice) => (
+        <LineRewardChoices
+          boardType="square8"
+          choice={choice}
+          onSelect={(option) => answer(choice, option)}
+        />
+      );
+      const { rerender } = render(view(line(0)));
+      const button = (label = name) => screen.getByRole('button', { name: label });
+      await user.pointer({ target: button(), keys: '[MouseLeft>]' });
+      const replacement = line(1);
+      rerender(view(replacement));
+      const next = button(nextName);
+      await user.pointer({ target: next, keys: '[/MouseLeft]' });
+      expect(answer).not.toHaveBeenCalled();
 
-    await user.click(button());
-    expect(answer.mock.calls).toEqual([[replacement, expected]]);
-  });
+      await user.click(next);
+      expect(answer.mock.calls).toEqual([[replacement, expected]]);
+    }
+  );
 
   it('keeps the original press when only the parent renders again', async () => {
     const user = userEvent.setup();
     const choice = line(2);
     const answer = jest.fn();
-    const view = () => <LineRewardChoices choice={choice} onSelect={(id) => answer(id)} />;
+    const view = () => (
+      <LineRewardChoices boardType="square8" choice={choice} onSelect={(id) => answer(id)} />
+    );
     const { rerender } = render(view());
-    const button = () => screen.getByRole('button', { name: /part 2/ });
+    const button = () => screen.getByRole('button', { name: /b6–e6/ });
     await user.pointer({ target: button(), keys: '[MouseLeft>]' });
     rerender(view());
     await user.pointer({ target: button(), keys: '[/MouseLeft]' });

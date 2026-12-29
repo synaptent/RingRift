@@ -39,6 +39,7 @@ export const endedByMove = (reason: string | undefined) =>
   !['resignation', 'timeout', 'abandonment'].includes(reason ?? '');
 
 export interface TurnGuideInput {
+  linePaymentWaived?: boolean;
   phase: GamePhase;
   actor: {
     name: string;
@@ -148,7 +149,7 @@ function forPayment(reason: RingEliminationChoice['eliminationContext']): TurnGu
 function forChoice(
   choice: PlayerChoice,
   optional: boolean,
-  { claimReason, lastStackClaims }: TurnGuideInput
+  { claimReason, lastStackClaims, linePaymentWaived }: TurnGuideInput
 ): TurnGuide {
   switch (choice.type) {
     case 'line_order':
@@ -160,7 +161,9 @@ function forChoice(
     case 'line_reward_option':
       return {
         title: 'You made an extra-long line',
-        text: 'Take all of it as territory and give up a ring, or take part of it for free.',
+        text: linePaymentWaived
+          ? 'You control no stacks. Take all or part of the line for free.'
+          : 'Take all of it as territory and give up a ring, or take part of it for free.',
         topic: 'line_bonus',
       };
     case 'ring_elimination':

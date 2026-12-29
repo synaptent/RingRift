@@ -60,7 +60,11 @@ function describeOptions(choice: PlayerChoice, name: (pos: Position) => string):
     case 'line_reward_option':
       return choice.options.map((value) =>
         value === 'option_1_collapse_all_and_eliminate'
-          ? { value, label: 'Claim the whole line', detail: 'It costs one of your rings.' }
+          ? {
+              value,
+              label: 'Claim the whole line',
+              detail: 'It costs one of your rings if you control a stack.',
+            }
           : { value, label: 'Claim part of it for free', detail: 'You keep all your rings.' }
       );
     case 'ring_elimination':
