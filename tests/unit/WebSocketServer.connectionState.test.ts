@@ -1126,6 +1126,8 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       'departing',
       'unseated',
       'different seat',
+      'swapped',
+      'wrong after swap',
       'changed',
       'canceled',
       'leave failed',
@@ -1157,6 +1159,17 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       if (mode === 'unseated') {
         mockGameFindUnique.mockResolvedValue({ status: 'active', player1Id: 'replacement' });
       }
+      if (mode === 'swapped' || mode === 'wrong after swap') {
+        // The live first colour belongs to the second account after RR-CANON-R180.
+        state.players.pop();
+        Object.assign(state, { moveHistory: [{ type: 'swap_sides', player: 2 }] });
+        const correct = mode === 'swapped';
+        mockGameFindUnique.mockResolvedValue({
+          status: 'active',
+          player1Id: correct ? 'second' : userId,
+          player2Id: correct ? userId : 'second',
+        });
+      }
       if (mode === 'different seat') {
         mockGameFindUnique.mockResolvedValue({ status: 'active', player2Id: userId });
       }
@@ -1171,7 +1184,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       else await join();
 
       await departure;
-      if (mode === 'before' || mode === 'during' || mode === 'departing') {
+      if (mode === 'before' || mode === 'during' || mode === 'departing' || mode === 'swapped') {
         expect(handler.resumeChoice).toHaveBeenCalledWith(1, pending.choice.id, socket.id);
         expect(lock).not.toHaveBeenCalled();
         expect(socket.gameId).toBe(gameId);

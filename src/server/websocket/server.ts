@@ -1247,8 +1247,12 @@ export class WebSocketServer {
       });
       if (game?.status !== 'active') return false;
       const seats = [game.player1Id, game.player2Id, game.player3Id, game.player4Id];
+      // A swap exchanges the live colours, but the database keeps the original accounts.
+      const swapped =
+        state.players.length === 2 && state.moveHistory?.some((move) => move.type === 'swap_sides');
+      const accountSeat = swapped ? 3 - number : number;
       return (
-        (watching ? seats.includes(userId) : seats[number - 1] === userId) &&
+        (watching ? seats.includes(userId) : seats[accountSeat - 1] === userId) &&
         isCurrent() &&
         canResume() &&
         !socket.disconnected &&
