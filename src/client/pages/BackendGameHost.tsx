@@ -116,6 +116,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   const {
     boardSession,
     isSendingMove,
+    choiceUnavailable,
     respondToAIFallback,
     pendingRematchRequest,
     requestRematch,
@@ -685,7 +686,11 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     validMoves,
     isMyTurn,
     submitMove,
-    !isConnectionActive || !!pendingChoice || !!aiFallback?.offerId || isSendingMove
+    !isConnectionActive ||
+      !!pendingChoice ||
+      choiceUnavailable ||
+      !!aiFallback?.offerId ||
+      isSendingMove
   );
 
   // ================== Skip Action Memos (must be before early returns) ==================
