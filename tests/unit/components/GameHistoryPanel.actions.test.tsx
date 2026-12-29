@@ -30,7 +30,8 @@ async function openHistory(boardType: BoardType, moves: Record<string, unknown>[
       onToggle={jest.fn()}
       gameId={gameState.id}
       gameState={gameState}
-      isOver={false}
+      victoryState={null}
+      pointsGoal={undefined}
       ringGoal={18}
       territoryGoal={32}
       boardOptions={[]}
