@@ -866,7 +866,13 @@ export function GameProvider({
 
       const previous = requestedGame.current;
       const sameGame = previous?.gameId === targetGameId;
-      if (sameGame && !previous.failed && connection.status !== 'disconnected') return;
+      if (
+        sameGame &&
+        !previous.failed &&
+        connection.status !== 'disconnected' &&
+        !connection.canRetryResult
+      )
+        return;
 
       // A retry for this game preserves chat, the board and evaluation history.
       if (!sameGame) disconnect();
