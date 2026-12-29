@@ -1,6 +1,7 @@
 import { scoreEnding } from './scoreEnding';
 import type { GameResult, GameState } from '../../shared/types/game';
 import { pointsTarget, usesMultiplierScoring } from '../../shared/engine/multiplierScoring';
+import { usesLandTarget } from '../../shared/engine/core';
 import { departedSeats, playsOnAfterDeparture } from '../../shared/engine/departures';
 
 export interface GameResultTextInput {
@@ -102,11 +103,14 @@ export function describeGameResult({
     }
     case 'territory_control': {
       const target = gameState?.territoryVictoryMinimum;
-      if ((target !== undefined && land < target) || land <= othersLand) break;
+      const alone = gameState !== undefined && usesLandTarget(gameState);
+      if ((target !== undefined && land < target) || (!alone && land <= othersLand)) break;
       return say(
         `${who} claimed ${spaces(land)} of territory` +
           (target === undefined ? '' : `, and ${target} wins`) +
-          (two ? '.' : `${target === undefined ? ',' : ' with'} more than everyone else together.`),
+          (two || alone
+            ? '.'
+            : `${target === undefined ? ',' : ' with'} more than everyone else together.`),
         'territory'
       );
     }

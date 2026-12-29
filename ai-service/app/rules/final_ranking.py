@@ -92,7 +92,7 @@ def _hand_rings_count_as_eliminated(state: GameState) -> bool:
     """True when a finished position is a global stalemate that turns rings in
     hand into eliminated rings (R173). The state itself keeps them in hand."""
     from app.game_engine import GameEngine
-    from app.rules.core import get_state_territory_victory_minimum
+    from app.rules.core import get_state_territory_victory_minimum, uses_land_target
     from app.rules.multiplier_scoring import winning_ring_count
 
     holders = [p.player_number for p in state.players if p.rings_in_hand > 0]
@@ -102,7 +102,8 @@ def _hand_rings_count_as_eliminated(state: GameState) -> bool:
         return False
     owners = [o for o in state.board.collapsed_spaces.values() if o > 0]
     minimum = get_state_territory_victory_minimum(state)
-    if any(owners.count(o) >= minimum and 2 * owners.count(o) > len(owners) for o in set(owners)):
+    alone = uses_land_target(state.rules_options)
+    if any(owners.count(o) >= minimum and (alone or 2 * owners.count(o) > len(owners)) for o in set(owners)):
         return False
     return not any(GameEngine._has_any_legal_placement_on_bare_board(state, n) for n in holders)
 

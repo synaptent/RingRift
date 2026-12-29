@@ -34,14 +34,15 @@ A game stores its rules in `rulesOptions`. Without `scoring` it is a classic gam
 training record from before this change is read as before. Clients name a choice (`rulesChoice: { classic, claim }`) and
 the server writes the options; single options from a client are refused.
 
-| `rulesOptions`                   | Meaning                                                           | Without it                  |
-| -------------------------------- | ----------------------------------------------------------------- | --------------------------- |
-| `scoring: 'multiplier'`          | Points for rings × stacks win, not the number of eliminated rings | Eliminated rings win        |
-| `pointsTarget: 48`               | Points that win                                                   | 36                          |
-| `territoryClaim: 'keep-a-stack'` | A claim must leave you a stack after paying                       | One stack outside is enough |
-| `ringsPerPlayer: 24`             | Rings at the start                                                | The classic number          |
-| `boardEdges: 'joined'`           | Left joins right and top joins bottom                             | Edges end the board         |
-| `territoryJoins: 'corners'`      | With joined edges: territory also connects over corners           | Over the 4 sides only       |
+| `rulesOptions`                   | Meaning                                                                                           | Without it                  |
+| -------------------------------- | ------------------------------------------------------------------------------------------------- | --------------------------- |
+| `scoring: 'multiplier'`          | Points for rings × stacks win, not the number of eliminated rings                                 | Eliminated rings win        |
+| `pointsTarget: 48`               | Points that win                                                                                   | 36                          |
+| `territoryClaim: 'keep-a-stack'` | A claim must leave you a stack after paying                                                       | One stack outside is enough |
+| `ringsPerPlayer: 24`             | Rings at the start                                                                                | The classic number          |
+| `territoryRules: 'land-target'`  | [Land target and claims](#decided-not-yet-in-the-game-three-and-four-players) for 3 and 4 players | The rules of today          |
+| `boardEdges: 'joined'`           | Left joins right and top joins bottom                                                             | Edges end the board         |
+| `territoryJoins: 'corners'`      | With joined edges: territory also connects over corners                                           | Over the 4 sides only       |
 
 ## Where the rules work
 
@@ -54,6 +55,10 @@ the server writes the options; single options from a client are refused.
 | Self-play with mixed opponents       | yes, with `--rules`             | no           |
 | Other self-play, published levels    | classic only                    | no           |
 | Training of networks                 | classic only                    | no           |
+
+The two decided rules for three and four players work in the shared engine, the text notation, the Python rules and the
+hand-written judgement of the computer players. The practice board of a local copy offers them when it is started with
+`VITE_TRIAL_RULES=1`. Online games refuse them.
 
 The strength levels of the computer opponents were measured with the classic rules, and their networks were trained on them.
 With the standard rules they play legal moves, but their strength is not known.
@@ -201,7 +206,8 @@ between two players, 30% ended in other ways than territory or points without th
 ## Decided, not yet in the game: three and four players
 
 The project owner made these two rules official on 29 December 2026, for every board, to stay unless test games speak
-against them (RR-CANON-R064 and R147). Today's games do not apply them yet. "Classic" keeps the earlier rules.
+against them (RR-CANON-R064 and R147). Both engines know them as one option, `rulesOptions.territoryRules: 'land-target'`,
+which no new game gets yet. "Classic" keeps the earlier rules.
 
 1. **Land target:** you win when you own **more than 2 / (players + 2) of the board**: 1/2 with two players, 2/5 with three,
    1/3 with four. You no longer need more than all others together.
@@ -215,7 +221,7 @@ These points targets go with the two rules. They are provisional and may be used
 
 | Board       |  Rings | Spaces, 2 / 3 / 4 players | Points, 3 / 4 players | Endings with 3 players | Endings with 4 players |
 | ----------- | -----: | ------------------------- | --------------------- | ---------------------- | ---------------------- |
-| `square8`   |     24 | 33 / 26 / 22              | 30 / 24               | 39 / 50 / 12           | 36 / 56 / 8            |
+| `square8`   | 24 (3) | 33 / 26 / 22              | 30 / 27               | 39 / 50 / 12           | 36 / 56 / 8 (3)        |
 | `hex8`      | 18 (2) | 31 / 25 / 21              | 36 / 36               | 34 / 50 / 16           | 33 / 51 / 17           |
 | `square19`  |     72 | 181 / 145 / 121           | 120 / 96              | 46 / 53 / 1 (1)        | 29 / 60 / 11 (1)       |
 | `hexagonal` |     96 | 235 / 188 / 157           | open                  | being tested           | being tested           |
@@ -223,7 +229,8 @@ These points targets go with the two rules. They are provisional and may be used
 Endings are territory / points / other in percent, 264 games each, from several kinds of computer player with strong ones
 counted more, together with the rule for a lost single ring. (1) About 120
 games so far; with four players territory is just below the aim of 30%. (2) With three and four players only. Two players
-keep 24 rings and 60 points.
+keep 24 rings and 60 points. (3) The endings with four players are those of a target of 24. The project owner chose 27.
+Only the numbers of `square8` are in `standardRules.ts`; with the option the other boards still play to their present targets.
 
 **Not settled:** on `hex8` no tested target with 24 rings fits three or four players, so it needs 18 rings; other endings
 then come close to the limit of 20%. The large hexagon has too few games. All these games come from one test program.

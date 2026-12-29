@@ -23,7 +23,7 @@ from app.board_manager import BoardManager
 from app.models import GameState, Move, MoveType, Position, Territory
 from app.rules.elimination import EliminationContext, get_rings_to_eliminate, is_stack_eligible_for_elimination
 from app.rules.interfaces import Generator
-from app.rules.multiplier_scoring import keeps_stack
+from app.rules.multiplier_scoring import has_several_owners, keeps_stack, one_owner_claims
 from app.rules.turn_history import did_current_turn_include_recovery_slide
 
 _DEFAULT_FIND_DISCONNECTED_REGIONS = BoardManager.find_disconnected_regions
@@ -260,6 +260,8 @@ class TerritoryGenerator(Generator):
         """
         board = state.board
         region_keys = {p.to_key() for p in region.spaces}
+        if one_owner_claims(state) and has_several_owners(board, region_keys):
+            return False
 
         if did_recovery is None:
             did_recovery = self._did_current_turn_include_recovery_slide(state, player)

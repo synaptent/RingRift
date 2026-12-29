@@ -11,6 +11,7 @@ import { WaysToWin } from '../game/WaysToWin';
 import { Button } from '../ui/Button';
 import { GameSyncService } from '../../services/GameSyncService';
 import { getReplayService } from '../../services/ReplayService';
+import { usesLandTarget } from '../../../shared/engine/core';
 import { hasJoinedEdges } from '../../../shared/engine/standardRules';
 import type { MoveNotationOptions } from '../../../shared/engine/notation';
 import type { GameState } from '../../../shared/types/game';
@@ -353,7 +354,12 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
       testId="sandbox-advanced-sidebar-panels"
     >
       <MoreSection title="Three ways to win">
-        <WaysToWin ringGoal={ringGoal} territoryGoal={territoryGoal} pointsGoal={pointsGoal} />
+        <WaysToWin
+          ringGoal={ringGoal}
+          territoryGoal={territoryGoal}
+          territoryAlone={!!gameState && usesLandTarget(gameState)}
+          pointsGoal={pointsGoal}
+        />
       </MoreSection>
 
       {!isInReplayMode && gameState && (

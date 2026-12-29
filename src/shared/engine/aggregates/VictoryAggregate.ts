@@ -11,7 +11,8 @@
  *
  * Key Rules:
  * - RR-CANON-R170: Points (multiplierScoring.ts), or enough eliminated rings in a classic game
- * - RR-CANON-R171: Territory control (minimum share and more than all opponents together)
+ * - RR-CANON-R171: Territory control (minimum share and more than all opponents together, or
+ *   with `rulesOptions.territoryRules` the land target of R064 alone)
  * - RR-CANON-R172: Last player standing (three full rounds, see below)
  * - RR-CANON-R173: Global stalemate and its tie-break
  * - RR-CANON-R174: Round without a real move (decided 29 December 2026, not implemented here)
@@ -65,7 +66,11 @@
 import type { GameState, BoardState, BoardType, Position, Player } from '../../types/game';
 import { positionToString, BOARD_CONFIGS } from '../../types/game';
 import type { MovementBoardView } from '../core';
-import { hasAnyLegalMoveOrCaptureFromOnBoard, computeTerritoryVictoryMinimum } from '../core';
+import {
+  hasAnyLegalMoveOrCaptureFromOnBoard,
+  computeTerritoryVictoryMinimum,
+  usesLandTarget,
+} from '../core';
 import { departedSeats } from '../departures';
 import { winningRingCount } from '../multiplierScoring';
 import { rankPlayers } from '../rankPlayers';
@@ -374,10 +379,47 @@ function eligiblePlayers(state: GameState): Player[] {
  */
 function getTerritoryVictoryMinimum(state: GameState): number {
   const totalSpaces = BOARD_CONFIGS[state.boardType]?.totalSpaces ?? 64;
-  const derived = computeTerritoryVictoryMinimum(totalSpaces, state.players.length);
+  const derived = computeTerritoryVictoryMinimum(
+    totalSpaces,
+    state.players.length,
+    state.rulesOptions
+  );
   return (
     state.territoryVictoryMinimum ?? Math.min(derived, state.territoryVictoryThreshold ?? derived)
   );
+}
+
+/**
+ * The player who wins by territory: the minimum, and more than all opponents together
+ * (RR-CANON-R062-v2). With the land target of RR-CANON-R064 the minimum is enough.
+ *
+ * board.collapsedSpaces is the authoritative source of territory counts. This avoids relying on
+ * potentially stale territorySpaces counters and matches the Python engine's victory check.
+ */
+function territoryWinner(state: GameState): VictoryResult | null {
+  const territoryCounts = countTerritoryByPlayer(state);
+  const territoryMinimum = getTerritoryVictoryMinimum(state);
+
+  for (const player of eligiblePlayers(state)) {
+    const playerTerritory = territoryCounts.get(player.playerNumber) ?? 0;
+    if (playerTerritory < territoryMinimum) {
+      continue;
+    }
+
+    const opponentTerritory = state.players
+      .filter((p) => p.playerNumber !== player.playerNumber)
+      .reduce((sum, p) => sum + (territoryCounts.get(p.playerNumber) ?? 0), 0);
+
+    if (usesLandTarget(state) || playerTerritory > opponentTerritory) {
+      return {
+        isGameOver: true,
+        winner: player.playerNumber,
+        reason: 'territory_control',
+        handCountsAsEliminated: false,
+      };
+    }
+  }
+  return null;
 }
 
 /**
@@ -388,7 +430,7 @@ function getTerritoryVictoryMinimum(state: GameState): number {
  *   - Ring-elimination (Section 13.1) via GameState.victoryThreshold, in classic games only.
  *     Standard games are won by points: see `pointsWinner` in multiplierScoring.ts.
  *   - Territory-control (Section 13.2) via GameState.territoryVictoryMinimum and more
- *     territory than all opponents together (RR-CANON-R062).
+ *     territory than all opponents together (RR-CANON-R062), or the land target alone (R064).
  * - Structural terminality on a bare board:
  *   - If any player still has a legal ring placement (respecting the
  *     no-dead-placement rule via hasAnyLegalMoveOrCaptureFromOnBoard),
@@ -425,41 +467,9 @@ export function evaluateVictory(state: GameState): VictoryResult {
     };
   }
 
-  // 2) Territory-control victory per RR-CANON-R062-v2.
-  // Victory requires BOTH:
-  //   a) Territory >= floor(totalSpaces / numPlayers) + 1 (territoryVictoryMinimum)
-  //   b) Territory > sum of all opponent territories
-  //
-  // Use board.collapsedSpaces as the authoritative source of territory counts.
-  // This avoids relying on potentially stale territorySpaces counters and
-  // matches the Python engine's victory check.
-  const territoryCounts = countTerritoryByPlayer(state);
-
-  const territoryMinimum = getTerritoryVictoryMinimum(state);
-
-  // Check each player for territory victory
-  for (const player of players) {
-    const playerTerritory = territoryCounts.get(player.playerNumber) ?? 0;
-
-    // Check condition 1: meets minimum threshold
-    if (playerTerritory < territoryMinimum) {
-      continue;
-    }
-
-    // Check condition 2: more territory than all opponents combined
-    const opponentTerritory = state.players
-      .filter((p) => p.playerNumber !== player.playerNumber)
-      .reduce((sum, p) => sum + (territoryCounts.get(p.playerNumber) ?? 0), 0);
-
-    if (playerTerritory > opponentTerritory) {
-      return {
-        isGameOver: true,
-        winner: player.playerNumber,
-        reason: 'territory_control',
-        handCountsAsEliminated: false,
-      };
-    }
-  }
+  // 2) Territory-control victory (RR-CANON-R171).
+  const landWinner = territoryWinner(state);
+  if (landWinner) return landWinner;
 
   // 3) The last player with rings still needs three rounds (R172), which the
   // hosts count (lpsTracking.ts). Only the optional explicit-v2 recording rules
@@ -716,30 +726,7 @@ export function checkScoreThreshold(state: GameState): VictoryResult | null {
     };
   }
 
-  // Check territory control threshold per RR-CANON-R062-v2.
-  // Victory requires BOTH: territory >= minimum AND territory > opponents combined.
-  const territoryCounts = countTerritoryByPlayer(state);
-  const territoryMinimum = getTerritoryVictoryMinimum(state);
-
-  for (const player of players) {
-    const playerTerritory = territoryCounts.get(player.playerNumber) ?? 0;
-    if (playerTerritory < territoryMinimum) {
-      continue;
-    }
-    const opponentTerritory = state.players
-      .filter((p) => p.playerNumber !== player.playerNumber)
-      .reduce((sum, p) => sum + (territoryCounts.get(p.playerNumber) ?? 0), 0);
-    if (playerTerritory > opponentTerritory) {
-      return {
-        isGameOver: true,
-        winner: player.playerNumber,
-        reason: 'territory_control',
-        handCountsAsEliminated: false,
-      };
-    }
-  }
-
-  return null;
+  return territoryWinner(state);
 }
 
 /**

@@ -89,7 +89,7 @@ import {
 } from '../../shared/types/game';
 import { collapsesWholeLine } from '../../shared/engine/lineDecisionChoices';
 import { lineCostsRing, lineRange } from '../utils/lineRewardDisplay';
-import { hasJoinedEdges } from '../../shared/engine/standardRules';
+import { staysOnDevice } from '../../shared/engine/standardRules';
 import { enumerateTerritoryEliminationMoves } from '../../shared/engine';
 import { didCurrentTurnIncludeRecoverySlide } from '../../shared/engine/turnHistory';
 import { useAuth } from '../contexts/AuthContext';
@@ -585,7 +585,7 @@ export const SandboxGameHost: React.FC = () => {
       }
     ) =>
       launch.run(async (signal) => {
-        if (hasJoinedEdges(rules)) return 'local_heuristic' as const;
+        if (staysOnDevice(rules)) return 'local_heuristic' as const;
         const levels = scenarioSeats(count, playback, keepSeats).flatMap((kind, i) =>
           kind === 'ai' ? [config.aiDifficulties[i] ?? 4] : []
         );
@@ -1320,7 +1320,7 @@ export const SandboxGameHost: React.FC = () => {
     reviewWinner !== undefined &&
     humanSeats?.some((player) => player.playerNumber === reviewWinner) &&
     sandboxGameState.players.some((player) => player.type === 'ai') &&
-    !hasJoinedEdges(sandboxGameState.rulesOptions) &&
+    !staysOnDevice(sandboxGameState.rulesOptions) &&
     sandboxGameState.moveHistory.length > 0;
 
   // Follow the retained board's request without letting a late completion

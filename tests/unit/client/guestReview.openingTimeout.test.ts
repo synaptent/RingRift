@@ -168,6 +168,7 @@ describe('zero actions do not excuse an inconsistent result', () => {
     { turnProtocol: 'explicit-v2' as const },
     { scoring: 'multiplier' as const },
     { territoryClaim: 'keep-a-stack' as const },
+    { territoryRules: 'land-target' as const },
     { boardEdges: 'joined' as const },
     { territoryJoins: 'corners' as const },
   ])('rejects different closing rules %j', async (change) => {

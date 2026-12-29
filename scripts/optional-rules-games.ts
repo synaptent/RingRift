@@ -25,6 +25,8 @@ interface Plan {
   players: number;
   seed: number;
   rules: RulesOptions;
+  /** Options on top of the standard rules. */
+  extra?: RulesOptions;
   maxMoves: number;
   leave: number;
 }
@@ -150,7 +152,7 @@ async function rulesOf(plan: Plan & { rules: RulesOptions | 'standard' }): Promi
   if (plan.rules !== 'standard') return plan.rules;
   const file = '../src/shared/engine/standardRules';
   const { rulesForNewGame } = await import(file);
-  return rulesForNewGame(plan.board, plan.players);
+  return { ...rulesForNewGame(plan.board, plan.players), ...plan.extra };
 }
 
 async function main(): Promise<void> {

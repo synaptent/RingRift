@@ -246,12 +246,12 @@ The canonical rules here are binding whenever the two source documents diverge. 
     1. `territorySpaces[P] >= territoryVictoryMinimum`
     2. `territorySpaces[P] > sum(territorySpaces[Q])` for all opponents Q ≠ P
   - This dual-condition rule makes territory victory achievable in multiplayer games (where >50% is impossible) while requiring clear dominance.
-  - **Decided change, not yet in the engines:** RR-CANON-R064 replaces both conditions by one land target.
+  - **Decided change, an option that is off by default:** RR-CANON-R064 replaces both conditions by one land target.
   - Legacy: The old `territoryVictoryThreshold = floor(totalSpaces / 2) + 1` is maintained for backward compatibility with 2-player serialized states but is not used for victory checks.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §1.4, §7.2; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§13.2, 16.2.
 
-- **[RR-CANON-R064] Land target (decided, not yet in the engines).**
-  - **Status:** decided by the project owner on 29 December 2026 as an official rule for every board, to stay unless test games speak against it. No engine applies it yet; until one does, games follow RR-CANON-R062, and no recording may claim this rule. Classic games keep RR-CANON-R062.
+- **[RR-CANON-R064] Land target (decided, off by default).**
+  - **Status:** decided by the project owner on 29 December 2026 as an official rule for every board, to stay unless test games speak against it. Both engines apply it, together with RR-CANON-R147, to a game with `rulesOptions.territoryRules = 'land-target'`. No new game gets that option by default yet. Every game without it, so also every classic game, follows RR-CANON-R062.
   - A player wins by Territory by owning **more than 2 / (players + 2) of all spaces**: more than 1/2 with two players, 2/5 with three, 1/3 with four. In numbers: `floor(2 × totalSpaces / (numPlayers + 2)) + 1`.
   - **Nothing else is needed.** Condition 2 of RR-CANON-R062 (more than all opponents together) is dropped.
   - **Two players:** nothing changes. The number is the same, and more than half of the board is always more than the opponent has.
@@ -275,7 +275,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
     | `hex8`                                                                   |    24 |     60 | keep a stack           | default       |
     | `hexagonal`                                                              |    96 |    336 | keep a stack           | claim decided |
 
-  - With three / four players, and the same rings and claim rule, the target is 24 / 24 on `square8`, 60 / 48 on `square19`, 36 / 30 on `hex8` and 240 / 168 on `hexagonal`. The two hex boards are provisional. Other targets will go with RR-CANON-R064 and R147 once the engines apply them.
+  - With three / four players, and the same rings and claim rule, the target is 24 / 24 on `square8`, 60 / 48 on `square19`, 36 / 30 on `hex8` and 240 / 168 on `hexagonal`. The two hex boards are provisional. With RR-CANON-R064 and R147 (`territoryRules: 'land-target'`) it is 30 / 27 on `square8`; the other boards keep their numbers for now.
   - The table's source is `src/shared/engine/standardRules.ts`. A game keeps the numbers it was started with.
   - References: [`docs/rules/STANDARD_RULES.md`](docs/rules/STANDARD_RULES.md); [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §7.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §13.1.
 
@@ -958,13 +958,13 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - Let RegionColors be the set of players that control at least one stack (by top ring) whose cell lies in R.
   - R is **color-disconnected** if RegionColors is a **strict subset** of ActiveColors.
   - If RegionColors == ActiveColors, R is **never** treated as disconnected, regardless of physical barriers.
-  - **Decided change, not yet in the engines:** RR-CANON-R147 adds that at most one player may control stacks in R.
+  - **Decided change, an option that is off by default:** RR-CANON-R147 adds that at most one player may control stacks in R.
   - The two sets are measured differently on purpose. A player whose only rings on the board are buried counts as active but cannot represent themselves in any region, so while such a player exists every enclosed region is color-disconnected.
   - **Empty regions:** If a region contains no stacks at all (only empty cells and/or markers), then RegionColors = ∅ (empty set). Since the empty set is always a strict subset of any non-empty ActiveColors set, an empty region automatically satisfies the color-disconnection criterion. Such regions are fully eligible for processing, subject to physical disconnection (RR-CANON-R141) and the self-elimination prerequisite (RR-CANON-R143).
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §6.2; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§12.1–12.2, 15.4 Q10, Q15.
 
-- **[RR-CANON-R147] At most one player's stacks in a claimed region (decided, not yet in the engines).**
-  - **Status:** decided by the project owner on 29 December 2026 as an official rule for every board, to stay unless test games speak against it. No engine applies it yet; until one does, RR-CANON-R142 alone decides, and no recording may claim this rule. Classic games keep RR-CANON-R142 as it is.
+- **[RR-CANON-R147] At most one player's stacks in a claimed region (decided, off by default).**
+  - **Status:** decided by the project owner on 29 December 2026 as an official rule for every board, to stay unless test games speak against it. Both engines apply it, together with RR-CANON-R064, to a game with `rulesOptions.territoryRules = 'land-target'`. No new game gets that option by default yet. In every game without it, so also in every classic game, RR-CANON-R142 alone decides.
   - A region R may be claimed only if, besides RR-CANON-R141 and R142, **at most one player controls stacks in R** (`|RegionColors| ≤ 1`). It may be any player, also the one who claims. Markers and buried rings in R do not count.
   - It also applies to claims in a recovery action.
   - **Two players:** nothing changes. A region with stacks of both players never meets RR-CANON-R142.
@@ -1031,7 +1031,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
     1. `territorySpaces[P] >= territoryVictoryMinimum`
     2. `territorySpaces[P] > sum(territorySpaces[Q])` for all opponents Q
   - Multiple players cannot simultaneously satisfy this because condition 2 requires strict dominance over all opponents combined.
-  - **Decided change, not yet in the engines:** RR-CANON-R064 needs only the land target. Two players still cannot reach it together, because only the player on turn gains spaces and the game ends at once.
+  - **Decided change, an option that is off by default:** RR-CANON-R064 needs only the land target. Two players still cannot reach it together, because only the player on turn gains spaces and the game ends at once.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §7.2; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§13.2, 16.2.
 
 - **[RR-CANON-R172] Last-player-standing victory.**

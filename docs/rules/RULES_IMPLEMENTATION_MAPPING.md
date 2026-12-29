@@ -496,11 +496,11 @@ Status legend:
 - **What an implementation needs:** whether each turn was a real move, a lost single ring or a forced elimination; for a lost single ring, whether a real move was available at the start of the turn; the count of turns in a row without a real move; and a rules option, so that classic games and existing recordings keep R172 and R173 as they are.
 - **Supporting / tests:** none in this repository. The rule was played only in a separate offline test engine.
 
-**R064 Land target and R147 At most one player's stacks in a claimed region (decided 29 December 2026, not implemented)**
+**R064 Land target and R147 At most one player's stacks in a claimed region (decided 29 December 2026, off by default)**
 
-- **Primary implementation:** none yet, neither in TypeScript nor in Python. The engines still apply R062 and R142.
-- **What an implementation needs:** a rules option for new games, so that classic games and existing recordings keep R062 and R142; the land target in `VictoryAggregate.ts` without the comparison with all opponents; the test `|RegionColors| ≤ 1` in `territoryDetection.ts`; the points targets that go with it in `standardRules.ts`; and the same in Python.
-- **Supporting / tests:** none in this repository. The rules were played only in a separate offline test engine.
+- **Switch:** `rulesOptions.territoryRules = 'land-target'`, for both rules together. Games without it keep R062 and R142. `rulesForNewGame(..., { landTarget: true })` in `standardRules.ts` writes it with its points targets; nothing does so by default.
+- **Primary implementation:** `computeTerritoryVictoryMinimum` and `usesLandTarget` in `core.ts`, `territoryWinner` in `VictoryAggregate.ts`, and `claimLimits.ts` with `canProcessTerritoryRegion` in `TerritoryAggregate.ts`. In Python: `app/rules/core.py`, `app/rules/multiplier_scoring.py`, and the territory generator and mutator.
+- **Supporting / tests:** `tests/unit/landTarget.test.ts`, `ai-service/tests/unit/rules/test_land_target.py`, and whole games of both engines with `ai-service/scripts/check_optional_rules_parity.py --land-target`.
 
 **R190–R191 No randomness, progress & termination invariant (HC for accounting; NM for strict enforcement of “no randomness” at engine boundary)**
 

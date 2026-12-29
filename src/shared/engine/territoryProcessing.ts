@@ -1,6 +1,7 @@
 import { BoardState, Territory, Position, positionToString } from '../types/game';
 import { findDisconnectedRegions as findDisconnectedRegionsShared } from './territoryDetection';
 import { getBorderMarkerPositionsForRegion } from './territoryBorders';
+import { hasSeveralOwners, type ClaimLimits } from './claimLimits';
 import { isStackEligibleForElimination } from './aggregates/EliminationAggregate';
 
 /**
@@ -26,7 +27,7 @@ import { isStackEligibleForElimination } from './aggregates/EliminationAggregate
 /**
  * Minimal context required to process a region on a given board.
  */
-export interface TerritoryProcessingContext {
+export interface TerritoryProcessingContext extends ClaimLimits {
   /** Player who is claiming the region and receiving credited eliminations. */
   player: number;
   /**
@@ -36,11 +37,6 @@ export interface TerritoryProcessingContext {
    * - 'recovery': buried-ring extraction from any stack outside the region that contains a buried ring of P.
    */
   eliminationContext?: 'territory' | 'recovery';
-  /**
-   * Optional rule: a normal claim needs two eligible stacks outside the region, so
-   * that one is left after paying. Take it from {@link claimLimits}.
-   */
-  keepsStack?: boolean;
 }
 
 /**
@@ -143,6 +139,7 @@ export function canProcessTerritoryRegion(
   for (const p of region.spaces) {
     addPositionKeys(regionKeySet, p, isHex);
   }
+  if (ctx.oneOwner && hasSeveralOwners(board, regionKeySet)) return false;
   const eliminationContext = ctx.eliminationContext ?? 'territory';
   let eligible = 0;
 

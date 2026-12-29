@@ -36,8 +36,8 @@ import type { LoadedScenario } from './useSandboxScenarios';
 import type { QuickStartPreset } from '../config/quickStartPresets';
 import { gameApi } from '../services/api';
 import {
-  hasJoinedEdges,
   rulesForNewGame,
+  staysOnDevice,
   type RulesChoice,
 } from '../../shared/engine/standardRules';
 
@@ -253,11 +253,11 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
         const levels = seats.flatMap((type, i) =>
           type === 'ai' ? [snapshot.aiDifficulties[i] ?? 4] : []
         );
-        // Online games and the computer players there do not know joined edges.
-        const joined = hasJoinedEdges(
+        // Online games and the computer players there do not know every rule.
+        const onDevice = staysOnDevice(
           rulesForNewGame(snapshot.boardType, snapshot.numPlayers, snapshot.rules)
         );
-        const mode = joined
+        const mode = onDevice
           ? 'local_heuristic'
           : await checkOpponents(snapshot.boardType, snapshot.numPlayers, levels, false, signal);
         if (!mode || signal.aborted) return;
@@ -270,7 +270,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
         };
         // Hosted games place a single human first. Keep other sandbox layouts intact.
         if (
-          joined ||
+          onDevice ||
           !clockEnabled ||
           !user ||
           seats[0] !== 'human' ||
@@ -399,9 +399,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
       const levels = config.playerTypes
         .slice(0, config.numPlayers)
         .flatMap((type, i) => (type === 'ai' ? [config.aiDifficulties[i] ?? 4] : []));
-      const mode = hasJoinedEdges(
-        rulesForNewGame(config.boardType, config.numPlayers, config.rules)
-      )
+      const mode = staysOnDevice(rulesForNewGame(config.boardType, config.numPlayers, config.rules))
         ? 'local_heuristic'
         : await checkOpponents(config.boardType, config.numPlayers, levels, false, signal);
       if (!mode || signal.aborted) return;

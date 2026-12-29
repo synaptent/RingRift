@@ -351,6 +351,7 @@ export const ZodSerializedGameStateSchema = z
         scoring: z.enum(['multiplier']).optional(),
         pointsTarget: z.number().int().min(1).max(1000).optional(),
         territoryClaim: z.enum(['keep-a-stack']).optional(),
+        territoryRules: z.enum(['land-target']).optional(),
         boardEdges: z.enum(['joined']).optional(),
         territoryJoins: z.enum(['corners']).optional(),
         departureProtocol: z.enum(['r185-v1', 'play-on-v1']).optional(),

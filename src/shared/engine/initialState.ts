@@ -110,7 +110,11 @@ export function createInitialGameState(
     territoryVictoryThreshold: Math.floor(config.totalSpaces / 2) + 1,
     // New dynamic threshold per RR-CANON-R062-v2
     // Victory requires BOTH: territory >= minimum AND territory > opponents combined
-    territoryVictoryMinimum: computeTerritoryVictoryMinimum(config.totalSpaces, players.length),
+    territoryVictoryMinimum: computeTerritoryVictoryMinimum(
+      config.totalSpaces,
+      players.length,
+      rulesOptions
+    ),
     lpsRoundsRequired: effectiveLpsRoundsRequired,
   };
 }
