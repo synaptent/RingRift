@@ -564,6 +564,10 @@ it('keeps the picker closed on repeated Enter and lets a new press reopen it', a
 async function checkingFork() {
   localStorage.setItem('ringrift_sandbox_mode', 'debug');
   const recording = await openRecording();
+  return { ...recording, ...beginFork() };
+}
+
+function beginFork() {
   let answer!: () => void;
   const check = jest.mocked(checkOpponents).mockClear();
   check.mockReturnValueOnce(
@@ -574,7 +578,7 @@ async function checkingFork() {
   fireEvent.click(screen.getByRole('button', { name: 'Fork' }));
   const signal = check.mock.calls[0]?.[4];
   if (!signal || signal.aborted) throw new Error('Expected a pending fork');
-  return { ...recording, signal, finish: () => act(async () => answer()) };
+  return { signal, finish: () => act(async () => answer()) };
 }
 
 it('keeps a save draft on the replay frame when an older fork finishes', async () => {
@@ -608,4 +612,22 @@ it('starts a new position check while the cancelled fork is still settling', asy
   await next.finish();
   expect(board()).toHaveAccessibleName(/^8x8/);
   expect(pending.engine()).not.toBe(pending.original);
+});
+
+it('honours Fork over an older position check even if the earlier reply arrives first', async () => {
+  const { pending, board, slider } = await openRecording();
+  const earlier = await pending.load();
+  expect(earlier.signal.aborted).toBe(false);
+  const fork = beginFork();
+  fireEvent.click(screen.getByRole('button', { name: 'Fork' }));
+  expect(checkOpponents).toHaveBeenCalledTimes(1);
+  await earlier.finish();
+  expect(earlier.signal.aborted).toBe(true);
+  expect(fork.signal.aborted).toBe(false);
+  expect(board()).toHaveAccessibleName(/^Hex 8/);
+  expect(pending.engine()).toBe(pending.original);
+  await fork.finish();
+  expect(slider).not.toBeInTheDocument();
+  expect(pending.engine().getGameState().boardType).toBe('hex8');
+  expect(pending.engine().getGameState().currentPhase).toBe('movement');
 });

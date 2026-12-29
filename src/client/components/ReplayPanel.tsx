@@ -1149,15 +1149,15 @@ function AccountReplayPanel({
     setFilters(next);
   }
 
-  // Fork from current position into a new sandbox game.
   const handleFork = useCallback(() => {
     if (currentState?.gameStatus === 'active' && currentState.currentPhase !== 'game_over') {
       // Keep the chosen position available if the opponent check is declined.
       clearPlaybackTimer();
       setIsPlaying(false);
+      onManualNavigation?.();
       onForkFromPosition(currentState);
     }
-  }, [currentState, clearPlaybackTimer, onForkFromPosition]);
+  }, [currentState, clearPlaybackTimer, onManualNavigation, onForkFromPosition]);
 
   // ═══════════════════════════════════════════════════════════════════════════
   // Derived collections for GameList & MoveInfo
