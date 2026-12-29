@@ -762,10 +762,28 @@ export function GameHistoryPanel({
       ? `Player ${seat}`
       : 'Player';
   };
-  // The room may finish before the history endpoint has its result.
-  // Keep the moves readable, including older saves with no recorded ending.
+  // These external endings can have a final board without a first action.
+  const canReplay =
+    history?.result &&
+    (history.moves.length > 0 ||
+      history.result.reason === 'timeout' ||
+      history.result.reason === 'resignation');
+
+  // After rejoining, either the moves or the result may arrive first.
+  // A game can be abandoned without a move. For a win earned through
+  // play, only name the winner if the room independently agrees.
   const roomEnded = roomReason !== undefined || roomWinner !== undefined || terminalRoom;
-  const missingResult = roomEnded && history && !result;
+  let historyGap: string | null = null;
+  if (roomEnded && history && !result) {
+    historyGap = history.moves.length
+      ? 'This recording has no final result.'
+      : 'This recording has no moves or final result.';
+  } else if (result && !canReplay && result.reason !== 'abandonment') {
+    historyGap =
+      roomWinner != null && result.winner === roomWinner
+        ? `Player ${roomWinner} won. The recording has no moves.`
+        : 'This recording has no moves.';
+  }
   const unconfirmed =
     failure?.disputed ||
     (result?.reason === 'draw' && result.winner === undefined && !replayGameState);
@@ -788,12 +806,6 @@ export function GameHistoryPanel({
   };
 
   const retryMetadata = replayOpen && !replayRecord && !!replayError;
-  // These external endings can have a final board without a first action.
-  const canReplay =
-    history?.result &&
-    (history.moves.length > 0 ||
-      history.result.reason === 'timeout' ||
-      history.result.reason === 'resignation');
   const handleToggleReplay = async () => {
     if (!history || !canReplay) {
       return;
@@ -938,7 +950,7 @@ export function GameHistoryPanel({
           aria-label="Move history"
         >
           {/* Terminal result summary, when available */}
-          {result && !loading && !error && (
+          {result && !historyGap && !loading && !error && (
             <div className="flex flex-wrap items-center justify-between gap-x-3 border-b border-line/50 px-3 py-2">
               {/* Older saves can group a decided game under draw without the tiebreak reason. */}
               {(result.reason !== 'draw' || winner == null) && (
@@ -1067,15 +1079,13 @@ export function GameHistoryPanel({
           )}
 
           {/* History recovery */}
-          {!loading && (error || missingResult) && (
+          {!loading && (error || historyGap) && (
             <div className="grid justify-items-start gap-1 px-3 py-3">
               {error ? (
                 <p className="text-red-300">{error}</p>
               ) : (
                 <p role="status" className="text-soft">
-                  {history?.moves.length
-                    ? 'This recording has no final result.'
-                    : 'This recording has no moves or final result.'}
+                  {historyGap}
                 </p>
               )}
               <button
@@ -1091,7 +1101,7 @@ export function GameHistoryPanel({
           )}
 
           {/* Empty state */}
-          {!loading && !missingResult && history && history.moves.length === 0 && !canReplay && (
+          {!loading && !historyGap && history && history.moves.length === 0 && !canReplay && (
             <div className="px-3 py-4 text-soft">
               {history.result ? 'No moves were recorded.' : 'No moves recorded yet.'}
             </div>
