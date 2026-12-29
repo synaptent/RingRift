@@ -12,7 +12,6 @@ from __future__ import annotations
 import argparse
 import logging
 import random
-from datetime import datetime
 from pathlib import Path
 
 import torch
@@ -30,19 +29,9 @@ from ..ai.gmo_ai import (
     nll_loss_with_uncertainty,
 )
 from ..game_engine import GameEngine
-from ..models import (
-    AIConfig,
-    AIType,
-    BoardState,
-    BoardType,
-    GamePhase,
-    GameState,
-    GameStatus,
-    Move,
-    Player,
-    TimeControl,
-)
-from ..rules.core import BOARD_CONFIGS, get_territory_victory_threshold, get_victory_threshold
+from ..models import AIConfig, AIType, BoardType, GameState, Move
+from ..rules.standard_rules import RULES_CHOICES, RULES_HELP
+from .initial_state import create_initial_state
 
 logger = logging.getLogger(__name__)
 
@@ -128,73 +117,6 @@ def collate_fn(batch):
     return torch.stack(states), torch.stack(moves), torch.stack(outcomes)
 
 
-def create_initial_state(
-    game_id: str,
-    board_type: BoardType = BoardType.SQUARE8,
-    rng_seed: int = 0,
-) -> GameState:
-    """Create an initial game state."""
-    if board_type in BOARD_CONFIGS:
-        config = BOARD_CONFIGS[board_type]
-        size = config.size
-        rings_per_player = config.rings_per_player
-    else:
-        size = 8
-        rings_per_player = 18
-
-    victory_threshold = get_victory_threshold(board_type, 2)
-    territory_threshold = get_territory_victory_threshold(board_type)
-
-    players = [
-        Player(
-            id=f"p{idx}",
-            username=f"AI {idx}",
-            type="ai",
-            playerNumber=idx,
-            isReady=True,
-            timeRemaining=600,
-            ringsInHand=rings_per_player,
-            eliminatedRings=0,
-            territorySpaces=0,
-            aiDifficulty=5,
-        )
-        for idx in range(1, 3)
-    ]
-
-    return GameState(
-        id=game_id,
-        boardType=board_type,
-        rngSeed=rng_seed,
-        board=BoardState(
-            type=board_type,
-            size=size,
-            stacks={},
-            markers={},
-            collapsedSpaces={},
-            eliminatedRings={},
-        ),
-        players=players,
-        currentPhase=GamePhase.RING_PLACEMENT,
-        currentPlayer=1,
-        moveHistory=[],
-        timeControl=TimeControl(initialTime=600, increment=0, type="blitz"),
-        gameStatus=GameStatus.ACTIVE,
-        createdAt=datetime.now(),
-        lastMoveAt=datetime.now(),
-        isRated=False,
-        maxPlayers=2,
-        totalRingsInPlay=rings_per_player * 2,
-        totalRingsEliminated=0,
-        victoryThreshold=victory_threshold,
-        territoryVictoryThreshold=territory_threshold,
-        chainCaptureState=None,
-        mustMoveFromStackKey=None,
-        zobristHash=None,
-        lpsRoundIndex=0,
-        lpsExclusivePlayerForCompletedRound=None,
-    )
-
-
 def create_opponent(opponent_type: str, player_number: int):
     """Create an opponent AI."""
     if opponent_type == "random":
@@ -219,8 +141,7 @@ def play_game(
     gmo_ai: GMOAI,
     opponent,
     gmo_player: int,
-    game_id: str,
-    max_moves: int = 600,
+    rules: str = "classic",
 ) -> tuple[int, list[GameState], list[Move]]:
     """Play a game between GMO and an opponent.
 
@@ -228,22 +149,18 @@ def play_game(
         gmo_ai: The GMO AI
         opponent: The opponent AI
         gmo_player: Which player GMO is (1 or 2)
-        game_id: Game identifier
-        max_moves: Maximum moves before stopping
+        rules: Rules of the game
 
     Returns:
         (winner, states, moves)
     """
-    state = create_initial_state(
-        game_id=game_id,
-        board_type=BoardType.SQUARE8,
-        rng_seed=hash(game_id) % (2**31),
-    )
+    gmo_ai.player_number = gmo_player  # It only looks for the moves of this player
+    state = create_initial_state(BoardType.SQUARE8, 2, rules=rules)
 
     states = [state]
     moves = []
 
-    while state.game_status.value == "active" and len(moves) < max_moves:
+    while state.game_status.value == "active":  # The rules end every game
         current_player = state.current_player
         legal_moves = GameEngine.get_valid_moves(state, current_player)
 
@@ -284,6 +201,7 @@ def generate_diverse_games(
     dataset: DiverseOpponentDataset,
     games_per_opponent: int = 20,
     opponent_types: list[str] | None = None,
+    rules: str = "classic",
 ) -> dict[str, dict]:
     """Generate games against diverse opponents.
 
@@ -292,6 +210,7 @@ def generate_diverse_games(
         dataset: Dataset to add samples to
         games_per_opponent: Games per opponent type
         opponent_types: List of opponent types
+        rules: Rules of the games
 
     Returns:
         Statistics per opponent
@@ -310,15 +229,14 @@ def generate_diverse_games(
         games_as_p2 = games_per_opponent - games_as_p1
 
         # Play as player 1
-        for i in tqdm(range(games_as_p1), desc=f"vs {opp_type} (as P1)"):
-            game_id = f"diverse_{opp_type}_p1_{i}"
+        for _ in tqdm(range(games_as_p1), desc=f"vs {opp_type} (as P1)"):
             # Use random seed per game for varied behavior
             game_seed = random.randint(0, 0xFFFFFFFF)
             gmo_ai.reset_for_new_game(rng_seed=game_seed)
             opponent = create_opponent(opp_type, player_number=2)
 
             winner, game_states, game_moves = play_game(
-                gmo_ai, opponent, gmo_player=1, game_id=game_id
+                gmo_ai, opponent, gmo_player=1, rules=rules
             )
 
             if winner == 1:
@@ -330,15 +248,14 @@ def generate_diverse_games(
             samples += added
 
         # Play as player 2
-        for i in tqdm(range(games_as_p2), desc=f"vs {opp_type} (as P2)"):
-            game_id = f"diverse_{opp_type}_p2_{i}"
+        for _ in tqdm(range(games_as_p2), desc=f"vs {opp_type} (as P2)"):
             # Use random seed per game for varied behavior
             game_seed = random.randint(0, 0xFFFFFFFF)
             gmo_ai.reset_for_new_game(rng_seed=game_seed)
             opponent = create_opponent(opp_type, player_number=1)
 
             winner, game_states, game_moves = play_game(
-                gmo_ai, opponent, gmo_player=2, game_id=game_id
+                gmo_ai, opponent, gmo_player=2, rules=rules
             )
 
             if winner == 2:
@@ -431,20 +348,19 @@ def train_on_dataset(
     return total_loss
 
 
-def evaluate_model(gmo_ai: GMOAI, num_games: int = 10) -> dict[str, float]:
+def evaluate_model(gmo_ai: GMOAI, num_games: int = 10, rules: str = "classic") -> dict[str, float]:
     """Quick evaluation against random and heuristic."""
     results = {}
 
     for opp_type in ["random", "heuristic"]:
         wins = 0
-        for i in range(num_games):
-            game_id = f"eval_{opp_type}_{i}"
+        for _ in range(num_games):
             # Use random seed per game for varied behavior
             game_seed = random.randint(0, 0xFFFFFFFF)
             gmo_ai.reset_for_new_game(rng_seed=game_seed)
             opponent = create_opponent(opp_type, player_number=2)
 
-            winner, _, _ = play_game(gmo_ai, opponent, gmo_player=1, game_id=game_id)
+            winner, _, _ = play_game(gmo_ai, opponent, gmo_player=1, rules=rules)
             if winner == 1:
                 wins += 1
 
@@ -460,6 +376,7 @@ def run_diverse_training(
     epochs_per_round: int = 10,
     opponent_types: list[str] | None = None,
     output_dir: str = "models/gmo/diverse",
+    rules: str = "classic",
 ):
     """Run training against diverse opponents.
 
@@ -470,6 +387,7 @@ def run_diverse_training(
         epochs_per_round: Training epochs per round
         opponent_types: Opponent types to train against
         output_dir: Output directory for checkpoints
+        rules: Rules of the games
     """
     if opponent_types is None:
         opponent_types = ["random", "heuristic", "policy"]
@@ -510,6 +428,7 @@ def run_diverse_training(
             dataset,
             games_per_opponent=games_per_opponent,
             opponent_types=opponent_types,
+            rules=rules,
         )
 
         logger.info(f"Total samples: {len(dataset)}")
@@ -528,7 +447,7 @@ def run_diverse_training(
 
         # Evaluate
         logger.info("Evaluating...")
-        eval_results = evaluate_model(gmo_ai)
+        eval_results = evaluate_model(gmo_ai, rules=rules)
         logger.info(f"Results: vs_random={eval_results['vs_random']:.1f}%, "
                    f"vs_heuristic={eval_results['vs_heuristic']:.1f}%")
 
@@ -565,6 +484,7 @@ def main() -> None:
     parser.add_argument("--opponents", nargs="+",
                         default=["random", "heuristic", "policy"])
     parser.add_argument("--output-dir", type=str, default="models/gmo/diverse")
+    parser.add_argument("--rules", choices=RULES_CHOICES, default="classic", help=RULES_HELP)
 
     args = parser.parse_args()
 
@@ -575,6 +495,7 @@ def main() -> None:
         epochs_per_round=args.epochs,
         opponent_types=args.opponents,
         output_dir=args.output_dir,
+        rules=args.rules,
     )
 
 
