@@ -2535,6 +2535,44 @@ describe('GameHistoryPanel', () => {
           expect(mockGetGameHistory).toHaveBeenCalledTimes(2);
         });
 
+        it('rejects a stale human account on fresh reads and recovers with the corrected history', async () => {
+          const game = room();
+          const replacement = { ...game.players[0], id: 'new-owner', username: 'New owner' };
+          const rejoined = { ...game, players: [game.players[1], replacement] };
+          const details = createGameDetails({ moveCount: 1 });
+          mockGetGameDetails.mockResolvedValue(details);
+          mockGetGameHistory.mockResolvedValue(timeline());
+          const view = render(panel(game));
+          await toggle();
+          await playAfterLoad();
+          await act(async () => view.rerender(panel(rejoined)));
+          await play();
+          expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+          expect(screen.getByText(/Replay unavailable.*recorded players/i)).toBeVisible();
+          expect(screen.queryByText('Won by player 1')).toBeNull();
+          expect(screen.queryByText('Player One')).toBeNull();
+          expect(screen.queryByTitle('Player One')).toBeNull();
+
+          const corrected = timeline();
+          corrected.moves[0] = {
+            ...corrected.moves[0],
+            playerId: replacement.id,
+            playerName: replacement.username,
+          };
+          mockGetGameHistory.mockResolvedValueOnce(corrected);
+          mockGetGameDetails.mockResolvedValueOnce({
+            ...details,
+            players: [
+              { ...details.players[1], playerNumber: 2 },
+              { ...details.players[0], playerNumber: 1, id: replacement.id, username: 'Renamed' },
+            ],
+          });
+          await click(screen.getByRole('button', { name: 'Reload history' }));
+          await playAfterLoad();
+          expect(screen.getByText('New owner')).toBeVisible();
+          expect(screen.getByText('Won by player 1')).toBeVisible();
+        });
+
         it('discards a pending replay read when the same seat has a new owner', async () => {
           const game = room();
           const pending = deferred<GameDetailsResponse>();

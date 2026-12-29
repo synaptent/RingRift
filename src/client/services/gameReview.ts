@@ -253,6 +253,23 @@ export function reviewScoreError(
   return undefined;
 }
 
+// Compare the reconstructed final seats. Details list the original owners,
+// before swap_sides. Display names can change and older recordings may
+// synthesize ids for computer seats that have no account in details.
+export function reviewPlayerError(game: GameState, final: GameState): string | undefined {
+  for (const player of game.players) {
+    const recorded = final.players.find((p) => p.playerNumber === player.playerNumber);
+    if (
+      !recorded ||
+      recorded.type !== player.type ||
+      (player.type === 'human' && recorded.id !== player.id)
+    ) {
+      return 'The recorded players differ from this game.';
+    }
+  }
+  return undefined;
+}
+
 // Both hosted views must check the end of the recording, even when the
 // rejoined room omitted its move list or only corrected a player's score.
 export function reviewBoardError(game: GameState, final: GameState): string | undefined {
@@ -353,6 +370,7 @@ export function sameReviewPosition(
       a.moveHistory.length !== b.moveHistory.length ||
       !sameReplayRules(a, b) ||
       !sameBoard(a.board, b.board) ||
+      reviewPlayerError(a, b) ||
       !samePlaybackOwners(a, b) ||
       !sameBoardPoints(a, b)
     )
@@ -569,6 +587,8 @@ export async function loadOnlineReview(
   } else if (record.outcome === 'resignation' && !recordsDepartures(final)) {
     resignationWinner = final.winner;
   }
+  const playerError = reviewPlayerError(game, final);
+  if (playerError) throw new Error(playerError);
   boards.push(final.board);
   states.push(final);
   return {

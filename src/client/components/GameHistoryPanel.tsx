@@ -30,6 +30,7 @@ import { HistoryPlaybackPanel } from './HistoryPlaybackPanel';
 import { ZodMoveTypeSchema } from '../../shared/engine/contracts/validators';
 import {
   reviewBoardError,
+  reviewPlayerError,
   reviewScoreError,
   reviewClock,
   reviewActionRevision,
@@ -272,10 +273,11 @@ function Chevron({ open }: { open: boolean }) {
 
 interface MoveItemProps {
   move: GameHistoryMove;
+  playerName: string;
   boardType: BoardType | undefined;
 }
 
-function MoveItem({ move, boardType }: MoveItemProps) {
+function MoveItem({ playerName, move, boardType }: MoveItemProps) {
   const [expanded, setExpanded] = useState(false);
 
   // As in readStoredMove, older imports may group several actions under one row type.
@@ -341,8 +343,8 @@ function MoveItem({ move, boardType }: MoveItemProps) {
         <span className="w-7 text-right text-soft tabular-nums">{move.moveNumber}.</span>
 
         {/* Player */}
-        <span className="max-w-32 truncate font-bold" title={move.playerName}>
-          {move.playerName}
+        <span className="max-w-32 truncate font-bold" title={playerName}>
+          {playerName}
         </span>
 
         {/* Move Type + Auto-resolve badge (if present) */}
@@ -707,9 +709,13 @@ export function GameHistoryPanel({
       ? reviewBoardError(roomState, finalPosition.state)
       : undefined;
   const scoreError = finalPosition?.state && reviewScoreError(finalPosition.state, roomScore);
+  const playerError =
+    terminalRoom && roomState && finalPosition?.state
+      ? reviewPlayerError(roomState, finalPosition.state)
+      : undefined;
   const playbackError = wrongClock
     ? 'The recorded timeout does not match this game.'
-    : (boardError ?? scoreError ?? position?.message);
+    : (boardError ?? scoreError ?? playerError ?? position?.message);
   const replayGameState = playbackError ? undefined : position?.state;
   const failure = wrongBoard
     ? { message: 'The replay board does not match this game.', disputed: true }
@@ -718,6 +724,19 @@ export function GameHistoryPanel({
   // Older histories can omit the seat. Only a replay that opens successfully
   // can recover it from the winning account, including after a swap.
   const result = history?.result;
+  // Keep the move text available without attributing a disputed recording
+  // to somebody who is no longer in this room.
+  const actorLabel = (move: GameHistoryMove) => {
+    if (
+      !playerError &&
+      (!terminalRoom || !result || roomState?.players.some((p) => p.id === move.playerId))
+    )
+      return move.playerName;
+    const seat = move.moveData.player;
+    return typeof seat === 'number' && Number.isInteger(seat) && seat >= 1 && seat <= 4
+      ? `Player ${seat}`
+      : 'Player';
+  };
   // The room may finish before the history endpoint has its result.
   // Keep the moves readable, including older saves with no recorded ending.
   const roomEnded = roomReason !== undefined || roomWinner !== undefined || terminalRoom;
@@ -1059,6 +1078,7 @@ export function GameHistoryPanel({
               {history.moves.map((move) => (
                 <MoveItem
                   key={`${move.moveNumber}-${move.playerId}`}
+                  playerName={actorLabel(move)}
                   move={move}
                   boardType={boardType}
                 />

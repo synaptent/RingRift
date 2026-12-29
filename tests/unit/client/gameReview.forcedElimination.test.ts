@@ -17,7 +17,7 @@ jest.mock('../../../src/client/services/api', () => ({
 // move 131. The engine still reaches the same winner if the room misreports it.
 const record = source as unknown as GameRecord;
 const swap = record.moves.find((m) => m.type === 'swap_sides')?.moveNumber ?? Infinity;
-const players = source.players.map((p) => ({ ...p, id: 'p' + p.playerNumber, rating: 1500 }));
+const players = record.players.map((p) => ({ ...p, id: 'p' + p.playerNumber, rating: 1500 }));
 const history: GameHistoryResponse = {
   gameId: source.id,
   totalMoves: source.totalMoves,
@@ -38,7 +38,9 @@ const history: GameHistoryResponse = {
 };
 let game: GameState;
 beforeAll(() => {
-  game = reconstructStateAtMove(record, record.totalMoves);
+  // The saved exercise has anonymous seats. Use the same synthetic accounts
+  // as the hosted details so the engine swaps their actual identities.
+  game = reconstructStateAtMove({ ...record, players }, record.totalMoves);
   expect(game.moveHistory[130]).toMatchObject({
     type: 'forced_elimination',
     eliminatedRings: [{ player: 2, count: 4 }],
@@ -126,6 +128,32 @@ it('checks an announced score by final seat after a swap, including when the old
   await expect(read({ ...finalScore, ringsEliminated: { 1: 16, 2: 6 } })).rejects.toThrow(
     /announced score/i
   );
+});
+
+it('checks the final human accounts after the swap even without a room revision', async () => {
+  const renamed = {
+    ...game,
+    players: [...game.players].reverse().map((p) => ({ ...p, username: 'Former player' })),
+  };
+  expect(renamed.players.find((p) => p.playerNumber === 1)?.id).toBe(players[1].id);
+  expect(sameReviewPosition(game, renamed)).toBe(true);
+  await expect(loadOnlineReview(renamed)).resolves.toHaveProperty('moves.length', 164);
+  const view = render(panel(renamed));
+  await open();
+  expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
+
+  // The same two people in their original seats would still produce the same board.
+  const wrong = {
+    ...renamed,
+    players: renamed.players.map((p) => ({ ...p, id: players[p.playerNumber - 1].id })),
+  };
+  expect(sameReviewPosition(game, wrong)).toBe(false);
+  await expect(loadOnlineReview(wrong)).rejects.toThrow(/recorded players/i);
+  view.rerender(panel(wrong));
+  expect(screen.getByText(/Replay unavailable.*recorded players/i)).toBeVisible();
+  expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+  view.rerender(panel(renamed));
+  expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
 });
 
 it('preserves reordered seats after a swap but refuses the same ring total credited to the wrong seat', async () => {
