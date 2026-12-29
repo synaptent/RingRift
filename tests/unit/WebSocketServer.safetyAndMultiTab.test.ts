@@ -505,6 +505,43 @@ describe('WebSocketServer safety and multi-tab regressions', () => {
     }
   );
 
+  it.each(['success', 'AI failure'])(
+    'owns a fresh join after a provisional subscription was canceled (%s)',
+    async (outcome) => {
+      const { socket, join, leave, ai } = switchingPlayer();
+      const leaving = gate();
+      socket.leave.mockImplementationOnce(async (id: string) => {
+        await leaving.wait();
+        socket.rooms.delete(id);
+      });
+      if (outcome === 'AI failure') ai.mockRejectedValueOnce(new Error('AI unavailable'));
+      const first = join();
+      await leaving.started;
+      expect(socket.rooms.has('game-B')).toBe(true);
+      await leave();
+      // A real per-game lock runs the second callback only after the
+      // canceled callback has undone its temporary adapter subscription.
+      mockWithGameLock.mockImplementationOnce(async (_, run) => {
+        await first;
+        return run();
+      });
+      const retry = join();
+      leaving.release();
+      if (outcome === 'AI failure') {
+        await expect(retry).rejects.toThrow('AI unavailable');
+        expect(socket.gameId).toBeUndefined();
+        expect(socket.rooms.size).toBe(0);
+        expect(wsServer.getGameRooms().size).toBe(0);
+      } else {
+        await retry;
+        expect(socket.gameId).toBe('game-B');
+        expect(socket.rooms).toEqual(new Set(['game-B']));
+        expect(wsServer.getGameRooms().get('game-B')).toEqual(new Set([socket.id]));
+      }
+      expect(ai).toHaveBeenCalledTimes(1);
+    }
+  );
+
   it.each(['left', 'disconnected'])(
     'only tracks the surviving socket when one of two tabs has %s during a failed leave',
     async (mode) => {

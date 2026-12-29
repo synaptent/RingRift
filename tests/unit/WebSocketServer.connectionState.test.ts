@@ -1120,6 +1120,58 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       }
     );
 
+    it.each(['before', 'during', 'unseated', 'changed', 'leave failed'])(
+      'checks a deciding player switching from an earlier room (%s)',
+      async (mode) => {
+        const other = 'prior-room';
+        socket.userId = userId;
+        mockGetSession.mockImplementation((id: string) =>
+          id === gameId ? mockSession : undefined
+        );
+        const lock = jest
+          .spyOn(server.sessionManager, 'withGameLock')
+          .mockImplementation(async (id, run) => {
+            if (id === other) await run();
+            // The current move holds the target lock waiting for this very answer.
+          });
+        const registerOther = () => {
+          socket.gameId = other;
+          socket.rooms.add(other);
+          server.gameRooms.set(other, new Set([socket.id]));
+        };
+        if (mode !== 'during') registerOther();
+        socket.join.mockImplementation(async (id: string) => {
+          socket.rooms.add(id);
+          if (mode === 'during') registerOther();
+        });
+        socket.leave.mockImplementation(async (id: string) => {
+          if (id === other && mode === 'leave failed') throw new Error('adapter refused');
+          if (id === other && mode === 'changed')
+            handler.pendingForPlayer.mockReturnValue(undefined);
+          socket.rooms.delete(id);
+        });
+        if (mode === 'unseated') {
+          mockGameFindUnique.mockResolvedValue({ status: 'active', player1Id: 'replacement' });
+        }
+        if (mode === 'leave failed') await expect(join()).rejects.toThrow('adapter refused');
+        else await join();
+
+        if (mode === 'before' || mode === 'during') {
+          expect(handler.resumeChoice).toHaveBeenCalledWith(1, pending.choice.id, socket.id);
+          expect(lock).not.toHaveBeenCalled();
+          expect(socket.gameId).toBe(gameId);
+          expect(socket.rooms).toEqual(new Set([gameId]));
+          expect(server.gameRooms.get(gameId)).toEqual(new Set([socket.id]));
+          expect(server.gameRooms.has(other)).toBe(false);
+          return;
+        }
+        expect(handler.resumeChoice).not.toHaveBeenCalled();
+        expect(boards()).toHaveLength(0);
+        expect(socket.rooms).toEqual(new Set(mode === 'changed' ? [] : [other]));
+        expect(server.gameRooms.has(gameId)).toBe(false);
+      }
+    );
+
     it.each(['active', 'unseated', 'departing'])(
       'rechecks a returning %s observer when an earlier room registers during preview',
       async (mode) => {
