@@ -462,7 +462,7 @@ describe('sandbox choice lifetime across game boundaries', () => {
 
   // Clicks outside act(): it would let the engine finish before React draws.
   it.each([
-    ['line reward', 'Take all of it for a ring'],
+    ['line reward', 'Take all of it for free'],
     ['declined territory', 'sandbox-skip-territory-button'],
     ['dialog', 'Line of 1'],
   ])(
@@ -792,9 +792,9 @@ describe('sandbox choice lifetime across game boundaries', () => {
       expect(game.state().sandboxPendingChoice).toBe(choice);
       await act(async () => {
         if (kind === 'reward panel')
-          fireEvent.click(screen.getByRole('button', { name: 'Take all 1 space for a ring' }));
+          fireEvent.click(screen.getByRole('button', { name: 'Take all 1 space for free' }));
         else if (kind === 'reward dialog')
-          fireEvent.click(screen.getByRole('button', { name: 'Take all of it for a ring' }));
+          fireEvent.click(screen.getByRole('button', { name: 'Take all of it for free' }));
         else game.view().onCellClick(stack);
       });
       expect(answered).toHaveBeenCalledTimes(1);
@@ -863,6 +863,9 @@ describe('sandbox choice lifetime across game boundaries', () => {
       });
     }
     expect(game.state().sandboxPendingChoice?.type).toBe('line_reward_option');
+    expect(
+      screen.getByRole('button', { name: 'Take all 5 spaces for a ring' })
+    ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Take b6–e6 for free' })).toBeNull();
     const pending = game.engine().getGameState();
     expect(pending.moveHistory.map((m) => m.type)).toEqual(['place_ring', 'move_stack']);

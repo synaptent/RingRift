@@ -2381,10 +2381,25 @@ describe('BackendGameHost (React host behaviour)', () => {
     }
   });
 
-  it.each([false, true])(
-    'leaves an ambiguous line tap to the explicit buttons (reverse %s)',
-    (reverse) => {
+  it.each([
+    { reverse: false, buried: false },
+    { reverse: true, buried: false },
+    { reverse: true, buried: true },
+  ])(
+    'leaves an ambiguous line tap to the explicit buttons (reverse $reverse, buried $buried)',
+    ({ reverse, buried }) => {
       const state = createGameState('line_processing');
+      if (buried) {
+        // Rings in hand and under another player's cap cannot pay for a line.
+        state.board.stacks.clear();
+        state.board.stacks.set('7,7', {
+          position: { x: 7, y: 7 },
+          controllingPlayer: 2,
+          rings: [2, 1],
+          stackHeight: 2,
+          capHeight: 1,
+        });
+      }
       mockGameState = state;
       mockPlayers = state.players;
       mockCurrentPlayer = state.players[0];
@@ -2414,7 +2429,12 @@ describe('BackendGameHost (React host behaviour)', () => {
       fireEvent.click(getSquareCell(2, 3));
       expect(mockRespondToChoice).not.toHaveBeenCalled();
       expect(mockSubmitMove).not.toHaveBeenCalled();
-      const name = reverse ? 'Take all 5 spaces for a ring' : 'Take 4 spaces for free (b5–e5)';
+      if (buried) {
+        expect(screen.queryByText(/give up a ring/i)).toBeNull();
+        expect(screen.getByText(/You control no stacks/i)).toBeInTheDocument();
+      }
+      const whole = buried ? 'Take all 5 spaces for free' : 'Take all 5 spaces for a ring';
+      const name = reverse ? whole : 'Take 4 spaces for free (b5–e5)';
       fireEvent.click(screen.getByRole('button', { name }));
       expect(mockRespondToChoice).toHaveBeenCalledTimes(1);
       expect(mockRespondToChoice).toHaveBeenCalledWith(reverse ? 'whole' : 'right');

@@ -92,7 +92,7 @@ const CHOICE_VIEW_MODEL_MAP: Record<PlayerChoiceType, ChoiceViewModelConfig> = {
     copy: {
       title: 'How much of the line do you want?',
       description:
-        'Your line is longer than it needs to be. Claim all of it for one of your rings, or part of it for free.',
+        'Take part of the line for free. Taking it all costs one ring only if you control a stack.',
       shortLabel: 'Line choice',
       spectatorLabel: ({ actingPlayerName }) =>
         `${formatActorName(actingPlayerName)} is choosing their line reward`,

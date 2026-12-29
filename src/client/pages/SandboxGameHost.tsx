@@ -87,7 +87,7 @@ import {
   RingEliminationChoice,
 } from '../../shared/types/game';
 import { collapsesWholeLine } from '../../shared/engine/lineDecisionChoices';
-import { lineRange } from '../utils/lineRewardDisplay';
+import { lineCostsRing, lineRange } from '../utils/lineRewardDisplay';
 import { hasJoinedEdges } from '../../shared/engine/standardRules';
 import { enumerateTerritoryEliminationMoves } from '../../shared/engine';
 import { didCurrentTurnIncludeRecoverySlide } from '../../shared/engine/turnHistory';
@@ -2191,12 +2191,10 @@ export const SandboxGameHost: React.FC = () => {
     sandboxGameState?.currentPhase === 'line_processing'
       ? allValidMoves.filter((m) => m.type === 'process_line' || m.type === 'choose_line_option')
       : [];
-  const hasLineStack =
-    lineMoves.length > 0 &&
-    sandboxGameState &&
-    Array.from(sandboxGameState.board.stacks.values()).some(
-      (s) => s.controllingPlayer === sandboxGameState.currentPlayer && s.stackHeight > 0
-    );
+  const linePaymentWaived =
+    !!sandboxGameState &&
+    (lineMoves.length > 0 || sandboxPendingChoice?.type === 'line_reward_option') &&
+    !lineCostsRing(sandboxGameState, sandboxPendingChoice?.playerNumber);
   const lineOwner = useRef<ClientSandboxEngine | null>(null);
   const takingLine = useRef<ClientSandboxEngine | null>(null);
   React.useLayoutEffect(() => {
@@ -2457,6 +2455,7 @@ export const SandboxGameHost: React.FC = () => {
         kind: !isHuman ? 'computer' : humanSeat === undefined ? 'local' : 'you',
       },
       choice: activePendingChoice,
+      linePaymentWaived,
       canPlace: allValidMoves.some((move) => move.type === 'place_ring'),
       canMoveNow: phase !== 'ring_placement' || allValidMoves.some((m) => m.type !== 'place_ring'),
       picked: selected
@@ -2519,7 +2518,7 @@ export const SandboxGameHost: React.FC = () => {
         {lineMoves.map((move) => {
           const cells = move.collapsedMarkers ?? move.formedLines?.[0]?.positions;
           if (!cells?.length) return null;
-          const pays = hasLineStack && collapsesWholeLine(move);
+          const pays = !linePaymentWaived && collapsesWholeLine(move);
           return (
             <Button
               key={`${sandboxGameState.id}-${_sandboxStateVersion}-${move.id}`}
@@ -2532,6 +2531,7 @@ export const SandboxGameHost: React.FC = () => {
         })}
         {humanToAct && sandboxPendingChoice?.type === 'line_reward_option' && (
           <LineRewardChoices
+            waived={linePaymentWaived}
             boardType={boardTypeValue}
             choice={sandboxPendingChoice}
             onSelect={answerLineReward}

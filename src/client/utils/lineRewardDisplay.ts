@@ -1,6 +1,14 @@
 import { formatPosition } from '../../shared/engine/notation';
-import type { BoardType, Position } from '../../shared/types/game';
+import type { BoardType, GameState, Position } from '../../shared/types/game';
 import type { BoardDecisionHighlightsViewModel } from '../adapters/gameViewModels';
+
+// R122 waives the full line payment when its owner controls no stack.
+// A ring buried in someone else's stack is not available for this payment.
+export function lineCostsRing(state: GameState, player = state.currentPlayer): boolean {
+  return Array.from(state.board.stacks.values()).some(
+    (stack) => stack.controllingPlayer === player && stack.stackHeight > 0
+  );
+}
 
 export function lineRange(cells: Position[], boardType: BoardType) {
   if (!cells.length) return '';

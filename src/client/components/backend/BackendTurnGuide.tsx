@@ -16,6 +16,7 @@ import { useChoiceRevision } from '../../hooks/useChoiceRevision';
 import { useTurnHelp, type RulesUxHelpContext } from '../../hooks/useTurnHelp';
 import { AIThinkTimeProgress } from '../AIThinkTimeProgress';
 import { TeachingOverlay } from '../TeachingOverlay';
+import { lineCostsRing } from '../../utils/lineRewardDisplay';
 import { LineRewardChoices } from '../game/LineRewardChoices';
 import {
   DECLINE_LABEL,
@@ -144,6 +145,8 @@ export function BackendTurnGuide({
     viewModel.players.find((p) => p.playerNumber === player)?.username ?? `Player ${player}`;
   const isPlaying = mySeat !== undefined;
   const choice = isPlaying ? pendingChoice : null;
+  const linePaymentWaived =
+    choice?.type === 'line_reward_option' && !lineCostsRing(gameState, choice.playerNumber);
   const revision = useChoiceRevision(choice);
   const canAct = isPlaying && isConnected && !result && (isMyTurn || !!choice);
 
@@ -198,6 +201,7 @@ export function BackendTurnGuide({
         kind: canAct ? 'you' : isComputer ? 'computer' : 'remote',
       },
       choice,
+      linePaymentWaived,
       canPlace: validMoves.some((move) => move.type === 'place_ring'),
       canMoveNow: phase !== 'ring_placement' || validMoves.some((m) => m.type !== 'place_ring'),
       picked: from && height > 0 ? { height, ...describeLandings(board, from, landings) } : null,
@@ -274,6 +278,7 @@ export function BackendTurnGuide({
       >
         {canAct && choice?.type === 'line_reward_option' && (
           <LineRewardChoices
+            waived={linePaymentWaived}
             boardType={gameState.boardType}
             choice={choice}
             // With segments, the id names a move that maps to one of the two rules options.

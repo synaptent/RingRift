@@ -6,6 +6,7 @@ import { Button } from '../ui/Button';
 export interface LineRewardChoicesProps {
   boardType: BoardType;
   choice: LineRewardChoice;
+  waived?: boolean;
   onSelect: (optionId: string) => void;
 }
 
@@ -19,7 +20,12 @@ function Swatch({ className }: { className: string }) {
 const count = (n: number | undefined) => (n ? `${n} ${n === 1 ? 'space' : 'spaces'}` : null);
 
 /** The two ways to take a line that is longer than it needs to be. */
-export function LineRewardChoices({ boardType, choice, onSelect }: LineRewardChoicesProps) {
+export function LineRewardChoices({
+  boardType,
+  choice,
+  waived = false,
+  onSelect,
+}: LineRewardChoicesProps) {
   const revision = useChoiceRevision(choice);
 
   const segments = choice.segments ?? [];
@@ -29,7 +35,7 @@ export function LineRewardChoices({ boardType, choice, onSelect }: LineRewardCho
 
   return (
     <div
-      key={boardType + '-' + revision}
+      key={boardType + '-' + revision + '-' + waived}
       className="grid w-full gap-2"
       role="group"
       aria-label="Ways to take this line"
@@ -41,7 +47,7 @@ export function LineRewardChoices({ boardType, choice, onSelect }: LineRewardCho
           onClick={() => onSelect(whole?.optionId ?? 'option_1_collapse_all_and_eliminate')}
         >
           <Swatch className="line-segment-collapse-all" />
-          {wholeCount ? `Take all ${wholeCount} for a ring` : 'Take all of it for a ring'}
+          {'Take all ' + (wholeCount ?? 'of it') + ' for ' + (waived ? 'free' : 'a ring')}
         </Button>
       )}
       {parts.map((part, index) => (
