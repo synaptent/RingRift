@@ -9,7 +9,12 @@ import {
   useRef,
 } from 'react';
 import { z } from 'zod';
-import { isTerminalReplayStatus, readWithDeadline, replayReadMessage } from '../utils/replayRead';
+import {
+  checkReviewRounds,
+  isTerminalReplayStatus,
+  readWithDeadline,
+  replayReadMessage,
+} from '../utils/replayRead';
 import { replayScoreLabel } from '../utils/scoreEnding';
 import { gameApi, type GameHistoryResponse, type GameHistoryMove } from '../services/api';
 import { Badge } from './ui/Badge';
@@ -45,6 +50,8 @@ export interface GameHistoryPanelProps {
   historyRevision?: string;
   /** A rejoined final board can have neither an announcement nor a winner. */
   roomStatus?: GameStatus;
+  /** Effective last-player-standing target. Null means inconsistent room rules. */
+  roomRounds?: number | null;
   /** Final snapshots may omit the timeline. When supplied, its actions must agree. */
   roomMoves?: readonly Move[];
   /** An announcement may correct the last board without replacing it. */
@@ -374,6 +381,7 @@ export function GameHistoryPanel({
   boardType,
   historyRevision: revision,
   roomStatus,
+  roomRounds,
   roomMoves,
   roomReason,
   roomWinner,
@@ -392,8 +400,8 @@ export function GameHistoryPanel({
   // A recovered replay can change seats even when the saved JSON and
   // caller's move revision are identical. Retire its details as well.
   const historyRevision = useMemo(
-    () => ({ revision, roomStatus, actions, roomReason, roomWinner }),
-    [revision, roomStatus, actions, roomReason, roomWinner]
+    () => ({ revision, roomStatus, roomRounds, actions, roomReason, roomWinner }),
+    [revision, roomStatus, roomRounds, actions, roomReason, roomWinner]
   );
   // A new turn or room renders before the previous request's effects are
   // cleaned up. Neither its recording nor its error belongs to that render.
@@ -507,6 +515,9 @@ export function GameHistoryPanel({
         }
         // Even a fresh request can return the previous ending after a rejoin.
         const saved = data.result;
+        if (saved && roomRounds !== undefined) {
+          checkReviewRounds(roomRounds, data.rulesOptions?.lpsRoundsRequired);
+        }
         if (saved && finalMoveCount !== undefined && data.totalMoves !== finalMoveCount) {
           throw new Error('This recording has a different number of moves than the finished game.');
         }
@@ -554,7 +565,16 @@ export function GameHistoryPanel({
       replayRequest.current?.abort();
       replayRequest.current = null;
     };
-  }, [gameId, collapsed, historyRevision, reloadVersion, finalMoveCount, roomReason, roomWinner]);
+  }, [
+    gameId,
+    collapsed,
+    historyRevision,
+    reloadVersion,
+    finalMoveCount,
+    roomRounds,
+    roomReason,
+    roomWinner,
+  ]);
 
   // A result describes the entire game, even while viewing an earlier move.
   // Reuse the checked final board on return instead of rebuilding it on every seek.

@@ -17,7 +17,6 @@ import { sameBoardPoints, samePlaybackOwners } from '../utils/boardScores';
 import { isLegalForcedElimination } from '../../shared/engine/globalActions';
 import { moveMatchKey } from '../../shared/engine/serviceMove';
 import { getEffectiveRingsPerPlayer } from '../../shared/engine/rulesConfig';
-import { LPS_DEFAULT_REQUIRED_ROUNDS } from '../../shared/engine/lpsTracking';
 import {
   pointsOf,
   pointsTarget,
@@ -34,7 +33,7 @@ import {
 } from '../../shared/engine/replayHelpers';
 import { gameApi } from './api';
 import { adaptHistoryToGameRecord } from './ReplayService';
-import { isTerminalReplayStatus } from '../utils/replayRead';
+import { checkReviewRounds, isTerminalReplayStatus, reviewRounds } from '../utils/replayRead';
 
 export interface GameReview {
   moves: readonly Move[];
@@ -414,15 +413,6 @@ async function readHostedRecording(id: string, parent?: AbortSignal) {
   }
 }
 
-// RR-CANON-R172. A legacy snapshot can carry the round target in either
-// field. Ignore a change in representation but reject contradictory values.
-function reviewRounds(state: GameState): number | null {
-  const configured = state.rulesOptions?.lpsRoundsRequired;
-  const rounds = state.lpsRoundsRequired ?? configured ?? LPS_DEFAULT_REQUIRED_ROUNDS;
-  if (!Number.isSafeInteger(rounds) || rounds < 1) return null;
-  return configured == null || configured === rounds ? rounds : null;
-}
-
 // Even identical stacks and scores can allow different claims. The practice
 // board also carries the actual edge connections used for each saved frame.
 function sameTerritoryRules(a: GameState, b: GameState): boolean {
@@ -477,11 +467,7 @@ export async function loadOnlineReview(
   if (record.numPlayers !== game.players.length)
     throw new Error('The recorded player count differs from this game.');
 
-  // The same moves can win after three rounds and leave a five-round game active.
-  const recordedRounds = record.rulesOptions?.lpsRoundsRequired ?? LPS_DEFAULT_REQUIRED_ROUNDS;
-  if (reviewRounds(game) !== recordedRounds) {
-    throw new Error('The recorded last-player-standing rules differ from this game.');
-  }
+  checkReviewRounds(reviewRounds(game), record.rulesOptions?.lpsRoundsRequired);
 
   // A resignation and a timeout can leave identical moves, board and winner.
   // Match ReplayService's mapping of legacy game_completed records.

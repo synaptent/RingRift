@@ -1574,6 +1574,53 @@ describe('GameHistoryPanel', () => {
           return view;
         }
 
+        describe('sidebar round requirements', () => {
+          const fiveRounds = { lpsRoundsRequired: 5 };
+          const fiveRoundHistory = () => ({ ...timeline(), rulesOptions: fiveRounds });
+
+          it('retires a three-round board and waits for a matching recording on Retry', async () => {
+            const game = room();
+            mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 1 }));
+            const view = await showHistory(game);
+            await playAfterLoad();
+            mockGetGameHistory.mockResolvedValueOnce(timeline());
+            await act(async () => view.rerender(panel({ ...game, ...fiveRounds })));
+            expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+            expect(screen.queryByTestId('open-replay-button')).toBeNull();
+            expect(screen.getByText(/last-player-standing rules differ/i)).toBeVisible();
+            expect(mockGetGameDetails).toHaveBeenCalledTimes(1);
+            mockGetGameHistory.mockResolvedValueOnce(fiveRoundHistory());
+            await click(screen.getByRole('button', { name: 'Retry' }));
+            await playAfterLoad();
+            expect(mockGetGameHistory).toHaveBeenCalledTimes(3);
+          });
+
+          it('keeps playback when the same requirement moves into rulesOptions', async () => {
+            const game = room();
+            mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 1 }));
+            mockGetGameHistory.mockResolvedValueOnce(fiveRoundHistory());
+            const view = render(panel({ ...game, ...fiveRounds }));
+            await toggle();
+            await playAfterLoad();
+            await act(async () => view.rerender(panel({ ...game, rulesOptions: fiveRounds })));
+            expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+            expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
+          });
+
+          it.each([
+            ['default', {}],
+            ['invalid', { lpsRoundsRequired: 0 }],
+            ['contradictory', { ...fiveRounds, rulesOptions: { lpsRoundsRequired: 3 } }],
+          ] as const)('refuses five recorded rounds for a %s room', async (_, options) => {
+            mockGetGameHistory.mockResolvedValueOnce(fiveRoundHistory());
+            render(panel({ ...room(), ...options }));
+            await toggle();
+            expect(screen.queryByTestId('open-replay-button')).toBeNull();
+            expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible();
+            expect(mockGetGameDetails).not.toHaveBeenCalled();
+          });
+        });
+
         describe('corrected room actions', () => {
           const reland = (game: ReturnType<typeof room>) => ({
             ...game,
