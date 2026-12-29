@@ -154,6 +154,9 @@ from .numba_eval import (
 from .swap_evaluation import SwapEvaluator, SwapWeights
 from .turn_budget import check_search_cancelled
 
+# AIConfig.race_scoring gives log-odds; the searches expect scores in the hundreds.
+RACE_VALUE_SCALE = 100.0
+
 # Environment flag to enable make/unmake optimization
 # WARNING: When enabled, uses simplified evaluation (fewer heuristic features).
 # This provides ~4x speedup but may result in weaker play.
@@ -1122,6 +1125,13 @@ class HeuristicAI(BaseAI):
                 return -100000.0
             else:
                 return 0.0
+
+        if self.config.race_scoring:
+            from .turn_race import scored_value
+
+            value = scored_value(self, game_state)
+            if value is not None:
+                return RACE_VALUE_SCALE * value
 
         # Delegate to the shared component computation so that the scalar
         # evaluation and the per-feature breakdown remain strictly aligned.
