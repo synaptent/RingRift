@@ -1,3 +1,4 @@
+import userEvent from '@testing-library/user-event';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { TerritoryRegionChoiceDialog } from '../../../src/client/components/TerritoryRegionChoiceDialog';
@@ -85,3 +86,38 @@ describe('TerritoryRegionChoiceDialog', () => {
     expect(screen.queryByTestId('spaces-picture')).not.toBeInTheDocument();
   });
 });
+
+it.each(['claim', 'cancel'])(
+  'ignores a %s started before an area choice was reissued',
+  async (action) => {
+    const user = userEvent.setup();
+    const confirm = jest.fn();
+    const close = jest.fn();
+    const options = [small, big];
+    const prompt = (offers: typeof options) => (
+      <TerritoryRegionChoiceDialog
+        isOpen
+        options={offers}
+        boardType="square8"
+        onConfirm={confirm}
+        onClose={close}
+      />
+    );
+    const { rerender } = render(prompt(options));
+    const buttons = () => screen.getAllByRole('button');
+    const target = () => buttons()[action === 'claim' ? 1 : 2];
+    const pressed = target();
+    await user.pointer({ target: pressed, keys: '[MouseLeft>]' });
+    rerender(prompt(options));
+    expect(target()).toBe(pressed);
+    rerender(prompt(options.slice()));
+    await user.pointer({ target: target(), keys: '[/MouseLeft]' });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    expect(buttons()[0]).toHaveFocus();
+    expect(fireEvent.keyDown(buttons()[0], { key: 'Enter', repeat: true })).toBe(false);
+    await user.click(target());
+    if (action === 'claim') expect(confirm).toHaveBeenCalledWith(options[1]);
+    else expect(close).toHaveBeenCalledTimes(1);
+  }
+);

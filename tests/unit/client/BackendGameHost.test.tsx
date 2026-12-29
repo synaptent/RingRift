@@ -13,6 +13,10 @@ import type {
   PlayerChoice,
   Position,
 } from '../../../src/shared/types/game';
+import {
+  buildLineRewardChoice,
+  groupLineDecisionOptions,
+} from '../../../src/shared/engine/lineDecisionChoices';
 import { BackendGameHost } from '../../../src/client/pages/BackendGameHost';
 import { inferTotalRingsInPlay } from '../../utils/fixtures';
 
@@ -880,6 +884,55 @@ describe('BackendGameHost (React host behaviour)', () => {
     fireEvent.pointerDown(screen.getByTestId('board-view'));
     expect(screen.queryByTestId('moving-stack')).not.toBeInTheDocument();
     expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  const placementOffer = (to: Position, ...counts: number[]) =>
+    counts.map((placementCount): Move => ({
+      type: 'place_ring',
+      id: 'place-' + placementCount,
+      player: 1,
+      to,
+      placementCount,
+      moveNumber: 1,
+      timestamp: new Date(0),
+      thinkTime: 0,
+    }));
+
+  it('drops a withdrawn preview before Enter and allows a fresh selection on the same turn', () => {
+    const to = { x: 3, y: 4 };
+    setBackendHostState({ phase: 'ring_placement', validMoves: placementOffer(to, 1, 2, 3) });
+    const { rerender } = render(<BackendGameHost gameId="game-123" />);
+    const tap = () => fireEvent.click(getSquareCell(to.x, to.y));
+    tap();
+    tap();
+    mockValidMoves = placementOffer(to, 1, 3);
+    rerender(<BackendGameHost gameId="game-123" />);
+    fireEvent.keyDown(document.body, { key: 'Enter' });
+    expect(mockSubmitMove).not.toHaveBeenCalled();
+    tap();
+    tap();
+    fireEvent.keyDown(document.body, { key: 'Enter' });
+    expect(mockSubmitMove).toHaveBeenCalledTimes(1);
+    expect(mockSubmitMove).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'place_ring', to, placementCount: 3 })
+    );
+  });
+
+  it('submits one ring from the placement menu even when the largest offer arrives first', () => {
+    const to = { x: 3, y: 4 };
+    const validMoves = placementOffer(to, 3, 1);
+    setBackendHostState({ phase: 'ring_placement', validMoves });
+    render(<BackendGameHost gameId="game-123" />);
+    fireEvent.contextMenu(getSquareCell(to.x, to.y));
+    const input = screen.getByLabelText('Number of rings');
+    fireEvent.change(input, { target: { value: '1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Place' }));
+    expect(mockSubmitMove).toHaveBeenCalledTimes(1);
+    expect(mockSubmitMove).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'place_ring', to, placementCount: 1 })
+    );
+    expect(screen.queryByLabelText('Number of rings')).toBeNull();
+    expect(validMoves.map((m) => m.placementCount)).toEqual([3, 1]);
   });
 
   it('updates instruction copy across phases and shows victory modal then banner', () => {
@@ -2376,6 +2429,66 @@ describe('BackendGameHost (React host behaviour)', () => {
       expect(cell.className).toContain('decision-pulse-territory');
     }
   });
+
+  it.each([
+    { reverse: false, buried: false },
+    { reverse: true, buried: false },
+    { reverse: true, buried: true },
+  ])(
+    'leaves an ambiguous line tap to the explicit buttons (reverse $reverse, buried $buried)',
+    ({ reverse, buried }) => {
+      const state = createGameState('line_processing');
+      if (buried) {
+        // Rings in hand and under another player's cap cannot pay for a line.
+        state.board.stacks.clear();
+        state.board.stacks.set('7,7', {
+          position: { x: 7, y: 7 },
+          controllingPlayer: 2,
+          rings: [2, 1],
+          stackHeight: 2,
+          capHeight: 1,
+        });
+      }
+      mockGameState = state;
+      mockPlayers = state.players;
+      mockCurrentPlayer = state.players[0];
+      const positions = Array.from({ length: 5 }, (_, x) => ({ x, y: 3 }));
+      for (const position of positions)
+        state.board.markers.set(position.x + ',3', { player: 1, type: 'regular', position });
+      const moves = [positions, positions.slice(0, 4), positions.slice(1)].map(
+        (collapsedMarkers, i): Move => ({
+          type: 'choose_line_option',
+          id: ['whole', 'left', 'right'][i],
+          player: 1,
+          to: positions[0],
+          formedLines: [{ player: 1, positions, length: 5, direction: { x: 1, y: 0 } }],
+          collapsedMarkers,
+          moveNumber: 1,
+          thinkTime: 0,
+          timestamp: new Date(0),
+        })
+      );
+      if (reverse) moves.reverse();
+      mockPendingChoice = buildLineRewardChoice(groupLineDecisionOptions(moves)[0], {
+        id: 'line',
+        playerNumber: 1,
+        gameId: state.id,
+      });
+      render(<BackendGameHost gameId="game-123" />);
+      fireEvent.click(getSquareCell(2, 3));
+      expect(mockRespondToChoice).not.toHaveBeenCalled();
+      expect(mockSubmitMove).not.toHaveBeenCalled();
+      if (buried) {
+        expect(screen.queryByText(/give up a ring/i)).toBeNull();
+        expect(screen.getByText(/You control no stacks/i)).toBeInTheDocument();
+      }
+      const whole = buried ? 'Take all 5 spaces for free' : 'Take all 5 spaces for a ring';
+      const name = reverse ? whole : 'Take 4 spaces for free (b5–e5)';
+      fireEvent.click(screen.getByRole('button', { name }));
+      expect(mockRespondToChoice).toHaveBeenCalledTimes(1);
+      expect(mockRespondToChoice).toHaveBeenCalledWith(reverse ? 'whole' : 'right');
+    }
+  );
 
   it('offers to leave a territory claim and answers the pending choice', () => {
     const state = createGameState('territory_processing');
