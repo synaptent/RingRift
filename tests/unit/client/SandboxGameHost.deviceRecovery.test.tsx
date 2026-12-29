@@ -121,8 +121,8 @@ it('can still move the placed ring after a damaged save was refused', async () =
   expect(localStorage.getItem(key)).toBe(damaged);
 });
 
-async function loadWithOpponentCheck() {
-  const { engine, bytes, open, choose } = await saveDuringMovement();
+async function loadWithOpponentCheck(game?: Awaited<ReturnType<typeof saveDuringMovement>>) {
+  const { engine, bytes, open, choose } = game ?? (await saveDuringMovement());
   const original = engine();
   const [saved] = JSON.parse(bytes);
   // The first position requires a computer. The second keeps both human seats.
@@ -134,7 +134,7 @@ async function loadWithOpponentCheck() {
   await open();
   filter(other.name);
   let finish!: () => void;
-  const check = jest.mocked(checkOpponents);
+  const check = jest.mocked(checkOpponents).mockClear();
   check.mockReturnValueOnce(
     new Promise((resolve) => {
       finish = () => resolve('local_heuristic');
@@ -187,5 +187,38 @@ it.each(['choose again', 'close', 'keep browsing'])(
     expect(signal?.aborted).toBe(true);
     if (action === 'keep browsing') expect(picker).toBeVisible();
     else expect(picker).not.toBeInTheDocument();
+  }
+);
+
+it.each(['cancel', 'finish'])(
+  'keeps Reset unavailable during a different position check (%s)',
+  async (action) => {
+    const game = await saveDuringMovement();
+    await game.open();
+    await game.choose();
+    await act(async () => {
+      fireEvent.click(getSquareCell(3, 2));
+    });
+    expect(game.engine().getGameState().board.stacks.get('3,2')?.rings).toEqual([1]);
+
+    const { engine, original, finish, signal } = await loadWithOpponentCheck(game);
+    const reset = () => screen.getByRole('button', { name: 'Reset' });
+    expect(reset()).toBeDisabled();
+    fireEvent.click(reset());
+    expect(checkOpponents).toHaveBeenCalledTimes(1);
+    if (action === 'cancel') {
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel check' }));
+      expect(reset()).toBeEnabled();
+      // Reset to the original two-person position before the old check answers.
+      await act(async () => {
+        fireEvent.click(reset());
+      });
+    }
+    await act(async () => finish());
+    expect(reset()).toBeEnabled();
+    expect(signal?.aborted).toBe(action === 'cancel');
+    expect(engine()).not.toBe(original);
+    expect(engine().getGameState().board.stacks.get('3,4')?.rings).toEqual([1]);
+    expect(engine().getGameState().players[1].type).toBe(action === 'cancel' ? 'human' : 'ai');
   }
 );

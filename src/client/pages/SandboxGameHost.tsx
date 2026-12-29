@@ -805,9 +805,6 @@ export const SandboxGameHost: React.FC = () => {
     [checkScenario, hookHandleForkFromReplay, restorePlacedStack, setSandboxStateVersion]
   );
 
-  /**
-   * Reset to last loaded scenario - wraps the hook handler.
-   */
   const handleResetScenario = useCallback(() => {
     const scenario = originalScenarioRef.current;
     // Repeat the full load so recordings replay from the start.
@@ -2731,6 +2728,7 @@ export const SandboxGameHost: React.FC = () => {
             variant="ghost"
             size="sm"
             className="min-h-11! shrink-0 whitespace-nowrap max-sm:px-2.5"
+            disabled={!!launchStage}
             onClick={handleResetScenario}
           >
             Reset
