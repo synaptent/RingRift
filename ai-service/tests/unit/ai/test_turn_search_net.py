@@ -19,8 +19,6 @@ SCALE = np.array([1, 1, 1, 1, 1, 1, 1 / 3, 1 / 3, 1 / 6, 1 / 6, 1 / 3, 1 / 3])
 
 @pytest.fixture(scope="module")
 def core(tmp_path_factory) -> fts.Core:
-    if build.find_compiler() is None:
-        pytest.skip("no C++ compiler")
     return fts.Core(build.build(tmp_path_factory.mktemp("native") / "_turn_search.so"))
 
 

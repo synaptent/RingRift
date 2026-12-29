@@ -22,8 +22,6 @@ BOARDS = (BoardType.SQUARE8, BoardType.HEX8)
 
 @pytest.fixture(scope="module")
 def built(tmp_path_factory):
-    if build.find_compiler() is None:
-        pytest.skip("no C++ compiler")
     return fts.Core(build.build(tmp_path_factory.mktemp("native") / "_turn_search.so"))
 
 

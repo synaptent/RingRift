@@ -48,7 +48,7 @@ from .bounded_transposition_table import MCTS_TABLES, SharedLimitTable
 from .finished_trees import tree_cleaner
 from .game_state_utils import infer_num_players
 from .multiplayer_value import mover_value_reference, root_value_from_mover_value
-from .heuristic_ai import RACE_VALUE_SCALE, HeuristicAI
+from .heuristic_ai import HeuristicAI
 from .position_history import begin_search, earlier_frames, search_key, time_left
 from .tt_key import tt_key
 from .mcts_tree import (
@@ -77,12 +77,6 @@ except ImportError:
     torch = None  # type: ignore
 
 logger = logging.getLogger(__name__)
-
-# Heuristic scores -> [-1, 1] via tanh(score / scale); same scale as
-# gumbel_mcts_ai._HEURISTIC_NORMALIZATION_SCALE. Env override for A/B runs.
-_HEURISTIC_VALUE_SCALE = float(
-    os.environ.get("RINGRIFT_MCTS_HEURISTIC_VALUE_SCALE", "1000") or "1000"
-)
 
 # GPU acceleration environment variable controls
 _GPU_MCTS_DISABLE = os.environ.get("RINGRIFT_GPU_MCTS_DISABLE", "").lower() in (
@@ -2092,11 +2086,6 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         # Squash into [-1, 1] like the network value: the raw evaluation
         # (hundreds, +-100000 at game end) swamped the exploration term.
         return self._squashed(self.evaluate_position(rollout_state))
-
-    def _squashed(self, score: float) -> float:
-        """A position score in [-1, 1]. Log-odds become twice the winning chance less one."""
-        in_log_odds = self.config.race_scoring and not getattr(self, "_race_warned", False)
-        return math.tanh(score / (2 * RACE_VALUE_SCALE if in_log_odds else _HEURISTIC_VALUE_SCALE))
 
     def _compute_move_weights(
         self, moves: list[Move], state: GameState

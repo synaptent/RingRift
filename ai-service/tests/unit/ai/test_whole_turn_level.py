@@ -154,7 +154,7 @@ def with_points(state, target=48):
 @pytest.fixture
 def network(tmp_path, monkeypatch):
     """A tiny network with random weights in the models folder."""
-    monkeypatch.setattr(main, "MODELS_DIR", tmp_path)
+    monkeypatch.setattr(bot_program, "MODELS_DIR", tmp_path)
     c, layers, h, rng = 4, 1, 3, np.random.default_rng(1)
     count = 108 * c + c + 18 * c + layers * (9 * c * c + c) + (2 * c + 18) * h + h + h + 1
     (tmp_path / "tiny.bin").write_bytes(struct.pack("<3i", c, layers, h) + rng.normal(0, 0.3, count).astype(np.float32).tobytes())

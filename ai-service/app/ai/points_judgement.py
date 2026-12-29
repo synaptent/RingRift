@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import replace
 
@@ -11,6 +12,8 @@ from ..rules.multiplier_scoring import points_target, uses_multiplier_scoring
 from ..utils.paths import MODELS_DIR
 from . import fast_turn_search
 from .bot_program import program_of
+
+logger = logging.getLogger(__name__)
 
 # The new ladder for two players on square8, 24 rings each to 48 points, a claim leaves a stack:
 # ten approaches in the order of their strength, each measured against the one below it
@@ -62,6 +65,12 @@ def missing_parts(fields: dict) -> list[str]:
 def new_ladder_missing() -> list[str]:
     """The missing parts of every level of the new ladder, for the log at the start."""
     return [f"level {level}: {part}" for level, fields in NEW_LADDER.items() for part in missing_parts(fields)]
+
+
+def log_missing_parts() -> None:
+    """At the start of the service: an error for each missing part of the new ladder, if it is on."""
+    for part in new_ladder_missing() if new_ladder_enabled() else ():
+        logger.error("[New ladder] Missing, its level plays as without the new ladder: %s", part)
 
 
 def _new_ladder_covers(state: GameState) -> bool:

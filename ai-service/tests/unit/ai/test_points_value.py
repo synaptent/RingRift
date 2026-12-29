@@ -57,8 +57,6 @@ def test_one_players_gain_is_the_others_loss(board):
 @pytest.mark.parametrize("board", TARGETS)
 def test_the_compiled_whole_turn_search_judges_the_same(board, tmp_path, monkeypatch):
     """Also in the middle of a turn, whose points are not counted yet."""
-    if build.find_compiler() is None:
-        pytest.skip("no C++ compiler")
     monkeypatch.setattr(fast_turn_search, "_core", fast_turn_search.Core(build.build(tmp_path / "_turn_search.so")))
     monkeypatch.setattr(fast_turn_search, "_tried", True)
     seen = set()
@@ -112,8 +110,6 @@ def test_the_tree_search_reads_log_odds_as_a_winning_chance():
 
 @pytest.fixture(scope="module")
 def core(tmp_path_factory):
-    if build.find_compiler() is None:
-        pytest.skip("no C++ compiler")
     return fast_turn_search.Core(build.build(tmp_path_factory.mktemp("native") / "_turn_search.so"))
 
 

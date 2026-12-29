@@ -17,7 +17,7 @@ import threading
 import time
 from functools import partial
 from contextlib import asynccontextmanager, nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from numbers import Real
 from pathlib import Path
@@ -86,14 +86,8 @@ from .board_manager import BoardManager
 from .errors import NetworkRequiredError
 from .game_engine import GameEngine
 from .ai.line_reward import line_reward_prefers_elimination
-from .ai.points_judgement import (
-    hand_judgement_is_better,
-    missing_parts,
-    new_ladder_enabled,
-    new_ladder_level,
-    new_ladder_missing,
-    points_level,
-)
+from .ai.points_judgement import hand_judgement_is_better, log_missing_parts, missing_parts, new_ladder_level, points_level
+from .ladder_health import checked_board, new_ladder_row
 from .models import (
     AIConfig,
     AIType,
@@ -120,7 +114,6 @@ from .models import (
 from .models.core import WireGameState
 from .routes import include_all_routes
 from .rules.default_engine import DefaultRulesEngine
-from .utils.paths import MODELS_DIR
 from .utils.torch_utils import LinkedModelCorruptionError, ModelCorruptionError
 
 # Configure logging
@@ -216,9 +209,7 @@ async def lifespan(app: FastAPI):
     del app
     # Startup
     run_daemons = _should_run_coordination_daemons()
-    if new_ladder_enabled():
-        for part in new_ladder_missing():
-            logger.error("[New ladder] Missing, its level plays as without the new ladder: %s", part)
+    log_missing_parts()
 
     # Validate all configuration files before proceeding (December 2025)
     # Catches misconfigurations early before expensive operations begin
@@ -1668,11 +1659,7 @@ async def _whole_turn_move(
 
     It thinks once a turn and keeps its plan for the later steps in the AI cache.
     """
-    from .ai.bot_program import (
-        BOARDS as WHOLE_TURN_BOARDS,
-        bot_player,
-    )
-    from .ai.turn_race import TurnRaceAI
+    from .ai.bot_program import level_player
 
     state, player, level = request.game_state, request.player_number, request.difficulty
     think_ms, net = tier.whole_turn_ms, tier.whole_turn_net
@@ -1683,13 +1670,8 @@ async def _whole_turn_move(
     key = f"{state.id}|{state.board_type.value}|{player}|{level}|whole_turn|{think_ms}"
     ai = _get_cached_ai(key) if AI_INSTANCE_CACHE_ENABLED and state.id else None
     if ai is None:
-        config = AIConfig(difficulty=level, think_time=think_ms, randomness=0.0, num_players=2)
-        if not tier.whole_turn_bot:
-            ai = TurnRaceAI(player, config, style=tier.whole_turn_style,
-                            net={state.board.type: MODELS_DIR / net} if net else None)
-        elif state.board.type in WHOLE_TURN_BOARDS:
-            ai = bot_player(tier.whole_turn_bot, player, config, state)
-        else:
+        ai = level_player(tier, player, state)
+        if ai is None:
             return None
         if AI_INSTANCE_CACHE_ENABLED and state.id:
             _put_cached_ai(key, ai, (state.id, player))
@@ -3280,27 +3262,7 @@ async def ladder_health(
 
     base_tiers = list_ladder_tiers()
 
-    requested_board = board_type.strip().lower() if board_type else None
-    if requested_board:
-        allowed = {board.value for board in BoardType}
-        if requested_board not in allowed:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Unsupported board_type={board_type!r}; expected one of {sorted(allowed)}",
-            )
-
-    if num_players is not None and num_players not in (2, 3, 4):
-        raise HTTPException(
-            status_code=400,
-            detail="num_players must be 2, 3, or 4",
-        )
-
-    if difficulty is not None and (difficulty < 1 or difficulty > 10):
-        raise HTTPException(
-            status_code=400,
-            detail="difficulty must be between 1 and 10",
-        )
-
+    requested_board = checked_board(board_type, num_players, difficulty)
     models_dir = Path(__file__).resolve().parent.parent / "models"
     nnue_dir = models_dir / "nnue"
 
@@ -3352,19 +3314,7 @@ async def ladder_health(
         missing = await asyncio.to_thread(missing_parts, new_level) if new_level else []
         missing_new_ladder += len(missing)
         if new_level and not missing:
-            net = new_level.get("whole_turn_net")
-            effective = replace(effective, use_neural_net=False, model_id=net, heuristic_profile_id=None, **new_level)
-            tiers.append({
-                "difficulty": effective.difficulty, "board_type": effective.board_type.value,
-                "num_players": effective.num_players,
-                "ai_type": WHOLE_TURN if effective.whole_turn_ms else effective.ai_type.value,
-                "use_neural_net": net is not None, "randomness": 0.0,
-                # The time of a bot program is a limit it seldom comes near: not reported as thinking time.
-                "think_time_ms": None if effective.whole_turn_bot else effective.whole_turn_ms or effective.think_time_ms,
-                "model_id": net, "heuristic_profile_id": None, "availability": "available", "overridden": False,
-                "artifacts": {"new_ladder": {"player": effective.whole_turn_bot or (
-                    effective.whole_turn_style if effective.whole_turn_ms else effective.ai_type.value), "missing": []}},
-            })
+            tiers.append(new_ladder_row(effective, new_level, WHOLE_TURN))
             continue
         overridden = (
             effective.model_id != base.model_id
