@@ -61,6 +61,7 @@ import {
 } from '../components/game/turnGuide';
 import { StatusBanner } from '../components/ui/StatusBanner';
 import { Button } from '../components/ui/Button';
+import { SandboxResultGuide } from '../components/sandbox/SandboxResultGuide';
 import { OnboardingModal } from '../components/OnboardingModal';
 // Sandbox components for decomposed view
 import { SandboxBoardSection, SandboxGameTools } from '../components/sandbox';
@@ -2419,14 +2420,13 @@ export const SandboxGameHost: React.FC = () => {
 
     if (sandboxGameState.gameStatus !== 'active') {
       return (
-        <TurnGuidePanel
+        <SandboxResultGuide
           phase={phase}
-          guide={{
-            title: sandboxVictoryViewModel?.title ?? 'Game over',
-            text: sandboxVictoryViewModel?.description ?? '',
-            topic: null,
-          }}
-          actions={<Button onClick={() => void lifecycleActions.rematch()}>Play again</Button>}
+          result={sandboxVictoryViewModel}
+          dismissed={isSandboxVictoryModalDismissed}
+          launching={!!linkedPreset || startingPreset || !!launchStage}
+          onReopen={() => setIsSandboxVictoryModalDismissed(false)}
+          onRematch={() => void lifecycleActions.rematch()}
         />
       );
     }
