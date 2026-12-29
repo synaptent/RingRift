@@ -21,10 +21,10 @@ logger = logging.getLogger(__name__)
 # stay as they are. Fields not named here, and what a level does when its program or
 # network file is missing, are those of the level without this table.
 NEW_LADDER: dict[int, dict] = {
-    3: {"whole_turn_ms": 5_000, "whole_turn_bot": "greedy"},  # the best whole turn, no look ahead
+    3: {"whole_turn_ms": 10_000, "whole_turn_bot": "greedy"},  # the best whole turn, no look ahead
     4: {"ai_type": AIType.BRS, "think_time_ms": 1_000, "turn_limit": None},  # best reply search
     5: {"ai_type": AIType.MINIMAX, "think_time_ms": 1_000, "turn_limit": None},
-    6: {"whole_turn_ms": 12_000, "whole_turn_bot": "styles"},  # one of six styles a game, mostly 2 to 3 s a turn
+    6: {"whole_turn_ms": 15_000, "whole_turn_bot": "styles"},  # one of six styles a game, mostly 2 to 3 s a turn
     7: {"whole_turn_ms": 500, "whole_turn_style": "alpha_beta"},
     8: {"whole_turn_ms": 1_000, "whole_turn_style": "descent"},
     9: {"whole_turn_ms": 20_000, "whole_turn_bot": "tree"},  # mostly 1 to 2 s a turn

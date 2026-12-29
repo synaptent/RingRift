@@ -1,6 +1,7 @@
 // Self-contained Square8 rule comparison player. Same search, same value function, same budgets in every arm.
 // The value function has NO term for stacks. Rules enter only through the points they award and the target.
 #include "rules.h"
+#include "clock.h"
 #include <iostream>
 #include <random>
 #include <cmath>
@@ -54,41 +55,42 @@ static HS hsN(16);
 // can player q win at once if it is q to move in s?
 static bool canWin(const S&s0,int q,HS&h){S s=s0;s.pl=q;auto cb=[&](const S&e,const Path&){return e.win==q;};Turn<decltype(cb)> T(q,cb,h,QL);bool w=T.run(s);WORK+=T.nodes;return w;}
 // s: opponent of a to move, a threatens. True when no reply stops a from winning next turn (win in two).
-static bool forced2(const S&s,int a){S t=s;lpsStart(t);if(t.win>=0)return t.win==a;if(WORK>WMAX||!canWin(t,a,hsN))return false;int o=1-a;auto cb=[&](const S&e,const Path&){if(e.win==o||WORK>WMAX)return true;if(e.win==a)return false;S u=e;lpsStart(u);if(u.win>=0)return u.win==o;return !canWin(u,a,hsN);};Turn<decltype(cb)> T(o,cb,hsQ,STRONG?QL:400000);return !T.run(t);}
+static bool forced2(const S&s,int a){S t=s;lpsStart(t);if(t.win>=0)return t.win==a;if(WORK>WMAX||rush()||!canWin(t,a,hsN))return false;int o=1-a;auto cb=[&](const S&e,const Path&){if(e.win==o||WORK>WMAX||rush())return true;if(e.win==a)return false;S u=e;lpsStart(u);if(u.win>=0)return u.win==o;return !canWin(u,a,hsN);};Turn<decltype(cb)> T(o,cb,hsQ,STRONG?QL:400000);return !T.run(t);}
 struct End{S s;Path p;double v;};
 static std::vector<End> EV,EO;
 // very many turns: keep the best 25,000 by value and the best 3,000 for every number of own stacks
 static void trim(std::vector<End>&V,int p){std::vector<int> x(V.size());for(size_t i=0;i<x.size();i++)x[i]=i;std::sort(x.begin(),x.end(),[&](int a,int b){return V[a].v>V[b].v;});int n=0,k[5]={};std::vector<End> W;W.reserve(80000);for(int i:x){int c=std::min(4,ctl(V[i].s,p));bool a=n<25000,b=k[c]<3000;if(!a&&!b)continue;W.push_back(V[i]);n++;k[c]++;}V.swap(W);}
+// WALL (clock.h): seconds on the clock for the whole turn; near its end each part goes on with what it has.
 // LIMIT: processor seconds for the looks further ahead (0: no limit). Half of it is for the player's own forced wins; a turn whose check is cut short counts as safe.
-static double LIMIT=0;static bool late(double part=1){return LIMIT>0&&clock()>part*LIMIT*CLOCKS_PER_SEC;}
+static double LIMIT=0;static bool late(double part=1){return rush(part)||(LIMIT>0&&clock()>part*LIMIT*CLOCKS_PER_SEC);}
 static int ATT=100;static const int DEF=60;static int SAVED=0,NOESC=0; // careful: turns found only further down the list; turns where every one tried loses
 static Cand choose(const S&s,int type,int budget,Rng&r,Info&I){ATT=STRONG?ATTN:CARE?400:100; // strong players also look for their own forced wins among 400 turns, not 100
  int p=s.pl;const int KC=5,KT=12;bool sn=type==SNIPER||type==TWOSNIPER||type==BIGSNIPER||type==CARESNIPER,two=type==TWOPLY||type==TWOSNIPER;double pen=type==BIGSNIPER?0.05:sn||type==CAMPER?0.02:0;
  // camper: wants exactly one stack of its own and no other rings on the board
  auto own=[&](const S&e){int n=ringsOn(e,p);if(type!=CAMPER)return n;int k=ctl(e,p);return k==0?3:2*(k-1)+(n-1);};
  double bon=type==BUILDER||type==CAREBUILDER?0.02:type==BIGBUILDER?0.05:0,hun=type==HUNTER?0.03:0,lan=type==LANDER?0.012:0;EV.clear();auto ld=[&](const S&e){return lan*std::min(24,__builtin_popcountll(e.c[p]));};
- bool won=false,ez=false;auto cb=[&](const S&e,const Path&pa){I.legal++;if(STRONG&&EV.size()>=80000&&e.win!=p)trim(EV,p);if(STRONG||EV.size()<60000||e.win==p)EV.push_back({e,pa,val(e,p)+1e-5*r.u()});if(e.win==p){won=true;return true;}EV.back().v+=ld(e)-pen*own(e);if(bon||hun)EV.back().v+=bon*std::min(4,ctl(e,p))-hun*std::min(4,ctl(e,1-p));if(!ringsOn(e,p))ez=true;return false;};
+ bool won=false,ez=false;auto cb=[&](const S&e,const Path&pa){I.legal++;if(STRONG&&EV.size()>=80000&&e.win!=p)trim(EV,p);if(STRONG||EV.size()<60000||e.win==p)EV.push_back({e,pa,val(e,p)+1e-5*r.u()});if(e.win==p){won=true;return true;}EV.back().v+=ld(e)-pen*own(e);if(bon||hun)EV.back().v+=bon*std::min(4,ctl(e,p))-hun*std::min(4,ctl(e,1-p));if(!ringsOn(e,p))ez=true;return !(I.legal&255)&&rush(.4);};
  Turn<decltype(cb)> T(p,cb,hsR,STRONG?QL:3000000);T.run(s);auto mk=[&](const End&e){Cand c;c.s=e.s;c.p=e.p;c.v=e.v;return c;};
  if(won){Cand W=mk(EV.back());W.w=W.n=1;I.w=1;I.cands=I.near=I.kinds=1;return W;}
  std::vector<int> ix;for(size_t i=0;i<EV.size();i++)if((type!=STRICT&&type!=CARESTRICT)||!ez||!ringsOn(EV[i].s,p))ix.push_back(i);std::sort(ix.begin(),ix.end(),[&](int a,int b){return EV[a].v>EV[b].v;});
  // forced win in two among the best ATT/2 by value and ATT/2 at random
  WORK=0;WMAX=STRONG?15000000:~0ULL;if(!LIGHT){int n=ix.size();for(int k=0;k<std::min(ATT,n)&&!late(.5);k++){int i=k<ATT/2||n<=ATT?ix[k]:ix[r.i(n)];if(forced2(EV[i].s,p)){Cand W=mk(EV[i]);W.w=W.n=1;I.w=1;I.cands=I.near=I.kinds=1;return W;}}}
  // shortlist: safe turns only (no winning reply), best by value overall and best few for every number of own stacks kept
- std::vector<Cand> C;int cls[5]={0},tp=0,tested=0;for(int i:ix){const S&e=EV[i].s;int k=std::min(4,ctl(e,p));bool a=tp<KT,b=cls[k]<KC;if(!a&&!b)continue;if(tested>=500&&C.size()>=8)break;tested++;if(replyVal(e,p,true)<-50)continue;C.push_back(mk(EV[i]));if(a)tp++;if(b)cls[k]++;}
+ std::vector<Cand> C;int cls[5]={0},tp=0,tested=0;for(int i:ix){const S&e=EV[i].s;int k=std::min(4,ctl(e,p));bool a=tp<KT,b=cls[k]<KC;if(!a&&!b)continue;if((tested>=500&&C.size()>=8)||rush(.7))break;tested++;if(replyVal(e,p,true)<-50)continue;C.push_back(mk(EV[i]));if(a)tp++;if(b)cls[k]++;}
  if(C.empty())for(int k=0;k<(int)ix.size()&&k<12;k++)C.push_back(mk(EV[ix[k]]));
  I.cands=C.size();auto sc=[&](const Cand&c){return c.q()+ld(c.s)-(two?0:pen*std::min(6,own(c.s)))+(bon||hun?bon*std::min(4,ctl(c.s,p))-hun*std::min(4,ctl(c.s,1-p)):0);};
  if(two){for(auto&c:C){c.w=replyVal(c.s,p,false)-pen*ringsOn(c.s,p)+1e-4*r.u();c.n=1;}std::sort(C.begin(),C.end(),[](const Cand&a,const Cand&b){return a.w>b.w;});}
- else{size_t left=C.size();int per=budget/4;while(1){int each=std::max(4,(int)(per/left));for(size_t i=0;i<left;i++)for(int k=0;k<each;k++){C[i].w+=playout(C[i].s,p,r);C[i].n++;}std::sort(C.begin(),C.begin()+left,[&](const Cand&a,const Cand&b){return sc(a)>sc(b);});if(left<=4)break;left=left<=8?4:(left+1)/2;}}
+ else{size_t left=C.size();int per=budget/4;while(1){int each=std::max(4,(int)(per/left));for(size_t i=0;i<left;i++)for(int k=0;k<each&&(!k||!rush(.8));k++){C[i].w+=playout(C[i].s,p,r);C[i].n++;}std::sort(C.begin(),C.begin()+left,[&](const Cand&a,const Cand&b){return sc(a)>sc(b);});if(left<=4||rush(.8))break;left=left<=8?4:(left+1)/2;}}
  // careful players: every shortlisted turn in order, up to WIDE opponent replies each (all of them when there are fewer), then up to MORE further safe turns down the list
  if(CARE){const int WIDE=800,MORE=60;int o=1-p;
   auto lostTo=[&](const S&e){if(late())return false;S t=e;lpsStart(t);if(t.win>=0)return t.win!=p;EO.clear();bool atOnce=false;auto cb2=[&](const S&x,const Path&pa){if(x.win==o){atOnce=true;return true;}EO.push_back({x,pa,val(x,o)});return false;};Turn<decltype(cb2)> Q(o,cb2,hsQ,2000000);Q.run(t);if(atOnce)return true;int n=EO.size(),h=std::min(n,WIDE/2);std::vector<int> jx(n);for(int q=0;q<n;q++)jx[q]=q;std::partial_sort(jx.begin(),jx.begin()+h,jx.end(),[&](int a,int b){return EO[a].v>EO[b].v;});
    if(n>WIDE)for(int q=h;q<WIDE;q++)std::swap(jx[q],jx[q+r.i(n-q)]);for(int q=0;q<std::min(n,WIDE)&&!late();q++)if(EO[jx[q]].s.win<0&&forced2(EO[jx[q]].s,o))return true;return false;};
   size_t pick=0;bool ok=false;for(size_t c=0;c<C.size()&&!ok;c++)if(!lostTo(C[c].s)){pick=c;ok=true;}
-  if(!ok){std::vector<std::string> had;for(auto&c:C)had.push_back(dump(c.s));int more=0,seenN=0;for(int i:ix){if(more>=MORE||seenN>=1500)break;seenN++;const S&e=EV[i].s;if(replyVal(e,p,true)<-50)continue;if(std::find(had.begin(),had.end(),dump(e))!=had.end())continue;more++;if(!lostTo(e)){C.push_back(mk(EV[i]));C.back().n=1;C.back().w=C[0].q();pick=C.size()-1;ok=true;SAVED++;break;}}}
+  if(!ok){std::vector<std::string> had;for(auto&c:C)had.push_back(dump(c.s));int more=0,seenN=0;for(int i:ix){if(more>=MORE||seenN>=1500||rush())break;seenN++;const S&e=EV[i].s;if(replyVal(e,p,true)<-50)continue;if(std::find(had.begin(),had.end(),dump(e))!=had.end())continue;more++;if(!lostTo(e)){C.push_back(mk(EV[i]));C.back().n=1;C.back().w=C[0].q();pick=C.size()-1;ok=true;SAVED++;break;}}}
   if(!ok)NOESC++;
   I.near=0;double b=C[pick].q();u64 ks=0;for(auto&c:C)if(c.n>=C[pick].n/2&&c.q()>=b-0.05){I.near++;ks|=1<<std::min(5,ctl(c.s,p));}I.kinds=__builtin_popcountll(ks);I.w=b;return C[pick];}
  // drop a leading turn if the opponent is found to have a forced win in two against it
- if(WORK>WMAX)SHORT++;WORK=0;WMAX=STRONG?30000000:~0ULL;size_t pick=0;if(!LIGHT)for(size_t c=0;c<std::min<size_t>(C.size(),two?4:3);c++){S t=C[c].s;lpsStart(t);if(t.win>=0){if(t.win==p){pick=c;break;}continue;}int o=1-p;EO.clear();auto cb2=[&](const S&e,const Path&pa){if(STRONG&&EO.size()>=80000)trim(EO,o);if(STRONG||EO.size()<60000)EO.push_back({e,pa,val(e,o)});return false;};Turn<decltype(cb2)> Q(o,cb2,hsQ,STRONG?3000000:400000);Q.run(t);int n=EO.size();std::vector<int> jx(n);for(int i=0;i<n;i++)jx[i]=i;int D=STRONG?DEFN:DEF,h=std::min(n,D/2);std::partial_sort(jx.begin(),jx.begin()+h,jx.end(),[&](int a,int b){return EO[a].v>EO[b].v;});bool lost=false;for(int k=0;k<std::min(n,D)&&!lost;k++){int i=k<h?jx[k]:jx[r.i(n)];if(EO[i].s.win<0&&forced2(EO[i].s,o))lost=true;}if(!lost){pick=c;break;}I.near=-1;}
+ if(WORK>WMAX)SHORT++;WORK=0;WMAX=STRONG?30000000:~0ULL;size_t pick=0;if(!LIGHT)for(size_t c=0;c<std::min<size_t>(C.size(),two?4:3);c++){if(rush()){pick=c;break;}S t=C[c].s;lpsStart(t);if(t.win>=0){if(t.win==p){pick=c;break;}continue;}int o=1-p;EO.clear();auto cb2=[&](const S&e,const Path&pa){if(STRONG&&EO.size()>=80000)trim(EO,o);if(STRONG||EO.size()<60000)EO.push_back({e,pa,val(e,o)});return false;};Turn<decltype(cb2)> Q(o,cb2,hsQ,STRONG?3000000:400000);Q.run(t);int n=EO.size();std::vector<int> jx(n);for(int i=0;i<n;i++)jx[i]=i;int D=STRONG?DEFN:DEF,h=std::min(n,D/2);std::partial_sort(jx.begin(),jx.begin()+h,jx.end(),[&](int a,int b){return EO[a].v>EO[b].v;});bool lost=false;for(int k=0;k<std::min(n,D)&&!lost;k++){int i=k<h?jx[k]:jx[r.i(n)];if(EO[i].s.win<0&&forced2(EO[i].s,o))lost=true;}if(!lost){pick=c;break;}I.near=-1;}
  I.near=0;double b=C[pick].q();u64 ks=0;if(!two)for(auto&c:C)if(c.n>=C[pick].n/2&&c.q()>=b-0.05){I.near++;ks|=1<<std::min(5,ctl(c.s,p));}I.kinds=__builtin_popcountll(ks);I.w=two?0:b;return C[pick];}
 
 // Levels 1 and 2 only compare the positions after their own turn, with an error of judgement. Level 2 also avoids turns that lose at once.

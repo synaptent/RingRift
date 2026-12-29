@@ -5,8 +5,10 @@
 //  LEVEL wN,UC,LEN,EXP,K : the tree search with the judgement fitted to this rule set (weights/BOARD_KIND_RINGS_TARGET_TA.txt); hNN = gNN with that judgement
 //  LEVEL vN,... and iNN: the same as w and h with the second fit (weights2/, from games of the w players)
 //  LEVEL r random | gNN best position after its own turn in NN% of turns, else random | mN tree search with N trial games a turn
-// tier turn BOARD KIND RINGS TARGET TA LEVEL SEED : positions "BOARD | P1POINTS,P2POINTS" on stdin, answers for the last one.
+// tier turn BOARD KIND RINGS TARGET TA LEVEL SEED [CLOCK] : positions "BOARD | P1POINTS,P2POINTS" on stdin, answers for the last one.
+//  CLOCK: seconds on the clock for the whole turn, however busy the computer is; the best turn found by then is played.
 #include "rules.h"
+#include "clock.h"
 #include <iostream>
 #include <fstream>
 #include <chrono>
@@ -56,7 +58,7 @@ static HS hsR(16);static long CUT=0;
 // all complete turns of s, the promising ones kept: best by value, best for every number of own stacks, some at random. true = the last one kept wins at once
 struct Top{std::vector<End> V;long n=0;size_t K,KC;Top(size_t K,size_t KC):K(K),KC(KC){}
  void trim(){std::vector<int> x(V.size());for(size_t i=0;i<x.size();i++)x[i]=i;std::sort(x.begin(),x.end(),[&](int a,int b){return V[a].v>V[b].v;});std::vector<End> W;size_t t=0,c[5]={};std::unordered_set<u64> h;for(int i:x){End&e=V[i];bool a=t<K,b=c[e.k]<KC;if(!a&&!b)continue;if(!h.insert(hashS(e.s,3)).second)continue;W.push_back(e);t++;c[e.k]++;}V.swap(W);}};
-static bool gen(const S&s,Top&T,Rng&r,u64 lim){int p=s.pl;bool won=false;double low=-1e18;auto cb=[&](const S&e,const Path&pa){T.n++;double v=val(e,p);if(e.win==p){T.V.push_back({e,pa,v,4});won=true;return true;}if(e.win>=0)v=-50;v+=1e-5*r.u();T.V.push_back({e,pa,v,std::min(4,ctl(e,p))});if(T.V.size()>=T.K*4+600)T.trim();return false;};
+static bool gen(const S&s,Top&T,Rng&r,u64 lim){int p=s.pl;bool won=false;double low=-1e18;auto cb=[&](const S&e,const Path&pa){T.n++;double v=val(e,p);if(e.win==p){T.V.push_back({e,pa,v,4});won=true;return true;}if(e.win>=0)v=-50;v+=1e-5*r.u();T.V.push_back({e,pa,v,std::min(4,ctl(e,p))});if(T.V.size()>=T.K*4+600)T.trim();return !(T.n&255)&&rush(.5);};
  Turn<decltype(cb)> t(p,cb,hsR,lim);t.run(s);CUT+=t.trunc;if(!won)T.trim();return won;}
 // order in which turns are tried: mostly by value, every third from the next number of own stacks in turn
 static void order(Top&T){size_t n=T.V.size();std::vector<int> o;std::vector<char> u(n,0);size_t a=0,at[5]={};int c=0;while(o.size()<n){while(a<n&&u[a])a++;if(o.size()%3==2){bool ok=false;for(int k=0;k<5&&!ok;k++,c=(c+1)%5){size_t&q=at[c];while(q<n&&(u[q]||T.V[q].k!=c))q++;if(q<n){u[q]=1;o.push_back(q);ok=true;}}if(ok)continue;}if(a<n){u[a]=1;o.push_back(a);}}
@@ -77,7 +79,7 @@ static double go(Node&N,Rng&r,int depth){int me=1-N.s.pl; // value for the playe
  N.n++;N.w+=v;return v;}
 struct Ans{S s;Path p;double w;};
 static Ans think(const S&s,int sims,Rng&r){Node R;R.s=s;expand(R,r,true);if(R.st)return{R.mv[0].s,R.mv[0].p,1};if(R.mv.size()==1)return{R.mv[0].s,R.mv[0].p,.5};
- for(int k=0;k<sims&&!R.st;k++)go(R,r,0);
+ for(int k=0;k<sims&&!R.st&&(k%16||!k||!rush());k++)go(R,r,0);
  int b=-1;for(int i=0;i<(int)R.ch.size();i++){auto&c=*R.ch[i];if(c.st>0){b=i;break;}if(c.st<0)continue;if(b<0||c.n>R.ch[b]->n||(c.n==R.ch[b]->n&&c.w>R.ch[b]->w))b=i;}
  if(b<0){b=0;for(int i=1;i<(int)R.ch.size();i++)if(R.ch[i]->n>R.ch[b]->n)b=i;} // all lose: the one that held out longest
  auto&c=*R.ch[b];return{R.mv[b].s,R.mv[b].p,c.st>0?1:c.st<0?0:c.w/std::max(1,c.n)};}
@@ -91,7 +93,7 @@ static Ans play(const S&s,const std::string&L,Rng&r){P=Par();if(L[0]=='w'||L[0]=
 static bool winsNow(const S&s,int o){S t=s;t.pl=o;auto cb=[&](const S&e,const Path&){return e.win==o;};Turn<decltype(cb)> T(o,cb,hsR,LIMR);return T.run(t);}
 static void board(const char*b){BD=b;setBoard(b,4);VC.clear();for(int c=0;c<64;c++)if(VALID>>c&1)VC.push_back(c);}
 int main(int ac,char**av){bool LINES=getenv("LINES");
- if(ac==9&&!strcmp(av[1],"turn")){board(av[2]);RU=Rule{atoi(av[3]),atoi(av[5]),atoi(av[4]),"x",atoi(av[6])};std::string l;S s;bool any=false;while(std::getline(std::cin,l)){size_t k=l.find(" | ");if(k==std::string::npos)continue;S n=parse(l.substr(0,k));int a,b;if(sscanf(l.c_str()+k+3,"%d,%d",&a,&b)!=2)return 3;n.pt[0]=a;n.pt[1]=b;if(any)memcpy(n.ct,s.ct,sizeof(n.ct));s=n;any=true;lpsStart(s);if(s.win>=0){puts("OVER");return 0;}}
+ if((ac==9||ac==10)&&!strcmp(av[1],"turn")){if(ac==10)WALL=atof(av[9]);board(av[2]);RU=Rule{atoi(av[3]),atoi(av[5]),atoi(av[4]),"x",atoi(av[6])};std::string l;S s;bool any=false;while(std::getline(std::cin,l)){size_t k=l.find(" | ");if(k==std::string::npos)continue;S n=parse(l.substr(0,k));int a,b;if(sscanf(l.c_str()+k+3,"%d,%d",&a,&b)!=2)return 3;n.pt[0]=a;n.pt[1]=b;if(any)memcpy(n.ct,s.ct,sizeof(n.ct));s=n;any=true;lpsStart(s);if(s.win>=0){puts("OVER");return 0;}}
   Rng r{mix(atoll(av[8]))};Ans a=play(s,av[7],r);printf("%s | %d,%d | %s\n",dump(a.s).c_str(),a.s.pt[0],a.s.pt[1],pstr(a.p).c_str());return 0;}
  if(ac==7&&!strcmp(av[1],"feat")){board(av[2]);RU=Rule{atoi(av[3]),atoi(av[5]),atoi(av[4]),"x",atoi(av[6])};std::string l;int g=0;while(std::getline(std::cin,l)){size_t k=l.find(";;");if(k==std::string::npos)continue;g++;std::vector<std::string> t;std::string x=l.substr(k+3);size_t a=0,b;while((b=x.find(" / ",a))!=std::string::npos){t.push_back(x.substr(a,b-a));a=b+3;}t.push_back(x.substr(a));
    if(t.back()[0]!='W')continue;int w=t.back()[1]-'1';for(size_t i=1;i+1<t.size();i++){size_t c=t[i].find(" | ");S s=parse(t[i].substr(0,c));int p1,p2;sscanf(t[i].c_str()+c+3,"%d,%d",&p1,&p2);s.pt[0]=p1;s.pt[1]=p2;int p=1-s.pl;double f[NF],h[NF];feat(s,p,f);feat(s,1-p,h);printf("%d %d",g,w==p);for(int j=0;j<NF;j++)printf(" %.4f",f[j]-h[j]);puts("");}}return 0;}

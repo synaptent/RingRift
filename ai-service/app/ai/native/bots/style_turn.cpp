@@ -1,12 +1,14 @@
-// One turn of a style of play, called like "tree turn": style_turn BOARD TARGET TYPE LEVEL SEED [SECONDS]
+// One turn of a style of play, called like "tree turn": style_turn BOARD TARGET TYPE LEVEL SEED [SECONDS [CLOCK]]
 // SECONDS of processor time after which it looks no further ahead; the turn it then has is played.
+// CLOCK: seconds on the clock for the whole turn, however busy the computer is; the best turn found by then is played.
 // BOARD s8 or h4, 24 rings each, points, a claim must leave a stack. Positions "BOARD | P1,P2" on stdin, the answer for the last one.
 #define main styles_main
 #include "styles.cpp"
 #undef main
 int main(int ac, char** av) {
-    if (ac < 6 || ac > 7 || !okStyle(atoi(av[3]))) return 2;
-    if (ac == 7) LIMIT = atof(av[6]);
+    if (ac < 6 || ac > 8 || !okStyle(atoi(av[3]))) return 2;
+    if (ac > 6) LIMIT = atof(av[6]);
+    if (ac > 7) WALL = atof(av[7]);
     setBoard(av[1]);
     VC.clear();
     for (int c = 0; c < 64; c++) if (VALID >> c & 1) VC.push_back(c);

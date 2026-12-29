@@ -1,5 +1,6 @@
 """A level that the whole-turn player plays (LadderTierConfig.whole_turn_ms). No level does now."""
 
+import resource
 import struct
 from dataclasses import replace
 
@@ -212,6 +213,21 @@ def test_a_level_can_be_a_bot_program(service, core, monkeypatch, programs, bot,
         state = after(state, reply)
     (ai,) = [entry.ai for entry in main.ai_instances.values()]
     assert isinstance(ai, bot_program.BotProgramAI) and len(ai.thoughts) == 1
+
+
+@pytest.mark.parametrize("bot", ["tree", "styles"])
+def test_a_bot_program_answers_with_what_it_has_when_its_time_on_the_clock_is_gone(core, monkeypatch, programs, bot):
+    """As on a busy computer, where it gets little done in that time. Before, the older player took such turns."""
+    monkeypatch.setattr(bot_program, "_BOTS", programs)
+    state, used = with_points(start(BoardType.SQUARE8)), []
+    command = bot_program.bot_player(bot, 1, AIConfig(difficulty=6, think_time=60_000), state).command(5)
+    for clock in ("60", "0.05"):
+        before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
+        ai = bot_program.BotProgramAI(1, AIConfig(difficulty=6, think_time=60_000), cwd=str(programs), rules={},
+                                      command=lambda _, clock=clock: [*command[:-1], clock])
+        assert ai.covered_move(state) is not None
+        used.append(resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - before)
+    assert used[1] < used[0] / 2
 
 
 @pytest.mark.parametrize("target", [None, 36, 48])
