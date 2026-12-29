@@ -384,7 +384,8 @@ function AccountReplayPanel({
   );
   const [isLoadingGames, setIsLoadingGames] = useState(true);
   const [gamesError, setGamesError] = useState<{ offset: number; message: string } | null>(null);
-  const [staleRecording, setStaleRecording] = useState<string | null>(null);
+  // Retrying one row cannot confirm the rest of the list.
+  const [staleRecordings, setStaleRecordings] = useState<ReadonlySet<string>>(() => new Set());
   const [listRetry, setListRetry] = useState(0);
 
   const [batchInfo, setBatchInfo] = useState<{
@@ -569,7 +570,7 @@ function AccountReplayPanel({
         if (offset === 0) {
           // Replace the old list only after the new first page passes validation.
           setUserGames(games);
-          setStaleRecording(null);
+          setStaleRecordings(new Set());
           setFilters((current) => (current.offset ? { ...current, offset: 0 } : current));
           return;
         }
@@ -909,6 +910,7 @@ function AccountReplayPanel({
   const loadReplayForGame = useCallback(
     async (selected: GameSummary) => {
       const gameId = selected.id;
+      const markStale = () => setStaleRecordings((ids) => new Set(ids).add(gameId));
       clearPlaybackTimer();
 
       clearActiveReplay();
@@ -954,7 +956,7 @@ function AccountReplayPanel({
         // seats, including AI, even when the list only knows one account.
         const boardChanged = details.boardType !== selected.boardType;
         if (boardChanged || details.maxPlayers !== selected.maxPlayers) {
-          setStaleRecording(gameId);
+          markStale();
           const field = boardChanged ? 'board' : 'number of seats';
           throw new Error(
             `The ${field} does not match the selected game. Retry or refresh the list.`
@@ -967,23 +969,28 @@ function AccountReplayPanel({
         // History and details can agree on an older, legal prefix. Do not
         // publish that position as the end of the selected recording.
         if (details.moveCount !== selected.moveCount) {
-          setStaleRecording(gameId);
+          markStale();
           throw new Error('The move count differs from the game list. Retry or refresh the list.');
         }
         if (winnerConflict(selected, details, history, nextRecord)) {
-          setStaleRecording(gameId);
+          markStale();
           throw new Error('The winner differs from the game list. Retry or refresh the list.');
         }
         if (history.result && endingConflict(selected, nextRecord)) {
-          setStaleRecording(gameId);
+          markStale();
           throw new Error('The ending differs from the game list. Retry or refresh the list.');
         }
-        setStaleRecording((id) => (id === gameId ? null : id));
         const replayMoveRecords = buildReplayMoveRecords(nextRecord, history);
 
         const initialIndex = nextRecord.moves.length;
         const final = updateStateForIndex(nextRecord, initialIndex);
         if (!final) return;
+        setStaleRecordings((ids) => {
+          if (!ids.has(gameId)) return ids;
+          const remaining = new Set(ids);
+          remaining.delete(gameId);
+          return remaining;
+        });
 
         setReplay({
           record: nextRecord,
@@ -1074,7 +1081,7 @@ function AccountReplayPanel({
   const listGames: ReplayGameMetadata[] = pageGames.map(mapSummaryToReplayMetadata);
   const refreshing = requestedBatch === 0;
   const listChanged =
-    staleRecording !== null ||
+    staleRecordings.size > 0 ||
     (batchInfo?.nextOffset === null &&
       (batchInfo.totalChanged || userGames.length !== batchInfo.total));
 

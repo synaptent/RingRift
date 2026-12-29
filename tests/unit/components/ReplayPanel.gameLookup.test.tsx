@@ -1474,6 +1474,60 @@ describe('completed game browser', () => {
       players: [first, second],
     });
 
+    it.each(['retry', 'refresh'])(
+      'keeps the other stale recording recoverable after a successful retry (%s)',
+      async (action) => {
+        const page = rows('earlier', 'later');
+        const [earlier, later] = page.games;
+        earlier.moveCount = later.moveCount = 0;
+        list.mockResolvedValueOnce(page);
+        const read = async (game: typeof earlier, boardType = game.boardType) => {
+          jest
+            .mocked(gameApi.getGameDetails)
+            .mockResolvedValueOnce({ ...detailsFor(game), boardType });
+          jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
+            gameId: game.id,
+            moves: [],
+            totalMoves: 0,
+          });
+          await act(async () => {
+            fireEvent.click(screen.getByText(game.id));
+          });
+        };
+        const refresh = () => screen.queryByRole('button', { name: 'Refresh games' });
+        render(panel());
+        await screen.findByText(earlier.id);
+
+        await read(earlier, 'square8');
+        await read(later, 'square19');
+        expect(props.onReplayModeChange).not.toHaveBeenCalledWith(true);
+        expect(refresh()).toBeEnabled();
+        await read(later);
+        fireEvent.click(screen.getByText('Exit Replay'));
+        expect(refresh()).toBeEnabled();
+        expect(list).toHaveBeenCalledTimes(1);
+
+        if (action === 'retry') {
+          await read(earlier);
+          fireEvent.click(screen.getByText('Exit Replay'));
+          expect(list).toHaveBeenCalledTimes(1);
+        } else {
+          list.mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce(rows('renewed'));
+          await act(async () => {
+            fireEvent.click(screen.getByRole('button', { name: 'Refresh games' }));
+          });
+          expect(refresh()).toBeEnabled();
+          expect(screen.getByText(earlier.id)).toBeVisible();
+          await act(async () => {
+            fireEvent.click(screen.getByRole('button', { name: 'Refresh games' }));
+          });
+          expect(screen.getByText('renewed')).toBeVisible();
+          expect(gameApi.getGameHistory).toHaveBeenCalledTimes(3);
+        }
+        expect(refresh()).toBeNull();
+      }
+    );
+
     it.each([
       ['square8', 2, 'opening player won on time', 1, 'timeout'],
       ['hex8', 3, 'wrong opponent', 3, 'timeout'],
