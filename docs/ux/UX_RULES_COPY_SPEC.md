@@ -246,7 +246,7 @@ For scenarios about lines in [`curated.json`](../../src/client/public/scenarios/
   - All rings in the region are eliminated and credited to you.
   - You must pay the **territory elimination cost** from a stack you control **outside** the region.
 - **Territory elimination cost:** Eliminate the **entire cap** from any controlled stack outside the region, including height-1 standalone rings. Per RR-CANON-R022/R145, all controlled stacks are eligible.
-- Territory victory is checked at the end of the turn: you need the minimum number of spaces and more than all opponents combined.
+- Territory victory is checked at the end of the turn: you need more than 2 / (players + 2) of the board, whatever the others hold (RR-CANON-R064). A classic game also needs more than all opponents combined.
 
 **TeachingOverlay – Territory description**
 Used in [`TeachingOverlay.TEACHING_CONTENT.territory`](../../src/client/components/TeachingOverlay.tsx):

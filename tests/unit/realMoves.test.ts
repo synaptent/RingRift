@@ -104,6 +104,8 @@ const PIT = {
   markers: [[1, 0, 2]] as [number, number, number][],
 };
 const LOSE = ['place_ring >0,0 1', 'move_stack 0,0>1,0'];
+/** This step names the space 0,0, which has no meaning. */
+const PLACE_NOTHING = 'skip_placement >0,0';
 
 describe('a turn', () => {
   it('is no real move when its only ring is placed on an empty space and lost on a marker', () => {
@@ -263,6 +265,18 @@ describe('the last player with real moves', () => {
     const result = playTurn(third, ...lost);
     expect(result.nextState).toMatchObject({ gameStatus: 'completed', winner: 1 });
     expect(result.victoryResult?.reason).toBe('last_player_standing');
+  });
+
+  it('is named as the reason, also when the third real move leaves no stack on the board', () => {
+    const open: [number, number][] = [...PIT.open, [7, 7], [6, 7]];
+    const state: GameState = {
+      ...position({ ...PIT, open, stacks: [[0, 0, 2]], hands: [0, 1], count: count([1], 2, 2) }),
+      currentPlayer: 2,
+    };
+    const { nextState, victoryResult } = playTurn(state, PLACE_NOTHING, 'move_stack 0,0>1,0');
+    expect(nextState.board.stacks.size).toBe(0);
+    expect(nextState).toMatchObject({ gameStatus: 'completed', winner: 2 });
+    expect(victoryResult?.gameEndExplanation?.outcomeType).toBe('last_player_standing');
   });
 
   it('does not win when the other player makes a real move', () => {
