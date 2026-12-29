@@ -229,7 +229,7 @@ pkill -f generate_gumbel_selfplay || true
 # Start Gumbel selfplay in background
 nohup python3 scripts/generate_gumbel_selfplay.py \
     --num-games $num_games \
-    --board-type square8 \
+    --board square8 \
     --num-players 2 \
     --output-dir data/gumbel_selfplay \
     > logs/gumbel_selfplay.log 2>&1 &

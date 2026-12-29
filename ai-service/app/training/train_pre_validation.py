@@ -14,6 +14,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from app.training.train_validation import fresh_data_command
+
 logger = logging.getLogger(__name__)
 
 
@@ -191,8 +193,7 @@ def _check_freshness(
                         )
                         logger.info(
                             f"To get fresh data, run:\n"
-                            f"  python scripts/run_training_loop.py --sync-only "
-                            f"--board-type {config.board_type.value} --num-players {num_players}"
+                            f"  {fresh_data_command(config.board_type.value, num_players)}"
                         )
                     else:
                         # December 2025: Check stale fallback controller before blocking
@@ -222,8 +223,7 @@ def _check_freshness(
                             )
                             logger.info(
                                 f"To get fresh data manually, run:\n"
-                                f"  python scripts/run_training_loop.py --sync-only "
-                                f"--board-type {config.board_type.value} --num-players {num_players}"
+                                f"  {fresh_data_command(config.board_type.value, num_players)}"
                             )
                         else:
                             # P1.1 (Dec 2025): Emit TRAINING_BLOCKED_BY_QUALITY to trigger selfplay acceleration
@@ -259,8 +259,7 @@ def _check_freshness(
                                 f"Training blocked to prevent learning from stale data.\n\n"
                                 f"OPTIONS TO PROCEED:\n\n"
                                 f"  1. Get fresh data (RECOMMENDED):\n"
-                                f"     python scripts/run_training_loop.py --sync-only \\\n"
-                                f"       --board-type {config.board_type.value} --num-players {num_players}\n\n"
+                                f"     {fresh_data_command(config.board_type.value, num_players)}\n\n"
                                 f"  2. Allow stale data (NOT RECOMMENDED - may degrade model quality):\n"
                                 f"     Add --allow-stale-data flag to your training command\n\n"
                                 f"  3. Skip freshness check (DANGEROUS - only for debugging):\n"
