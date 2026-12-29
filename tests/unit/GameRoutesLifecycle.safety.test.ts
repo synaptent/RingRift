@@ -211,6 +211,7 @@ describe('Game lifecycle routes safety regressions', () => {
           { territoryClaim: 'keep-a-stack' },
           { territoryRules: 'land-target' },
           { realMoves: 'played' },
+          { leaveRing: 'either' },
           { boardEdges: 'joined' },
           { territoryJoins: 'corners' },
         ]) {

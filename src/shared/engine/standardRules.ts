@@ -19,6 +19,11 @@ export interface RulesChoice {
    * on a marker is none (RR-CANON-R174). Not offered to players yet. Three and four players have it.
    */
   realMoves?: boolean | undefined;
+  /**
+   * Square8, two players, normal edges: a stack may leave its top or bottom ring instead of a
+   * marker, with its own points target. An option, not offered to players yet.
+   */
+  leaveRing?: boolean | undefined;
 }
 
 /** The rings each player starts with, and the points that win. */
@@ -38,16 +43,22 @@ const STANDARD: Record<BoardType, Record<2 | 3 | 4, Numbers>> = {
 };
 
 const JOINED_TARGET = { sides: 36, corners: 60 } as const;
+/** Leaving rings makes more stacks, so points come faster. */
+const LEAVE_RING_TARGET = 72;
 
 /** Joined edges exist for two players on the small square board. */
 export const canJoinEdges = (boardType: BoardType, numPlayers: number): boolean =>
   boardType === 'square8' && numPlayers === 2;
 
+/** A stack may leave a ring only where that was tested, and not with joined edges. */
+export const canLeaveRings = (boardType: BoardType, numPlayers: number, edges?: string): boolean =>
+  boardType === 'square8' && numPlayers === 2 && !edges;
+
 /** The full rules of a new game, with everything that differs from the old ones written out. */
 export function rulesForNewGame(
   boardType: BoardType,
   numPlayers: number,
-  { classic, edges, claim, realMoves }: RulesChoice = {}
+  { classic, edges, claim, realMoves, leaveRing }: RulesChoice = {}
 ): RulesOptions {
   const base: RulesOptions =
     numPlayers === 2 ? { swapRuleEnabled: false } : { ...departureRulesForNewGame(numPlayers) };
@@ -55,14 +66,16 @@ export function rulesForNewGame(
   const several = numPlayers > 2;
   const [rings, points] = STANDARD[boardType][several ? (numPlayers === 3 ? 3 : 4) : 2];
   const joined = edges && canJoinEdges(boardType, numPlayers) ? edges : undefined;
+  const leaves = leaveRing && canLeaveRings(boardType, numPlayers, joined);
   return {
     ...base,
     ringsPerPlayer: rings,
     scoring: 'multiplier',
-    pointsTarget: joined ? JOINED_TARGET[joined] : points,
+    pointsTarget: joined ? JOINED_TARGET[joined] : leaves ? LEAVE_RING_TARGET : points,
     ...(claim !== 'last-stack' && { territoryClaim: 'keep-a-stack' }),
     ...(several && { territoryRules: 'land-target' }),
     ...((several || realMoves) && { realMoves: 'played' }),
+    ...(leaves && { leaveRing: 'either' }),
     ...(joined && { boardEdges: 'joined' }),
     ...(joined === 'corners' && { territoryJoins: 'corners' }),
   };
@@ -73,11 +86,11 @@ export const hasJoinedEdges = (rules: RulesOptions | undefined): boolean =>
   Boolean(rules?.boardEdges || rules?.territoryJoins);
 
 /**
- * Rules that are not in use yet, which only the practice board offers: `realMoves` for two players.
- * Games of three or four have it together with the land target.
+ * Rules that are not in use yet, which only the practice board offers: `realMoves` and `leaveRing` for two players.
+ * Games of three or four have `realMoves` together with the land target.
  */
 export const hasTrialRules = (rules: RulesOptions | undefined): boolean =>
-  Boolean(rules?.realMoves && !rules.territoryRules);
+  Boolean(rules?.leaveRing || (rules?.realMoves && !rules.territoryRules));
 
 /** Rules for games that stay on this device, against its own computer player. */
 export const staysOnDevice = (rules: RulesOptions | undefined): boolean =>

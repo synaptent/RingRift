@@ -245,6 +245,7 @@ export function registerCreateGameRoute(router: Router, context: GameRouteContex
         requestedRulesOptions?.territoryClaim !== undefined ||
         requestedRulesOptions?.territoryRules !== undefined ||
         requestedRulesOptions?.realMoves !== undefined ||
+        requestedRulesOptions?.leaveRing !== undefined ||
         requestedRulesOptions?.boardEdges !== undefined ||
         requestedRulesOptions?.territoryJoins !== undefined
       ) {

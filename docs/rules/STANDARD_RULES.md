@@ -45,6 +45,7 @@ the server writes the options; single options from a client are refused.
 | `realMoves: 'played'`            | [A lost single ring](#a-lost-single-ring) is no real move, and a round without one ends the game | Rounds count the moves you could make   |
 | `boardEdges: 'joined'`           | Left joins right and top joins bottom                                                            | Edges end the board                     |
 | `territoryJoins: 'corners'`      | With joined edges: territory also connects over corners                                          | Over the 4 sides only                   |
+| `leaveRing: 'either'`            | [A stack may leave a ring](#an-option-leaving-a-ring-behind) instead of a marker                                             | Every step leaves a marker            |
 
 ## Where the rules work
 
@@ -59,7 +60,8 @@ the server writes the options; single options from a client are refused.
 | Training of networks                 | classic only                    | no           |
 
 The rules of three and four players work everywhere the standard rules do. The practice board of a local copy that is
-started with `VITE_TRIAL_RULES=1` also offers the rule for a lost single ring to two players. Online games refuse that.
+started with `VITE_TRIAL_RULES=1` also offers the rule for a lost single ring and the option to
+leave a ring to two players. Online games refuse them.
 
 The strength levels of the computer opponents were measured with the classic rules, and their networks were trained on them.
 With the standard rules they play legal moves, but their strength is not known.
@@ -239,6 +241,42 @@ The project owner agreed on 29 December 2026 to list it. The game does not have 
 
 100 spaces, moves in 8 directions, territory joined in 4. A line needs 4 markers with any number of players. A claim must
 leave you a stack, and the rules for three and four players above apply.
+
+## An option: leaving a ring behind
+
+Not in the game yet, and switched off: `rulesOptions.leaveRing: 'either'`. `rulesForNewGame` writes it only for `square8`
+with two players and normal edges, with 24 rings each and **72 points** to win. No target has been found for other boards.
+
+When a stack of **two or more rings** moves or jumps, it leaves one of these on the space it goes from:
+
+- its marker, as always,
+- its **top ring**, or
+- its **bottom ring**.
+
+A ring that stays is a stack of one for the player of its colour. No marker is left then.
+
+| Question                                   | Answer                                                                                                         |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| How far does it go, and what may it jump?  | As the stack stood before the step, with all its rings and its whole cap                                       |
+| All rings have one colour                  | Both ends are the same, so there is one choice, written `top`                                                  |
+| Another player's ring is on top after that | The stack is theirs, and your jumps end                                                                        |
+| It lands on a marker                       | The ring that is on top then is eliminated. It counts for the player who moved, also if it is another player's |
+| A chain of jumps                           | Each jump chooses again and starts with a marker                                                               |
+| A single ring                              | Always leaves a marker                                                                                         |
+| With joined edges                          | Not possible: a stack could go round for ever                                                                  |
+
+The choice is part of the move (`Move.leaves`, `'top'` or `'bottom'`). On the practice board, pressing the chosen stack goes
+from marker to top ring to bottom ring and back. While a press still adds a ring, holding down on the stack does the
+same. Holding Shift (top) or Option/Alt (bottom) while pressing the landing chooses for that step.
+
+Limits: the computer opponent on the practice board is the simple one that runs on the device. It plays only legal moves
+and sometimes leaves a ring on a move or a first jump, but it looks no further than one step and was not tuned for this
+rule. The networks and the fast searches do not know the option.
+
+**Not proven: that every game ends.** The proof in RR-CANON-R191 needs a marker from every step, and a step that leaves a ring
+has none. A small search looked for positions that repeat within a chain of jumps, on boards from 4x4 to 8x8 with one stack
+of up to 10, 7, 4 or 3 rings (4x4, 5x5, 7x7, 8x8) and in smaller cases with two and three stacks. It found none. That is
+evidence, not a proof.
 
 ## Joined edges
 

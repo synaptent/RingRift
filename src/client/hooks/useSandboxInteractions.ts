@@ -28,6 +28,7 @@ import { useSandboxAILoop } from './useSandboxAILoop';
 import { useSandboxDecisionHandlers } from './useSandboxDecisionHandlers';
 import { useSandboxRingPlacement } from './useSandboxRingPlacement';
 import { useSandboxMoveHandlers } from './useSandboxMoveHandlers';
+import { useRingToLeave } from './useRingToLeave';
 
 interface UseSandboxInteractionsOptions {
   selected: Position | undefined;
@@ -81,6 +82,8 @@ export function useSandboxInteractions({
   const step = position && `${position.moveHistory.length}:${position.currentPhase}`;
   useEffect(clearInvalidMoveMessage, [step, clearInvalidMoveMessage]);
 
+  const ringToLeave = useRingToLeave(position, selected);
+
   // AI turn management
   const { bumpSandboxTurn, maybeRunSandboxAiIfNeeded, runSandboxAiTurnLoop } = useSandboxAILoop({
     setSelected,
@@ -113,7 +116,7 @@ export function useSandboxInteractions({
     closeRingPlacementCountPrompt,
     confirmRingPlacementCountPrompt,
     handleCellDoubleClick,
-    handleCellContextMenu,
+    handleCellContextMenu: handlePlacementMenu,
   } = useSandboxRingPlacement({
     setSelected,
     setValidTargets,
@@ -145,8 +148,14 @@ export function useSandboxInteractions({
     sandboxEngine?.clearSelection();
   };
 
+  /** Holding down on the chosen stack changes what it leaves, also while a press would add a ring. */
+  const handleCellContextMenu = (pos: Position) => {
+    if (ringToLeave.canChoose && selected && positionsEqual(selected, pos)) ringToLeave.next();
+    else handlePlacementMenu(pos);
+  };
+
   /** Main cell click handler for sandbox mode */
-  const handleCellClick = (pos: Position) => {
+  const handleCellClick = (pos: Position, leaving = ringToLeave.now()) => {
     // Block clicks when prompts are open
     if (ringPlacementCountPrompt || recoveryChoicePromptOpen || territoryRegionPrompt) return;
 
@@ -204,6 +213,18 @@ export function useSandboxInteractions({
       return;
     }
 
+    // Pressing the chosen stack changes what it leaves behind, unless that puts another ring on it.
+    if (ringToLeave.canChoose && selected && positionsEqual(selected, pos)) {
+      const placed = engine.getPlacementChoice();
+      const addsRing = placed
+        ? engine.canAdjustPlacement(pos) && placed.current < Math.max(...placed.counts)
+        : engine.getLegalPlacementCounts(pos).length > 0;
+      if (!addsRing) {
+        ringToLeave.next();
+        return;
+      }
+    }
+
     // Ring placement phase
     if (phaseBefore === 'ring_placement') {
       // RR-FIX-2026-01-12: Handle stuck ring_placement phase for human players.
@@ -236,7 +257,7 @@ export function useSandboxInteractions({
               await engine.applyCanonicalMove(moves[0]);
               if (activeEngine.current !== engine) return;
             } else {
-              handleFirstClick(pos);
+              handleFirstClick(pos, leaving);
             }
           }
           bumpSandboxTurn();
@@ -246,19 +267,19 @@ export function useSandboxInteractions({
         return;
       }
 
-      handleRingPlacementClick(pos);
+      handleRingPlacementClick(pos, leaving);
       return;
     }
 
     // Chain-capture phase
     if (phaseBefore === 'chain_capture') {
-      handleChainCaptureClick(pos);
+      handleChainCaptureClick(pos, leaving);
       return;
     }
 
     // A repeated click adjusts this turn's single placement before movement.
     if (phaseBefore === 'movement' && engine.canAdjustPlacement?.(pos)) {
-      handleRingPlacementClick(pos);
+      handleRingPlacementClick(pos, leaving);
       return;
     }
 
@@ -415,7 +436,7 @@ export function useSandboxInteractions({
 
     // No selection: first click
     if (!selected) {
-      handleFirstClick(pos);
+      handleFirstClick(pos, leaving);
       return;
     }
 
@@ -435,7 +456,21 @@ export function useSandboxInteractions({
 
     // Click on valid target: execute move
     if (isTarget) {
-      handleTargetClick(pos);
+      handleTargetClick(pos, leaving);
+      return;
+    }
+
+    // A press on the chosen stack no longer puts it back, so a press on another one takes that.
+    if (
+      ringToLeave.canChoose &&
+      phaseBefore === 'movement' &&
+      !stateBefore.mustMoveFromStackKey &&
+      engine
+        .getValidMoves(stateBefore.currentPlayer)
+        .some((m) => m.from && positionsEqual(m.from, pos))
+    ) {
+      engine.clearSelection();
+      handleFirstClick(pos);
       return;
     }
 
@@ -459,6 +494,7 @@ export function useSandboxInteractions({
   };
 
   return {
+    ringToLeave,
     shakingCellKey,
     invalidMoveMessage,
     handleCellClick,

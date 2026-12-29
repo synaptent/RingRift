@@ -83,6 +83,7 @@ class PyCaptureSegmentParams:
     target_pos: Position
     landing_pos: Position
     player: int
+    leaves: Literal["top", "bottom"] | None = None
 
 
 @dataclass
@@ -420,6 +421,7 @@ def apply_capture_segment_py(
         from_pos=params.from_pos,  # type: ignore[arg-type]
         to=params.landing_pos,
         capture_target=params.target_pos,  # type: ignore[arg-type]
+        leaves=params.leaves,
         timestamp=state.last_move_at,
         thinkTime=0,
         moveNumber=move_number,
@@ -478,6 +480,7 @@ def apply_capture_py(
         target_pos=move.capture_target,
         landing_pos=move.to,
         player=move.player,
+        leaves=move.leaves,
     )
 
     outcome = apply_capture_segment_py(state, params)

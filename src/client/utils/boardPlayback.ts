@@ -10,6 +10,7 @@
 import type { GameState, Move, Position, RingStack } from '../../shared/types/game';
 import { positionToString, stringToPosition } from '../../shared/types/game';
 import { processTurn } from '../../shared/engine/orchestration/turnOrchestrator';
+import { splitStack } from '../../shared/engine/leaveRing';
 import { moveMatchKey } from '../../shared/engine/serviceMove';
 import type { MoveAnimationData } from '../components/BoardView';
 import { usesMultiplierScoring } from '../../shared/engine/multiplierScoring';
@@ -248,9 +249,11 @@ function stepsForMove(
   let reached: Board = a;
 
   if (slides) {
+    const stood = isRecovery ? undefined : a.stacks.get(fromKey);
+    const split = stood && move.leaves && splitStack(stood, move.leaves);
     const carried = isRecovery
       ? undefined
-      : (a.stacks.get(fromKey)?.rings ?? b.stacks.get(toKey)?.rings);
+      : (split?.goes.rings ?? stood?.rings ?? b.stacks.get(toKey)?.rings);
     const stacks = new Map(b.stacks);
     const markers = new Map(b.markers);
     const collapsedSpaces = new Map(b.collapsedSpaces);
@@ -279,7 +282,8 @@ function stepsForMove(
     reached = { ...b, stacks, markers, collapsedSpaces };
 
     const underWay = { ...a, stacks: new Map(a.stacks), markers: new Map(a.markers) };
-    underWay.stacks.delete(fromKey);
+    if (split) underWay.stacks.set(fromKey, split.stays);
+    else underWay.stacks.delete(fromKey);
     const left = b.markers.get(fromKey);
     if (isRecovery) underWay.markers.delete(fromKey);
     else if (left) underWay.markers.set(fromKey, left);

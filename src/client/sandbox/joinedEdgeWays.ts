@@ -1,9 +1,13 @@
 import { enumerateAllCaptureMoves, enumerateSimpleMovesForPlayer } from '../../shared/engine';
 import { positionsEqual, type GameState, type Move, type Position } from '../../shared/types/game';
 
-/** Whether a move takes this way, when one is asked for. */
-export const goesBy = (move: Move, way: Position | undefined) =>
-  !way || (!!move.direction && positionsEqual(move.direction, way));
+/** What tells apart several moves of one stack to the same space. */
+export type MoveChoice = Pick<Move, 'direction' | 'leaves'>;
+
+/** Whether a move takes the way that is asked for, and leaves that ring, or else a marker. */
+export const goesBy = (move: Move, { direction, leaves }: MoveChoice = {}) =>
+  move.leaves === leaves &&
+  (!direction || (!!move.direction && positionsEqual(move.direction, direction)));
 
 /**
  * With joined edges, two ways can lead to the same space. When they do, these

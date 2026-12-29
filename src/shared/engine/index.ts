@@ -793,6 +793,8 @@ export {
 
 export { countsRealMoves, endedWithoutRealMove, hasRealMove } from './realMoves';
 
+export { mayLeaveRings, ringsToLeave, type LeftRing } from './leaveRing';
+
 export type { ActionAvailabilityDelegates } from './playerStateHelpers';
 
 export {

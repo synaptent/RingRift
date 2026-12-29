@@ -40,6 +40,7 @@ Other tags are allowed but change nothing, and import lists them. A tag may appe
 | `TerritoryClaim`       | `"keep-a-stack"`                             | A claim must leave a stack (RR-CANON-R143). Without it the last stack may pay                                                                        |
 | `TerritoryRules`       | `"land-target"`                              | The land target alone wins, and a claimed region has stacks of one player at most (RR-CANON-R064, R147). Three and four players                      |
 | `RealMoves`            | `"played"`                                   | Rounds are counted by the real moves played, and a lost single ring is none (RR-CANON-R174). Three and four players                                  |
+| `LeaveRing`            | `"either"`                                   | A stack may leave its top or bottom ring instead of a marker ([rules](STANDARD_RULES.md#an-option-leaving-a-ring-behind)). Off by default            |
 | `LastPlayerRounds`     | `"2"`                                        | Rounds needed to win as the last player standing, 1 to 10, only if not 3                                                                             |
 | `Termination`          | `"abandoned"`                                | The game was given up. Other values are ignored                                                                                                      |
 | `Result`               | `"1-0"`, `"0-1"`, `"P3"`, `"1/2-1/2"`, `"*"` | Final outcome                                                                                                                                        |
@@ -98,6 +99,9 @@ Each move entry has the form:
 | `no_territory_action`        | `NT`      | _(none)_ — `P1:NT`                                                                                                                          |
 | `resign`                     | `RESIGN`  | _(none)_ — `P2:RESIGN`                                                                                                                      |
 | `timeout`                    | `TIMEOUT` | _(none)_ — `P2:TIMEOUT`                                                                                                                     |
+
+In a game with `[LeaveRing "either"]`, a move or jump that leaves a ring instead of a marker ends with `[top]` or
+`[bottom]`: `P1:M e5-e7[top]`, `P2:CC h9xf6-c4[bottom]`.
 
 ## 4. Strict Lossless Round-Trip Contract
 

@@ -4,6 +4,7 @@ import { BoardView, type MoveAnimationData } from '../BoardView';
 import type { BoardClaim, BoardDeparture } from '../../utils/boardPlayback';
 import type { PathStep } from '../board/geometry';
 import type { StackDrag } from '../board/useStackDrag';
+import type { RingToLeave } from '../../hooks/useRingToLeave';
 import type { Move, BoardState, Position } from '../../../shared/types/game';
 import type {
   BoardViewModel,
@@ -37,6 +38,8 @@ export interface SandboxBoardSectionProps {
   };
   decisionHighlights?: BoardDecisionHighlightsViewModel | undefined;
   onCellClick: (pos: Position) => void;
+  /** What the chosen stack will leave behind, when it has a choice. */
+  ringToLeave?: RingToLeave | undefined;
   /** Left out whenever pressing a stack does not pick it up. */
   stackDrag?: StackDrag | undefined;
   onCellDoubleClick: (pos: Position) => void;
@@ -69,6 +72,7 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
   overlays,
   decisionHighlights,
   onCellClick,
+  ringToLeave,
   stackDrag,
   onCellDoubleClick,
   onCellContextMenu,
@@ -114,6 +118,7 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
         selectedPosition={live ? selectedPosition : undefined}
         validTargets={live ? validTargets : []}
         onCellClick={live ? onCellClick : undefined}
+        ringToLeave={live ? ringToLeave : undefined}
         stackDrag={live ? stackDrag : undefined}
         onCellDoubleClick={live ? onCellDoubleClick : undefined}
         onCellContextMenu={live ? onCellContextMenu : undefined}

@@ -105,6 +105,8 @@ describe('replayMetadata: rules options', () => {
     expect(meta({ territoryRules: 'other' }).rulesOptions).toBeUndefined();
     expect(meta({ realMoves: 'played' }).rulesOptions).toEqual({ realMoves: 'played' });
     expect(meta({ realMoves: 'other' }).rulesOptions).toBeUndefined();
+    expect(meta({ leaveRing: 'either' }).rulesOptions).toEqual({ leaveRing: 'either' });
+    expect(meta({ leaveRing: 'other' }).rulesOptions).toBeUndefined();
   });
 
   it('copies ringsPerPlayer only when an integer (lines 34-35)', () => {

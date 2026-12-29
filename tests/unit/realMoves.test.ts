@@ -224,11 +224,60 @@ describe('a round without a real move', () => {
     expect(victoryResult?.reason).toBe('ring_elimination');
   });
 
-  it('needs a turn of everyone who is still in, also when a player has just dropped out', () => {
-    const state = position({ ...PIT, hands: [1, 3] });
-    const { nextState } = playTurn(state, ...LOSE);
-    expect(nextState).toMatchObject({ gameStatus: 'active', currentPlayer: 2 });
-    expect(nextState.realMoves?.idle).toEqual([1]);
+  const LOSE_BACK = ['place_ring >1,0 1', 'move_stack 1,0>0,0'];
+  /** Beside the pit a stack of two of `player`, the only one with a real move. Too few stacks to claim. */
+  const withStackOf = (player: number): Setup => ({
+    ...PIT,
+    open: [...PIT.open, [7, 7], [6, 7], [5, 7]],
+    markers: [...PIT.markers, [6, 7, player]],
+    stacks: [[7, 7, player, player]],
+    rules: { ...PLAYED, territoryClaim: 'keep-a-stack' },
+    hands: [],
+  });
+
+  it('gives the other player a full turn after the last ring of the first one is lost', () => {
+    let state: GameState = position({ ...PIT, hands: [1, 3] });
+    state = playTurn(state, ...LOSE).nextState;
+    expect(state).toMatchObject({ gameStatus: 'active', currentPlayer: 2 });
+    expect(state.realMoves).toEqual(count([1]));
+    const { nextState, victoryResult } = playTurn(state, ...LOSE_BACK);
+    expect(nextState).toMatchObject({ gameStatus: 'completed', winner: 2 });
+    expect(victoryResult?.gameEndExplanation?.outcomeType).toBe('structural_stalemate');
+  });
+
+  it('goes on when that turn has a real move', () => {
+    let state: GameState = position({ ...withStackOf(2), hands: [1, 3] });
+    state = playTurn(state, ...LOSE).nextState;
+    expect(state).toMatchObject({ gameStatus: 'active', currentPlayer: 2 });
+    state = playTurn(state, PLACE_NOTHING, 'move_stack 7,7>5,7').nextState;
+    expect(state).toMatchObject({ gameStatus: 'active', currentPlayer: 2 });
+    expect(state.realMoves).toEqual(count([], 2, 1));
+  });
+
+  it('gives the third player a full turn when the second drops out in the middle of it', () => {
+    let state: GameState = position({ ...PIT, hands: [3, 1, 3] });
+    state = playTurn(state, ...LOSE).nextState;
+    state = playTurn(state, ...LOSE_BACK).nextState;
+    // Two turns without a real move and two players still in, but one of these turns was the
+    // turn of the player who is out.
+    expect(state.players[1].ringsInHand).toBe(0);
+    expect(state).toMatchObject({ gameStatus: 'active', currentPlayer: 3 });
+    expect(state.realMoves).toEqual(count([1, 2]));
+    const { nextState, victoryResult } = playTurn(state, ...LOSE);
+    expect(nextState.gameStatus).toBe('completed');
+    expect(victoryResult?.gameEndExplanation?.outcomeType).toBe('structural_stalemate');
+  });
+
+  it('starts again with a real move of the third player', () => {
+    let state: GameState = position({ ...withStackOf(3), hands: [3, 1, 3] });
+    state = playTurn(state, ...LOSE).nextState;
+    state = playTurn(state, ...LOSE_BACK).nextState;
+    state = playTurn(state, PLACE_NOTHING, 'move_stack 7,7>5,7').nextState;
+    expect(state).toMatchObject({ gameStatus: 'active', currentPlayer: 1 });
+    expect(state.realMoves).toEqual(count([], 3, 1));
+    state = playTurn(state, ...LOSE).nextState;
+    expect(state).toMatchObject({ gameStatus: 'active', currentPlayer: 3 });
+    expect(state.realMoves).toEqual(count([1], 3, 1));
   });
 
   it('does not end a game without the option', () => {
