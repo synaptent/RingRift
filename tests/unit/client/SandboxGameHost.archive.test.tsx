@@ -1,4 +1,5 @@
 import '@testing-library/jest-dom';
+import userEvent from '@testing-library/user-event';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
@@ -21,7 +22,7 @@ afterEach(() => {
   toast.remove();
 });
 
-async function openArchive() {
+function showOptions() {
   localStorage.setItem('ringrift_sandbox_mode', 'debug');
   jest.spyOn(local, 'getPendingCount').mockResolvedValue(0);
   const game = {
@@ -60,15 +61,39 @@ async function openArchive() {
     </MemoryRouter>
   );
   fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+  const correctOpening = () => {
+    valid = true;
+  };
+  return { requests, correctOpening };
+}
+
+async function openArchive() {
+  const options = showOptions();
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: /browse self-play games/i }));
   });
   const dialog = screen.getByRole('dialog', { name: 'Self-Play Game Browser' });
-  const correctOpening = () => {
-    valid = true;
-  };
-  return { dialog, requests, correctOpening };
+  return { dialog, ...options };
 }
+
+it.each([
+  ['Browse saved positions', 'Load Scenario'],
+  ['Browse self-play games', 'Self-Play Game Browser'],
+])('does not reopen %s on a held Enter after Close returns focus', async (button, title) => {
+  const user = userEvent.setup();
+  showOptions();
+  const opener = screen.getByRole('button', { name: button });
+  opener.focus();
+  await user.keyboard('{Enter}');
+  const dialog = await screen.findByRole('dialog', { name: title });
+  within(dialog).getByRole('button', { name: 'Close' }).focus();
+  await user.keyboard('{Enter}');
+  expect(dialog).not.toBeInTheDocument();
+  expect(opener).toHaveFocus();
+  expect(fireEvent.keyDown(opener, { key: 'Enter', repeat: true })).toBe(false);
+  await user.keyboard('{Enter}');
+  expect(await screen.findByRole('dialog', { name: title })).toBeVisible();
+});
 
 it('keeps the archive list and retries the same game after the sandbox rejects its opening', async () => {
   const { dialog, requests, correctOpening } = await openArchive();
