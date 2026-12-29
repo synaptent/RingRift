@@ -289,6 +289,14 @@ export function reviewBoardError(game: GameState, final: GameState): string | un
       return 'The recorded scoring rules differ from the game.';
     }
     if (!sameBoardPoints(final, game)) return 'The recorded points differ from the game.';
+    // The same stacks can leave different reserves. Match the final seats
+    // after any swap, even when the room did not announce a score.
+    for (const seat of final.players) {
+      const live = game.players.find((player) => player.playerNumber === seat.playerNumber);
+      if (live?.ringsInHand !== seat.ringsInHand) {
+        return 'The recorded rings in hand differ from the game.';
+      }
+    }
     return undefined;
   } catch {
     return 'Could not verify the final board.';
@@ -369,10 +377,8 @@ export function sameReviewPosition(
     if (
       a.moveHistory.length !== b.moveHistory.length ||
       !sameReplayRules(a, b) ||
-      !sameBoard(a.board, b.board) ||
-      reviewPlayerError(a, b) ||
-      !samePlaybackOwners(a, b) ||
-      !sameBoardPoints(a, b)
+      reviewBoardError(a, b) ||
+      reviewPlayerError(a, b)
     )
       return false;
     // A completed game may be labelled finished after a refresh. An

@@ -78,12 +78,22 @@ describe('GameHistoryPanel', () => {
     };
   }
 
+  // addStack changes the board only. The opening placement also spends
+  // rings from seat one's hand, including in the 24-ring fixtures.
+  function openingHands(game: ReturnType<typeof createTestGameState>, supply = 18, placed = 1) {
+    return game.players.map((player) => ({
+      ...player,
+      ringsInHand: player.playerNumber === 1 ? supply - placed : supply,
+    }));
+  }
+
   describe('hosted action history', () => {
     async function fixture() {
       const { loadOnlineReview } = await import('../../../src/client/services/gameReview');
       const { createTestGameState, addStack, pos } = await import('../../utils/fixtures');
       const state = createTestGameState({ id: 'game-1', gameStatus: 'completed', winner: 1 });
       addStack(state.board, pos(3, 3), 1, 1);
+      state.players = openingHands(state);
       const placed = {
         id: 'live-id',
         type: 'place_ring' as const,
@@ -104,6 +114,19 @@ describe('GameHistoryPanel', () => {
       mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 1 }));
       return { state, placed, load: (signal?: AbortSignal) => loadOnlineReview(state, signal) };
     }
+
+    it('rejects the right total in the wrong hands with no announced score', async () => {
+      const { state, load } = await fixture();
+      const [first, second] = state.players;
+      const original = state.players;
+      state.players = [
+        { ...first, ringsInHand: second.ringsInHand },
+        { ...second, ringsInHand: first.ringsInHand },
+      ];
+      await expect(load()).rejects.toThrow(/rings in hand/i);
+      state.players = original;
+      await expect(load()).resolves.toMatchObject({ resignationWinner: 1 });
+    });
 
     it('refuses an old ring score on retry even if the winner and all stacks still match', async () => {
       const { state, load } = await fixture();
@@ -409,6 +432,7 @@ describe('GameHistoryPanel', () => {
       async (rulesOptions) => {
         const { state, load } = await fixture();
         state.rulesOptions = rulesOptions;
+        state.players = openingHands(state, rulesOptions.ringsPerPlayer);
         await expect(load()).rejects.toThrow(/opening rules/i);
         mockGetGameHistory.mockResolvedValue({
           gameId: state.id,
@@ -442,6 +466,7 @@ describe('GameHistoryPanel', () => {
         addStack(state.board, to, 1, 1);
         state.turnPoints = { points: [0, 0], ringsAtTurnStart: 0 };
         const standard = rulesForNewGame(boardType, 2);
+        state.players = openingHands(state, standard.ringsPerPlayer);
         const sudden = rulesForNewGame(boardType, 2, { claim: 'last-stack' });
         expect(standard).toEqual({ ...sudden, territoryClaim: 'keep-a-stack' });
         const save = (rulesOptions: typeof standard) =>
@@ -652,6 +677,7 @@ describe('GameHistoryPanel', () => {
     const { createTestGameState, addStack, pos } = await import('../../utils/fixtures');
     const state = createTestGameState({ id: 'game-1', gameStatus: 'completed', winner: 1 });
     addStack(state.board, pos(3, 3), 1, 2);
+    state.players = openingHands(state, 18, 2);
     const moves = [
       createMove({
         moveData: { type: 'place_ring', player: 1, to: { x: 3, y: 3 }, placementCount: 2 },
@@ -1549,6 +1575,7 @@ describe('GameHistoryPanel', () => {
             ],
           });
           addStack(game.board, { x, y: 3 }, 1);
+          game.players = openingHands(game);
           return game;
         };
         const ending: GameResult = {
@@ -1825,8 +1852,10 @@ describe('GameHistoryPanel', () => {
               ringsPerPlayer: 24,
               pointsTarget: 36,
             };
+            const game = room();
             const final = (points: number) => ({
-              ...room(),
+              ...game,
+              players: openingHands(game, rulesOptions.ringsPerPlayer),
               rulesOptions,
               turnPoints: { points: [points, 0], ringsAtTurnStart: 0 },
             });
@@ -1979,7 +2008,7 @@ describe('GameHistoryPanel', () => {
 
           it('compares the expired seat even when the same legacy winner could follow either timeout', async () => {
             save();
-            const { players } = createTestGameState({ numPlayers: 3 });
+            const players = openingHands(createTestGameState({ numPlayers: 3 }));
             // With seat 2 first in roster order it is awarded the game if either 1 or 3 expires.
             const game = {
               ...timeoutRoom(),
@@ -2103,8 +2132,8 @@ describe('GameHistoryPanel', () => {
         describe('recorded player count', () => {
           // A hosted game with bots may list only the two human accounts in details.
           const forSeats = (count: number) => {
-            const players = createTestGameState({ numPlayers: count }).players.map((player, i) =>
-              i < 2 ? player : { ...player, type: 'ai' as const }
+            const players = openingHands(createTestGameState({ numPlayers: count })).map(
+              (player, i) => (i < 2 ? player : { ...player, type: 'ai' as const })
             );
             return { ...room(), players, maxPlayers: count };
           };
@@ -2182,7 +2211,18 @@ describe('GameHistoryPanel', () => {
               const view = await showHistory(game);
               await playAfterLoad();
               mockGetGameHistory.mockResolvedValueOnce(timeline());
-              await act(async () => view.rerender(panel({ ...game, rulesOptions })));
+              await act(async () =>
+                view.rerender(
+                  panel({
+                    ...game,
+                    rulesOptions,
+                    players: openingHands(
+                      game,
+                      'ringsPerPlayer' in rulesOptions ? rulesOptions.ringsPerPlayer : undefined
+                    ),
+                  })
+                )
+              );
               expect(screen.queryByLabelText('Move scrubber')).toBeNull();
               expect(screen.queryByTestId('open-replay-button')).toBeNull();
               expect(screen.getByText(/recorded opening rules differ/i)).toBeVisible();
