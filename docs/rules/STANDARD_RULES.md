@@ -11,7 +11,7 @@
   own](#three-and-four-players), and [a lost single ring](#a-lost-single-ring) is not a real move. Their points targets and
   the 18 rings on `hex8` go with these rules.
 - **Two players** play as before. For them a lost single ring is still an option in a local copy.
-- **A tested option, not yet in the game:** [a 10x10 board](#a-tested-option-the-10x10-board).
+- **A tested option, for the practice board only:** [a 10x10 board](#a-tested-option-the-10x10-board).
 - **"Classic"** is the whole set of earlier rules, with 18 rings on the small boards and without points.
 
 | Board, players                      | Rings | Points that win | State                            |
@@ -237,16 +237,22 @@ then come close to the limit of 20%. The large hexagon has too few games. All th
 
 ## A tested option: the 10x10 board
 
-The project owner agreed on 29 December 2026 to list it. The game does not have this board yet.
+The project owner agreed on 29 December 2026 to offer it as an option, with these numbers. The practice board has it (`square10`), marked as still being tested. It is no default anywhere.
 
 | Players | Rings | Spaces | Points | Endings     | State                                                                       |
 | ------- | ----: | -----: | -----: | ----------- | --------------------------------------------------------------------------- |
 | 2       |    36 |     51 |     60 | 46 / 50 / 4 | 290 games, several kinds of player. To 72: 64 / 27 / 9, to 84: 60 / 12 / 28 |
-| 3       |    36 |     41 |     42 | 38 / 57 / 5 | 264 games, several kinds of player, tested with 40 spaces                   |
-| 4       |    36 |     34 |     36 | 39 / 56 / 5 | 264 games, several kinds of player                                          |
+| 3       |    36 |     41 |     48 |             | To 42: 38 / 57 / 5 in 264 games, several kinds of player, with 40 spaces    |
+| 4       |    36 |     34 |     42 |             | To 36: 39 / 56 / 5 in 264 games, several kinds of player                    |
 
 100 spaces, moves in 8 directions, territory joined in 4. A line needs 4 markers with any number of players. A claim must
-leave you a stack, and the rules for three and four players above apply.
+leave you a stack. The test games were played with both the land target and the claim rule [above](#three-and-four-players), and
+with the rule for a [lost single ring](#a-lost-single-ring). A new game with three or four players has the land target and the
+lost single ring, but not the claim rule.
+
+**What does not know this board:** online games, matchmaking and saved games (the database would need a new board type), the AI service
+with its levels, every network (they need their own board encoding), the GPU engine and training. Each refuses it with a message. On the practice
+board only the simple computer in the browser plays it, and games are not saved. Text notation works.
 
 ## An option: leaving a ring behind
 

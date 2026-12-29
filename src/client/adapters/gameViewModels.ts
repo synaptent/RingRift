@@ -35,7 +35,7 @@ import type {
   RegionOrderChoice,
 } from '../../shared/types/game';
 import { territoryChoiceSpaces } from '../utils/territoryChoiceSpaces';
-import { BOARD_CONFIGS, positionToString } from '../../shared/types/game';
+import { BOARD_CONFIGS, isSquareBoard, positionToString } from '../../shared/types/game';
 import { describeRecordedDecision } from './decisionHistory';
 import {
   computeRingEliminationVictoryThreshold,
@@ -701,6 +701,7 @@ function toAIInfoViewModel(player: Player): AIInfoViewModel {
 
 const BOARD_CONFIGS_LOCAL = {
   square8: { ringsPerPlayer: 18 },
+  square10: { ringsPerPlayer: 36 },
   square19: { ringsPerPlayer: 72 },
   hex8: { ringsPerPlayer: 18 },
   hexagonal: { ringsPerPlayer: 96 },
@@ -1688,7 +1689,7 @@ export function toBoardViewModel(
 
   // RR-FIX-2026-01-15: Log and guard against invalid board.size for square boards.
   // If size is 0 or missing, the loop won't generate any cells, causing blank display.
-  if ((board.type === 'square8' || board.type === 'square19') && (!board.size || board.size < 1)) {
+  if (isSquareBoard(board.type) && (!board.size || board.size < 1)) {
     console.error('[toBoardViewModel] Invalid board.size for square board:', {
       boardType: board.type,
       size: board.size,
@@ -1698,7 +1699,7 @@ export function toBoardViewModel(
   }
 
   // Generate all positions based on board type
-  if (board.type === 'square8' || board.type === 'square19') {
+  if (isSquareBoard(board.type)) {
     const size = board.size;
     for (let y = 0; y < size; y++) {
       for (let x = 0; x < size; x++) {
@@ -1733,7 +1734,7 @@ export function toBoardViewModel(
 
   // For square boards, organize into rows
   let rows: CellViewModel[][] | undefined;
-  if (board.type === 'square8' || board.type === 'square19') {
+  if (isSquareBoard(board.type)) {
     rows = [];
     const size = board.size;
     for (let y = 0; y < size; y++) {

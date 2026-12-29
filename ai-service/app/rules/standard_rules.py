@@ -15,6 +15,7 @@ RULES_HELP = "Rules of the games; new games have had 'standard' since 28 Decembe
 # (rings for each player, points that win) with two, three and four players
 _STANDARD: dict[BoardType, tuple[tuple[int, int], tuple[int, int], tuple[int, int]]] = {
     BoardType.SQUARE8: ((24, 48), (24, 30), (24, 27)),
+    BoardType.SQUARE10: ((36, 60), (36, 48), (36, 42)),  # A tested option for the practice board
     BoardType.SQUARE19: ((72, 120), (72, 120), (72, 96)),
     BoardType.HEX8: ((24, 60), (18, 36), (18, 36)),
     BoardType.HEXAGONAL: ((96, 336), (96, 240), (96, 168)),

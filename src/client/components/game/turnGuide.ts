@@ -1,4 +1,5 @@
 import {
+  isSquareBoard,
   positionToString,
   positionsEqual,
   type BoardState,
@@ -110,7 +111,7 @@ export function describeChain(moves: readonly Move[], board: BoardState): TurnGu
   const name = (p: Position) =>
     formatPosition(p, {
       boardType: board.type,
-      squareRankFromBottom: board.type === 'square8' || board.type === 'square19',
+      squareRankFromBottom: isSquareBoard(board.type),
     });
   const over = new Set(
     jumps.flatMap((move) => (move.captureTarget ? [name(move.captureTarget)] : []))

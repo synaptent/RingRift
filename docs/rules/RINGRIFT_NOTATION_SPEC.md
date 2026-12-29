@@ -2,7 +2,7 @@
 
 Epic tracking: [#107](https://github.com/synaptent/RingRift/issues/107) (§E8 in `docs/planning/PROJECT_IMPROVEMENT_EPICS_2026-07.md`).
 
-**RingRift Game Notation (`RGN`)** is a compact, human-readable, PGN-equivalent plain-text format for sharing, discussing, reviewing, exporting, and importing RingRift games across all board types (`hex8`, `hexagonal`, `square8`, `square19`) and player counts (`2`, `3`, `4`).
+**RingRift Game Notation (`RGN`)** is a compact, human-readable, PGN-equivalent plain-text format for sharing, discussing, reviewing, exporting, and importing RingRift games across all board types (`hex8`, `hexagonal`, `square8`, `square10`, `square19`) and player counts (`2`, `3`, `4`).
 
 ## 1. File Structure
 
@@ -14,11 +14,11 @@ An `.rgn` document (maximum import size: **1 MB**) consists of:
 
 ### Required Header Tags
 
-| Tag       | Values                                                   | Description                          |
-| :-------- | :------------------------------------------------------- | :----------------------------------- |
-| `Format`  | `"RGN/1"`                                                | Format identifier and schema version |
-| `Board`   | `"hex8"` \| `"hexagonal"` \| `"square8"` \| `"square19"` | Canonical board geometry             |
-| `Players` | `"2"` \| `"3"` \| `"4"`                                  | Number of seats                      |
+| Tag       | Values                                                                   | Description                          |
+| :-------- | :----------------------------------------------------------------------- | :----------------------------------- |
+| `Format`  | `"RGN/1"`                                                                | Format identifier and schema version |
+| `Board`   | `"hex8"` \| `"hexagonal"` \| `"square8"` \| `"square10"` \| `"square19"` | Canonical board geometry             |
+| `Players` | `"2"` \| `"3"` \| `"4"`                                                  | Number of seats                      |
 
 ### Optional Header Tags
 
@@ -63,7 +63,7 @@ Coordinates match RingRift's visual board and Game Review labels (`formatPositio
   - `z = -x - y`
   - For `hex8` (`size = 9`, `radius = 4`): center `(0, 0, 0)` is `e5`; files span `a..i`, ranks span `1..9`.
   - For `hexagonal` (`size = 25`, `radius = 12`): center `(0, 0, 0)` is `m13`; files span `a..y`, ranks span `1..25`.
-- **Square boards (`square8`, `square19`):** Chess-style `<file><rank>` with rank `1` at the bottom row (`y = size - 1`), matching `BoardView` and `GameReviewDialog`:
+- **Square boards (`square8`, `square10`, `square19`):** Chess-style `<file><rank>` with rank `1` at the bottom row (`y = size - 1`), matching `BoardView` and `GameReviewDialog`:
   - `file = char('a' + x)` (`x = fileIndex`)
   - `rank = size - y` (`y = size - rank`)
   - For `square8`: `a1` is bottom-left `(0, 7)`, `h8` is top-right `(7, 0)`.

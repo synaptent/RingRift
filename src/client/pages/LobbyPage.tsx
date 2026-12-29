@@ -78,6 +78,7 @@ const defaultForm: FormState = {
 
 const boardNames: Record<BoardType, string> = {
   square8: '8x8',
+  square10: '10x10',
   square19: '19x19',
   hex8: 'Hex 8',
   hexagonal: 'Hexagonal',

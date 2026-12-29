@@ -15,6 +15,7 @@ export interface QuickStartPreset {
 const BOARDS: ReadonlyArray<[prefix: string, board: BoardType]> = [
   ['sq8', 'square8'],
   ['hex8', 'hex8'],
+  ['sq10', 'square10'],
   ['sq19', 'square19'],
   ['hex24', 'hexagonal'],
 ];

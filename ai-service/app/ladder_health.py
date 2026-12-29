@@ -8,13 +8,13 @@ from typing import Any
 from fastapi import HTTPException
 
 from .config.ladder_config import LadderTierConfig
-from .models import BoardType
+from .models import AI_BOARDS
 
 
 def checked_board(board_type: str | None, num_players: int | None, difficulty: int | None) -> str | None:
     """The board asked for, in lower case. A query no ladder can answer is a 400."""
     board = board_type.strip().lower() if board_type else None
-    allowed = {known.value for known in BoardType}
+    allowed = {known.value for known in AI_BOARDS}
     if board and board not in allowed:
         raise HTTPException(
             status_code=400,

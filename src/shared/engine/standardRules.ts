@@ -38,10 +38,12 @@ type Numbers = readonly [rings: number, points: number];
  * Three or four players win by territory with fewer spaces, so they do not need more points than two.
  * No simple formula gives these numbers. They come from test games with several kinds of
  * computer player, for three and four players together with the rules of 29 December 2026
- * (RR-CANON-R064, R147, R174). Without R147, which is no default, they are not tested yet. Hexagonal has no fitting numbers for them yet: STANDARD_RULES.md.
+ * (RR-CANON-R064, R147, R174). Without R147, which is no default, they are not tested yet.
+ * Hexagonal has no fitting numbers for them: STANDARD_RULES.md.
  */
 const STANDARD: Record<BoardType, Record<2 | 3 | 4, Numbers>> = {
   square8: { 2: [24, 48], 3: [24, 30], 4: [24, 27] },
+  square10: { 2: [36, 60], 3: [36, 48], 4: [36, 42] }, // A tested option: isPracticeOnlyBoard
   square19: { 2: [72, 120], 3: [72, 120], 4: [72, 96] },
   hex8: { 2: [24, 60], 3: [18, 36], 4: [18, 36] },
   hexagonal: { 2: [96, 336], 3: [96, 240], 4: [96, 168] },
@@ -103,6 +105,18 @@ export const hasTrialRules = (rules: RulesOptions | undefined): boolean =>
     (rules?.realMoves && !rules.landTarget)
   );
 
-/** Rules for games that stay on this device, against its own computer player. */
-export const staysOnDevice = (rules: RulesOptions | undefined): boolean =>
-  hasJoinedEdges(rules) || hasTrialRules(rules);
+/** Boards for the practice board only: the database, online games and the AI service lack them. */
+export const isPracticeOnlyBoard = (boardType: BoardType | undefined): boolean =>
+  boardType === 'square10';
+
+/** Games whose board or edges a saved game cannot hold. */
+export const isKeptOutOfSaves = (
+  boardType: BoardType | undefined,
+  rules: RulesOptions | undefined
+): boolean => isPracticeOnlyBoard(boardType) || hasJoinedEdges(rules);
+
+/** Games that stay on this device, against its own computer player. */
+export const staysOnDevice = (
+  boardType: BoardType | undefined,
+  rules: RulesOptions | undefined
+): boolean => isKeptOutOfSaves(boardType, rules) || hasTrialRules(rules);

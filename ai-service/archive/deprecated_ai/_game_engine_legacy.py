@@ -92,7 +92,7 @@ from .rules.validators.placement import PlacementValidator
 from .rules.generators.placement import short_landing_height
 from .rules.validators.line import matches_line_decision
 from .rules.validators.territory import TerritoryValidator
-from .rules.core import count_rings_in_play_for_player, get_effective_line_length, territory_winner
+from .rules.core import BOARD_CONFIGS, count_rings_in_play_for_player, get_effective_line_length, territory_winner
 from .rules.leave_ring import split_rings, stack_of, with_rings_to_leave
 from .rules.multiplier_scoring import points_winner, score_move, winning_ring_count
 from .rules.real_moves import count_real_moves, counts_real_moves
@@ -168,10 +168,9 @@ _MID_TURN_NO_FE_PHASES = _MID_TURN_DECISION_PHASES - {GamePhase.FORCED_ELIMINATI
 @lru_cache(maxsize=32)
 def _board_cells(board_type: BoardType, size: int) -> tuple[Position, ...]:
     """Cells of a board geometry. Position is frozen, so callers may share them."""
-    if board_type == BoardType.SQUARE8:
-        return tuple(Position(x=x, y=y) for x in range(8) for y in range(8))
-    if board_type == BoardType.SQUARE19:
-        return tuple(Position(x=x, y=y) for x in range(19) for y in range(19))
+    if board_type in (BoardType.SQUARE8, BoardType.SQUARE10, BoardType.SQUARE19):
+        side = range(BOARD_CONFIGS[board_type].size)
+        return tuple(Position(x=x, y=y) for x in side for y in side)
     if board_type in (BoardType.HEXAGONAL, BoardType.HEX8):
         # Hex boards: size = bounding box (2*radius + 1).
         radius = (size - 1) // 2
@@ -2101,6 +2100,7 @@ class GameEngine:
         BOARD_CONFIGS[boardType].ringsPerPlayer from the shared TS types:
 
         - square8   → 18 rings per player
+        - square10  → 36 rings per player
         - square19  → 72 rings per player
         - hexagonal → 96 rings per player
         """
@@ -2108,7 +2108,6 @@ class GameEngine:
             from app.ai.game_state_utils import infer_rings_per_player
 
             return infer_rings_per_player(game_state)
-        from app.rules.core import BOARD_CONFIGS
         board_type = game_state.board.type
         if board_type in BOARD_CONFIGS:
             return BOARD_CONFIGS[board_type].rings_per_player
@@ -4387,7 +4386,7 @@ class GameEngine:
         # For now, keep existing logic
         adjacent = []
 
-        if board_type in [BoardType.SQUARE8, BoardType.SQUARE19]:
+        if board_type in [BoardType.SQUARE8, BoardType.SQUARE10, BoardType.SQUARE19]:
             # Moore neighborhood
             for dx in [-1, 0, 1]:
                 for dy in [-1, 0, 1]:
@@ -4423,7 +4422,7 @@ class GameEngine:
         size = board.size
 
         directions = []
-        if board_type in [BoardType.SQUARE8, BoardType.SQUARE19]:
+        if board_type in [BoardType.SQUARE8, BoardType.SQUARE10, BoardType.SQUARE19]:
             # 8 directions for square board
             for dx in [-1, 0, 1]:
                 for dy in [-1, 0, 1]:
@@ -4449,7 +4448,7 @@ class GameEngine:
                 curr_z += dz
 
                 # Check bounds - use size from BOARD_CONFIGS
-                if board_type in [BoardType.SQUARE8, BoardType.SQUARE19]:
+                if board_type in [BoardType.SQUARE8, BoardType.SQUARE10, BoardType.SQUARE19]:
                     if not (0 <= curr_x < size and 0 <= curr_y < size):
                         break
                 elif board_type in (BoardType.HEXAGONAL, BoardType.HEX8):

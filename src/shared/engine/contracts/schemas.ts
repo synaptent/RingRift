@@ -137,7 +137,7 @@ export const BoardStateSchema = {
   $id: 'BoardState',
   type: 'object',
   properties: {
-    type: { type: 'string', enum: ['square8', 'square19', 'hexagonal', 'hex8'] },
+    type: { type: 'string', enum: ['square8', 'square10', 'square19', 'hexagonal', 'hex8'] },
     size: { type: 'integer', minimum: 1 },
     stacks: {
       type: 'object',

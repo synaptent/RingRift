@@ -53,7 +53,7 @@ function PrivateGameCreator() {
 
   return (
     <>
-      <BoardPicker value={board} onChange={setBoard} />
+      <BoardPicker online value={board} onChange={setBoard} />
       {error && <InlineAlert variant="error">{error}</InlineAlert>}
       <Button type="button" size="lg" disabled={creating} onClick={() => void createGame()}>
         {creating ? 'Creating the game…' : 'Create the game'}

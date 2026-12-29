@@ -67,6 +67,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
 - **[RR-CANON-R001] Board type configuration.**
   - For each `BoardType ∈ { square8, square19, hex8, hexagonal }`, define:
     - `size`, `totalSpaces`, `ringsPerPlayer`, `lineLength`, `movementAdjacency`, `lineAdjacency`, `territoryAdjacency`, `boardGeometry` exactly as in the table in the Compact Spec (§1.1).
+  - **A tested option, not a default board:** `square10`, 10×10 with 100 spaces, 36 rings per player and line length 4 for any number of players. Movement and lines go in 8 directions, Territory connects in 4. It exists on the practice board only: [STANDARD_RULES](docs/rules/STANDARD_RULES.md#a-tested-option-the-10x10-board).
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §1.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§1.2.1, 16.10.
 
 - **[RR-CANON-R002] Coordinate systems.**
@@ -847,7 +848,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
     - 3 for `square8` in 3-4 player games.
     - 4 for `hex8` in 2-player games.
     - 3 for `hex8` in 3-4 player games.
-    - 4 for `square19` and `hexagonal` (all player counts).
+    - 4 for `square10`, `square19` and `hexagonal` (all player counts).
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §5.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§11.1, 15.3, 16.3, 16.9.4.3.
 
 - **[RR-CANON-R121] Line processing order.**

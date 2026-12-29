@@ -74,6 +74,13 @@ export default function HelpPage() {
             the board, and on the small hex board everyone starts with{' '}
             {rulesForNewGame('hex8', 3).ringsPerPlayer} rings.
           </p>
+          <p className="max-w-[60ch] text-soft">
+            On this device you can also try a 10x10 board. It is still being tested. Everyone starts
+            with {rulesForNewGame('square10', 2).ringsPerPlayer} rings, and{' '}
+            {rulesForNewGame('square10', 2).pointsTarget} points win with two players,{' '}
+            {rulesForNewGame('square10', 3).pointsTarget} with three and{' '}
+            {rulesForNewGame('square10', 4).pointsTarget} with four.
+          </p>
           <TurnSteps />
         </section>
 

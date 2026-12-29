@@ -1612,7 +1612,7 @@ export class ClientSandboxEngine {
   public configureOpponents(localOnly: boolean): void {
     this.cancelPendingAI();
     this.opponents = new SandboxOpponents(
-      localOnly || staysOnDevice(this.gameState.rulesOptions),
+      localOnly || staysOnDevice(this.gameState.boardType, this.gameState.rulesOptions),
       () => this.gameState.moveHistory.length,
       (id) => this.gameState.players.find((player) => player.id === id)?.playerNumber
     );

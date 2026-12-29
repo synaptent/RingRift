@@ -1,6 +1,7 @@
 import { useId } from 'react';
 import { useLook } from '../contexts/ThemeContext';
-import { BOARD_CONFIGS, type BoardType } from '../../shared/types/game';
+import { isPracticeOnlyBoard } from '../../shared/engine/standardRules';
+import { BOARD_CONFIGS, isSquareBoard, type BoardType } from '../../shared/types/game';
 
 /** Board names and one line about each, in the order a new player should meet them. */
 export const BOARD_CHOICES: ReadonlyArray<{ value: BoardType; name: string; note: string }> = [
@@ -8,10 +9,15 @@ export const BOARD_CHOICES: ReadonlyArray<{ value: BoardType; name: string; note
   { value: 'hex8', name: 'Small hex', note: 'Six directions, quick games' },
   { value: 'square19', name: 'Large square', note: 'A long game' },
   { value: 'hexagonal', name: 'Large hex', note: 'The longest game' },
+  {
+    value: 'square10',
+    name: 'Medium square',
+    note: 'Still being tested. Only the simple computer plays it, and games are not saved',
+  },
 ];
 
 function spacesPath(board: BoardType): string {
-  if (board === 'square8' || board === 'square19') {
+  if (isSquareBoard(board)) {
     const n = BOARD_CONFIGS[board].size;
     const step = 100 / n;
     const w = step * 0.84;
@@ -49,7 +55,7 @@ const PATHS = Object.fromEntries(
 
 /** The same boards as points on lines, for the look that has no spaces. */
 function latticePaths(board: BoardType) {
-  const square = board === 'square8' || board === 'square19';
+  const square = isSquareBoard(board);
   const size = BOARD_CONFIGS[board].size;
   const step = 100 / size;
   let points = '';
@@ -98,17 +104,21 @@ export function BoardThumb({ board, className }: { board: BoardType; className?:
 
 export function BoardPicker({
   value,
+  online = false,
   onChange,
 }: {
   value: BoardType;
+  /** Online games do not have every board. */
+  online?: boolean;
   onChange: (board: BoardType) => void;
 }) {
   const name = useId();
+  const boards = BOARD_CHOICES.filter(({ value }) => !online || !isPracticeOnlyBoard(value));
   return (
     <fieldset className="min-w-0">
       <legend className="mb-3 font-display text-xl font-bold">Board</legend>
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {BOARD_CHOICES.map((board) => (
+      <div className={`grid grid-cols-2 gap-3 ${online ? 'lg:grid-cols-4' : 'lg:grid-cols-5'}`}>
+        {boards.map((board) => (
           <label key={board.value} className="choice flex flex-col gap-3 p-3">
             <input
               type="radio"
