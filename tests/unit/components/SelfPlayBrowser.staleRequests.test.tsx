@@ -94,6 +94,35 @@ describe('SelfPlayBrowser request ownership', () => {
     global.fetch = originalFetch;
   });
 
+  it('keeps focus inside the archive during discovery and returns it on close', async () => {
+    const opener = document.createElement('button');
+    document.body.append(opener);
+    opener.focus();
+    try {
+      const { latest, toggle } = browser();
+      const title = screen.getByRole('heading', { name: 'Self-Play Game Browser' });
+      expect(title).toHaveFocus();
+      expect(screen.getByRole('combobox', { name: 'Database' })).toBeDisabled();
+      await latest().reply(archives);
+      expect(title).toHaveFocus();
+      const filter = screen.getByRole('combobox', { name: 'Board Type' });
+      filter.focus();
+      await latest().reply(games);
+      expect(filter).toHaveFocus();
+      toggle(false);
+      expect(opener).toHaveFocus();
+    } finally {
+      opener.remove();
+    }
+  });
+
+  it('names the database selector and all four recording filters', async () => {
+    await withList();
+    for (const name of ['Database', 'Board Type', 'Players', 'Source', 'Outcome']) {
+      expect(screen.getByRole('combobox', { name })).toBeEnabled();
+    }
+  });
+
   const finished = '2025-12-01T11:00:00Z';
   const outcomes = [
     { record: game('partial'), label: 'Unfinished' },
