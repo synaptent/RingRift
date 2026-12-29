@@ -26,9 +26,14 @@ afterEach(() => {
   toast.remove();
 });
 
-it.each(['next', null, undefined])(
-  'restores the local board on the first commit for viewer %s',
-  async (viewer) => {
+it.each([
+  { action: 'switching accounts', viewer: 'next' },
+  { action: 'signing out', viewer: null },
+  { action: 'checking the session', viewer: undefined },
+  { action: 'changing setup', viewer: 'first' },
+])(
+  'shows the local board instead of the previous replay on the first commit after $action',
+  async ({ action, viewer }) => {
     mockViewer = 'first';
     global.fetch = jest.fn(async () => new Response(null, { status: 503 }));
     jest.spyOn(local, 'getPendingCount').mockResolvedValue(0);
@@ -95,6 +100,39 @@ it.each(['next', null, undefined])(
     // A refreshed profile for the current user must not exit replay.
     view.rerender(page());
     expect(screen.getByTestId('board-view')).toHaveAccessibleName(/^Hex 8/);
+    if (action === 'changing setup') {
+      fireEvent.click(screen.getByRole('button', { name: 'Change setup' }));
+      expect(screen.queryByTestId('board-view')).toBeNull();
+      layouts.length = 0;
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
+      });
+      expect(context.sandboxEngine).not.toBe(engine);
+      expect(layouts[0]).toMatch(/^8x8/);
+      expect(layouts).not.toContainEqual(expect.stringMatching(/^Hex 8/));
+      expect(screen.getByTestId('board-view')).toHaveAccessibleName(/^8x8/);
+      expect(screen.queryByText('Watching a replay')).toBeNull();
+      await act(async () => {
+        fireEvent.click(getSquareCell(2, 3));
+      });
+      expect(context.sandboxEngine?.getGameState().currentPhase).toBe('movement');
+
+      // Opening a new replay must still return to this board and its placement.
+      const current = context.sandboxEngine;
+      const sidebar = screen.getByTestId('sandbox-advanced-sidebar-panels');
+      if (!sidebar.hasAttribute('open')) fireEvent.click(within(sidebar).getByText('More'));
+      fireEvent.click(await within(sidebar).findByText('Game Replay'));
+      const reopened = await screen.findByText(game.id);
+      await act(async () => {
+        fireEvent.click(reopened);
+      });
+      expect(screen.getByTestId('board-view')).toHaveAccessibleName(/^Hex 8/);
+      fireEvent.click(screen.getByRole('button', { name: 'Exit Replay' }));
+      expect(screen.getByTestId('board-view')).toHaveAccessibleName(/^8x8/);
+      expect(context.sandboxEngine).toBe(current);
+      expect(current?.getGameState().currentPhase).toBe('movement');
+      return;
+    }
     // The save dialog snapshots its opening position and can outlive the replay.
     fireEvent.click(within(tools).getByRole('button', { name: 'Save this position' }));
     const name = () => screen.getByPlaceholderText('My saved game');

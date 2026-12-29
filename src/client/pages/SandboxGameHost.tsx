@@ -2751,11 +2751,7 @@ export const SandboxGameHost: React.FC = () => {
           size="sm"
           className="min-h-11! shrink-0 whitespace-nowrap max-sm:px-2.5"
           disabled={launchStage === 'creating'}
-          onClick={() => {
-            if (launchStage === 'checking') launch.cancel();
-            resetSandboxEngine();
-            resetGameUIState();
-          }}
+          onClick={lifecycleActions.resetToSetup}
         >
           Change setup
         </Button>
