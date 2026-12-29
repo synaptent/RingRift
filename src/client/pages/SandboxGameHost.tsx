@@ -813,8 +813,8 @@ export const SandboxGameHost: React.FC = () => {
   const [watchPaused, setWatchPaused] = useState(false);
   const [watchSpeed, setWatchSpeed] = useState<WatchSpeed>('Normal');
   const [stepping, setStepping] = useState(false);
-  const isPaused =
-    onlyComputers && (watchPaused || showScenarioPicker || diagnosticsState.showSaveStateDialog);
+  const positionDialogOpen = showScenarioPicker || diagnosticsState.showSaveStateDialog;
+  const isPaused = onlyComputers && (watchPaused || positionDialogOpen);
   useEffect(() => {
     setWatchPaused(false);
     // A new game has its own timeline. Leave the previous board's read-only review.
@@ -2943,7 +2943,7 @@ export const SandboxGameHost: React.FC = () => {
                   eventLogViewModel={sandboxEventLogViewModel}
                   sandboxEngine={sandboxEngine}
                   onReviewRequest={stopLoad}
-                  saveDialogOpen={diagnosticsState.showSaveStateDialog}
+                  positionDialogOpen={positionDialogOpen}
                   onReplayStateChange={setReplayState}
                   onReplayModeChange={setIsInReplayMode}
                   onReplayAnimationChange={setReplayAnimation}

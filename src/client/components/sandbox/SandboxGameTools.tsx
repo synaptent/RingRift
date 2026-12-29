@@ -106,7 +106,7 @@ export interface SandboxGameToolsProps {
 
   // Handlers - Replay/History
   onReviewRequest?: () => void;
-  saveDialogOpen?: boolean;
+  positionDialogOpen?: boolean;
   onReplayStateChange: (state: GameState | null) => void;
   onReplayModeChange: (mode: boolean) => void;
   onReplayAnimationChange: (animation: MoveAnimationData | null) => void;
@@ -180,7 +180,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
   eventLogViewModel,
   sandboxEngine,
   onReviewRequest,
-  saveDialogOpen = false,
+  positionDialogOpen = false,
   onReplayStateChange,
   onReplayModeChange,
   onReplayAnimationChange,
@@ -490,7 +490,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
         onReplayModeChange={onReplayModeChange}
         hostInReplayMode={isInReplayMode}
         hostSession={sandboxEngine}
-        saveDialogOpen={saveDialogOpen}
+        positionDialogOpen={positionDialogOpen}
         hostGame={gameState}
         hostHistoryIndex={isViewingHistory ? historyViewIndex : undefined}
         onForkFromPosition={onForkFromReplay}

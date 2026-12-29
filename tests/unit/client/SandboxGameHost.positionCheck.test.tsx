@@ -631,3 +631,34 @@ it('honours Fork over an older position check even if the earlier reply arrives 
   expect(pending.engine().getGameState().boardType).toBe('hex8');
   expect(pending.engine().getGameState().currentPhase).toBe('movement');
 });
+
+it.each(['answer after closing', 'error while browsing'])(
+  'keeps an earlier recording from taking over the position picker (%s)',
+  async (outcome) => {
+    localStorage.setItem('ringrift_sandbox_mode', 'debug');
+    const { pending, select, deliver, fail, board, read } = await recordingReady();
+    await select();
+    await pending.finish();
+    expect(read.mock.calls[0][1]?.aborted).toBe(false);
+    jest.mocked(picker.ScenarioPickerModal).mockRestore();
+    const opener = screen.getByRole('button', { name: 'Load a position' });
+    opener.focus();
+    fireEvent.click(opener);
+    const dialog = await screen.findByRole('dialog');
+    const search = within(dialog).getByPlaceholderText('Search scenarios...');
+    fireEvent.change(search, { target: { value: 'hex puzzle' } });
+    if (outcome === 'error while browsing') {
+      await act(async () => fail());
+      expect(search).toHaveValue('hex puzzle');
+      expect(search).toHaveFocus();
+    }
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    if (outcome === 'answer after closing') await act(async () => deliver());
+    expect(board()).toHaveAccessibleName(/^8x8/);
+    expect(screen.queryByText(/Outdated recording/)).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
+    expect(read.mock.calls[0][1]?.aborted).toBe(true);
+    await select();
+    expect(board()).toHaveAccessibleName(/^Hex 8/);
+  }
+);
