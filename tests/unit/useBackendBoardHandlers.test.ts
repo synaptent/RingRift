@@ -659,6 +659,14 @@ describe('useBackendBoardHandlers', () => {
       }
     );
 
+    it('answers a region offered to this player during another turn', () => {
+      const h = setupDialog();
+      h.rerender({ ...h.deps, isMyTurn: false });
+      h.click(other);
+      expect(h.respond).toHaveBeenCalledWith(h.choice, h.options[2]);
+      expect(h.deps.triggerInvalidMove).not.toHaveBeenCalled();
+    });
+
     it('still claims the origin when it belongs to a real area sharing the skip placeholder', () => {
       const h = setupDialog();
       const origin = { x: 0, y: 0 };
@@ -1203,6 +1211,31 @@ it.each(['new position', 'new game', 'disconnected', 'other player', 'finished']
 describe('online board turn ownership', () => {
   const from = { x: 3, y: 4 };
   const to = { x: 5, y: 4 };
+
+  it('explains repeated movement taps on another turn without picking or playing', () => {
+    const board = createBoardState([from]);
+    const deps = createDeps({
+      gameState: createGameState({ board, currentPlayer: 2 }),
+      isMyTurn: false,
+      validMoves: [createMove('move_stack', 2, to, from)],
+    });
+    const { result } = renderHook(useBackendBoardHandlers, { initialProps: deps });
+    act(() => result.current.handleCellClick(from, board));
+    act(() => result.current.handleCellClick(to, board));
+    expect(deps.submitMove).not.toHaveBeenCalled();
+    expect(deps.submitMoveById).not.toHaveBeenCalled();
+    expect(deps.setSelected).not.toHaveBeenCalled();
+    expect(deps.setValidTargets).not.toHaveBeenCalled();
+    expect(deps.triggerInvalidMove).toHaveBeenLastCalledWith(to, 'not_your_turn');
+  });
+
+  it('does not tell a player to wait for a turn after the game is over', () => {
+    const gameState = createGameState({ gameStatus: 'completed' });
+    const deps = createDeps({ gameState, isMyTurn: false });
+    const { result } = renderHook(useBackendBoardHandlers, { initialProps: deps });
+    act(() => result.current.handleCellClick(from, gameState.board));
+    expect(deps.triggerInvalidMove).not.toHaveBeenCalled();
+  });
 
   it.each(['other turn', 'finished game'])('ignores one-click placements during %s', (reason) => {
     const gameState = createGameState({

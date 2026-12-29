@@ -163,6 +163,7 @@ jest.mock('../../src/client/hooks/useDecisionCountdown', () => ({
 jest.mock('../../src/client/hooks/useInvalidMoveFeedback', () => ({
   useInvalidMoveFeedback: jest.fn(() => ({
     shakingCellKey: null,
+    clearInvalidMoveMessage: jest.fn(),
     triggerInvalidMove: jest.fn(),
     analyzeInvalidMove: jest.fn(),
   })),
