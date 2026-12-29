@@ -98,6 +98,7 @@ class RtThink(ctypes.Structure):
                 ("nodes", ctypes.c_int64), ("bytes", ctypes.c_int64)]
 
 
+THINK_STYLES = ("best_first", "monte_carlo", "descent", "alpha_beta")  # Order of Player::Style in the core
 TERMS = 24  # 8 for the ring race, then the 16 of points_value.py; weights left out are 0
 _Weights = ctypes.c_float * TERMS
 
@@ -404,7 +405,7 @@ class Core:
                                  ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int64)]
         lib.rt_terms.argtypes = [state, weights]
         lib.rt_think.argtypes = [state, ctypes.c_double, ctypes.c_int, ctypes.c_uint64, weights, ctypes.c_double,
-                                 ctypes.c_int64, ctypes.c_int, ctypes.c_int, move, ctypes.c_int,
+                                 ctypes.c_int64, ctypes.c_int, ctypes.c_int, ctypes.c_int, move, ctypes.c_int,
                                  ctypes.POINTER(RtThink), state, ctypes.POINTER(ctypes.c_int)]
         self._lib = lib
 
@@ -455,6 +456,7 @@ class Core:
     def think(
         self, state: RtState, seconds: float, weights, seed: int = 0, max_expansions: int = 2**31 - 1,
         explore: float = 0.1, inner_nodes: int = 3000, root_width: int = 40, width: int = 12,
+        style: str = "best_first",
         cancelled: ctypes.c_int | None = None,
     ) -> tuple[list[RtMove], RtThink, RtState]:
         """A whole turn for the player to move, what the search found, and the position the turn ends in.
@@ -463,7 +465,7 @@ class Core:
         """
         line, found, after = (RtMove * _MAX_LINE)(), RtThink(), RtState()
         n = self._lib.rt_think(ctypes.byref(state), seconds, max_expansions, seed, _Weights(*weights), explore,
-                               inner_nodes, root_width, width, line, _MAX_LINE, ctypes.byref(found), ctypes.byref(after),
+                               inner_nodes, root_width, width, THINK_STYLES.index(style), line, _MAX_LINE, ctypes.byref(found), ctypes.byref(after),
                                None if cancelled is None else ctypes.byref(cancelled))
         _need(n > 0)
         return line[:n], found, after

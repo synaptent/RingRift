@@ -5,6 +5,9 @@ so it sees the ring race late: how many rings each side can remove per turn.
 This one lists the positions a whole turn can end in and searches over those,
 in the compiled core (``native/turn_search.cpp``, ``Player``).
 
+``style`` (a search option) chooses among four searches of that list: "best_first"
+(as before), "monte_carlo", "descent" and "alpha_beta" (``Player::Style``).
+
 ``select_move`` thinks once per turn, for ``AIConfig.think_time`` ms, and plays
 the turn it chose for as long as the game follows it. Before a turn is played
 it is replayed through GameEngine; a difference switches the core off.
