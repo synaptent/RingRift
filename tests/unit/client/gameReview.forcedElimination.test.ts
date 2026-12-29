@@ -114,6 +114,25 @@ const open = async () => {
   });
 };
 
+it('preserves reordered seats after a swap but refuses the same ring total credited to the wrong seat', async () => {
+  const view = render(panel(game));
+  await open();
+  const seats = [...game.players].reverse();
+  view.rerender(panel({ ...game, players: seats }));
+  expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
+
+  const changed = {
+    ...game,
+    players: seats.map((p) => ({ ...p, eliminatedRings: p.playerNumber === 1 ? 7 : 15 })),
+  };
+  await expect(loadOnlineReview(changed)).rejects.toThrow(/ring credits/i);
+  view.rerender(panel(changed));
+  expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+  expect(screen.getByText(/Replay unavailable.*ring credits/i)).toBeVisible();
+  view.rerender(panel(game));
+  expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
+});
+
 it('retires a saved swap when the same room is corrected to no swap', async () => {
   expect(game.moveHistory.some((move) => move.type === 'swap_sides')).toBe(true);
   const view = render(panel(game));

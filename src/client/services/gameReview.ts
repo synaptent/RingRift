@@ -230,6 +230,31 @@ function sameBoard(a: BoardState, b: BoardState): boolean {
   return true;
 }
 
+// Both hosted views must check the end of the recording, even when the
+// rejoined room omitted its move list or only corrected a player's score.
+export function reviewBoardError(game: GameState, final: GameState): string | undefined {
+  try {
+    if (!sameBoard(game.board, final.board)) {
+      return 'The recorded moves do not reproduce the final board.';
+    }
+    // Apply the same seat and marker checks on retry as on a room update.
+    // An unchanged stack layout alone cannot confirm the recorded score.
+    if (!samePlaybackOwners(final, game)) {
+      return 'The recorded ring credits or markers differ from the game.';
+    }
+    if (
+      usesMultiplierScoring(game) !== usesMultiplierScoring(final) ||
+      (usesMultiplierScoring(game) && pointsTarget(game) !== pointsTarget(final))
+    ) {
+      return 'The recorded scoring rules differ from the game.';
+    }
+    if (!sameBoardPoints(final, game)) return 'The recorded points differ from the game.';
+    return undefined;
+  } catch {
+    return 'Could not verify the final board.';
+  }
+}
+
 function sameAction(a: Move, b: Move): boolean {
   return (
     !!a &&
@@ -505,21 +530,8 @@ export async function loadOnlineReview(
   if (!sameOpeningSetup(game, final)) {
     throw new Error('The recorded opening rules differ from this game.');
   }
-  if (!sameBoard(game.board, final.board)) {
-    throw new Error('The recorded moves do not reproduce the final board.');
-  }
-  // Apply the same seat and marker checks on retry as on a room update.
-  // An unchanged stack layout alone cannot confirm the recorded score.
-  if (!samePlaybackOwners(final, game)) {
-    throw new Error('The recorded ring credits or markers differ from the game.');
-  }
-  if (
-    usesMultiplierScoring(game) !== usesMultiplierScoring(final) ||
-    (usesMultiplierScoring(game) && pointsTarget(game) !== pointsTarget(final))
-  ) {
-    throw new Error('The recorded scoring rules differ from the game.');
-  }
-  if (!sameBoardPoints(final, game)) throw new Error('The recorded points differ from the game.');
+  const boardError = reviewBoardError(game, final);
+  if (boardError) throw new Error(boardError);
   let clockEnding: GameReview['clockEnding'];
   let resignationWinner: number | undefined;
   if (

@@ -27,6 +27,7 @@ import { MoveHistory } from './MoveHistory';
 import { HistoryPlaybackPanel } from './HistoryPlaybackPanel';
 import { ZodMoveTypeSchema } from '../../shared/engine/contracts/validators';
 import {
+  reviewBoardError,
   reviewClock,
   reviewActionRevision,
   checkReviewActions,
@@ -649,10 +650,16 @@ export function GameHistoryPanel({
     roomState &&
     finalPosition?.state &&
     !matchesRoomClock(roomState, finalPosition.state);
-  const replayGameState = wrongClock ? undefined : position?.state;
+  // An announcement can precede the last board. Once it arrives, compare
+  // the room with the cached final frame, never the selected earlier move.
+  const boardError =
+    terminalRoom && roomState && finalPosition?.state
+      ? reviewBoardError(roomState, finalPosition.state)
+      : undefined;
   const playbackError = wrongClock
     ? 'The recorded timeout does not match this game.'
-    : position?.message;
+    : (boardError ?? position?.message);
+  const replayGameState = playbackError ? undefined : position?.state;
   const failure = wrongBoard
     ? { message: 'The replay board does not match this game.', disputed: true }
     : (metadataError ?? (playbackError ? { message: playbackError, disputed: true } : null));

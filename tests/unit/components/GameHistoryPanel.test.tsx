@@ -2,7 +2,13 @@ import React from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import type { GameResult } from '../../../src/shared/types/game';
-import { createTestGameState, createTestMove } from '../../utils/fixtures';
+import {
+  addStack,
+  addMarker,
+  addCollapsedSpace,
+  createTestGameState,
+  createTestMove,
+} from '../../utils/fixtures';
 import { BackendGameTools } from '../../../src/client/components/backend/BackendGameTools';
 import { GameHistoryPanel } from '../../../src/client/components/GameHistoryPanel';
 import type {
@@ -1532,15 +1538,18 @@ describe('GameHistoryPanel', () => {
         }
       );
       describe('rejoining the same finished room', () => {
-        const room = () =>
-          createTestGameState({
+        const room = (x = 3) => {
+          const game = createTestGameState({
             id: 'game-1',
             gameStatus: 'completed',
             winner: 1,
             moveHistory: [
-              { ...createTestMove(1, { id: 'same', to: { x: 3, y: 3 } }), type: 'place_ring' },
+              { ...createTestMove(1, { id: 'same', to: { x, y: 3 } }), type: 'place_ring' },
             ],
           });
+          addStack(game.board, { x, y: 3 }, 1);
+          return game;
+        };
         const ending: GameResult = {
           winner: 1,
           reason: 'resignation',
@@ -1577,6 +1586,123 @@ describe('GameHistoryPanel', () => {
           await screen.findByTestId('open-replay-button');
           return view;
         }
+
+        describe('final room board', () => {
+          const save = () => {
+            mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 1 }));
+            mockGetGameHistory.mockResolvedValue(timeline());
+          };
+          it('refuses stale ring credits on a fresh read and accepts a correction', async () => {
+            save();
+            const game = room();
+            const view = render(panel(game));
+            await toggle();
+            await playAfterLoad();
+            const disputed = room();
+            disputed.players[0].eliminatedRings = 1;
+            await act(async () => view.rerender(panel(disputed)));
+            expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+            await play();
+            expect(screen.getByText(/Replay unavailable.*ring credits/i)).toBeVisible();
+            expect(screen.queryByText('Won by player 1')).toBeNull();
+            expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+            expect(screen.getByRole('button', { name: 'Reload history' })).toBeEnabled();
+            await act(async () => view.rerender(panel(game)));
+            await playAfterLoad();
+            expect(screen.getByText('Won by player 1')).toBeVisible();
+          });
+          it.each(['marker', 'territory', 'stack'] as const)(
+            'checks the final %s while viewing an earlier move',
+            async (kind) => {
+              save();
+              const game = room();
+              const view = render(panel(game));
+              await toggle();
+              await playAfterLoad();
+              const slider = screen.getByLabelText('Move scrubber');
+              fireEvent.change(slider, { target: { value: '0' } });
+              expect(slider).toHaveValue('0');
+              const changed = room();
+              const cell = { x: 2, y: 1 };
+              if (kind === 'marker') addMarker(changed.board, cell, 2);
+              if (kind === 'territory') addCollapsedSpace(changed.board, cell, 2);
+              if (kind === 'stack') addStack(changed.board, { x: 3, y: 3 }, 2);
+              view.rerender(panel(changed));
+              expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+              expect(screen.queryByText('Won by player 1')).toBeNull();
+              expect(screen.getByText(/Replay unavailable.*final board/i)).toBeVisible();
+              view.rerender(panel({ ...game, players: [...game.players].reverse() }));
+              expect(screen.getByLabelText('Move scrubber')).toHaveValue('0');
+              expect(screen.getByText('Won by player 1')).toBeVisible();
+              expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+              expect(mockGetGameDetails).toHaveBeenCalledTimes(1);
+            }
+          );
+          it('uses the latest snapshot even without its move list during a details read', async () => {
+            save();
+            const pending = deferred<GameDetailsResponse>();
+            mockGetGameDetails.mockReturnValueOnce(pending.promise);
+            const game = { ...room(), moveHistory: [] };
+            const view = render(panel(game));
+            await toggle();
+            await play();
+            const changed = { ...room(4), moveHistory: [] };
+            view.rerender(panel(changed));
+            await act(async () => pending.resolve(createGameDetails({ moveCount: 1 })));
+            expect(screen.getByText(/Replay unavailable.*final board/i)).toBeVisible();
+            expect(screen.queryByText('Won by player 1')).toBeNull();
+            expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+            view.rerender(panel(game));
+            expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
+          });
+          it('keeps the moves available if the restored marker map is unreadable', async () => {
+            save();
+            const game = room();
+            const view = render(panel(game));
+            await toggle();
+            await playAfterLoad();
+            const invalid = room();
+            Reflect.deleteProperty(invalid.board, 'markers');
+            view.rerender(panel(invalid));
+            expect(screen.getByText(/Replay unavailable.*verify the final board/i)).toBeVisible();
+            expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+            expect(screen.getByRole('button', { name: 'Reload history' })).toBeEnabled();
+            view.rerender(panel(game));
+            expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
+          });
+          it('allows an ending announced before the last board arrives', async () => {
+            save();
+            const game = room(4);
+            game.gameStatus = 'active';
+            game.moveHistory = [];
+            delete game.winner;
+            render(panel(game, ending));
+            await toggle();
+            await playAfterLoad();
+          });
+          it('refuses stale multiplier totals even when the winner, stacks and rules agree', async () => {
+            const rulesOptions = {
+              scoring: 'multiplier' as const,
+              ringsPerPlayer: 24,
+              pointsTarget: 36,
+            };
+            const final = (points: number) => ({
+              ...room(),
+              rulesOptions,
+              turnPoints: { points: [points, 0], ringsAtTurnStart: 0 },
+            });
+            mockGetGameHistory.mockResolvedValue({ ...timeline(), rulesOptions });
+            mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 1 }));
+            const view = render(panel(final(1)));
+            await toggle();
+            await play();
+            expect(screen.getByText(/Replay unavailable.*recorded points/i)).toBeVisible();
+            expect(screen.queryByText('Won by player 1')).toBeNull();
+            expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+            await act(async () => view.rerender(panel(final(0))));
+            await playAfterLoad();
+          });
+        });
 
         describe('room timeout', () => {
           const timeoutRoom = () => ({ ...room(), currentPlayer: 1, winner: 2 });
@@ -1884,6 +2010,7 @@ describe('GameHistoryPanel', () => {
         describe('corrected room actions', () => {
           const reland = (game: ReturnType<typeof room>) => ({
             ...game,
+            board: room(4).board,
             moveHistory: game.moveHistory.map((move, i) =>
               i === 0 ? { ...move, to: { x: 4, y: 3 } } : move
             ),
