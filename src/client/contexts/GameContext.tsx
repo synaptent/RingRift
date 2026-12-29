@@ -71,6 +71,10 @@ function cancelFallbackWait(pending: LiveFallback | null) {
   pending.timer = null;
 }
 
+// Give the server one offer lifetime to confirm a request. Never resend on timeout.
+const REMATCH_CONFIRMATION_MS = 30_000;
+type RematchRequestStatus = 'requesting' | 'unconfirmed' | null;
+
 interface ActiveRematch {
   offer: RematchRequestPayload;
   reply: 'accept' | 'decline' | null;
@@ -137,6 +141,7 @@ interface GameContextType {
   /** Pending rematch request, if any. */
   pendingRematchRequest: RematchRequestPayload | null;
   rematchReply: ActiveRematch['reply'];
+  rematchRequestStatus: RematchRequestStatus;
   /** Request a rematch for the current completed game. */
   requestRematch: () => void;
   /** Accept a pending rematch request. */
@@ -435,6 +440,13 @@ export function GameProvider({
     activeRematch.current = next;
     setRematch(next);
   }, []);
+  const [rematchRequestStatus, setRematchRequestStatus] = useState<RematchRequestStatus>(null);
+  const rematchWait = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const finishRematchRequest = useCallback(() => {
+    if (rematchWait.current !== null) clearTimeout(rematchWait.current);
+    rematchWait.current = null;
+    setRematchRequestStatus(null);
+  }, []);
   const retiredRematches = useRef(new Set<string>());
   const [rematchGameId, setRematchGameId] = useState<string | null>(null);
   const [rematchLastStatus, setRematchLastStatus] = useState<
@@ -472,11 +484,12 @@ export function GameProvider({
     setDecisionAutoResolved(null);
     updateFallback(null);
     updateRematch(null);
+    finishRematchRequest();
     retiredRematches.current.clear();
     setRematchGameId(null);
     setRematchLastStatus(null);
     setEvaluations([]);
-  }, [updateFallback, retireLiveBoard, updateRematch]);
+  }, [updateFallback, retireLiveBoard, updateRematch, finishRematchRequest]);
 
   const getConnection = useCallback((): GameConnection => {
     if (connectionRef.current) {
@@ -615,6 +628,7 @@ export function GameProvider({
             // invitation after the room disappeared or access was denied.
             disconnect();
           }
+          if (err.event === 'rematch_request') finishRematchRequest();
           if (err.event === 'rematch_respond' && activeRematch.current?.reply) {
             updateRematch({ offer: activeRematch.current.offer, reply: null });
           }
@@ -662,6 +676,7 @@ export function GameProvider({
         // We can miss an answer during a disconnect. The server restores
         // a still-pending offer on rejoin, potentially with the same ID.
         updateRematch(null);
+        finishRematchRequest();
         setLastHeartbeatAt(null);
         if (reason !== 'io client disconnect' && isErrorReportingEnabled()) {
           void reportClientError(new Error(`Socket disconnected: ${reason}`), {
@@ -777,6 +792,8 @@ export function GameProvider({
           Date.now() < Date.parse(offer.expiresAt)
         )
           return;
+        // An expired offer may be repeated while its replacement is in flight.
+        if (Date.now() < Date.parse(offer.expiresAt)) finishRematchRequest();
         updateRematch({ offer, reply: null });
         // Another offer does not revoke the last accepted room. Multiplayer
         // seats may still be reviewing the result before opening it.
@@ -801,6 +818,8 @@ export function GameProvider({
         // a different offer is on screen, without changing the visible decision.
         retiredRematches.current.add(requestId);
         if (activeRematch.current !== null && activeRematch.current.offer.id !== requestId) return;
+        // A late expiry or decline of the old offer does not confirm a new request.
+        if (!activeRematch.current || nextGame !== undefined) finishRematchRequest();
         if (nextGame !== undefined) {
           setRematchGameId(nextGame);
           setRematchLastStatus('accepted');
@@ -862,6 +881,7 @@ export function GameProvider({
     retireLiveBoard,
     retireSession,
     updateRematch,
+    finishRematchRequest,
     viewerId,
   ]);
 
@@ -910,6 +930,8 @@ export function GameProvider({
   // Clean up on unmount
   useEffect(() => {
     return () => {
+      if (rematchWait.current !== null) clearTimeout(rematchWait.current);
+      rematchWait.current = null;
       cancelFallbackWait(liveFallback.current);
       liveFallback.current = null;
       activeBoard.current = null;
@@ -1058,10 +1080,33 @@ export function GameProvider({
       return;
     }
 
-    if (requestedGame.current?.gameId === gameId && connection.requestRematch() === false) {
+    const offer = activeRematch.current?.offer;
+    if (
+      requestedGame.current?.gameId !== gameId ||
+      rematchWait.current !== null ||
+      (offer && Date.now() < Date.parse(offer.expiresAt))
+    )
+      return;
+
+    // Guard the emit itself. Another click or the room broadcast can arrive
+    // before React has replaced the request button.
+    const timer = setTimeout(() => {
+      if (rematchWait.current !== timer) return;
+      rematchWait.current = null;
+      setRematchRequestStatus('unconfirmed');
+    }, REMATCH_CONFIRMATION_MS);
+    rematchWait.current = timer;
+    setRematchRequestStatus('requesting');
+    let sent = false;
+    try {
+      sent = connection.requestRematch();
+    } finally {
+      if (!sent && rematchWait.current === timer) finishRematchRequest();
+    }
+    if (sent === false) {
       toast.error('Rematch request not sent. Reconnect and try again.', { id: 'rematch-offline' });
     }
-  }, [gameId]);
+  }, [gameId, finishRematchRequest]);
 
   // Receiving a terminal event can be valid without an offer. Answering
   // requires the displayed offer to still be active in this room.
@@ -1175,6 +1220,7 @@ export function GameProvider({
     decisionPhaseTimeoutWarning,
     pendingRematchRequest,
     rematchReply: rematch?.reply ?? null,
+    rematchRequestStatus,
     requestRematch,
     acceptRematch,
     declineRematch,

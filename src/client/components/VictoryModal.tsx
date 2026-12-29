@@ -62,7 +62,7 @@ export interface RematchStatus {
   /** Expiration timestamp (ISO-8601) */
   expiresAt?: string;
   /** Current status */
-  status?: 'pending' | 'accepted' | 'declined' | 'expired';
+  status?: 'requesting' | 'unconfirmed' | 'pending' | 'accepted' | 'declined' | 'expired';
 }
 
 /**
@@ -490,6 +490,10 @@ function RematchSection({
     return null;
   }
 
+  if (rematchStatus?.status === 'requesting') {
+    return <p role="status">Requesting a rematch…</p>;
+  }
+
   function preventHeldEnter(event: React.KeyboardEvent<HTMLButtonElement>) {
     if (event.key === 'Enter' && event.repeat) event.preventDefault();
   }
@@ -515,10 +519,19 @@ function RematchSection({
     return <p role="status">The rematch was declined.</p>;
   }
 
-  if (rematchStatus?.status === 'expired' || (rematchStatus?.isPending && countdown <= 0)) {
+  const unconfirmed = rematchStatus?.status === 'unconfirmed';
+  if (
+    unconfirmed ||
+    rematchStatus?.status === 'expired' ||
+    (rematchStatus?.isPending && countdown <= 0)
+  ) {
     return (
       <div className="space-y-2">
-        <p role="status">The rematch offer ran out.</p>
+        <p role="status">
+          {unconfirmed
+            ? 'No confirmation from the server. You can try again.'
+            : 'The rematch offer ran out.'}
+        </p>
         {ask}
       </div>
     );

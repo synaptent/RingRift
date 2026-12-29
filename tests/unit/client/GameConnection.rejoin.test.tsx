@@ -1739,6 +1739,34 @@ describe('rematches on a retained result', () => {
     expect(result.current.room.rematchGameId).toBe(newGameId);
   });
 
+  it('blocks another new rematch request in the same render and during a live offer', () => {
+    const { socket, result, requested } = finishedRoom();
+    const ask = result.current.room.requestRematch;
+    act(() => {
+      ask();
+      ask();
+      socket.emit('rematch_requested', offer());
+      ask();
+    });
+    expect(requested.mock.calls).toEqual([[{ gameId }]]);
+    expect(result.current.room.pendingRematchRequest?.id).toBe('challenge');
+  });
+
+  it('retires an unconfirmed rematch on disconnect without replaying it after return', () => {
+    const { socket, result, requested, loseAndReturn } = finishedRoom();
+    act(() => result.current.room.requestRematch());
+    expect(result.current.room.rematchRequestStatus).toBe('requesting');
+    loseAndReturn();
+    act(() => {
+      socket.emit('game_state', final);
+    });
+    tick(30000);
+    expect(result.current.room.rematchRequestStatus).toBeNull();
+    expect(requested).toHaveBeenCalledTimes(1);
+    act(() => result.current.room.requestRematch());
+    expect(requested).toHaveBeenCalledTimes(2);
+  });
+
   it('waits for the final board before sending a new rematch request', () => {
     const { socket, result, loseAndReturn, requested } = finishedRoom();
     const ask = result.current.room.requestRematch;

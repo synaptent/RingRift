@@ -285,10 +285,8 @@ it('waits for a corrected final board when the ending omits a move on rejoin', (
   expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
 });
 
-function openRematchOffer() {
+function openRematchDialog() {
   const { gameId, game, socket } = openReturningGame();
-  const sent = jest.fn();
-  socket.on('rematch_respond', sent);
   const request = {
     id: 'rematch-123',
     gameId,
@@ -311,6 +309,101 @@ function openRematchOffer() {
       },
       timestamp: new Date().toISOString(),
     });
+  });
+  return { socket, request, player: game.players[0], dialog: screen.getByRole('dialog') };
+}
+
+const askForRematch = (dialog: HTMLElement) =>
+  within(dialog).getByRole('button', { name: 'Ask for a rematch' });
+
+it('waits for a new rematch request to be confirmed before showing the offer', () => {
+  const { socket, request, player, dialog } = openRematchDialog();
+  const sent = jest.fn();
+  socket.on('rematch_request', sent);
+  const ask = askForRematch(dialog);
+  fireEvent.click(ask);
+  fireEvent.click(ask);
+  expect(sent.mock.calls).toEqual([[{ gameId: request.gameId }]]);
+  expect(dialog).toHaveTextContent('Requesting a rematch…');
+  expect(ask).not.toBeInTheDocument();
+  act(() => {
+    socket.emit('rematch_requested', { ...request, requesterId: player?.id });
+  });
+  expect(dialog).not.toHaveTextContent('Requesting a rematch…');
+  expect(dialog).toHaveTextContent('Waiting for an answer');
+  act(() => {
+    jest.advanceTimersByTime(30000);
+  });
+  expect(dialog).not.toHaveTextContent('No confirmation');
+  expect(sent).toHaveBeenCalledTimes(1);
+});
+
+it('offers a manual retry for an unconfirmed rematch without sending one automatically', () => {
+  const { socket, request, dialog } = openRematchDialog();
+  const sent = jest.fn();
+  socket.on('rematch_request', sent);
+  fireEvent.click(askForRematch(dialog));
+  act(() => {
+    socket.emit('rematch_requested', { ...request, gameId: 'another-room' });
+    socket.emit('error', {
+      type: 'error',
+      event: 'chat_message',
+      code: 'INTERNAL_ERROR',
+      message: 'Chat unavailable',
+    });
+    jest.advanceTimersByTime(29999);
+  });
+  expect(dialog).toHaveTextContent('Requesting a rematch…');
+  act(() => {
+    jest.advanceTimersByTime(1);
+  });
+  expect(dialog).toHaveTextContent('No confirmation');
+  expect(sent).toHaveBeenCalledTimes(1);
+  fireEvent.click(askForRematch(dialog));
+  expect(sent).toHaveBeenCalledTimes(2);
+  act(() => {
+    socket.emit('error', {
+      type: 'error',
+      event: 'rematch_request',
+      code: 'INVALID_PAYLOAD',
+      message: 'Try again',
+    });
+  });
+  expect(askForRematch(dialog)).toBeEnabled();
+  act(() => {
+    jest.advanceTimersByTime(30000);
+  });
+  expect(dialog).not.toHaveTextContent('No confirmation');
+  expect(sent).toHaveBeenCalledTimes(2);
+});
+
+it('keeps an expired rematch invitation from unlocking a newer request', () => {
+  const { socket, request, dialog } = openRematchDialog();
+  const expired = { ...request, expiresAt: new Date(Date.now() - 1000).toISOString() };
+  act(() => {
+    socket.emit('rematch_requested', expired);
+  });
+  fireEvent.click(askForRematch(dialog));
+  act(() => {
+    socket.emit('rematch_requested', expired);
+    socket.emit('rematch_response', {
+      gameId: request.gameId,
+      requestId: request.id,
+      status: 'expired',
+    });
+  });
+  expect(dialog).toHaveTextContent('Requesting a rematch…');
+  act(() => {
+    socket.emit('rematch_requested', { ...request, id: 'other' });
+  });
+  expect(within(dialog).getByRole('button', { name: 'Accept' })).toBeEnabled();
+});
+
+function openRematchOffer() {
+  const { socket, request } = openRematchDialog();
+  const sent = jest.fn();
+  socket.on('rematch_respond', sent);
+  act(() => {
     socket.emit('rematch_requested', request);
   });
   return { socket, sent, request };
