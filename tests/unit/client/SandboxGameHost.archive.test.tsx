@@ -7,15 +7,21 @@ import { SandboxProvider } from '../../../src/client/contexts/SandboxContext';
 import { SandboxGameHost } from '../../../src/client/pages/SandboxGameHost';
 import * as opponents from '../../../src/client/utils/aiOpponent';
 import * as local from '../../../src/client/services/LocalGameStorage';
+import { CUSTOM_SCENARIOS_STORAGE_KEY } from '../../../src/client/sandbox/scenarioTypes';
 import { serializeGameState } from '../../../src/shared/engine/contracts/serialization';
 import { createTestGameState } from '../../utils/fixtures';
 
+let mockViewer: string | null | undefined = null;
 jest.mock('../../../src/client/contexts/AuthContext', () => ({
-  useAuth: () => ({ user: null }),
+  useAuth: () => ({
+    user: mockViewer ? { id: mockViewer } : null,
+    isLoading: mockViewer === undefined,
+  }),
 }));
 
 const savedFetch = global.fetch;
 afterEach(() => {
+  mockViewer = null;
   global.fetch = savedFetch;
   jest.restoreAllMocks();
   localStorage.clear();
@@ -53,19 +59,142 @@ function showOptions() {
     return ok({ game: { ...game, initialState, moves: [] } });
   });
 
-  render(
+  const host = () => (
     <MemoryRouter initialEntries={['/sandbox']}>
       <SandboxProvider>
         <SandboxGameHost />
       </SandboxProvider>
     </MemoryRouter>
   );
+  const view = render(host());
   fireEvent.click(screen.getByRole('button', { name: 'More options' }));
   const correctOpening = () => {
     valid = true;
   };
-  return { requests, correctOpening };
+  return { requests, correctOpening, refresh: () => view.rerender(host()) };
 }
+
+async function openRecordingFiles() {
+  showOptions();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Browse saved positions' }));
+  });
+  fireEvent.click(screen.getByText(/My Scenarios/));
+  const dialog = screen.getByRole('dialog', { name: 'Load Scenario' });
+  const input = dialog.querySelector<HTMLInputElement>('input[accept=".json"]');
+  if (!input) throw new Error('Missing JSON import');
+  const add = async (name: string, player: number) => {
+    const file = new File([''], name + '.json');
+    Object.defineProperty(file, 'text', {
+      value: async () =>
+        JSON.stringify({
+          kind: 'ringrift_sandbox_fixture_v1',
+          id: name,
+          name,
+          boardType: 'square8',
+          moveHistory: [{ type: 'place_ring', player, to: { x: 2, y: 3 } }],
+        }),
+    });
+    await act(async () => {
+      fireEvent.change(input, { target: { files: [file] } });
+    });
+    expect(within(dialog).getByText(name)).toBeVisible();
+  };
+  await add('Good opening', 1);
+  return { dialog, add };
+}
+
+function saveRecordingSnapshot(metadata: object) {
+  const bytes = JSON.stringify([
+    {
+      id: 'saved',
+      name: 'Saved snapshot',
+      source: 'custom',
+      tags: [],
+      boardType: 'square8',
+      playerCount: 2,
+      state: serializeGameState(createTestGameState({ currentPlayer: 1 })),
+      selfPlayMeta: { dbPath: 'sandbox_fixture', gameId: 'saved', totalMoves: 0, ...metadata },
+    },
+  ]);
+  localStorage.setItem(CUSTOM_SCENARIOS_STORAGE_KEY, bytes);
+  return bytes;
+}
+
+it.each([{ completed: true }, { rows: [] }, { winner: 1 }])(
+  'keeps the file preview when a saved recording has %j but no actions',
+  async (metadata) => {
+    const saved = saveRecordingSnapshot(metadata);
+    const { dialog } = await openRecordingFiles();
+    const [good, broken] = within(dialog).getAllByRole('button', { name: 'Load' });
+    broken.focus();
+    await act(async () => {
+      fireEvent.click(broken);
+    });
+    expect(screen.queryByTestId('board-view')).not.toBeInTheDocument();
+    expect(localStorage.getItem(CUSTOM_SCENARIOS_STORAGE_KEY)).toBe(saved);
+    expect(dialog).toBeInTheDocument();
+    expect(broken).toHaveFocus();
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('Recording has no actions.');
+    await act(async () => {
+      fireEvent.click(good);
+    });
+    expect(dialog).not.toBeInTheDocument();
+    expect(screen.getByTestId('board-view')).toBeInTheDocument();
+  }
+);
+
+it('opens an ordinary saved snapshot with recording metadata but no separate action list', async () => {
+  saveRecordingSnapshot({});
+  const { dialog } = await openRecordingFiles();
+  const [, snapshot] = within(dialog).getAllByRole('button', { name: 'Load' });
+  await act(async () => {
+    fireEvent.click(snapshot);
+  });
+  expect(dialog).not.toBeInTheDocument();
+  expect(screen.getByTestId('board-view')).toBeInTheDocument();
+});
+
+it('keeps a second file available when an imported recording fails replay', async () => {
+  const { dialog, add } = await openRecordingFiles();
+  await add('Wrong player', 2);
+  const [broken, good] = within(dialog).getAllByRole('button', { name: 'Load' });
+  broken.focus();
+  await act(async () => {
+    fireEvent.click(broken);
+  });
+  expect(screen.queryByTestId('board-view')).not.toBeInTheDocument();
+  expect(dialog).toBeInTheDocument();
+  expect(broken).toHaveFocus();
+  expect(within(dialog).getByRole('alert')).toHaveTextContent(
+    /conflicts with the position at action 1/i
+  );
+  await act(async () => {
+    fireEvent.click(good);
+  });
+  expect(dialog).not.toBeInTheDocument();
+  expect(screen.getByTestId('board-view')).toBeInTheDocument();
+});
+
+it.each(['close', 'switch tabs'])(
+  'retires an imported recording still being checked on %s',
+  async (action) => {
+    const { dialog } = await openRecordingFiles();
+    let finish!: () => void;
+    const check = jest.spyOn(opponents, 'checkOpponents').mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () => resolve('service');
+      })
+    );
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Load' }));
+    expect(check).toHaveBeenCalledTimes(1);
+    if (action === 'close') fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    else fireEvent.click(within(dialog).getByRole('button', { name: /Learning/ }));
+    await act(async () => finish());
+    expect(screen.queryByTestId('board-view')).not.toBeInTheDocument();
+    if (action === 'switch tabs') expect(dialog).toBeInTheDocument();
+  }
+);
 
 async function openArchive() {
   const options = showOptions();
@@ -134,4 +263,40 @@ it('does not start playback after the player closes the archive during a check',
   await act(async () => finish());
   expect(screen.queryByTestId('board-view')).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: /browse self-play games/i })).toBeEnabled();
+});
+
+it.each([
+  ['a different player', 'original', 'next'],
+  ['sign-out', 'original', null],
+  ['sign-in from a guest', null, 'next'],
+  ['the initial profile', undefined, 'original'],
+] as const)('handles a pending recording across %s', async (_, before, after) => {
+  mockViewer = before;
+  const { dialog, correctOpening, refresh } = await openArchive();
+  correctOpening();
+  const fetchNow = global.fetch;
+  let release!: () => void;
+  const waiting = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  global.fetch = jest.fn(async (url: RequestInfo | URL, options?: RequestInit) => {
+    if (String(url).includes('/games/saved?')) await waiting;
+    return fetchNow(url, options);
+  });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Load' }));
+  expect(within(dialog).getByRole('button', { name: 'Loading...' })).toBeDisabled();
+  mockViewer = after;
+  await act(async () => refresh());
+  await act(async () => release());
+  if (before === undefined) {
+    expect(screen.getByTestId('board-view')).toBeInTheDocument();
+    return;
+  }
+  expect(screen.queryByTestId('board-view')).not.toBeInTheDocument();
+  expect(dialog).not.toBeInTheDocument();
+  const current = screen.getByRole('dialog', { name: 'Self-Play Game Browser' });
+  await act(async () => {
+    fireEvent.click(within(current).getByRole('button', { name: 'Load' }));
+  });
+  expect(screen.getByTestId('board-view')).toBeInTheDocument();
 });

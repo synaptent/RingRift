@@ -115,7 +115,7 @@ async function readCatalog<T>(url: string): Promise<T> {
  *
  * @returns Array of loadable scenarios from all vector files
  */
-export async function loadVectorScenarios(): Promise<LoadableScenario[]> {
+export async function loadVectorScenarios(onIssue?: () => void): Promise<LoadableScenario[]> {
   const scenarios: LoadableScenario[] = [];
 
   // Start the fixed set together so delays do not add up. Settled results
@@ -126,11 +126,13 @@ export async function loadVectorScenarios(): Promise<LoadableScenario[]> {
   for (const [index, file] of files.entries()) {
     const filename = VECTOR_FILES[index];
     if (file.status === 'rejected') {
+      onIssue?.();
       console.warn(`Failed to load vector file: ${filename}`, file.reason);
       continue;
     }
     const bundle = file.value;
     if (!Array.isArray(bundle?.vectors)) {
+      onIssue?.();
       console.warn(`Missing or invalid vector list in ${filename}`);
       continue;
     }
@@ -156,7 +158,10 @@ export async function loadVectorScenarios(): Promise<LoadableScenario[]> {
       }
       scenarios.push(vectorToScenario(vector));
     }
-    if (skipped) console.warn(`Skipped ${skipped} invalid vectors in ${filename}`);
+    if (skipped) {
+      onIssue?.();
+      console.warn(`Skipped ${skipped} invalid vectors in ${filename}`);
+    }
   }
 
   return scenarios;
@@ -168,17 +173,21 @@ export async function loadVectorScenarios(): Promise<LoadableScenario[]> {
  *
  * @returns Array of curated scenarios
  */
-export async function loadCuratedScenarios(): Promise<LoadableScenario[]> {
+export async function loadCuratedScenarios(onIssue?: () => void): Promise<LoadableScenario[]> {
   try {
     const bundle = await readCatalog<CuratedScenarioBundle>('/scenarios/curated.json');
     if (!Array.isArray(bundle?.scenarios)) {
+      onIssue?.();
       console.warn('Curated scenario list is missing or invalid');
       return [];
     }
 
     const cards = bundle.scenarios.filter(hasScenarioCard);
     const skipped = bundle.scenarios.length - cards.length;
-    if (skipped) console.warn(`Skipped ${skipped} invalid curated scenario cards`);
+    if (skipped) {
+      onIssue?.();
+      console.warn(`Skipped ${skipped} invalid curated scenario cards`);
+    }
 
     return cards.map(({ rulesSnippet, ...scenario }) => {
       const display = scenarioDisplayMetadata(scenario);
@@ -197,6 +206,7 @@ export async function loadCuratedScenarios(): Promise<LoadableScenario[]> {
       };
     });
   } catch (err) {
+    onIssue?.();
     console.warn('Failed to load curated scenarios', err);
     return [];
   }

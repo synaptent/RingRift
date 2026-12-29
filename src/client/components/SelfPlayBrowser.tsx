@@ -9,7 +9,7 @@ import { apiPath } from '../utils/apiBase';
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import type { LoadableScenario } from '../sandbox/scenarioTypes';
 import type { BoardType, Move, Position } from '../../shared/types/game';
-import { Dialog } from './ui/Dialog';
+import { captureFocusReturn, Dialog } from './ui/Dialog';
 import { StatusBanner } from './ui/StatusBanner';
 import { Button } from './ui/Button';
 
@@ -265,6 +265,24 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
 
   const fieldId = React.useId();
   const titleRef = useRef<HTMLHeadingElement | null>(null);
+  const failedLoadRef = useRef<HTMLButtonElement>(null);
+  const afterError = useRef<(() => void) | null>(null);
+
+  // Dismiss returns to the recording. Retry can disable that row or
+  // replace the whole list, so use the stable heading during a retry.
+  function rememberErrorFocus(action: HTMLButtonElement, load?: HTMLButtonElement | null) {
+    const restore = captureFocusReturn(action);
+    afterError.current = () => {
+      const target = load?.isConnected && !load.disabled ? load : titleRef.current;
+      if (target) restore?.(target);
+    };
+  }
+
+  useLayoutEffect(() => {
+    const restore = afterError.current;
+    afterError.current = null;
+    restore?.();
+  }, [error]);
 
   // Load available databases
   useEffect(() => {
@@ -549,8 +567,9 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
     [selectedDb, onSelectGame, onClose]
   );
 
-  function retryFailedRequest() {
+  function retryFailedRequest(event: React.MouseEvent<HTMLButtonElement>) {
     if (!error) return;
+    rememberErrorFocus(event.currentTarget);
     if (error.retry === 'databases') retryDatabases();
     else if (error.retry === 'games') retryGames();
     else void handleLoadGame(error.retry);
@@ -743,7 +762,10 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
                     type="button"
                     variant="secondary"
                     size="sm"
-                    onClick={() => setError(null)}
+                    onClick={(event) => {
+                      rememberErrorFocus(event.currentTarget, failedLoadRef.current);
+                      setError(null);
+                    }}
                   >
                     Dismiss
                   </Button>
@@ -839,6 +861,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
                     <td className="py-2 px-2">
                       <Button
                         type="button"
+                        ref={error?.retry === game ? failedLoadRef : null}
                         onClick={() => handleLoadGame(game)}
                         disabled={loadingGame === game.gameId}
                         size="sm"

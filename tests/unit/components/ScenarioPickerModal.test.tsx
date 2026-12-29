@@ -1,6 +1,8 @@
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
+import { serializeGameState } from '../../../src/shared/engine/contracts/serialization';
+import { createTestGameState } from '../../utils/fixtures';
 import { ScenarioPickerModal } from '../../../src/client/components/ScenarioPickerModal';
 import type { ScenarioPickerModalProps } from '../../../src/client/components/ScenarioPickerModal';
 import { CUSTOM_SCENARIOS_STORAGE_KEY } from '../../../src/client/sandbox/scenarioTypes';
@@ -47,8 +49,7 @@ const createMockScenario = (
   // Minimal metadata required by ScenarioMetadata/LoadableScenario
   createdAt: '2025-01-01T00:00:00.000Z',
   source: 'custom',
-  // Serialized game state payload (structure not relevant for these tests)
-  state: {} as any,
+  state: serializeGameState(createTestGameState({ currentPlayer: 1 })),
 });
 
 const mockReadPreview = jest.mocked(statePersistence.readScenarioPreview);
@@ -189,6 +190,44 @@ describe('ScenarioPickerModal', () => {
   });
 
   describe('loading state', () => {
+    it.each(['learning', 'vectors'])(
+      'opens the ready catalog while %s is still downloading',
+      async (slow) => {
+        const learning = slow === 'learning';
+        const delayed = learning ? mockLoadCuratedScenarios : mockLoadVectorScenarios;
+        const ready = learning ? mockVectorScenarios : mockCuratedScenarios;
+        let finish!: () => void;
+        delayed.mockReturnValueOnce(
+          new Promise((resolve) => {
+            finish = () => resolve(learning ? mockCuratedScenarios : mockVectorScenarios);
+          })
+        );
+        const { user } = await renderOpenModal();
+        const learn = screen.getByRole('button', { name: /Learning/ });
+        const vectors = screen.getByRole('button', { name: /Test Scenarios/ });
+        await user.click(learning ? learn : vectors);
+        expect(screen.getByText('Loading scenarios...')).toBeVisible();
+        await user.click(learning ? vectors : learn);
+        expect(screen.getByText(ready[0].name)).toBeVisible();
+        expect(screen.queryByText('Loading scenarios...')).toBeNull();
+        expect(learning ? learn : vectors).not.toHaveTextContent('(0)');
+        const first = screen.getAllByRole('button', { name: 'Load' })[0];
+        first.focus();
+        await act(async () => finish());
+        expect(first).toHaveFocus();
+        expect(learning ? learn : vectors).toHaveTextContent('(2)');
+        await user.click(first);
+        expect(mockOnSelectScenario).toHaveBeenCalledWith(ready[0]);
+      }
+    );
+
+    it('keeps working lessons after a rejected test catalog', async () => {
+      mockLoadVectorScenarios.mockRejectedValueOnce(new Error('offline'));
+      await renderOpenModal();
+      expect(screen.getByText('Failed to load scenarios')).toBeVisible();
+      expect(screen.getByText('Ring Placement Tutorial')).toBeVisible();
+    });
+
     it('allows loading a device save while the scenario catalog is pending', async () => {
       mockLoadCuratedScenarios.mockReturnValueOnce(new Promise(() => {}));
       const { user } = await renderOpenModal();
@@ -197,6 +236,46 @@ describe('ScenarioPickerModal', () => {
       await user.click(screen.getByRole('button', { name: 'Load' }));
       expect(mockOnSelectScenario).toHaveBeenCalledWith(mockCustomScenarios[0]);
     });
+
+    it.each([
+      ['missing position', { state: null }, /invalid saved position/i],
+      ['wrong seat count', { playerCount: 3 }, /player numbers/i],
+    ] as const)(
+      'keeps previews and the other saves after a bad load (%s)',
+      async (_, damage, reason) => {
+        const storage = jest.requireActual<typeof scenarioLoader>(
+          '../../../src/client/sandbox/scenarioLoader'
+        );
+        const broken = { ...mockCustomScenarios[0], ...damage };
+        const backup = createMockScenario('backup', 'Healthy save');
+        const bytes = JSON.stringify([broken, backup]);
+        localStorage.setItem(CUSTOM_SCENARIOS_STORAGE_KEY, bytes);
+        try {
+          mockLoadCustomScenarios.mockImplementationOnce(storage.loadCustomScenarios);
+          const imported = createMockScenario('imported', 'Local study');
+          mockReadPreview.mockResolvedValueOnce(preview(imported));
+          const { user, baseElement } = await renderOpenModal({ developerToolsEnabled: true });
+          await user.click(screen.getByText(/My Scenarios/));
+          const input = baseElement.querySelector<HTMLInputElement>('input[type="file"]');
+          if (!input) throw new Error('Missing scenario file input');
+          await user.upload(input, new File(['{}'], 'study.json', { type: 'application/json' }));
+          expect(await screen.findByText('Local study')).toBeVisible();
+          const [previewLoad, badLoad] = screen.getAllByRole('button', { name: 'Load' });
+          await user.click(badLoad);
+          expect(mockOnClose).not.toHaveBeenCalled();
+          expect(mockOnSelectScenario).not.toHaveBeenCalled();
+          expect(badLoad).toHaveFocus();
+          expect(screen.getByRole('alert')).toHaveTextContent(reason);
+          expect(screen.getByText('Healthy save')).toBeVisible();
+          expect(localStorage.getItem(CUSTOM_SCENARIOS_STORAGE_KEY)).toBe(bytes);
+          await user.click(previewLoad);
+          expect(mockOnSelectScenario).toHaveBeenCalledWith(imported);
+          expect(mockOnClose).toHaveBeenCalledTimes(1);
+        } finally {
+          localStorage.removeItem(CUSTOM_SCENARIOS_STORAGE_KEY);
+        }
+      }
+    );
 
     it('keeps the imported card when the catalog arrives later', async () => {
       let finish!: (scenarios: LoadableScenario[]) => void;

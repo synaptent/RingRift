@@ -766,8 +766,7 @@ export const SandboxGameHost: React.FC = () => {
         if (!engine) return archiveSignal && { error: 'Could not load this recording.' };
         engine.configureOpponents(mode === 'local_heuristic');
         restorePlacedStack(engine);
-        // useSandboxAITracking schedules each live turn. A second timer here
-        // would race the same request or open another consent prompt.
+        // Only useSandboxAITracking schedules live turns, avoiding duplicate consent prompts.
 
         toast.success(`Loaded scenario: ${scenario.name}`);
       } catch (err) {
@@ -2697,6 +2696,7 @@ export const SandboxGameHost: React.FC = () => {
 
         {developerToolsEnabled && (
           <SelfPlayBrowser
+            key={`archive-${session.generation}`}
             isOpen={showSelfPlayBrowser}
             onClose={() => setShowSelfPlayBrowser(false)}
             onSelectGame={handleLoadScenario}
