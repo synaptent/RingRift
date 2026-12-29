@@ -34,6 +34,7 @@ function describeEnd(
     turnPoints: options.points && { points: options.points, ringsAtTurnStart: 0 },
     players: seats.map((_, i) => player(i + 1, options.hands?.[i])),
     board: {
+      collapsedSpaces: new Map(),
       stacks: new Map((options.stacks ?? [stack(1, 2), stack(2, 1)]).map((s, i) => [`${i},0`, s])),
     },
   } as unknown as GameState;

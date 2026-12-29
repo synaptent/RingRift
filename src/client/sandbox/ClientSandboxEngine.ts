@@ -119,7 +119,12 @@ import {
   restoreOpening,
   matchesSavedPosition,
 } from './sandboxHistoryManager';
-import { getSerializedState, reopenFinishedGame, startReopenedTurn } from './sandboxStateManager';
+import {
+  getLpsTrackingStateForUI,
+  getSerializedState,
+  reopenFinishedGame,
+  startReopenedTurn,
+} from './sandboxStateManager';
 import { humanSeat, type RecordedPlayback } from './recordedPlayback';
 // Shared action-availability predicates (canonical implementations)
 import {
@@ -1008,23 +1013,7 @@ export class ClientSandboxEngine {
     consecutiveExclusivePlayer: number | null;
     exclusivePlayerForCompletedRound: number | null;
   } {
-    const played = this.gameState.realMoves;
-    if (played) {
-      // Every real move starts the count of its player, so one turn says nothing yet.
-      const alone = played.soloTurns > 1 ? played.solo : null;
-      return {
-        roundIndex: this._lpsState.roundIndex,
-        consecutiveExclusiveRounds: alone ? played.soloTurns : 0,
-        consecutiveExclusivePlayer: alone,
-        exclusivePlayerForCompletedRound: alone,
-      };
-    }
-    return {
-      roundIndex: this._lpsState.roundIndex,
-      consecutiveExclusiveRounds: this._lpsState.consecutiveExclusiveRounds,
-      consecutiveExclusivePlayer: this._lpsState.consecutiveExclusivePlayer,
-      exclusivePlayerForCompletedRound: this._lpsState.exclusivePlayerForCompletedRound,
-    };
+    return getLpsTrackingStateForUI(this._lpsState, this.gameState.realMoves);
   }
 
   /**
