@@ -1,6 +1,7 @@
 """A level that the whole-turn player plays (LadderTierConfig.whole_turn_ms). No level does now."""
 
 import resource
+import shutil
 import struct
 from dataclasses import replace
 
@@ -15,7 +16,7 @@ from app.ai import (
     points_judgement,
 )
 from app.ai.native import build, build_bots
-from app.ai.points_judgement import NEW_LADDER, points_level
+from app.ai.points_judgement import NEW_LADDERS, points_level
 from app.ai.turn_clock import TurnClock
 from app.ai.turn_race import TurnRaceAI
 from app.ai.turn_tactics import _moves_for
@@ -352,7 +353,8 @@ def test_a_finished_game_has_no_turn_to_limit():
 @pytest.fixture
 def new_ladder(core, monkeypatch, network, programs, tmp_path):
     """The service with the new ladder switched on: asks a level for the next step."""
-    (tmp_path / network).rename(tmp_path / NEW_LADDER[10]["whole_turn_net"])
+    for _, ladder in NEW_LADDERS.values():
+        shutil.copy(tmp_path / network, tmp_path / ladder[10]["whole_turn_net"])
     monkeypatch.setattr(bot_program, "_BOTS", programs)
     monkeypatch.setattr(main, "ai_instances", {})
     monkeypatch.setenv("RINGRIFT_NEW_LADDER", "1")
@@ -371,13 +373,16 @@ NEW_PLAYERS = {1: "random", 2: "heuristic", 4: "brs", 5: "minimax"}
 
 
 @pytest.mark.parametrize("level", range(1, 11))
-def test_every_level_of_the_new_ladder_plays_a_turn(new_ladder, level):
-    state = first = with_points(start(BoardType.SQUARE8))
+@pytest.mark.parametrize("board", NEW_LADDERS)
+def test_every_level_of_the_new_ladder_plays_a_turn(new_ladder, board, level):
+    target, ladder = NEW_LADDERS[board]
+    state = first = with_points(start(board), target)
     for _ in range(12):
         reply = new_ladder(state, level)
         assert reply["ai_type"] == NEW_PLAYERS.get(level, "whole_turn")
         assert reply["fallback_reason"] is None
-        assert (reply["model_id"] == NEW_LADDER[10]["whole_turn_net"]) == (level == 10)
+        assert reply["model_id"] in (None, ladder.get(level, {}).get("whole_turn_net"))
+        assert reply["use_neural_net"] or level != 10
         state = GameEngine.apply_move(state, Move.model_validate(reply["move"]))
         if state.current_player != first.current_player:
             break
@@ -390,12 +395,14 @@ def test_the_service_names_the_missing_parts_at_its_start(new_ladder, monkeypatc
     assert points_judgement.new_ladder_missing() == []
     monkeypatch.setattr(bot_program, "_BOTS", tmp_path / "none")
     (tmp_path / "other").mkdir()
-    (tmp_path / "other" / NEW_LADDER[10]["whole_turn_net"]).write_bytes(b"not a network")
+    for _, ladder in NEW_LADDERS.values():
+        (tmp_path / "other" / ladder[10]["whole_turn_net"]).write_bytes(b"not a network")
     monkeypatch.setattr(points_judgement, "MODELS_DIR", tmp_path / "other")
-    assert [part.split(":")[0] for part in points_judgement.new_ladder_missing()] == [f"level {d}" for d in (3, 6, 9, 10)]
+    assert [part.split(":")[0] for part in points_judgement.new_ladder_missing()] == [
+        *(f"square8 level {d}" for d in (3, 6, 9, 10)), *(f"hex8 level {d}" for d in (3, 6, 9, 10))]
     with TestClient(main.app):
         pass
-    assert caplog.text.count("[New ladder] Missing") == 4
+    assert caplog.text.count("[New ladder] Missing") == 8
     monkeypatch.delenv("RINGRIFT_NEW_LADDER")
     caplog.clear()
     with TestClient(main.app):
@@ -437,12 +444,13 @@ def tiers(state):
 
 def test_the_new_ladder_is_off_and_only_for_the_settings_it_was_measured_with(monkeypatch):
     games = [with_points(start(BoardType.SQUARE8)), with_points(start(BoardType.SQUARE8), 36),
-             with_points(start(BoardType.HEX8), 60), start(BoardType.SQUARE8)]
+             with_points(start(BoardType.HEX8), 48), start(BoardType.HEX8), with_points(start(BoardType.HEX8), 60)]
     before = [tiers(g) for g in games]
     assert not any(t.whole_turn_ms for game in before for t in game)
     monkeypatch.setenv("RINGRIFT_NEW_LADDER", "1")
-    new, *others = [tiers(g) for g in games]
-    assert others == before[1:]
-    assert new[:2] == before[0][:2]
-    assert len({(t.ai_type if not t.whole_turn_ms else None, t.whole_turn_ms and (t.whole_turn_bot or t.whole_turn_style))
-                for t in new}) == 10
+    new, *others, hex8 = [tiers(g) for g in games]
+    assert others == before[1:-1]
+    assert new[:2] == before[0][:2] and hex8[:2] == before[-1][:2]
+    for ladder in (new, hex8):
+        assert len({(t.ai_type if not t.whole_turn_ms else None, t.whole_turn_ms and (t.whole_turn_bot or t.whole_turn_style))
+                    for t in ladder}) == 10
