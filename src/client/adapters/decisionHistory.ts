@@ -127,18 +127,20 @@ export function describeRecordedPayment(
   }
 }
 
-// All options use the same representative square in move.to. Only the
-// recorded collapse distinguishes the chosen cells, even after a swap.
+// Two intersecting lines can share move.to. An exact line records its
+// geometry in formedLines. An overlength choice needs the actual collapse.
 export function recordedLineCells(
-  move: Pick<Move, 'player' | 'formedLines' | 'collapsedMarkers'>,
+  move: Pick<Move, 'type' | 'player' | 'formedLines' | 'collapsedMarkers'>,
   options?: MoveNotationOptions
 ): string | null {
-  const cells = move.collapsedMarkers;
+  const whole = move.type === 'process_line';
+  const lines = move.formedLines;
+  const cells = move.collapsedMarkers ?? (whole ? lines?.[0]?.positions : undefined);
   if (!Array.isArray(cells) || !cells.length) return null;
+  if (whole && (!lines || cells.length !== lines[0]?.length)) return null;
   const names = cells.map((cell) => historyCell(cell, options));
   if (names.includes('') || new Set(names).size !== names.length) return null;
 
-  const lines = move.formedLines;
   if (lines != null) {
     const line = lines[0];
     if (
@@ -176,10 +178,14 @@ export function describeRecordedChoice(
   options?: MoveNotationOptions,
   format: 'sentence' | 'compact' = 'sentence'
 ): string | null {
-  if (move.type !== 'choose_line_option') return describeRecordedPayment(move, options, format);
+  if (move.type !== 'choose_line_option' && move.type !== 'process_line')
+    return describeRecordedPayment(move, options, format);
   const cells = recordedLineCells(move, options);
   if (format === 'compact') return cells ? '━ Line ' + cells : '━ Line';
-  return cells ? 'chose ' + cells + ' for the line' : null;
+  if (!cells) return null;
+  return move.type === 'process_line'
+    ? 'selected the line ' + cells
+    : 'chose ' + cells + ' for the line';
 }
 
 // A verb phrase for the recorded action. Never give forced no-ops
@@ -201,6 +207,8 @@ export function describeRecordedDecision(
       return 'declined a capture';
     case 'skip_recovery':
       return 'declined recovery';
+    case 'process_line':
+      return describeRecordedChoice(move, notationOptions);
     case 'choose_line_option':
       return describeRecordedChoice(move, notationOptions) ?? 'chose how to score a line';
     case 'choose_territory_option':

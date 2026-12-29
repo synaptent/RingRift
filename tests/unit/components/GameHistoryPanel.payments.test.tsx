@@ -137,3 +137,25 @@ it('distinguishes the selected line cells from the representative in raw room hi
     expect(row).not.toHaveTextContent(/a6|b6|e6/);
   }
 });
+
+it('shows a recorded exact line in room history but never its representative alone', async () => {
+  const positions = [0, 1, 2, 3].map((x) => ({ x, y: 2, z: null }));
+  const formed = { player: 2, length: 4, positions, direction: { x: 1, y: 0 } };
+  const step = { type: 'process_line', to: positions[0] };
+  const [valid, ...incomplete] = await history('square8', [
+    { ...step, formedLines: [formed] },
+    step,
+    { ...step, formedLines: [formed, formed] },
+    { ...step, formedLines: [{ ...formed, player: 1 }] },
+    { ...step, formedLines: [formed], collapsedMarkers: positions.slice(1) },
+    {
+      ...step,
+      formedLines: [{ ...formed, positions: [positions[0], positions[0], ...positions.slice(2)] }],
+    },
+  ]);
+  expect(valid).toHaveAccessibleName(/a6–d6/);
+  for (const row of incomplete) {
+    expect(row).toHaveTextContent(/Line/);
+    expect(row).not.toHaveTextContent(/a6|b6|d6/);
+  }
+});

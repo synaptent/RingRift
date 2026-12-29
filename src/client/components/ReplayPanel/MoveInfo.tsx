@@ -94,8 +94,12 @@ export function MoveInfo({
       ? describeRecordedChoice(recordedMove, notationOptions)
       : null;
   const action = positionlessMoveLabel(move.moveType as MoveType);
-  // A line's representative can be outside the selected segment.
-  const showPath = !choice && !action && move.moveType !== 'choose_line_option';
+  // A representative can identify several lines or lie outside a chosen segment.
+  const showPath =
+    !choice &&
+    !action &&
+    move.moveType !== 'choose_line_option' &&
+    move.moveType !== 'process_line';
   const fromPos = move.move?.from as Position | undefined;
   const toPos = move.move?.to as Position | undefined;
   const target = fromPos && toPos && jumpTarget(move, notationOptions);

@@ -292,7 +292,7 @@ const paymentFields = ZodMoveSchema.pick({
 }).extend({ player: z.number().int().min(1).max(4) });
 
 function roomChoice(type: string, move: GameHistoryMove, boardType?: GameState['boardType']) {
-  if (type === 'choose_line_option') {
+  if (type === 'process_line' || type === 'choose_line_option') {
     // A history list can open without room details. Use the stored move
     // decoder for nested cells and never present the line anchor as a choice.
     const label = formatMoveType(type);

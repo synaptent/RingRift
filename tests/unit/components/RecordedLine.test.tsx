@@ -7,6 +7,13 @@ import type { ReplayMoveRecord } from '../../../src/client/types/replay';
 import { GameReviewDialog } from '../../../src/client/components/GameReviewDialog';
 import { MoveHistory } from '../../../src/client/components/MoveHistory';
 import { enumerateChooseLineOptionsForLine } from '../../../src/shared/engine/aggregates/LineAggregate';
+import { lineRange } from '../../../src/client/utils/lineRewardDisplay';
+import {
+  getValidMoves,
+  processTurn,
+} from '../../../src/shared/engine/orchestration/turnOrchestrator';
+import { toEventLogViewModel } from '../../../src/client/adapters/gameViewModels';
+import { createHistoryEntry } from '../../../src/shared/engine/historyHelpers';
 import { createTestGameState } from '../../utils/fixtures';
 
 jest.mock('../../../src/client/components/BoardView', () => ({ BoardView: () => null }));
@@ -156,5 +163,118 @@ it('does not turn the representative square into a choice if the selection is mi
   for (const row of screen.getAllByRole('button')) {
     expect(row).toHaveTextContent(/line/i);
     expect(row.textContent + row.title).not.toMatch(/\b[a-h][1-8]\b|paid|free/i);
+  }
+});
+
+function crossing() {
+  const game = createTestGameState({
+    boardType: 'square8',
+    numPlayers: 2,
+    currentPhase: 'line_processing',
+    currentPlayer: 1,
+  });
+  for (let i = 0; i < 4; i++) {
+    for (const position of [
+      { x: i, y: 0 },
+      { x: 0, y: i },
+    ]) {
+      game.board.markers.set(position.x + ',' + position.y, {
+        position,
+        player: 1,
+        type: 'regular',
+      });
+    }
+  }
+  const exact = getValidMoves(game).filter((move) => move.type === 'process_line');
+  expect(exact).toHaveLength(2);
+  expect(exact[0].to).toEqual(exact[1].to);
+  return { game, exact };
+}
+
+it('distinguishes exact lines that start on the same marker in the list and event log', () => {
+  const { game, exact } = crossing();
+  render(<MoveHistory moves={exact} boardType="square8" notationOptions={bottom} />);
+  const labels = screen.getAllByRole('button').map((row) => row.textContent);
+  const entries = exact.map((move) => {
+    const after = processTurn(game, move).nextState;
+    const line = move.formedLines?.[0];
+    if (!line) throw new Error('No recorded line');
+    for (const { x, y } of line.positions)
+      expect(after.board.collapsedSpaces.get(x + ',' + y)).toBe(1);
+    const history = [createHistoryEntry(game, after, move)];
+    return toEventLogViewModel(history, [], null, bottom).entries[0].text;
+  });
+  for (const parts of [labels, entries]) {
+    expect(parts).toEqual(
+      expect.arrayContaining([expect.stringContaining('a8–d8'), expect.stringContaining('a8–a5')])
+    );
+  }
+});
+
+it('shows the exact line in review and the matching card without inventing a payment', async () => {
+  const { game, exact } = crossing();
+  const down = exact.find((move) => move.formedLines?.[0].positions.every((pos) => pos.x === 0));
+  if (!down) throw new Error('Missing column');
+  const row: ReplayMoveRecord = {
+    moveNumber: down.moveNumber,
+    turnNumber: 1,
+    player: 1,
+    phase: 'line_processing',
+    moveType: down.type,
+    move: { to: down.to },
+    timestamp: null,
+    thinkTimeMs: 92,
+  };
+  const card = (move: Move) => (
+    <MoveInfo move={row} moveNumber={row.moveNumber} recordedMove={move} notationOptions={bottom} />
+  );
+  const after = processTurn(game, down).nextState;
+  const view = render(card(down));
+  expect(view.container).toHaveTextContent('a8–a5');
+  expect(view.container).not.toHaveTextContent(/cost|paid|ring|free/i);
+  view.rerender(card({ ...down, moveNumber: down.moveNumber + 1 }));
+  expect(view.container).not.toHaveTextContent(/a8|a5/);
+  view.unmount();
+  render(
+    <GameReviewDialog
+      load={async () => ({
+        moves: [down],
+        boardAt: (step) => (step === 1 ? after.board : game.board),
+      })}
+      offline
+      onBack={jest.fn()}
+    />
+  );
+  fireEvent.change(await screen.findByLabelText('Move scrubber'), { target: { value: '1' } });
+  expect(await screen.findByTestId('review-step')).toHaveTextContent('a8–a5');
+});
+
+it('keeps the offered joined-edge cells in an exact line and all eight parts of a full lap', () => {
+  for (const xs of [
+    [6, 7, 0, 1],
+    [0, 1, 2, 3, 4, 5, 6, 7],
+  ]) {
+    const game = createTestGameState({
+      boardType: 'square8',
+      numPlayers: 2,
+      currentPhase: 'line_processing',
+      currentPlayer: 1,
+    });
+    game.board.edges = 'joined';
+    for (const x of xs)
+      game.board.markers.set(x + ',2', { position: { x, y: 2 }, player: 1, type: 'regular' });
+    const choices = getValidMoves(game).filter(
+      (m) => m.type === 'process_line' || m.type === 'choose_line_option'
+    );
+    expect(choices).toHaveLength(xs.length === 4 ? 1 : 9);
+    const descriptions = choices.map((move) => {
+      const positions = move.collapsedMarkers ?? move.formedLines?.[0]?.positions;
+      if (!positions?.length) throw new Error('Missing line geometry');
+      const description = describeRecordedDecision(move, bottom);
+      expect(description).toContain(lineRange(positions, 'square8'));
+      return description;
+    });
+    expect(new Set(descriptions).size).toBe(choices.length);
+    expect(descriptions.some((label) => label?.includes('g6, h6, a6, b6'))).toBe(true);
   }
 });
