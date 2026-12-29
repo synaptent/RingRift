@@ -95,6 +95,55 @@ def test_every_turn_of_random_games_is_played_as_answered(tmp_path, board, seed)
     assert turns > 10
 
 
+BOXED_IN = (  # player 1 can't place or move, and may claim f4 for the top rings of a6
+    "a5:1,a6:11,a7:22,b6:2,c6:12",
+    "a1,a2,a3,a4,b1,b2,c1,c2,c5,c7,e5,e6,e7,f5,f6,f7,g1,g2,g3,g4,g5,g6,g7,g8,h1,h2,h3,h4,h6,h7,h8",
+    "a8,b3,b4,b5,b7,b8,c3,c4,c8,d1,d2,d3,d4,d5,d6,d7,d8,e1,e2,e3,e4,e8,f1,f2,f3,f8,h5",
+)
+
+
+def boxed_in() -> GameState:
+    def key(cell):
+        return f"{ord(cell[0]) - ord('a')},{int(cell[1]) - 1}"
+
+    def place(cell):
+        return dict(zip("xy", map(int, key(cell).split(",")), strict=True))
+
+    full, stacks = start().model_dump(by_alias=True), {}
+    for cell, rings in (part.split(":") for part in BOXED_IN[0].split(",")):
+        rings = [int(r) for r in rings]
+        cap = next((i for i, r in enumerate(reversed(rings)) if r != rings[-1]), len(rings))  # the top ring is last
+        stacks[key(cell)] = {"position": place(cell), "rings": rings, "stackHeight": len(rings), "capHeight": cap,
+                             "controllingPlayer": rings[-1]}
+    full["board"] |= {"stacks": stacks, "collapsedSpaces": {key(c): p for p in (1, 2) for c in BOXED_IN[p].split(",")}}
+    for seat, hand, out in zip(full["players"], (9, 10), (12, 4), strict=True):
+        seat |= {"ringsInHand": hand, "eliminatedRings": out}
+    return GameState.model_validate(full)
+
+
+def test_a_turn_that_is_only_a_claim_is_played_after_the_empty_steps_of_the_host(tmp_path):
+    state, answer = boxed_in(), tmp_path / "answer"
+    after = state
+    for _ in range(12):
+        moves = _moves_for(after)
+        after = GameEngine.apply_move(after, moves[0])
+        if after.current_phase == "ring_placement" or after.game_status != GameStatus.ACTIVE:
+            break
+    who = f"P{after.current_player}" if after.game_status == GameStatus.ACTIVE else f"W{after.winner}"
+    answer.write_text(f"{who} {_board_text(after)} | {_points_text(after)} | claim@f4 ; paycap a6\n")
+    while (moves := _moves_for(state))[0].type in ("no_placement_action", "no_movement_action", "no_line_action"):
+        state = GameEngine.apply_move(state, moves[0])
+    assert state.current_phase == "territory_processing"
+    ai, claimed = player(["cat", str(answer)]), []
+    while state.game_status == GameStatus.ACTIVE and state.current_phase != "ring_placement":
+        move = ai.covered_move(state)
+        assert move is not None
+        claimed.append(move.type)
+        state = GameEngine.apply_move(state, move)
+    assert claimed[0] == "choose_territory_option"
+    assert _board_text(state) == _board_text(after)
+
+
 def test_the_program_gets_the_position_and_its_header(tmp_path):
     seen, state = tmp_path / "seen", start()
     ai = player(["sh", "-c", f"cat > {seen}; exit 3"], header=lambda seed: "head\n")

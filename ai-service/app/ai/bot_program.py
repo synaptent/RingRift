@@ -55,9 +55,15 @@ class BotProgramAI(TurnRaceAI):
         self.command, self.rules, self.cwd, self.header = command, rules, cwd, header
 
     def _needs_whole_turn(self, state: GameState, encoded: fts.RtState) -> bool:
-        """At the start of a turn: also in the movement phase when nothing was placed (the host plays that empty step)."""
-        return state.current_phase == GamePhase.RING_PLACEMENT or (
-            state.current_phase == GamePhase.MOVEMENT and encoded.must_move < 0)
+        """At the start of a turn, also when the host played its empty steps: nothing to place, to move or to line up."""
+        if state.current_phase in (GamePhase.RING_PLACEMENT, GamePhase.MOVEMENT):
+            return state.current_phase == GamePhase.RING_PLACEMENT or encoded.must_move < 0
+        for move in reversed(state.move_history):
+            if move.player != state.current_player or move.type == "no_placement_action":
+                return move.player == state.current_player
+            if move.type not in ("no_movement_action", "no_line_action"):
+                break
+        return False
 
     def _new_plan(self, state: GameState, encoded: fts.RtState) -> list[tuple[tuple, tuple]]:
         options = state.rules_options or {}
