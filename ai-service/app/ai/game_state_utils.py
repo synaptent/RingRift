@@ -16,9 +16,9 @@ from app.models import BoardType, GameState
 from app.rules.core import (
     get_rings_per_player,
     get_territory_victory_minimum,
-    land_target_alone,
     get_territory_victory_threshold,
     get_victory_threshold,
+    land_target_alone,
 )
 from app.rules.multiplier_scoring import points_now, points_target, uses_multiplier_scoring
 

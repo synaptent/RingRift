@@ -15,7 +15,6 @@ from app.models import GamePhase, GameState, GameStatus, Move, MoveType
 
 from .interfaces import Mutator, RulesEngine, Validator
 from .multiplier_scoring import score_move
-from .quiet_turns import count_quiet_turn
 from .mutators.capture import CaptureMutator
 from .mutators.line import LineMutator
 from .mutators.movement import MovementMutator
@@ -23,6 +22,7 @@ from .mutators.placement import PlacementMutator
 from .mutators.recovery import RecoveryMutator
 from .mutators.territory import TerritoryMutator
 from .mutators.turn import TurnMutator
+from .quiet_turns import count_quiet_turn
 from .validators.capture import CaptureValidator
 from .validators.line import LineValidator
 from .validators.movement import MovementValidator
