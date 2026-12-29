@@ -1200,6 +1200,140 @@ it.each(['new position', 'new game', 'disconnected', 'other player', 'finished']
   }
 );
 
+describe('online board turn ownership', () => {
+  const from = { x: 3, y: 4 };
+  const to = { x: 5, y: 4 };
+
+  it.each(['other turn', 'finished game'])('ignores one-click placements during %s', (reason) => {
+    const gameState = createGameState({
+      currentPhase: 'ring_placement',
+      gameStatus: reason === 'finished game' ? 'completed' : 'active',
+    });
+    const deps = createDeps({
+      gameState,
+      isMyTurn: reason !== 'other turn',
+      validMoves: [createMove('place_ring', 1, to)],
+    });
+    const { result } = renderHook(useBackendBoardHandlers, { initialProps: deps });
+    act(() => result.current.handleCellClick(to, gameState.board));
+    expect(deps.submitMove).not.toHaveBeenCalled();
+  });
+
+  it.each([1, 2])('uses only the acting player’s placement on player %i’s stack', (owner) => {
+    const board = createBoardState();
+    board.stacks.set('3,4', {
+      position: from,
+      rings: [owner],
+      controllingPlayer: owner,
+      stackHeight: 1,
+      capHeight: 1,
+    });
+    const place = (player: number) =>
+      createMove('place_ring', player, from, undefined, {
+        placementCount: 1,
+        placedOnStack: true,
+      });
+    const deps = createDeps({
+      gameState: createGameState({ board, currentPhase: 'ring_placement' }),
+      selected: owner === 1 ? from : undefined,
+      validMoves: [place(2)],
+    });
+    const { result, rerender } = renderHook(useBackendBoardHandlers, { initialProps: deps });
+    const tap = () => act(() => result.current.handleCellClick(from, board));
+    tap();
+    expect(deps.submitMove).not.toHaveBeenCalled();
+    rerender({ ...deps, validMoves: [place(2), place(1)] });
+    tap();
+    expect(deps.submitMove).toHaveBeenCalledTimes(1);
+    expect(deps.submitMove).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'place_ring',
+        to: from,
+        placementCount: 1,
+        placedOnStack: true,
+      })
+    );
+  });
+
+  it('does not offer movement from an opponent stack without a placement there', () => {
+    const board = createBoardState();
+    board.stacks.set('3,4', {
+      position: from,
+      rings: [2],
+      controllingPlayer: 2,
+      stackHeight: 1,
+      capHeight: 1,
+    });
+    const deps = createDeps({
+      gameState: createGameState({ board, currentPhase: 'ring_placement' }),
+      validMoves: [createMove('place_ring', 1, to)],
+    });
+    const { result } = renderHook(useBackendBoardHandlers, { initialProps: deps });
+    act(() => result.current.handleCellClick(from, board));
+    expect(deps.setSelected).not.toHaveBeenCalledWith(from);
+    expect(deps.submitMove).not.toHaveBeenCalled();
+    expect(deps.triggerInvalidMove).toHaveBeenCalledWith(from, expect.any(String));
+  });
+
+  it.each(['skip_placement', 'no_placement_action'] as const)(
+    'does not chain another player’s %s into a landing',
+    (type) => {
+      const board = createBoardState([from]);
+      const deps = createDeps({
+        gameState: createGameState({ board, currentPhase: 'ring_placement' }),
+        selected: from,
+        validMoves: [createMove(type, 2, from)],
+      });
+      const { result, rerender } = renderHook(useBackendBoardHandlers, { initialProps: deps });
+      const land = () => act(() => result.current.handleCellClick(to, board));
+      land();
+      expect(deps.submitMove).not.toHaveBeenCalled();
+      rerender({
+        ...deps,
+        validMoves: [createMove('skip_placement', 2, from), createMove(type, 1, from)],
+      });
+      land();
+      expect(deps.submitMove).toHaveBeenCalledWith(
+        expect.objectContaining({ type }),
+        expect.any(Function)
+      );
+    }
+  );
+
+  it.each([
+    ['movement', 'move_stack'],
+    ['capture', 'overtaking_capture'],
+    ['chain_capture', 'continue_capture_segment'],
+    ['territory_processing', 'choose_territory_option'],
+    ['line_processing', 'eliminate_rings_from_stack'],
+    ['territory_processing', 'eliminate_rings_from_stack'],
+  ] as const)('%s ignores another player’s %s', (currentPhase, type) => {
+    const gameState = createGameState({
+      currentPhase,
+      board: createBoardState(type === 'eliminate_rings_from_stack' ? [to] : [from]),
+    });
+    const deps = createDeps({
+      gameState,
+      selected: from,
+      validMoves: [createMove(type, 2, to, from)],
+    });
+    const { result, rerender } = renderHook(useBackendBoardHandlers, { initialProps: deps });
+    const click = () => act(() => result.current.handleCellClick(to, gameState.board));
+    click();
+    expect(deps.submitMove).not.toHaveBeenCalled();
+    expect(deps.submitMoveById).not.toHaveBeenCalled();
+
+    const own = createMove(type, 1, to, from);
+    rerender({ ...deps, validMoves: [own] });
+    click();
+    if (type === 'choose_territory_option' || type === 'eliminate_rings_from_stack') {
+      expect(deps.submitMoveById).toHaveBeenCalledWith(own.id);
+    } else {
+      expect(deps.submitMove).toHaveBeenCalledWith(expect.objectContaining({ type, from, to }));
+    }
+  });
+});
+
 describe('same-turn placement refresh', () => {
   const pos = { x: 3, y: 4 };
   const offer = (...counts: number[]) =>

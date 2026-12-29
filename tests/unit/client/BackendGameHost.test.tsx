@@ -898,6 +898,28 @@ describe('BackendGameHost (React host behaviour)', () => {
       thinkTime: 0,
     }));
 
+  it('ignores a one-option placement until the signed-in player has the turn', () => {
+    const to = { x: 3, y: 4 };
+    const moves = placementOffer(to, 1);
+    setBackendHostState({
+      phase: 'ring_placement',
+      validMoves: moves.map((m) => ({ ...m, player: 2 })),
+    });
+    mockGameState = { ...createGameState('ring_placement'), currentPlayer: 2 };
+    mockCurrentPlayer = mockPlayers[1];
+    const { rerender } = render(<BackendGameHost gameId="game-123" />);
+    const tap = () => fireEvent.click(getSquareCell(to.x, to.y));
+    tap();
+    expect(mockSubmitMove).not.toHaveBeenCalled();
+    setBackendHostState({ phase: 'ring_placement', validMoves: moves });
+    rerender(<BackendGameHost gameId="game-123" />);
+    tap();
+    expect(mockSubmitMove).toHaveBeenCalledTimes(1);
+    expect(mockSubmitMove).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'place_ring', to, placementCount: 1 })
+    );
+  });
+
   it('drops a withdrawn preview before Enter and allows a fresh selection on the same turn', () => {
     const to = { x: 3, y: 4 };
     setBackendHostState({ phase: 'ring_placement', validMoves: placementOffer(to, 1, 2, 3) });
