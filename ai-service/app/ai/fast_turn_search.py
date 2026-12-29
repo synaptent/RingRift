@@ -80,6 +80,7 @@ class RtState(ctypes.Structure):
         ("points", ctypes.c_int32 * 2), ("ring_start", ctypes.c_int32), ("n_rows", ctypes.c_int32),
         ("rows", (ctypes.c_int32 * 6) * _MAX_ROWS),
         ("n_lps", ctypes.c_int32), ("lps", RtLps * 2),
+        *[(name, ctypes.c_int32) for name in ("real_moves", "real_idle", "real_solo", "real_solo_turns", "real_turn")],
     ]
 
 
@@ -117,6 +118,7 @@ _PHASE_CODE = {phase: i for i, phase in enumerate(PHASES)}
 _TYPE_CODE = {kind: i for i, kind in enumerate(TYPES)}
 _TYPE_CODE[MoveType.PROCESS_TERRITORY_REGION] = _TYPE_CODE[MoveType.CHOOSE_TERRITORY_OPTION]
 _OTHER_TYPE = len(TYPES)
+REAL_TURNS = (None, "real", "recovery", "forced", "lost", "lost-by-choice")  # RealMoveCount.turn, as TurnKind in the core
 _CONTEXTS = {"line": 1, "territory": 2, "recovery": 3}
 _RECOVERY_MODES = {"line": 1, "fallback": 2, "stack_strike": 3}
 
@@ -131,7 +133,7 @@ _KEY_CELLS = {board: {key: i for i, key in enumerate(keys)} for board, keys in K
 
 # rulesOptions entries whose effect the core models.
 _KNOWN_OPTIONS = {"swapRuleEnabled", "turnProtocol", "lpsRoundsRequired", "ringsPerPlayer", "scoring", "pointsTarget",
-                  "territoryClaim"}
+                  "territoryClaim", "realMoves"}
 
 
 def _need(condition: object) -> None:
@@ -174,6 +176,7 @@ def encode(state: GameState) -> RtState:
     from app.rules.core import get_state_territory_victory_minimum
     from app.rules.multiplier_scoring import keeps_stack, points_of, points_target, uses_multiplier_scoring
     from app.rules.phase_machine import _NO_BOARD_STATE_CHANGE_MOVES
+    from app.rules.real_moves import counts_real_moves
     from app.rules.turn_history import _TURN_OPENING
     from app.utils.victory_type import STALEMATE_TURN_ACTIONS
 
@@ -305,6 +308,12 @@ def encode(state: GameState) -> RtState:
         out.points[:] = points_of(state)
         turn = state.turn_points
         out.ring_start = turn.rings_at_turn_start if turn else out.eliminated[state.current_player - 1]
+    out.real_moves = counts_real_moves(state)
+    count = state.real_moves
+    if count:
+        _need(set(count.idle) <= {1, 2} and count.solo in (0, 1, 2))
+        out.real_idle, out.real_solo, out.real_solo_turns = sum(count.idle), count.solo, count.solo_turns
+        out.real_turn = REAL_TURNS.index(count.turn)
     out.stack_strike = os.getenv("RINGRIFT_RECOVERY_STACK_STRIKE_V1", "1").lower() in {"1", "true"}
 
     protocol = options.get("turnProtocol")

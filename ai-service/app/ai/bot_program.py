@@ -71,6 +71,8 @@ class BotProgramAI(TurnRaceAI):
         options = state.rules_options or {}
         if not self._needs_whole_turn(state, encoded) or any(options.get(k) != v for k, v in self.rules.items()):
             raise fts.Unsupported
+        if encoded.real_moves:  # the programs look ahead with the last-player rule of games without the option
+            raise fts.Unsupported
         started, seed = time.monotonic(), self.rng.getrandbits(31)
         text = (self.header(seed) if self.header else "") + position_line(state) + "\n"
         answer = self._run(list(self.command(seed)), text)
