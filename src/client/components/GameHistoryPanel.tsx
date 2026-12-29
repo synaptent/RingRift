@@ -28,6 +28,7 @@ import {
   describeRecordedPayment,
   recordedArea,
   recordedLineCells,
+  reviewStepHighlights,
   type PaymentMove,
 } from '../adapters/decisionHistory';
 import { formatVictoryReason } from '../adapters/gameViewModels';
@@ -992,6 +993,10 @@ export function GameHistoryPanel({
   // At step zero no move has been played. MoveHistory reserves undefined
   // for following the most recent move, so the opening uses index -1.
   const activeMoveIndex = isViewingHistory ? currentMoveIndex - 1 : undefined;
+  const decisionHighlights = reviewStepHighlights(
+    replayMoves[activeMoveIndex ?? replayMoves.length - 1],
+    replayGameState?.boardType
+  );
 
   return (
     <div
@@ -1125,6 +1130,7 @@ export function GameHistoryPanel({
                               showMovementGrid={false}
                               showLineOverlays={false}
                               showTerritoryRegionOverlays={false}
+                              {...(decisionHighlights && { decisionHighlights })}
                             />
                           </div>
                           <div className="w-full md:w-56">
