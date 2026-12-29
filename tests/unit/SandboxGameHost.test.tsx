@@ -1224,6 +1224,18 @@ describe('SandboxGameHost', () => {
         expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
       });
 
+      it('leaves a failed save available for a deliberate retry after viewing the board', async () => {
+        const { store, complete } = pendingShare();
+        win();
+        submit();
+        fireEvent.click(screen.getByText('See the board'));
+        await complete({ success: false, message: 'Please retry' });
+        fireEvent.click(screen.getByRole('button', { name: 'See the result' }));
+        expect(screen.getByRole('button', { name: 'Try again', hidden: true })).toBeEnabled();
+        expect(store).toHaveBeenCalledTimes(1);
+        expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+      });
+
       it('retains the saved receipt after a version update', async () => {
         const { store, complete } = pendingShare();
         const view = win();
