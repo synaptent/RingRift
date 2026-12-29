@@ -1,6 +1,11 @@
 import { useState, useCallback, useMemo, useRef, useEffect } from 'react';
 import type { Position, BoardType } from '../../shared/types/game';
-import { positionToString, positionsEqual } from '../../shared/types/game';
+import {
+  BOARD_CONFIGS,
+  isSquareBoard,
+  positionToString,
+  positionsEqual,
+} from '../../shared/types/game';
 
 export interface KeyboardNavigationOptions {
   /** Board type for navigation geometry */
@@ -46,8 +51,8 @@ export interface KeyboardNavigationState {
 function getAllPositions(boardType: BoardType, size: number): Position[] {
   const positions: Position[] = [];
 
-  if (boardType === 'square8' || boardType === 'square19') {
-    const dim = boardType === 'square8' ? 8 : 19;
+  if (isSquareBoard(boardType)) {
+    const dim = BOARD_CONFIGS[boardType].size;
     for (let y = 0; y < dim; y++) {
       for (let x = 0; x < dim; x++) {
         positions.push({ x, y });
@@ -78,8 +83,8 @@ function findNeighbor(
   boardType: BoardType,
   size: number
 ): Position | null {
-  if (boardType === 'square8' || boardType === 'square19') {
-    const dim = boardType === 'square8' ? 8 : 19;
+  if (isSquareBoard(boardType)) {
+    const dim = BOARD_CONFIGS[boardType].size;
     const newX = current.x + dx;
     const newY = current.y + dy;
 

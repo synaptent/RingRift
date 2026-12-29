@@ -1,4 +1,4 @@
-import type { GameResult, GameState } from '../../../shared/types/game';
+import { isSquareBoard, type GameResult, type GameState } from '../../../shared/types/game';
 import { usesLandTarget } from '../../../shared/engine/core';
 import { countsRealMoves } from '../../../shared/engine/realMoves';
 import type { PositionEvaluationPayload } from '../../../shared/types/websocket';
@@ -68,7 +68,7 @@ export function BackendGameTools({
           boardType={boardType}
           currentMoveIndex={moveHistory.length - 1}
           notationOptions={{
-            squareRankFromBottom: boardType === 'square8' || boardType === 'square19',
+            squareRankFromBottom: isSquareBoard(boardType),
           }}
         />
         <GameEventLog viewModel={eventLog} />

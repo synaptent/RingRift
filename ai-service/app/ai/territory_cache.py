@@ -72,7 +72,7 @@ class BoardGeometryCache:
                         positions.append(f"{x},{y},{z}")
         else:
             # Square board
-            board_size = 8 if self.board_type == "square8" else 19
+            board_size = {"square8": 8, "square10": 10}.get(self.board_type, 19)
             for y in range(board_size):
                 for x in range(board_size):
                     positions.append(f"{x},{y}")
@@ -84,7 +84,7 @@ class BoardGeometryCache:
         # Build neighbor arrays for territory adjacency.
         # Canonical rules (and TS BOARD_CONFIGS) use:
         # - hexagonal/hex8: 6-direction hex adjacency in cube coords (x,y,z)
-        # - square8/square19: von Neumann (4-direction) adjacency
+        # - square8/square10/square19: von Neumann (4-direction) adjacency
         if self.board_type in ("hexagonal", "hex8"):
             # 6 hex directions in cube coordinates, mirroring TS getNeighbors
             directions_3d = [

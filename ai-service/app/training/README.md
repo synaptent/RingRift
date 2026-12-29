@@ -588,13 +588,22 @@ model_id, version = store.register(
     elo=1650,
 )
 
-# Get production model
+# Read this registered copy as a checkpoint dictionary, on CPU by default
+checkpoint = store.load_model(model_id, version)
+
+# Look up production metadata separately
 model = store.get_production("square8_2p")
 
 # Promote through stages
 store.promote(model_id, "staging")
 store.promote(model_id, "production")
 ```
+
+Omitting `version` reads the latest registration at any stage. To read a
+production checkpoint, pass both `model.model_id` and `model.version` after
+checking that `model` exists. The store checks the registered file digest and
+uses PyTorch's weights-only reader. A missing, changed, unreadable or unsupported
+checkpoint returns `None`. Construct the matching inference network separately.
 
 ### Checkpoint Management
 

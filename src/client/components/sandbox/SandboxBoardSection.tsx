@@ -5,7 +5,12 @@ import type { BoardClaim, BoardDeparture } from '../../utils/boardPlayback';
 import type { PathStep } from '../board/geometry';
 import type { StackDrag } from '../board/useStackDrag';
 import type { RingToLeave } from '../../hooks/useRingToLeave';
-import type { Move, BoardState, Position } from '../../../shared/types/game';
+import {
+  isSquareBoard,
+  type Move,
+  type BoardState,
+  type Position,
+} from '../../../shared/types/game';
 import type {
   BoardViewModel,
   BoardDecisionHighlightsViewModel,
@@ -82,7 +87,7 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
   onReplayAnimationComplete,
   onShowBoardControls,
 }) => {
-  const square = boardState.type === 'square8' || boardState.type === 'square19';
+  const square = isSquareBoard(boardState.type);
   const mode = isViewingHistory ? 'history' : isInReplayMode ? 'replay' : 'live';
   const live = mode === 'live';
   const animation = live ? pendingAnimation : isViewingHistory ? null : replayAnimation;

@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 import torch
 
-from app.models import BoardType, GameStatus
+from app.models import AI_BOARDS, BoardType, GameStatus
 from scripts import (
     evaluate_nn_models as evaluation,
     gmo_post_training_eval as post,
@@ -58,7 +58,7 @@ def test_no_report_for_invalid_counts(monkeypatch, count):
     create.assert_not_called()
 
 
-@pytest.mark.parametrize("board", list(BoardType))
+@pytest.mark.parametrize("board", AI_BOARDS)
 def test_cli_uses_the_requested_board(monkeypatch, board):
     monkeypatch.setattr(sys, "argv", ["eval", "--model", "random", "--board-type", board.value])
     run = Mock(return_value=[object()])
@@ -69,7 +69,7 @@ def test_cli_uses_the_requested_board(monkeypatch, board):
     assert run.call_args.kwargs["board_type"] == board
 
 
-@pytest.mark.parametrize("extra", [["--board-type", "unknown"], ["--games", "0"], []])
+@pytest.mark.parametrize("extra", [["--board-type", "unknown"], ["--board-type", "square10"], ["--games", "0"], []])
 def test_failed_cli_never_replaces_a_good_report(monkeypatch, tmp_path, extra):
     output = tmp_path / "last-good.json"
     output.write_text("prior")

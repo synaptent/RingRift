@@ -1,5 +1,5 @@
 import type { GameState, BoardType, Position } from '../types/game';
-import { BOARD_CONFIGS, positionToString } from '../types/game';
+import { BOARD_CONFIGS, isSquareBoard, positionToString } from '../types/game';
 import type { PerTurnState, TurnLogicDelegates } from './turnLogic';
 import { countRingsOnBoardForPlayer } from './core';
 import { validatePlacementOnBoard } from './validators/PlacementValidator';
@@ -97,7 +97,7 @@ export function hasAnyPlacementForPlayer(state: GameState, player: number): bool
     return false;
   };
 
-  if (board.type === 'square8' || board.type === 'square19') {
+  if (isSquareBoard(board.type)) {
     const size = board.size;
     for (let y = 0; y < size; y += 1) {
       for (let x = 0; x < size; x += 1) {

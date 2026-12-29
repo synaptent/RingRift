@@ -69,6 +69,19 @@ describe('useSandboxEvaluation', () => {
     });
   });
 
+  it('says that the 10x10 board has no estimate, and sends nothing', async () => {
+    const state = { boardType: 'square10', moveHistory: [{ type: 'place_ring' }] };
+    const engine = createMockEngine({ getGameState: jest.fn().mockReturnValue(state) });
+    const { result } = renderHook(() =>
+      useSandboxEvaluation({ engine, developerToolsEnabled: true })
+    );
+    await act(flushMicrotasks);
+    await act(() => result.current.requestEvaluation());
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(result.current.evaluationError).toMatch(/no estimate for this board/);
+    expect(result.current.isEvaluating).toBe(false);
+  });
+
   describe('requestEvaluation', () => {
     it('does nothing when engine is null', async () => {
       const { result } = renderHook(() =>

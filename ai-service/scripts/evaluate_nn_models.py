@@ -37,7 +37,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from app.game_engine import GameEngine
-from app.models import AIConfig, BoardType, GameStatus
+from app.models import AI_BOARDS, AIConfig, BoardType, GameStatus
 from app.rules.core import host_move_cap
 from app.training.train_gmo_selfplay import create_initial_state
 
@@ -423,7 +423,7 @@ def main():
     )
     parser.add_argument(
         "--board-type", type=str, default="square8",
-        choices=[board.value for board in BoardType],
+        choices=[board.value for board in AI_BOARDS],
         help="Board type (GMO and EBMO encoders require square8)"
     )
     parser.add_argument(

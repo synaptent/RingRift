@@ -280,6 +280,11 @@ class ReplayBatchQueriesMixin:
         if not game_ids:
             return {}
 
+        # A closed snapshot is never migrated. Pre-v10 and inline-only
+        # snapshots have no policy column, just like a game with no targets.
+        if self._read_only_snapshot and "move_probs" not in (self._game_moves_columns or set()):
+            return {}
+
         unique_ids = list(dict.fromkeys(game_ids))
         results: dict[str, dict[int, dict[str, float]]] = {}
         with self._get_conn() as conn:

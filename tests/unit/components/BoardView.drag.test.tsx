@@ -95,6 +95,14 @@ function Host({
 }
 
 describe('BoardView: dragging a stack', () => {
+  // A slow render between pointerup and its click must not age the gesture.
+  const releasedAt = 1_000;
+  const holdReleaseClock = () => jest.spyOn(Date, 'now').mockReturnValue(releasedAt);
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   beforeEach(() => {
     presses.length = 0;
     onMiss.mockClear();
@@ -129,6 +137,7 @@ describe('BoardView: dragging a stack', () => {
   });
 
   it('puts the stack back when it is let go on its own space or off the board', () => {
+    holdReleaseClock();
     render(<Host picked={MINE} />);
     drag(MINE, MINE);
     fireEvent.click(space(MINE));
@@ -136,6 +145,98 @@ describe('BoardView: dragging a stack', () => {
     expect(presses).toEqual([]);
     expect(onMiss).not.toHaveBeenCalled();
     expect(screen.queryByTestId('dragged-stack')).toBeNull();
+  });
+
+  it.each<[BoardType, Position]>([
+    ['square8', MINE],
+    ['hex8', at(1, 1, -2)],
+  ])('does not count a returned stack as a second placement click on %s', (type, from) => {
+    const clock = holdReleaseClock();
+    const place = jest.fn();
+    render(<Host board={boardWith([[from, [1]]], type)} onCellDoubleClick={place} />);
+    fireEvent.click(space(from), { detail: 1 });
+
+    // The second press moved the stack out and back. The browser can still
+    // send a separate dblclick after the release click on the same button.
+    drag(from, from);
+    fireEvent.click(space(from), { detail: 2 });
+    fireEvent.doubleClick(space(from), { detail: 2 });
+    expect(presses).toEqual([from]);
+    expect(place).not.toHaveBeenCalled();
+
+    clock.mockReturnValue(releasedAt + 60);
+    fireEvent.doubleClick(space(from), { detail: 2 });
+    expect(place).toHaveBeenCalledWith(from);
+  });
+
+  it('accepts a deliberate double click after a fresh press', () => {
+    holdReleaseClock();
+    const place = jest.fn();
+    render(<Host picked={MINE} onCellDoubleClick={place} />);
+    drag(MINE, MINE);
+    for (const detail of [1, 2]) {
+      pointer('pointerdown', space(MINE), 0);
+      pointer('pointerup', space(MINE), 0);
+      fireEvent.click(space(MINE), { detail });
+    }
+    fireEvent.doubleClick(space(MINE), { detail: 2 });
+    expect(presses).toEqual([MINE, MINE]);
+    expect(place).toHaveBeenCalledTimes(1);
+    expect(place).toHaveBeenCalledWith(MINE);
+  });
+
+  it.each(['before pickup', 'while dragging'])('cancels on window blur %s', (when) => {
+    holdReleaseClock();
+    render(<Host picked={MINE} />);
+    pointer('pointerdown', space(MINE), 0);
+    if (when === 'while dragging') pointer('pointermove', window, 40);
+    fireEvent.blur(window);
+    expect(screen.queryByTestId('dragged-stack')).toBeNull();
+
+    fireEvent.focus(window);
+    pointer('pointermove', window, 70);
+    under = space(LANDING);
+    pointer('pointerup', window, 80);
+    fireEvent.click(space(MINE));
+    expect(presses).toEqual([]);
+    expect(onMiss).not.toHaveBeenCalled();
+
+    drag(MINE, LANDING);
+    expect(presses).toEqual([LANDING]);
+  });
+
+  it.each(['before pickup', 'while dragging'])(
+    'cancels a touch drag on a second finger %s',
+    (when) => {
+      holdReleaseClock();
+      const finger = { pointerType: 'touch', pointerId: 4 };
+      const other = { pointerType: 'touch', pointerId: 5, isPrimary: false };
+      render(<Host picked={MINE} />);
+      pointer('pointerdown', space(MINE), 0, finger);
+      if (when === 'while dragging') pointer('pointermove', window, 40, finger);
+      pointer('pointerdown', space(THEIRS), 80, other);
+      pointer('pointerup', space(THEIRS), 80, other);
+      pointer('pointermove', window, 70, finger);
+      under = space(LANDING);
+      pointer('pointerup', space(MINE), 80, finger);
+      fireEvent.click(space(MINE));
+      expect(presses).toEqual([]);
+      expect(onMiss).not.toHaveBeenCalled();
+
+      drag(MINE, LANDING, { pointerType: 'touch', pointerId: 6 });
+      expect(presses).toEqual([LANDING]);
+    }
+  );
+  it('allows a new click after the 60 ms release guard expires', () => {
+    const clock = holdReleaseClock();
+    render(<Host picked={MINE} />);
+    drag(MINE, MINE);
+    clock.mockReturnValue(releasedAt + 59);
+    fireEvent.click(space(MINE));
+    expect(presses).toEqual([]);
+    clock.mockReturnValue(releasedAt + 60);
+    fireEvent.click(space(MINE));
+    expect(presses).toEqual([MINE]);
   });
 
   it('leaves the other player’s stacks alone', () => {
@@ -195,6 +296,7 @@ describe('BoardView: dragging a stack', () => {
   });
 
   it('does not treat the release click of a cancelled drag as a ring placement', () => {
+    holdReleaseClock();
     render(<Host picked={MINE} />);
     pointer('pointerdown', space(MINE), 0);
     pointer('pointermove', window, 40);
@@ -203,6 +305,59 @@ describe('BoardView: dragging a stack', () => {
     pointer('pointerup', window, 0);
     fireEvent.click(space(MINE));
     expect(presses).toEqual([]);
+  });
+
+  it.each(['mouse', 'touch', 'pen'])(
+    'accepts a new %s press on an empty landing immediately after a cancelled drag',
+    (pointerType) => {
+      const clock = holdReleaseClock();
+      const first = { pointerType, pointerId: 4 };
+      render(<Host picked={MINE} />);
+      pointer('pointerdown', space(MINE), 0, first);
+      pointer('pointermove', window, 40, first);
+      fireEvent.keyDown(window, { key: 'Escape' });
+      pointer('pointerup', space(MINE), 0, first);
+      fireEvent.click(space(MINE));
+      expect(presses).toEqual([]);
+
+      // Touch identifiers can change between taps. A mouse reuses its ID.
+      const next = { pointerType, pointerId: pointerType === 'touch' ? 5 : 4 };
+      clock.mockReturnValue(releasedAt + 12);
+      pointer('pointerdown', space(LANDING), 80, next);
+      clock.mockReturnValue(releasedAt + 48);
+      pointer('pointerup', space(LANDING), 80, next);
+      fireEvent.click(space(LANDING), { detail: 1 });
+      expect(presses).toEqual([LANDING]);
+    }
+  );
+
+  it('picks a different stack immediately after dropping the first back on its space', () => {
+    holdReleaseClock();
+    render(<Host picked={MINE} />);
+    drag(MINE, MINE);
+    pointer('pointerdown', space(MINE_TOO), 0);
+    pointer('pointerup', space(MINE_TOO), 0);
+    fireEvent.click(space(MINE_TOO), { detail: 1 });
+    expect(presses).toEqual([MINE_TOO]);
+  });
+
+  it('does not mistake another finger for a fresh primary press', () => {
+    holdReleaseClock();
+    render(<Host picked={MINE} />);
+    drag(MINE, MINE);
+    pointer('pointerdown', space(LANDING), 80, { isPrimary: false, pointerId: 2 });
+    fireEvent.click(space(MINE));
+    expect(presses).toEqual([]);
+  });
+
+  it('blocks the release click of each of two quick drags', () => {
+    holdReleaseClock();
+    render(<Host picked={MINE} />);
+    drag(MINE, MINE);
+    fireEvent.click(space(MINE));
+    drag(MINE, LANDING);
+    fireEvent.click(space(LANDING));
+    expect(presses).toEqual([LANDING]);
   });
 
   it('allows a new press on an empty cell after a missed pointer release', () => {
@@ -217,6 +372,7 @@ describe('BoardView: dragging a stack', () => {
   });
 
   it('blocks the native touch click if control is lost before release', () => {
+    holdReleaseClock();
     const touch = { pointerType: 'touch' };
     const { rerender } = render(<Host picked={MINE} />);
     pointer('pointerdown', space(MINE), 0, touch);

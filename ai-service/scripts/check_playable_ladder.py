@@ -17,7 +17,7 @@ with redirect_stdout(sys.stderr):
     from app.main import _move_capacity, app
 from app.ai.mcts_tree import _move_key
 from app.game_engine import GameEngine
-from app.models import BoardType, Move
+from app.models import AI_BOARDS, BoardType, Move
 from app.rules.core import hash_game_state
 from app.training.initial_state import create_initial_state
 
@@ -103,7 +103,7 @@ def main():
     client = TestClient(app)
     rows = client.get("/internal/ladder/health").json()["tiers"]
     keys = {(row["board_type"], row["num_players"], row["difficulty"]) for row in rows}
-    expected = {(bt.value, n, d) for bt in BoardType for n in (2, 3, 4) for d in range(1, 11)}
+    expected = {(bt.value, n, d) for bt in AI_BOARDS for n in (2, 3, 4) for d in range(1, 11)}
     if keys != expected or len(rows) != 120:
         raise SystemExit("Missing or duplicate public tier")
     selections = {}

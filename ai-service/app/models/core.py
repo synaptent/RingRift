@@ -17,12 +17,25 @@ from app.rules.lps_counts import LpsCount
 class BoardType(str, Enum):
     """Board type enumeration"""
     SQUARE8 = "square8"
+    SQUARE10 = "square10"  # Rules only, a tested option: see AI_BOARDS
     SQUARE19 = "square19"
     HEX8 = "hex8"  # Radius-4 hexagonal board (61 cells) - parallel to square8
     HEXAGONAL = "hexagonal"
     # Aliases for the full 25x25 hexagonal board
     FULL_HEX = "hexagonal"
     FULL_HEXAGONAL = "hexagonal"
+
+
+#: Boards with computer players, networks and training. The others have the rules alone.
+AI_BOARDS = tuple(board for board in BoardType if board is not BoardType.SQUARE10)
+
+
+def require_ai_board(board_type: BoardType | str) -> None:
+    """Refuse a board that has the rules alone, instead of treating it as another board."""
+    if board_type == BoardType.SQUARE10:
+        raise ValueError(
+            "The 10x10 board (square10) has the rules only: no computer player, network or training knows it"
+        )
 
 
 class GamePhase(str, Enum):
@@ -685,6 +698,17 @@ def _check_wire_stacks(state: GameState) -> GameState:
 WireGameState = Annotated[GameState, AfterValidator(_check_wire_stacks)]
 
 
+def _check_ai_board(state: GameState) -> GameState:
+    require_ai_board(state.board.type)
+    require_ai_board(state.board_type)
+    return state
+
+
+#: A state for a computer player, without and with the check of its stacks.
+UncheckedAIGameState = Annotated[GameState, AfterValidator(_check_ai_board)]
+AIGameState = Annotated[WireGameState, AfterValidator(_check_ai_board)]
+
+
 class AIConfig(BaseModel):
     """AI configuration.
 
@@ -1171,7 +1195,7 @@ class LineRewardChoiceRequest(BaseModel):
     """
     model_config = ConfigDict(populate_by_name=True)
 
-    game_state: Optional[WireGameState] = Field(None, alias="gameState")
+    game_state: Optional[AIGameState] = Field(None, alias="gameState")
     player_number: int = Field(alias="playerNumber")
     difficulty: int = Field(ge=1, le=10, default=5)
     ai_type: Optional[AIType] = Field(None, alias="aiType")
@@ -1208,7 +1232,7 @@ class RingEliminationChoiceRequest(BaseModel):
     """
     model_config = ConfigDict(populate_by_name=True)
 
-    game_state: Optional[WireGameState] = Field(None, alias="gameState")
+    game_state: Optional[AIGameState] = Field(None, alias="gameState")
     player_number: int = Field(alias="playerNumber")
     difficulty: int = Field(ge=1, le=10, default=5)
     ai_type: Optional[AIType] = Field(None, alias="aiType")
@@ -1254,7 +1278,7 @@ class RegionOrderChoiceRequest(BaseModel):
     """Request model for AI-backed region order choices."""
     model_config = ConfigDict(populate_by_name=True)
 
-    game_state: Optional[WireGameState] = Field(None, alias="gameState")
+    game_state: Optional[AIGameState] = Field(None, alias="gameState")
     player_number: int = Field(alias="playerNumber")
     difficulty: int = Field(ge=1, le=10, default=5)
     ai_type: Optional[AIType] = Field(None, alias="aiType")
@@ -1291,7 +1315,7 @@ class LineOrderChoiceRequest(BaseModel):
     """
     model_config = ConfigDict(populate_by_name=True)
 
-    game_state: Optional[WireGameState] = Field(None, alias="gameState")
+    game_state: Optional[AIGameState] = Field(None, alias="gameState")
     player_number: int = Field(alias="playerNumber")
     difficulty: int = Field(ge=1, le=10, default=5)
     ai_type: Optional[AIType] = Field(None, alias="aiType")
@@ -1324,7 +1348,7 @@ class CaptureDirectionChoiceRequest(BaseModel):
     """Request model for AI-backed capture direction choices."""
     model_config = ConfigDict(populate_by_name=True)
 
-    game_state: Optional[WireGameState] = Field(None, alias="gameState")
+    game_state: Optional[AIGameState] = Field(None, alias="gameState")
     player_number: int = Field(alias="playerNumber")
     difficulty: int = Field(ge=1, le=10, default=5)
     ai_type: Optional[AIType] = Field(None, alias="aiType")

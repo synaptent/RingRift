@@ -23,6 +23,7 @@
 
 import { apiPath } from '../utils/apiBase';
 import { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
+import { isPracticeOnlyBoard } from '../../shared/engine/standardRules';
 import type { PositionEvaluationPayload } from '../../shared/types/websocket';
 import type { ClientSandboxEngine } from '../sandbox/ClientSandboxEngine';
 import { getSandboxAIServiceAvailable } from '../utils/aiServiceAvailability';
@@ -137,6 +138,13 @@ export function useSandboxEvaluation(options: SandboxEvaluationOptions): Sandbox
 
     // Skip evaluation in production without AI service configured
     if (!getSandboxAIServiceAvailable()) {
+      return;
+    }
+
+    if (isPracticeOnlyBoard(currentState.boardType)) {
+      setEvaluationError(
+        'There is no estimate for this board. The computer service does not know it.'
+      );
       return;
     }
 

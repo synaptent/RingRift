@@ -295,6 +295,14 @@ export type MoveInput = z.infer<typeof MoveSchema>;
  */
 export const UNAVAILABLE_AI_TYPES: ReadonlySet<AITacticType> = new Set(['policy_only', 'ig_gmo']);
 
+/** The database has no other boards, so no other board can be played online. */
+const OnlineBoardTypeSchema = z.enum(['square8', 'square19', 'hex8', 'hexagonal'], {
+  error: ({ input }) =>
+    input === 'square10'
+      ? 'The 10x10 board can only be played on the practice board'
+      : 'Choose one of the boards for online games',
+});
+
 // Game creation validation
 // NOTE: The shape of this schema is intentionally kept in sync with
 // the shared CreateGameRequest/AiOpponentsConfig types in
@@ -302,7 +310,7 @@ export const UNAVAILABLE_AI_TYPES: ReadonlySet<AITacticType> = new Set(['policy_
 // types as well so the client, server, and validation layer share
 // a single mental model of the create-game payload.
 const createGameFields = z.object({
-  boardType: z.enum(['square8', 'square19', 'hex8', 'hexagonal']),
+  boardType: OnlineBoardTypeSchema,
   timeControl: z.object({
     type: z.enum(['blitz', 'rapid', 'classical']),
     initialTime: z.number().min(60).max(7200), // 1 minute to 2 hours
@@ -600,7 +608,7 @@ export const ChatMessageSchema = z.object({
 
 // Matchmaking preferences validation
 export const MatchmakingPreferencesSchema = z.object({
-  boardType: z.enum(['square8', 'square19', 'hex8', 'hexagonal']),
+  boardType: OnlineBoardTypeSchema,
   timeControl: z
     .object({
       min: z.number().min(60).max(7200),
@@ -628,7 +636,7 @@ export const CreateTournamentSchema = z
       .min(3, 'Tournament name must be at least 3 characters')
       .max(100, 'Tournament name must be at most 100 characters'),
     format: z.enum(['single_elimination', 'double_elimination', 'round_robin', 'swiss']),
-    boardType: z.enum(['square8', 'square19', 'hex8', 'hexagonal']),
+    boardType: OnlineBoardTypeSchema,
     maxParticipants: z.number().int().min(4).max(256),
     timeControl: z.object({
       initialTime: z.number().min(60).max(7200),

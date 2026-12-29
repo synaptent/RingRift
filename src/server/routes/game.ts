@@ -33,6 +33,7 @@ import {
   deserializeGameState,
   type SerializedGameState,
 } from '../../shared/engine/contracts/serialization';
+import { isPracticeOnlyBoard } from '../../shared/engine/standardRules';
 import type { WebSocketServer } from '../websocket/server';
 import { assertUserCanViewGame } from './game/accessControl';
 import type { GameRouteContext } from './game/routeContext';
@@ -310,6 +311,9 @@ sandboxHelperRoutes.post(
     } catch {
       throw createError('Invalid serialized sandbox state', 400, 'INVALID_REQUEST');
     }
+    if (isPracticeOnlyBoard(gameState.boardType)) {
+      throw createError('The computer service does not know this board', 400, 'INVALID_REQUEST');
+    }
     const aiClient = getAIServiceClient();
     try {
       const response = await aiClient.evaluatePositionMulti(gameState);
@@ -432,6 +436,9 @@ sandboxHelperRoutes.post(
       gameState = deserializeGameState(body.state);
     } catch {
       throw createError('Invalid serialized sandbox state', 400, 'INVALID_REQUEST');
+    }
+    if (isPracticeOnlyBoard(gameState.boardType)) {
+      throw createError('The computer service does not play this board', 400, 'INVALID_REQUEST');
     }
     const playerNumber = body.playerNumber ?? gameState.currentPlayer;
     if (
