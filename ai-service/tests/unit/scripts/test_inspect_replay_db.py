@@ -104,7 +104,7 @@ def test_future_schema_still_refused(replay, inspect):
     with closing(sqlite3.connect(replay)) as conn, conn:
         conn.execute("UPDATE schema_metadata SET value = ? WHERE key='schema_version'", (SCHEMA_VERSION + 1,))
     before = replay.read_bytes()
-    with pytest.raises(ValueError, match="newer than"):
+    with pytest.raises(SystemExit, match="newer than"):
         inspect(replay)
     assert replay.read_bytes() == before
 
@@ -119,3 +119,28 @@ def test_inspection_closes_the_reader_even_on_failure(replay):
     with pytest.raises(sqlite3.ProgrammingError, match="closed"):
         conn.execute("SELECT 1")
     db.close()
+
+
+def test_empty_input_is_refused_without_initializing(tmp_path, inspect):
+    path = tmp_path / "experimental_empty.db"
+    path.touch()
+    with pytest.raises(SystemExit, match="empty database"):
+        inspect(path)
+    assert path.read_bytes() == b""
+
+
+@pytest.mark.parametrize("output", [(), ("--json",)])
+def test_unsupported_stats_keys_fail_before_output(tmp_path, inspect, capsys, output):
+    path = tmp_path / "legacy_missing_board.db"
+    with closing(sqlite3.connect(path)) as conn:
+        conn.executescript("""
+            CREATE TABLE games (game_id TEXT, created_at TEXT, board_type TEXT,
+                game_status TEXT, termination_reason TEXT);
+            CREATE TABLE game_moves (game_id TEXT);
+            INSERT INTO games VALUES ('old', '1', 'square8', 'active', NULL);
+            INSERT INTO games VALUES ('missing', '2', NULL, 'active', NULL);
+        """)
+    with pytest.raises(SystemExit, match="games_by_board_type"):
+        inspect(path, "--stats", *output)
+    assert capsys.readouterr().out == ""
+    assert json.loads(inspect(path, "--json"))["total_listed"] == 2

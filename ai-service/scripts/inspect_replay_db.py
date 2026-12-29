@@ -114,8 +114,16 @@ def _print_games_table(games: list[dict[str, Any]]) -> None:
 
 
 def main() -> None:
+    try:
+        _inspect()
+    except (sqlite3.Error, ValueError) as exc:
+        raise SystemExit(f"Cannot inspect replay database. {exc}") from exc
+
+
+def _inspect() -> None:
     parser = argparse.ArgumentParser(
-        description="Inspect a GameReplayDB SQLite database (games.db or selfplay.db).",
+        description="Inspect a GameReplayDB SQLite database without migrating it.",
+        epilog="Large inspections can delay writers or WAL checkpoints. Keep --limit small on a busy database.",
     )
     parser.add_argument(
         "--db",
@@ -211,6 +219,10 @@ def main() -> None:
 
     with GameReplayDB(db_path, read_only=True) as db:
         stats = db.get_stats() if args.stats else None
+        if stats is not None:
+            for group in ("games_by_board_type", "games_by_status", "games_by_termination"):
+                if any(not isinstance(key, str) for key in stats[group]):
+                    raise ValueError(f"Missing or invalid category in {group}")
         games = db.query_games(**filters)
 
         structure_by_game: dict[str, str] = {}
