@@ -123,6 +123,7 @@ import {
 import { useSandboxDiagnostics } from '../hooks/useSandboxDiagnostics';
 import { useBoardOverlays } from '../hooks/useBoardViewProps';
 import { useSandboxLaunch } from '../hooks/useSandboxLaunch';
+import { usePositionCheck } from '../hooks/usePositionCheck';
 import { checkOpponents } from '../utils/aiOpponent';
 import { chainPathOf } from '../utils/chainPath';
 import { sandboxReplayOpponents, sandboxReplayPlayer } from '../sandbox/sandboxReplayPlayers';
@@ -566,6 +567,7 @@ export const SandboxGameHost: React.FC = () => {
 
   const { launch, launchStage, startingPreset, setStartingPreset, setup } = useSandboxLaunch();
 
+  const checkLoad = usePositionCheck(sandboxEngine, sandboxGameState, launch.cancel);
   const pendingFork = useRef<{ position: GameState; signal: AbortSignal } | null>(null);
   const checkScenario = useCallback(
     (
@@ -588,16 +590,17 @@ export const SandboxGameHost: React.FC = () => {
         const levels = scenarioSeats(count, playback, keepSeats).flatMap((kind, i) =>
           kind === 'ai' ? [config.aiDifficulties[i] ?? 4] : []
         );
-        // Only an admitted fork owns cancellation. An older reply must not
-        // release a new check started after the player moved on.
-        if (fork) pendingFork.current = { position: fork, signal };
+        if (!fork) return checkLoad(board, count, levels, signal);
+        // Forks follow the replay cursor. A late answer must not
+        // release a newer check started after the player moved on.
+        pendingFork.current = { position: fork, signal };
         try {
           return await checkOpponents(board, count, levels, false, signal);
         } finally {
           if (pendingFork.current?.signal === signal) pendingFork.current = null;
         }
       }),
-    [launch, scenarioSeats, config.aiDifficulties]
+    [launch, scenarioSeats, config.aiDifficulties, checkLoad]
   );
 
   // Callback to initialize sandbox engine with a scenario
@@ -739,10 +742,7 @@ export const SandboxGameHost: React.FC = () => {
   // SCENARIO HANDLERS - wrap hook handlers with self-play specific logic
   // ═══════════════════════════════════════════════════════════════════════════
 
-  /**
-   * Load a scenario from the scenario picker.
-   * Wraps the hook handler to add self-play replay logic.
-   */
+  // Load the selected position or replay the selected recording.
   const handleLoadScenario = useCallback(
     async (scenario: LoadableScenario) => {
       try {
