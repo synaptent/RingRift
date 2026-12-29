@@ -1,6 +1,9 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
+import type { GameResult } from '../../../src/shared/types/game';
+import { createTestGameState, createTestMove } from '../../utils/fixtures';
+import { BackendGameTools } from '../../../src/client/components/backend/BackendGameTools';
 import { GameHistoryPanel } from '../../../src/client/components/GameHistoryPanel';
 import type {
   GameHistoryResponse,
@@ -1494,6 +1497,139 @@ describe('GameHistoryPanel', () => {
           expect(mockGetGameDetails).toHaveBeenCalledTimes(2);
         }
       );
+      describe('rejoining the same finished room', () => {
+        const room = () =>
+          createTestGameState({
+            id: 'game-1',
+            gameStatus: 'completed',
+            winner: 1,
+            moveHistory: [
+              { ...createTestMove(1, { id: 'same', to: { x: 3, y: 3 } }), type: 'place_ring' },
+            ],
+          });
+        const ending: GameResult = {
+          winner: 1,
+          reason: 'resignation',
+          finalScore: {
+            ringsEliminated: { 1: 0, 2: 0 },
+            territorySpaces: { 1: 0, 2: 0 },
+            ringsRemaining: { 1: 18, 2: 18 },
+          },
+        };
+        const panel = (
+          game: ReturnType<typeof room>,
+          result: GameResult | null = game.winner === undefined ? ending : null
+        ) => (
+          <BackendGameTools
+            open
+            onToggle={jest.fn()}
+            gameId={game.id}
+            gameState={game}
+            victoryState={result}
+            ringGoal={18}
+            pointsGoal={undefined}
+            territoryGoal={33}
+            boardOptions={[]}
+            eventLog={{ entries: [], hasContent: false }}
+            showTechnicalNotes={false}
+            onToggleTechnicalNotes={jest.fn()}
+            evaluationHistory={null}
+          />
+        );
+        async function showHistory(game: ReturnType<typeof room>) {
+          mockGetGameHistory.mockResolvedValueOnce(timeline());
+          const view = render(panel(game));
+          await toggle();
+          await screen.findByTestId('open-replay-button');
+          return view;
+        }
+
+        it('retires a cached board on a corrected winner but leaves it open on clock updates', async () => {
+          const game = room();
+          mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 1 }));
+          const view = await showHistory(game);
+          await playAfterLoad();
+          view.rerender(
+            panel({
+              ...game,
+              players: game.players.map((p) => ({ ...p, timeRemaining: 5 })).reverse(),
+            })
+          );
+          expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
+          expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+
+          const next = deferred<GameHistoryResponse>();
+          mockGetGameHistory.mockReturnValueOnce(next.promise);
+          view.rerender(panel({ ...game, winner: 2 }));
+          expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+          expect(screen.queryByText('Won by player 1')).toBeNull();
+          await act(async () =>
+            next.resolve({ ...timeline(), result: { reason: 'resignation', winner: 2 } })
+          );
+          expect(screen.getByText('Won by player 2')).toBeVisible();
+          expect(mockGetGameHistory).toHaveBeenCalledTimes(2);
+        });
+
+        it('refreshes an announced ending without a replacement board', async () => {
+          const game = room();
+          delete game.winner;
+          const view = await showHistory(game);
+          mockGetGameHistory.mockResolvedValueOnce({
+            ...timeline(),
+            result: { reason: 'timeout', winner: 2 },
+          });
+          view.rerender(panel(game, { ...ending, winner: 2, reason: 'timeout' }));
+          expect(mockGetGameHistory).toHaveBeenCalledTimes(2);
+          await screen.findByText('Won by player 2');
+        });
+
+        it('keeps equivalent rules but ignores a late history after a seed correction', async () => {
+          const game = {
+            ...room(),
+            rngSeed: 4,
+            rulesOptions: { ringsPerPlayer: 18, swapRuleEnabled: false },
+          };
+          const old = deferred<GameHistoryResponse>();
+          mockGetGameHistory.mockReturnValueOnce(old.promise);
+          const view = render(panel(game));
+          await toggle();
+          const signal = mockGetGameHistory.mock.calls[0][1];
+          view.rerender(
+            panel({ ...game, rulesOptions: { swapRuleEnabled: false, ringsPerPlayer: 18 } })
+          );
+          expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+          expect(signal?.aborted).toBe(false);
+
+          mockGetGameHistory.mockResolvedValueOnce(history('Corrected'));
+          view.rerender(panel({ ...game, rngSeed: 5 }));
+          expect(signal?.aborted).toBe(true);
+          await screen.findByText('Corrected');
+          await act(async () => old.resolve(history('Outdated')));
+          expect(screen.queryByText('Outdated')).toBeNull();
+          expect(screen.getByText('Corrected')).toBeVisible();
+          expect(mockGetGameHistory).toHaveBeenCalledTimes(2);
+        });
+
+        it('discards a pending replay read when the same seat has a new owner', async () => {
+          const game = room();
+          const pending = deferred<GameDetailsResponse>();
+          mockGetGameDetails.mockReturnValueOnce(pending.promise);
+          const view = await showHistory(game);
+          await play();
+          const signal = mockGetGameDetails.mock.calls[0][1];
+          const players = game.players.map((p) =>
+            p.playerNumber === 1 ? { ...p, id: 'replacement' } : p
+          );
+          mockGetGameHistory.mockResolvedValueOnce(history('Updated player'));
+          view.rerender(panel({ ...game, players }));
+          expect(signal?.aborted).toBe(true);
+          await screen.findByText('Updated player');
+          await act(async () => pending.resolve(createGameDetails({ moveCount: 1 })));
+          expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+          expect(screen.queryByText('Player One')).toBeNull();
+        });
+      });
+
       describe('keyboard recovery', () => {
         const retry = () => screen.getByRole('button', { name: 'Retry' });
         const replay = () => screen.getByTestId('open-replay-button');

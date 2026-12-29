@@ -1,3 +1,5 @@
+import type { GameResult, GameState } from '../../shared/types/game';
+
 const REPLAY_READ_TIMEOUT_MS = 15_000;
 
 // The replay panels use the message to decide whether to show recovery controls.
@@ -39,4 +41,35 @@ export async function readWithDeadline<T>(
       signal.removeEventListener('abort', onAbort);
     }
   }
+}
+
+// A rejoin can correct the result or seats without adding a move. Include the
+// replay inputs, but ignore ticking clocks, connection state and roster order.
+export function liveHistoryRevision(game: GameState, result: GameResult | null): string {
+  const { moveHistory, players, rulesOptions } = game;
+  const seats = [...players].sort((a, b) => a.playerNumber - b.playerNumber);
+  return JSON.stringify([
+    moveHistory.length,
+    moveHistory[moveHistory.length - 1]?.id,
+    game.gameStatus,
+    // A result announcement can arrive without a new board.
+    result?.reason,
+    result?.winner,
+    result?.finalScore?.ringsEliminated,
+    result?.finalScore?.ringsRemaining,
+    result?.finalScore?.territorySpaces,
+    game.winner,
+    game.boardType,
+    game.rngSeed,
+    Object.entries(rulesOptions ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+    seats.map((p) => [
+      p.playerNumber,
+      p.id,
+      p.username,
+      p.type,
+      p.eliminatedRings,
+      p.territorySpaces,
+    ]),
+    game.turnPoints?.points,
+  ]);
 }
