@@ -252,12 +252,12 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §1.4, §7.2; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§13.2, 16.2.
 
 - **[RR-CANON-R064] Land target (decided, off by default).**
-  - **Status:** decided by the project owner on 29 December 2026 as an official rule for every board, to stay unless test games speak against it. Both engines apply it, together with RR-CANON-R147, to a game with `rulesOptions.territoryRules = 'land-target'`. No new game gets that option by default yet. Every game without it, so also every classic game, follows RR-CANON-R062.
+  - **Status:** decided by the project owner on 29 December 2026 as an official rule for every board, to stay unless test games speak against it. Both engines apply it to a game with `rulesOptions.landTarget = 'alone'`, or with the older `rulesOptions.territoryRules = 'land-target'`, which means RR-CANON-R147 as well. No new game gets that option by default yet. Every game without it, so also every classic game, follows RR-CANON-R062.
   - A player wins by Territory by owning **more than 2 / (players + 2) of all spaces**: more than 1/2 with two players, 2/5 with three, 1/3 with four. In numbers: `floor(2 × totalSpaces / (numPlayers + 2)) + 1`.
   - **Nothing else is needed.** Condition 2 of RR-CANON-R062 (more than all opponents together) is dropped.
   - **Two players:** nothing changes. The number is the same, and more than half of the board is always more than the opponent has.
   - Spaces needed with 2 / 3 / 4 players: `square8` 33 / 26 / 22, `hex8` 31 / 25 / 21, `square19` 181 / 145 / 121, `hexagonal` 235 / 188 / 157.
-  - It belongs together with RR-CANON-R147 and with its own points targets for three and four players, which are provisional: [STANDARD_RULES](docs/rules/STANDARD_RULES.md#decided-not-yet-in-the-game-three-and-four-players).
+  - It can be switched on without RR-CANON-R147. Its points targets for three and four players are provisional and were tested only with both rules on: [STANDARD_RULES](docs/rules/STANDARD_RULES.md#decided-not-yet-in-the-game-three-and-four-players).
 
 - **[RR-CANON-R063] Points: rings times stacks (standard games).**
   - Every new game is a standard game unless the players choose otherwise. It stores `rulesOptions.scoring = 'multiplier'` and `rulesOptions.pointsTarget`.
@@ -965,7 +965,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §6.2; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§12.1–12.2, 15.4 Q10, Q15.
 
 - **[RR-CANON-R147] At most one player's stacks in a claimed region (decided, off by default).**
-  - **Status:** decided by the project owner on 29 December 2026 as an official rule for every board, to stay unless test games speak against it. Both engines apply it, together with RR-CANON-R064, to a game with `rulesOptions.territoryRules = 'land-target'`. No new game gets that option by default yet. In every game without it, so also in every classic game, RR-CANON-R142 alone decides.
+  - **Status:** decided by the project owner on 29 December 2026 as an official rule for every board, to stay unless test games speak against it. Both engines apply it to a game with `rulesOptions.claimStacks = 'one-player'`, or with the older `rulesOptions.territoryRules = 'land-target'`, which means RR-CANON-R064 as well. No new game gets that option by default yet. In every game without it, so also in every classic game, RR-CANON-R142 alone decides.
   - A region R may be claimed only if, besides RR-CANON-R141 and R142, **at most one player controls stacks in R** (`|RegionColors| ≤ 1`). It may be any player, also the one who claims. Markers and buried rings in R do not count.
   - It also applies to claims in a recovery action.
   - **Two players:** nothing changes. A region with stacks of both players never meets RR-CANON-R142.

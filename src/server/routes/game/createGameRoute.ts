@@ -243,6 +243,8 @@ export function registerCreateGameRoute(router: Router, context: GameRouteContex
         requestedRulesOptions?.scoring !== undefined ||
         requestedRulesOptions?.pointsTarget !== undefined ||
         requestedRulesOptions?.territoryClaim !== undefined ||
+        requestedRulesOptions?.landTarget !== undefined ||
+        requestedRulesOptions?.claimStacks !== undefined ||
         requestedRulesOptions?.territoryRules !== undefined ||
         requestedRulesOptions?.realMoves !== undefined ||
         requestedRulesOptions?.leaveRing !== undefined ||

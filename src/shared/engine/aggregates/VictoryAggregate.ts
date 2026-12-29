@@ -12,7 +12,7 @@
  * Key Rules:
  * - RR-CANON-R170: Points (multiplierScoring.ts), or enough eliminated rings in a classic game
  * - RR-CANON-R171: Territory control (minimum share and more than all opponents together, or
- *   with `rulesOptions.territoryRules` the land target of R064 alone)
+ *   with `rulesOptions.landTarget` the land target of R064 alone)
  * - RR-CANON-R172: Last player standing (three full rounds, see below)
  * - RR-CANON-R173: Global stalemate and its tie-break
  * - RR-CANON-R174: Round without a real move (decided 29 December 2026, not implemented here)

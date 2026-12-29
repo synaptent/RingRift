@@ -103,6 +103,8 @@ export function replayMetadata(game: {
   }
   if (source?.territoryClaim === 'keep-a-stack')
     rulesOptions.territoryClaim = source.territoryClaim;
+  if (source?.landTarget === 'alone') rulesOptions.landTarget = source.landTarget;
+  if (source?.claimStacks === 'one-player') rulesOptions.claimStacks = source.claimStacks;
   if (source?.territoryRules === 'land-target') rulesOptions.territoryRules = source.territoryRules;
   if (source?.realMoves === 'played') rulesOptions.realMoves = source.realMoves;
   if (source?.leaveRing === 'either') rulesOptions.leaveRing = source.leaveRing;

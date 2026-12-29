@@ -65,7 +65,10 @@ describe('the 10x10 board', () => {
 
   it('keeps the rules that are only decided switched off', () => {
     for (const count of [2, 3, 4]) {
-      expect(rulesForNewGame('square10', count).territoryRules).toBeUndefined();
+      const usual = rulesForNewGame('square10', count);
+      expect([usual.landTarget, usual.claimStacks, usual.territoryRules]).toEqual(
+        Array(3).fill(undefined)
+      );
     }
   });
 

@@ -33,16 +33,21 @@ def test_the_rules_are_written_as_typescript_writes_them():
     assert rules_for_new_game(board, 2, "sudden-death") == {**two, **points, "pointsTarget": 48}
     assert rules_for_new_game(board, 4) == {**more, **points, **keep, "pointsTarget": 24}
     assert rules_for_new_game(board, 2, "classic") == two
-    land = {"territoryRules": "land-target"}
-    assert rules_for_new_game(board, 2, land_target=True) == rules_for_new_game(board, 2)
-    for players, target in ((3, 30), (4, 27)):
-        assert rules_for_new_game(board, players, land_target=True) == {
-            **more, **points, **keep, **land, "pointsTarget": target
-        }
-        assert rules_for_new_game(BoardType.HEX8, players, land_target=True) == {
-            **rules_for_new_game(BoardType.HEX8, players), **land
-        }
-        assert rules_for_new_game(board, players, "classic", land_target=True) == more
+    land, claims = {"landTarget": "alone"}, {"claimStacks": "one-player"}
+    for chosen, written in (
+        ({"land_target": True}, land),
+        ({"claim_stacks": True}, claims),
+        ({"land_target": True, "claim_stacks": True}, {**land, **claims}),
+    ):
+        assert rules_for_new_game(board, 2, **chosen) == rules_for_new_game(board, 2)
+        for players, target in ((3, 30), (4, 27)):
+            assert rules_for_new_game(board, players, **chosen) == {
+                **more, **points, **keep, **written, "pointsTarget": target
+            }
+            assert rules_for_new_game(BoardType.HEX8, players, **chosen) == {
+                **rules_for_new_game(BoardType.HEX8, players), **written
+            }
+            assert rules_for_new_game(board, players, "classic", **chosen) == more
     for players in (2, 3, 4):
         assert rules_for_new_game(board, players, real_moves=True) == {
             **rules_for_new_game(board, players), "realMoves": "played"

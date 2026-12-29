@@ -207,8 +207,9 @@ def effective_move_cap(requested: int | None, state: GameState) -> int:
 
 
 def uses_land_target(rules_options: dict | None) -> bool:
-    """Whether a game has the land target of RR-CANON-R064 and the claim rule of R147."""
-    return (rules_options or {}).get("territoryRules") == "land-target"
+    """Whether a game has the land target of RR-CANON-R064. ``territoryRules`` is its older name."""
+    rules = rules_options or {}
+    return rules.get("landTarget") == "alone" or rules.get("territoryRules") == "land-target"
 
 
 def get_territory_victory_minimum(board_type: BoardType, num_players: int, rules_options: dict | None = None) -> int:
@@ -222,7 +223,7 @@ def get_territory_victory_minimum(board_type: BoardType, num_players: int, rules
     This dual-condition rule makes territory victory more achievable in
     multiplayer games while maintaining balance.
 
-    With ``territoryRules: land-target`` it is the land target of RR-CANON-R064, more than
+    With ``landTarget: alone`` it is the land target of RR-CANON-R064, more than
     2 / (players + 2) of the board, which wins alone.
 
     Args:

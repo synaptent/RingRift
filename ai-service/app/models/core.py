@@ -523,6 +523,8 @@ class GameState(BaseModel):
         for name, known in (
             ("scoring", "multiplier"),
             ("territoryClaim", "keep-a-stack"),
+            ("landTarget", "alone"),
+            ("claimStacks", "one-player"),
             ("territoryRules", "land-target"),
             ("realMoves", "played"),
             ("leaveRing", "either"),

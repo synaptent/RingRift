@@ -108,6 +108,8 @@ def _with(rules: dict, **fields) -> GameState:
         {"territoryJoins": "corners"},
         {"scoring": "something else"},
         {"territoryClaim": "something else"},
+        {"landTarget": "something else"},
+        {"claimStacks": "something else"},
         {"territoryRules": "something else"},
         {"realMoves": "something else"},
         {"leaveRing": "something else"},

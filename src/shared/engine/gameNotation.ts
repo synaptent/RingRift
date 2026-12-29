@@ -18,7 +18,6 @@ import {
   type Position,
   type RulesOptions,
 } from '../types/game';
-import { usesLandTarget } from './core';
 import { countsRealMoves } from './realMoves';
 import { mayLeaveRings, type LeftRing } from './leaveRing';
 import { createInitialGameState } from './initialState';
@@ -53,8 +52,12 @@ export interface NotationHeaders {
   pointsTarget?: number;
   /** A claim must leave a stack. */
   claimKeepsStack?: boolean;
-  /** The land target alone wins, and a claimed region has stacks of one player at most. */
+  /** More than 2 / (players + 2) of the board wins alone (RR-CANON-R064). */
   landTarget?: boolean;
+  /** Only a region with at most one player's stacks can be claimed (RR-CANON-R147). */
+  claimStacks?: boolean;
+  /** The older header for both of these rules. */
+  landTargetAndClaims?: boolean;
   /** Rounds are counted by the real moves that players made. */
   realMoves?: boolean;
   /** A stack may leave its top or bottom ring instead of a marker. */
@@ -463,7 +466,9 @@ export function serializeGameNotation(input: SerializeGameNotationInput): string
     );
   }
   if (rules?.territoryClaim === 'keep-a-stack') lines.push('[TerritoryClaim "keep-a-stack"]');
-  if (usesLandTarget({ rulesOptions: rules })) lines.push('[TerritoryRules "land-target"]');
+  if (rules?.landTarget === 'alone') lines.push('[LandTarget "alone"]');
+  if (rules?.claimStacks === 'one-player') lines.push('[ClaimStacks "one-player"]');
+  if (rules?.territoryRules === 'land-target') lines.push('[TerritoryRules "land-target"]');
   if (countsRealMoves({ rulesOptions: rules })) lines.push('[RealMoves "played"]');
   if (mayLeaveRings({ rulesOptions: rules })) lines.push('[LeaveRing "either"]');
   const rounds = rules?.lpsRoundsRequired ?? LPS_DEFAULT_REQUIRED_ROUNDS;
@@ -767,6 +772,8 @@ const KNOWN_HEADERS = new Set([
   'Scoring',
   'PointsTarget',
   'TerritoryClaim',
+  'LandTarget',
+  'ClaimStacks',
   'TerritoryRules',
   'RealMoves',
   'LeaveRing',
@@ -964,6 +971,8 @@ export function parseGameNotation(text: string): ParsedGameNotation {
     );
   }
   const claim = strict('TerritoryClaim', /^keep-a-stack$/, 'keep-a-stack');
+  const landTarget = strict('LandTarget', /^alone$/, 'alone');
+  const claimStacks = strict('ClaimStacks', /^one-player$/, 'one-player');
   const territoryRules = strict('TerritoryRules', /^land-target$/, 'land-target');
   const realMoves = strict('RealMoves', /^played$/, 'played');
   const leaveRing = strict('LeaveRing', /^either$/, 'either');
@@ -982,7 +991,9 @@ export function parseGameNotation(text: string): ParsedGameNotation {
     ...(rings ? { ringsPerPlayer: Number(rings) } : {}),
     ...(scoring ? { multiplierScoring: true, pointsTarget: Number(target) } : {}),
     ...(claim ? { claimKeepsStack: true } : {}),
-    ...(territoryRules ? { landTarget: true } : {}),
+    ...(landTarget ? { landTarget: true } : {}),
+    ...(claimStacks ? { claimStacks: true } : {}),
+    ...(territoryRules ? { landTargetAndClaims: true } : {}),
     ...(realMoves ? { realMoves: true } : {}),
     ...(leaveRing ? { leaveRing: true } : {}),
     ...(rounds ? { lpsRoundsRequired: Number(rounds) } : {}),
@@ -1129,7 +1140,9 @@ function rulesFromHeaders(headers: NotationHeaders): RulesOptions | undefined {
       ...(headers.pointsTarget !== undefined && { pointsTarget: headers.pointsTarget }),
     }),
     ...(headers.claimKeepsStack && { territoryClaim: 'keep-a-stack' as const }),
-    ...(headers.landTarget && { territoryRules: 'land-target' as const }),
+    ...(headers.landTarget && { landTarget: 'alone' as const }),
+    ...(headers.claimStacks && { claimStacks: 'one-player' as const }),
+    ...(headers.landTargetAndClaims && { territoryRules: 'land-target' as const }),
     ...(headers.realMoves && { realMoves: 'played' as const }),
     ...(headers.leaveRing && { leaveRing: 'either' as const }),
     ...(headers.lpsRoundsRequired !== undefined && {
