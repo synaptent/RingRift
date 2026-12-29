@@ -66,12 +66,11 @@ describe('statePersistence', () => {
       expect(scenario.description).toBe('Custom description');
     });
 
-    it('should generate default description when not provided', () => {
-      const gameState = createMockGameState({ moveHistory: [{}, {}, {}] as any[] });
+    it('uses the playback index, including zero at the opening', () => {
+      const gameState = createMockGameState();
       const scenario = saveCurrentGameState(gameState, { name: 'Test' });
 
-      expect(scenario.description).toContain('turn 4');
-      expect(scenario.description).toContain('ring_placement');
+      expect(scenario.description).toBe('Move 0 · Player 1 · Ring placement');
     });
 
     it('should infer category from phase - ring_placement', () => {

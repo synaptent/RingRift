@@ -116,7 +116,7 @@ describe('statePersistence', () => {
       expect(result.name).toContain('Saved Game');
     });
 
-    it('generates default description with turn number and phase', () => {
+    it('keeps the same player after placement and counts only the recorded move', () => {
       const gameState = createGameState({
         moveHistory: [
           {
@@ -133,8 +133,29 @@ describe('statePersistence', () => {
       });
       const result = saveCurrentGameState(gameState, { name: 'Test' });
 
-      expect(result.description).toContain('turn 2');
-      expect(result.description).toContain('movement phase');
+      expect(result.description).toBe('Move 1 · Player 1 · Movement');
+    });
+
+    it('counts automatic steps in the saved index without calling each a turn', () => {
+      const gameState = createGameState({
+        currentPlayer: 2,
+        moveHistory: (
+          ['place_ring', 'move_stack', 'no_line_action', 'no_territory_action'] as const
+        ).map((type, i) => ({
+          id: String(i),
+          type,
+          player: 1,
+          to: { x: 0, y: 1 },
+          timestamp: new Date(),
+          thinkTime: 0,
+          moveNumber: i + 1,
+        })),
+      });
+      const save = () => saveCurrentGameState(gameState, { name: 'Test' });
+      expect(save().description).toBe('Move 4 · Player 2 · Ring placement');
+      // A clock can end the game without a terminal move or another phase change.
+      gameState.gameStatus = 'completed';
+      expect(save().description).toBe('Move 4 · Game over');
     });
 
     it('infers category from ring_placement phase', () => {

@@ -52,6 +52,8 @@ describe.each(['square8', 'hex8'] as const)('%s', (boardType) => {
       if (!frame) throw new Error('Missing frame before the next placement');
       expect(frame.moveHistory).toEqual(beforePlacement.moveHistory);
       expect(frame.history).toEqual(beforePlacement.history);
+      const expected = `Move ${step} · Player ${frame.currentPlayer} · Ring placement`;
+      expect(buildScenario(frame, { name: 'Selected' }).description).toBe(expected);
       const restored = reload(frame);
       expect(restored.getGameState().moveHistory.map((m) => m.type)).toEqual([
         'place_ring',

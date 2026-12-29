@@ -123,6 +123,7 @@ import {
 import { useSandboxDiagnostics } from '../hooks/useSandboxDiagnostics';
 import { useBoardOverlays } from '../hooks/useBoardViewProps';
 import { useSandboxLaunch } from '../hooks/useSandboxLaunch';
+import { usePositionCheck } from '../hooks/usePositionCheck';
 import { checkOpponents } from '../utils/aiOpponent';
 import { chainPathOf } from '../utils/chainPath';
 import { sandboxReplayOpponents, sandboxReplayPlayer } from '../sandbox/sandboxReplayPlayers';
@@ -566,6 +567,7 @@ export const SandboxGameHost: React.FC = () => {
 
   const { launch, launchStage, startingPreset, setStartingPreset, setup } = useSandboxLaunch();
 
+  const { checkLoad, stopLoad } = usePositionCheck(sandboxEngine, sandboxGameState, launch.cancel);
   const pendingFork = useRef<{ position: GameState; signal: AbortSignal } | null>(null);
   const checkScenario = useCallback(
     (
@@ -588,16 +590,17 @@ export const SandboxGameHost: React.FC = () => {
         const levels = scenarioSeats(count, playback, keepSeats).flatMap((kind, i) =>
           kind === 'ai' ? [config.aiDifficulties[i] ?? 4] : []
         );
-        // Only an admitted fork owns cancellation. An older reply must not
-        // release a new check started after the player moved on.
-        if (fork) pendingFork.current = { position: fork, signal };
+        if (!fork) return checkLoad(board, count, levels, signal);
+        // Forks follow the replay cursor. A late answer must not
+        // release a newer check started after the player moved on.
+        pendingFork.current = { position: fork, signal };
         try {
           return await checkOpponents(board, count, levels, false, signal);
         } finally {
           if (pendingFork.current?.signal === signal) pendingFork.current = null;
         }
       }),
-    [launch, scenarioSeats, config.aiDifficulties]
+    [launch, scenarioSeats, config.aiDifficulties, checkLoad]
   );
 
   // Callback to initialize sandbox engine with a scenario
@@ -661,7 +664,6 @@ export const SandboxGameHost: React.FC = () => {
     void logSandboxScenarioLoaded(scenario as LoadableScenario);
   }, []);
 
-  // Callback to bump state version
   const handleStateVersionChange = useCallback(() => {
     setSandboxStateVersion((v) => v + 1);
   }, []);
@@ -735,14 +737,12 @@ export const SandboxGameHost: React.FC = () => {
     isViewingHistory,
   });
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  // SCENARIO HANDLERS - wrap hook handlers with self-play specific logic
-  // ═══════════════════════════════════════════════════════════════════════════
+  const openPositionDialog = (action: 'load' | 'save') => {
+    stopLoad();
+    if (action === 'load') setShowScenarioPicker(true);
+    else diagnosticsActions.setShowSaveStateDialog(true);
+  };
 
-  /**
-   * Load a scenario from the scenario picker.
-   * Wraps the hook handler to add self-play replay logic.
-   */
   const handleLoadScenario = useCallback(
     async (scenario: LoadableScenario) => {
       try {
@@ -805,23 +805,19 @@ export const SandboxGameHost: React.FC = () => {
     [checkScenario, hookHandleForkFromReplay, restorePlacedStack, setSandboxStateVersion]
   );
 
-  /**
-   * Reset to last loaded scenario - wraps the hook handler.
-   */
   const handleResetScenario = useCallback(() => {
     const scenario = originalScenarioRef.current;
-    if (!scenario) return;
-
-    // Use handleLoadScenario to ensure self-play replay happens again
-    handleLoadScenario(scenario);
+    // Repeat the full load so recordings replay from the start.
+    if (scenario) handleLoadScenario(scenario);
   }, [handleLoadScenario, originalScenarioRef]);
 
-  // With only computers at the board, the person watching sets the pace.
   const onlyComputers = !!sandboxGameState?.players.every((p) => p.type === 'ai');
+  const watchLoading = onlyComputers && !!launchStage;
   const [watchPaused, setWatchPaused] = useState(false);
   const [watchSpeed, setWatchSpeed] = useState<WatchSpeed>('Normal');
   const [stepping, setStepping] = useState(false);
-  const isPaused = onlyComputers && watchPaused;
+  const isPaused =
+    onlyComputers && (watchPaused || showScenarioPicker || diagnosticsState.showSaveStateDialog);
   useEffect(() => {
     setWatchPaused(false);
     // A new game has its own timeline. Leave the previous board's read-only review.
@@ -950,7 +946,7 @@ export const SandboxGameHost: React.FC = () => {
     validTargets,
     setValidTargets,
     choiceResolverRef: sandboxChoiceResolverRef,
-    aiPaused: isPaused || isInReplayMode || isViewingHistory,
+    aiPaused: isPaused || watchLoading || isInReplayMode || isViewingHistory,
     aiMinMoveMs: onlyComputers ? WATCH_SPEEDS[watchSpeed] : 0,
     whenShown: playback.whenShown,
   });
@@ -2431,6 +2427,7 @@ export const SandboxGameHost: React.FC = () => {
       );
     }
 
+    if (watchLoading) return null;
     if (shownComputer && isPersonsTurn) {
       return (
         <TurnGuidePanel
@@ -2678,7 +2675,7 @@ export const SandboxGameHost: React.FC = () => {
               onResetPlayerTimes={resetSandboxPlayerTimes}
               onStartGame={handleStartLocalGame}
               onQuickStartPreset={applyQuickStartPreset}
-              onShowScenarioPicker={() => setShowScenarioPicker(true)}
+              onShowScenarioPicker={() => openPositionDialog('load')}
               onShowSelfPlayBrowser={() => setShowSelfPlayBrowser(true)}
               onImportScenario={handleLoadScenario}
               onShowIntro={() => setShowIntro(true)}
@@ -2731,6 +2728,7 @@ export const SandboxGameHost: React.FC = () => {
             variant="ghost"
             size="sm"
             className="min-h-11! shrink-0 whitespace-nowrap max-sm:px-2.5"
+            disabled={!!launchStage}
             onClick={handleResetScenario}
           >
             Reset
@@ -2973,8 +2971,8 @@ export const SandboxGameHost: React.FC = () => {
                   onExportScenario={diagnosticsActions.exportScenarioJson}
                   onCopyTestFixture={diagnosticsActions.copyTestFixture}
                   onRequestEvaluation={requestSandboxEvaluation}
-                  onSaveState={() => diagnosticsActions.setShowSaveStateDialog(true)}
-                  onLoadScenario={() => setShowScenarioPicker(true)}
+                  onSaveState={() => openPositionDialog('save')}
+                  onLoadScenario={() => openPositionDialog('load')}
                   onDeveloperMode={(on) => setSandboxMode(on ? 'debug' : 'beginner')}
                 />
               </>

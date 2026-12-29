@@ -606,18 +606,137 @@ describe('two computers', () => {
     jest.useFakeTimers();
   });
   afterEach(() => {
+    localStorage.removeItem('ringrift_sandbox_sidebar_show_advanced');
+    localStorage.removeItem(CUSTOM_SCENARIOS_STORAGE_KEY);
     jest.useRealTimers();
     jest.restoreAllMocks();
   });
 
+  const pass = async (ms: number) => {
+    for (let at = 0; at < ms; at += 100)
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(100);
+      });
+  };
+
+  it.each(['Save', 'Cancel', 'Pause first'] as const)(
+    'keeps a watched position in place while naming it (%s)',
+    async (action) => {
+      const game = await open('Two computers');
+      const panel = screen.getByTestId('sandbox-advanced-sidebar-panels');
+      if (!panel.hasAttribute('open')) fireEvent.click(within(panel).getByText('More'));
+      // Open while the displayed board is still catching up to the move.
+      for (let i = 0; i < 60 && !game.view().pendingAnimation?.from; i++) await pass(100);
+      expect(game.view().pendingAnimation?.from).toBeDefined();
+      expect(game.view().boardState.stacks).not.toEqual(game.engine().getGameState().board.stacks);
+      if (action === 'Pause first') fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+      const position = game.engine().getSerializedState();
+      const moves = game.moves();
+      fireEvent.click(within(panel).getByRole('button', { name: 'Save this position' }));
+      fireEvent.change(screen.getByPlaceholderText('My saved game'), {
+        target: { value: 'Watched move' },
+      });
+      await pass(5000);
+      expect(game.moves()).toEqual(moves);
+      expect(screen.getByText('Move 4 · Player 2 · Ring placement')).toBeVisible();
+      expect(game.view().boardState.stacks).toEqual(game.engine().getGameState().board.stacks);
+      fireEvent.click(screen.getByRole('button', { name: action === 'Save' ? 'Save' : 'Cancel' }));
+      if (action === 'Save') {
+        const [saved] = loadCustomScenarios();
+        expect(saved.state.board.stacks).toEqual(position.board.stacks);
+        expect(saved.state.moveHistory).toHaveLength(moves.length);
+      }
+      await pass(3000);
+      if (action === 'Pause first') expect(game.moves()).toEqual(moves);
+      else expect(game.moves().length).toBeGreaterThan(moves.length);
+    }
+  );
+
+  it('waits while browsing saved positions and resumes when the picker closes', async () => {
+    const game = await open('Two computers');
+    const panel = screen.getByTestId('sandbox-advanced-sidebar-panels');
+    if (!panel.hasAttribute('open')) fireEvent.click(within(panel).getByText('More'));
+    await pass(2500);
+    const before = game.moves();
+    expect(before.length).toBeGreaterThan(0);
+    fireEvent.click(within(panel).getByRole('button', { name: 'Load a position' }));
+    await pass(5000);
+    expect(game.moves()).toEqual(before);
+    const dialog = screen.getByRole('dialog', { name: 'Load Scenario' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await pass(3000);
+    expect(game.moves().length).toBeGreaterThan(before.length);
+  });
+
+  it.each(['cancel', 'decline', 'paused', 'replace', 'browse'] as const)(
+    'holds the watched board through an opponent check when loading a position (%s)',
+    async (result) => {
+      const game = await open('Two computers');
+      const panel = screen.getByTestId('sandbox-advanced-sidebar-panels');
+      if (!panel.hasAttribute('open')) fireEvent.click(within(panel).getByText('More'));
+      await pass(2500);
+      if (result === 'paused') fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+      const previous = game.engine();
+      const moves = game.moves();
+      const turn = jest.spyOn(previous, 'maybeRunAITurn');
+      saveCurrentGameState(previous.getGameState(), {
+        name: 'Watched position',
+        opening: previous.getSerializedOpening(),
+      });
+      fireEvent.click(within(panel).getByRole('button', { name: 'Load a position' }));
+      fireEvent.click(await screen.findByText(/My Scenarios/));
+
+      let finish!: () => void;
+      jest.mocked(checkOpponents).mockReturnValueOnce(
+        new Promise<'local_heuristic' | null>((resolve) => {
+          finish = () => resolve(result === 'decline' ? null : 'local_heuristic');
+        })
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Load' }));
+      await pass(5000);
+      const cancel = screen.getByRole('button', { name: 'Cancel check' });
+      expect(game.engine()).toBe(previous);
+      expect(game.moves()).toEqual(moves);
+      expect(turn).not.toHaveBeenCalled();
+      expect(screen.queryByRole('button', { name: 'Next move' })).toBeNull();
+
+      // A late success must not replace a cancelled game or start a second loop.
+      if (result === 'cancel' || result === 'paused') fireEvent.click(cancel);
+      if (result === 'browse')
+        fireEvent.click(within(panel).getByRole('button', { name: 'Load a position' }));
+      await act(async () => finish());
+      await pass(500);
+      expect(screen.queryByRole('button', { name: 'Cancel check' })).toBeNull();
+      if (result === 'browse') {
+        const dialog = screen.getByRole('dialog', { name: 'Load Scenario' });
+        expect(game.engine() === previous).toBe(true);
+        expect(game.moves()).toEqual(moves);
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+        await pass(500);
+      }
+      if (result === 'replace') {
+        const replacement = game.engine();
+        expect(replacement).not.toBe(previous);
+        expect(replacement.getGameState().players[0].type).toBe('human');
+        await pass(3000);
+        expect(game.moves().length).toBeGreaterThan(moves.length);
+        expect(replacement.getGameState().currentPlayer).toBe(1);
+        expect(turn).not.toHaveBeenCalled();
+        return;
+      }
+      expect(game.engine()).toBe(previous);
+      if (result === 'paused') {
+        expect(game.moves()).toEqual(moves);
+        expect(screen.getByRole('button', { name: 'Next move' })).toBeEnabled();
+      } else {
+        expect(turn).toHaveBeenCalledTimes(1);
+        expect(game.moves().length).toBeGreaterThan(moves.length);
+      }
+    }
+  );
+
   it('pauses, steps one move at a time and plays on', async () => {
     const turn = jest.spyOn(ClientSandboxEngine.prototype, 'maybeRunAITurn');
-    const pass = async (ms: number) => {
-      for (let at = 0; at < ms; at += 100)
-        await act(async () => {
-          await jest.advanceTimersByTimeAsync(100);
-        });
-    };
     const game = await open('Two computers');
     const seats: LocalPlayerType[] = ['ai', 'ai'];
     expect(
