@@ -271,7 +271,11 @@ export class SocketGameConnection implements GameConnection {
     this.socket = socket;
     this.viewerId = viewerId;
 
+    // Socket.IO may flush a buffered board before connect. Only a board
+    // or ending received after this join can confirm this request.
+    let joinPending = false;
     const emitJoinGame = () => {
+      joinPending = true;
       const payload: JoinGamePayload = { gameId: targetGameId };
       socket.emit('join_game', payload);
     };
@@ -331,7 +335,10 @@ export class SocketGameConnection implements GameConnection {
       emitJoinGame();
     });
 
+    // A buffered update cannot reopen a retained board or end its retry
+    // wait before we have asked to rejoin on this transport.
     const matchesRoom = (data: GameStateUpdateMessage['data'] | GameOverMessage['data']) =>
+      (!needsSnapshot || joinPending) &&
       data?.gameId === targetGameId &&
       (data.gameState?.id === undefined || data.gameState.id === targetGameId);
 
@@ -342,6 +349,7 @@ export class SocketGameConnection implements GameConnection {
       const ended = isFinalBoard(gameState);
       if (!ended && this.boardRoom?.ended) return;
       cancelWait();
+      joinPending = false;
       needsSnapshot = false;
       const waiting = gameState.gameStatus === 'waiting';
       this.boardRoom = {
@@ -358,6 +366,7 @@ export class SocketGameConnection implements GameConnection {
     on('game_over', (payload: GameOverMessage) => {
       if (!matchesRoom(payload?.data)) return;
       if (!hasGameEnding(payload.data, this.boardRoom)) return;
+      joinPending = false;
       this.boardRoom = {
         id: targetGameId,
         boardType: payload.data.gameState?.boardType ?? this.boardRoom?.boardType,
@@ -448,9 +457,15 @@ export class SocketGameConnection implements GameConnection {
     });
 
     on('error', (payload: WebSocketErrorPayload) => {
-      if (needsSnapshot && payload?.event === 'join_game') {
-        cancelWait();
-        this.setStatus('disconnected');
+      if (payload?.event === 'join_game') {
+        const denied = payload.code === 'ACCESS_DENIED';
+        // A late refusal must not contradict a confirmed join. A new
+        // refusal must retire even a board delivered before the request.
+        if (denied && !joinPending && this.boardRoom && this.status === 'connected') return;
+        if (needsSnapshot || (joinPending && this.boardRoom)) {
+          cancelWait();
+          this.setStatus('disconnected');
+        }
       }
       this.handlers.onError(payload);
     });
@@ -461,6 +476,7 @@ export class SocketGameConnection implements GameConnection {
       // has already retired this listener and must not disconnect recursively.
       if (!retired && !this.keepViewer(storedAccount())) return;
       cancelWait();
+      joinPending = false;
       needsSnapshot = this.boardRoom?.id === targetGameId;
       this.handlers.onDisconnect(reason);
       this.setStatus(socket.active ? 'reconnecting' : 'disconnected');
