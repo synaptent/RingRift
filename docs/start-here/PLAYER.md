@@ -18,6 +18,10 @@ The [full rulebook](../rules/COMPLETE_RULES.md) has more examples.
 
 ## Fewer controls while learning
 
+In online play, if the only legal move is a simple stack movement, the stack
+moves for you. The move appears in the game log. If it isn’t confirmed, choose
+**Retry move**. You still choose where to place rings and whether to start a capture.
+
 In a two-player Hex8 sandbox game, open **More → On the board → Beginner view**.
 This folds away the board settings without changing your markings or the rules.
 The turn guide still offers a colour swap or a recovery slide when it is legal.

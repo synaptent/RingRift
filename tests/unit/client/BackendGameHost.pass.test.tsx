@@ -8,12 +8,13 @@ import { useAuth } from '../../../src/client/contexts/AuthContext';
 import { GameProvider } from '../../../src/client/contexts/GameContext';
 import { BackendGameHost } from '../../../src/client/pages/BackendGameHost';
 import { serializeBoardState } from '../../../src/shared/engine/contracts/serialization';
+import { getMovementDirectionsForBoardType } from '../../../src/shared/engine/core';
 import type { GameState, Move } from '../../../src/shared/types/game';
 import {
   getValidMoves,
   processTurn,
 } from '../../../src/shared/engine/orchestration/turnOrchestrator';
-import { addStack, createTestGameState } from '../../utils/fixtures';
+import { addCollapsedSpace, addStack, createTestGameState } from '../../utils/fixtures';
 
 jest.mock('socket.io-client', () => ({ io: jest.fn() }));
 jest.mock('../../../src/client/contexts/AuthContext', () => ({ useAuth: jest.fn() }));
@@ -119,6 +120,66 @@ afterEach(() => {
 });
 
 describe.each(['square8', 'hex8'] as const)('%s automatic pass', (boardType) => {
+  function singleLanding() {
+    const state = createTestGameState({ boardType, currentPlayer: 1, currentPhase: 'movement' });
+    const east = (x: number) => (boardType === 'square8' ? { x, y: 0 } : { x, y: 0, z: -x });
+    addStack(state.board, east(0), 1);
+    for (const dir of getMovementDirectionsForBoardType(boardType)) {
+      if (dir.x === 1 && dir.y === 0) continue;
+      if (boardType === 'square8' && (dir.x < 0 || dir.y < 0)) continue;
+      addCollapsedSpace(state.board, dir, 2);
+    }
+    addCollapsedSpace(state.board, east(2), 2);
+    const moves = getValidMoves(state);
+    const from = east(0);
+    const to = east(1);
+    expect(moves).toMatchObject([{ type: 'move_stack', from, to }]);
+    return { state, move: moves[0], position: JSON.stringify({ from, to }) };
+  }
+
+  it.each(['timer', 'press'])('sends the same single landing once by %s', (via) => {
+    const { state, move, position } = singleLanding();
+    const { sent, container, publish, refuse } = open(boardType, state);
+    expect(screen.getByText('Only one legal move')).toBeInTheDocument();
+    advance(149);
+    expect(sent).not.toHaveBeenCalled();
+    if (via === 'press') {
+      fireEvent.click(container.querySelector<HTMLElement>('[data-x="1"][data-y="0"]')!);
+      expect(sent).toHaveBeenCalledTimes(1);
+    }
+    tick();
+    publish(1, 'refresh', [], 'movement', [{ ...move, id: 'changed' }]);
+    tick();
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(sent.mock.calls[0][0].move).toEqual({ moveType: 'move_stack', moveNumber: 1, position });
+    refuse();
+    tick();
+    expect(sent).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry move' }));
+    expect(sent).toHaveBeenCalledTimes(2);
+    expect(sent.mock.calls[1]).toEqual(sent.mock.calls[0]);
+  });
+
+  it('does not play through a decision or follow a stale or partial movement offer', () => {
+    const { state, move } = singleLanding();
+    const { sent, ask, socket, publish } = open(boardType, state);
+    ask();
+    tick();
+    expect(sent).not.toHaveBeenCalled();
+    act(() => {
+      socket.emit('player_choice_canceled', 'lines');
+    });
+    publish(1, 'stale', [], 'movement', [{ ...move, moveNumber: 2 }]);
+    tick();
+    publish(1, 'wrong', [], 'movement', [{ ...move, to: move.from! }]);
+    tick();
+    state.board.collapsedSpaces.clear();
+    expect(getValidMoves(state).length).toBeGreaterThan(1);
+    publish(1, 'filtered', [], 'movement', [move]);
+    tick();
+    expect(sent).not.toHaveBeenCalled();
+  });
+
   function quickLanding() {
     const game = createTestGameState({
       boardType,
