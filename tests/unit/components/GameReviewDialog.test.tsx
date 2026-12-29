@@ -36,6 +36,19 @@ describe('recording review recovery', () => {
     jest.useRealTimers();
   });
 
+  it('requires a fresh Enter for a review retry or a return to the result', () => {
+    const retry = jest.fn();
+    render(<GameReviewDialog load={null} onRetry={retry} onBack={back} />);
+    for (const name of ['Try again', 'Back to result']) {
+      const action = screen.getByRole('button', { name });
+      expect(fireEvent.keyDown(action, { key: 'Enter', repeat: true })).toBe(false);
+      expect(fireEvent.keyDown(action, { key: 'Enter' })).toBe(true);
+      fireEvent.click(action);
+    }
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(back).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['square8', 'hex8'] as const)(
     'shows the %s clock ending only on the last board without adding an action',
     async (boardType) => {

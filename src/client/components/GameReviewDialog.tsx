@@ -349,6 +349,17 @@ export function GameReviewDialog({
       onClose={onBack}
       initialFocusRef={header}
       labelledBy="review-title"
+      onKeyDown={(event) => {
+        // A held Enter can repeat a download or close a section just opened.
+        if (
+          event.key === 'Enter' &&
+          event.repeat &&
+          event.target instanceof Element &&
+          event.target.matches('button, summary')
+        ) {
+          event.preventDefault();
+        }
+      }}
       className="mx-2 max-h-[94dvh] w-full max-w-xl overflow-auto rounded-2xl bg-ground text-ink shadow-2xl"
     >
       <div className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-ground px-4 py-3">
