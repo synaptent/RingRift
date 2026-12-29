@@ -5,7 +5,7 @@
 > **Date:** 2025-12-16, Updated 2025-12-22
 > **Related:** RULES_CANONICAL_SPEC.md, AI_ARCHITECTURE.md
 
-> **Update, 28 December 2026:** the numbers below are those of classic games. New games on hex8 score points and give two players 24 rings; see [STANDARD_RULES.md](../rules/STANDARD_RULES.md).
+> **Update, 28 December 2026:** the numbers below are those of classic games. New games on hex8 score points and give each player 24 rings; two players play to 60 points; see [STANDARD_RULES.md](../rules/STANDARD_RULES.md).
 
 ## 1. Overview
 

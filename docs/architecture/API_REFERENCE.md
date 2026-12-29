@@ -118,7 +118,7 @@ Repeated failed logins trigger a temporary lockout and a `429 AUTH_LOGIN_LOCKED_
   },
   "rulesOptions": {
     "swapRuleEnabled": true,
-    "ringsPerPlayer": 18,
+    "ringsPerPlayer": 24,
     "lpsRoundsRequired": 3
   },
   "seed": 12345,

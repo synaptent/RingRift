@@ -9,6 +9,7 @@ import {
 import { StatusBanner } from '../components/ui/StatusBanner';
 import { Button } from '../components/ui/Button';
 import { ButtonLink } from '../components/ui/ButtonLink';
+import { rulesForNewGame } from '../../shared/engine/standardRules';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { Input } from '../components/ui/Input';
 import { SiteNav } from '../components/SiteNav';
@@ -63,8 +64,13 @@ export default function HelpPage() {
             <ButtonLink to="/sandbox?preset=learn-basics">Start the guided game</ButtonLink>
           </div>
           <p className="max-w-[60ch] text-lg text-soft">
-            You win by scoring enough points for the rings you knock out, by owning enough of the board,
-            or by being the last player who can still move.
+            You win by scoring enough points for the rings you knock out, by owning enough of the
+            board, or by being the last player who can still move.
+          </p>
+          <p className="max-w-[60ch] text-soft">
+            Two players start with 24 rings each on the small boards. On the small square board{' '}
+            {rulesForNewGame('square8', 2).pointsTarget} points win, on the small hex board{' '}
+            {rulesForNewGame('hex8', 2).pointsTarget}.
           </p>
           <TurnSteps />
         </section>

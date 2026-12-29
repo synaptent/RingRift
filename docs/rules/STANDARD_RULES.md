@@ -5,16 +5,18 @@
 
 - **Points** decide on every board: the rings you take out in a turn times the stacks you control when it ends.
 - **A claim must leave you a stack**, on every board. The earlier claim rule is the option **"Sudden death"**.
+- **The default games on the small boards** are for two players with ordinary edges: `square8` to 48 points and `hex8`
+  to 60, both with 24 rings. The project owner confirmed them on 28 December 2026 after the last test games.
 - **"Classic"** is the whole set of earlier rules, with 18 rings on the small boards and without points.
 
 | Board, players                      | Rings | Points that win | State                            |
 | ----------------------------------- | ----: | --------------: | -------------------------------- |
-| `square8`, 2                        |    24 |              48 | decided                          |
-| `square8`, 2, joined sides          |    24 |              36 | decided, see below               |
-| `square8`, 2, joined sides, corners |    24 |              60 | decided, see below               |
+| `square8`, 2                        |    24 |              48 | **default**, decided             |
+| `square8`, 2, joined sides          |    24 |              36 | option, target being tested      |
+| `square8`, 2, joined sides, corners |    24 |              60 | option, target being tested      |
 | `square8`, 3 / 4                    |    24 |         24 / 24 | decided                          |
 | `square19`, 2 / 3 / 4               |    72 |   120 / 60 / 48 | decided                          |
-| `hex8`, 2                           |    24 |              60 | decided                          |
+| `hex8`, 2                           |    24 |              60 | **default**, decided             |
 | `hex8`, 3 / 4                       |    24 |         36 / 30 | target provisional               |
 | `hexagonal`, 2 / 3 / 4              |    96 | 336 / 240 / 168 | target provisional, being tested |
 
@@ -38,15 +40,15 @@ the server writes the options; single options from a client are refused.
 
 ## Where the rules work
 
-| Part                                  | Standard, sudden death, classic | Joined edges |
-| ------------------------------------- | ------------------------------- | ------------ |
-| Practice board and shared engine      | yes                             | yes          |
-| Online games, rematches, saved games  | yes                             | no           |
-| Text notation                         | yes                             | no           |
-| Python rules and AI service           | yes, see the note               | no           |
-| Self-play with mixed opponents        | yes, with `--rules`             | no           |
-| Other self-play, published levels     | classic only                    | no           |
-| Training of networks                  | classic only                    | no           |
+| Part                                 | Standard, sudden death, classic | Joined edges |
+| ------------------------------------ | ------------------------------- | ------------ |
+| Practice board and shared engine     | yes                             | yes          |
+| Online games, rematches, saved games | yes                             | no           |
+| Text notation                        | yes                             | no           |
+| Python rules and AI service          | yes, see the note               | no           |
+| Self-play with mixed opponents       | yes, with `--rules`             | no           |
+| Other self-play, published levels    | classic only                    | no           |
+| Training of networks                 | classic only                    | no           |
 
 The strength levels of the computer opponents were measured with the classic rules, and their networks were trained on them.
 With the standard rules they play legal moves, but their strength is not known.
@@ -132,18 +134,23 @@ averaged over different kinds of computer player, because each kind plays differ
 
 | Board, players | Target | Endings      | Kinds of player       |
 | -------------- | -----: | ------------ | --------------------- |
-| `square8`, 2   |     48 | 46 / 37 / 17 | 5                     |
+| `square8`, 2   |     48 | 48 / 36 / 16 | 5                     |
 | `square8`, 3   |     24 | 46 / 50 / 4  | 4                     |
 | `square8`, 4   |     24 | 45 / 42 / 13 | 4                     |
 | `square19`, 2  |    120 | 54 / 46 / 0  | 4                     |
 | `square19`, 3  |     60 | 49 / 51 / 0  | 4                     |
 | `square19`, 4  |     48 | 58 / 42 / 0  | 4                     |
-| `hex8`, 2      |     60 | 39 / 51 / 10 | 6; at 56: 30 / 63 / 7 |
+| `hex8`, 2      |     60 | 38 / 51 / 11 | 6; at 56: 30 / 64 / 7 |
 | `hex8`, 3      |     36 | 34 / 52 / 14 | 3; at 24: 18 / 81 / 1 |
 | `hex8`, 4      |     30 | 29 / 55 / 16 | 3; at 24: 26 / 71 / 3 |
 | `hexagonal`, 2 |    336 | 31 / 63 / 6  | 4, 86 games           |
 | `hexagonal`, 3 |    240 | 44 / 49 / 7  | 4, 120 games          |
 | `hexagonal`, 4 |    168 | 39 / 57 / 4  | 4, 92 games           |
+
+The two default games were counted again on 28 December 2026 from games in which the computer players chose every turn,
+from an empty board. `hex8` to 60 stays within the aim when any one kind of player is left out. `square8` to 48 misses it
+only without the learning bots, with 29% points. On joined edges the same count gave 48 / 33 / 20 at 36 with joined sides,
+just within the aim, and 32 / 45 / 24 at 60 with corners, outside it. So those two targets may still move.
 
 With more players fewer spaces win by territory, so the points target falls. Single kinds of player can be far from the
 average. In particular, strong tree search ends more `hex8` games by territory, and learning bots end more by points.

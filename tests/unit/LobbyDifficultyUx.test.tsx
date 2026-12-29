@@ -146,10 +146,11 @@ describe('Lobby difficulty UX and calibration integration', () => {
       globalThis.fetch = originalFetch;
     });
 
-    it('blocks calibration if the guided opponent is unavailable', async () => {
+    it('blocks calibration if the chosen opponent is unavailable', async () => {
       (globalThis.fetch as jest.Mock).mockResolvedValueOnce({ ok: false });
       setupLobbyWithNoGames();
-      fireEvent.click(screen.getByRole('button', { name: /Guided Intro vs AI/i }));
+      fireEvent.click(screen.getByLabelText(/Contribute to AI difficulty calibration/i));
+      fireEvent.click(screen.getByRole('button', { name: 'Create Game' }));
       expect(
         await screen.findByText(/needs the chosen level at full strength/)
       ).toBeInTheDocument();
@@ -158,10 +159,11 @@ describe('Lobby difficulty UX and calibration integration', () => {
       expect(mockSendDifficultyCalibrationEvent).not.toHaveBeenCalled();
     });
 
-    it('does not carry a heuristic override from a failed guided intro into a retry at D6', async () => {
+    it('does not carry a heuristic override from a failed calibration into a retry at D6', async () => {
       (globalThis.fetch as jest.Mock).mockResolvedValueOnce({ ok: false });
-      setupLobbyWithNoGames(false);
-      fireEvent.click(screen.getByRole('button', { name: /Guided Intro vs AI/i }));
+      setupLobbyWithNoGames();
+      fireEvent.click(screen.getByLabelText(/Contribute to AI difficulty calibration/i));
+      fireEvent.click(screen.getByRole('button', { name: 'Create Game' }));
       await screen.findByText(/needs the chosen level at full strength/);
       fireEvent.change(screen.getByRole('combobox', { name: 'AI difficulty' }), {
         target: { value: '6' },
@@ -290,54 +292,23 @@ describe('Lobby difficulty UX and calibration integration', () => {
       expect(mockNavigate).toHaveBeenCalledWith('/game/calibration-game-1');
     });
 
-    it('offers a guided intro preset that starts a canonical calibration game vs AI', async () => {
+    it('offers a guided intro that starts an easy game with the standard rules', async () => {
       setupLobbyWithNoGames();
+      fireEvent.click(screen.getByRole('button', { name: /Guided Intro vs AI/i }));
+      await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/game/calibration-game-1'));
 
-      const guidedIntroButton = screen.getByRole('button', { name: /Guided Intro vs AI/i });
-      fireEvent.click(guidedIntroButton);
-
-      await waitFor(() => {
-        expect(gameApi.createGame).toHaveBeenCalled();
-      });
-
-      const lastCreateCall = (gameApi.createGame as jest.Mock).mock.calls[
-        (gameApi.createGame as jest.Mock).mock.calls.length - 1
-      ][0];
-
-      expect(lastCreateCall).toEqual(
-        expect.objectContaining({
-          boardType: 'square8',
-          maxPlayers: 2,
-          isRated: false,
-          isCalibrationGame: true,
-          aiOpponents: expect.objectContaining({
-            count: 1,
-            difficulty: [2],
-          }),
-          calibrationDifficulty: 2,
-        })
-      );
-
-      expect(mockStoreDifficultyCalibrationSession).toHaveBeenCalledTimes(1);
-      const [storedGameId, storedSession] = mockStoreDifficultyCalibrationSession.mock.calls[0];
-      expect(storedGameId).toBe('calibration-game-1');
-      expect(storedSession).toEqual({
+      const sent = jest.mocked(gameApi.createGame).mock.calls[0][0];
+      expect(sent).toMatchObject({
         boardType: 'square8',
-        numPlayers: 2,
-        difficulty: 2,
-        isCalibrationOptIn: true,
+        maxPlayers: 2,
+        isRated: false,
+        aiOpponents: { count: 1, difficulty: [2] },
       });
-
-      expect(mockSendDifficultyCalibrationEvent).toHaveBeenCalledTimes(1);
-      expect(mockSendDifficultyCalibrationEvent).toHaveBeenCalledWith({
-        type: 'difficulty_calibration_game_started',
-        boardType: 'square8',
-        numPlayers: 2,
-        difficulty: 2,
-        isCalibrationOptIn: true,
-      });
-
-      expect(mockNavigate).toHaveBeenCalledWith('/game/calibration-game-1');
+      // Calibration games are always classic, and naming no rules gives the standard ones.
+      expect(sent).not.toHaveProperty('isCalibrationGame');
+      expect(sent).not.toHaveProperty('rulesChoice');
+      expect(mockStoreDifficultyCalibrationSession).not.toHaveBeenCalled();
+      expect(mockSendDifficultyCalibrationEvent).not.toHaveBeenCalled();
     });
   });
 });

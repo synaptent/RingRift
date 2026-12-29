@@ -27,6 +27,8 @@ import { scenarioPositionError } from '../../src/client/sandbox/scenarioValidati
 import { evaluateVictory } from '../../src/shared/engine/aggregates/VictoryAggregate';
 import { computeRingEliminationVictoryThreshold } from '../../src/shared/engine/core';
 import { BOARD_CONFIGS } from '../../src/shared/types/game';
+import { createInitialGameState } from '../../src/shared/engine/initialState';
+import { rulesForNewGame } from '../../src/shared/engine/standardRules';
 import type { GameState, Move, Position } from '../../src/shared/types/game';
 
 const scenarios = (curatedBundle as unknown as CuratedScenarioBundle)
@@ -157,6 +159,41 @@ function expectChainLesson(id: string, fromKey: string, minSegments: number): vo
 function playerLines(state: GameState, player: number) {
   return findAllLines(state.board, state.players.length).filter((l) => l.player === player);
 }
+
+describe('curated scenarios: empty boards', () => {
+  const empty = scenarios.filter(({ state }) => {
+    const { board, players, turnNumber } = state as unknown as SerializedGameState;
+    const used = Object.keys(board.stacks).length + Object.keys(board.markers).length;
+    return used === 0 && turnNumber === 1 && players.every((p) => p.eliminatedRings === 0);
+  });
+
+  it('exist for both small boards with two players', () => {
+    expect(empty.map(({ id }) => id)).toEqual(
+      expect.arrayContaining(['learning.empty.square8', 'learning.empty.hexagonal'])
+    );
+  });
+
+  it.each(empty.map(({ id }) => id))('%s starts like any new game', (id) => {
+    const start = startState(id);
+    const seats = start.players.length;
+    const rules = rulesForNewGame(start.boardType, seats);
+    const fresh = createInitialGameState(
+      id,
+      start.boardType,
+      start.players,
+      start.timeControl,
+      false,
+      undefined,
+      rules
+    );
+    expect(start.rulesOptions).toEqual(rules);
+    expect(start.players.map((p) => p.ringsInHand)).toEqual(
+      Array(seats).fill(rules.ringsPerPlayer)
+    );
+    expect(start.victoryThreshold).toBe(fresh.victoryThreshold);
+    expect(start.territoryVictoryThreshold).toBe(fresh.territoryVictoryThreshold);
+  });
+});
 
 describe('curated scenarios: advertised actions are legal', () => {
   it('Chain Capture Tutorial: the C7 ring has a two-segment chain capture', () => {
@@ -376,7 +413,9 @@ describe('curated scenarios: positions fit their board', () => {
     const { boardType, playerCount, state } = scenario;
     expect(scenarioPositionError(state, boardType, playerCount)).toBeUndefined();
 
-    const { ringsPerPlayer, totalSpaces } = BOARD_CONFIGS[boardType];
+    const { totalSpaces } = BOARD_CONFIGS[boardType];
+    const ringsPerPlayer =
+      state.rulesOptions?.ringsPerPlayer ?? BOARD_CONFIGS[boardType].ringsPerPlayer;
     expect(state.victoryThreshold).toBe(
       computeRingEliminationVictoryThreshold(ringsPerPlayer, playerCount)
     );

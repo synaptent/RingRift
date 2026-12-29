@@ -14,12 +14,15 @@ You can win in three different ways:
 
 Choose a board and give each player the matching ring supply:
 
-| Board       | Spaces |             Rings Per Player | Line Length                        |
-| ----------- | -----: | ---------------------------: | ---------------------------------- |
-| `square8`   |   `64` | `24` (`18` with 3-4 players) | `4` in 2-player, `3` in 3-4 player |
-| `hex8`      |   `61` | `24` (`18` with 3-4 players) | `4` in 2-player, `3` in 3-4 player |
-| `square19`  |  `361` |                         `72` | `4`                                |
-| `hexagonal` |  `469` |                         `96` | `4`                                |
+| Board       | Spaces | Rings Per Player | Line Length                        |
+| ----------- | -----: | ---------------: | ---------------------------------- |
+| `square8`   |   `64` |             `24` | `4` in 2-player, `3` in 3-4 player |
+| `hex8`      |   `61` |             `24` | `4` in 2-player, `3` in 3-4 player |
+| `square19`  |  `361` |             `72` | `4`                                |
+| `hexagonal` |  `469` |             `96` | `4`                                |
+
+The default game is for two players on a small board: `square8` to `48` points or
+`hex8` to `60`.
 
 Everyone starts with an empty board and their own rings in hand.
 
