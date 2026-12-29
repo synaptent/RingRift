@@ -173,11 +173,47 @@ export function recordedLineCells(
   return names.join(', ');
 }
 
+// The player choosing a region need not own its boundary. Report only
+// the selected spaces, excluding extra markers scored or rings paid later.
+export function recordedArea(
+  move: Partial<Pick<Move, 'to' | 'disconnectedRegions'>>,
+  options?: MoveNotationOptions,
+  format: 'sentence' | 'compact' = 'sentence'
+): string | null {
+  const regions = move.disconnectedRegions;
+  if (!Array.isArray(regions) || regions.length !== 1) return null;
+  const region = regions[0];
+  if (
+    region?.isDisconnected !== true ||
+    !Number.isInteger(region.controllingPlayer) ||
+    region.controllingPlayer < 1 ||
+    region.controllingPlayer > 4 ||
+    !Array.isArray(region.spaces) ||
+    !region.spaces.length
+  )
+    return null;
+  const anchor = historyCell(move.to, options);
+  if (!anchor) return null;
+  const cells = new Set(Array.from(region.spaces, (cell) => historyCell(cell, options)));
+  if (cells.has('') || cells.size !== region.spaces.length || !cells.has(anchor)) return null;
+
+  const size = cells.size;
+  if (format === 'compact')
+    return 'Territory · ' + anchor + ' (' + size + (size === 1 ? ' space)' : ' spaces)');
+  return size === 1
+    ? 'chose the single space ' + anchor
+    : 'chose the ' + size + '-space area containing ' + anchor;
+}
+
 export function describeRecordedChoice(
   move: Move,
   options?: MoveNotationOptions,
   format: 'sentence' | 'compact' = 'sentence'
 ): string | null {
+  if (move.type === 'choose_territory_option')
+    return format === 'compact'
+      ? '◼ ' + (recordedArea(move, options, format) ?? 'Territory')
+      : recordedArea(move, options);
   if (move.type !== 'choose_line_option' && move.type !== 'process_line')
     return describeRecordedPayment(move, options, format);
   const cells = recordedLineCells(move, options);
@@ -212,7 +248,7 @@ export function describeRecordedDecision(
     case 'choose_line_option':
       return describeRecordedChoice(move, notationOptions) ?? 'chose how to score a line';
     case 'choose_territory_option':
-      return 'chose a region to claim';
+      return recordedArea(move, notationOptions) ?? 'chose a region to claim';
     default:
       return describeRecordedPayment(move, notationOptions);
   }

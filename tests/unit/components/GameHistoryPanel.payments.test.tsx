@@ -159,3 +159,27 @@ it('shows a recorded exact line in room history but never its representative alo
     expect(row).not.toHaveTextContent(/a6|b6|d6/);
   }
 });
+
+it('names a Hex8 area in raw room history only with one consistent recorded region', async () => {
+  const first = { x: -2, y: 3, z: -1 };
+  const second = { x: -2, y: 2, z: 0 };
+  const step = { type: 'choose_territory_option', to: first };
+  const region = { spaces: [second, first], isDisconnected: true, controllingPlayer: 1 };
+  const [valid, ...unknown] = await history('hex8', [
+    { ...step, disconnectedRegions: [region] },
+    step,
+    { ...step, disconnectedRegions: [region, region] },
+    { ...step, disconnectedRegions: [{ ...region, spaces: [second] }] },
+    { ...step, disconnectedRegions: [{ ...region, spaces: [first, first] }] },
+    { ...step, disconnectedRegions: [{ ...region, isDisconnected: false }] },
+    { ...step, disconnectedRegions: [{ ...region, controllingPlayer: 0 }] },
+    { type: step.type, disconnectedRegions: [region] },
+    { ...step, disconnectedRegions: [{ ...region, spaces: [first, { x: 2, y: 2, z: 2 }] }] },
+    { ...step, disconnectedRegions: [{ ...region, spaces: [first, null] }] },
+  ]);
+  expect(valid).toHaveAccessibleName(/Territory.*h7.*2 spaces/);
+  for (const row of unknown) {
+    expect(row).toHaveTextContent(/Territory/);
+    expect(row).not.toHaveTextContent(/h7|spaces|\bto\b/);
+  }
+});

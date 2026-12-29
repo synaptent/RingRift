@@ -26,6 +26,7 @@ import { captureFocusReturn } from './ui/Dialog';
 import { readStoredMove } from '../../shared/replay/storedMove';
 import {
   describeRecordedPayment,
+  recordedArea,
   recordedLineCells,
   type PaymentMove,
 } from '../adapters/decisionHistory';
@@ -292,14 +293,21 @@ const paymentFields = ZodMoveSchema.pick({
 }).extend({ player: z.number().int().min(1).max(4) });
 
 function roomChoice(type: string, move: GameHistoryMove, boardType?: GameState['boardType']) {
-  if (type === 'process_line' || type === 'choose_line_option') {
+  if (
+    type === 'process_line' ||
+    type === 'choose_line_option' ||
+    type === 'choose_territory_option'
+  ) {
     // A history list can open without room details. Use the stored move
-    // decoder for nested cells and never present the line anchor as a choice.
+    // decoder for nested cells and never show a lone anchor as the choice.
     const label = formatMoveType(type);
     if (!boardType) return label;
     try {
       const record = readStoredMove(move, move.moveNumber, 4);
-      const cells = recordedLineCells(record, { boardType, squareRankFromBottom: true });
+      const options = { boardType, squareRankFromBottom: true };
+      if (type === 'choose_territory_option')
+        return recordedArea(record, options, 'compact') ?? label;
+      const cells = recordedLineCells(record, options);
       return cells ? 'Line ' + cells : label;
     } catch {
       return label;
