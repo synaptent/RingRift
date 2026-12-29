@@ -1574,6 +1574,77 @@ describe('GameHistoryPanel', () => {
           return view;
         }
 
+        it('keeps the moves and offers a reload when the room ends ahead of its recording', async () => {
+          const game = room();
+          game.gameStatus = 'active';
+          delete game.winner;
+          mockGetGameHistory
+            .mockResolvedValueOnce(history())
+            .mockResolvedValueOnce(history())
+            .mockResolvedValueOnce(history())
+            .mockResolvedValueOnce(timeline());
+          const view = render(panel(game, null));
+          await toggle();
+          const reload = () => screen.getByRole('button', { name: 'Reload history' });
+          expect(screen.queryByRole('button', { name: 'Reload history' })).toBeNull();
+
+          // An announcement can finish the game without sending a new board.
+          await act(async () => view.rerender(panel(game, ending)));
+          expect(screen.getByText('Player One')).toBeVisible();
+          expect(screen.queryByTestId('open-replay-button')).toBeNull();
+          expect(screen.queryByText('Won by player 1')).toBeNull();
+          expect(mockGetGameHistory).toHaveBeenCalledTimes(2);
+          reload().focus();
+          await click(reload());
+          expect(reload()).toHaveFocus();
+          expect(fireEvent.keyDown(reload(), { key: 'Enter', repeat: true })).toBe(false);
+          expect(mockGetGameHistory).toHaveBeenCalledTimes(3);
+          await click(reload());
+          expect(screen.getByTestId('open-replay-button')).toHaveFocus();
+          expect(screen.getByText('Won by player 1')).toBeVisible();
+          expect(mockGetGameHistory).toHaveBeenCalledTimes(4);
+          expect(mockGetGameDetails).not.toHaveBeenCalled();
+        });
+
+        it.each(['completed', 'finished', 'abandoned'] as const)(
+          'allows a fresh read of an empty %s recording without guessing a winner',
+          async (gameStatus) => {
+            const game = room();
+            game.gameStatus = gameStatus;
+            game.moveHistory = [];
+            delete game.winner;
+            mockGetGameHistory.mockResolvedValueOnce({ gameId: game.id, moves: [], totalMoves: 0 });
+            render(panel(game, null));
+            await toggle();
+            expect(screen.queryByText('No moves recorded yet.')).toBeNull();
+            expect(screen.getByRole('button', { name: 'Reload history' })).toBeVisible();
+            expect(screen.queryByTestId('open-replay-button')).toBeNull();
+            expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+          }
+        );
+
+        it('can retry after an offline refresh before the first move', async () => {
+          mockGetGameHistory
+            .mockResolvedValueOnce({ gameId: 'game-1', moves: [], totalMoves: 0 })
+            .mockRejectedValueOnce(new Error('Offline'))
+            .mockResolvedValueOnce({
+              gameId: 'game-1',
+              moves: [],
+              totalMoves: 0,
+              result: { reason: 'resignation', winner: 1 },
+            });
+          const game = room();
+          game.moveHistory = [];
+          render(panel(game, null));
+          await toggle();
+          await click(screen.getByRole('button', { name: 'Reload history' }));
+          expect(screen.getByText(/Offline/)).toBeVisible();
+          await click(screen.getByRole('button', { name: 'Retry' }));
+          expect(screen.getByText('Won by player 1')).toBeVisible();
+          expect(screen.getByTestId('open-replay-button')).toBeVisible();
+          expect(mockGetGameHistory).toHaveBeenCalledTimes(3);
+        });
+
         it('retires a cached board on a corrected winner but leaves it open on clock updates', async () => {
           const game = room();
           mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 1 }));

@@ -77,6 +77,7 @@ export function BackendGameTools({
           gameId={gameId}
           boardType={boardType}
           historyRevision={liveHistoryRevision(gameState, victoryState)}
+          roomStatus={gameState.gameStatus}
           roomReason={victoryState?.reason}
           roomWinner={victoryState ? (victoryState.winner ?? null) : gameState.winner}
           defaultCollapsed
