@@ -174,7 +174,7 @@ import {
   type DecisionMappingContext,
 } from './sandboxDecisionMapping';
 import { chooseLineDecisionMove } from '../../shared/engine/lineDecisionChoices';
-import { goesBy, waysTo } from './joinedEdgeWays';
+import { goesBy, waysTo, type MoveChoice } from './joinedEdgeWays';
 import { captureSegmentsFrom } from './sandboxCaptures';
 
 const SANDBOX_AI_STALL_DIAGNOSTICS = isSandboxAiStallDiagnosticsEnabled();
@@ -1511,10 +1511,10 @@ export class ClientSandboxEngine {
    * by parity harnesses so that human and AI actions share a single semantic
    * path. Movement clicks continue to delegate to handleMovementClick.
    *
-   * `way` is the direction to take there, for a click that several lead to
-   * (see getWaysTo).
+   * `way` tells apart several moves to that space: its direction (see
+   * getWaysTo) and the ring that stays behind.
    */
-  public async handleHumanCellClick(pos: Position, way?: Position): Promise<void> {
+  public async handleHumanCellClick(pos: Position, way?: MoveChoice): Promise<void> {
     if (this.gameState.gameStatus !== 'active') {
       return;
     }
@@ -2829,7 +2829,7 @@ export class ClientSandboxEngine {
    * landing position onto a canonical continue_capture_segment Move from the
    * orchestrator adapter and applying it via applyCanonicalMove.
    */
-  private async handleChainCaptureClick(position: Position, way?: Position): Promise<void> {
+  private async handleChainCaptureClick(position: Position, way?: MoveChoice): Promise<void> {
     const state = this.getGameState();
 
     if (state.gameStatus !== 'active' || state.currentPhase !== 'chain_capture') {
@@ -2862,7 +2862,7 @@ export class ClientSandboxEngine {
     await this.applyCanonicalMove(chosen);
   }
 
-  private async handleMovementClick(position: Position, way?: Position): Promise<void> {
+  private async handleMovementClick(position: Position, way?: MoveChoice): Promise<void> {
     const board = this.gameState.board;
     const key = positionToString(position);
     const stackAtPos = board.stacks.get(key);

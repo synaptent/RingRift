@@ -29,11 +29,13 @@ def rules_for_new_game(
     rules: str = "standard",
     land_target: bool = False,
     real_moves: bool = False,
+    leave_ring: bool = False,
 ) -> dict[str, bool | int | str]:
     """The ``rulesOptions`` of a new game, as the TypeScript ``rulesForNewGame`` writes them.
 
     ``land_target``: with three or four players, the rules decided on 29 December 2026 (RR-CANON-R064, R147).
     ``real_moves``: rounds counted by the real moves players made (RR-CANON-R174).
+    ``leave_ring``: on 8x8 with two players, a stack may leave its top or bottom ring behind.
     """
     if rules not in RULES_CHOICES:
         raise ValueError(f"rules must be one of {', '.join(RULES_CHOICES)}, got {rules!r}")
@@ -53,4 +55,6 @@ def rules_for_new_game(
         options["territoryRules"] = "land-target"
     if real_moves:
         options["realMoves"] = "played"
+    if leave_ring and board_type == BoardType.SQUARE8 and num_players == 2:
+        options.update(leaveRing="either", pointsTarget=72)
     return options

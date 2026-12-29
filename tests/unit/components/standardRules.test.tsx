@@ -178,6 +178,15 @@ describe('practice games with the standard rules', () => {
       rerender(picker(2, { realMoves: true }));
       expect(screen.getByText(/A full round without a real move ends/)).toBeInTheDocument();
       expect(rulesName('square8', 2, { realMoves: true })).toBe('real moves only');
+      fireEvent.click(screen.getByLabelText('A stack may leave a ring behind'));
+      expect(onChange).toHaveBeenLastCalledWith({ realMoves: true, leaveRing: true });
+      rerender(picker(2, { leaveRing: true }));
+      expect(screen.getByText(/may leave its top or its bottom ring/)).toBeInTheDocument();
+      expect(rulesName('square8', 2, { leaveRing: true })).toBe('stacks may leave a ring');
+      // It exists for two players only.
+      expect(rulesName('square8', 3, { leaveRing: true })).toBeNull();
+      rerender(picker(3));
+      expect(screen.queryByLabelText('A stack may leave a ring behind')).toBeNull();
     } finally {
       delete getClientEnv().VITE_TRIAL_RULES;
     }
@@ -216,6 +225,7 @@ describe('joined edges stay on the practice board', () => {
     expect(localOnly({ boardEdges: 'joined' })).toBe(true);
     expect(localOnly({ territoryRules: 'land-target' })).toBe(true);
     expect(localOnly({ realMoves: 'played' })).toBe(true);
+    expect(localOnly({ leaveRing: 'either' })).toBe(true);
     expect(localOnly(undefined)).toBe(false);
   });
 

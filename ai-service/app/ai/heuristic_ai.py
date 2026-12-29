@@ -120,6 +120,7 @@ from ..models import (
     RingStack,
 )
 from ..rules.geometry import BoardGeometry
+from ..rules.leave_ring import may_leave_rings
 from ..rules.multiplier_scoring import ring_progress, uses_multiplier_scoring
 from .base import BaseAI
 from .batch_eval import (
@@ -639,8 +640,10 @@ class HeuristicAI(BaseAI):
 
             # Choose evaluation strategy based on number of moves and flags
             num_moves = len(moves_to_evaluate)
-            # The lightweight states know only the eliminated rings.
-            lightweight = USE_MAKE_UNMAKE and not uses_multiplier_scoring(game_state)
+            # The lightweight states know only the eliminated rings, and that every step leaves a marker.
+            lightweight = USE_MAKE_UNMAKE and not (
+                uses_multiplier_scoring(game_state) or may_leave_rings(game_state)
+            )
             use_batch = (
                 USE_BATCH_EVAL and
                 lightweight and

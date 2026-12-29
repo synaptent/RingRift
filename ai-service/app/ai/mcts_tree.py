@@ -139,6 +139,7 @@ def _move_key(move: Move) -> tuple:
         _pos_key(getattr(move, "from_pos", None)),
         _pos_key(getattr(move, "to", None)),
         _pos_key(getattr(move, "capture_target", None)),
+        getattr(move, "leaves", None),
         getattr(move, "placement_count", None),
         getattr(move, "placed_on_stack", None),
         getattr(move, "line_index", None),

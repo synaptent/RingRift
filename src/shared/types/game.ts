@@ -275,6 +275,11 @@ export interface RulesOptions {
    * and placing one ring and losing it on a marker is none. See engine/realMoves.ts.
    */
   realMoves?: 'played';
+  /**
+   * 'either' (off by default): a stack of two or more that moves or jumps may leave its top or its
+   * bottom ring behind instead of a marker (`Move.leaves`). See engine/leaveRing.ts.
+   */
+  leaveRing?: 'either';
   /** 'joined': left joins right and top joins bottom. Square8 only; also off by default. */
   boardEdges?: 'joined';
   /** With joined edges: territory also connects over corners, not only over sides. */
@@ -515,6 +520,8 @@ export interface Move {
   placementCount?: number;
 
   // Movement specific
+  /** With `rulesOptions.leaveRing`: the ring that stays at `from` instead of a marker. */
+  leaves?: 'top' | 'bottom';
   /** Snapshot of the moved stack before movement (for diagnostics/parity). */
   stackMoved?: RingStack;
   /** Required distance for the move (usually the pre-move stack height). */

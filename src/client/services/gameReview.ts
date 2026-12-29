@@ -532,6 +532,7 @@ function sameTerritoryRules(a: GameState, b: GameState): boolean {
     'territoryClaim',
     'territoryRules',
     'realMoves',
+    'leaveRing',
     'boardEdges',
     'territoryJoins',
   ] as const;

@@ -41,6 +41,7 @@ import { directionId, planeAround, squareAndDirection, squareOn } from '../joine
 import { isValidPosition } from '../validators/utils';
 import { createMovementBoardView, matchesStackKey } from '../movementBoardView';
 import { positionKeys, storedKey } from '../positionKeys';
+import { leavesLegally, splitStack } from '../leaveRing';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Types
@@ -198,6 +199,8 @@ export interface CaptureSegmentParams {
   direction?: Position | undefined;
   /** Player performing the capture. */
   player: number;
+  /** The ring that stays at `from` instead of a marker (`rulesOptions.leaveRing`). */
+  leaves?: Move['leaves'];
 }
 
 /**
@@ -260,6 +263,9 @@ export function validateCaptureMove(state: GameState, move: Move): CaptureValida
   }
   if (!move.to) {
     return { valid: false, reason: 'Missing capture landing', code: 'INVALID_POSITION' };
+  }
+  if (!leavesLegally(state, move)) {
+    return { valid: false, reason: 'This stack cannot leave that ring', code: 'INVALID_CAPTURE' };
   }
   if (
     state.currentPhase === 'capture' ||
@@ -682,22 +688,26 @@ export function mutateCapture(
   const targetKey = storedKey(state.board.stacks, action.captureTarget, state.board.type);
   const toKey = positionToString(action.to);
 
-  const attacker = newState.board.stacks.get(fromKey);
+  const standing = newState.board.stacks.get(fromKey);
   const target = newState.board.stacks.get(targetKey);
 
-  if (!attacker || !target) {
+  if (!standing || !target) {
     throw new Error('CaptureMutator: Missing attacker or target stack');
   }
 
   // 1. Remove attacker from origin
   newState.board.stacks.delete(fromKey);
 
-  // 2. Place marker at origin
-  newState.board.markers.set(positionToString(action.from), {
-    player: action.playerId,
-    position: action.from,
-    type: 'regular',
-  });
+  // 2. Place marker at origin, unless a ring stays there
+  const split = action.leaves && splitStack(standing, action.leaves);
+  const attacker = split ? split.goes : standing;
+  if (split) newState.board.stacks.set(fromKey, split.stays);
+  else
+    newState.board.markers.set(positionToString(action.from), {
+      player: action.playerId,
+      position: action.from,
+      type: 'regular',
+    });
 
   // 2.5 Process markers along the path (flip opponent's, collapse own)
   // Path includes from -> target -> landing
@@ -790,7 +800,8 @@ export function mutateCapture(
 
     // Eliminate the TOP ring of the attacking stack's cap
     // TOP ring is rings[0] per actual codebase convention (consistent with calculateCapHeight)
-    const topRingOwner = currentStack.rings[0];
+    // If a ring stayed behind, another player's may be on top now. It counts for the one who jumped.
+    const topRingOwner = split ? action.playerId : currentStack.rings[0];
     const reducedRings = currentStack.rings.slice(1); // Remove first element (the top)
 
     // Update elimination counts
@@ -892,6 +903,7 @@ export function applyCaptureSegment(
     captureTarget: params.target,
     to: params.landing,
     direction: params.direction,
+    ...(params.leaves && { leaves: params.leaves }),
   };
 
   const nextState = mutateCapture(state, action);
@@ -945,6 +957,7 @@ export function applyCapture(state: GameState, move: Move): CaptureMutationResul
       captureTarget: move.captureTarget,
       to: move.to,
       direction: move.direction,
+      ...(move.leaves && { leaves: move.leaves }),
     });
 
     // Compute chain capture continuations once (avoids duplicate enumeration)

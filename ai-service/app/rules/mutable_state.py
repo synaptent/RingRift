@@ -19,7 +19,6 @@ Usage:
 """
 from __future__ import annotations
 
-
 import logging
 import math
 from collections import Counter
@@ -51,6 +50,7 @@ from app.models import (
     TurnPoints,
 )
 from app.rules.core import get_effective_line_length, uses_land_target
+from app.rules.leave_ring import split_rings, stack_of
 from app.rules.multiplier_scoring import points_target, uses_multiplier_scoring
 from app.rules.real_moves import (
     count_turn,
@@ -1245,6 +1245,22 @@ class MutableGameState:
         if player in self._players:
             self._players[player].rings_in_hand -= placement_count
 
+    def _leave_behind(self, move: Move, from_key: str, stack: MutableStack, undo: MoveUndo) -> MutableStack:
+        """Leave a marker, or the ring that ``move.leaves`` names. Returns the stack that goes on."""
+        if move.leaves is None:
+            undo.added_markers.add(from_key)
+            self._markers[from_key] = MutableMarker(
+                player=move.player,
+                position=move.from_pos,
+                marker_type="regular",
+            )
+            self._zobrist_hash ^= self._zobrist.get_marker_hash(from_key, move.player)
+            return stack
+        ring, rings = split_rings(stack.rings, move.leaves)
+        self._stacks[from_key] = MutableStack.from_ring_stack(stack_of(stack, [ring]))
+        self._zobrist_hash ^= self._zobrist.get_stack_hash(from_key, ring, 1, (ring,))
+        return MutableStack.from_ring_stack(stack_of(stack, rings))
+
     def _make_move_stack(self, move: Move, undo: MoveUndo) -> None:
         """Apply MOVE_STACK move in-place."""
         if not move.from_pos:
@@ -1271,15 +1287,7 @@ class MutableGameState:
         # Remove source stack
         del self._stacks[from_key]
 
-        # Leave marker at departure
-        undo.added_markers.add(from_key)
-        self._markers[from_key] = MutableMarker(
-            player=move.player,
-            position=move.from_pos,
-            marker_type="regular",
-        )
-        marker_hash = self._zobrist.get_marker_hash(from_key, move.player)
-        self._zobrist_hash ^= marker_hash
+        source_stack = self._leave_behind(move, from_key, source_stack, undo)
 
         # Process markers along path (simplified for now)
         self._make_process_path_markers(
@@ -1895,15 +1903,7 @@ class MutableGameState:
         # Remove attacker from source
         del self._stacks[from_key]
 
-        # Leave marker at departure
-        undo.added_markers.add(from_key)
-        self._markers[from_key] = MutableMarker(
-            player=move.player,
-            position=move.from_pos,
-            marker_type="regular",
-        )
-        marker_hash = self._zobrist.get_marker_hash(from_key, move.player)
-        self._zobrist_hash ^= marker_hash
+        attacker = self._leave_behind(move, from_key, attacker, undo)
 
         # Process markers along both path segments
         self._make_process_path_markers(

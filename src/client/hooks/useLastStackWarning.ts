@@ -9,6 +9,13 @@ import {
 } from '../../shared/types/game';
 import { moveCostsLastStack, type LastStackLoss } from '../utils/lastStack';
 import { canPickStacks } from './useInvalidMoveFeedback';
+import type { Leaving, RingChoice } from './useRingToLeave';
+
+const playNow = (
+  play: LastStackWarningOptions['play'],
+  to: Position,
+  leaving: Leaving | undefined
+) => (leaving ? play(to, leaving) : play(to));
 
 interface LastStackWarningOptions {
   state: GameState | null | undefined;
@@ -22,7 +29,9 @@ interface LastStackWarningOptions {
   validMoves: readonly Move[] | null | undefined;
   /** The rings just put down can still change in number. */
   canChangeRings?: boolean | undefined;
-  play: (to: Position) => void;
+  /** What the stack would leave behind (useRingToLeave). */
+  ringToLeave?: RingChoice | undefined;
+  play: (to: Position, leaving?: Leaving) => void;
 }
 
 /**
@@ -40,6 +49,7 @@ export function useLastStackWarning({
   landings,
   validMoves,
   canChangeRings = false,
+  ringToLeave,
   play,
 }: LastStackWarningOptions) {
   const isMoving =
@@ -53,9 +63,12 @@ export function useLastStackWarning({
           .concat(state.currentPlayer, pendingChoice?.id ?? '')
           .join('|')
       : null;
-  const [asked, setAsked] = useState<{ to: Position; loss: LastStackLoss; step: string } | null>(
-    null
-  );
+  const [asked, setAsked] = useState<{
+    to: Position;
+    loss: LastStackLoss;
+    step: string;
+    leaving?: Leaving | undefined;
+  } | null>(null);
   const open =
     isMoving && asked && asked.step === step && landings.some((l) => positionsEqual(l, asked.to))
       ? asked
@@ -77,25 +90,28 @@ export function useLastStackWarning({
     if (!current || current.question !== open) return;
     active.current = null;
     setAsked(null);
-    if (confirmed) current.play(current.question.to);
+    if (confirmed) playNow(current.play, current.question.to, current.question.leaving);
   };
 
   /** Something else to do than one of these landings. */
   const hasOtherMoves = () =>
     canChangeRings ||
+    ringToLeave?.canChoose ||
     !!validMoves?.some((move) => move.type === 'place_ring' || move.type === 'skip_capture');
 
   const press = (to: Position) => {
     if (open) return;
+    const left = ringToLeave?.canChoose ? ringToLeave.now() : undefined;
     if (isMoving && state && from && step && landings.some((l) => positionsEqual(l, to))) {
-      const lossOf = (landing: Position) => moveCostsLastStack(state, from, landing, ringsAdded);
+      const lossOf = (landing: Position) =>
+        moveCostsLastStack(state, from, landing, ringsAdded, left);
       const loss = lossOf(to);
       if (loss && (hasOtherMoves() || landings.some((l) => !lossOf(l)))) {
-        setAsked({ to, loss, step });
+        setAsked({ to, loss, step, leaving: left });
         return;
       }
     }
-    play(to);
+    playNow(play, to, left);
   };
 
   return {

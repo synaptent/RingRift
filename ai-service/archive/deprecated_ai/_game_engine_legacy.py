@@ -93,6 +93,7 @@ from .rules.generators.placement import short_landing_height
 from .rules.validators.line import matches_line_decision
 from .rules.validators.territory import TerritoryValidator
 from .rules.core import count_rings_in_play_for_player, get_effective_line_length, territory_winner
+from .rules.leave_ring import split_rings, stack_of, with_rings_to_leave
 from .rules.multiplier_scoring import points_winner, score_move, winning_ring_count
 from .rules.real_moves import count_real_moves, counts_real_moves
 from .rules.completed_turns import explicit_turns, record_explicit_action
@@ -317,6 +318,8 @@ class GameEngine:
             # RR-CANON-R070), enumerate explicit FORCED_ELIMINATION moves for
             # the blocked player.
             moves = GameEngine._get_forced_elimination_moves(game_state, player_number)
+
+        moves = with_rings_to_leave(game_state, moves)
 
         # Layer in the swap_sides meta-move (pie rule) for Player 2 when
         # enabled. This mirrors the backend TS GameEngine.shouldOfferSwapSidesMetaMove
@@ -3746,6 +3749,25 @@ class GameEngine:
                 break
 
     @staticmethod
+    def _leave_behind(game_state: GameState, move: Move, from_key: str, stack: RingStack) -> RingStack:
+        """Leave a marker on the space of a stack that sets off, or the ring that ``move.leaves`` names.
+
+        Returns the stack that goes on.
+        """
+        board = game_state.board
+        if move.leaves is None:
+            departure_key = move.from_pos.to_key()
+            board.markers[departure_key] = MarkerInfo(player=move.player, position=move.from_pos, type="regular")
+            if game_state.zobrist_hash is not None:
+                game_state.zobrist_hash ^= ZobristHash().get_marker_hash(departure_key, move.player)
+            return stack
+        ring, rings = split_rings(stack.rings, move.leaves)
+        board.stacks[from_key] = stack_of(stack, [ring])
+        if game_state.zobrist_hash is not None:
+            game_state.zobrist_hash ^= ZobristHash().get_stack_hash(from_key, ring, 1, (ring,))
+        return stack_of(stack, rings)
+
+    @staticmethod
     def _apply_move_stack(game_state: GameState, move: Move):
         """
         Apply non-capture movement.
@@ -3781,16 +3803,7 @@ class GameEngine:
                 from_key, source_stack.controlling_player, source_stack.stack_height, tuple(source_stack.rings)
             )
         del board.stacks[from_key]
-
-        # Leave a marker at departure
-        departure_key = move.from_pos.to_key()
-        board.markers[departure_key] = MarkerInfo(
-            player=move.player,
-            position=move.from_pos,
-            type="regular",
-        )
-        if game_state.zobrist_hash is not None:
-            game_state.zobrist_hash ^= zobrist.get_marker_hash(departure_key, move.player)
+        moving_stack = GameEngine._leave_behind(game_state, move, from_key, moving_stack)
 
         # Process markers along movement path (excluding endpoints)
         # Track collapsed space delta for territory_spaces update
@@ -3920,16 +3933,7 @@ class GameEngine:
                 from_key, attacker.controlling_player, attacker.stack_height, tuple(attacker.rings)
             )
         del board.stacks[from_key]
-
-        # Leave a marker at departure
-        departure_key = from_pos.to_key()
-        board.markers[departure_key] = MarkerInfo(
-            player=move.player,
-            position=from_pos,
-            type="regular",
-        )
-        if game_state.zobrist_hash is not None:
-            game_state.zobrist_hash ^= zobrist.get_marker_hash(departure_key, move.player)
+        attacker = GameEngine._leave_behind(game_state, move, from_key, attacker)
 
         # Process markers along from→target and target→landing
         # Track collapsed space delta for territory_spaces update (per RR-CANON-R092/R102)

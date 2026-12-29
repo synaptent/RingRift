@@ -105,6 +105,7 @@ export function replayMetadata(game: {
     rulesOptions.territoryClaim = source.territoryClaim;
   if (source?.territoryRules === 'land-target') rulesOptions.territoryRules = source.territoryRules;
   if (source?.realMoves === 'played') rulesOptions.realMoves = source.realMoves;
+  if (source?.leaveRing === 'either') rulesOptions.leaveRing = source.leaveRing;
   const seed = game.rngSeed ?? state.rngSeed ?? final.rngSeed;
   const config = {
     ...(typeof seed === 'number' && Number.isInteger(seed) && { rngSeed: seed }),

@@ -1,5 +1,6 @@
 import {
   positionToString,
+  positionsEqual,
   type BoardState,
   type GamePhase,
   type GameState,
@@ -11,6 +12,7 @@ import {
 import { isDeparture } from '../../../shared/engine/departures';
 import { formatPosition } from '../../../shared/engine/notation';
 import { claimCostsLastStack } from '../../utils/lastStack';
+import type { RingToLeave } from '../../hooks/useRingToLeave';
 import type { TeachingTopic } from '../TeachingOverlay';
 
 /** An optional step a player may turn down, in the order they can come up. */
@@ -67,6 +69,8 @@ export interface TurnGuideInput {
     | undefined;
   /** Pressing the picked stack again puts another ring on it. */
   canAddRing?: boolean | undefined;
+  /** What the stack will leave behind, from `describeLeaving`. */
+  leaving?: string | null | undefined;
   /** The player's move is on its way to the server. */
   isSending?: boolean | undefined;
   /** The player holds no stack and can only slide a marker. */
@@ -112,6 +116,61 @@ export function describeChain(moves: readonly Move[], board: BoardState): TurnGu
     jumps.flatMap((move) => (move.captureTarget ? [name(move.captureTarget)] : []))
   );
   return over.size > 0 ? { from: name(from), over: [...over] } : null;
+}
+
+/** What stays on the space of the chosen stack, and how to change that. */
+export function describeLeaving(
+  { leaves, stays, goes }: Pick<RingToLeave, 'leaves' | 'stays' | 'goes'>,
+  player: number,
+  nameOf: (player: number) => string,
+  /** Pressing the stack puts another ring on it for now. */
+  pressAddsRing: boolean
+): string {
+  const again = pressAddsRing ? 'hold down on the stack, or hold Shift' : 'press the stack again';
+  if (!leaves || !stays) return `It leaves a marker. To leave a ring instead, ${again}.`;
+  const owner = (stack: { controllingPlayer: number }) =>
+    stack.controllingPlayer === player ? 'of yours' : `for ${nameOf(stack.controllingPlayer)}`;
+  const oneColour = goes.rings.every((ring) => ring === stays.rings[0]);
+  return sentences(
+    `It leaves ${oneColour ? 'one ring' : `its ${leaves} ring`} behind, as a stack ${owner(stays)}.`,
+    goes.controllingPlayer !== player && `Careful: the rest becomes a stack ${owner(goes)}.`,
+    `To change that, ${pressAddsRing ? 'hold down on the stack' : 'press the stack again'}.`
+  );
+}
+
+/** The picked stack: where it can go, whether it can grow, and what it leaves behind. */
+export function describePicked(
+  { board, currentPlayer }: Pick<GameState, 'board' | 'currentPlayer'>,
+  nameOf: (player: number) => string,
+  {
+    selected,
+    validTargets,
+    placementTargets,
+    placement,
+    ringToLeave,
+  }: {
+    selected: Position | undefined;
+    validTargets: readonly Position[];
+    placementTargets: readonly Position[];
+    /** The rings put down in this turn, while their number can still change. */
+    placement: { current: number; counts: readonly number[] } | null;
+    ringToLeave: RingToLeave | undefined;
+  }
+): Pick<TurnGuideInput, 'picked' | 'canAddRing' | 'leaving'> {
+  if (!selected) return { picked: null };
+  const stack = board.stacks.get(positionToString(selected));
+  const canPlaceHere = placementTargets.some((to) => positionsEqual(to, selected));
+  const pressAddsRing = placement
+    ? placement.current < Math.max(...placement.counts)
+    : canPlaceHere;
+  return {
+    picked: {
+      height: stack?.stackHeight ?? 0,
+      ...describeLandings(board, selected, validTargets),
+    },
+    canAddRing: !!stack && !placement && canPlaceHere,
+    leaving: ringToLeave && describeLeaving(ringToLeave, currentPlayer, nameOf, pressAddsRing),
+  };
 }
 
 /** Start-of-turn titles say whose turn it is. Later steps in the same turn do not. */
@@ -220,7 +279,10 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
     return {
       title: 'Keep jumping',
       text: input.chain
-        ? `Your stack on ${input.chain.from} has to jump again, over ${listed(input.chain.over)}. Press a marked space to land there.`
+        ? sentences(
+            `Your stack on ${input.chain.from} has to jump again, over ${listed(input.chain.over)}. Press a marked space to land there.`,
+            input.leaving
+          )
         : 'Once you start, you jump until there is nothing left to take. Press a marked space.',
       topic: 'chain_capture',
     };
@@ -228,7 +290,10 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
   if (phase === 'capture') {
     return {
       title: optionalStep ? 'You can jump a stack' : 'Jump a stack',
-      text: 'Press a marked space to jump over a stack and take its top ring.',
+      text: sentences(
+        'Press a marked space to jump over a stack and take its top ring.',
+        input.leaving
+      ),
       topic: 'capturing',
     };
   }
@@ -296,6 +361,7 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
         'Press a marked space.',
         picked.canJump && 'Jumping over a stack takes its top ring.',
         picked.canLandOnMarker && 'Landing on a marker costs your top ring.',
+        input.leaving,
         input.canAddRing && 'To add a ring instead, press the stack again.'
       ),
       topic: 'stack_movement',
@@ -478,6 +544,7 @@ export function describeLastTurn(
     .reduce((sum, move) => sum + (move.placementCount ?? 1), 0);
   const recovery = turn.find((move) => move.type === 'recovery_slide');
   const jumps = count('overtaking_capture', 'continue_capture_segment');
+  const ringsLeft = turn.filter((move) => move.leaves).length;
   const lines = count('process_line', 'choose_line_option') > 0;
   const did = [
     placed > 0 && `placed ${placed} ${plural(placed, 'ring', 'rings')}`,
@@ -488,6 +555,7 @@ export function describeLastTurn(
         : 'slid a marker'),
     has('skip_recovery') && 'declined recovery',
     jumps > 0 && `jumped ${jumps} ${plural(jumps, 'stack', 'stacks')}`,
+    ringsLeft > 0 && `left ${ringsLeft} ${plural(ringsLeft, 'ring', 'rings')} behind`,
     lines && 'made a line',
     has('choose_territory_option') && 'claimed an area',
     has('forced_elimination') && 'got stuck and lost rings',

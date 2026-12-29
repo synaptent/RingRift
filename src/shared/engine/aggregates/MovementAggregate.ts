@@ -44,6 +44,7 @@ import { enumerateSimpleMoveTargetsFromStack as enumerateSimpleMoveTargetsFromSt
 import { alternatePosition, storedKey } from '../positionKeys';
 import { createMovementBoardView, matchesStackKey } from '../movementBoardView';
 import { directionId, pointOnRay } from '../joinedEdges';
+import { splitStack } from '../leaveRing';
 import { hasBoardCoordinates, isValidPosition } from '../validators/utils';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -89,6 +90,8 @@ export interface SimpleMovementParams {
    * Default: true.
    */
   leaveDepartureMarker?: boolean;
+  /** The ring that stays at `from` instead of a marker (`rulesOptions.leaveRing`). */
+  leaves?: Move['leaves'];
 }
 
 /**
@@ -420,6 +423,7 @@ export function mutateMovement(state: GameState, action: MoveStackAction): GameS
     to: action.to,
     direction: action.direction,
     player: action.playerId,
+    ...(action.leaves && { leaves: action.leaves }),
   }).nextState;
 }
 
@@ -473,11 +477,13 @@ export function applySimpleMovement(
 
   const fromKey = storedKey(state.board.stacks, params.from, state.board.type);
   const toKey = positionToString(params.to);
-  const stack = newState.board.stacks.get(fromKey);
+  const standing = newState.board.stacks.get(fromKey);
 
-  if (!stack) {
+  if (!standing) {
     throw new Error('applySimpleMovement: No stack at origin');
   }
+  const split = params.leaves && splitStack(standing, params.leaves);
+  const stack = split ? split.goes : standing;
 
   const eliminatedRingsByPlayer: { [player: number]: number } = {};
   let markerEffectsApplied = false;
@@ -492,7 +498,7 @@ export function applySimpleMovement(
   const landingMarkerBeforeEffects = newState.board.markers.get(landingMarkerKey);
 
   // Apply marker effects along the path
-  const leaveDepartureMarker = params.leaveDepartureMarker !== false;
+  const leaveDepartureMarker = !split && params.leaveDepartureMarker !== false;
   const helpers = createMarkerHelpers(() => {
     markerEffectsApplied = true;
   });
@@ -508,6 +514,8 @@ export function applySimpleMovement(
     helpers,
     { leaveDepartureMarker, direction: params.direction }
   );
+
+  if (split) newState.board.stacks.set(fromKey, split.stays);
 
   // Check if any marker effects were applied
   if (newState.board.collapsedSpaces.size > initialCollapsedCount) {
@@ -525,7 +533,8 @@ export function applySimpleMovement(
 
     // - Eliminate the TOP ring of the moving stack's cap
     // TOP ring is rings[0] per actual codebase convention (consistent with calculateCapHeight)
-    const topRingOwner = stack.rings[0];
+    // If a ring stayed behind, another player's may be on top now. It counts for the one who moved.
+    const topRingOwner = split ? params.player : stack.rings[0];
     const newRings = stack.rings.slice(1); // Remove first element (the top)
 
     // Update elimination counts
@@ -630,6 +639,7 @@ export function applyMovement(state: GameState, move: Move): MovementMutationRes
       to: move.to,
       direction: move.direction,
       player: move.player,
+      ...(move.leaves && { leaves: move.leaves }),
     });
 
     return {

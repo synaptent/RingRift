@@ -50,9 +50,9 @@ import {
   DECLINE_LABEL,
   describeChain,
   describeClaimCost,
-  describeLandings,
   describeLastTurn,
   areasOnOffer,
+  describePicked,
   getTurnGuide,
   whoIsMissing,
   whyClaimable,
@@ -918,6 +918,7 @@ export const SandboxGameHost: React.FC = () => {
   const [recentLineHighlights, setRecentLineHighlights] = useState<Position[]>([]);
 
   const {
+    ringToLeave,
     handleCellClick: handleSandboxCellClick,
     handleMissedDrop: handleSandboxMissedDrop,
     handleCellDoubleClick: handleSandboxCellDoubleClick,
@@ -1902,6 +1903,7 @@ export const SandboxGameHost: React.FC = () => {
     landings: selected ? validTargets : sandboxCaptureTargets,
     validMoves: allValidMoves,
     canChangeRings: (sandboxEngine?.getPlacementChoice?.()?.counts.length ?? 0) > 1,
+    ringToLeave,
     play: handleSandboxCellClick,
   });
 
@@ -2438,7 +2440,6 @@ export const SandboxGameHost: React.FC = () => {
     }
 
     const isHuman = sandboxCurrentPlayer?.type === 'human';
-    const pickedStack = selected && sandboxGameState.board.stacks.get(positionToString(selected));
     const placement = humanToAct ? (sandboxEngine?.getPlacementChoice?.() ?? null) : null;
     const { topic, ...guideText } = getTurnGuide({
       phase,
@@ -2450,16 +2451,13 @@ export const SandboxGameHost: React.FC = () => {
       linePaymentWaived,
       canPlace: allValidMoves.some((move) => move.type === 'place_ring'),
       canMoveNow: phase !== 'ring_placement' || allValidMoves.some((m) => m.type !== 'place_ring'),
-      picked: selected
-        ? {
-            height: pickedStack?.stackHeight ?? 0,
-            ...describeLandings(sandboxGameState.board, selected, validTargets),
-          }
-        : null,
-      canAddRing:
-        !!pickedStack &&
-        !placement &&
-        placementTargets.some((to) => positionToString(to) === positionToString(selected)),
+      ...describePicked(sandboxGameState, nameOf, {
+        selected,
+        validTargets,
+        placementTargets,
+        placement,
+        ringToLeave: ringToLeave.shown,
+      }),
       mustSlide: allValidMoves.some((move) => move.type === 'recovery_slide'),
       chain: describeChain(allValidMoves, sandboxGameState.board),
       optionalStep,
@@ -2894,6 +2892,7 @@ export const SandboxGameHost: React.FC = () => {
                   }}
                   decisionHighlights={boardMarks.highlights}
                   onCellClick={lastStack.press}
+                  ringToLeave={boardMarks.selected && ringToLeave.shown}
                   stackDrag={stackDrag}
                   onCellDoubleClick={handleSandboxCellDoubleClick}
                   onCellContextMenu={handleSandboxCellContextMenu}
