@@ -18,7 +18,12 @@ import { useState, useCallback, useRef, useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { getReplayService } from '../services/ReplayService';
 import { fetchAllReplayMoves } from './replayMovesPaging';
-import type { ReplayMoveRecord, ReplayPlaybackState, PlaybackSpeed } from '../types/replay';
+import type {
+  ReplayMoveRecord,
+  ReplayPlaybackState,
+  PlaybackSpeed,
+  ReplayStateResponse,
+} from '../types/replay';
 import type { GameState } from '../../shared/types/game';
 
 // A seek can be superseded by another drag update. Keep its requested
@@ -102,12 +107,19 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
   }, []);
 
   /**
-   * Fetch and cache state at a move number.
+   * Keep a single replay length across the opening, seeks and speculative reads.
    */
   const fetchState = useCallback(
-    async (gameId: string, moveNumber: number): Promise<GameState> => {
+    async (
+      gameId: string,
+      moveNumber: number,
+      totalMoves: number
+    ): Promise<ReplayStateResponse> => {
       const response = await service.getStateAtMove(gameId, moveNumber);
-      return response.gameState;
+      if (response.totalMoves !== totalMoves) {
+        throw new Error('Replay length changed. Reload the game.');
+      }
+      return response;
     },
     [service]
   );
@@ -116,15 +128,15 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
    * Get a cached state if available (no fetch).
    */
   const getCachedState = useCallback(
-    (gameId: string, moveNumber: number): GameState | undefined => {
-      const data = queryClient.getQueryData<{ gameState: GameState }>([
+    (gameId: string, moveNumber: number, totalMoves: number): GameState | undefined => {
+      const data = queryClient.getQueryData<ReplayStateResponse>([
         'replay',
         'games',
         gameId,
         'state',
         moveNumber,
       ]);
-      return data?.gameState;
+      return data?.totalMoves === totalMoves ? data.gameState : undefined;
     },
     [queryClient]
   );
@@ -182,17 +194,18 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
 
       // Fire off prefetches in background (don't await)
       toPrefetch.forEach((move) => {
-        // Skip if already cached
-        if (getCachedState(gameId, move)) return;
+        // A cached position from another length must be refreshed even when
+        // the query client normally treats completed recordings as immutable.
+        if (getCachedState(gameId, move, totalMoves)) return;
 
         queryClient.prefetchQuery({
           queryKey: ['replay', 'games', gameId, 'state', move],
-          queryFn: () => service.getStateAtMove(gameId, move),
-          staleTime: Infinity,
+          queryFn: () => fetchState(gameId, move, totalMoves),
+          staleTime: 0,
         });
       });
     },
-    [queryClient, service, getCachedState]
+    [queryClient, fetchState, getCachedState]
   );
 
   /**
@@ -217,7 +230,7 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
         if (!isCurrent()) return;
 
         // Fetch initial state (move 0)
-        const initialStateResponse = await service.getStateAtMove(gameId, 0);
+        const initialStateResponse = await fetchState(gameId, 0, metadata.totalMoves);
         if (!isCurrent()) return;
 
         // Fetch all moves
@@ -251,7 +264,7 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
         if (requestRef.current === request) requestRef.current = null;
       }
     },
-    [service, prefetchAdjacent]
+    [service, fetchState, prefetchAdjacent]
   );
 
   /**
@@ -279,7 +292,7 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
       const targetMove = Math.max(0, Math.min(moveNumber, totalMoves));
 
       // Check if we have a cached state for instant navigation
-      const cachedState = getCachedState(gameId, targetMove);
+      const cachedState = getCachedState(gameId, targetMove, totalMoves);
 
       if (cachedState) {
         // Instant update from cache - no loading state needed
@@ -304,7 +317,7 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
       setState((s) => ({ ...s, isLoading: true, pendingMoveNumber: targetMove }));
 
       try {
-        const newState = await fetchState(gameId, targetMove);
+        const { gameState: newState } = await fetchState(gameId, targetMove, totalMoves);
         if (!isCurrent()) return;
         setState((s) => ({
           ...s,

@@ -60,6 +60,7 @@ function database() {
         return { count: data.length };
       },
     },
+    $queryRaw: async () => [],
     $transaction: (write: (tx: unknown) => unknown) => write(db),
   };
   jest.mocked(getDatabaseClient).mockReturnValue(db as never);

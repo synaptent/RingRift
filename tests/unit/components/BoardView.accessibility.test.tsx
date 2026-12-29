@@ -1,4 +1,3 @@
-import React from 'react';
 import { render, screen, act, waitFor, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { BoardView } from '../../../src/client/components/BoardView';
@@ -144,7 +143,25 @@ describe('BoardView accessibility announcements', () => {
     }
   );
 
+  it('does not announce a cancellation when the selected stack has to move', () => {
+    render(
+      <BoardView
+        boardType="square8"
+        board={emptyBoard()}
+        selectedPosition={{ x: 0, y: 0 }}
+        validTargets={[{ x: 0, y: 1 }]}
+        onCellClick={jest.fn()}
+      />
+    );
+    const grid = screen.getByTestId('board-view');
+    fireEvent.keyDown(grid, { key: 'Escape' });
+    expect(screen.getByRole('status')).toHaveTextContent('1 valid move');
+    expect(grid).toHaveAccessibleName(/Enter or Space to select/);
+    expect(grid).not.toHaveAccessibleName(/Escape to clear selection/);
+  });
+
   it('announces when selection is cleared via Escape', async () => {
+    const clear = jest.fn();
     const selected: Position = { x: 0, y: 0 };
     const validTargets: Position[] = [{ x: 0, y: 1 }];
 
@@ -153,6 +170,7 @@ describe('BoardView accessibility announcements', () => {
         boardType="square8"
         board={emptyBoard()}
         selectedPosition={selected}
+        onClearSelection={clear}
         validTargets={validTargets}
       />
     );
@@ -160,6 +178,7 @@ describe('BoardView accessibility announcements', () => {
     const grid = screen.getByTestId('board-view');
     const status = screen.getByRole('status');
 
+    expect(grid).toHaveAccessibleName(/Escape to clear selection/);
     // Initial announcement includes valid move count.
     expect(status).toHaveTextContent('1 valid move');
 
@@ -167,12 +186,16 @@ describe('BoardView accessibility announcements', () => {
       grid.focus();
     });
 
+    fireEvent.keyDown(grid, { key: 'Escape', repeat: true });
+    expect(clear).not.toHaveBeenCalled();
+    expect(status).toHaveTextContent('1 valid move');
     await act(async () => {
       grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     });
 
     await waitFor(() => {
       expect(status).toHaveTextContent('Selection cleared');
+      expect(clear).toHaveBeenCalledTimes(1);
     });
   });
 });

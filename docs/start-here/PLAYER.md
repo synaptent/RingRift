@@ -3,6 +3,9 @@
 [Open the sandbox](https://ringrift.ai/sandbox) without an account. To follow the
 tutorial, choose an empty 8×8 board with two players.
 
+Two players have 24 rings each on the small boards. The first to 48 points wins on
+8×8, and to 60 on Hex8. [Other boards and rules](../rules/STANDARD_RULES.md).
+
 1. [Learn the rules in two minutes](../getting-started/LEARN_IN_2_MINUTES.md).
    Look at the top ring to see who controls a stack.
 2. [Play a guided first game](../getting-started/GUIDED_FIRST_GAME_TUTORIAL.md).
@@ -12,3 +15,33 @@ tutorial, choose an empty 8×8 board with two players.
 
 For a question during play, look up [the rules in plain language](../rules/HUMAN_RULES.md).
 The [full rulebook](../rules/COMPLETE_RULES.md) has more examples.
+
+## Fewer controls while learning
+
+In a two-player Hex8 sandbox game, open **More → On the board → Beginner view**.
+This folds away the board settings without changing your markings or the rules.
+The turn guide still offers a colour swap or a recovery slide when it is legal.
+Turn off Beginner view to adjust the markings again.
+
+## Replay a game or carry on playing
+
+In sandbox setup, choose **Import notation (.rgn)**. Try **Load sample Hex8 game**
+or **Upload .rgn file**. If you paste moves, choose **Validate & Preview**.
+Open **Review game** to step through the moves. To continue an unfinished game,
+choose **Back to import** and **Load into Sandbox**. Finished games are review-only.
+
+For a finished game, expand **Points over time** (or **Rings eliminated over time**
+for older rules). Select a gain to jump to that step. The lines follow board colours
+even if the players swapped. These are recorded scores, not AI predictions.
+
+In **Game review**, choose **Export notation** and **Download .rgn** or **Copy RGN**.
+Check the player names before sharing. [RingRift Game Notation](../rules/RINGRIFT_NOTATION_SPEC.md)
+records moves from an empty board and cannot export set-up positions or joined edges.
+
+For a two-player classic Square8 or Hex8 game won on the board without swaps,
+open **Import analysis** in Game review. **Download analysis request** saves
+the moves without names or times. Nothing is sent automatically. If you have
+access to a RingRift AI service operator, give them the request and open their
+reply JSON here. The graph shows the supplied values, not odds.
+Select a drop to see the board before that move and the suggested alternative
+in game notation. The viewer checks the replay and legality, not the file’s origin.

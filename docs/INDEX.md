@@ -20,6 +20,11 @@
 | [PROJECT_BRIEF.md](PROJECT_BRIEF.md)                     | Short technical orientation for new readers                      |
 | [RESEARCH_SNAPSHOT.md](RESEARCH_SNAPSHOT.md)             | Short shareable research summary                                 |
 
+For an introduction to the experiments, read
+[Eight silent ways an AlphaZero implementation can lie to you](research/SILENT_ALPHAZERO_FAILURES_ARTICLE.md).
+For a first experiment of your own, [install ringrift-env](../packages/ringrift-env/README.md)
+and run the seeded random-play example.
+
 ## Game And Rules
 
 | Document                                                                 | Why it matters                                  |

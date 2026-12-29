@@ -447,7 +447,7 @@ except ImportError:
     HAS_ORCHESTRATOR = False
 
 # Import training orchestrator (December 2025)
-# ARCHIVED December 26, 2025 - moved to archive/deprecated_training/
+# Share the lightweight implementation with the archived import path.
 # Suppress deprecation warnings for backwards-compatible re-exports
 try:
     with _w.catch_warnings():

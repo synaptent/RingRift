@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { isMoveValidInPhase } from '../../../shared/engine/phaseValidation';
+import { didCurrentTurnIncludeRecoverySlide } from '../../../shared/engine/turnHistory';
 import {
   positionToString,
   type GameState,
@@ -9,11 +11,13 @@ import {
 } from '../../../shared/types/game';
 import type { DecisionAutoResolvedMeta } from '../../../shared/types/websocket';
 import type { HUDViewModel } from '../../adapters/gameViewModels';
+import type { NO_ACTION_MOVE_TYPES } from '../../hooks/useAutoAdvancePhases';
 import type { PendingRingPlacement } from '../../hooks/useBackendBoardHandlers';
 import { useChoiceRevision } from '../../hooks/useChoiceRevision';
 import { useTurnHelp, type RulesUxHelpContext } from '../../hooks/useTurnHelp';
 import { AIThinkTimeProgress } from '../AIThinkTimeProgress';
 import { TeachingOverlay } from '../TeachingOverlay';
+import { lineCostsRing } from '../../utils/lineRewardDisplay';
 import { LineRewardChoices } from '../game/LineRewardChoices';
 import {
   DECLINE_LABEL,
@@ -43,6 +47,7 @@ export interface BackendTurnGuideProps {
   isConnected: boolean;
   /** The player's move has left, and the server has yet to answer. */
   isSendingMove: boolean;
+  onRetryPass?: (() => void) | null;
   /** Set once the game has ended. */
   result: { title: string; text: string; onShow: (() => void) | undefined } | null;
   validMoves: readonly Move[];
@@ -90,6 +95,14 @@ const PAYMENT_REASON: Partial<
   Record<GameState['currentPhase'], RingEliminationChoice['eliminationContext']>
 > = { territory_processing: 'territory', forced_elimination: 'forced' };
 
+// Only forced records. A voluntary skip is still a decision.
+const PASS_TITLES: Partial<Record<Move['type'], string>> = {
+  no_placement_action: 'No ring can be placed',
+  no_movement_action: 'No stack can move',
+  no_line_action: 'No line to settle',
+  no_territory_action: 'No area to claim',
+} satisfies Partial<Record<(typeof NO_ACTION_MOVE_TYPES)[number], string>>;
+
 /** Decisions the player makes in the guide or on the board, not in a dialog. */
 export function isAnsweredOnPage(choice: PlayerChoice): boolean {
   return (
@@ -108,6 +121,7 @@ export function BackendTurnGuide({
   isMyTurn,
   isConnected,
   isSendingMove,
+  onRetryPass,
   result,
   validMoves,
   pendingChoice,
@@ -132,8 +146,25 @@ export function BackendTurnGuide({
     viewModel.players.find((p) => p.playerNumber === player)?.username ?? `Player ${player}`;
   const isPlaying = mySeat !== undefined;
   const choice = isPlaying ? pendingChoice : null;
+  const linePaymentWaived =
+    choice?.type === 'line_reward_option' && !lineCostsRing(gameState, choice.playerNumber);
   const revision = useChoiceRevision(choice);
   const canAct = isPlaying && isConnected && !result && (isMyTurn || !!choice);
+
+  const retryPass = canAct && !choice && onRetryPass;
+  const only = validMoves.length === 1 ? validMoves[0] : undefined;
+  const passTitle =
+    canAct &&
+    !choice &&
+    !mustPay &&
+    !placement &&
+    !optionalStep &&
+    !onSwapColours &&
+    gameState.gameStatus === 'active' &&
+    only?.player === currentPlayer &&
+    isMoveValidInPhase(only.type, phase)
+      ? PASS_TITLES[only.type]
+      : undefined;
 
   const guide = ((): TurnGuide => {
     if (result) return { title: result.title, text: result.text, topic: null };
@@ -143,6 +174,16 @@ export function BackendTurnGuide({
         text: 'The game carries on when the connection is back.',
         topic: null,
       };
+    }
+    if (retryPass) {
+      return {
+        title: passTitle ?? 'Pass',
+        text: 'The pass was not confirmed. Try again to continue.',
+        topic: null,
+      };
+    }
+    if (passTitle) {
+      return { title: passTitle, text: 'Play continues automatically.', topic: null };
     }
     const isComputer = gameState.players.some(
       (p) => p.playerNumber === currentPlayer && p.type === 'ai'
@@ -161,6 +202,7 @@ export function BackendTurnGuide({
         kind: canAct ? 'you' : isComputer ? 'computer' : 'remote',
       },
       choice,
+      linePaymentWaived,
       canPlace: validMoves.some((move) => move.type === 'place_ring'),
       canMoveNow: phase !== 'ring_placement' || validMoves.some((m) => m.type !== 'place_ring'),
       picked: from && height > 0 ? { height, ...describeLandings(board, from, landings) } : null,
@@ -179,17 +221,20 @@ export function BackendTurnGuide({
       optionalStep,
       claimReason: whyClaimable(board, areasOnOffer(choice), nameOf),
       lastStackClaims: describeClaimCost(gameState, areasOnOffer(choice)),
+      claimAfterSlide: didCurrentTurnIncludeRecoverySlide(gameState, currentPlayer),
     });
   })();
 
   const { topic } = guide;
   const showSwap = canAct && onSwapColours;
+  const showHint =
+    isPlaying && isConnected && !result && gameState.gameStatus === 'active' && !passTitle;
   return (
     <>
       <TimedTurnGuide
         phase={phase}
         guide={guide}
-        warning={canAct ? warning : null}
+        warning={showHint ? warning : null}
         lastTurn={
           !result && isConnected && !selected && !placement
             ? describeLastTurn(moveHistory, currentPlayer, nameOf)
@@ -210,6 +255,8 @@ export function BackendTurnGuide({
         actions={
           result?.onShow ? (
             <Button onClick={result.onShow}>See the result</Button>
+          ) : retryPass ? (
+            <Button onClick={retryPass}>Retry pass</Button>
           ) : canAct && placement ? (
             <Button variant="outline" onClick={onCancelPlacement}>
               Take it back
@@ -235,12 +282,14 @@ export function BackendTurnGuide({
       >
         {canAct && choice?.type === 'line_reward_option' && (
           <LineRewardChoices
+            waived={linePaymentWaived}
+            boardType={gameState.boardType}
             choice={choice}
             // With segments, the id names a move that maps to one of the two rules options.
             onSelect={(id) => onChoose(choice, id as LineRewardOption)}
           />
         )}
-        {canAct && !choice && isTimeNearlyUp && (
+        {canAct && !choice && !passTitle && isTimeNearlyUp && (
           <p className="font-medium text-red-300">
             Time is nearly up. If you don't choose, the game chooses for you.
           </p>

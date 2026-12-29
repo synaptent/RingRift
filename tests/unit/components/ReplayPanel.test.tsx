@@ -74,6 +74,7 @@ jest.mock('../../../src/client/services/ReplayService', () => ({
 // GameState shape, only that callbacks are invoked, so we stub this as well.
 jest.mock('../../../src/shared/engine/replayHelpers', () => ({
   reconstructStateAtMove: (...args: any[]) => mockReconstructStateAtMove(...args),
+  reconstructStateAtMoveWithOptions: (...args: unknown[]) => mockReconstructStateAtMove(...args),
 }));
 
 // Mock MoveHistory component - keep the contract (moves + onMoveClick) but
@@ -895,11 +896,23 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       ['timeout', 2, 'P2 won · timeout', 'timeout'],
       ['last_player_standing', 1, 'P1 won · last player standing', 'lps'],
       ['territory_control', 1, 'P1 won · territory control', 'territory'],
+      ['ring_elimination', 1, 'P1 won · ring elimination', 'ring_elimination'],
+      ['ring_elimination', 1, 'P1 won · Points (target 48)', 'ring_elimination', 48, 50],
+      ['ring_elimination', 1, 'P1 won · Ring elimination tiebreak', 'ring_elimination', 48, 32],
+      [
+        'ring_elimination',
+        1,
+        'P1 won · Points or ring tiebreak (target 48)',
+        'ring_elimination',
+        48,
+      ],
+      ['territory_control', 1, 'P1 won · territory control', 'territory', 48],
       ['resignation', 2, 'P2 won · resignation', 'old_import'],
       [undefined, null, 'Result unavailable', 'timeout'],
+      [undefined, null, 'Result unavailable', 'ring_elimination', 48],
     ] as const)(
       'displays %s with winner %s using the hosted adapter',
-      async (reason, winner, label, outcome) => {
+      async (...[reason, winner, label, outcome, target, points]) => {
         const { adaptHistoryToGameRecord } = jest.requireActual<
           typeof import('../../../src/client/services/ReplayService')
         >('../../../src/client/services/ReplayService');
@@ -909,6 +922,16 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
             typeof import('../../../src/shared/engine/replayHelpers')
           >('../../../src/shared/engine/replayHelpers');
           mockReconstructStateAtMove.mockImplementationOnce(reconstructStateAtMove);
+        }
+        if (points !== undefined) {
+          mockReconstructStateAtMove.mockReturnValueOnce({
+            gameStatus: 'completed',
+            winner,
+            players: [{ playerNumber: 1 }, { playerNumber: 2 }],
+            board: { stacks: new Map() },
+            rulesOptions: { scoring: 'multiplier', pointsTarget: target },
+            turnPoints: { points: [points, 47], ringsAtTurnStart: 0 },
+          });
         }
         // Use the two actions advertised by the selected game.
         const timestamp = '2025-01-01T00:00:00Z';
@@ -928,6 +951,7 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
           gameId: 'game-1',
           moves,
           totalMoves: moves.length,
+          ...(target && { rulesOptions: { scoring: 'multiplier', pointsTarget: target } }),
           result: reason ? { reason, winner } : undefined,
         });
         mockGetGameDetails.mockResolvedValueOnce({
@@ -971,6 +995,11 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
         });
         expect(screen.getByText(label)).toBeVisible();
         expect(screen.queryByText(/won.*draw/i)).toBeNull();
+        if (points !== undefined) {
+          fireEvent.keyDown(window, { key: 'Home' });
+          expect(mockReconstructStateAtMove).toHaveBeenLastCalledWith(expect.any(Object), 0);
+          expect(screen.getByText(label)).toBeVisible();
+        }
       }
     );
   });
@@ -1055,6 +1084,9 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       ['arrow key', 1],
       ['scrubber', 1],
       ['scrubber press', 1],
+      ['scrubber Home', 0],
+      ['scrubber ArrowLeft', 0],
+      ['scrubber ArrowRight', 1],
       ['start button', 0],
     ] as const)(
       'holds the position chosen with the %s until Play resumes',
@@ -1095,6 +1127,22 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
             case 'scrubber':
               fireEvent.change(position, { target: { value: '1' } });
               break;
+            case 'scrubber Home':
+            case 'scrubber ArrowLeft':
+            case 'scrubber ArrowRight': {
+              position.focus();
+              mockReconstructStateAtMove.mockClear();
+              const key = control.slice('scrubber '.length);
+              expect(fireEvent.keyDown(position, { key })).toBe(true);
+              expect(mockReconstructStateAtMove).not.toHaveBeenCalled();
+              // The browser only changes the range when the thumb can move.
+              if (key === 'ArrowRight') {
+                fireEvent.input(position, { target: { value: '1' } });
+                expect(mockReconstructStateAtMove).toHaveBeenCalledTimes(1);
+              }
+              expect(position).toHaveFocus();
+              break;
+            }
             case 'start button':
               fireEvent.click(screen.getByLabelText('Jump to start'));
               break;
@@ -1262,6 +1310,18 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
         expect(mockReconstructStateAtMove).toHaveBeenCalledTimes(1);
         expect(position).toHaveValue('1');
         expect(position).toHaveFocus();
+      });
+
+      it('accepts a fresh Escape from the focused replay scrubber without seeking', () => {
+        const position = screen.getByRole('slider', { name: 'Playback position' });
+        position.focus();
+        expect(position).toHaveFocus();
+        expect(fireEvent.keyDown(position, { key: 'ArrowRight' })).toBe(true);
+        fireEvent.keyDown(position, { key: 'Escape', repeat: true });
+        expect(position).toHaveFocus();
+        expect(fireEvent.keyDown(position, { key: 'Escape' })).toBe(false);
+        expect(screen.getByTestId('game-list')).toBeVisible();
+        expect(mockReconstructStateAtMove).not.toHaveBeenCalled();
       });
 
       it('leaves Space on Exit Replay available for native activation', () => {

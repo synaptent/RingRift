@@ -9,7 +9,7 @@
  *
  * @module swapSidesHelpers
  *
- * Rule Reference: RR-CANON R180-R184 (Pie Rule / Swap Sides)
+ * Rule Reference: RR-CANON-R180 (Pie Rule / Swap Sides)
  */
 
 import type { GameState, GamePhase } from '../types/game';
@@ -17,7 +17,7 @@ import type { GameState, GamePhase } from '../types/game';
 /**
  * Phases where swap_sides can be offered.
  *
- * Per RR-CANON R180-R184, the pie rule is only available at the start of
+ * Per RR-CANON-R180, the pie rule is only available at the start of
  * Player 2's first turn, which always begins in ring_placement.
  */
 const SWAP_ELIGIBLE_PHASES: GamePhase[] = ['ring_placement'];

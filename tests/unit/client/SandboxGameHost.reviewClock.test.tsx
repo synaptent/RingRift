@@ -48,11 +48,10 @@ function reviewStatus() {
   return status.textContent ?? '';
 }
 
-async function open(timed: boolean) {
+async function open(timed: boolean, renderBoard = false) {
   const panel = jest.spyOn(replay, 'ReplayPanel').mockReturnValue(<div />);
-  const surface = jest
-    .spyOn(board, 'SandboxBoardSection')
-    .mockReturnValue(<div data-testid="board-view" />);
+  const surface = jest.spyOn(board, 'SandboxBoardSection');
+  if (!renderBoard) surface.mockReturnValue(<div data-testid="board-view" />);
   let state!: ReturnType<typeof useSandbox>;
   function Host() {
     state = useSandbox();
@@ -166,4 +165,21 @@ describe.each(['history', 'replay'])('live local game during %s', (mode) => {
       expect(during).not.toMatch(/live game clock/i);
     }
   });
+});
+
+it('lets a keyboard player resume board navigation straight from the guide', async () => {
+  const { slider, engine } = await open(false, true);
+  const originalMoves = [...engine().getGameState().moveHistory];
+  fireEvent.change(slider, { target: { value: '1' } });
+  const back = within(screen.getByTestId('turn-guide')).getByRole('button', {
+    name: 'Back to the game',
+  });
+  back.focus();
+  fireEvent.click(back);
+  const grid = screen.getByTestId('board-view');
+  expect(grid).toHaveFocus();
+  fireEvent.keyDown(grid, { key: 'Home' });
+  expect(within(grid).getByRole('grid').contains(document.activeElement)).toBe(true);
+  expect(engine().getGameState().moveHistory).toEqual(originalMoves);
+  expect(slider).toHaveValue(String(originalMoves.length));
 });

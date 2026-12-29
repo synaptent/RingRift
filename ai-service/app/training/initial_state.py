@@ -30,6 +30,7 @@ def create_initial_state(
     num_players: int = 2,
     rings_per_player_override: int | None = None,
     lps_rounds_required: int = 3,
+    rules: str = "classic",
 ) -> GameState:
     """Create an initial GameState for self-play.
 
@@ -49,12 +50,24 @@ def create_initial_state(
     lps_rounds_required:
         Number of consecutive exclusive rounds required for LPS victory.
         Default is 3 for training (stricter than the historical 2-round rule).
+    rules:
+        ``classic`` (default), or ``standard`` or ``sudden-death`` for the rules that
+        new games have had since 28 December 2026 (``app.rules.standard_rules``).
     """
     # Clamp to a sensible range to avoid constructing degenerate states.
     if num_players < 2:
         num_players = 2
     if num_players > 4:
         num_players = 4
+
+    new_rules = None
+    if rules != "classic":
+        from app.rules.standard_rules import rules_for_new_game
+
+        new_rules = rules_for_new_game(board_type, num_players, rules)
+        if rings_per_player_override:
+            new_rules["ringsPerPlayer"] = rings_per_player_override
+        rings_per_player_override = new_rules["ringsPerPlayer"]
 
     # Use centralized BOARD_CONFIGS from app.rules.core
     # (mirrors TS BOARD_CONFIGS)
@@ -134,6 +147,9 @@ def create_initial_state(
             enable_flag,
             disable_flag,
         )
+
+    if new_rules is not None:
+        rules_options = {**new_rules, **(rules_options or {})}
 
     return GameState(
         id="self-play",

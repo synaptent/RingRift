@@ -13,7 +13,7 @@ const mockOpen = jest.fn();
 jest.mock('socket.io-client', () => ({ io: () => mockOpen() }));
 jest.mock('../../../src/client/services/api', () => ({ refreshAccessToken: jest.fn() }));
 jest.mock('react-hot-toast', () => ({
-  toast: Object.assign(jest.fn(), { success: jest.fn(), error: jest.fn() }),
+  toast: Object.assign(jest.fn(), { success: jest.fn(), error: jest.fn(), dismiss: jest.fn() }),
 }));
 
 const game = createTestGameState({ numPlayers: 3, currentPlayer: 1 });
@@ -75,6 +75,138 @@ beforeEach(() => {
 afterEach(() => {
   jest.useRealTimers();
 });
+
+it.each(['before', 'after'])(
+  'treats a socket retry with the first board %s connect as an initial join',
+  (arrival) => {
+    const { socket, join } = transport();
+    const { result } = renderHook(() => useBackendConnectionShell(gameId), {
+      wrapper: GameProvider,
+    });
+    act(() => {
+      socket.emit('connect');
+      socket.connected = false;
+      socket.emit('disconnect', 'transport close');
+      socket.io.emit('reconnect_attempt', 1);
+    });
+    expect(result.current.gameId).toBeNull();
+    expect(result.current.isConnecting).toBe(true);
+    act(() => {
+      socket.connected = true;
+      // Socket.IO can flush buffered messages before dispatching connect.
+      if (arrival === 'before') socket.emit('game_state', snapshot);
+      socket.emit('connect');
+    });
+    expect(join).toHaveBeenCalledTimes(2);
+    expect(toast.success).not.toHaveBeenCalled();
+    if (arrival === 'after') {
+      expect(result.current.isConnecting).toBe(true);
+      act(() => {
+        socket.emit('game_state', snapshot);
+      });
+    }
+    expect(result.current.gameId).toBe(gameId);
+    expect(result.current.isConnecting).toBe(false);
+    expect(toast.success).not.toHaveBeenCalled();
+  }
+);
+
+it('does not count another room as a previous connection when the first join retries', () => {
+  const first = transport();
+  const { result, rerender } = renderHook(
+    ({ room }: { room: string }) => useBackendConnectionShell(room),
+    {
+      initialProps: { room: 'previous-room' },
+      wrapper: GameProvider,
+    }
+  );
+  act(() => {
+    first.socket.emit('connect');
+    first.socket.emit('game_state', {
+      ...snapshot,
+      data: { gameId: 'previous-room', gameState: { ...gameState, id: 'previous-room' } },
+    });
+  });
+  expect(result.current.gameId).toBe('previous-room');
+  const { socket, join } = transport();
+  rerender({ room: gameId });
+  expect(result.current.gameId).toBeNull();
+  act(() => {
+    socket.connected = false;
+    socket.io.emit('reconnect_attempt', 1);
+  });
+  expect(result.current.connectionStatus).toBe('reconnecting');
+  act(() => {
+    socket.connected = true;
+    socket.emit('connect');
+  });
+  expect(join).toHaveBeenCalledTimes(1);
+  expect(join).toHaveBeenCalledWith({ gameId });
+  expect(result.current.gameId).toBeNull();
+  expect(result.current.isConnecting).toBe(true);
+  expect(toast.success).not.toHaveBeenCalled();
+  tick(10000);
+  expect(result.current.isConnecting).toBe(false);
+  expect(join).toHaveBeenCalledTimes(1);
+
+  // A late board can still arrive. A real return to this room should still notify once.
+  act(() => {
+    socket.emit('game_state', snapshot);
+  });
+  expect(result.current.gameId).toBe(gameId);
+  expect(toast.success).not.toHaveBeenCalled();
+  act(() => {
+    socket.connected = false;
+    socket.emit('disconnect', 'transport close');
+    socket.io.emit('reconnect_attempt', 1);
+    socket.connected = true;
+    socket.emit('connect');
+  });
+  expect(join).toHaveBeenCalledTimes(2);
+  expect(toast.success).not.toHaveBeenCalled();
+  act(() => {
+    socket.emit('game_state', snapshot);
+  });
+  expect(toast.success).toHaveBeenCalledTimes(1);
+  expect(toast.success).toHaveBeenCalledWith('Reconnected!', { id: 'reconnecting' });
+});
+
+it.each([9999, 10000])(
+  'gives a batched transport return a fresh first-board wait after %i ms',
+  (elapsed) => {
+    const { socket, join } = transport();
+    const { result } = renderHook(() => useBackendConnectionShell(gameId), {
+      wrapper: GameProvider,
+    });
+    act(() => {
+      socket.emit('connect');
+    });
+    tick(elapsed);
+    expect(result.current.isConnecting).toBe(elapsed < 10000);
+
+    // React may observe only the final connected status for the same route.
+    act(() => {
+      socket.connected = false;
+      socket.emit('disconnect', 'transport close');
+      socket.io.emit('reconnect_attempt', 1);
+      socket.connected = true;
+      socket.emit('connect');
+    });
+    expect(result.current.connectionStatus).toBe('connected');
+    expect(result.current.isConnecting).toBe(true);
+    tick(9999);
+    expect(result.current.isConnecting).toBe(true);
+    tick(1);
+    expect(result.current.isConnecting).toBe(false);
+    expect(join).toHaveBeenCalledTimes(2);
+    act(() => {
+      socket.emit('game_state', snapshot);
+    });
+    expect(result.current.gameId).toBe(gameId);
+    expect(result.current.isConnecting).toBe(false);
+    expect(toast.success).not.toHaveBeenCalled();
+  }
+);
 
 it('waits for the room before reporting a successful reconnection', () => {
   const { socket, result } = session();
@@ -231,6 +363,16 @@ it.each([
       })),
     },
   ],
+  ['missing game status', { gameStatus: undefined }],
+  ['unknown game status', { gameStatus: 'running' }],
+  ['missing turn seat', { currentPlayer: undefined }],
+  ['zero turn seat', { currentPlayer: 0 }],
+  ['text turn seat', { currentPlayer: '1' }],
+  ['fractional turn seat', { currentPlayer: 1.5 }],
+  ['paused turn outside roster', { gameStatus: 'paused', currentPlayer: 4 }],
+  ['missing turn phase', { currentPhase: undefined }],
+  ['unknown turn phase', { currentPhase: 'placing' }],
+  ['terminal phase during play', { currentPhase: 'game_over' }],
   ['empty active roster', { players: [] }],
   ['one active player', { players: game.players.slice(0, 1) }],
   ['null player', { players: [game.players[0], null, game.players[2]] }],
@@ -245,6 +387,10 @@ it.each([
     'larger active game',
     { maxPlayers: 4, players: createTestGameState({ numPlayers: 4 }).players },
   ],
+  ['winner on a live board', { winner: 2 }],
+  ['unknown winner seat', { gameStatus: 'completed', winner: 4 }],
+  ['text winner seat', { gameStatus: 'finished', winner: '2' }],
+  ['zero winner seat', { gameStatus: 'abandoned', winner: 0 }],
   [
     'smaller terminal snapshot',
     { gameStatus: 'completed', maxPlayers: 2, players: game.players.slice(0, 2) },
@@ -269,6 +415,26 @@ it.each([
   });
   expect(result.current.shell.connectionStatus).toBe('connected');
   expect(result.current.room.gameState?.board.size).toBe(gameState.board.size);
+});
+
+it.each([
+  'ring_placement',
+  'movement',
+  'capture',
+  'chain_capture',
+  'line_processing',
+  'territory_processing',
+  'forced_elimination',
+])('accepts a turn for the last seat during %s on rejoin', (currentPhase) => {
+  const { socket, result } = session();
+  act(() => {
+    socket.emit('game_state', {
+      ...snapshot,
+      data: { gameId, gameState: { ...gameState, currentPlayer: 3, currentPhase } },
+    });
+  });
+  expect(result.current.shell.connectionStatus).toBe('connected');
+  expect(result.current.room.gameState).toMatchObject({ currentPlayer: 3, currentPhase });
 });
 
 it.each(['active', 'paused'] as const)(
@@ -421,12 +587,139 @@ it('gives a second network interruption its own full wait and cleans up on unmou
 const ended = { ...gameState, gameStatus: 'completed' };
 const timeout = { reason: 'timeout', winner: 2 };
 
+describe('winner announced before the first board', () => {
+  const award = { reason: 'resignation', winner: 3 };
+  const pair = { ...ended, players: game.players.slice(0, 2), maxPlayers: 2 };
+
+  function finishFirst() {
+    const { socket } = transport();
+    const { result } = renderHook(() => useGame(), { wrapper: GameProvider });
+    act(() => {
+      void result.current.connectToGame(gameId);
+      socket.emit('connect');
+      socket.emit('game_over', { data: { gameId, gameResult: award } });
+    });
+    expect(result.current.victoryState).toEqual(award);
+    return { result, socket };
+  }
+
+  it.each([undefined, 2])(
+    'keeps waiting for a roster that contains the winner after a short board (winner %s)',
+    (winner) => {
+      const { socket, result } = finishFirst();
+      act(() => {
+        socket.emit('game_state', {
+          ...snapshot,
+          data: { gameId, gameState: { ...pair, winner } },
+        });
+      });
+      expect(result.current.gameState).toBeNull();
+      expect(result.current.victoryState).toEqual(award);
+      act(() => {
+        socket.emit('game_state', {
+          ...snapshot,
+          data: { gameId, gameState: { ...ended, winner: 3 } },
+        });
+      });
+      expect(result.current.gameState?.players).toHaveLength(3);
+      expect(result.current.gameState?.winner).toBe(3);
+    }
+  );
+
+  it.each(['together', 'separately'])('accepts a corrected result and roster %s', (order) => {
+    const { socket, result } = finishFirst();
+    const corrected = { ...pair, winner: 2 };
+    act(() => {
+      socket.emit('game_over', {
+        data: {
+          gameId,
+          gameResult: timeout,
+          gameState: order === 'together' ? corrected : undefined,
+        },
+      });
+      if (order === 'separately') {
+        socket.emit('game_state', { ...snapshot, data: { gameId, gameState: corrected } });
+      }
+    });
+    expect(result.current.victoryState).toEqual(timeout);
+    expect(result.current.gameState?.players).toHaveLength(2);
+  });
+});
+
+it('accepts the missing third seat when both announcements omit the board', () => {
+  const { socket, result } = session();
+  const partial = { 1: 2, 2: 4 };
+  const complete = { ...partial, 3: 3 };
+  for (const row of [partial, complete, partial]) {
+    const finalScore = { ringsEliminated: row, territorySpaces: row, ringsRemaining: row };
+    act(() => {
+      socket.emit('game_over', {
+        type: 'game_over',
+        data: { gameId, gameResult: { ...timeout, finalScore } },
+        timestamp,
+      });
+    });
+  }
+  expect(result.current.room.victoryState?.finalScore.territorySpaces).toEqual(complete);
+});
+
+it.each([
+  undefined,
+  { ringsEliminated: { 2: 4 } },
+  { ringsEliminated: {}, territorySpaces: {}, ringsRemaining: {} },
+  { ringsEliminated: { 2: 4 }, territorySpaces: { 2: 10 }, ringsRemaining: { 2: 3 } },
+])(
+  'keeps complete scores across a partial resend (%j) while accepting the late board',
+  (finalScore) => {
+    const { socket, result } = session();
+    const full = {
+      ringsEliminated: { 1: 2, 2: 4, 3: 3 },
+      territorySpaces: { 1: 0, 2: 12, 3: 1 },
+      ringsRemaining: { 1: 10, 2: 9, 3: 10 },
+    };
+    act(() => {
+      socket.emit('game_over', {
+        type: 'game_over',
+        data: { gameId, gameResult: { ...timeout, finalScore: full } },
+        timestamp,
+      });
+      socket.emit('game_over', {
+        type: 'game_over',
+        data: { gameId, gameState: ended, gameResult: { ...timeout, finalScore } },
+        timestamp,
+      });
+    });
+    expect(result.current.room.gameState?.gameStatus).toBe('completed');
+    expect(result.current.room.victoryState?.finalScore).toEqual(full);
+    expect(result.current.room.boardSession).toBeNull();
+    act(() => {
+      socket.emit('game_over', {
+        type: 'game_over',
+        data: { gameId, gameResult: { reason: 'draw' } },
+        timestamp,
+      });
+    });
+    expect(result.current.room.victoryState).toEqual({ reason: 'draw' });
+  }
+);
+
 it.each([
   ['missing result', { gameState: ended }],
   ['empty result', { gameResult: {} }],
   ['unknown ending', { gameResult: { reason: 'pending' } }],
   ['invalid winner', { gameResult: { ...timeout, winner: '2' } }],
   ['absent winner seat on a result-only frame', { gameResult: { ...timeout, winner: 4 } }],
+  ['contradictory winners', { gameResult: timeout, gameState: { ...ended, winner: 1 } }],
+  ['text board winner', { gameResult: timeout, gameState: { ...ended, winner: '2' } }],
+  ['draw with a winning seat', { gameResult: { reason: 'draw', winner: 2 } }],
+  [
+    'draw with an unconfirmed seat',
+    { gameState: ended, gameResult: { reason: 'draw', winner: 2 } },
+  ],
+  [
+    'draw with a board winner',
+    { gameResult: { reason: 'draw' }, gameState: { ...ended, winner: 2 } },
+  ],
   ['unfinished board', { gameResult: timeout, gameState }],
   [
     'valid Hex8 result for the same Square8 room',
@@ -478,6 +771,52 @@ it.each([
   expect(result.current.room.gameState?.gameStatus).toBe('completed');
   expect(result.current.room.victoryState).toEqual(timeout);
   expect(result.current.shell.connectionStatus).toBe('connected');
+});
+
+it('accepts a stalemate tiebreak when the terminal board confirms the winning seat', () => {
+  const { socket, result } = session();
+  // TurnEngineAdapter maps stalemate_resolution to draw and retains the winning seat.
+  const gameResult = { reason: 'draw', winner: 2 };
+  act(() => {
+    socket.emit('game_over', {
+      type: 'game_over',
+      data: { gameId, gameState: { ...ended, currentPhase: 'game_over', winner: 2 }, gameResult },
+      timestamp,
+    });
+  });
+  expect(result.current.shell.connectionStatus).toBe('connected');
+  expect(result.current.room.gameState?.winner).toBe(2);
+  expect(result.current.room.victoryState).toEqual(gameResult);
+});
+
+it('accepts a live resync after a conflicting ending and later result corrections', () => {
+  const { socket, result } = session();
+  const send = (data: object) =>
+    act(() => {
+      socket.emit('game_over', { type: 'game_over', data: { gameId, ...data }, timestamp });
+    });
+
+  send({ gameState: { ...ended, winner: 1 }, gameResult: timeout });
+  act(() => {
+    socket.emit('game_state', {
+      ...snapshot,
+      data: { gameId, gameState: { ...gameState, currentPlayer: 3 } },
+    });
+  });
+  expect(result.current.room.gameState?.currentPlayer).toBe(3);
+  expect(result.current.room.victoryState).toBeNull();
+
+  send({ gameState: { ...ended, winner: 2 }, gameResult: timeout });
+  expect(result.current.room.gameState?.winner).toBe(2);
+  expect(result.current.room.victoryState).toEqual(timeout);
+  // A later result can correct an earlier board without repeating it.
+  send({ gameResult: { reason: 'draw' } });
+  expect(result.current.room.victoryState).toEqual({ reason: 'draw' });
+
+  const award = { reason: 'abandonment', winner: 3 };
+  send({ gameState: { ...ended, gameStatus: 'abandoned', winner: 3 }, gameResult: award });
+  expect(result.current.room.gameState?.winner).toBe(3);
+  expect(result.current.room.victoryState).toEqual(award);
 });
 
 it.each([
@@ -551,6 +890,42 @@ it.each(['result only', 'final board', 'terminal snapshot'])(
   }
 );
 
+it.each(['board first', 'result first', 'together'])(
+  'rejoins only for an incomplete ending (%s)',
+  (order) => {
+    const { socket, result } = session();
+    const final = { ...snapshot, data: { gameId, gameState: ended } };
+    const finish = (withBoard = false) => ({
+      type: 'game_over',
+      data: { gameId, gameResult: timeout, ...(withBoard && { gameState: ended }) },
+      timestamp,
+    });
+    act(() => {
+      if (order === 'board first') socket.emit('game_state', final);
+      socket.emit('game_over', finish(order === 'together'));
+    });
+    if (order === 'result first') {
+      const next = transport();
+      act(() => {
+        result.current.shell.reconnect();
+        result.current.shell.reconnect();
+        next.socket.emit('connect');
+      });
+      expect(next.join.mock.calls).toEqual([[{ gameId }]]);
+      act(() => {
+        next.socket.emit('game_over', finish());
+        next.socket.emit('game_state', final);
+        next.socket.emit('game_over', finish());
+      });
+    }
+    expect(result.current.room.gameState?.gameStatus).toBe('completed');
+    act(() => {
+      result.current.shell.reconnect();
+    });
+    expect(mockOpen).toHaveBeenCalledTimes(order === 'result first' ? 2 : 1);
+  }
+);
+
 it('keeps the board type through a result-only ending and accepts the matching final position', () => {
   const { socket, result, board } = session();
   act(() => {
@@ -618,6 +993,89 @@ it('cannot close a live room with a terminal snapshot missing its seats', () => 
     socket.emit('game_state', snapshot);
   });
   expect(result.current.room.boardSession?.aborted).toBe(false);
+});
+
+it.each(['manual', 'automatic', 'interrupted'])(
+  'waits for this join before accepting a buffered board on %s retry',
+  (mode) => {
+    const room = session();
+    const { result } = room;
+    if (mode === 'automatic') {
+      act(() => {
+        room.socket.emit('game_state', snapshot);
+      });
+    }
+    const retained = result.current.room.gameState;
+    let socket = room.socket;
+    if (mode === 'manual') {
+      tick(10_000);
+      socket = transport().socket;
+      act(() => result.current.shell.reconnect());
+    } else {
+      // The connection can drop again before the previous join has a reply.
+      act(() => {
+        socket.connected = false;
+        socket.emit('disconnect', 'transport close');
+        socket.io.emit('reconnect_attempt', 1);
+        socket.connected = true;
+      });
+    }
+    const move = jest.fn();
+    socket.on('player_move_by_id', move);
+    act(() => {
+      // Socket.IO flushes its receive buffer before connect emits join_game.
+      socket.emit('game_state', {
+        ...snapshot,
+        data: { gameId, gameState: { ...gameState, currentPlayer: 2 } },
+      });
+      socket.emit('connect');
+    });
+    act(() => result.current.room.submitMoveById('old'));
+    expect(move).not.toHaveBeenCalled();
+    expect(result.current.room.gameState).toBe(retained);
+    expect(result.current.room.boardSession).toBeNull();
+    expect(result.current.shell.connectionStatus).toBe('reconnecting');
+    tick(10_000);
+    expect(result.current.shell.connectionStatus).toBe('disconnected');
+
+    act(() => {
+      socket.emit('game_state', snapshot);
+    });
+    expect(result.current.shell.connectionStatus).toBe('connected');
+    expect(move).not.toHaveBeenCalled();
+    act(() => result.current.room.submitMoveById('fresh'));
+    expect(move.mock.calls).toEqual([[{ gameId, moveId: 'fresh' }]]);
+  }
+);
+
+it('does not let a buffered result close the retained room before Retry sends its join', () => {
+  const { result, board } = session();
+  tick(10_000);
+  const { socket } = transport();
+  act(() => {
+    result.current.shell.reconnect();
+    socket.emit('game_over', {
+      type: 'game_over',
+      data: { gameId, gameResult: timeout },
+      timestamp,
+    });
+    socket.emit('connect');
+  });
+  expect(result.current.room.victoryState).toBeNull();
+  expect(result.current.room.gameState).toBe(board);
+  expect(result.current.shell.connectionStatus).toBe('reconnecting');
+  act(() => {
+    socket.emit('game_state', snapshot);
+  });
+  expect(result.current.room.boardSession?.aborted).toBe(false);
+  act(() => {
+    socket.emit('game_over', {
+      type: 'game_over',
+      data: { gameId, gameResult: timeout },
+      timestamp,
+    });
+  });
+  expect(result.current.room.victoryState).toEqual(timeout);
 });
 
 it.each(['automatic', 'manual', 'replacement'])(
@@ -694,6 +1152,120 @@ it.each(['automatic', 'manual', 'replacement'])(
   }
 );
 
+it.each(['paused', 'waiting'] as const)(
+  'keeps the rejoined %s room connected without enabling decisions',
+  (gameStatus) => {
+    const inactive = { ...gameState, gameStatus };
+    const { socket, result } = session(inactive);
+    const sent = jest.fn();
+    socket.on('player_choice_response', sent);
+    const choice = {
+      id: 'reward',
+      type: 'line_reward_option' as const,
+      gameId,
+      playerNumber: 1,
+      prompt: 'Choose a reward',
+      options: [
+        'option_1_collapse_all_and_eliminate' as const,
+        'option_2_min_collapse_no_elimination' as const,
+      ],
+      timeoutMs: 4000,
+    };
+    const warning = {
+      type: 'decision_phase_timeout_warning',
+      data: { gameId, playerNumber: 1, phase: 'line_processing', remainingMs: 1000 },
+      timestamp,
+    };
+    const moves = [{ id: 'old', type: 'place_ring', player: 1, to: { x: 2, y: 3 } }];
+    act(() => {
+      socket.emit('game_state', {
+        ...snapshot,
+        data: { gameId, gameState: inactive, validMoves: moves },
+      });
+      socket.emit('player_choice_required', choice);
+      socket.emit('decision_phase_timeout_warning', warning);
+      socket.emit('chat_message', { sender: 'two', text: 'back', timestamp });
+      result.current.room.respondToChoice(choice, choice.options[0]);
+    });
+    expect(sent).not.toHaveBeenCalled();
+    expect(result.current.shell.connectionStatus).toBe('connected');
+    expect(result.current.room.chatMessages).toHaveLength(2);
+    expect(result.current.room.gameState?.gameStatus).toBe(gameStatus);
+    expect(result.current.room.boardSession).toBeNull();
+    expect(result.current.room.validMoves).toBeNull();
+    expect(result.current.room.pendingChoice).toBeNull();
+    expect(result.current.room.choiceDeadline).toBeNull();
+    expect(result.current.room.decisionPhaseTimeoutWarning).toBeNull();
+
+    tick(2000);
+    const resumed = { ...choice, timeoutMs: 2000 };
+    act(() => {
+      socket.emit('game_state', { ...snapshot, data: { gameId, gameState, validMoves: [] } });
+    });
+    expect(result.current.room.pendingChoice).toBeNull();
+    act(() => {
+      socket.emit('player_choice_required', resumed);
+      socket.emit('decision_phase_timeout_warning', warning);
+      socket.emit('error', {
+        type: 'error',
+        code: 'INVALID_MOVE',
+        event: 'player_move',
+        message: 'Stale move',
+      });
+    });
+    expect(result.current.room.boardSession?.aborted).toBe(false);
+    expect(result.current.room.pendingChoice).toBe(resumed);
+    expect(result.current.room.choiceDeadline).toBe(Date.now() + 2000);
+    expect(result.current.room.decisionPhaseTimeoutWarning).toEqual(warning);
+    act(() => {
+      result.current.room.respondToChoice(choice, choice.options[0]);
+      result.current.room.respondToChoice(resumed, resumed.options[1]);
+      result.current.room.respondToChoice(resumed, resumed.options[1]);
+    });
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveBeenCalledWith(
+      expect.objectContaining({ selectedOption: resumed.options[1] })
+    );
+  }
+);
+
+it('does not revive a canceled choice when the paused room resumes', () => {
+  const { socket, result } = session();
+  const sent = jest.fn();
+  socket.on('player_choice_response', sent);
+  const choice = {
+    gameId,
+    id: 'lines',
+    playerNumber: 1,
+    type: 'line_order' as const,
+    prompt: 'Line?',
+    options: [{ moveId: 'one', lineId: 'first', markerPositions: [] }],
+    timeoutMs: 1200,
+  };
+  act(() => {
+    socket.emit('game_state', snapshot);
+    socket.emit('player_choice_required', choice);
+  });
+  const answer = result.current.room.respondToChoice;
+  act(() => {
+    socket.emit('game_state', {
+      ...snapshot,
+      data: { gameId, gameState: { ...gameState, gameStatus: 'paused' } },
+    });
+    socket.emit('player_choice_required', choice);
+    answer(choice, choice.options[0]);
+    socket.emit('player_choice_canceled', choice.id);
+  });
+  tick(1500);
+  act(() => {
+    socket.emit('game_state', snapshot);
+    answer(choice, choice.options[0]);
+  });
+  expect(sent).not.toHaveBeenCalled();
+  expect(result.current.room.pendingChoice).toBeNull();
+  expect(result.current.room.choiceDeadline).toBeNull();
+});
+
 it('keeps a late decision warning off the retained board until the rejoin succeeds', () => {
   const { socket, result } = session();
   const warning = {
@@ -732,6 +1304,131 @@ it('ignores play prompts and warnings sent after a result in the same batch', ()
   });
   expect(result.current.room.pendingChoice).toBeNull();
   expect(result.current.room.decisionPhaseTimeoutWarning).toBeNull();
+});
+
+describe('moves awaiting a server reply', () => {
+  function playing() {
+    const { result, socket, loseAndReturn } = session();
+    const sent = jest.fn();
+    socket.on('player_move', sent);
+    socket.on('player_move_by_id', sent);
+    const board = (x: number) => {
+      const state = createTestGameState({
+        id: gameId,
+        numPlayers: 3,
+        currentPlayer: 1,
+        currentPhase: 'chain_capture',
+      });
+      for (const [col, player] of [
+        [x, 1],
+        [x + 1, 2],
+      ] as const) {
+        state.board.stacks.set(col + ',3', {
+          position: { x: col, y: 3 },
+          rings: [player],
+          stackHeight: 1,
+          capHeight: 1,
+          controllingPlayer: player,
+        });
+      }
+      socket.emit('game_state', {
+        ...snapshot,
+        data: { gameId, gameState: { ...state, board: serializeBoardState(state.board) } },
+      });
+    };
+    act(() => board(0));
+    const jump = (x: number, to: number) =>
+      result.current.room.submitMove({
+        type: 'continue_capture_segment',
+        player: 1,
+        from: { x, y: 3 },
+        to: { x: to, y: 3 },
+        captureTarget: { x: x + 1, y: 3 },
+      });
+    const byId = () => result.current.room.submitMoveById('jump');
+    return { jump, byId, sent, socket, board, loseAndReturn, result };
+  }
+
+  it('sends one jump until the next board even if the landing changes', () => {
+    const { jump, byId, sent, socket, board } = playing();
+    act(() => {
+      jump(0, 2);
+      jump(0, 2);
+    });
+    act(() => {
+      socket.emit('chat_message', { sender: 'two', text: 'hello', timestamp });
+      socket.emit('error', {
+        type: 'error',
+        code: 'INVALID_PAYLOAD',
+        event: 'chat_message',
+        message: 'No chat',
+      });
+    });
+    act(() => {
+      jump(0, 3);
+      byId();
+    });
+    expect(sent).toHaveBeenCalledTimes(1);
+    act(() => board(2));
+    expect(sent).toHaveBeenCalledTimes(1);
+    act(() => jump(2, 4));
+    expect(sent).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['player_move', 'player_move_by_id', 'save failure'] as const)(
+    'allows a fresh press after a refusal (%s) without replaying the old one',
+    (event) => {
+      const { jump, byId, sent, socket } = playing();
+      const play = event === 'player_move_by_id' ? byId : () => jump(0, 2);
+      act(play);
+      act(play);
+      expect(sent).toHaveBeenCalledTimes(1);
+      act(() => {
+        socket.emit('error', {
+          type: 'error',
+          code: 'MOVE_REJECTED',
+          message: 'Try again',
+          ...(event !== 'save failure' && { event }),
+        });
+      });
+      expect(sent).toHaveBeenCalledTimes(1);
+      act(play);
+      expect(sent).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it('keeps the board usable when a legacy refusal arrives during the send', () => {
+    const { jump, sent, socket, result } = playing();
+    socket.once('player_move', () => {
+      socket.emit('error', { code: 'INVALID_MOVE', event: 'player_move', message: 'Try again' });
+    });
+    act(() => jump(0, 2));
+    expect(result.current.room.isSendingMove).toBe(false);
+    act(() => jump(0, 3));
+    expect(result.current.room.isSendingMove).toBe(true);
+    expect(sent).toHaveBeenCalledTimes(2);
+  });
+
+  it('allows an explicit retry if the transport throws while sending', () => {
+    const { jump, sent, socket } = playing();
+    socket.once('player_move', () => {
+      throw new Error('Write failed');
+    });
+    expect(() => act(() => jump(0, 2))).toThrow('Write failed');
+    act(() => jump(0, 2));
+    expect(sent).toHaveBeenCalledTimes(2);
+  });
+
+  it('retires a pending jump on reconnect and waits for a fresh board', () => {
+    const { jump, sent, board, loseAndReturn } = playing();
+    act(() => jump(0, 2));
+    loseAndReturn();
+    act(() => jump(0, 3));
+    act(() => board(0));
+    expect(sent).toHaveBeenCalledTimes(1);
+    act(() => jump(0, 2));
+    expect(sent).toHaveBeenCalledTimes(2);
+  });
 });
 
 function wakingTransport(socket: EventEmitter) {
@@ -856,6 +1553,157 @@ it.each(['retry', 'local'] as const)(
     expect(packet).toHaveBeenCalledTimes(1);
   }
 );
+
+it.each([
+  ['missing menu', { options: null }],
+  ['absent menu', { options: undefined }],
+  ['non-array menu', { options: { length: 1 } }],
+  ['missing entry', { options: [null] }],
+  ['missing marker', { options: [{ markerPositions: [null] }] }],
+  ['missing payment', { type: 'ring_elimination', options: [{}] }],
+  ['missing landing', { type: 'capture_direction', options: [{ targetPosition: { x: 1, y: 2 } }] }],
+  [
+    'missing region',
+    { type: 'region_order', options: [{ size: 1, representativePosition: null }] },
+  ],
+  [
+    'missing region cell',
+    { type: 'region_order', options: [{ representativePosition: { x: 0, y: 1 }, spaces: [null] }] },
+  ],
+  [
+    'missing segment',
+    {
+      type: 'line_reward_option',
+      options: ['option_2_min_collapse_no_elimination'],
+      segments: [null],
+    },
+  ],
+] as const)(
+  'retires the previous prompt on a partial resend (%s) and accepts a correction',
+  (_, partial) => {
+    const { socket, result } = session();
+    const sent = jest.fn();
+    socket.on('player_choice_response', sent);
+    const first = { lineId: 'one', moveId: 'm1', markerPositions: [{ x: 2, y: 2 }] };
+    const choice = {
+      id: 'order',
+      gameId,
+      playerNumber: 1,
+      type: 'line_order' as const,
+      prompt: 'Which line first?',
+      options: [first],
+      timeoutMs: 6000,
+    };
+    act(() => {
+      socket.emit('game_state', snapshot);
+      socket.emit('player_choice_required', choice);
+      socket.emit('decision_phase_timeout_warning', {
+        type: 'decision_phase_timeout_warning',
+        data: {
+          gameId,
+          playerNumber: 1,
+          choiceId: choice.id,
+          phase: 'line_processing',
+          remainingMs: 3000,
+        },
+        timestamp,
+      });
+      socket.emit('player_choice_required', { ...choice, ...partial, gameId: 'another' });
+      socket.emit('player_choice_required', { ...choice, ...partial, playerNumber: 2 });
+    });
+    expect(result.current.room.pendingChoice).toBe(choice);
+    expect(result.current.room.decisionPhaseTimeoutWarning).not.toBeNull();
+    expect(toast.error).not.toHaveBeenCalled();
+    const reply = result.current.room.respondToChoice;
+    act(() => {
+      socket.emit('player_choice_required', { ...choice, ...partial });
+      reply(choice, first);
+    });
+    expect(sent).not.toHaveBeenCalled();
+    expect(result.current.room.pendingChoice).toBeNull();
+    expect(result.current.room.choiceDeadline).toBeNull();
+    expect(result.current.room.decisionPhaseTimeoutWarning).toBeNull();
+    expect(result.current.shell.connectionStatus).toBe('connected');
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Reload'), {
+      id: 'incomplete-choice',
+    });
+    const next = { ...choice, timeoutMs: 1200 };
+    act(() => {
+      socket.emit('player_choice_required', next);
+      reply(choice, first);
+    });
+    expect(result.current.room.pendingChoice).toBe(next);
+    expect(toast.dismiss).toHaveBeenCalledWith('incomplete-choice');
+    expect(result.current.room.choiceDeadline).toBe(Date.now() + 1200);
+    act(() => reply(next, first));
+    expect(sent).toHaveBeenCalledTimes(1);
+  }
+);
+
+it.each(['snapshot', 'cancel', 'leave'] as const)('clears an unusable prompt on %s', (end) => {
+  const { socket, result } = session();
+  act(() => {
+    socket.emit('game_state', snapshot);
+    socket.emit('player_choice_required', {
+      gameId,
+      playerNumber: 1,
+      id: 'broken',
+      type: 'line_order',
+      options: [null],
+    });
+    socket.emit('player_choice_canceled', 'older');
+  });
+  expect(result.current.room.choiceUnavailable).toBe(true);
+  expect(toast.dismiss).not.toHaveBeenCalled();
+  act(() => {
+    if (end === 'snapshot') socket.emit('game_state', snapshot);
+    if (end === 'cancel') socket.emit('player_choice_canceled', 'broken');
+    if (end === 'leave') result.current.room.disconnect();
+  });
+  expect(result.current.room.choiceUnavailable).toBe(false);
+  expect(toast.dismiss).toHaveBeenCalledWith('incomplete-choice');
+});
+
+it('keeps complete Hex8 offers intact, including skip, segment and payment options', () => {
+  const { socket, result } = session(hexState);
+  const cell = { x: -1, y: 1, z: 0 };
+  const offers = [
+    {
+      type: 'ring_elimination',
+      options: [
+        { stackPosition: cell, moveId: 'pay', capHeight: 1, totalHeight: 2, ringsToEliminate: 1 },
+      ],
+    },
+    {
+      type: 'capture_direction',
+      options: [
+        { targetPosition: cell, landingPosition: { x: -2, y: 2, z: 0 }, capturedCapHeight: 1 },
+      ],
+    },
+    {
+      type: 'region_order',
+      options: [
+        { regionId: 'skip', moveId: 'leave', size: 0, representativePosition: { x: 0, y: 0 } },
+      ],
+    },
+    {
+      type: 'line_reward_option',
+      options: ['option_2_min_collapse_no_elimination'],
+      segments: [{ optionId: 'part', positions: [cell], isCollapseAll: false }],
+      linePositions: [cell],
+    },
+  ];
+  act(() => {
+    socket.emit('game_state', { ...snapshot, data: { gameId, gameState: hexState } });
+  });
+  for (const offer of offers) {
+    const choice = { ...offer, id: offer.type, gameId, playerNumber: 1, prompt: 'Choose' };
+    act(() => {
+      socket.emit('player_choice_required', choice);
+    });
+    expect(result.current.room.pendingChoice).toBe(choice);
+  }
+});
 
 it('drops only the expired reply and rejects the old button after a same-ID reissue', () => {
   const { socket, result } = session();
@@ -1016,6 +1864,113 @@ describe('rematches on a retained result', () => {
     expect(result.current.room.rematchGameId).toBe(newGameId);
   });
 
+  it.each(['game_state', 'game_over'])(
+    'rejects stale clicks on an abandoned board received via %s',
+    (event) => {
+      const { socket, result, requested } = finishedRoom();
+      const ask = result.current.room.requestRematch;
+      const gameResult = { winner: 2, reason: 'abandonment' };
+      act(() => {
+        socket.emit(event, {
+          type: event === 'game_over' ? 'game_over' : 'game_update',
+          data: {
+            gameId,
+            gameState: { ...ended, gameStatus: 'abandoned' },
+            ...(event === 'game_over' && { gameResult }),
+          },
+          timestamp,
+        });
+        ask();
+        socket.emit('game_over', { type: 'game_over', data: { gameId, gameResult }, timestamp });
+        ask();
+      });
+      expect(result.current.room.gameState?.gameStatus).toBe('abandoned');
+      expect(requested).not.toHaveBeenCalled();
+      act(() => {
+        socket.emit('game_state', final);
+      });
+      act(() => result.current.room.requestRematch());
+      expect(requested.mock.calls).toEqual([[{ gameId }]]);
+    }
+  );
+
+  it.each(['game_state', 'game_over'])(
+    'retires stale rematch requests after %s corrects the opponents to computers',
+    (event) => {
+      const { socket, result, requested } = finishedRoom();
+      const ask = result.current.room.requestRematch;
+      const players = ended.players.map((p, i) => (i === 0 ? p : { ...p, type: 'ai' }));
+      act(() => {
+        ask();
+        socket.emit(event, {
+          type: event === 'game_over' ? 'game_over' : 'game_update',
+          data: {
+            gameId,
+            gameState: { ...ended, players },
+            ...(event === 'game_over' && { gameResult: timeout }),
+          },
+          timestamp,
+        });
+        socket.emit('game_over', {
+          type: 'game_over',
+          data: { gameId, gameResult: timeout },
+          timestamp,
+        });
+      });
+      tick(30000);
+      expect(result.current.room.rematchRequestStatus).toBeNull();
+      act(ask);
+      expect(requested).toHaveBeenCalledTimes(1);
+      act(() => {
+        socket.emit('game_state', final);
+      });
+      act(() => result.current.room.requestRematch());
+      expect(requested).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it('clears a pending request when an abandoned board replaces the result', () => {
+    const { socket, result, requested } = finishedRoom();
+    act(() => result.current.room.requestRematch());
+    act(() => {
+      socket.emit('game_state', {
+        ...final,
+        data: { gameId, gameState: { ...ended, gameStatus: 'abandoned' } },
+      });
+    });
+    tick(30000);
+    expect(result.current.room.rematchRequestStatus).toBeNull();
+    expect(requested).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks another new rematch request in the same render and during a live offer', () => {
+    const { socket, result, requested } = finishedRoom();
+    const ask = result.current.room.requestRematch;
+    act(() => {
+      ask();
+      ask();
+      socket.emit('rematch_requested', offer());
+      ask();
+    });
+    expect(requested.mock.calls).toEqual([[{ gameId }]]);
+    expect(result.current.room.pendingRematchRequest?.id).toBe('challenge');
+  });
+
+  it('retires an unconfirmed rematch on disconnect without replaying it after return', () => {
+    const { socket, result, requested, loseAndReturn } = finishedRoom();
+    act(() => result.current.room.requestRematch());
+    expect(result.current.room.rematchRequestStatus).toBe('requesting');
+    loseAndReturn();
+    act(() => {
+      socket.emit('game_state', final);
+    });
+    tick(30000);
+    expect(result.current.room.rematchRequestStatus).toBeNull();
+    expect(requested).toHaveBeenCalledTimes(1);
+    act(() => result.current.room.requestRematch());
+    expect(requested).toHaveBeenCalledTimes(2);
+  });
+
   it('waits for the final board before sending a new rematch request', () => {
     const { socket, result, loseAndReturn, requested } = finishedRoom();
     const ask = result.current.room.requestRematch;
@@ -1072,6 +2027,104 @@ describe('rematches on a retained result', () => {
     });
     expect(result.current.room.rematchGameId).toBeNull();
     expect(result.current.room.pendingRematchRequest).toEqual(restored);
+  });
+
+  it.each(['acceptRematch', 'declineRematch'] as const)(
+    'keeps the displayed %s click when the same live offer arrives again',
+    (respond) => {
+      const { socket, result, answered } = finishedRoom();
+      const original = offer();
+      act(() => {
+        socket.emit('rematch_requested', original);
+      });
+      const reply = result.current.room[respond];
+      act(() => {
+        socket.emit('rematch_requested', { ...original });
+        reply(original.id);
+      });
+      expect(answered.mock.calls).toEqual([
+        [{ requestId: original.id, accept: respond === 'acceptRematch' }],
+      ]);
+    }
+  );
+
+  it.each([
+    { requesterId: 'three' },
+    { requesterUsername: 'Three' },
+    { expiresAt: new Date(Date.now() + 120000).toISOString() },
+  ])('requires a fresh click on a corrected rematch offer %j', (change) => {
+    const { socket, result, answered } = finishedRoom();
+    const original = offer();
+    act(() => {
+      socket.emit('rematch_requested', original);
+    });
+    const previous = result.current.room;
+    act(() => {
+      socket.emit('rematch_requested', { ...original, ...change });
+      previous.acceptRematch(original.id);
+      previous.declineRematch(original.id);
+    });
+    expect(answered).not.toHaveBeenCalled();
+    expect(result.current.room.pendingRematchRequest).toEqual({ ...original, ...change });
+    act(() => result.current.room.declineRematch(original.id));
+    expect(answered.mock.calls).toEqual([[{ requestId: original.id, accept: false }]]);
+  });
+
+  it.each(['acceptRematch', 'declineRematch'] as const)(
+    'does not send a second %s reply if the duplicate arrives just after a click',
+    (respond) => {
+      const { socket, result, answered } = finishedRoom();
+      const original = offer();
+      act(() => {
+        socket.emit('rematch_requested', original);
+      });
+      const reply = result.current.room[respond];
+      act(() => {
+        reply(original.id);
+        socket.emit('rematch_requested', { ...original });
+        reply(original.id);
+      });
+      expect(answered.mock.calls).toEqual([
+        [{ requestId: original.id, accept: respond === 'acceptRematch' }],
+      ]);
+    }
+  );
+
+  it('allows a fresh reply after a rematch send is rejected', () => {
+    const { socket, result, answered } = finishedRoom();
+    const original = offer();
+    act(() => {
+      socket.emit('rematch_requested', original);
+    });
+    act(() => result.current.room.acceptRematch(original.id));
+    act(() => {
+      socket.emit('error', {
+        type: 'error',
+        code: 'INTERNAL_ERROR',
+        event: 'rematch_respond',
+        message: 'Could not accept',
+      });
+    });
+    act(() => result.current.room.declineRematch(original.id));
+    expect(answered.mock.calls).toEqual([
+      [{ requestId: original.id, accept: true }],
+      [{ requestId: original.id, accept: false }],
+    ]);
+  });
+
+  it('does not carry a click across a duplicate expired rematch offer', () => {
+    const { socket, result, answered } = finishedRoom();
+    const original = offer();
+    act(() => {
+      socket.emit('rematch_requested', original);
+    });
+    const reply = result.current.room.acceptRematch;
+    jest.setSystemTime(Date.parse(original.expiresAt));
+    act(() => {
+      socket.emit('rematch_requested', { ...original });
+      reply(original.id);
+    });
+    expect(answered).not.toHaveBeenCalled();
   });
 
   it.each(['acceptRematch', 'declineRematch'] as const)(
@@ -1180,6 +2233,109 @@ it('accepts a matching game over instead of waiting for another active board', (
   tick(10000);
   expect(result.current.shell.connectionStatus).toBe('connected');
   expect(result.current.room.victoryState?.winner).toBe(2);
+});
+
+it.each(['active', 'expired', 'finished'])(
+  'keeps the %s board read-only after Game not found until a fresh join',
+  (stage) => {
+    const { result, socket, loseAndReturn } = session();
+    const finished = { ...snapshot, data: { gameId, gameState: ended } };
+    if (stage === 'finished') {
+      act(() => {
+        socket.emit('game_over', {
+          type: 'game_over',
+          data: { ...finished.data, gameResult: timeout },
+          timestamp,
+        });
+      });
+      loseAndReturn();
+    }
+    if (stage === 'expired') tick(10_000);
+    const board = result.current.room.gameState;
+    const late = socket.listeners('game_state')[0];
+    const sent = jest.fn();
+    socket.on('player_move_by_id', sent);
+    socket.on('rematch_request', sent);
+    act(() => {
+      socket.emit('error', {
+        type: 'error',
+        event: 'join_game',
+        code: 'GAME_NOT_FOUND',
+        message: 'Game not found',
+      });
+      late(stage === 'finished' ? finished : snapshot);
+    });
+    act(() => {
+      if (stage === 'finished') result.current.room.requestRematch();
+      else result.current.room.submitMoveById('stale');
+    });
+    expect(sent).not.toHaveBeenCalled();
+    expect(result.current.room.gameState).toBe(board);
+    expect(result.current.room.boardSession).toBeNull();
+    expect(result.current.room.chatMessages).toHaveLength(1);
+    expect(result.current.shell.error).toBe('Game not found');
+    expect(result.current.shell.connectionStatus).toBe('disconnected');
+    expect(socket.disconnect).toHaveBeenCalledTimes(1);
+
+    const retry = transport();
+    act(() => {
+      result.current.shell.reconnect();
+      retry.socket.emit('connect');
+      retry.socket.emit('game_state', { ...snapshot, data: { gameId, gameState: hexState } });
+    });
+    expect(result.current.shell.connectionStatus).toBe('reconnecting');
+    expect(result.current.room.gameState).toBe(board);
+    act(() => {
+      retry.socket.emit('game_state', stage === 'finished' ? finished : snapshot);
+    });
+    expect(result.current.shell.connectionStatus).toBe('connected');
+    expect(result.current.shell.error).toBeNull();
+    expect(result.current.room.chatMessages).toHaveLength(1);
+    expect(retry.join).toHaveBeenCalledTimes(1);
+  }
+);
+
+it('still accepts a late board after a transient join failure', () => {
+  const { socket, result } = session();
+  act(() => {
+    socket.emit('error', {
+      type: 'error',
+      event: 'join_game',
+      code: 'INTERNAL_ERROR',
+      message: 'Failed to join game',
+    });
+  });
+  expect(result.current.shell.connectionStatus).toBe('disconnected');
+  expect(result.current.shell.error).toBe('Failed to join game');
+  expect(socket.disconnect).not.toHaveBeenCalled();
+  act(() => {
+    socket.emit('game_state', snapshot);
+  });
+  expect(result.current.room.boardSession?.aborted).toBe(false);
+  expect(result.current.shell.error).toBeNull();
+});
+
+it('ignores a late missing-game refusal only for a confirmed room', () => {
+  const { socket, result } = session();
+  const missing = {
+    type: 'error',
+    code: 'GAME_NOT_FOUND',
+    event: 'join_game',
+    message: 'Game not found',
+  };
+  act(() => {
+    socket.emit('game_state', snapshot);
+    socket.emit('error', missing);
+  });
+  expect(result.current.shell.error).toBeNull();
+  expect(toast.error).not.toHaveBeenCalled();
+  act(() => {
+    socket.emit('error', { ...missing, event: 'player_move' });
+  });
+  expect(toast.error).toHaveBeenCalledWith(missing.message, {
+    id: `game-error:${missing.message}`,
+  });
+  expect(result.current.room.boardSession?.aborted).toBe(false);
 });
 
 it('enables a manual retry immediately for a refused rejoin, without retrying an unrelated error', () => {
@@ -1297,6 +2453,51 @@ describe('explicit denial of room access', () => {
     }
   );
 
+  it.each(['initial', 'return'])(
+    'retires a missing room on %s join before a queued roster can revive it',
+    (stage) => {
+      const { socket } = transport();
+      const { result } = renderHook(
+        () => ({ shell: useBackendConnectionShell(gameId), room: useGame() }),
+        { wrapper: GameProvider }
+      );
+      const roster = {
+        ...snapshot,
+        data: {
+          gameId,
+          gameState: { ...gameState, gameStatus: 'waiting', players: game.players.slice(0, 1) },
+        },
+      };
+      const late = socket.listeners('game_state')[0];
+      act(() => {
+        socket.emit('connect');
+        if (stage === 'return') {
+          socket.emit('game_state', roster);
+          socket.emit('disconnect', 'transport close');
+          socket.io.emit('reconnect_attempt', 1);
+          socket.emit('connect');
+        }
+        socket.emit('error', { ...denied, code: 'GAME_NOT_FOUND', message: 'Game not found' });
+        late(roster);
+      });
+      expect(result.current.room.gameState).toBeNull();
+      expect(result.current.room.gameId).toBeNull();
+      expect(result.current.shell.error).toBe('Game not found');
+      expect(result.current.shell.connectionStatus).toBe('disconnected');
+      expect(socket.disconnect).toHaveBeenCalledTimes(1);
+
+      const retry = transport();
+      act(() => {
+        result.current.shell.reconnect();
+        retry.socket.emit('connect');
+        retry.socket.emit('game_state', snapshot);
+      });
+      expect(retry.join.mock.calls).toEqual([[{ gameId }]]);
+      expect(result.current.room.gameState?.gameStatus).toBe('active');
+      expect(result.current.shell.error).toBeNull();
+    }
+  );
+
   it('retires a denied first join before any buffered room data can appear', () => {
     const { socket } = transport();
     const { result } = renderHook(
@@ -1314,12 +2515,107 @@ describe('explicit denial of room access', () => {
     expect(result.current.shell.connectionStatus).toBe('disconnected');
   });
 
+  it.each(['active', 'finished'] as const)(
+    'retires a buffered %s board if the subsequent join is denied',
+    (stage) => {
+      const { socket, join } = transport();
+      const { result } = renderHook(
+        () => ({ shell: useBackendConnectionShell(gameId), room: useGame() }),
+        { wrapper: GameProvider }
+      );
+      const stale = socket.listeners('game_state')[0];
+      act(() => {
+        // Socket.IO flushes its receive buffer before dispatching connect.
+        socket.emit('game_state', snapshot);
+        socket.emit('chat_message', { sender: 'two', text: 'old', timestamp });
+        if (stage === 'finished') {
+          socket.emit('game_over', {
+            type: 'game_over',
+            data: { gameId, gameResult: { reason: 'timeout', winner: 2 } },
+            timestamp,
+          });
+        }
+        socket.emit('connect');
+      });
+      expect(join).toHaveBeenCalledWith({ gameId });
+      act(() => {
+        socket.emit('error', denied);
+        stale(snapshot);
+      });
+      expect(result.current.room.gameId).toBeNull();
+      expect(result.current.room.gameState).toBeNull();
+      expect(result.current.room.victoryState).toBeNull();
+      expect(result.current.room.chatMessages).toEqual([]);
+      expect(result.current.shell.error).toBe(denied.message);
+      expect(result.current.shell.connectionStatus).toBe('disconnected');
+      expect(socket.disconnect).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('honours a new refusal when a reconnect flushes a board before sending join_game', () => {
+    const { socket, result, join } = session();
+    act(() => {
+      socket.emit('game_state', snapshot);
+      socket.emit('disconnect', 'transport close');
+      socket.io.emit('reconnect_attempt', 1);
+      socket.emit('game_state', snapshot);
+      socket.emit('connect');
+      socket.emit('error', denied);
+    });
+    expect(join).toHaveBeenCalledTimes(3);
+    expect(result.current.room.gameState).toBeNull();
+    expect(result.current.room.chatMessages).toEqual([]);
+    expect(result.current.shell.error).toBe(denied.message);
+    expect(socket.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes a buffered waiting roster when the requested game no longer exists', () => {
+    const { socket } = transport();
+    const { result } = renderHook(
+      () => ({ shell: useBackendConnectionShell(gameId), room: useGame() }),
+      { wrapper: GameProvider }
+    );
+    act(() => {
+      socket.emit('game_state', {
+        ...snapshot,
+        data: {
+          gameId,
+          gameState: { ...gameState, gameStatus: 'waiting', players: game.players.slice(0, 1) },
+        },
+      });
+      socket.emit('connect');
+    });
+    expect(result.current.room.gameState?.gameStatus).toBe('waiting');
+    act(() => {
+      socket.emit('error', { ...denied, code: 'GAME_NOT_FOUND', message: 'Game not found' });
+    });
+    expect(result.current.room.gameState).toBeNull();
+    expect(result.current.shell.error).toBe('Game not found');
+    expect(result.current.shell.connectionStatus).toBe('disconnected');
+  });
+
+  it('distinguishes a new resync refusal from a late error on a confirmed board', () => {
+    const { socket, result, join } = session();
+    act(() => {
+      socket.emit('game_state', snapshot);
+      socket.emit('request_reconnect');
+      socket.emit('error', denied);
+    });
+    expect(join).toHaveBeenCalledTimes(3);
+    expect(result.current.room.gameState).toBeNull();
+    expect(result.current.shell.error).toBe(denied.message);
+  });
+
   it('keeps an unrelated chat refusal and late join error from discarding a confirmed board', () => {
     const { socket, result, board } = session();
     act(() => {
       socket.emit('error', { ...denied, event: 'chat_message' });
     });
     expect(result.current.room.gameState).toBe(board);
+    expect(toast.error).toHaveBeenCalledWith(denied.message, {
+      id: `game-error:${denied.message}`,
+    });
+    jest.mocked(toast.error).mockClear();
     act(() => {
       socket.emit('game_state', snapshot);
       socket.emit('error', denied);
@@ -1328,5 +2624,7 @@ describe('explicit denial of room access', () => {
     expect(result.current.room.chatMessages).toHaveLength(1);
     expect(result.current.shell.connectionStatus).toBe('connected');
     expect(socket.disconnect).not.toHaveBeenCalled();
+    expect(result.current.shell.error).toBeNull();
+    expect(toast.error).not.toHaveBeenCalled();
   });
 });

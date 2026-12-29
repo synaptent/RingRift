@@ -1,5 +1,6 @@
 """Tests for the one-game trace, independent of external databases and Node."""
 
+import sys
 from unittest.mock import Mock
 
 import pytest
@@ -26,8 +27,26 @@ def trace(monkeypatch):
     return database, ts, py
 
 
+@pytest.mark.parametrize("engine", ["TS", "Python"])
+def test_trace_command_fails_if_replay_cannot_run(monkeypatch, tmp_path, trace, capsys, engine):
+    monkeypatch.setattr(parity, "find_dbs", lambda path: [tmp_path / "experimental_trace.db"])
+    monkeypatch.setattr(parity, "replay_database_kind", lambda *args, **kwargs: "replay")
+    monkeypatch.setattr(sys, "argv", ["checker", "--trace-game", "sample"])
+    trace[1 if engine == "TS" else 2].side_effect = RuntimeError("unavailable")
+    with pytest.raises(SystemExit) as end:
+        parity.main()
+    assert end.value.code == 1
+    assert f"{engine} replay failed" in capsys.readouterr().err
+
+
+def test_trace_requires_some_output_from_typescript(trace, tmp_path, capsys):
+    trace[1].return_value = 0, {}, {}
+    assert not parity.trace_game(tmp_path / "sample.db", "sample")
+    assert "no states" in capsys.readouterr().err
+
+
 def test_trace_includes_per_move_and_recorded_winner_disagreements(trace, tmp_path, capsys):
-    parity.trace_game(tmp_path / "sample.db", "sample")
+    assert parity.trace_game(tmp_path / "sample.db", "sample")
     lines = capsys.readouterr().out.splitlines()
     assert "winner" in lines[-2] and "move_after_game_over" in lines[-2]
     assert "game_status" in lines[-2]

@@ -16,7 +16,7 @@ from app.ai.inference_evidence import observe_search, record_fallback
 from app.ai.policy_only_ai import PolicyOnlyAI
 from app.models import GameStatus
 from app.training.mixed_opponent_selfplay import MixedOpponentSelfplayRunner
-from app.training.selfplay_config import SelfplayConfig
+from app.training.selfplay_config import SelfplayConfig, create_argument_parser, parse_selfplay_args
 
 
 def _runner(*opponents: str) -> MixedOpponentSelfplayRunner:
@@ -67,9 +67,9 @@ def test_no_game_starts_if_an_opponents_network_is_missing(name, tmp_path):
     teardown.assert_called_once()
 
 
-def test_no_game_starts_if_player_1_has_random_weights():
+def test_no_game_starts_if_the_network_player_has_random_weights():
     run_game, _, message = _run(_runner("heuristic"), None, _mcts(path=None))
-    assert "player 1" in message
+    assert "the network player" in message
     run_game.assert_not_called()
 
 
@@ -101,7 +101,7 @@ def test_a_named_network_is_the_one_that_plays(tmp_path):
         runner = _runner("mcts", "policy_only", "descent", "minimax")
         runner.config.nn_model_id = named
         searching, others = _load(runner)
-        assert searching == [str(network), str(network)]  # Player 1 and the mcts opponent
+        assert searching == [str(network), str(network)]  # The network player and the mcts opponent
         assert others == {"policy_only": str(network), "descent": str(network), "minimax": None}
 
 
@@ -134,24 +134,24 @@ def test_the_factory_hands_the_named_network_on_or_refuses_it():
             create_mcts("hex8", nn_model_id="models/chosen.pth", **ignored)
 
 
-def _play(runner: MixedOpponentSelfplayRunner):
-    """One game of two moves, one by each player."""
+def _play(runner: MixedOpponentSelfplayRunner, game_idx: int = 0):
+    """One game of two moves, one by each player. Player 1 wins."""
     first = SimpleNamespace(game_status=GameStatus.ACTIVE, current_player=1, winner=None)
     second = SimpleNamespace(game_status=GameStatus.ACTIVE, current_player=2, winner=None)
     end = SimpleNamespace(game_status=GameStatus.COMPLETED, current_player=1, winner=1)
     runner._engine = MagicMock()
     runner._engine.apply_move.side_effect = [second, end]
-    if runner._player1_mcts is None:
-        runner._player1_mcts = MagicMock()
-        runner._player1_mcts.select_move.return_value = "m1"
-        runner._player1_mcts.get_visit_distribution.return_value = (["m1"], [1.0])
+    if runner._network_mcts is None:
+        runner._network_mcts = MagicMock()
+        runner._network_mcts.select_move.return_value = "m1"
+        runner._network_mcts.get_visit_distribution.return_value = (["m1"], [1.0])
     with (
         patch("app.training.initial_state.create_initial_state", return_value=first),
         patch("app.training.mcts_labeling.build_move_key", side_effect=str),
         patch.object(runner, "_get_pfsp_context", return_value=("current", "earlier")),
         patch.object(runner, "record_pfsp_result") as record,
     ):
-        return runner.run_game(0), record
+        return runner.run_game(game_idx), record
 
 
 def _harness(network: object = "network", **evaluate) -> MagicMock:
@@ -172,7 +172,7 @@ def test_an_opponent_that_plays_keeps_its_name():
     assert result.metadata["opponent_type"] == "policy_only"
     assert result.metadata["move_origins"] == ["search", "drawn"]
     assert result.move_probs == [{"m1": 1.0}, None]
-    record.assert_called_once()
+    record.assert_not_called()  # PFSP only counts results against other networks
 
 
 def test_random_moves_are_called_random():
@@ -212,12 +212,12 @@ def test_descent_does_not_keep_its_name_once_its_network_is_lost():
     assert result.metadata["opponent_type"] == "descent-with-fallback"
 
 
-def test_a_stand_in_for_player_1_is_marked_and_teaches_nothing():
+def test_a_stand_in_for_the_network_player_is_marked_and_teaches_nothing():
     runner = _runner("random")
     runner._random_ai = _stand_in("m2")
     runner._heuristic_ais = {1: _stand_in()}
-    runner._player1_mcts = MagicMock()
-    runner._player1_mcts.select_move.side_effect = RuntimeError("out of memory")
+    runner._network_mcts = MagicMock()
+    runner._network_mcts.select_move.side_effect = RuntimeError("out of memory")
     result, record = _play(runner)
     assert result.metadata["move_origins"] == ["fallback", "random"]
     assert result.metadata["opponent_type"] == "random"
@@ -241,3 +241,95 @@ def test_policy_only_reports_that_its_network_failed():
     with observe_search() as evidence:
         assert list(player._get_policy_scores(MagicMock(), ["a", "b"])) == [1.0, 1.0]
     assert evidence.failure
+
+
+def test_the_network_plays_from_another_seat_each_game():
+    for game_idx, seat, moves in ((0, 1, ["m1", "m2"]), (1, 2, ["m2", "m1"]), (2, 1, ["m1", "m2"])):
+        runner = _runner("random")
+        runner._random_ai = _stand_in("m2")
+        result, _ = _play(runner, game_idx)
+        assert result.move_objects == moves
+        assert result.move_probs[seat - 1] == {"m1": 1.0} and result.move_probs[2 - seat] is None
+        assert runner._network_mcts.player_number == seat == result.metadata["network_seat"]
+
+
+def test_the_mix_of_the_config_is_used():
+    config = SelfplayConfig(board_type="hex8", num_players=2, opponent_mix={"random": 1.0})
+    assert MixedOpponentSelfplayRunner(config).opponent_mix == {"random": 1.0}
+
+
+def _with_earlier(*names: str, **mix: float) -> MixedOpponentSelfplayRunner:
+    config = SelfplayConfig(board_type="hex8", num_players=2, earlier_networks=list(names) or None)
+    return MixedOpponentSelfplayRunner(config, opponent_mix=mix or None)
+
+
+def test_earlier_networks_get_a_share_of_the_games():
+    assert _with_earlier("one", random=1.0).opponent_mix == {"random": 0.75, "earlier_network": 0.25}
+    assert _with_earlier("one", random=0.5, earlier_network=0.5).opponent_mix["earlier_network"] == 0.5
+    assert _with_earlier("one").opponent_mix["earlier_network"] == pytest.approx(0.25)
+    with pytest.raises(ValueError, match="no earlier networks"):
+        _with_earlier(earlier_network=1.0)
+
+
+def test_earlier_networks_are_loaded_and_offered_to_pfsp(tmp_path):
+    files = [tmp_path / "one.pth", tmp_path / "two.pth"]
+    for file in files:
+        file.write_bytes(b"x")
+    runner = _with_earlier(*map(str, files), earlier_network=1.0)
+    runner._pfsp_selector = MagicMock()
+    runner._pfsp_selector.get_available_opponents.return_value = ["one"]
+    searching, _ = _load(runner)
+    assert searching == [None, *map(str, files)]
+    assert runner._loaded_opponents == set(runner._earlier_players) == {"one", "two"}
+    # The rating that PFSP already has for "one" stays
+    runner._pfsp_selector.register_model.assert_called_once_with("two", "hex8_2p")
+
+
+def test_no_game_starts_if_an_earlier_network_is_not_there(tmp_path):
+    with pytest.raises(RuntimeError, match=r"missing\.pth can't be found"):
+        _load(_with_earlier(str(tmp_path / "missing.pth"), random=1.0))
+
+
+@pytest.mark.parametrize("game_idx, won", [(0, True), (1, False)])
+def test_a_game_names_the_earlier_network_that_played_in_it(game_idx, won):
+    runner = _with_earlier("earlier", "other", earlier_network=1.0)
+    runner._earlier_players = {"earlier": _stand_in("m2"), "other": _stand_in("m3")}
+    result, record = _play(runner, game_idx)
+    assert sorted(result.move_objects) == ["m1", "m2"]
+    assert result.metadata["opponent_type"] == "earlier_network"
+    assert result.metadata["opponent_model_id"] == "earlier"
+    record.assert_called_once_with("current", "earlier", won, False)
+    assert runner._earlier_players["earlier"].player_number == 2 - game_idx
+
+
+def test_earlier_networks_play_without_pfsp_too():
+    runner = _with_earlier("one", "two", earlier_network=1.0)
+    runner._earlier_players = {"one": object(), "two": object()}
+    assert {runner._choose_earlier_network() for _ in range(50)} == {"one", "two"}
+
+
+def test_the_options_of_a_run_reach_the_games(capsys):
+    config = parse_selfplay_args([
+        "--board", "hex8", "--mixed-opponents", "--opponent-mix", "random:0.5,earlier_network:0.5",
+        "--rules", "standard", "--earlier-networks", "one", "two",
+    ])
+    assert (config.rules, config.earlier_networks) == ("standard", ["one", "two"])
+    assert MixedOpponentSelfplayRunner(config).opponent_mix == {"random": 0.5, "earlier_network": 0.5}
+    for ignored in (["--earlier-networks", "one"], ["--rules", "new"]):
+        with pytest.raises(SystemExit):
+            parse_selfplay_args(["--board", "hex8", *ignored])
+    capsys.readouterr()
+
+
+def test_programs_that_only_play_classic_games_refuse_the_option(capsys):
+    with pytest.raises(SystemExit):
+        create_argument_parser("x").parse_args(["--rules", "standard"])
+    capsys.readouterr()
+
+
+def test_games_with_other_rules_stay_out_of_the_classic_files():
+    classic, standard = (SelfplayConfig(board_type="hex8", num_players=2, rules=rules) for rules in ("classic", "standard"))
+    assert classic.output_dir != standard.output_dir
+    assert SelfplayConfig(board_type="hex8", num_players=2).output_dir == classic.output_dir
+    with pytest.raises(ValueError, match="rules must be"):
+        SelfplayConfig(board_type="hex8", num_players=2, rules="new")

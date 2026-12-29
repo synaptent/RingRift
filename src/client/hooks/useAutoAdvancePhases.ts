@@ -11,10 +11,10 @@
  * @see src/client/hooks/useSandboxInteractions.ts - Source of this pattern
  */
 
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { isMoveValidInPhase } from '../../shared/engine/phaseValidation';
 import type { GameState, Move } from '../../shared/types/game';
-import type { PartialMove } from './useGameActions';
+import type { SubmitMove } from './useGameActions';
 
 /**
  * Move types that should be auto-submitted when they're the only valid option.
@@ -29,6 +29,31 @@ export const NO_ACTION_MOVE_TYPES = [
   'skip_recovery',
 ] as const;
 
+// Keep the confirmation timeout and the automatic send on the same decision.
+export function automaticPass(gameState: GameState | null, validMoves: Move[] | null) {
+  const only = validMoves?.length === 1 ? validMoves[0] : undefined;
+  const pass =
+    gameState?.gameStatus === 'active' &&
+    only &&
+    only.player === gameState.currentPlayer &&
+    NO_ACTION_MOVE_TYPES.includes(only.type as (typeof NO_ACTION_MOVE_TYPES)[number])
+      ? only
+      : null;
+  // A refresh can replace move IDs. Never replay a pass just because the
+  // server sent the same position again, or a choice temporarily hid it.
+  const key =
+    gameState && pass && isMoveValidInPhase(pass.type, gameState.currentPhase)
+      ? JSON.stringify([
+          gameState.id,
+          gameState.currentPlayer,
+          gameState.currentPhase,
+          gameState.moveHistory.length,
+          pass.type,
+        ])
+      : null;
+  return { pass, key };
+}
+
 /**
  * Hook that automatically submits no-action moves when they're the only option.
  *
@@ -39,83 +64,81 @@ export const NO_ACTION_MOVE_TYPES = [
  * @param gameState - Current game state from backend
  * @param validMoves - Array of valid moves from backend (can be null during loading)
  * @param isMyTurn - Whether it's currently this player's turn
+ * @returns An explicit retry only for a failed pass that is still the sole legal move.
  * @param submitMove - Function to submit a move to the server
+ * @param blocked - A server decision or an outstanding submission owns the turn
  */
 export function useAutoAdvancePhases(
   gameState: GameState | null,
   validMoves: Move[] | null,
   isMyTurn: boolean,
-  submitMove: (move: PartialMove) => void
-): void {
-  // Track whether we've already submitted for this phase to prevent double-submission
-  const submittedRef = useRef<string | null>(null);
+  submitMove: SubmitMove,
+  blocked = false
+): (() => void) | null {
+  return usePassControls(gameState, validMoves, isMyTurn, submitMove, blocked).retryPass;
+}
+
+/** The board and the automatic timer can both start the same empty-hand pass. */
+export function usePassControls(
+  gameState: GameState | null,
+  validMoves: Move[] | null,
+  isMyTurn: boolean,
+  submitMove: SubmitMove,
+  blocked = false
+) {
+  const submitted = useRef<{ key: string } | null>(null);
+  const [failed, setFailed] = useState<{ key: string } | null>(null);
+  const active = gameState?.gameStatus === 'active' && isMyTurn;
+  const { pass, key } = automaticPass(isMyTurn ? gameState : null, validMoves);
+
+  const submitBoardMove = useCallback<SubmitMove>(
+    (...args) => {
+      const [move, onDiscard] = args;
+      if (!key || move.type !== pass?.type) return submitMove(...args);
+
+      // A landing may beat the 150 ms timer. Only a deliberate new action
+      // after a refusal can replace that attempt or its destination.
+      if (blocked || (submitted.current?.key === key && submitted.current !== failed)) {
+        onDiscard?.('superseded');
+        return;
+      }
+      const attempt = { key };
+      submitted.current = attempt;
+      setFailed(null);
+      submitMove(move, (reason) => {
+        onDiscard?.(reason);
+        if (submitted.current === attempt) setFailed(attempt);
+      });
+    },
+    [blocked, failed, key, pass, submitMove]
+  );
+
+  const send = useCallback(() => {
+    if (!key || !pass || blocked) return;
+    submitBoardMove({ type: pass.type, player: pass.player, to: pass.to, from: pass.from });
+  }, [blocked, key, pass, submitBoardMove]);
 
   useEffect(() => {
-    // Guard: Need active game state
-    if (!gameState || gameState.gameStatus !== 'active') {
-      submittedRef.current = null;
+    if (!active || (!blocked && !pass)) {
+      submitted.current = null;
+      setFailed(null);
       return;
     }
-
-    // Guard: Must be our turn
-    if (!isMyTurn) {
-      submittedRef.current = null;
-      return;
-    }
-
-    // Guard: Need exactly one valid move
-    if (!Array.isArray(validMoves) || validMoves.length !== 1) {
-      submittedRef.current = null;
-      return;
-    }
-
-    const onlyMove = validMoves[0];
-
-    // A stale move list must never advance a different player's turn.
-    if (
-      onlyMove.player !== gameState.currentPlayer ||
-      !NO_ACTION_MOVE_TYPES.includes(onlyMove.type as (typeof NO_ACTION_MOVE_TYPES)[number])
-    ) {
-      submittedRef.current = null;
-      return;
-    }
-
-    // A stale list for the same player can describe a different phase. Keep the
-    // submitted key so a matching refresh cannot repeat an earlier pass.
-    if (!isMoveValidInPhase(onlyMove.type, gameState.currentPhase)) {
-      return;
-    }
-
-    // Equivalent refreshes can replace the move ID. Deduplicate per game and turn.
-    const phaseKey = JSON.stringify([
-      gameState.id,
-      gameState.currentPlayer,
-      gameState.currentPhase,
-      gameState.moveHistory.length,
-      onlyMove.type,
-    ]);
-    if (submittedRef.current === phaseKey) {
-      return; // Already submitted for this phase
-    }
-
-    // Auto-submit after a brief delay for UI feedback
-    const timer = setTimeout(() => {
-      submittedRef.current = phaseKey;
-
-      // Convert Move to PartialMove for submission
-      // Include required fields (type, player, to) and copy optional fields
-      const partialMove: PartialMove = {
-        type: onlyMove.type,
-        player: onlyMove.player,
-        to: onlyMove.to,
-        from: onlyMove.from,
-      };
-
-      submitMove(partialMove);
-    }, 150);
-
+    if (blocked || !key || submitted.current?.key === key) return;
+    setFailed(null);
+    const timer = setTimeout(send, 150);
     return () => clearTimeout(timer);
-  }, [gameState, validMoves, isMyTurn, submitMove]);
+  }, [active, blocked, key, pass, send]);
+
+  // A refusal never schedules another pass. Require a fresh press, still
+  // on this player's sole legal move, and consume that press only once.
+  const retryPass =
+    !blocked && failed && failed.key === key
+      ? () => {
+          if (submitted.current === failed) send();
+        }
+      : null;
+  return { retryPass, submitBoardMove };
 }
 
 export default useAutoAdvancePhases;

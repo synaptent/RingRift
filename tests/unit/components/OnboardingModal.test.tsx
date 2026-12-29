@@ -52,6 +52,7 @@ describe('OnboardingModal – canonical copy & rules‑UX telemetry', () => {
     expect(text).toMatch(/scores those rings times your stacks/i);
     expect(text).toMatch(/Territory Control/i);
     expect(text).toMatch(/Last Player Standing/i);
+    expect(text).toMatch(/place, move or capture for three rounds/i);
   });
 
   it('emits a spec-aligned help_open and legacy rules_help_open event when opened', async () => {

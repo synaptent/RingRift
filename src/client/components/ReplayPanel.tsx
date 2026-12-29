@@ -1,9 +1,29 @@
-import { useState, useEffect, useLayoutEffect, useCallback, useId, useMemo, useRef } from 'react';
+import {
+  useState,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useCallback,
+  useId,
+  useMemo,
+  useRef,
+} from 'react';
 import { countIdPrefixes, isReplayPage, recordedReason } from '../utils/completedGames';
 import { isTerminalReplayStatus, readWithDeadline, replayReadMessage } from '../utils/replayRead';
-import { isSidebarPlaybackBlocked, shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
+import { replayScoreLabel } from '../utils/scoreEnding';
+import {
+  isSidebarPlaybackBlocked,
+  preventHeldEnter,
+  shouldHandlePlaybackKey,
+} from '../utils/playbackShortcuts';
+import { activeHumanGame, playedSince } from '../utils/playedSince';
 import { schedulePlaybackStep } from '../utils/playbackTimer';
-import type { GameState, Move, BoardType } from '../../shared/types/game';
+import {
+  positionToString,
+  type GameState,
+  type Move,
+  type BoardType,
+} from '../../shared/types/game';
 import type { MoveAnimationData } from './BoardView';
 import { MoveHistory } from './MoveHistory';
 import { positionlessMoveLabel } from '../utils/moveTypeLabels';
@@ -23,7 +43,10 @@ import {
 } from '../services/api';
 import { adaptHistoryToGameRecord } from '../services/ReplayService';
 import { reviewClock } from '../services/gameReview';
-import { reconstructStateAtMove } from '../../shared/engine/replayHelpers';
+import {
+  reconstructStateAtMove,
+  reconstructStateAtMoveWithOptions,
+} from '../../shared/engine/replayHelpers';
 import type { GameRecord } from '../../shared/types/gameRecord';
 import type {
   ReplayGameQueryParams,
@@ -39,12 +62,18 @@ import type {
 export interface ReplayPanelProps {
   /** Callback when replay state changes (pass null when exiting replay) */
   onStateChange: (state: GameState | null) => void;
+  /** Retire an older position load on deliberate replay navigation, never on a playback tick. */
+  onManualNavigation?: (() => void) | undefined;
   /** Callback when entering/exiting replay mode */
   onReplayModeChange: (inReplayMode: boolean) => void;
   /** The sandbox can also end replay after a successful fork or scenario load. */
   hostInReplayMode?: boolean;
   /** Stable identity of the live sandbox, even when a scenario reuses a game ID. */
-  hostSession?: object | null;
+  hostSession?: { getGameState(): GameState } | null;
+  /** The live position, even when the board is showing a history frame. */
+  hostGame?: GameState | null;
+  /** A local history seek, including returning to live, supersedes a pending replay. */
+  hostHistoryIndex?: number | undefined;
   /** Callback when forking from current position */
   onForkFromPosition: (state: GameState) => void;
   /** Callback for move animations */
@@ -113,6 +142,23 @@ function mapSummaryToReplayMetadata(summary: GameSummary): ReplayGameMetadata {
   };
 }
 
+// An overlapping page can correct the recording while its history and
+// details are in flight. Ignore presentation-only changes such as a rename.
+function recordingChanged(before: GameSummary, after: GameSummary): boolean {
+  return (
+    before.boardType !== after.boardType ||
+    before.maxPlayers !== after.maxPlayers ||
+    before.playerCount !== after.playerCount ||
+    before.moveCount !== after.moveCount ||
+    before.winnerSeat !== after.winnerSeat ||
+    before.winnerId !== after.winnerId ||
+    before.outcomeAvailable !== after.outcomeAvailable ||
+    before.outcome !== after.outcome ||
+    before.resultReason !== after.resultReason ||
+    replaySource(before) !== replaySource(after)
+  );
+}
+
 function winnerConflict(
   selected: GameSummary,
   details: GameDetailsResponse,
@@ -139,7 +185,11 @@ function winnerConflict(
   return record.players.some((p) => p.playerType === 'human' && p.id === selected.winnerId);
 }
 
-function replayResultLabel(record: GameRecord, result: GameHistoryResponse['result']): string {
+function replayResultLabel(
+  record: GameRecord,
+  result: GameHistoryResponse['result'],
+  final: GameState
+): string {
   if (record.metadata?.tags?.includes('result_unavailable')) return 'Result unavailable';
 
   const winner = record.winner ? `P${record.winner} won` : '';
@@ -147,7 +197,13 @@ function replayResultLabel(record: GameRecord, result: GameHistoryResponse['resu
   if (result?.reason === 'game_completed') return winner ? `${winner} · Stalemate` : 'Stalemate';
   if (winner && record.outcome === 'draw') return winner;
   return (
-    [winner, record.outcome?.replace(/_/g, ' ')].filter(Boolean).join(' · ') || 'Result unavailable'
+    [
+      winner,
+      replayScoreLabel(record.outcome, record.rulesOptions, final) ??
+        record.outcome?.replace(/_/g, ' '),
+    ]
+      .filter(Boolean)
+      .join(' · ') || 'Result unavailable'
   );
 }
 
@@ -261,13 +317,44 @@ function buildReplayMoveRecords(
       player: rec.player ?? 0,
       phase,
       moveType: rec.type,
-      move: hist.moveData,
+      // Older histories store JSON text. Use the validated record, not the
+      // display move, which supplies a placeholder destination for skips.
+      move: typeof hist.moveData === 'string' ? { ...rec } : hist.moveData,
       timestamp: hist.timestamp ?? null,
       thinkTimeMs,
     });
   }
 
   return result;
+}
+
+interface ReplayFrame {
+  state: GameState;
+  rings?: readonly number[];
+}
+
+// A capture adds a bottom ring and landing on a marker can remove the top
+// one. Read the moving stack before the last action in the same strict pass.
+function replayFrame(record: GameRecord, count: number): ReplayFrame {
+  const move = record.moves[count - 1];
+  if (
+    !move?.from ||
+    (move.type !== 'move_stack' &&
+      move.type !== 'overtaking_capture' &&
+      move.type !== 'continue_capture_segment')
+  ) {
+    return { state: reconstructStateAtMove(record, count) };
+  }
+  const source = positionToString(move.from);
+  let rings: readonly number[] | undefined;
+  const state = reconstructStateAtMoveWithOptions(record, count, {
+    skipAutoLineProcessing: true,
+    skipSingleTerritoryAutoProcess: true,
+    onBeforeMove: (before, index) => {
+      if (index === count - 1) rings = before.board.stacks.get(source)?.rings.slice();
+    },
+  });
+  return { state, ...(rings && { rings }) };
 }
 
 /**
@@ -318,10 +405,13 @@ export function ReplayPanel(props: ReplayPanelProps) {
 
 function AccountReplayPanel({
   userId,
+  onManualNavigation,
   onStateChange,
   onReplayModeChange,
   hostInReplayMode,
   hostSession,
+  hostGame,
+  hostHistoryIndex,
   onForkFromPosition,
   onAnimationChange,
   defaultCollapsed = true,
@@ -343,7 +433,8 @@ function AccountReplayPanel({
   );
   const [isLoadingGames, setIsLoadingGames] = useState(true);
   const [gamesError, setGamesError] = useState<{ offset: number; message: string } | null>(null);
-  const [staleRecording, setStaleRecording] = useState<string | null>(null);
+  // Retrying one row cannot confirm the rest of the list.
+  const [staleRecordings, setStaleRecordings] = useState<ReadonlySet<string>>(() => new Set());
   const [listRetry, setListRetry] = useState(0);
 
   const [batchInfo, setBatchInfo] = useState<{
@@ -363,7 +454,8 @@ function AccountReplayPanel({
   const [movesForDisplay, setMovesForDisplay] = useState<Move[]>([]);
   const [replayMoves, setReplayMoves] = useState<ReplayMoveRecord[]>([]);
   const [currentMoveIndex, setCurrentMoveIndex] = useState(0);
-  const [currentState, setCurrentState] = useState<GameState | null>(null);
+  const [frame, setFrame] = useState<ReplayFrame | null>(null);
+  const currentState = frame?.state ?? null;
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<PlaybackSpeed>(1);
   const [isLoadingReplay, setIsLoadingReplay] = useState(false);
@@ -379,31 +471,106 @@ function AccountReplayPanel({
   // Derived state
   const inReplayMode = record !== null;
   const contentRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLButtonElement>(null);
   const selectedGameRef = useRef<HTMLButtonElement>(null);
   const summaryRef = useRef<HTMLDivElement>(null);
+  const scrubber = useRef<HTMLInputElement>(null);
   const restoreFocus = useRef<ReturnType<typeof captureFocusReturn>>(null);
 
   // Only move focus if the control disappeared or became disabled.
   useLayoutEffect(() => {
     const restore = restoreFocus.current;
     restoreFocus.current = null;
-    const target = inReplayMode ? summaryRef.current : selectedGameRef.current;
+    // A corrected recording may no longer match the current filters.
+    const target = inReplayMode
+      ? summaryRef.current
+      : (selectedGameRef.current ?? headerRef.current);
     if (target) restore?.(target);
-  }, [inReplayMode, isLoadingReplay, currentMoveIndex]);
+  }, [inReplayMode, isLoadingReplay, currentMoveIndex, userGames]);
 
-  const activeRead = useRef<AbortController | null>(null);
-  const retireRead = useCallback(() => {
-    const request = activeRead.current;
-    activeRead.current = null;
-    request?.abort();
+  // Keep the selected row through playback. A page can finish after the
+  // recording opens, even before React commits the first board.
+  const activeReplay = useRef<{
+    request: AbortController | null;
+    selected: GameSummary;
+    before?: GameState | null;
+  } | null>(null);
+  const clearActiveReplay = useCallback(() => {
+    const active = activeReplay.current;
+    activeReplay.current = null;
+    active?.request?.abort();
   }, []);
   const totalMoves = record?.moves.length ?? 0;
   const canStepBack = currentMoveIndex > 0;
   const canStepForward = currentMoveIndex < totalMoves;
 
+  const listBusy = requestedBatch !== null || (isLoadingGames && userGames.length === 0);
+  const resultsRef = useRef<HTMLDivElement>(null);
+  const listActionRef = useRef<HTMLButtonElement>(null);
+  const loadingOlder = useRef(false);
+
+  function prepareListAction(button: HTMLButtonElement, older = false) {
+    // Retry disappears and the other buttons disable during the read. Keep
+    // a stable place to tab into results or return to after closing Help.
+    loadingOlder.current = older;
+    if (document.activeElement === button) resultsRef.current?.focus();
+  }
+
+  useLayoutEffect(() => {
+    if (listBusy) return;
+    // Allow repeated loads or retries without tabbing through every row.
+    // If focus moved elsewhere while waiting, leave it there.
+    if ((gamesError || loadingOlder.current) && document.activeElement === resultsRef.current) {
+      listActionRef.current?.focus();
+    }
+    loadingOlder.current = false;
+  }, [gamesError, listBusy]);
+
   // ═══════════════════════════════════════════════════════════════════════════
   // Data loading
   // ═══════════════════════════════════════════════════════════════════════════
+
+  const cancelReplayLoad = useCallback(() => {
+    clearActiveReplay();
+    setIsLoadingReplay(false);
+    setSelectedGameId(null);
+    setSelectedGameSource(undefined);
+  }, [clearActiveReplay]);
+
+  const finishReplayLoad = useCallback(
+    (opened?: GameSummary) => {
+      restoreFocus.current = captureFocusReturn(contentRef.current);
+      if (opened) activeReplay.current = { selected: opened, request: null };
+      else clearActiveReplay(); // A failed read may leave its sibling running.
+      setIsLoadingReplay(false);
+    },
+    [clearActiveReplay]
+  );
+
+  // Read the current filters and selection without restarting the page request.
+  const appendOlderGames = useEffectEvent((games: GameSummary[]) => {
+    const byId = new Map(userGames.map((game) => [game.id, game]));
+    // Replacing a value keeps its original position in the list.
+    for (const game of games) byId.set(game.id, game);
+    const merged = [...byId.values()];
+    // A different row changing filters can shift the focused button off this page.
+    restoreFocus.current = captureFocusReturn(contentRef.current);
+    setUserGames(merged);
+
+    const selected = activeReplay.current?.selected;
+    const latest = selected && byId.get(selected.id);
+    if (selected && latest && recordingChanged(selected, latest)) {
+      if (activeReplay.current?.request) finishReplayLoad();
+      else returnToGames();
+      setSelectedGameSource(replaySource(latest));
+      setReplayError('The recording changed. Select the game again to load the updated replay.');
+    }
+
+    // A corrected board, result or source can remove the last filtered page.
+    if (filters.offset && filters.offset >= applyFilters(merged, filters).length) {
+      setFilters({ ...filters, offset: 0 });
+    }
+  });
 
   // Loading is an output of this effect. Depending on it cancels the request
   // as soon as the spinner appears. Retry empty or failed reads on reopen.
@@ -456,17 +623,11 @@ function AccountReplayPanel({
         if (offset === 0) {
           // Replace the old list only after the new first page passes validation.
           setUserGames(games);
-          setStaleRecording(null);
+          setStaleRecordings(new Set());
           setFilters((current) => (current.offset ? { ...current, offset: 0 } : current));
           return;
         }
-        setUserGames((previous) => {
-          const byId = new Map(previous.map((game) => [game.id, game]));
-          for (const game of games) {
-            if (!byId.has(game.id)) byId.set(game.id, game);
-          }
-          return [...byId.values()];
-        });
+        appendOlderGames(games);
       } catch (err) {
         if (!cancelled) {
           // A replay selection can change the next action after this read fails.
@@ -512,20 +673,20 @@ function AccountReplayPanel({
 
   useLayoutEffect(() => {
     return () => {
-      retireRead();
+      clearActiveReplay();
       clearPlaybackTimer();
     };
-  }, [retireRead, clearPlaybackTimer]);
+  }, [clearActiveReplay, clearPlaybackTimer]);
 
   const exitReplay = useCallback(() => {
-    retireRead();
+    clearActiveReplay();
     clearPlaybackTimer();
 
     setReplay(null);
     setMovesForDisplay([]);
     setReplayMoves([]);
     setCurrentMoveIndex(0);
-    setCurrentState(null);
+    setFrame(null);
     setIsPlaying(false);
     setPlaybackSpeed(1);
     setIsLoadingReplay(false);
@@ -534,12 +695,18 @@ function AccountReplayPanel({
     onStateChange(null);
     onReplayModeChange(false);
     onAnimationChange?.(null);
-  }, [retireRead, clearPlaybackTimer, onStateChange, onReplayModeChange, onAnimationChange]);
+  }, [clearActiveReplay, clearPlaybackTimer, onStateChange, onReplayModeChange, onAnimationChange]);
 
   const returnToGames = useCallback(() => {
     restoreFocus.current = captureFocusReturn(contentRef.current);
     exitReplay();
   }, [exitReplay]);
+
+  // A failed read can also return to the list. Only an explicit exit wins over a pending load.
+  const leaveReplay = useCallback(() => {
+    onManualNavigation?.();
+    returnToGames();
+  }, [onManualNavigation, returnToGames]);
 
   // The sidebar can stay mounted when the host takes the board back. Only
   // react to an actual exit, not the initial render while a replay opens.
@@ -558,13 +725,13 @@ function AccountReplayPanel({
       const clamped = Math.max(0, Math.min(targetIndex, nextRecord.moves.length));
       const finalTimeout = clamped === nextRecord.moves.length && nextRecord.outcome === 'timeout';
       try {
-        const nextState = reconstructStateAtMove(nextRecord, clamped);
+        const next = replayFrame(nextRecord, clamped);
         // Only the final frame has the running clock at expiry. Earlier
         // positions can have a different player or precede a seat swap.
-        if (finalTimeout) reviewClock(nextState, nextRecord.winner);
-        setCurrentState(nextState);
+        if (finalTimeout) reviewClock(next.state, nextRecord.winner);
+        setFrame(next);
         setReplayError(null);
-        return true;
+        return next;
       } catch (err) {
         // A missing board cannot be played or forked. Release replay mode and
         // keep the error visible alongside the list so the player can retry.
@@ -577,7 +744,7 @@ function AccountReplayPanel({
               ? 'Could not verify the timeout against the last position. Select the game to retry.'
               : 'Failed to reconstruct game state for this replay.'
         );
-        return false;
+        return null;
       }
     },
     [returnToGames]
@@ -589,7 +756,12 @@ function AccountReplayPanel({
    * animations without depending on the AI replay database.
    */
   const triggerAnimationForIndex = useCallback(
-    (moves: readonly Move[], targetIndex: number, hopMs?: number) => {
+    (
+      moves: readonly Move[],
+      targetIndex: number,
+      rings: readonly number[] | undefined,
+      hopMs?: number
+    ) => {
       if (!onAnimationChange) return;
 
       // Recorded passes can have placeholder coordinates. Keep the latest
@@ -600,6 +772,8 @@ function AccountReplayPanel({
 
         onAnimationChange({
           type: getAnimationTypeFromMove(move),
+          ...(move.type === 'recovery_slide' && { asMarker: true }),
+          ...(rings && { rings }),
           ...(move.from ? { from: move.from } : {}),
           to: move.to,
           playerNumber: move.player,
@@ -622,13 +796,14 @@ function AccountReplayPanel({
       if (!record) return false;
 
       const clamped = Math.max(0, Math.min(target, record.moves.length));
-      if (!updateStateForIndex(record, clamped)) return false;
+      const next = updateStateForIndex(record, clamped);
+      if (!next) return false;
       // At either end, the browser can drop focus when the seek button disables.
       if (clamped === 0 || clamped === record.moves.length) {
         restoreFocus.current = captureFocusReturn(contentRef.current);
       }
       setCurrentMoveIndex(clamped);
-      triggerAnimationForIndex(movesForDisplay, clamped, hopMs);
+      triggerAnimationForIndex(movesForDisplay, clamped, next.rings, hopMs);
       return true;
     },
     [record, movesForDisplay, updateStateForIndex, triggerAnimationForIndex]
@@ -637,20 +812,22 @@ function AccountReplayPanel({
   // A manual seek holds the chosen position, even if the same row was selected.
   const jumpToMove = useCallback(
     (target: number) => {
+      onManualNavigation?.();
       clearPlaybackTimer();
       setIsPlaying(false);
       // Clicking the highlighted row can replay its animation, but must not
       // replace the snapshot that owns an outstanding fork check.
-      if (currentState && target === currentMoveIndex) {
-        triggerAnimationForIndex(movesForDisplay, target);
+      if (frame && target === currentMoveIndex) {
+        triggerAnimationForIndex(movesForDisplay, target, frame.rings);
         return;
       }
       showMove(target);
     },
     [
+      onManualNavigation,
       clearPlaybackTimer,
       currentMoveIndex,
-      currentState,
+      frame,
       movesForDisplay,
       showMove,
       triggerAnimationForIndex,
@@ -670,9 +847,9 @@ function AccountReplayPanel({
   }, [record, currentMoveIndex, jumpToMove]);
 
   const goToStart = useCallback(() => {
-    if (!record) return;
+    if (!record || currentMoveIndex <= 0) return;
     jumpToMove(0);
-  }, [record, jumpToMove]);
+  }, [record, currentMoveIndex, jumpToMove]);
 
   const goToEnd = useCallback(() => {
     if (!record || currentMoveIndex >= record.moves.length) return;
@@ -685,7 +862,7 @@ function AccountReplayPanel({
 
   const togglePlay = useCallback(() => {
     if (!record || record.moves.length === 0) return;
-
+    onManualNavigation?.();
     if (isPlaying) {
       clearPlaybackTimer();
       setIsPlaying(false);
@@ -693,7 +870,7 @@ function AccountReplayPanel({
     }
     if (currentMoveIndex >= record.moves.length && !showMove(0)) return;
     setIsPlaying(true);
-  }, [record, isPlaying, currentMoveIndex, clearPlaybackTimer, showMove]);
+  }, [record, isPlaying, currentMoveIndex, clearPlaybackTimer, showMove, onManualNavigation]);
 
   // Auto-play timer
   useEffect(() => {
@@ -760,7 +937,7 @@ function AccountReplayPanel({
         (!contentRef.current || contentRef.current.closest('details:not([open])'))
       )
         return;
-      if (!shouldHandlePlaybackKey(e, 'sidebar')) return;
+      if (!shouldHandlePlaybackKey(e, 'sidebar', scrubber.current)) return;
 
       switch (e.key) {
         case 'ArrowLeft':
@@ -785,21 +962,14 @@ function AccountReplayPanel({
           break;
         case 'Escape':
           e.preventDefault();
-          returnToGames();
+          leaveReplay();
           break;
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [inReplayMode, stepBack, stepForward, togglePlay, goToStart, goToEnd, returnToGames]);
-
-  const cancelReplayLoad = useCallback(() => {
-    retireRead();
-    setIsLoadingReplay(false);
-    setSelectedGameId(null);
-    setSelectedGameSource(undefined);
-  }, [retireRead]);
+  }, [inReplayMode, stepBack, stepForward, togglePlay, goToStart, goToEnd, leaveReplay]);
 
   /**
    * Load a specific game for replay by fetching history + details and projecting
@@ -809,19 +979,26 @@ function AccountReplayPanel({
   const loadReplayForGame = useCallback(
     async (selected: GameSummary) => {
       const gameId = selected.id;
+      const markStale = () => setStaleRecordings((ids) => new Set(ids).add(gameId));
       clearPlaybackTimer();
 
-      retireRead();
+      clearActiveReplay();
       const request = new AbortController();
-      activeRead.current = request;
+      const before = activeHumanGame(hostGame);
+      activeReplay.current = { request, selected, before };
+      let opened = false;
       setIsLoadingReplay(true);
       setReplayError(null);
 
       // More closes immediately, but its queued toggle hasn't necessarily
       // unmounted us yet. Neither a late recording nor an error owns the board.
       const stillSelected = () => {
-        if (request !== activeRead.current) return false;
-        if (contentRef.current?.closest('details')?.open === false) {
+        if (request !== activeReplay.current?.request) return false;
+        // The engine can accept a move before the host has rendered it.
+        if (
+          contentRef.current?.closest('details')?.open === false ||
+          (before && hostSession && playedSince(before, hostSession.getGameState()))
+        ) {
           cancelReplayLoad();
           return false;
         }
@@ -853,7 +1030,7 @@ function AccountReplayPanel({
         // seats, including AI, even when the list only knows one account.
         const boardChanged = details.boardType !== selected.boardType;
         if (boardChanged || details.maxPlayers !== selected.maxPlayers) {
-          setStaleRecording(gameId);
+          markStale();
           const field = boardChanged ? 'board' : 'number of seats';
           throw new Error(
             `The ${field} does not match the selected game. Retry or refresh the list.`
@@ -866,58 +1043,64 @@ function AccountReplayPanel({
         // History and details can agree on an older, legal prefix. Do not
         // publish that position as the end of the selected recording.
         if (details.moveCount !== selected.moveCount) {
-          setStaleRecording(gameId);
+          markStale();
           throw new Error('The move count differs from the game list. Retry or refresh the list.');
         }
         if (winnerConflict(selected, details, history, nextRecord)) {
-          setStaleRecording(gameId);
+          markStale();
           throw new Error('The winner differs from the game list. Retry or refresh the list.');
         }
         if (history.result && endingConflict(selected, nextRecord)) {
-          setStaleRecording(gameId);
+          markStale();
           throw new Error('The ending differs from the game list. Retry or refresh the list.');
         }
-        setStaleRecording((id) => (id === gameId ? null : id));
         const replayMoveRecords = buildReplayMoveRecords(nextRecord, history);
 
         const initialIndex = nextRecord.moves.length;
-        if (!updateStateForIndex(nextRecord, initialIndex)) return;
+        const final = updateStateForIndex(nextRecord, initialIndex);
+        if (!final) return;
+        setStaleRecordings((ids) => {
+          if (!ids.has(gameId)) return ids;
+          const remaining = new Set(ids);
+          remaining.delete(gameId);
+          return remaining;
+        });
 
         setReplay({
           record: nextRecord,
-          resultLabel: replayResultLabel(nextRecord, history.result),
+          resultLabel: replayResultLabel(nextRecord, history.result, final.state),
         });
         setMovesForDisplay(nextMoves);
         setReplayMoves(replayMoveRecords);
 
         setCurrentMoveIndex(initialIndex);
         // The new move list is not in React state until the next render.
-        triggerAnimationForIndex(nextMoves, initialIndex);
+        triggerAnimationForIndex(nextMoves, initialIndex, final.rings);
         setIsPlaying(false);
 
         onReplayModeChange(true);
+        opened = true;
       } catch (err) {
         if (!stillSelected()) return;
         setReplayError(replayReadMessage(err, 'Failed to load replay data for this game.'));
         setReplay(null);
         setMovesForDisplay([]);
         setReplayMoves([]);
-        setCurrentState(null);
+        setFrame(null);
         onStateChange(null);
         onReplayModeChange(false);
       } finally {
-        if (request === activeRead.current) {
-          restoreFocus.current = captureFocusReturn(contentRef.current);
-          // A failed read may leave its sibling running.
-          retireRead();
-          setIsLoadingReplay(false);
-        }
+        if (request === activeReplay.current?.request)
+          finishReplayLoad(opened ? selected : undefined);
       }
     },
     [
+      hostSession,
+      hostGame,
       cancelReplayLoad,
       clearPlaybackTimer,
-      retireRead,
+      finishReplayLoad,
+      clearActiveReplay,
       updateStateForIndex,
       triggerAnimationForIndex,
       onReplayModeChange,
@@ -925,22 +1108,29 @@ function AccountReplayPanel({
     ]
   );
 
-  // A pending request has not yet entered replay mode. Replacing the sandbox
-  // must retire it before its response can take over the new board.
+  // A player who continued the game should not have to wait for the old download.
   useLayoutEffect(() => {
-    if (activeRead.current) cancelReplayLoad();
-  }, [hostSession, cancelReplayLoad]);
+    const before = activeReplay.current?.before;
+    if (before && hostGame && playedSince(before, hostGame)) cancelReplayLoad();
+  }, [hostGame, cancelReplayLoad]);
+
+  // Retire the pending request when the player changes boards or seeks locally.
+  // They can still open a new recording from the same history position.
+  useLayoutEffect(() => {
+    if (activeReplay.current?.request) cancelReplayLoad();
+  }, [hostSession, hostHistoryIndex, cancelReplayLoad]);
 
   // Select a game from the list
   const handleSelectGame = useCallback(
     (gameId: string) => {
       const selected = userGames.find((g) => g.id === gameId);
       if (!selected) return;
+      onManualNavigation?.();
       setSelectedGameId(gameId);
       setSelectedGameSource(replaySource(selected));
       void loadReplayForGame(selected);
     },
-    [userGames, loadReplayForGame]
+    [userGames, loadReplayForGame, onManualNavigation]
   );
 
   function browseGames(next: ReplayGameQueryParams) {
@@ -974,7 +1164,7 @@ function AccountReplayPanel({
   const listGames: ReplayGameMetadata[] = pageGames.map(mapSummaryToReplayMetadata);
   const refreshing = requestedBatch === 0;
   const listChanged =
-    staleRecording !== null ||
+    staleRecordings.size > 0 ||
     (batchInfo?.nextOffset === null &&
       (batchInfo.totalChanged || userGames.length !== batchInfo.total));
 
@@ -1001,6 +1191,8 @@ function AccountReplayPanel({
     >
       {/* Header - always visible */}
       <button
+        onKeyDown={preventHeldEnter}
+        ref={headerRef}
         type="button"
         aria-expanded={!isCollapsed}
         onClick={() => {
@@ -1052,9 +1244,10 @@ function AccountReplayPanel({
                 variant="secondary"
                 size="sm"
                 onClick={() => {
-                  selectedGameRef.current?.focus();
+                  (selectedGameRef.current ?? headerRef.current)?.focus();
                   cancelReplayLoad();
                 }}
+                onKeyDown={preventHeldEnter}
                 aria-label="Cancel loading replay"
               >
                 Cancel
@@ -1096,28 +1289,42 @@ function AccountReplayPanel({
                   />
 
                   {/* Game list */}
-                  <GameList
-                    games={refreshing ? [] : listGames}
-                    idPrefixCounts={idPrefixCounts}
-                    selectedGameId={selectedGameId}
-                    selectedGameRef={selectedGameRef}
-                    onSelectGame={handleSelectGame}
-                    isLoading={refreshing || (!hasGames && isLoadingGames)}
-                    error={hasGames || !gamesError ? null : gamesError.message}
-                    total={totalFiltered}
-                    offset={pageOffset}
-                    limit={pageLimit}
-                    hasMore={hasMore}
-                    onPageChange={(offset) =>
-                      browseGames({ ...filters, offset: Math.max(0, offset) })
-                    }
-                  />
+                  <div
+                    ref={resultsRef}
+                    role="region"
+                    aria-label="Replay results"
+                    aria-busy={listBusy}
+                    tabIndex={-1}
+                    className="rounded-lg focus-visible:ring-2 focus-visible:ring-emerald-400"
+                  >
+                    <GameList
+                      games={refreshing ? [] : listGames}
+                      idPrefixCounts={idPrefixCounts}
+                      selectedGameId={selectedGameId}
+                      selectedGameRef={selectedGameRef}
+                      onSelectGame={handleSelectGame}
+                      isLoading={refreshing || (!hasGames && isLoadingGames)}
+                      error={hasGames || !gamesError ? null : gamesError.message}
+                      total={totalFiltered}
+                      offset={pageOffset}
+                      limit={pageLimit}
+                      hasMore={hasMore}
+                      onPageChange={(offset) =>
+                        browseGames({ ...filters, offset: Math.max(0, offset) })
+                      }
+                    />
+                  </div>
                   {!hasGames && gamesError && (
                     <Button
                       type="button"
                       size="sm"
                       variant="secondary"
-                      onClick={() => setListRetry((n) => n + 1)}
+                      onKeyDown={preventHeldEnter}
+                      ref={listActionRef}
+                      onClick={(event) => {
+                        prepareListAction(event.currentTarget);
+                        setListRetry((n) => n + 1);
+                      }}
                     >
                       Retry
                     </Button>
@@ -1144,7 +1351,10 @@ function AccountReplayPanel({
                         variant="secondary"
                         disabled={requestedBatch !== null}
                         aria-busy={requestedBatch !== null}
-                        onClick={() => {
+                        onKeyDown={preventHeldEnter}
+                        ref={listActionRef}
+                        onClick={(event) => {
+                          prepareListAction(event.currentTarget, !listChanged);
                           if (listChanged) {
                             cancelReplayLoad();
                             setReplayError(null);
@@ -1184,6 +1394,7 @@ function AccountReplayPanel({
               {record && !isLoadingReplay && !replayError && (
                 <>
                   <PlaybackControls
+                    scrubberRef={scrubber}
                     currentMove={currentMoveIndex}
                     totalMoves={totalMoves}
                     isPlaying={isPlaying}
@@ -1206,6 +1417,7 @@ function AccountReplayPanel({
                   <div className="p-2 rounded-lg bg-slate-800/60 border border-slate-700">
                     <MoveInfo
                       move={currentReplayMove}
+                      recordedMove={movesForHistory[currentMoveIndex - 1]}
                       moveNumber={currentMoveIndex}
                       notationOptions={notationOptions}
                     />
@@ -1227,6 +1439,7 @@ function AccountReplayPanel({
                   <div className="flex gap-2">
                     <Button
                       type="button"
+                      onKeyDown={preventHeldEnter}
                       onClick={handleFork}
                       disabled={
                         currentState?.gameStatus !== 'active' ||
@@ -1251,7 +1464,8 @@ function AccountReplayPanel({
                     </Button>
                     <Button
                       type="button"
-                      onClick={returnToGames}
+                      onKeyDown={preventHeldEnter}
+                      onClick={leaveReplay}
                       variant="secondary"
                       size="sm"
                       className="flex-1"

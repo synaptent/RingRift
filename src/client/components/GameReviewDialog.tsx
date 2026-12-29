@@ -1,31 +1,55 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { GameReview, GameReviewLoader } from '../services/gameReview';
-import type { BoardDecisionHighlightsViewModel } from '../adapters/gameViewModels';
-import {
-  positionToString,
-  type BoardType,
-  type Move,
-  type Position,
-} from '../../shared/types/game';
+import { type BoardState, type Move, type Position } from '../../shared/types/game';
+import { getPathOnBoard } from '../../shared/engine/core';
 import { formatPosition } from '../../shared/engine/notation';
+import { describeRecordedChoice, reviewStepHighlights } from '../adapters/decisionHistory';
+import { getValidMoves } from '../../shared/engine/orchestration/turnOrchestrator';
 import { isStandardOpening, serializeGameNotation } from '../../shared/engine/gameNotation';
 import { applySwapSidesIdentitySwap } from '../../shared/engine/swapSidesHelpers';
 import { hasJoinedEdges } from '../../shared/engine/standardRules';
-import { formatMoveTypeLabel, positionlessMoveLabel } from '../utils/moveTypeLabels';
-import { Dialog } from './ui/Dialog';
+import { formatMoveTypeLabel } from '../utils/moveTypeLabels';
+import { Dialog, isInTopDialog } from './ui/Dialog';
 import { Button } from './ui/Button';
+import { ReviewAnalysis } from './ReviewAnalysis';
 import { BoardView } from './BoardView';
 import { HistoryPlaybackPanel } from './HistoryPlaybackPanel';
+import { ReviewScoreChart } from './ReviewScoreChart';
 
 // Allow time for large recordings. A stalled read must still leave a way to retry.
 const REVIEW_TIMEOUT_MS = 30_000;
 
+// On a joined board the same endpoints can flip different markers.
+// Name the first intermediate cell, following the player's recorded ray.
+function viaCell(move: Move, board: BoardState): Position | undefined {
+  if (
+    move.type !== 'move_stack' ||
+    board.edges !== 'joined' ||
+    !move.from ||
+    !move.to ||
+    !move.direction
+  )
+    return undefined;
+  try {
+    const route = getPathOnBoard(board, move.from, move.to, move.direction);
+    return route.length > 2 ? route[1] : undefined;
+  } catch {
+    // An incomplete recording cannot establish which path was taken.
+    return undefined;
+  }
+}
+
 /** One recorded step as a sentence, such as "Ada moved a stack from c4 to e4." */
-function describeStep(move: Move, boardType: BoardType, nameOf: (player: number) => string) {
-  const at = (position: Position) =>
-    formatPosition(position, { boardType, squareRankFromBottom: true });
+function describeStep(move: Move, board: BoardState, nameOf: (player: number) => string) {
+  const notation = { boardType: board.type, squareRankFromBottom: true };
+  const choice = describeRecordedChoice(move, notation);
+  if (choice) return `${nameOf(move.player)} ${choice}.`;
+
+  const at = (position: Position) => formatPosition(position, notation);
   const to = move.to ? at(move.to) : '';
-  const path = move.from && to ? ` from ${at(move.from)} to ${to}` : '';
+  const via = viaCell(move, board);
+  const path =
+    move.from && to ? ` from ${at(move.from)}${via ? ' via ' + at(via) : ''} to ${to}` : '';
   const rings = move.placementCount ?? 1;
 
   const did = (): string => {
@@ -39,18 +63,12 @@ function describeStep(move: Move, boardType: BoardType, nameOf: (player: number)
         return move.captureTarget
           ? `jumped the stack on ${at(move.captureTarget)}${path && `, going${path}`}`
           : `jumped a stack${path}`;
-      case 'recovery_slide':
-        return `slid a marker${path}`;
       case 'process_line':
         return 'made a line';
       case 'choose_line_option':
         return 'chose what to do with a line';
       case 'choose_territory_option':
         return 'claimed an area';
-      case 'eliminate_rings_from_stack':
-        return `gave up rings${to && ` from the stack on ${to}`}`;
-      case 'forced_elimination':
-        return `was stuck and lost rings${to && ` from the stack on ${to}`}`;
       case 'swap_sides':
         return 'swapped colours';
       case 'skip_placement':
@@ -80,15 +98,32 @@ function describeStep(move: Move, boardType: BoardType, nameOf: (player: number)
   return `${nameOf(move.player)} ${did()}.`;
 }
 
-/** Mark where the step happened, so it can be found on a full board. */
-function markStep(move: Move | undefined): BoardDecisionHighlightsViewModel | undefined {
-  if (!move || positionlessMoveLabel(move.type)) return undefined;
-  const marks: BoardDecisionHighlightsViewModel['highlights'] = [];
-  if (move.from) marks.push({ positionKey: positionToString(move.from), intensity: 'secondary' });
-  if (move.to) marks.push({ positionKey: positionToString(move.to), intensity: 'primary' });
-  return marks.length ? { choiceKind: 'capture_direction', highlights: marks } : undefined;
+/** Give one legal example, not a ranking or a prediction of the outcome. */
+function skippedJump(review: GameReview, step: number): string {
+  const skipped = review.moves[step - 1];
+  if (skipped?.type !== 'skip_capture') return '';
+  const before = review.stateAt?.(step - 1);
+  if (
+    !before ||
+    before.gameStatus !== 'active' ||
+    before.currentPhase !== 'capture' ||
+    before.currentPlayer !== skipped.player ||
+    hasJoinedEdges(before.rulesOptions)
+  ) {
+    return '';
+  }
+
+  // A sandbox snapshot can predate its own move record. The last landing
+  // determines which stack could jump, so use the recording up to this point.
+  const moves = getValidMoves({ ...before, moveHistory: review.moves.slice(0, step - 1) });
+  const jump = moves.find((move) => move.type === 'overtaking_capture');
+  if (!jump?.from || !jump.captureTarget || !jump.to) return '';
+  const at = (pos: Position) =>
+    formatPosition(pos, { boardType: before.boardType, squareRankFromBottom: true });
+  return `One option was to jump from ${at(jump.from)} over ${at(jump.captureTarget)} to ${at(jump.to)}.`;
 }
 
+/** Mark where the step happened, so it can be found on a full board. */
 function describeEnding(review: GameReview, step: number): string {
   if (step !== review.moves.length) return '';
   const before = step === 0 ? ' before the first move' : '';
@@ -123,7 +158,8 @@ export function GameReviewDialog({
   offline = false,
   nameOf,
 }: {
-  load: GameReviewLoader;
+  /** A corrected result invalidates the old recording until the reader retries. */
+  load: GameReviewLoader | null;
   onBack: () => void;
   /** Let the result screen supply the latest board for this attempt. */
   onRetry?: () => void;
@@ -141,12 +177,23 @@ export function GameReviewDialog({
   } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [step, setStep] = useState(0);
+  const pausePlayback = useRef<(() => void) | null>(null);
+  function seekFromReview(index: number) {
+    // A preferred move can point to the position already on screen.
+    pausePlayback.current?.();
+    setStep(index);
+  }
+
   const [showExport, setShowExport] = useState(false);
   const [copyFeedback, setCopyFeedback] = useState('');
   const copyAttempt = useRef(0);
   const [downloadFailed, setDownloadFailed] = useState(false);
   const header = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
+    if (!load) {
+      setResponse(null);
+      return;
+    }
     let current = true;
     const controller = new AbortController();
     const request = { load, offline, attempt };
@@ -164,7 +211,7 @@ export function GameReviewDialog({
 
     async function checkRecording() {
       try {
-        const value = await load(controller.signal);
+        const value = await request.load(controller.signal);
         if (current) setResponse({ ...request, review: value });
       } catch (reason) {
         if (!current) return;
@@ -209,10 +256,27 @@ export function GameReviewDialog({
     // belongs to the opening occupant of seat 2.
     return nameOf(step - 1 <= swapIndex ? 3 - seat : seat);
   }
-  const decisionHighlights = markStep(last);
+  const decisionHighlights = reviewStepHighlights(last, board?.type);
+  const alternative = useMemo(() => (review ? skippedJump(review, step) : ''), [review, step]);
   const ending = review ? describeEnding(review, step) : '';
-  const issue =
-    error || (review && !board ? 'There is no picture of the board for this move.' : '');
+  const issue = !load
+    ? 'The game result changed. Try again to review the updated game.'
+    : error || (review && !board ? 'There is no picture of the board for this move.' : '');
+
+  // A refresh can remove the focused control, as can pressing Try again.
+  // Keep a surviving control or a newer dialog in charge of the keyboard.
+  useEffect(() => {
+    const title = header.current;
+    if (
+      (!review || issue) &&
+      title &&
+      document.activeElement === document.body &&
+      isInTopDialog(title)
+    ) {
+      title.focus();
+    }
+  }, [issue, review]);
+
   const joinedEdges = hasJoinedEdges(
     (review?.stateAt?.(review.moves.length) ?? review?.stateAt?.(0))?.rulesOptions
   );
@@ -314,6 +378,17 @@ export function GameReviewDialog({
       onClose={onBack}
       initialFocusRef={header}
       labelledBy="review-title"
+      onKeyDown={(event) => {
+        // A held Enter can repeat a download or close a section just opened.
+        if (
+          event.key === 'Enter' &&
+          event.repeat &&
+          event.target instanceof Element &&
+          event.target.matches('button, summary')
+        ) {
+          event.preventDefault();
+        }
+      }}
       className="mx-2 max-h-[94dvh] w-full max-w-xl overflow-auto rounded-2xl bg-ground text-ink shadow-2xl"
     >
       <div className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-ground px-4 py-3">
@@ -340,7 +415,7 @@ export function GameReviewDialog({
           </Button>
         </div>
       </div>
-      <div className="grid gap-3 px-3 pb-4">
+      <div className="grid grid-cols-1 gap-3 px-3 pb-4">
         {issue ? (
           <div className="space-y-4 p-3">
             <p role="alert">{issue}</p>
@@ -377,10 +452,12 @@ export function GameReviewDialog({
               data-testid="review-step"
               className="min-h-12 text-center text-base wrap-anywhere"
             >
-              {last && describeStep(last, board.type, nameAtStep)}
+              {last && describeStep(last, board, nameAtStep)}
+              {alternative && ` ${alternative}`}
               {ending ? `${last ? ' ' : ''}${ending}` : !last && 'The board before the first move.'}
             </p>
             <HistoryPlaybackPanel
+              pauseRef={pausePlayback}
               reviewOnly
               isViewingHistory
               totalMoves={review.moves.length}
@@ -389,6 +466,7 @@ export function GameReviewDialog({
               onEnterHistoryView={() => {}}
               onExitHistoryView={onBack}
             />
+            <ReviewScoreChart review={review} step={step} onSeek={seekFromReview} />
             {showExport && !exportedNotation && (
               <p role="status" className="rounded-xl bg-raised p-3">
                 {joinedEdges
@@ -396,6 +474,7 @@ export function GameReviewDialog({
                   : 'This game started from a set-up position, so it cannot be written as notation.'}
               </p>
             )}
+            <ReviewAnalysis review={review} step={step} onSeek={seekFromReview} />
             {showExport && exportedNotation && (
               <section
                 aria-label="Export game notation"

@@ -412,6 +412,8 @@ html[data-look='lattice'] {
   --color-on-p4: #000000;
 
   --color-edge-1: #a8a8a8;
+  /* Between the rings of a black pile. */
+  --color-p1-line: #a8a8a8;
   --color-edge-2: #111111;
   --color-edge-3: #111111;
   --color-edge-4: #111111;

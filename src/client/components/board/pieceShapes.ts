@@ -32,6 +32,16 @@ export function pieceColors(player: number, mode: ColorVisionMode = 'normal'): P
   };
 }
 
+/**
+ * The rings of a stack as bands seen from above, the outermost first. A stack is like a cone
+ * then: its lowest ring is the widest, and its top ring lies round the middle. Beyond eight,
+ * bands are too thin to tell apart, so only the top eight show. The number gives the height.
+ */
+export const bandsOf = (rings: readonly number[]): number[] => rings.slice(0, 8).reverse();
+
+/** Round the foot of a pile of rings. */
+export const FOOT = { cx: 0, cy: 19, rx: 48, ry: 30 };
+
 /** Points of a hexagon with a corner at the top, as on the hex boards. */
 export function hexPoints(x: number, y: number, r: number): string {
   return Array.from({ length: 6 }, (_, i) => {
@@ -73,4 +83,14 @@ export function stripes(x: number, y: number, hex: boolean, player: number, gap 
     path += `M${ends.join('L')}`;
   }
   return path;
+}
+
+/** A circle drawn by hand: the shore of a small island. The same place always gets the same shore. */
+export function shore(x: number, y: number, r: number): string {
+  const seed = x * 0.7 + y * 0.31;
+  return `M${Array.from({ length: 24 }, (_, i) => {
+    const a = (i / 24) * 2 * Math.PI;
+    const q = r * (1 + 0.035 * Math.sin(3 * a + seed) + 0.025 * Math.sin(5 * a + seed * 2));
+    return `${(x + q * Math.cos(a)).toFixed(1)} ${(y + q * Math.sin(a)).toFixed(1)}`;
+  }).join('L')}z`;
 }

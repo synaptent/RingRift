@@ -4,6 +4,9 @@ PBT is a hyperparameter optimization technique that trains multiple "agents"
 in parallel, periodically replacing poor performers with copies of top
 performers and mutating their hyperparameters.
 
+This module is only the controller. It trains nothing itself, and no program here uses it yet:
+the caller trains and measures each worker and reports the result.
+
 Key advantages:
 1. Discovers good hyperparameter schedules (not just fixed values)
 2. More efficient than grid/random search
@@ -29,11 +32,11 @@ Usage:
 
     # Training loop
     for step in range(total_steps):
-        for worker in controller.workers:
-            worker.train_step(...)
+        for worker in controller.workers.values():
+            worker.update_performance(train_and_measure(worker))  # Yours to write
+            worker.increment_steps()
 
-        if step % config.exploit_interval_steps == 0:
-            controller.exploit_and_explore()
+        controller.update_step(step)  # Exploits and explores when it is time
 """
 
 from __future__ import annotations
@@ -702,8 +705,8 @@ def create_pbt_controller(
 
 
 def run_pbt_training_example():
-    """Example of how to use PBT for training."""
-    logger.info("[PBT] Starting example PBT training")
+    """Show the controller with made-up results. Nothing is trained."""
+    logger.info("[PBT] Starting the example: the results are made up, nothing is trained")
 
     # Create controller
     controller = create_pbt_controller(

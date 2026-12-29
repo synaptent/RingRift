@@ -24,7 +24,12 @@ import {
 } from '../../shared/types/gameRecord';
 import { verifyHostedHistory } from './hostedHistory';
 import { readStoredMove } from '../../shared/replay/storedMove';
-import { removedPlayers, replayOpponents, replayMetadata } from './replayMetadata';
+import {
+  readGameSnapshot,
+  removedPlayers,
+  replayOpponents,
+  replayMetadata,
+} from './replayMetadata';
 import { GameState } from '../../shared/types/game';
 import { withoutBoardListings } from '../utils/boardListings';
 import { logger } from '../utils/logger';
@@ -60,19 +65,19 @@ export interface GameRecordSummary {
   source: RecordSource;
 }
 
-// Type for Prisma query result with includes - uses Prisma's actual types
-type GameWithRelations = Prisma.GameGetPayload<{
-  include: {
-    moves: {
-      include: { player: { select: { username: true } } };
-    };
-    player1: { select: { username: true; rating: true } };
-    player2: { select: { username: true; rating: true } };
-    player3: { select: { username: true; rating: true } };
-    player4: { select: { username: true; rating: true } };
-    winner: { select: { username: true } };
-  };
-}>;
+const recordInclude = {
+  moves: {
+    orderBy: { moveNumber: 'asc' },
+    include: { player: { select: { username: true } } },
+  },
+  player1: { select: { username: true, rating: true } },
+  player2: { select: { username: true, rating: true } },
+  player3: { select: { username: true, rating: true } },
+  player4: { select: { username: true, rating: true } },
+  winner: { select: { username: true } },
+} satisfies Prisma.GameInclude;
+
+type GameWithRelations = Prisma.GameGetPayload<{ include: typeof recordInclude }>;
 
 /**
  * JSON-copy a value, writing Maps as plain objects keyed by their keys.
@@ -184,17 +189,7 @@ export class GameRecordRepository {
 
     const game = await db.game.findUnique({
       where: { id: gameId },
-      include: {
-        moves: {
-          orderBy: { moveNumber: 'asc' },
-          include: { player: { select: { username: true } } },
-        },
-        player1: { select: { username: true, rating: true } },
-        player2: { select: { username: true, rating: true } },
-        player3: { select: { username: true, rating: true } },
-        player4: { select: { username: true, rating: true } },
-        winner: { select: { username: true } },
-      },
+      include: recordInclude,
     });
 
     // Use type guard to verify the game has complete record data
@@ -204,7 +199,7 @@ export class GameRecordRepository {
 
     // At this point, TypeScript knows game has the required fields
     await verifyHostedHistory(game, game.moves);
-    return this.gameToGameRecord(game as GameWithRelations);
+    return this.gameToGameRecord(game);
   }
 
   private validatePagination(limit?: number, offset?: number): void {
@@ -262,17 +257,7 @@ export class GameRecordRepository {
 
       const games = await db.game.findMany({
         where,
-        include: {
-          moves: {
-            orderBy: { moveNumber: 'asc' },
-            include: { player: { select: { username: true } } },
-          },
-          player1: { select: { username: true, rating: true } },
-          player2: { select: { username: true, rating: true } },
-          player3: { select: { username: true, rating: true } },
-          player4: { select: { username: true, rating: true } },
-          winner: { select: { username: true } },
-        },
+        include: recordInclude,
         orderBy: [{ endedAt: 'desc' }, { id: 'asc' }],
         take,
         skip: offset,
@@ -284,7 +269,7 @@ export class GameRecordRepository {
         // Use type guard to verify complete record data
         if (isCompletedGameRecord(game)) {
           await verifyHostedHistory(game, game.moves);
-          const record = this.gameToGameRecord(game as GameWithRelations);
+          const record = this.gameToGameRecord(game);
           yield gameRecordToJsonlLine(record);
 
           if (hasLimit) {
@@ -564,17 +549,7 @@ export class GameRecordRepository {
       orderBy: [{ endedAt: 'asc' }, { id: 'asc' }],
       skip: filter.offset ?? 0,
       take: limit,
-      include: {
-        moves: {
-          orderBy: { moveNumber: 'asc' },
-          include: { player: { select: { username: true } } },
-        },
-        player1: { select: { username: true, rating: true } },
-        player2: { select: { username: true, rating: true } },
-        player3: { select: { username: true, rating: true } },
-        player4: { select: { username: true, rating: true } },
-        winner: { select: { username: true } },
-      },
+      include: recordInclude,
     });
 
     for (const game of games) {
@@ -584,7 +559,7 @@ export class GameRecordRepository {
 
       try {
         await verifyHostedHistory(game, game.moves);
-        const record = this.gameToGameRecord(game as GameWithRelations);
+        const record = this.gameToGameRecord(game);
         // This feed is for evaluation. Do not send account details or
         // arbitrary metadata from the original save to the review tool.
         const { recordVersion, createdAt } = record.metadata;
@@ -631,13 +606,13 @@ export class GameRecordRepository {
 
     // Get counts by outcome
     // Human wins = winner is not null (a human player won)
-    const humanWins = await db.game.count({
+    let humanWins = await db.game.count({
       where: { ...where, winnerId: { not: null } },
     });
 
     // The winner FK points only to humans. A decisive result with no
     // human winner represents an AI win. An abandoned game can be unawarded.
-    const aiWins = await db.game.count({
+    let aiWins = await db.game.count({
       where: {
         ...where,
         winnerId: null,
@@ -653,10 +628,45 @@ export class GameRecordRepository {
       },
     });
 
-    // Draws
-    const draws = await db.game.count({
-      where: { ...where, outcome: 'draw' },
-    });
+    // Hosted tiebreaks are stored as "draw" even with a winner. Human
+    // winners with an account were counted above. Read only the remaining
+    // ambiguous rows in small batches, using the same winner as replay.
+    let draws = 0;
+    const batchSize = 20;
+    let after: string | undefined;
+    while (true) {
+      const games = await db.game.findMany({
+        where: { ...where, outcome: 'draw', winnerId: null, ...(after && { id: { gt: after } }) },
+        select: { id: true, status: true, maxPlayers: true, gameState: true, finalState: true },
+        orderBy: { id: 'asc' },
+        take: batchSize,
+      });
+      for (const game of games) {
+        try {
+          const gameState = readGameSnapshot(game.gameState);
+          const finalState = readGameSnapshot(game.finalState);
+          const inputs = replayMetadata({ ...game, gameState, finalState, outcome: 'draw' });
+          const winner = 'result' in inputs ? inputs.result.winner : undefined;
+          if (winner == null) {
+            draws++;
+            continue;
+          }
+          // A removed account can also leave a null winnerId. Use the
+          // final roster, since the seats can change with swap_sides.
+          const players = finalState.players ?? gameState.players;
+          if (
+            Array.isArray(players) &&
+            players.some((p) => p?.playerNumber === winner && p.type === 'human')
+          )
+            humanWins++;
+          else aiWins++;
+        } catch {
+          logger.warn('Cannot classify unreadable review game', { gameId: game.id });
+        }
+      }
+      if (games.length < batchSize) break;
+      after = games[games.length - 1].id;
+    }
 
     // Get counts by board type
     const boardTypeCounts = await db.game.groupBy({

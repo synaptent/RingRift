@@ -1,5 +1,6 @@
 import '@testing-library/jest-dom';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
 import { SandboxProvider, useSandbox } from '../../../src/client/contexts/SandboxContext';
@@ -90,6 +91,7 @@ it('recovers a mid-turn position in place when browser storage becomes available
   warn.mockRestore();
   expect(screen.queryByText(/no saved scenarios yet/i)).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Retry device saves' }));
+  expect(screen.getByText('Move 1 · Player 1 · Movement')).toBeVisible();
   await choose();
   expect(engine()).not.toBe(original);
   expect(engine().getGameState().currentPhase).toBe('movement');
@@ -119,3 +121,149 @@ it('can still move the placed ring after a damaged save was refused', async () =
   expect(engine().getGameState().currentPlayer).toBe(2);
   expect(localStorage.getItem(key)).toBe(damaged);
 });
+
+async function loadWithOpponentCheck(game?: Awaited<ReturnType<typeof saveDuringMovement>>) {
+  const { engine, bytes, open, choose } = game ?? (await saveDuringMovement());
+  const original = engine();
+  const [saved] = JSON.parse(bytes);
+  // The first position requires a computer. The second keeps both human seats.
+  const other = { ...saved, id: 'other', name: 'With computer', keepSeats: false };
+  localStorage.setItem(key, JSON.stringify([other, saved]));
+  const filter = (name: string) => {
+    fireEvent.change(screen.getByLabelText('Search scenarios'), { target: { value: name } });
+  };
+  await open();
+  filter(other.name);
+  let finish!: () => void;
+  const check = jest.mocked(checkOpponents).mockClear();
+  check.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = () => resolve('local_heuristic');
+    })
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Load' }));
+  expect(screen.getByRole('button', { name: 'Cancel check' })).toBeVisible();
+  expect(check.mock.calls[0][2].length).toBeGreaterThan(0);
+  return { engine, original, open, choose, filter, finish, signal: check.mock.calls[0][4] };
+}
+
+it('keeps the position and name when saving during an earlier load', async () => {
+  const { engine, original, finish, signal } = await loadWithOpponentCheck();
+  fireEvent.click(screen.getByRole('button', { name: 'Save this position' }));
+  const name = screen.getByPlaceholderText('My saved game');
+  fireEvent.change(name, { target: { value: 'My new draft' } });
+  await act(async () => finish());
+  expect(name).toHaveValue('My new draft');
+  expect(engine() === original).toBe(true);
+  expect(signal?.aborted).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  const saved = JSON.parse(localStorage.getItem(key) ?? '[]').find(
+    (entry: { name: string }) => entry.name === 'My new draft'
+  );
+  expect(saved.keepSeats).toBe(true);
+  expect(saved.state.board.stacks['3,4'].rings).toEqual([1]);
+});
+
+it.each(['choose again', 'close', 'keep browsing'])(
+  'reopening the picker supersedes the earlier load (%s)',
+  async (action) => {
+    const { engine, original, open, choose, filter, finish, signal } =
+      await loadWithOpponentCheck();
+    await open();
+    const picker = screen.getByRole('dialog', { name: 'Load Scenario' });
+    if (action === 'choose again') {
+      filter('My move');
+      await choose();
+    } else if (action === 'close') {
+      fireEvent.click(within(picker).getByRole('button', { name: 'Close' }));
+    }
+    await act(async () => finish());
+    if (action === 'choose again') expect(engine()).not.toBe(original);
+    else expect(engine() === original).toBe(true);
+    expect(
+      engine()
+        .getGameState()
+        .players.map((p) => p.type)
+    ).toEqual(['human', 'human']);
+    expect(signal?.aborted).toBe(true);
+    if (action === 'keep browsing') expect(picker).toBeVisible();
+    else expect(picker).not.toBeInTheDocument();
+  }
+);
+
+it.each(['cancel', 'finish'])(
+  'keeps Reset unavailable during a different position check (%s)',
+  async (action) => {
+    const game = await saveDuringMovement();
+    await game.open();
+    await game.choose();
+    await act(async () => {
+      fireEvent.click(getSquareCell(3, 2));
+    });
+    expect(game.engine().getGameState().board.stacks.get('3,2')?.rings).toEqual([1]);
+
+    const { engine, original, finish, signal } = await loadWithOpponentCheck(game);
+    const reset = () => screen.getByRole('button', { name: 'Reset' });
+    expect(reset()).toBeDisabled();
+    fireEvent.click(reset());
+    expect(checkOpponents).toHaveBeenCalledTimes(1);
+    if (action === 'cancel') {
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel check' }));
+      expect(reset()).toBeEnabled();
+      // Reset to the original two-person position before the old check answers.
+      await act(async () => {
+        fireEvent.click(reset());
+      });
+    }
+    await act(async () => finish());
+    expect(reset()).toBeEnabled();
+    expect(signal?.aborted).toBe(action === 'cancel');
+    expect(engine()).not.toBe(original);
+    expect(engine().getGameState().board.stacks.get('3,4')?.rings).toEqual([1]);
+    expect(engine().getGameState().players[1].type).toBe(action === 'cancel' ? 'human' : 'ai');
+  }
+);
+
+it.each(['cancel', 'decline', 'move away'])(
+  'returns keyboard focus after checking Reset (%s)',
+  async (action) => {
+    const user = userEvent.setup();
+    const { finish } = await loadWithOpponentCheck();
+    await act(async () => finish());
+    const reset = screen.getByRole('button', { name: 'Reset' });
+    const check = jest.mocked(checkOpponents).mockClear();
+    let reply!: () => void;
+    check.mockReturnValueOnce(
+      new Promise((resolve) => {
+        reply = () => resolve(null);
+      })
+    );
+    reset.focus();
+    expect(fireEvent.keyDown(reset, { key: 'Enter', repeat: true })).toBe(false);
+    await user.keyboard('{Enter}');
+    const cancel = screen.getByRole('button', { name: 'Cancel check' });
+    expect(cancel).toHaveFocus();
+    expect(fireEvent.keyDown(cancel, { key: 'Enter', repeat: true })).toBe(false);
+    expect(fireEvent.keyUp(cancel, { key: ' ' })).toBe(false);
+    expect(reset).toBeDisabled();
+    const change = screen.getByRole('button', { name: /^Change setup$/i });
+    if (action === 'move away') change.focus();
+    if (action === 'cancel') {
+      await user.keyboard('[Space]');
+      expect(reset).toHaveFocus();
+      expect(fireEvent.keyDown(reset, { key: 'Enter', repeat: true })).toBe(false);
+      expect(fireEvent.keyUp(reset, { key: ' ' })).toBe(false);
+    }
+    if (action === 'decline') await user.keyboard('[Space>]');
+    await act(async () => reply());
+    if (action === 'decline') await user.keyboard('[/Space]');
+    expect(reset).toBeEnabled();
+    expect(action === 'move away' ? change : reset).toHaveFocus();
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(check.mock.calls[0][4]?.aborted).toBe(action === 'cancel');
+    if (action === 'decline') {
+      await user.keyboard('{Enter}');
+      expect(check).toHaveBeenCalledTimes(2);
+    }
+  }
+);

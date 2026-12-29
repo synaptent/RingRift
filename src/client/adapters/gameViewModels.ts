@@ -34,7 +34,9 @@ import type {
   PlayerChoiceType,
   RegionOrderChoice,
 } from '../../shared/types/game';
-import { BOARD_CONFIGS, positionToString, positionsEqual } from '../../shared/types/game';
+import { territoryChoiceSpaces } from '../utils/territoryChoiceSpaces';
+import { BOARD_CONFIGS, positionToString } from '../../shared/types/game';
+import { describeRecordedDecision } from './decisionHistory';
 import {
   computeRingEliminationVictoryThreshold,
   computeTerritoryVictoryMinimum,
@@ -45,15 +47,20 @@ import {
   type MoveNotationOptions,
 } from '../../shared/engine/notation';
 import type { ConnectionStatus } from '../domain/GameAPI';
+import { hasFinalScore } from '../utils/roomResult';
+import { SCORE_ENDING_LABEL } from '../utils/completedGames';
 import { PLAYER_THEMES, type ColorVisionMode, type PlayerTheme } from '../utils/playerTheme';
 import { getChoiceViewModel, getChoiceViewModelForType } from './choiceViewModels';
 import type { ChoiceKind } from './choiceViewModels';
-import { getWeirdStateBanner, type WeirdStateBanner } from '../utils/gameStateWeirdness';
+import { boardPoints, territoryBySeat } from '../utils/boardScores';
 import {
-  pointsOf,
-  pointsTarget,
-  usesMultiplierScoring,
-} from '../../shared/engine/multiplierScoring';
+  finalPointTable,
+  replayScoreLabel,
+  scoreEndingLabel,
+  type ScoreEnding,
+} from '../utils/scoreEnding';
+import { getWeirdStateBanner, type WeirdStateBanner } from '../utils/gameStateWeirdness';
+import { pointsTarget, usesMultiplierScoring } from '../../shared/engine/multiplierScoring';
 import { departureOf } from '../../shared/engine/departures';
 import { rankingForResult } from '../../shared/engine/finalRanking';
 import type { FinalRanking } from '../../shared/engine/rankPlayers';
@@ -372,6 +379,8 @@ export interface DecisionHighlight {
   positionKey: string;
   /** Visual intensity category for UI styling. */
   intensity: DecisionHighlightIntensity;
+  /** What happened here on a recorded step, distinct from a live offer. */
+  reviewLabel?: string | undefined;
   /**
    * Optional grouping identifier used by some decision kinds (e.g., territory
    * region order) to associate multiple highlighted cells with the same
@@ -471,6 +480,7 @@ export interface VictoryViewModel {
   ending?: {
     result: Pick<GameResult, 'reason' | 'finalScore'>;
     ringThreshold: number | undefined;
+    showPoints?: boolean;
     /** Points that win, under the optional scoring rules. */
     pointsGoal?: number | undefined;
     territoryMinimum: number | undefined;
@@ -718,12 +728,11 @@ function toPlayerViewModel(
   gameState: GameState,
   currentUserId?: string,
   colorVisionMode?: ColorVisionMode,
-  territorySpaces = player.territorySpaces ?? 0
+  territorySpaces = player.territorySpaces ?? 0,
+  points?: number,
+  isCurrentPlayer = false
 ): PlayerViewModel {
   const colors = getPlayerColors(player.playerNumber, colorVisionMode);
-  // Inactive snapshots retain the seat number even when nobody can act.
-  const isCurrentPlayer =
-    gameState.gameStatus === 'active' && player.playerNumber === gameState.currentPlayer;
   const departure = departureOf(gameState, player.playerNumber);
   return {
     id: player.id,
@@ -734,9 +743,7 @@ function toPlayerViewModel(
     colorClass: colors.card,
     ringStats: calculateRingStats(player, gameState),
     territorySpaces,
-    ...(usesMultiplierScoring(gameState) && {
-      points: pointsOf(gameState)[gameState.players.indexOf(player)] ?? 0,
-    }),
+    ...(points !== undefined && { points }),
     timeRemaining: player.timeRemaining,
     clockRunning: isCurrentPlayer && player.type !== 'ai',
     ...(departure && { departure }),
@@ -776,24 +783,6 @@ function getLpsRoundsRequired(gameState: GameState | undefined): number {
     gameState?.rulesOptions?.lpsRoundsRequired ??
     DEFAULT_LPS_ROUNDS_REQUIRED
   );
-}
-
-// A restored player counter can lag behind the board. Share one count
-// between the player panels and the leader, as in the victory check.
-function territoryBySeat(gameState: GameState): Map<number, number> {
-  const collapsed = gameState.board?.collapsedSpaces;
-  const territoryByPlayer = new Map<number, number>();
-  if (collapsed instanceof Map) {
-    for (const owner of collapsed.values()) {
-      if (typeof owner === 'number' && owner > 0) {
-        territoryByPlayer.set(owner, (territoryByPlayer.get(owner) ?? 0) + 1);
-      }
-    }
-  } else {
-    for (const p of gameState.players ?? [])
-      territoryByPlayer.set(p.playerNumber, p.territorySpaces ?? 0);
-  }
-  return territoryByPlayer;
 }
 
 /**
@@ -918,11 +907,13 @@ export interface ToHUDViewModelOptions {
 export function getTurnProgress(state: GameState) {
   const moves = state.moveHistory;
   const actors = moves?.length
-    ? moves.map((m) => m.player)
-    : (state.history ?? []).map((e) => e.actor);
+    ? moves.map((m) => m?.player)
+    : (state.history ?? []).map((e) => e?.actor);
   let turnNumber = 0;
   let previous: number | undefined;
   for (const actor of actors) {
+    // A missing row keeps its place in the record but cannot start a turn.
+    if (actor == null) continue;
     if (actor !== previous) turnNumber++;
     previous = actor;
   }
@@ -953,46 +944,46 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
 
   let phase = toPhaseViewModel(gameState.currentPhase);
   const territory = territoryBySeat(gameState);
-  const players = gameState.players.map((p) =>
+  const points = boardPoints(gameState);
+  // game_over can arrive on its own. The last snapshot still describes
+  // the board and clock readings, but nobody has a live turn to play.
+  const playing = gameState.gameStatus === 'active' && !victoryState;
+  const players = gameState.players.map((p, seat) =>
     toPlayerViewModel(
       p,
       gameState,
       currentUserId,
       options.colorVisionMode,
-      territory.get(p.playerNumber) ?? 0
+      territory.get(p.playerNumber) ?? 0,
+      points?.[seat],
+      playing && p.playerNumber === gameState.currentPlayer
     )
   );
 
   // Precompute choice view model (if any) so we can reuse it for both HUD phase
   // styling and decision-phase metadata without duplicating mapping logic.
-  const pendingChoiceVm = pendingChoice ? getChoiceViewModel(pendingChoice) : null;
+  const pendingChoiceVm = playing && pendingChoice ? getChoiceViewModel(pendingChoice) : null;
 
   const { turnNumber, moveNumber } = getTurnProgress(gameState);
 
-  // Surface a short "pie rule used" summary for a few moves after a
-  // swap_sides action so spectators understand any seat/colour changes.
-  let pieRuleSummary: string | undefined;
-  if (gameState.history && gameState.history.length > 0) {
-    const lastSwapEntry = [...gameState.history]
-      .slice()
-      .reverse()
-      .find((entry) => entry.action.type === 'swap_sides');
-    if (lastSwapEntry) {
-      const movesSinceSwap = gameState.history.length - lastSwapEntry.moveNumber;
-      if (movesSinceSwap <= 3) {
-        const actor = lastSwapEntry.action.player;
-        const otherSeat = actor === 1 ? 2 : 1;
-        pieRuleSummary = `P${actor} swapped colours with P${otherSeat}`;
-      }
-    }
-  }
+  // A restore can restart the structured log or omit its actions. Use the
+  // same timeline as the turn count, through three actions after a swap.
+  const recent = gameState.moveHistory?.length
+    ? gameState.moveHistory.slice(-4)
+    : (gameState.history ?? []).slice(-4).map((entry) => entry?.action);
+  const swap = recent.find(
+    (move) => move?.type === 'swap_sides' && (move.player === 1 || move.player === 2)
+  );
+  const pieRuleSummary = swap
+    ? `P${swap.player} swapped colours with P${swap.player === 1 ? 2 : 1}`
+    : undefined;
 
   // The sandbox keeps ring_placement after a placement so a second click can
   // add another ring, but the turn goes on with moving that stack. Say so,
   // instead of still asking the player to place.
-  const lastMove = gameState.moveHistory[gameState.moveHistory.length - 1];
+  const lastMove = recent[recent.length - 1];
   if (
-    gameState.gameStatus === 'active' &&
+    playing &&
     gameState.currentPhase === 'ring_placement' &&
     lastMove?.type === 'place_ring' &&
     lastMove.player === gameState.currentPlayer
@@ -1008,7 +999,7 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
   // A player who controls no stacks can still slide a marker (RR-CANON-R110).
   // The ordinary movement prompt asks for a stack they do not have.
   if (
-    gameState.gameStatus === 'active' &&
+    playing &&
     gameState.currentPhase === 'movement' &&
     hasAnyRecoveryMove(gameState, gameState.currentPlayer)
   ) {
@@ -1029,7 +1020,8 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
       subPhaseDetail = `Scoring ${lineCount} line${lineCount !== 1 ? 's' : ''}`;
     }
   } else if (gameState.currentPhase === 'territory_processing') {
-    subPhaseDetail = 'Claiming disconnected regions — each costs one ring from your stacks.';
+    subPhaseDetail =
+      'Claiming disconnected regions — each costs your whole cap on one stack outside it.';
   }
 
   // When a line-related decision is active during line/territory processing,
@@ -1037,7 +1029,6 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
   // while keeping the underlying phaseKey aligned with engine semantics.
   if (
     pendingChoiceVm &&
-    gameState.gameStatus === 'active' &&
     (gameState.currentPhase === 'line_processing' ||
       gameState.currentPhase === 'territory_processing')
   ) {
@@ -1059,7 +1050,7 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
 
   // Decision-phase detail derived from pending PlayerChoice + choiceViewModels.
   let decisionPhase: HUDDecisionPhaseViewModel | undefined;
-  if (pendingChoice && pendingChoiceVm && gameState.gameStatus === 'active') {
+  if (pendingChoice && pendingChoiceVm) {
     const actingPlayer = gameState.players.find(
       (p) => p.playerNumber === pendingChoice.playerNumber
     );
@@ -1209,8 +1200,8 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
           type: weird.type,
           title: isUser ? 'You have no moves this turn' : `${label} has no moves`,
           body: isUser
-            ? 'You have stacks but nowhere to go this turn. Unless you can claim an area, you must choose one of your stacks and give up all your rings on top of it.'
-            : `${label} has stacks but nowhere to go. Unless they can claim an area, they must choose one of their stacks and give up all their rings on top of it.`,
+            ? 'You have stacks but nowhere to go this turn. Unless you claim an area, you must choose one of your stacks and give up all your rings on top of it.'
+            : `${label} has stacks but nowhere to go. Unless they claim an area, they must choose one of their stacks and give up all their rings on top of it.`,
           tone: 'warning',
         };
         break;
@@ -1365,71 +1356,14 @@ export function deriveBoardDecisionHighlights(
       break;
     }
     case 'region_order': {
-      // Territory decisions expose a representativePosition for each region.
-      // Prefer to highlight the full region geometry when the board's
-      // territories map is populated; otherwise fall back to the
-      // representative positions so the decision surface remains visible.
-      const territories = gameState.board.territories;
       const regionIdsInDisplayOrder: string[] = [];
-
       for (const option of pendingChoice.options) {
-        // Skip options represent the meta-move "skip_territory_processing"
-        // and do not correspond to a concrete region on the board. Avoid
-        // highlighting their representative sentinel position.
-        if (option.regionId === 'skip' || option.size <= 0) {
-          continue;
-        }
-
+        const spaces = territoryChoiceSpaces(option, gameState.board.territories);
+        if (!spaces.length) continue;
         if (!regionIdsInDisplayOrder.includes(option.regionId)) {
           regionIdsInDisplayOrder.push(option.regionId);
         }
-
-        const rep = option.representativePosition;
-        if (!rep) continue;
-
-        let highlighted = false;
-
-        // RR-FIX-2026-01-12: Prefer option.spaces when available. This ensures
-        // highlighting works for successive territories even if React state
-        // (gameState.board.territories) is stale from an earlier snapshot.
-        if (option.spaces && option.spaces.length > 0) {
-          for (const pos of option.spaces) {
-            pushPosition(pos, 'primary', option.regionId);
-          }
-          highlighted = true;
-        } else if (territories && territories.size > 0) {
-          // Primary mapping: look up the concrete Territory by regionId
-          // when available so geometry/choice stay in lockstep even if
-          // representativePosition drifts.
-          const territoryById = territories.get(option.regionId);
-          if (territoryById) {
-            for (const pos of territoryById.spaces) {
-              pushPosition(pos, 'primary', option.regionId);
-            }
-            highlighted = true;
-          } else {
-            // Fallback: scan for the territory whose spaces contain the
-            // representative position, mirroring earlier behaviour.
-            territories.forEach((territory) => {
-              if (highlighted) return;
-              const spaces = territory.spaces ?? [];
-              const containsRep = spaces.some((pos) => positionsEqual(pos, rep));
-              if (!containsRep) return;
-
-              for (const pos of spaces) {
-                pushPosition(pos, 'primary', option.regionId);
-              }
-              highlighted = true;
-            });
-          }
-        }
-
-        // Fallback: if we could not map the representative position to
-        // a concrete territory region, still highlight the representative
-        // cell so players and spectators see where the choice lives.
-        if (!highlighted) {
-          pushPosition(rep, 'primary', option.regionId);
-        }
+        for (const position of spaces) pushPosition(position, 'primary', option.regionId);
       }
 
       if (highlights.length === 0) {
@@ -1484,8 +1418,6 @@ function mapMoveTypeToChoiceType(actionType: Move['type']): PlayerChoiceType | u
     case 'process_territory_region':
     case 'skip_territory_processing':
       return 'region_order';
-    case 'eliminate_rings_from_stack':
-      return 'ring_elimination';
     default:
       return undefined;
   }
@@ -1505,7 +1437,19 @@ function describeHistoryEntry(
 ): string {
   const { action } = entry;
   const moveLabel = `#${entry.moveNumber}`;
+  if (
+    typeof action?.type !== 'string' ||
+    !action.type.trim() ||
+    !Number.isInteger(action.player) ||
+    action.player < 1 ||
+    action.player > 4
+  )
+    return `${moveLabel} — Move details unavailable`;
+
   const playerLabel = `P${action.player}`;
+
+  const decision = describeRecordedDecision(action, notationOptions);
+  if (decision) return `${moveLabel} — ${playerLabel} ${decision}`;
 
   switch (action.type) {
     case 'swap_sides': {
@@ -1542,8 +1486,7 @@ function describeHistoryEntry(
       }
       return `${moveLabel} — ${decisionTag}Line processing by ${playerLabel}`;
     }
-    case 'process_territory_region':
-    case 'eliminate_rings_from_stack': {
+    case 'process_territory_region': {
       const decisionTag = getDecisionTagForMove(action) ?? '';
       const regionCount =
         action.claimedTerritory?.length ?? action.disconnectedRegions?.length ?? 0;
@@ -1580,6 +1523,10 @@ function describeHistoryEntry(
   }
 }
 
+export function formatSummaryVictoryReason(reason: GameResult['reason']): string {
+  return reason === 'ring_elimination' ? SCORE_ENDING_LABEL : formatVictoryReason(reason);
+}
+
 export function formatVictoryReason(reason: GameResult['reason']): string {
   switch (reason) {
     case 'ring_elimination':
@@ -1608,8 +1555,23 @@ export function formatVictoryReason(reason: GameResult['reason']): string {
   }
 }
 
-function describeVictory(victory?: GameResult | null): string | null {
+function describeVictory(
+  victory: GameResult | null | undefined,
+  { rulesOptions, scoreEnding }: ToEventLogViewModelOptions
+): string | null {
   if (!victory) return null;
+
+  if (victory.reason === 'ring_elimination' && victory.winner !== undefined) {
+    if (scoreEnding === 'ring_tiebreak')
+      return `Player P${victory.winner} wins on a tiebreak for rings eliminated`;
+    if (scoreEnding === 'unconfirmed') return `Player P${victory.winner} wins`;
+  }
+  const points = scoreEndingLabel(victory.reason, rulesOptions, scoreEnding);
+  if (points) {
+    return victory.winner === undefined
+      ? `Result: ${points}`
+      : `Player P${victory.winner} wins · ${points}`;
+  }
 
   const reasonLabel = formatVictoryReason(victory.reason);
 
@@ -1624,6 +1586,9 @@ function describeVictory(victory?: GameResult | null): string | null {
 }
 
 export interface ToEventLogViewModelOptions {
+  scoreEnding?: ScoreEnding | undefined;
+  /** Use the game's scoring mode to distinguish points from classic ring wins. */
+  rulesOptions?: GameState['rulesOptions'];
   maxEntries?: number;
   /** Board type for position formatting (defaults to square8) */
   boardType?: BoardType;
@@ -1651,7 +1616,7 @@ export function toEventLogViewModel(
   const entries: EventLogItemViewModel[] = [];
 
   // Victory entry first (if any)
-  const victoryMessage = describeVictory(victoryState);
+  const victoryMessage = describeVictory(victoryState, options);
   if (victoryMessage) {
     entries.push({
       key: 'victory',
@@ -1663,6 +1628,7 @@ export function toEventLogViewModel(
   // Recent moves (most recent first)
   const recentMoves = (history || []).slice(-maxEntries).reverse();
   for (const entry of recentMoves) {
+    if (entry?.moveNumber == null) continue;
     entries.push({
       key: `move-${entry.moveNumber}`,
       text: describeHistoryEntry(entry, notationOptions),
@@ -1891,11 +1857,18 @@ function countRingsOnBoard(playerNumber: number, gameState: GameState): number {
 
 function countPlayerMoves(playerNumber: number, gameState: GameState): number {
   if (gameState.moveHistory?.length)
-    return gameState.moveHistory.filter((move) => move.player === playerNumber).length;
-  return (gameState.history ?? []).filter((entry) => entry.actor === playerNumber).length;
+    return gameState.moveHistory.filter((move) => move?.player === playerNumber).length;
+  return (gameState.history ?? []).filter((entry) => entry?.actor === playerNumber).length;
+}
+
+export function resultHeadline(result: GameResult): string {
+  if (result.reason === 'draw') return 'Draw';
+  return result.winner !== undefined ? `Player ${result.winner} won` : 'Game over';
 }
 
 export interface ToVictoryViewModelOptions {
+  /** Hosted results need a score for every seat before the table can be shown. */
+  finalScoreAvailable?: boolean;
   currentUserId?: string | undefined;
   isDismissed?: boolean | undefined;
   /** The seat of the one person at this screen, when it is not an account's seat. */
@@ -1937,6 +1910,7 @@ export function toVictoryViewModel(
     return null;
   }
 
+  const table = finalPointTable(gameResult, gameState);
   const winner =
     gameResult.winner !== undefined
       ? players.find((p) => p.playerNumber === gameResult.winner)
@@ -1954,7 +1928,14 @@ export function toVictoryViewModel(
 
   const allPlayers = players.map((player) =>
     gameState
-      ? toPlayerViewModel(player, gameState, currentUserId, options.colorVisionMode)
+      ? toPlayerViewModel(
+          player,
+          gameState,
+          currentUserId,
+          options.colorVisionMode,
+          undefined,
+          table?.totals.get(player.playerNumber)
+        )
       : {
           id: player.id,
           playerNumber: player.playerNumber,
@@ -1968,6 +1949,50 @@ export function toVictoryViewModel(
         }
   );
   const named = namePlayers(allPlayers, you);
+  const gameSummary = {
+    boardType: gameState?.boardType ?? 'square8',
+    totalTurns: gameState ? getTurnProgress(gameState).turnNumber : 0,
+    playerCount: players.length,
+    isRated: gameState?.isRated ?? false,
+  };
+
+  const readable = hasFinalScore(gameResult);
+  if (!readable || options.finalScoreAvailable === false) {
+    // A result can arrive before the final board, or correct an older winner.
+    // Only a matching final position can distinguish points from a tiebreak.
+    const label =
+      replayScoreLabel(
+        gameResult.reason,
+        gameState?.rulesOptions,
+        gameState?.winner === gameResult.winner ? gameState : undefined
+      ) ?? formatVictoryReason(gameResult.reason);
+    // Older rooms can send the deciding territory row without the ring counts.
+    const territory = gameResult.finalScore?.territorySpaces;
+    const claim =
+      readable &&
+      gameResult.reason === 'territory_control' &&
+      Object.keys(territory).length === players.length &&
+      players.every((p) => Object.prototype.hasOwnProperty.call(territory, p.playerNumber))
+        ? describeGameResult({ result: gameResult, players: named, you, gameState })
+        : undefined;
+    const reason = claim?.decidedBy === 'territory' ? claim.reason : isDraw ? '' : `${label}.`;
+    const winningPlayer = named.find((player) => player.playerNumber === winner?.playerNumber);
+    return {
+      isVisible: true,
+      title:
+        !isDraw && winningPlayer && !userLost
+          ? `${winningPlayer.username} won`
+          : resultHeadline(gameResult),
+      description: `${reason ? reason + ' ' : ''}Final scores unavailable.`,
+      winner: winningPlayer,
+      finalStats: [],
+      gameSummary,
+      userWon,
+      userLost,
+      isDraw,
+    };
+  }
+
   const text = describeGameResult({
     result: gameResult,
     players: named,
@@ -2019,19 +2044,12 @@ export function toVictoryViewModel(
     return b.ringsEliminated - a.ringsEliminated;
   });
 
-  const gameSummary = {
-    boardType: gameState?.boardType ?? 'square8',
-    totalTurns: gameState ? getTurnProgress(gameState).turnNumber : 0,
-    playerCount: players.length,
-    isRated: gameState?.isRated ?? false,
-  };
-
   return {
     isVisible: true,
     ending: {
       result: { reason: gameResult.reason, finalScore: gameResult.finalScore },
       ringThreshold: gameState?.victoryThreshold,
-      ...(gameState && usesMultiplierScoring(gameState) && { pointsGoal: pointsTarget(gameState) }),
+      ...(table && { showPoints: true, pointsGoal: table.target }),
       territoryMinimum: gameState?.territoryVictoryMinimum,
       lpsRoundsRequired: getLpsRoundsRequired(gameState),
     },

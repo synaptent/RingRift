@@ -380,8 +380,8 @@ export interface TeachingTopicCopy {
 }
 
 /**
- * Canonical onboarding copy; see UX_RULES_COPY_SPEC.md §3 (victory) and §8
- * (sandbox phase‑copy summary). Non-rulesy intro text is kept short and
+ * Canonical onboarding copy; see UX_RULES_COPY_SPEC.md §3 (victory). The
+ * phase texts are owned here. Non-rulesy intro text is kept short and
  * UI-specific but centralised here to avoid ad-hoc duplication.
  */
 export const ONBOARDING_COPY: OnboardingCopy = {
@@ -394,19 +394,16 @@ export const ONBOARDING_COPY: OnboardingCopy = {
     {
       id: 'sandbox.phase.ring_placement',
       title: 'Ring Placement',
-      // UX_RULES_COPY_SPEC.md §8 – Ring Placement summary
-      body: 'Place new rings or add to existing stacks while keeping at least one real move available for your next turn.',
+      body: 'Place rings on an empty space or add one to a stack. You must be able to move or jump with that stack this turn.',
     },
     {
       id: 'sandbox.phase.movement',
       title: 'Movement',
-      // UX_RULES_COPY_SPEC.md §8 – Movement summary
       body: 'Pick a stack and move it in a straight line at least as far as its height, and farther if the path stays clear (stacks and territory block; markers do not).',
     },
     {
       id: 'sandbox.phase.capture',
       title: 'Capture',
-      // UX_RULES_COPY_SPEC.md §8 – Capture summary
       body: 'Start an overtaking capture by jumping in a straight line over one stack (yours or an opponent’s, adjacent or farther along a clear path) and landing on an empty or marker space beyond it, at least as far from your start as your stack is tall.',
     },
   ],
@@ -421,7 +418,7 @@ export const ONBOARDING_COPY: OnboardingCopy = {
       id: 'onboarding.victory.territory',
       title: 'Territory Control',
       // UX_RULES_COPY_SPEC.md §3.2 – TeachingOverlay victory topic – territory
-      body: 'Win by dominating Territory. You need to control at least your fair share of the board (1/N spaces in N-player) AND more territory than all opponents combined. Territory comes from collapsing marker lines and resolving disconnected regions, and once a space becomes Territory it can’t be captured back.',
+      body: 'Own more than your share of the board and more territory than all your opponents combined. Complete lines of markers or claim enclosed regions to gain permanent territory.',
     },
     {
       id: 'onboarding.victory.lps',
@@ -476,7 +473,7 @@ export const TEACHING_TOPICS_COPY: Record<string, TeachingTopicCopy> = {
   forced_elimination: {
     topicId: 'forced_elimination',
     heading: 'Giving up rings when stuck',
-    body: 'If you have stacks but cannot place, move or jump, you have to give up rings. Pick one of your stacks: all the rings of your colour on top of it leave the game.',
+    body: 'You still have a stack but cannot place, move or jump. Unless you settle a line or claim an area this turn, you must give up all the rings of your colour on top of one stack you control. Your turn then ends.',
   },
   victory_elimination: {
     topicId: 'victory_elimination',

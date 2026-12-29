@@ -5,16 +5,23 @@
 
 - **Points** decide on every board: the rings you take out in a turn times the stacks you control when it ends.
 - **A claim must leave you a stack**, on every board. The earlier claim rule is the option **"Sudden death"**.
+- **The default games on the small boards** are for two players with ordinary edges: `square8` to 48 points and `hex8`
+  to 60, both with 24 rings. The project owner confirmed them on 28 December 2026 after the last test games.
+- **Decided on 29 December 2026, not yet in the game:** [a lost single ring](#decided-not-yet-in-the-game-a-lost-single-ring)
+  is not a real move, and a full round without a real move ends the game.
+- **Also decided that day, not yet in the game:** [a land target of its own and a stricter claim](#decided-not-yet-in-the-game-three-and-four-players)
+  for three and four players. With two players they change nothing.
+- **A tested option, not yet in the game:** [a 10x10 board](#a-tested-option-the-10x10-board).
 - **"Classic"** is the whole set of earlier rules, with 18 rings on the small boards and without points.
 
 | Board, players                      | Rings | Points that win | State                            |
 | ----------------------------------- | ----: | --------------: | -------------------------------- |
-| `square8`, 2                        |    24 |              48 | decided                          |
-| `square8`, 2, joined sides          |    24 |              36 | decided, see below               |
-| `square8`, 2, joined sides, corners |    24 |              60 | decided, see below               |
+| `square8`, 2                        |    24 |              48 | **default**, decided             |
+| `square8`, 2, joined sides          |    24 |              36 | option, target being tested      |
+| `square8`, 2, joined sides, corners |    24 |              60 | option, target being tested      |
 | `square8`, 3 / 4                    |    24 |         24 / 24 | decided                          |
 | `square19`, 2 / 3 / 4               |    72 |   120 / 60 / 48 | decided                          |
-| `hex8`, 2                           |    24 |              56 | decided; 60 is about as good     |
+| `hex8`, 2                           |    24 |              60 | **default**, decided             |
 | `hex8`, 3 / 4                       |    24 |         36 / 30 | target provisional               |
 | `hexagonal`, 2 / 3 / 4              |    96 | 336 / 240 / 168 | target provisional, being tested |
 
@@ -38,13 +45,15 @@ the server writes the options; single options from a client are refused.
 
 ## Where the rules work
 
-| Part                                  | Standard, sudden death, classic | Joined edges |
-| ------------------------------------- | ------------------------------- | ------------ |
-| Practice board and shared engine      | yes                             | yes          |
-| Online games, rematches, saved games  | yes                             | no           |
-| Text notation                         | yes                             | no           |
-| Python rules and AI service           | yes, see the note               | no           |
-| Training, self-play, published levels | classic only                    | no           |
+| Part                                 | Standard, sudden death, classic | Joined edges |
+| ------------------------------------ | ------------------------------- | ------------ |
+| Practice board and shared engine     | yes                             | yes          |
+| Online games, rematches, saved games | yes                             | no           |
+| Text notation                        | yes                             | no           |
+| Python rules and AI service          | yes, see the note               | no           |
+| Self-play with mixed opponents       | yes, with `--rules`             | no           |
+| Other self-play, published levels    | classic only                    | no           |
+| Training of networks                 | classic only                    | no           |
 
 The strength levels of the computer opponents were measured with the classic rules, and their networks were trained on them.
 With the standard rules they play legal moves, but their strength is not known.
@@ -109,39 +118,44 @@ Everything else stays: territory, last player standing, lines, recovery.
 differ more at 48. Deep games at 45 were the steadiest: 35% territory, 59% points and 6% otherwise, and nearly the same
 for three different groups. 45 is the tested fallback.
 
-| Question                              | Answer                                                                                                                   |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| When does the turn end?               | After movement, captures, lines, claims and the rings paid for them. Stacks are counted then, once.                      |
-| Which rings count?                    | All rings credited to you in your turn, also those paid for lines and claims.                                            |
-| Forced elimination                    | The rings count as eliminated, for 0 points.                                                                             |
-| Recovery                              | Its payment counts like any other ring. It usually scores 0, because the player seldom controls a stack afterwards.      |
-| No stack at the end                   | 0 points.                                                                                                                |
-| Territory and points in the same turn | Territory comes first: it ends the game during the turn. The winner is the same player either way.                       |
-| Last player standing                  | Checked at the start of the next turn, so after points.                                                                  |
-| Stuck board                           | The usual tie-break: territory, then eliminated rings including rings in hand, markers, last actor. Points are not used. |
-| Points and eliminated rings           | Kept apart. `players[].eliminatedRings` stays the true number of rings; points are in `turnPoints`.                      |
+| Question                              | Answer                                                                                                                           |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| When does the turn end?               | After movement, captures, lines, claims and the rings paid for them. Stacks are counted then, once.                              |
+| Which rings count?                    | All rings credited to you in your turn, also those paid for lines and claims.                                                    |
+| Forced elimination                    | The rings count as eliminated, for 0 points.                                                                                     |
+| Recovery                              | Its payment counts like any other ring. It usually scores 0, because the player seldom controls a stack afterwards.              |
+| No stack at the end                   | 0 points.                                                                                                                        |
+| Territory and points in the same turn | Territory comes first: it is checked after your last claim, before points are counted. The winner is the same player either way. |
+| Last player standing                  | Checked at the start of the next turn, so after points.                                                                          |
+| Stuck board                           | The usual tie-break: territory, then eliminated rings including rings in hand, markers, last actor. Points are not used.         |
+| Points and eliminated rings           | Kept apart. `players[].eliminatedRings` stays the true number of rings; points are in `turnPoints`.                              |
 
 `scoreOfTurn(state)` gives the rings, stacks and points of the turn so far, for a preview.
 
 ## The targets in test games
 
-The aim is 30 to 60% of games ended by territory, 30 to 60% by points and at most 15% in other ways, averaged over different
-kinds of computer player, because each kind plays differently. All games keep a stack. Shares are territory / points / other:
+The aim is 30 to 60% of games ended by territory, 30 to 60% by points and at most 20% in other ways (fewer is better),
+averaged over different kinds of computer player, because each kind plays differently. All games keep a stack. Shares are territory / points / other:
 
-| Board, players | Target | Endings      | Kinds of player        |
-| -------------- | -----: | ------------ | ---------------------- |
-| `square8`, 2   |     48 | 46 / 37 / 17 | 5                      |
-| `square8`, 3   |     24 | 46 / 50 / 4  | 4                      |
-| `square8`, 4   |     24 | 45 / 42 / 13 | 4                      |
-| `square19`, 2  |    120 | 54 / 46 / 0  | 4                      |
-| `square19`, 3  |     60 | 49 / 51 / 0  | 4                      |
-| `square19`, 4  |     48 | 58 / 42 / 0  | 4                      |
-| `hex8`, 2      |     56 | 34 / 57 / 9  | 5; at 60: 43 / 44 / 14 |
-| `hex8`, 3      |     36 | 34 / 52 / 14 | 3; at 24: 18 / 81 / 1  |
-| `hex8`, 4      |     30 | 29 / 55 / 16 | 3; at 24: 26 / 71 / 3  |
-| `hexagonal`, 2 |    336 | 31 / 63 / 6  | 4, 86 games            |
-| `hexagonal`, 3 |    240 | 44 / 49 / 7  | 4, 120 games           |
-| `hexagonal`, 4 |    168 | 39 / 57 / 4  | 4, 92 games            |
+| Board, players | Target | Endings      | Kinds of player       |
+| -------------- | -----: | ------------ | --------------------- |
+| `square8`, 2   |     48 | 48 / 36 / 16 | 5                     |
+| `square8`, 3   |     24 | 46 / 50 / 4  | 4                     |
+| `square8`, 4   |     24 | 45 / 42 / 13 | 4                     |
+| `square19`, 2  |    120 | 54 / 46 / 0  | 4                     |
+| `square19`, 3  |     60 | 49 / 51 / 0  | 4                     |
+| `square19`, 4  |     48 | 58 / 42 / 0  | 4                     |
+| `hex8`, 2      |     60 | 38 / 51 / 11 | 6; at 56: 30 / 64 / 7 |
+| `hex8`, 3      |     36 | 34 / 52 / 14 | 3; at 24: 18 / 81 / 1 |
+| `hex8`, 4      |     30 | 29 / 55 / 16 | 3; at 24: 26 / 71 / 3 |
+| `hexagonal`, 2 |    336 | 31 / 63 / 6  | 4, 86 games           |
+| `hexagonal`, 3 |    240 | 44 / 49 / 7  | 4, 120 games          |
+| `hexagonal`, 4 |    168 | 39 / 57 / 4  | 4, 92 games           |
+
+The two default games were counted again on 28 December 2026 from games in which the computer players chose every turn,
+from an empty board. `hex8` to 60 stays within the aim when any one kind of player is left out. `square8` to 48 misses it
+only without the learning bots, with 29% points. On joined edges the same count gave 48 / 33 / 20 at 36 with joined sides,
+just within the aim, and 32 / 45 / 24 at 60 with corners, outside it. So those two targets may still move.
 
 With more players fewer spaces win by territory, so the points target falls. Single kinds of player can be far from the
 average. In particular, strong tree search ends more `hex8` games by territory, and learning bots end more by points.
@@ -153,6 +167,79 @@ Without the limit you may claim a region when you control one stack outside it, 
 stack. With `keep-a-stack` you need two stacks outside the region, so at least one is left after paying.
 The check is made for each claim, so a turn with several claims stops when only one stack is left.
 A claim in a recovery turn is not limited: it is paid with a buried ring, by a player who controls no stack.
+
+## Decided, not yet in the game: a lost single ring
+
+The project owner decided this on 29 December 2026 (RR-CANON-R174). Today's games, online and on the practice board, do
+not apply it yet. It is meant for every board and 2, 3 or 4 players. "Classic" keeps the earlier rules.
+
+You may place one ring on an empty space and move it onto a marker. The ring is lost, and it still scores. **But that turn is not a real move**,
+unless it also forms a line or claims a region.
+
+- **The game ends after a full round in which nobody makes a real move.** The player with the most territory wins, then the
+  usual tie-break. **A lost single ring counts toward this ending only if you had no real move.** If you had one, the count
+  starts again. A forced elimination starts it again too.
+- **Last player standing** counts the real moves that are played: you win at the start of your turn if you made a real move
+  on each of your last three turns, nobody else has made one since the first of those three, and you can make another.
+
+| Turn                                                           | Real move? | Counts toward ending the game? |
+| -------------------------------------------------------------- | ---------- | ------------------------------ |
+| Placing, moving or jumping                                     | yes        | no, the count starts again     |
+| One ring placed and lost on a marker, and you had no real move | no         | **yes**                        |
+| One ring placed and lost on a marker, and you had a real move  | no         | **no, the count starts again** |
+| The same, but the turn forms a line or claims a region         | yes        | no, the count starts again     |
+| Two or three rings placed, or a ring on a stack, onto a marker | yes        | no, the count starts again     |
+| You could do nothing else, but claimed a region                | yes        | no, the count starts again     |
+| Recovery, or nothing you can do                                | no         | yes                            |
+| Forced elimination                                             | no         | no, the count starts again     |
+
+Why: on a nearly full board players often only placed single rings and lost them, without changing anything. In test games
+between computer players the rule made such endings rarer. Without "only if you had no real move", two players could end a
+game early on an open board: one loses a ring, the other copies it, and the leader wins. In 290 test games on `hex8` to 60
+between two players, 30% ended in other ways than territory or points without that condition, and 17% with it.
+
+## Decided, not yet in the game: three and four players
+
+The project owner made these two rules official on 29 December 2026, for every board, to stay unless test games speak
+against them (RR-CANON-R064 and R147). Today's games do not apply them yet. "Classic" keeps the earlier rules.
+
+1. **Land target:** you win when you own **more than 2 / (players + 2) of the board**: 1/2 with two players, 2/5 with three,
+   1/3 with four. You no longer need more than all others together.
+2. **Claims:** a region can be claimed only if **at most one player has stacks in it**. Today it is enough that one player
+   with rings on the board has none in it.
+
+**With two players both change nothing.** In 264 pairs of computer games (`square8` to 48 and `hex8` to 60) every game
+was the same with and without them.
+
+These points targets go with the two rules. They are provisional and may be used only together with them:
+
+| Board       |  Rings | Spaces, 2 / 3 / 4 players | Points, 3 / 4 players | Endings with 3 players | Endings with 4 players |
+| ----------- | -----: | ------------------------- | --------------------- | ---------------------- | ---------------------- |
+| `square8`   |     24 | 33 / 26 / 22              | 30 / 24               | 39 / 50 / 12           | 36 / 56 / 8            |
+| `hex8`      | 18 (2) | 31 / 25 / 21              | 36 / 36               | 34 / 50 / 16           | 33 / 51 / 17           |
+| `square19`  |     72 | 181 / 145 / 121           | 120 / 96              | 46 / 53 / 1 (1)        | 29 / 60 / 11 (1)       |
+| `hexagonal` |     96 | 235 / 188 / 157           | open                  | being tested           | being tested           |
+
+Endings are territory / points / other in percent, 264 games each, from several kinds of computer player with strong ones
+counted more, together with the rule for a lost single ring. (1) About 120
+games so far; with four players territory is just below the aim of 30%. (2) With three and four players only. Two players
+keep 24 rings and 60 points.
+
+**Not settled:** on `hex8` no tested target with 24 rings fits three or four players, so it needs 18 rings; other endings
+then come close to the limit of 20%. The large hexagon has too few games. All these games come from one test program.
+
+## A tested option: the 10x10 board
+
+The project owner agreed on 29 December 2026 to list it. The game does not have this board yet.
+
+| Players | Rings | Spaces | Points | Endings     | State                                                                       |
+| ------- | ----: | -----: | -----: | ----------- | --------------------------------------------------------------------------- |
+| 2       |    36 |     51 |     60 | 46 / 50 / 4 | 290 games, several kinds of player. To 72: 64 / 27 / 9, to 84: 60 / 12 / 28 |
+| 3       |    36 |     41 |     42 | 38 / 57 / 5 | 264 games, several kinds of player, tested with 40 spaces                   |
+| 4       |    36 |     34 |     36 | 39 / 56 / 5 | 264 games, several kinds of player                                          |
+
+100 spaces, moves in 8 directions, territory joined in 4. A line needs 4 markers with any number of players. A claim must
+leave you a stack, and the decided rules above apply.
 
 ## Joined edges
 

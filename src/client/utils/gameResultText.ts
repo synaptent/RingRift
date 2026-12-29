@@ -1,3 +1,4 @@
+import { scoreEnding } from './scoreEnding';
 import type { GameResult, GameState } from '../../shared/types/game';
 import { pointsTarget, usesMultiplierScoring } from '../../shared/engine/multiplierScoring';
 import { departedSeats, playsOnAfterDeparture } from '../../shared/engine/departures';
@@ -80,8 +81,11 @@ export function describeGameResult({
   switch (reason) {
     case 'ring_elimination': {
       if (gameState && usesMultiplierScoring(gameState)) {
+        const scoring = scoreEnding(result, gameState);
+        if (scoring === 'ring_tiebreak') break;
+        if (scoring !== 'points') return say('The deciding score could not be confirmed.');
         const seat = gameState.players.findIndex((p) => p.playerNumber === winner);
-        const points = gameState.turnPoints?.points[seat] ?? 0;
+        const points = gameState.turnPoints?.points[seat];
         return say(
           `${who} scored ${points} points. The first to ${pointsTarget(gameState)} wins.`,
           'points'

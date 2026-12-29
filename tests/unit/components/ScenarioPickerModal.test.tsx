@@ -258,6 +258,22 @@ describe('ScenarioPickerModal', () => {
   });
 
   describe('scenario list', () => {
+    it('marks the positions that use the classic rules', async () => {
+      const standard = createMockScenario('standard', 'New Rules');
+      standard.state = {
+        rulesOptions: { scoring: 'multiplier', pointsTarget: 48 },
+      } as typeof standard.state;
+      mockLoadCuratedScenarios.mockResolvedValue([
+        standard,
+        createMockScenario('classic', 'Old Rules'),
+      ]);
+      await renderOpenModal();
+
+      expect(screen.getByText('New Rules')).toBeInTheDocument();
+      expect(screen.getByText('Old Rules')).toBeInTheDocument();
+      expect(screen.getAllByText('Classic rules')).toHaveLength(1);
+    });
+
     it('should display curated scenarios by default', async () => {
       await renderOpenModal();
 
@@ -583,6 +599,72 @@ describe('ScenarioPickerModal', () => {
       expect(screen.queryByText('Earlier error')).toBeNull();
     });
 
+    it('returns to search after a keyboard removal without targeting the device save', async () => {
+      mockLoadCustomScenarios.mockReturnValueOnce([
+        createMockScenario('previous', 'Saved copy', 'custom'),
+      ]);
+      const { user, finish } = await startImport();
+      await act(async () => finish());
+      screen.getByRole('button', { name: 'Remove' }).focus();
+      await user.keyboard('{Enter}');
+      expect(screen.getByPlaceholderText('Search scenarios...')).toHaveFocus();
+      expect(screen.queryByText('Earlier file')).toBeNull();
+      expect(screen.getByText('Saved copy')).toBeVisible();
+      expect(mockDeleteCustomScenario).not.toHaveBeenCalled();
+      expect(mockOnSelectScenario).not.toHaveBeenCalled();
+    });
+
+    it('keeps a failed Delete focused until a deliberate retry succeeds', async () => {
+      const other = createMockScenario('other', 'Second save', 'custom');
+      mockLoadCustomScenarios.mockReturnValueOnce([...mockCustomScenarios, other]);
+      mockDeleteCustomScenario.mockReturnValueOnce(false);
+      const { user } = await renderOpenModal({ developerToolsEnabled: true });
+      await user.click(screen.getByText(/My Scenarios/));
+      const first = screen.getAllByRole('button', { name: 'Delete' })[0];
+      first.focus();
+      await user.keyboard('{Enter}');
+      expect(first).toHaveFocus();
+      expect(screen.getByText(/could not delete/i)).toBeVisible();
+      expect(fireEvent.keyDown(first, { key: 'Enter', repeat: true })).toBe(false);
+      expect(mockDeleteCustomScenario).toHaveBeenCalledTimes(1);
+      await user.keyboard('{Enter}');
+      expect(mockDeleteCustomScenario.mock.calls).toEqual([
+        [mockCustomScenarios[0]],
+        [mockCustomScenarios[0]],
+      ]);
+      expect(screen.getByPlaceholderText('Search scenarios...')).toHaveFocus();
+      expect(screen.getByText('Second save')).toBeVisible();
+      expect(screen.queryByText('My Saved Game')).toBeNull();
+    });
+
+    it('does not redirect focus from an unrelated control on a pointer removal', async () => {
+      const { user } = await renderOpenModal({ developerToolsEnabled: true });
+      await user.click(screen.getByText(/My Scenarios/));
+      const filter = screen.getByRole('combobox');
+      filter.focus();
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+      expect(screen.queryByText('My Saved Game')).toBeNull();
+      expect(filter).toHaveFocus();
+    });
+
+    it('blocks a held Enter on Export but leaves search and fresh presses alone', async () => {
+      const { user } = await renderOpenModal({ developerToolsEnabled: true });
+      await user.click(screen.getByText(/My Scenarios/));
+      const button = screen.getByRole('button', { name: 'Export' });
+      const held = { key: 'Enter', repeat: true };
+      expect(fireEvent.keyDown(screen.getByPlaceholderText('Search scenarios...'), held)).toBe(
+        true
+      );
+      expect(fireEvent.keyDown(button, { ...held, isComposing: true })).toBe(true);
+      expect(fireEvent.keyDown(button, { ...held, key: 'Tab' })).toBe(true);
+      button.focus();
+      await user.keyboard('{Enter}');
+      expect(fireEvent.keyDown(button, held)).toBe(false);
+      expect(mockExportScenarioToFile).toHaveBeenCalledTimes(1);
+      await user.keyboard('{Enter}');
+      expect(mockExportScenarioToFile).toHaveBeenCalledTimes(2);
+    });
+
     it('removes an imported preview without deleting the save with the same ID', async () => {
       mockLoadCustomScenarios.mockReturnValueOnce([
         createMockScenario('previous', 'Saved copy', 'custom'),
@@ -734,14 +816,19 @@ describe('ScenarioPickerModal', () => {
           expect(read.call(localStorage, key)).toBe(raw);
           if (reason === 'mixed list') expect(screen.getByText('My Saved Game')).toBeVisible();
           await act(async () => finish());
-          await user.click(screen.getByRole('button', { name: /retry device saves/i }));
+          const retry = screen.getByRole('button', { name: /retry device saves/i });
+          retry.focus();
+          await user.keyboard('{Enter}');
+          expect(retry).toHaveFocus();
           expect(screen.getByRole('alert')).toHaveTextContent(/could not read/i);
           await user.click(screen.getByText(/Learning \(Rules/));
           expect(screen.queryByRole('alert')).not.toBeInTheDocument();
           await user.click(screen.getByText(/My Scenarios/));
           get.mockImplementation(read);
           localStorage.setItem(key, original);
-          await user.click(screen.getByRole('button', { name: /retry device saves/i }));
+          screen.getByRole('button', { name: /retry device saves/i }).focus();
+          await user.keyboard('{Enter}');
+          expect(screen.getByPlaceholderText('Search scenarios...')).toHaveFocus();
           expect(screen.queryByRole('alert')).not.toBeInTheDocument();
           expect(screen.getByText('My Saved Game')).toBeVisible();
           expect(screen.getByText('Earlier file')).toBeVisible();
@@ -793,6 +880,7 @@ describe('ScenarioPickerModal', () => {
         expect(download).not.toHaveBeenCalled();
         const exportOld = () => screen.getByRole('button', { name: 'Download damaged list' });
         await user.click(exportOld());
+        expect(fireEvent.keyDown(exportOld(), { key: 'Enter', repeat: true })).toBe(false);
         expect(download).toHaveBeenCalledWith(raw);
         expect(localStorage.getItem(key)).toBe(raw);
 
@@ -925,7 +1013,9 @@ describe('ScenarioPickerModal', () => {
         expect(mockExportScenarioToFile).toHaveBeenCalledWith(
           expect.objectContaining(mockCustomScenarios[0])
         );
-        await user.click(screen.getByRole('button', { name: 'Refresh saved positions' }));
+        screen.getByRole('button', { name: 'Refresh saved positions' }).focus();
+        await user.keyboard('{Enter}');
+        expect(screen.getByPlaceholderText('Search scenarios...')).toHaveFocus();
         expect(screen.queryByText('My Saved Game')).toBeNull();
         expect(screen.getByText('Earlier file')).toBeVisible();
         expect(mockOnClose).not.toHaveBeenCalled();
@@ -1055,6 +1145,42 @@ describe('ScenarioPickerModal', () => {
       expect(mockOnSelectScenario).not.toHaveBeenCalled();
     });
 
+    it('returns to the same card after dismissing a failed export from the keyboard', async () => {
+      const second = createMockScenario('other', 'Second save', 'custom');
+      mockLoadCustomScenarios.mockReturnValueOnce([...mockCustomScenarios, second]);
+      mockExportScenarioToFile.mockImplementationOnce(() => {
+        throw new Error('Blocked');
+      });
+      const { user } = await renderOpenModal({ developerToolsEnabled: true });
+      await user.click(screen.getByText(/My Scenarios/));
+      const button = screen.getAllByRole('button', { name: 'Export' })[1];
+      button.focus();
+      await user.keyboard('{Enter}');
+      screen.getByRole('button', { name: 'Dismiss export error' }).focus();
+      await user.keyboard('{Enter}');
+      expect(button).toHaveFocus();
+      expect(mockExportScenarioToFile).toHaveBeenCalledTimes(1);
+      await user.keyboard('{Enter}');
+      expect(mockExportScenarioToFile.mock.calls).toEqual([[second], [second]]);
+      expect(mockOnSelectScenario).not.toHaveBeenCalled();
+    });
+
+    it('leaves focus on the next error until the last dismissal', async () => {
+      const { user, fail } = await startImport();
+      mockDeleteCustomScenario.mockReturnValueOnce(false);
+      await user.click(screen.getByRole('button', { name: 'Delete' }));
+      await act(async () => fail());
+      const dismiss = screen.getByRole('button', { name: 'Dismiss' });
+      dismiss.focus();
+      expect(screen.getByText('Earlier error')).toBeVisible();
+      await user.keyboard('{Enter}');
+      expect(screen.getByText(/could not delete/i)).toBeVisible();
+      expect(dismiss).toHaveFocus();
+      await user.keyboard('{Enter}');
+      expect(screen.getByPlaceholderText('Search scenarios...')).toHaveFocus();
+      expect(mockDeleteCustomScenario).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps import and export failures independently visible and dismissible', async () => {
       const { user, fail } = await startImport();
       await act(async () => fail());
@@ -1153,15 +1279,26 @@ describe('ScenarioPickerModal', () => {
 
     it('should allow dismissing error', async () => {
       mockLoadCuratedScenarios.mockRejectedValue(new Error('Network error'));
-
       const { user } = await renderOpenModal();
+      expect(await screen.findByText('Failed to load scenarios')).toBeVisible();
+      await user.click(screen.getByText('Dismiss'));
+      expect(screen.queryByText('Failed to load scenarios')).not.toBeInTheDocument();
+      expect(screen.getByPlaceholderText('Search scenarios...')).toHaveFocus();
+    });
+
+    it('preserves unrelated focus on a pointer dismissal', async () => {
+      mockLoadCuratedScenarios.mockRejectedValue(new Error('Network error'));
+
+      await renderOpenModal();
 
       await waitFor(() => {
         expect(screen.getByText('Failed to load scenarios')).toBeInTheDocument();
       });
 
-      await user.click(screen.getByText('Dismiss'));
-
+      const filter = screen.getByRole('combobox');
+      filter.focus();
+      fireEvent.click(screen.getByText('Dismiss'));
+      expect(filter).toHaveFocus();
       expect(screen.queryByText('Failed to load scenarios')).not.toBeInTheDocument();
     });
   });

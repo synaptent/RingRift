@@ -60,6 +60,38 @@ function sidebar(
   return <SandboxGameTools {...(props as SandboxGameToolsProps)} />;
 }
 
+it('folds board settings only for a live two-seat Hex8 game with a person', () => {
+  const gameState = createTestGameState({ boardType: 'hex8', numPlayers: 2 });
+  const onDeveloperMode = jest.fn();
+  const view = (patch: Partial<SandboxGameToolsProps> = {}) =>
+    sidebar(0, 'idle', null, { isBeginnerMode: true, gameState, onDeveloperMode, ...patch });
+  const target = () => screen.queryByLabelText('Mark the spaces I can use');
+  const { rerender } = render(view());
+  expect(target()).toBeNull();
+  fireEvent.click(screen.getByLabelText('Beginner view'));
+  expect(target()).not.toBeChecked();
+  fireEvent.click(screen.getByLabelText('Beginner view'));
+  expect(target()).toBeNull();
+  expect(onDeveloperMode).not.toHaveBeenCalled();
+
+  for (const other of [
+    view({ isViewingHistory: true }),
+    view({ isInReplayMode: true }),
+    view({ gameState: createTestGameState({ boardType: 'square8' }) }),
+    view({ gameState: createTestGameState({ boardType: 'hex8', numPlayers: 3 }) }),
+    view({
+      gameState: {
+        ...gameState,
+        players: [1, 2].map((n) => createTestPlayer(n, { type: 'ai' })),
+      },
+    }),
+  ]) {
+    rerender(other);
+    expect(screen.queryByLabelText('Beginner view')).toBeNull();
+    expect(target()).toBeVisible();
+  }
+});
+
 it.each(['isViewingHistory', 'isInReplayMode'] as const)(
   'keeps live evaluation out of review when %s is set',
   (reviewMode) => {

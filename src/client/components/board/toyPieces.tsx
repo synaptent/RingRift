@@ -1,5 +1,5 @@
 import type { ColorVisionMode } from '../../utils/playerTheme';
-import { hexPoints, pieceColors } from './pieceShapes';
+import { bandsOf, hexPoints, pieceColors } from './pieceShapes';
 
 /**
  * Approachable: Tabletop as a toy. The board is a meadow, the rings are fat and have a rim
@@ -62,9 +62,30 @@ export function signPath(player: number, x: number, y: number, r: number): strin
 const ringPath = (x: number, y: number) =>
   `M${x - W} ${y}a${W} ${H} 0 0 1 ${2 * W} 0v${THICK}a${W} ${H} 0 0 1 ${-2 * W} 0z`;
 
+/** The top ring's face: eyes round (x, y), and a smile below them. */
+function Face({ x, y }: { x: number; y: number }) {
+  return (
+    <g>
+      {[-10.5, 10.5].map((dx) => (
+        <g key={dx}>
+          <circle cx={x + dx} cy={y} r={6.4} fill="#fff" />
+          <circle cx={x + dx * 0.94} cy={y + 0.6} r={3.7} fill="#1d2440" />
+          <circle cx={x + dx * 0.94 + 1.3} cy={y - 1} r={1.3} fill="#fff" />
+        </g>
+      ))}
+      <path
+        d={`M${x - 3} ${y + 3}q3 3.4 6 0`}
+        fill="none"
+        stroke="#fff"
+        strokeWidth={2}
+        strokeLinecap="round"
+      />
+    </g>
+  );
+}
+
 function ToyRing({ x, y, mode, player, face }: ToyProps & { player: number; face: boolean }) {
   const c = pieceColors(player, mode);
-  const eyes = y + H + THICK / 2 - 1;
   return (
     <g>
       <path d={ringPath(x, y)} fill={c.side} stroke={c.hole} strokeWidth={1.5} />
@@ -77,24 +98,7 @@ function ToyRing({ x, y, mode, player, face }: ToyProps & { player: number; face
         strokeLinecap="round"
       />
       <ellipse cx={x} cy={y + 1} rx={W * 0.4} ry={H * 0.4} fill={c.hole} />
-      {face && (
-        <g>
-          {[-10.5, 10.5].map((dx) => (
-            <g key={dx}>
-              <circle cx={x + dx} cy={eyes} r={6.4} fill="#fff" />
-              <circle cx={x + dx * 0.94} cy={eyes + 0.6} r={3.7} fill="#1d2440" />
-              <circle cx={x + dx * 0.94 + 1.3} cy={eyes - 1} r={1.3} fill="#fff" />
-            </g>
-          ))}
-          <path
-            d={`M${x - 3} ${eyes + 3}q3 3.4 6 0`}
-            fill="none"
-            stroke="#fff"
-            strokeWidth={2}
-            strokeLinecap="round"
-          />
-        </g>
-      )}
+      {face && <Face x={x} y={y + H + THICK / 2 - 1} />}
     </g>
   );
 }
@@ -128,19 +132,69 @@ export function ToyStack({
   );
 }
 
-export function ToyMarker({ x, y, mode, player }: ToyProps & { player: number }) {
+/** The same rings from above, the lowest one outermost. Its owner's face looks out of the middle. */
+export function ToyStackFromAbove({ x, y, mode, rings }: ToyProps & { rings: readonly number[] }) {
+  const bands = bandsOf(rings);
+  const top = pieceColors(rings[0], mode);
+  const pitch = Math.min(9, 21 / bands.length);
+  return (
+    <g>
+      <circle cx={x + 1} cy={y + 5} r={43} fill={SHADOW} opacity={0.32} />
+      <circle cx={x} cy={y} r={43} fill={RIM} />
+      {bands.map((player, i) => {
+        const c = pieceColors(player, mode);
+        const r = 39 - i * pitch;
+        return (
+          <circle key={i} cx={x} cy={y} r={r} fill={c.face} stroke={c.side} strokeWidth={1.5} />
+        );
+      })}
+      <circle
+        cx={x}
+        cy={y}
+        r={39 - bands.length * pitch}
+        fill={top.side}
+        stroke={RIM}
+        strokeWidth={2}
+      />
+      <Face x={x} y={y - 1} />
+    </g>
+  );
+}
+
+export function ToyMarker({
+  x,
+  y,
+  mode,
+  player,
+  solid,
+}: ToyProps & {
+  player: number;
+  /** Cut from something thick, to go with solid rings. */ solid: boolean;
+}) {
   const c = pieceColors(player, mode);
+  const thick = solid ? 6 : 0;
+  y -= thick / 2;
   const sign = signPath(player, x, y, 17);
+  const foot = signPath(player, x, y + thick, 17);
   return (
     <g strokeLinejoin="round">
       <path
-        d={signPath(player, x + 1, y + 4, 17)}
+        d={signPath(player, x + 1, y + thick + 4, 17)}
         stroke={SHADOW}
         strokeWidth={8}
         fill={SHADOW}
         opacity={0.3}
       />
+      {solid && <path d={foot} stroke={RIM} strokeWidth={8} />}
       <path d={sign} stroke={RIM} strokeWidth={8} />
+      {solid && (
+        <path
+          d={foot + signPath(player, x, y + thick / 2, 17)}
+          fill={c.side}
+          stroke={c.side}
+          strokeWidth={1}
+        />
+      )}
       <path d={sign} fill={c.face} />
       {player % 2 === 1 && <circle cx={x} cy={y} r={5} fill={player === 1 ? '#ffe28a' : c.side} />}
     </g>

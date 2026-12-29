@@ -1,5 +1,7 @@
 """Action-mask correctness: the mask must exactly mirror engine legality."""
 
+from collections import Counter
+
 import numpy as np
 import pytest
 
@@ -22,8 +24,13 @@ def test_mask_matches_engine_enumeration(board_type):
             assert mask.dtype == bool
             assert mask.shape == (env.action_space_size,)
             assert sorted(np.flatnonzero(mask).tolist()) == legal
-            # Every legal engine move maps to a distinct valid index.
-            assert len(legal) == len(env.legal_moves())
+            # Compare with a fresh engine enumeration, not two views of _action_map.
+            # Move IDs and timestamps are assigned anew on each enumeration.
+            def key(move):
+                return move.model_dump_json(exclude={"id", "timestamp"})
+
+            expected = Counter(key(move) for move in env._env.legal_moves())
+            assert Counter(key(env.decode_action(i)) for i in legal) == expected
             assert all(0 <= i < env.action_space_size for i in legal)
             # decode(index) returns the move that produced the index.
             idx = legal[0]

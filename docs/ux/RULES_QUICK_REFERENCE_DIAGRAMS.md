@@ -150,7 +150,8 @@ When a region becomes isolated, it can be processed for territory.
 │  • You must pay: eliminate your ENTIRE CAP from a stack         │
 │    you control OUTSIDE the region                               │
 │                                                                 │
-│  IMPORTANT: You need at least one stack outside to pay!         │
+│  IMPORTANT: You need TWO stacks outside: one pays, one stays.   │
+│  In a sudden death or classic game one is enough.               │
 │                                                                 │
 └─────────────────────────────────────────────────────────────────┘
 ```
@@ -212,17 +213,17 @@ A line costs nothing if you collapse only the required part of a longer line, or
 ├─────────────────────────────────────────────────────────────────┤
 │                                                                 │
 │  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐  │
-│  │ RING ELIMINATION│  │TERRITORY CONTROL│  │LAST PLAYER      │  │
+│  │     POINTS      │  │TERRITORY CONTROL│  │LAST PLAYER      │  │
 │  │                 │  │                 │  │STANDING         │  │
 │  ├─────────────────┤  ├─────────────────┤  ├─────────────────┤  │
 │  │                 │  │                 │  │                 │  │
-│  │ Eliminate rings │  │ Control at least│  │ Be the only     │  │
-│  │ equal to the    │  │ floor(spaces /  │  │ player able to  │  │
-│  │ victory         │  │ players) + 1    │  │ place, move or  │  │
-│  │ threshold       │  │ spaces AND more │  │ capture for     │  │
-│  │                 │  │ than all others │  │ three rounds in │  │
-│  │ (varies by      │  │ combined        │  │ a row           │  │
-│  │  board/players) │  │                 │  │                 │  │
+│  │ Reach the target│  │ Control at least│  │ Be the only     │  │
+│  │ A turn scores   │  │ floor(spaces /  │  │ player able to  │  │
+│  │ rings eliminated│  │ players) + 1    │  │ place, move or  │  │
+│  │ × stacks you    │  │ spaces AND more │  │ capture for     │  │
+│  │ control at the  │  │ than all others │  │ three rounds in │  │
+│  │ end of it       │  │ combined        │  │ a row           │  │
+│  │                 │  │                 │  │                 │  │
 │  └─────────────────┘  └─────────────────┘  └─────────────────┘  │
 │                                                                 │
 │  Checked at the end of each turn. ANY ONE of these wins.        │
@@ -231,6 +232,12 @@ A line costs nothing if you collapse only the required part of a longer line, or
 │                                                                 │
 └─────────────────────────────────────────────────────────────────┘
 ```
+
+In a classic game there are no points: eliminating enough rings wins instead (RR-CANON-R061).
+
+Decided on 29 December 2026, not yet in the game: with three and four players more than 2/5 or 1/3 of the board will win by territory, without "more than all others combined", and a region can be claimed only if at most one player has stacks in it (RR-CANON-R064 and R147).
+
+Decided on 29 December 2026, not yet in the game: a full round without a real move will also end the game, and the most territory wins. Placing one ring on an empty space and losing it on a marker is not a real move, unless the turn also forms a line or claims a region. It counts toward that ending only if you had no real move (RR-CANON-R174).
 
 ---
 

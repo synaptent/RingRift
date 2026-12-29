@@ -44,6 +44,8 @@ class LadderTierConfig:
     use_neural_net: bool = False
     # Descent whole-turn win search (AIConfig.turn_tactics).
     turn_tactics: bool = False
+    # Value positions by app/ai/points_value.py or the ring race, without a network (AIConfig.race_scoring).
+    race_scoring: bool = False
     # Gumbel tree search with network leaf values (AIConfig.gumbel_network_tree).
     gumbel_network_tree: bool = False
     # Whole-turn checks in front of the method (AIConfig.turn_guard).

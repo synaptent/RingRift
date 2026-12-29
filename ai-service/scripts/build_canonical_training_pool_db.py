@@ -6,6 +6,7 @@ Policy:
   - Exclude holdout sources (tournament/eval) from the training pool.
   - Optionally copy holdout games to a separate holdout DB.
   - Optionally quarantine failing games to a separate DB.
+  - Stop before copying from any source if a parity check is incomplete.
 
 This is intended to be the single ingestion point for training data: any
 generator (selfplay, CMA-ES, soaks, hybrids) can write to a staging DB, and
@@ -178,8 +179,14 @@ def _run_parity_summary(
     db_path: Path,
     *,
     work_dir: Path,
-    include_game_ids_file: Path | None = None,
+    game_ids: Sequence[str],
 ) -> dict[str, Any]:
+    # JSON preserves embedded newlines and leading '#'. The harness still
+    # trims each value and ignores blanks, so those IDs cannot be sent safely.
+    if not game_ids or any(not gid or gid.strip() != gid for gid in game_ids):
+        raise ValueError("Every parity game ID must be nonempty without surrounding whitespace")
+    include_path = work_dir / f"include_game_ids.{uuid.uuid4().hex}.json"
+    include_path.write_text(json.dumps(list(game_ids)), encoding="utf-8")
     summary_path = work_dir / f"parity_summary.{db_path.stem}.{uuid.uuid4().hex}.json"
     cmd = [
         sys.executable,
@@ -193,9 +200,9 @@ def _run_parity_summary(
         "post_move",
         "--summary-json",
         str(summary_path),
+        "--include-game-ids-file",
+        str(include_path),
     ]
-    if include_game_ids_file is not None:
-        cmd += ["--include-game-ids-file", str(include_game_ids_file)]
     proc = subprocess.run(
         cmd,
         cwd=str(AI_SERVICE_ROOT),
@@ -203,7 +210,10 @@ def _run_parity_summary(
         text=True,
         capture_output=True,
     )
-    # The parity script is allowed to exit non-zero; we still consume the JSON summary.
+    # Legacy mode reports individual failures in JSON and exits zero. A
+    # nonzero exit here means the invocation itself did not complete.
+    if proc.returncode:
+        raise RuntimeError(f"Replay parity check for {db_path} exited with status {proc.returncode}")
     if not summary_path.exists():
         raise RuntimeError(
             "Parity harness did not produce a summary JSON.\n"
@@ -213,9 +223,54 @@ def _run_parity_summary(
             f"stderr={proc.stderr[-2000:]}"
         )
     try:
-        return json.loads(summary_path.read_text())
-    except Exception as e:
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
         raise RuntimeError(f"Failed to parse parity summary JSON: {summary_path}: {e}") from e
+    _require_parity_coverage(db_path, summary, len(game_ids))
+    _require_failure_details(db_path, summary, set(game_ids))
+    return summary
+
+
+def _require_parity_coverage(db_path: Path, summary: dict[str, Any], count: int) -> None:
+    """The parity query can omit requested IDs before applying its filter."""
+    if not isinstance(summary, dict):
+        raise RuntimeError(f"Incomplete parity coverage for {db_path}: expected summary for {count} games")
+    expected = {
+        "total_databases": 1,
+        "total_games_checked": count,
+        "filtered_game_ids_count": count,
+        "filtered_game_ids_found_count": count,
+        "filtered_game_ids_missing_count": 0,
+    }
+    for field, required in expected.items():
+        value = summary.get(field)
+        if type(value) is not int or value != required:
+            reported = str(value) if type(value) is int else type(value).__name__
+            raise RuntimeError(
+                f"Incomplete parity coverage for {db_path}: {field} expected {required}, reported {reported}"
+            )
+    if summary.get("filtered_game_ids_missing_sample") != []:
+        raise RuntimeError(f"Incomplete parity coverage for {db_path}: expected empty filtered_game_ids_missing_sample")
+
+
+def _require_failure_details(db_path: Path, summary: dict[str, Any], pending: set[str]) -> None:
+    """The parity producer reports each failed game in exactly one category."""
+    seen: set[str] = set()
+    for count_key, details_key in (
+        ("games_with_structural_issues", "structural_issues"),
+        ("games_with_semantic_divergence", "semantic_divergences"),
+    ):
+        count = summary.get(count_key)
+        entries = summary.get(details_key)
+        if type(count) is not int or count < 0:
+            raise RuntimeError(f"Invalid parity summary for {db_path}: {count_key} must be a nonnegative integer")
+        if not isinstance(entries, list) or len(entries) != count:
+            raise RuntimeError(f"Invalid parity summary for {db_path}: {details_key} does not match {count_key}")
+        for entry in entries:
+            game_id = entry.get("game_id") if isinstance(entry, dict) else None
+            if not isinstance(game_id, str) or not game_id or game_id not in pending or game_id in seen:
+                raise RuntimeError(f"Invalid parity summary for {db_path}: invalid or repeated ID in {details_key}")
+            seen.add(game_id)
 
 
 def _extract_gate_failures(parity_summary: dict[str, Any]) -> dict[str, GateFailure]:
@@ -723,13 +778,10 @@ def build_pool(
                 totals["games_skipped_existing"] += len(skipped_existing)
                 continue
 
-            include_ids_path = work_dir / f"include_game_ids.{db_path.stem}.{uuid.uuid4().hex}.txt"
-            include_ids_path.write_text("\n".join(pending_ids) + "\n", encoding="utf-8")
-
             parity_summary = _run_parity_summary(
                 db_path,
                 work_dir=work_dir,
-                include_game_ids_file=include_ids_path,
+                game_ids=pending_ids,
             )
             failures = _extract_gate_failures(parity_summary)
             config_failures = _extract_noncanonical_config_failures(

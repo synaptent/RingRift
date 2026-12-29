@@ -460,7 +460,7 @@ Status legend:
   - Scenario tests focused on multi-region and chain reactions in `tests/scenarios/**`.
   - Invariant/regression tests in `ai-service/tests/invariants/**`.
 
-### 3.8 Victory, last-player-standing, stalemate, and S‑invariant (R170–R173, R190–R191)
+### 3.8 Victory, last-player-standing, stalemate, and S‑invariant (R170–R174, R190–R191)
 
 **R170–R172 Elimination and territory victories and last-player-standing (HC)**
 
@@ -489,6 +489,18 @@ Status legend:
   - Sandbox victory wrapper mirrors the same fields when building `GameResult` in [`TypeScript.sandboxVictory`](../../src/client/sandbox/sandboxVictory.ts).
 - **Supporting / tests**
   - FAQ-style stalemate tests and invariants under `tests/scenarios/**` and `ai-service/tests/invariants/**`.
+
+**R174 Round without a real move (decided 29 December 2026, not implemented)**
+
+- **Primary implementation:** none yet, neither in TypeScript nor in Python. The engines still apply R172 by real actions that are available (`lpsTracking.ts`) and R173 only when nobody can act (`VictoryAggregate.ts`).
+- **What an implementation needs:** whether each turn was a real move, a lost single ring or a forced elimination; for a lost single ring, whether a real move was available at the start of the turn; the count of turns in a row without a real move; and a rules option, so that classic games and existing recordings keep R172 and R173 as they are.
+- **Supporting / tests:** none in this repository. The rule was played only in a separate offline test engine.
+
+**R064 Land target and R147 At most one player's stacks in a claimed region (decided 29 December 2026, not implemented)**
+
+- **Primary implementation:** none yet, neither in TypeScript nor in Python. The engines still apply R062 and R142.
+- **What an implementation needs:** a rules option for new games, so that classic games and existing recordings keep R062 and R142; the land target in `VictoryAggregate.ts` without the comparison with all opponents; the test `|RegionColors| ≤ 1` in `territoryDetection.ts`; the points targets that go with it in `standardRules.ts`; and the same in Python.
+- **Supporting / tests:** none in this repository. The rules were played only in a separate offline test engine.
 
 **R190–R191 No randomness, progress & termination invariant (HC for accounting; NM for strict enforcement of “no randomness” at engine boundary)**
 
@@ -676,8 +688,8 @@ This section lists the major rules-related components and the canonical rules th
   - **Notes:** Implementation chooses concrete parameters (like maximum loop counts) that are not specified in RR‑CANON but do not change semantics.
 
 - [`TypeScript.VictoryAggregate`](../../src/shared/engine/aggregates/VictoryAggregate.ts)
-  - **Rules:** R170–R173, R061–R062, R191 (termination justification).
-  - **Notes:** This is the canonical place where all three victory conditions and stalemate ladders are encoded.
+  - **Rules:** R170 (classic games), R171, R173, R061–R062, R191 (termination justification).
+  - **Notes:** Ring elimination, territory control and the stalemate ladder. Points (R063, R170) are in `multiplierScoring.ts`, last player standing (R172) in `lpsTracking.ts`.
 
 ### 4.2 Server orchestration components
 

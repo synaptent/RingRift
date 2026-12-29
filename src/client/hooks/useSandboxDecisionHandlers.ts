@@ -19,6 +19,8 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
+import { lineRewardFromClick } from '../utils/lineRewardClick';
+import { territoryChoicesAt } from '../utils/territoryChoiceSpaces';
 import { useRecoveryChoice } from './useRecoveryChoice';
 import { useState, useCallback, useLayoutEffect, useRef } from 'react';
 import type { Position, PlayerChoice, PlayerChoiceResponseFor } from '../../shared/types/game';
@@ -188,106 +190,25 @@ export function useSandboxDecisionHandlers({
       // Handle region_order choice
       if (sandboxPendingChoice && sandboxPendingChoice.type === 'region_order') {
         const currentChoice = sandboxPendingChoice;
-        const options = (currentChoice.options ?? []) as Array<{
-          regionId: string;
-          size: number;
-          representativePosition: Position;
-          moveId: string;
-          spaces?: Position[]; // RR-FIX-2026-01-12: Added for direct position matching
-        }>;
-
-        if (options.length === 0) {
-          return true; // Handled but nothing to do
-        }
-
-        let selectedOption: (typeof options)[number] | undefined;
-
-        const openDialog = (matches: TerritoryRegionOption[]) => {
-          const resolve = choiceResolverRef.current;
-          if (!resolve) return;
-          setRegionDialog({
-            prompt: { options: matches, clickedPosition: pos },
-            choice: currentChoice,
-            engine: sandboxEngine,
-            resolve,
-          });
-        };
-
-        // RR-FIX-2026-01-12: First try to match using option.spaces directly.
-        // This is more reliable than looking up from territories map which may be stale.
-        const optionsWithSpaces = options.filter(
-          (opt): opt is TerritoryRegionOption & { spaces: Position[] } =>
-            opt.spaces != null && opt.spaces.length > 0
+        const matches = territoryChoicesAt(
+          currentChoice,
+          pos,
+          sandboxEngine?.getGameState().board.territories
         );
-        if (optionsWithSpaces.length > 0) {
-          const matchingBySpaces = optionsWithSpaces.filter((opt) =>
-            opt.spaces.some((space) => positionsEqual(space, pos))
-          );
-
-          if (matchingBySpaces.length === 1) {
-            selectedOption = matchingBySpaces[0];
-          } else if (matchingBySpaces.length > 1) {
-            // Multiple regions overlap at this cell - show disambiguation prompt
-            openDialog(matchingBySpaces);
-            return true;
-          }
-          // If no match via spaces, selectedOption remains undefined - fall through to territories lookup
-        }
-
-        // Fallback: Look up from territories map (may have stale regionIds)
-        if (!selectedOption) {
-          const engine = sandboxEngine;
-          const state = engine?.getGameState();
-          const territories = state?.board.territories;
-
-          if (engine && state && territories && territories.size > 0) {
-            // Identify which territory region(s) contain the clicked cell
-            const clickedRegionIds: string[] = [];
-            territories.forEach((territory, regionId) => {
-              const spaces = territory.spaces ?? [];
-              if (spaces.some((space) => positionsEqual(space, pos))) {
-                clickedRegionIds.push(regionId);
-              }
+        if (matches.length > 1) {
+          const resolve = choiceResolverRef.current;
+          if (resolve) {
+            setRegionDialog({
+              prompt: { options: matches, clickedPosition: pos },
+              choice: currentChoice,
+              engine: sandboxEngine,
+              resolve,
             });
-
-            // Find all options whose regions contain the clicked cell.
-            const matchingOptions = options.filter((opt) =>
-              clickedRegionIds.includes(opt.regionId)
-            );
-
-            // If multiple regions overlap at this cell, show disambiguation prompt
-            if (matchingOptions.length > 1) {
-              openDialog(matchingOptions);
-              return true;
-            }
-
-            if (matchingOptions.length === 1) {
-              selectedOption = matchingOptions[0];
-            }
-
-            // Final fallback: representative-position heuristic
-            if (!selectedOption) {
-              territories.forEach((territory, regionId) => {
-                if (selectedOption) return;
-                const spaces = territory.spaces ?? [];
-                const containsClick = spaces.some((space) => positionsEqual(space, pos));
-                if (!containsClick) return;
-
-                const hasRepresentative = spaces.some((space) =>
-                  options.some((opt) => positionsEqual(opt.representativePosition, space))
-                );
-                if (hasRepresentative) {
-                  selectedOption = options.find((opt) =>
-                    spaces.some((space) => positionsEqual(space, opt.representativePosition))
-                  );
-                } else {
-                  selectedOption = options.find((opt) => opt.regionId === regionId);
-                }
-              });
-            }
           }
+          return true;
         }
 
+        const [selectedOption] = matches;
         if (selectedOption) {
           const resolver = choiceResolverRef.current;
           if (resolver) {
@@ -358,40 +279,21 @@ export function useSandboxDecisionHandlers({
         return true;
       }
 
-      // RR-FIX-2026-01-12: Handle line_reward_option choice with segments (graphical selection)
-      if (
-        sandboxPendingChoice &&
-        sandboxPendingChoice.type === 'line_reward_option' &&
-        sandboxPendingChoice.segments &&
-        sandboxPendingChoice.segments.length > 0
-      ) {
-        const currentChoice = sandboxPendingChoice;
-        const segments = currentChoice.segments!;
-
-        // Find the segment containing the clicked position
-        const clickedSegment = segments.find((segment) =>
-          segment.positions.some((p) => positionsEqual(p, pos))
-        );
-
-        if (clickedSegment) {
-          const resolver = choiceResolverRef.current;
-          if (resolver) {
-            // When using segments, optionId is a move ID that maps to one of the canonical options
-            resolver({
-              choiceId: currentChoice.id,
-              playerNumber: currentChoice.playerNumber,
-              choiceType: currentChoice.type,
-              selectedOption: clickedSegment.optionId as
-                | 'option_1_collapse_all_and_eliminate'
-                | 'option_2_min_collapse_no_elimination',
-            } as PlayerChoiceResponseFor<PlayerChoice>);
-          }
+      if (sandboxPendingChoice?.type === 'line_reward_option') {
+        const resolver = choiceResolverRef.current;
+        if (!resolver) return true;
+        const selectedOption = lineRewardFromClick(sandboxPendingChoice, pos);
+        if (selectedOption) {
           choiceResolverRef.current = null;
-          scheduleFollowUp(currentChoice);
-          return true;
+          resolver({
+            choiceId: sandboxPendingChoice.id,
+            playerNumber: sandboxPendingChoice.playerNumber,
+            choiceType: sandboxPendingChoice.type,
+            selectedOption,
+          });
+          scheduleFollowUp(sandboxPendingChoice);
         }
-        // Click was not on a highlighted segment, let other handlers try
-        return false;
+        return true;
       }
 
       return false;

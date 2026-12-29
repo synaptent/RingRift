@@ -16,12 +16,13 @@
  * Rule Reference: Section 12 - Territory Processing
  *
  * Key Rules:
- * - RR-CANON-R120: Territory disconnection (capture may split markers into regions)
- * - RR-CANON-R121: Mini-region definition (region smaller than minimum threshold)
- * - RR-CANON-R122: Mini-region processing (player chooses to remove or keep)
- * - RR-CANON-R123: Self-elimination (player may choose to self-eliminate)
- * - RR-CANON-R124: Border markers used to identify region boundaries
- * - Process all disconnected regions before checking victory
+ * - RR-CANON-R140: Region discovery (a region may have any size)
+ * - RR-CANON-R141: Physical disconnection by territory, board edge and markers of one colour
+ * - RR-CANON-R142: Some player with rings on the board controls no stack in the region
+ * - RR-CANON-R143: The player must be able to pay, and in a standard game keep a stack
+ * - RR-CANON-R144: Claiming is optional; the player chooses the order
+ * - RR-CANON-R145: Region collapse and the mandatory payment
+ * - Territory victory is checked after the last claim
  *
  * **Self-Elimination Cost Rules (§12.2, RR-CANON-R022, RR-CANON-R145):**
  *
@@ -31,7 +32,7 @@
  * - **All controlled stacks are eligible, including height-1 standalone rings.**
  *   Per RR-CANON-R022 and RR-CANON-R145.
  *
- * FORCED ELIMINATION COST (RR-CANON-R070, RR-CANON-R100):
+ * FORCED ELIMINATION COST (RR-CANON-R100):
  * - Player must eliminate an **entire stack cap** from **any** controlled stack.
  * - **All controlled stacks are eligible, including height-1 standalone rings.**
  *
@@ -714,7 +715,8 @@ export function enumerateTerritoryEliminationMoves(
  *
  * Self-elimination prerequisite (FAQ Q23 / §12.2):
  * A disconnected region is processable for ctx.player iff that player
- * controls at least one ELIGIBLE stack/cap outside the region.
+ * controls at least one ELIGIBLE stack/cap outside the region. In a standard game a
+ * second stack must be left there after the payment (RR-CANON-R143).
  *
  * Eligibility per RR-CANON-R022/R145: ALL controlled stacks are eligible,
  * including height-1 standalone rings.
@@ -1118,7 +1120,7 @@ export function applyProcessTerritoryRegionDecision(
  * Both move types use the same ring elimination logic - the only difference
  * is semantic: `eliminate_rings_from_stack` is used during territory processing
  * as a player choice, while `forced_elimination` is used when a player has no
- * valid moves and must eliminate rings from a stack (RR-CANON-R070).
+ * valid moves and must eliminate rings from a stack (RR-CANON-R100).
  *
  * DELEGATES TO EliminationAggregate for canonical elimination semantics.
  */

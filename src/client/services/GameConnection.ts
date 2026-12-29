@@ -1,4 +1,5 @@
 import { io, Socket } from 'socket.io-client';
+import { GamePhaseSchema } from '../../shared/engine/contracts/schemas';
 import { bindSocketSession, ServerUnreachableError } from './socketSession';
 import { recheckStoredAccount, storedAccount, tokenAccount } from '../utils/tokenAccount';
 import { getSocketBaseUrl } from '../utils/socketBaseUrl';
@@ -37,9 +38,15 @@ import type { GameConnection, GameEventHandlers, ConnectionStatus } from '../dom
 interface BoardRoom {
   id: string;
   boardType: BoardType | undefined;
-  lobbySeats: number | undefined;
   startedSeats: number | undefined;
+  pendingWinner?: number | undefined;
   ended: boolean;
+  resultReceived: boolean;
+  finalBoardReceived: boolean;
+}
+
+function isRosterSeat(seat: number, seatCount: number): boolean {
+  return Number.isInteger(seat) && seat >= 1 && seat <= seatCount;
 }
 
 // Hydration defaults missing maps to empty ones. A partial frame must
@@ -50,9 +57,27 @@ function hasBoardSnapshot(
 ): boolean {
   const board = state?.board;
   if (!board || board.type !== state.boardType || !Array.isArray(state.players)) return false;
+  // Playback and turn counts need a move type and actor at every index.
+  // Filtering invalid rows would shift later replay positions. The extra
+  // history log can be incomplete after a restore.
+  if (!Array.isArray(state.moveHistory)) return false;
+  for (const move of state.moveHistory) {
+    if (
+      typeof move?.type !== 'string' ||
+      !move.type.trim() ||
+      !isRosterSeat(move.player, state.players.length)
+    )
+      return false;
+  }
+  if (state.history != null && !Array.isArray(state.history)) return false;
   // A well-formed board for a different geometry cannot replace this room's board.
   if (room?.boardType !== undefined && state.boardType !== room.boardType) return false;
   if (!hasBoardSeats(state, room?.startedSeats)) return false;
+  if (
+    state.winner !== undefined &&
+    (!isFinalBoard(state) || !isRosterSeat(state.winner, state.players.length))
+  )
+    return false;
   if (!Number.isInteger(board.size) || board.size !== BOARD_CONFIGS[board.type]?.size) return false;
   return [board.stacks, board.markers, board.collapsedSpaces].every(
     (map) => map !== null && typeof map === 'object' && !Array.isArray(map)
@@ -64,9 +89,10 @@ export function isFinalBoard(state: GameStateUpdateMessage['data']['gameState'])
 }
 
 function hasBoardSeats(
-  { players, gameStatus, maxPlayers }: GameStateUpdateMessage['data']['gameState'],
+  state: GameStateUpdateMessage['data']['gameState'],
   startedSeats?: number
 ): boolean {
+  const { players, gameStatus, maxPlayers } = state;
   // GameEngine numbers the roster from one, including eliminated seats.
   // Only a waiting room can still be short of players.
   if (players.length > 4) return false;
@@ -84,7 +110,15 @@ function hasBoardSeats(
   for (let seat = 1; seat <= players.length; seat++) {
     if (!seats.has(seat)) return false;
   }
-  return true;
+  // Only a live board needs a turn. Accepting an unusable one here would
+  // cancel the reconnect deadline and leave the room with no one able to act.
+  if (gameStatus === 'waiting' || isFinalBoard(state)) return true;
+  return (
+    (gameStatus === 'active' || gameStatus === 'paused') &&
+    seats.has(state.currentPlayer) &&
+    state.currentPhase !== 'game_over' &&
+    GamePhaseSchema.enum.includes(state.currentPhase)
+  );
 }
 
 const endingReasons = new Set<GameOverMessage['data']['gameResult']['reason']>([
@@ -106,10 +140,19 @@ function hasGameEnding(data: GameOverMessage['data'], room: BoardRoom | null): b
   if (gameState !== undefined) {
     if (!hasBoardSnapshot(gameState, room)) return false;
     if (!isFinalBoard(gameState)) return false;
+    // Compare only values sent together. A later result may correct a
+    // previous board, and older snapshots can omit the winner entirely.
+    if (gameState.winner !== undefined && gameState.winner !== gameResult.winner) return false;
   }
   const { winner } = gameResult;
-  const seatCount = gameState?.players.length ?? room?.startedSeats ?? room?.lobbySeats ?? 4;
-  return winner === undefined || (Number.isInteger(winner) && winner >= 1 && winner <= seatCount);
+  // TurnEngineAdapter can label a stalemate tiebreak as a draw. Only
+  // accept its winning seat when the same final board confirms it.
+  if (gameResult.reason === 'draw' && winner !== undefined && gameState?.winner !== winner)
+    return false;
+  // A reconnect can miss the lobby filling and the entire game. Only a
+  // started roster can bound the winner more tightly than the game limit.
+  const seatCount = gameState?.players.length ?? room?.startedSeats ?? 4;
+  return winner === undefined || isRosterSeat(winner, seatCount);
 }
 
 // On wake, Socket.IO can detect a ping timeout inside emit() while
@@ -150,6 +193,14 @@ export class SocketGameConnection implements GameConnection {
 
   get gameId(): string | null {
     return this._gameId;
+  }
+
+  get canRetryResult(): boolean {
+    return (
+      this.status === 'connected' &&
+      this.boardRoom?.ended === true &&
+      (!this.boardRoom.resultReceived || !this.boardRoom.finalBoardReceived)
+    );
   }
 
   get status(): ConnectionStatus {
@@ -205,8 +256,13 @@ export class SocketGameConnection implements GameConnection {
       );
     }
     if (this.viewerId !== null && !this.keepViewer(viewerId)) return;
-    // If already connected to this game, do nothing.
-    if (this._gameId === targetGameId && this.socket && this.status !== 'disconnected') {
+    // A new join can fill in either half of a finished room's ending.
+    if (
+      this._gameId === targetGameId &&
+      this.socket &&
+      this.status !== 'disconnected' &&
+      !this.canRetryResult
+    ) {
       return;
     }
 
@@ -232,7 +288,11 @@ export class SocketGameConnection implements GameConnection {
     this.socket = socket;
     this.viewerId = viewerId;
 
+    // Socket.IO may flush a buffered board before connect. Only a board
+    // or ending received after this join can confirm this request.
+    let joinPending = false;
     const emitJoinGame = () => {
+      joinPending = true;
       const payload: JoinGamePayload = { gameId: targetGameId };
       socket.emit('join_game', payload);
     };
@@ -292,7 +352,10 @@ export class SocketGameConnection implements GameConnection {
       emitJoinGame();
     });
 
+    // A buffered update cannot reopen a retained board or end its retry
+    // wait before we have asked to rejoin on this transport.
     const matchesRoom = (data: GameStateUpdateMessage['data'] | GameOverMessage['data']) =>
+      (!needsSnapshot || joinPending) &&
       data?.gameId === targetGameId &&
       (data.gameState?.id === undefined || data.gameState.id === targetGameId);
 
@@ -302,15 +365,22 @@ export class SocketGameConnection implements GameConnection {
       if (!hasBoardSnapshot(gameState, this.boardRoom)) return;
       const ended = isFinalBoard(gameState);
       if (!ended && this.boardRoom?.ended) return;
+      // A result can arrive before the first full roster. Don't lock the
+      // room to a smaller board that omits its winner. A new game_over
+      // can still correct the result, with or without a board.
+      const winner = this.boardRoom?.pendingWinner;
+      if (winner !== undefined && !isRosterSeat(winner, gameState.players.length)) return;
       cancelWait();
+      joinPending = false;
       needsSnapshot = false;
       const waiting = gameState.gameStatus === 'waiting';
       this.boardRoom = {
         id: targetGameId,
         boardType: gameState.boardType,
-        lobbySeats: waiting ? gameState.players.length : undefined,
         startedSeats: waiting ? undefined : gameState.players.length,
         ended,
+        resultReceived: this.boardRoom?.resultReceived ?? false,
+        finalBoardReceived: ended,
       };
       this.handlers.onGameState(payload);
       this.setStatus('connected');
@@ -319,12 +389,16 @@ export class SocketGameConnection implements GameConnection {
     on('game_over', (payload: GameOverMessage) => {
       if (!matchesRoom(payload?.data)) return;
       if (!hasGameEnding(payload.data, this.boardRoom)) return;
+      joinPending = false;
       this.boardRoom = {
         id: targetGameId,
         boardType: payload.data.gameState?.boardType ?? this.boardRoom?.boardType,
-        lobbySeats: this.boardRoom?.lobbySeats,
         startedSeats: payload.data.gameState?.players.length ?? this.boardRoom?.startedSeats,
+        pendingWinner: payload.data.gameResult.winner,
         ended: true,
+        resultReceived: true,
+        // A repeated result can omit a board we already received.
+        finalBoardReceived: !!payload.data.gameState || !!this.boardRoom?.finalBoardReceived,
       };
       if (needsSnapshot) {
         cancelWait();
@@ -409,9 +483,20 @@ export class SocketGameConnection implements GameConnection {
     });
 
     on('error', (payload: WebSocketErrorPayload) => {
-      if (needsSnapshot && payload?.event === 'join_game') {
-        cancelWait();
-        this.setStatus('disconnected');
+      if (payload?.event === 'join_game') {
+        const missing = payload.code === 'GAME_NOT_FOUND';
+        const refused = missing || payload.code === 'ACCESS_DENIED';
+        // A late refusal must not contradict a confirmed join. A new
+        // refusal must retire even a board delivered before the request.
+        if (refused && !joinPending && this.boardRoom && this.status === 'connected') return;
+        if (missing && (joinPending || needsSnapshot)) {
+          // Keep a started board for review and Retry. Queued events on the
+          // rejected socket must not unlock moves or rematches on that board.
+          this.releaseSocket();
+        } else if (needsSnapshot || (joinPending && this.boardRoom)) {
+          cancelWait();
+          this.setStatus('disconnected');
+        }
       }
       this.handlers.onError(payload);
     });
@@ -422,6 +507,7 @@ export class SocketGameConnection implements GameConnection {
       // has already retired this listener and must not disconnect recursively.
       if (!retired && !this.keepViewer(storedAccount())) return;
       cancelWait();
+      joinPending = false;
       needsSnapshot = this.boardRoom?.id === targetGameId;
       this.handlers.onDisconnect(reason);
       this.setStatus(socket.active ? 'reconnecting' : 'disconnected');

@@ -33,7 +33,10 @@ Two orthogonal controls define how it behaves:
              - games_with_structural_issues == 0
              - games_with_non_canonical_history == 0
              - games_with_semantic_divergence == 0
+             - games_with_end_of_game_only_divergence == 0
+             - games_with_anm_warning_only == 0
              - total_games_checked > 0
+             - every explicitly selected game ID was checked
        * The CLI exit status is non-zero when the canonical parity gate fails.
 
    - ``legacy``:
@@ -94,6 +97,7 @@ from app.models import BoardType, GameState
 from app.rules import global_actions as ga
 from app.rules.history_validation import validate_canonical_history_for_game
 from app.rules.serialization import serialize_game_state
+from scripts.check_canonical_phase_history import replay_database_kind
 
 
 def _load_create_initial_state():
@@ -171,6 +175,18 @@ def _canonicalize_status(status: str | None) -> str:
     return s
 
 
+def _nonempty(value: str) -> str:
+    if not value:
+        raise argparse.ArgumentTypeError("expected a nonempty value")
+    return value
+
+
+def _input_file(value: str) -> str:
+    if not Path(_nonempty(value)).is_file():
+        raise argparse.ArgumentTypeError(f"expected an existing file: {value}")
+    return value
+
+
 def find_dbs(explicit_db: str | None = None) -> list[Path]:
     """Find GameReplayDB files to inspect."""
     root = REPO_ROOT
@@ -214,14 +230,15 @@ def _load_game_id_filter(
     include_game_ids: list[str] | None,
     include_game_ids_file: str | None,
 ) -> set[str]:
-    """Return a set of game_ids to include (empty set means include all)."""
-    game_ids: set[str] = set()
-    for raw in include_game_ids or []:
-        token = str(raw or "").strip()
-        if token:
-            game_ids.add(token)
+    """Only an omitted selection may expand to all games."""
+    def exact_id(value: object) -> str:
+        if not isinstance(value, str) or not value or value != value.strip():
+            raise ValueError("Game IDs must be nonempty strings without surrounding whitespace")
+        return value
 
-    if include_game_ids_file:
+    game_ids = {exact_id(raw) for raw in include_game_ids or []}
+
+    if include_game_ids_file is not None:
         path = Path(include_game_ids_file).expanduser().resolve()
         if not path.exists():
             raise ValueError(f"--include-game-ids-file not found: {path}")
@@ -236,10 +253,7 @@ def _load_game_id_filter(
                 raise ValueError(
                     f"--include-game-ids-file JSON must be a list of game_ids or {{'game_ids': [...]}}: {path}"
                 )
-            for value in values:
-                token = str(value or "").strip()
-                if token:
-                    game_ids.add(token)
+            game_ids.update(exact_id(value) for value in values)
         else:
             for line in text.splitlines():
                 token = line.strip()
@@ -247,10 +261,23 @@ def _load_game_id_filter(
                     continue
                 game_ids.add(token)
 
+    if not game_ids and (include_game_ids or include_game_ids_file is not None):
+        raise ValueError("The game ID filter selected no IDs")
     return game_ids
 
 
-def import_json_to_temp_db(json_path: str) -> tuple[Path, str]:
+def _remove_json_import(directory: Path) -> None:
+    import shutil
+
+    try:
+        shutil.rmtree(directory)
+    except OSError as exc:
+        print(f"[json] Could not remove temporary import {directory}: {exc}", file=sys.stderr)
+
+
+def import_json_to_temp_db(
+    json_path: str, *, cleanup: contextlib.ExitStack | None = None
+) -> tuple[Path, str]:
     """Import a JSON scenario/fixture file into a temporary GameReplayDB.
 
     Supports three formats:
@@ -258,13 +285,26 @@ def import_json_to_temp_db(json_path: str) -> tuple[Path, str]:
       2. ringrift_sandbox_fixture_v1: { kind, boardType, state, moveHistory }
       3. GameRecord (golden games): { id, boardType, numPlayers, players, moves }
 
-    Returns (temp_db_path, game_id).
+    Returns (temp_db_path, game_id). Direct callers own a successful import
+    unless they provide an exit stack to remove it at the end of their run.
     """
-    import sqlite3
-    from datetime import datetime
-
     with open(json_path) as f:
         data = json.load(f)
+
+    with contextlib.ExitStack() as on_error:
+        directory = Path(tempfile.mkdtemp(prefix="parity_json_"))
+        on_error.callback(_remove_json_import, directory)
+        path = directory / "imported.db"
+        with contextlib.closing(sqlite3.connect(str(path))) as conn:
+            game_id = _write_json_game(conn, data, json_path)
+        if cleanup is not None:
+            cleanup.callback(_remove_json_import, directory)
+        on_error.pop_all()
+        return path, game_id
+
+
+def _write_json_game(conn: sqlite3.Connection, data: dict, json_path: str) -> str:
+    from datetime import datetime
 
     # Detect format and extract fields
     players: list = []  # For GameRecord format
@@ -299,10 +339,6 @@ def import_json_to_temp_db(json_path: str) -> tuple[Path, str]:
     else:
         raise ValueError(f"Unrecognized JSON format in {json_path}")
 
-    # Create temporary DB
-    temp_dir = tempfile.mkdtemp(prefix="parity_json_")
-    temp_db_path = Path(temp_dir) / "imported.db"
-    conn = sqlite3.connect(str(temp_db_path))
     cur = conn.cursor()
 
     # Create full schema (version 6) to match GameReplayDB and TS replay expectations
@@ -476,9 +512,7 @@ def import_json_to_temp_db(json_path: str) -> tuple[Path, str]:
         )
 
     conn.commit()
-    conn.close()
-
-    return temp_db_path, game_id
+    return game_id
 
 
 def summarize_python_state(db: GameReplayDB, game_id: str, move_index: int) -> StateSummary:
@@ -1350,8 +1384,8 @@ def trace_game(
     view: str = "post_move",
     *,
     enforce_canonical_history: bool = True,
-) -> None:
-    """Emit a per-step TS vs Python trace for a single game.
+) -> bool:
+    """Return whether the trace ran, even if it found disagreements.
 
     This is a focused debugging helper: it prints one line per TS step k,
     including the corresponding Python state (when available) and basic
@@ -1361,19 +1395,39 @@ def trace_game(
     db = GameReplayDB(str(db_path), enforce_canonical_history=enforce_canonical_history)
     meta = db.get_game_metadata(game_id)
     if not meta:
-        print(f"[trace] game {game_id} not found in {db_path}")
-        return
+        print(f"[trace] game {game_id} not found in {db_path}", file=sys.stderr)
+        return False
 
-    structure, structure_reason = classify_game_structure(db, game_id)
-    total_moves_py = int(meta.get("total_moves", 0))
+    # Only a diagnostic trace may stop at the opening. Move index 0 is the
+    # first action. Index -1 validates the stored board without inventing one.
+    opening_only = enforce_canonical_history and meta.get("total_moves") == 0
+    try:
+        total_moves_py = int(meta.get("total_moves", 0))
+        if opening_only:
+            if db._get_game_move_count(game_id):
+                raise ValueError("move rows contradict the empty recording")
+            py_initial = summarize_python_state(db, game_id, -1)
+            structure, structure_reason = "opening_only", None
+        else:
+            structure, structure_reason = classify_game_structure(db, game_id)
+            py_initial = summarize_python_initial_state(db, game_id)
+    except (ValueError, TypeError, RuntimeError, sqlite3.Error) as exc:
+        print(f"[trace] Python opening failed for db={db_path} game={game_id}: {exc}", file=sys.stderr)
+        return False
 
     try:
         total_moves_ts, ts_summaries, _ = run_ts_replay(
             db_path, game_id, view_mode=view, strict=enforce_canonical_history
         )
     except Exception as exc:
-        print("[trace] TS replay failed " f"for db={db_path} game={game_id}: {exc}")
-        return
+        print(f"[trace] TS replay failed for db={db_path} game={game_id}: {exc}", file=sys.stderr)
+        return False
+    if not ts_summaries:
+        print(f"[trace] TS replay returned no states for db={db_path} game={game_id}", file=sys.stderr)
+        return False
+    if opening_only and (total_moves_ts != 0 or set(ts_summaries) != {0}):
+        print(f"[trace] Expected only the TS opening for db={db_path} game={game_id}", file=sys.stderr)
+        return False
 
     print(
         "TRACE-HEADER "
@@ -1386,7 +1440,6 @@ def trace_game(
     )
 
     # Initial state (TS k=0 vs Python initial_state)
-    py_initial = summarize_python_initial_state(db, game_id)
     ts_initial = ts_summaries.get(0)
     init_dims: list[str] = []
     if ts_initial is None:
@@ -1422,6 +1475,9 @@ def trace_game(
         f"dims={','.join(init_dims)}"
     )
 
+    if opening_only:
+        return True
+
     # Per-move states: TS k ↔ Python get_state_at_move(k-1)
     move_records = db.get_move_records(game_id)
     limit_k = total_moves_ts
@@ -1436,8 +1492,8 @@ def trace_game(
             strict=enforce_canonical_history,
         )
     except Exception as exc:
-        print("[trace] Python replay failed " f"for db={db_path} game={game_id}: {exc}")
-        return
+        print(f"[trace] Python replay failed for db={db_path} game={game_id}: {exc}", file=sys.stderr)
+        return False
 
     for ts_k in range(1, limit_k + 1):
         py_index = ts_k - 1
@@ -1508,19 +1564,25 @@ def trace_game(
             f"dims={','.join(dims)}"
         )
         print(line)
+    return True
 
 
 def main() -> None:
+    with contextlib.ExitStack() as cleanup:
+        _main(cleanup)
+
+
+def _main(cleanup: contextlib.ExitStack) -> None:
     parser = argparse.ArgumentParser(description="Check TS vs Python replay parity for all self-play GameReplayDBs.")
     parser.add_argument(
         "--db",
-        type=str,
+        type=_input_file,
         default=None,
-        help="Optional path to a single games.db to inspect. " "When omitted, scans all known self-play locations.",
+        help="Check an existing replay database. Omit both --db and --json to scan known self-play locations.",
     )
     parser.add_argument(
         "--json",
-        type=str,
+        type=_input_file,
         default=None,
         help=(
             "Path to a JSON scenario/fixture file to check. "
@@ -1540,7 +1602,7 @@ def main() -> None:
         action="append",
         default=[],
         help=(
-            "Only check these game_id values (repeatable). "
+            "Only check these exact game_id values (repeatable, no surrounding whitespace). "
             "Use --include-game-ids-file when passing many IDs."
         ),
     )
@@ -1550,7 +1612,9 @@ def main() -> None:
         default=None,
         help=(
             "Path to a newline-delimited list of game_ids (or a JSON list / {'game_ids': [...]}). "
-            "When set, only those games are checked."
+            "JSON IDs must be nonempty strings without surrounding whitespace. "
+            "An explicit selection must be nonempty. Canonical mode requires every selected ID, "
+            "even with --limit-games-per-db."
         ),
     )
     parser.add_argument(
@@ -1583,11 +1647,11 @@ def main() -> None:
     )
     parser.add_argument(
         "--trace-game",
-        type=str,
+        type=_nonempty,
         default=None,
         help=(
             "If set, emit a per-step TS vs Python trace for a single game_id and exit. "
-            "Respects --db when provided; otherwise searches all known DB locations."
+            "Exits nonzero if the game is missing or replay fails. Differences are diagnostic."
         ),
     )
     parser.add_argument(
@@ -1678,14 +1742,42 @@ def main() -> None:
         other_inputs.append(Path(args.include_game_ids_file).expanduser())
     check_summary_path(parser, args.summary_json, db_paths, other_inputs)
 
+    # Validate before importing a temporary replay or announcing a scan.
+    # A focused trace has its own game ID and never uses the sweep filter.
+    include_game_ids: set[str] = set()
+    if not args.trace_game:
+        try:
+            include_game_ids = _load_game_id_filter(
+                include_game_ids=args.include_game_id,
+                include_game_ids_file=args.include_game_ids_file,
+            )
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"[parity-filter] {exc}", file=sys.stderr)
+            sys.exit(2)
+
+    # Protect every candidate from summary writes above. Only then narrow the
+    # list, before GameReplayDB can initialize a schema in an unrelated file.
+    if not args.json:
+        replays = []
+        for path in db_paths:
+            try:
+                kind = replay_database_kind(path, for_migration=True)
+            except sqlite3.Error as exc:
+                parser.error(f"cannot read replay database {path}: {exc}")
+            if kind == "replay":
+                replays.append(path)
+            elif args.db or kind == "incomplete":
+                parser.error(f"not a recognized replay database: {path}")
+            else:
+                print(f"[parity] skipping unrelated database: {path}", file=sys.stderr)
+        db_paths = replays
+
     # Handle JSON input mode: import to temp DB and check single game
     temp_db_path: Path | None = None
     json_game_id: str | None = None
     if args.json:
-        import shutil
-
         try:
-            temp_db_path, json_game_id = import_json_to_temp_db(args.json)
+            temp_db_path, json_game_id = import_json_to_temp_db(args.json, cleanup=cleanup)
             print(f"[json] Imported {args.json} -> temp DB at {temp_db_path}, game_id={json_game_id}")
         except Exception as e:
             print(f"[json] Failed to import {args.json}: {e}")
@@ -1736,33 +1828,27 @@ def main() -> None:
     if args.trace_game:
         for db_path in db_paths:
             db = GameReplayDB(str(db_path), enforce_canonical_history=enforce_canonical_history)
+            if temp_db_path is not None:
+                cleanup.callback(db.close)
             try:
                 meta = db.get_game_metadata(args.trace_game)
             except (sqlite3.Error, KeyError, ValueError):
                 meta = None
             if meta:
                 max_k = args.trace_max_k if args.trace_max_k and args.trace_max_k > 0 else None
-                trace_game(
+                traced = trace_game(
                     db_path,
                     args.trace_game,
                     max_k=max_k,
                     view=args.view,
                     enforce_canonical_history=enforce_canonical_history,
                 )
+                if not traced:
+                    sys.exit(1)
                 return
 
-        print(f"[trace] game {args.trace_game} not found in any GameReplayDB " f"(searched {len(db_paths)} databases)")
-        return
-
-    include_game_ids: set[str] = set()
-    try:
-        include_game_ids = _load_game_id_filter(
-            include_game_ids=list(args.include_game_id or []),
-            include_game_ids_file=args.include_game_ids_file,
-        )
-    except Exception as exc:
-        print(f"[parity-filter] {exc}", file=sys.stderr)
-        sys.exit(2)
+        print(f"[trace] game {args.trace_game} not found (searched {len(db_paths)} databases)", file=sys.stderr)
+        sys.exit(1)
 
     filtered_found_game_ids: set[str] = set()
 
@@ -1790,18 +1876,11 @@ def main() -> None:
 
     for db_path in db_paths:
         db = GameReplayDB(str(db_path), enforce_canonical_history=enforce_canonical_history)
-        games = db.query_games(limit=100000)
-        if not games:
-            continue
-        if include_game_ids:
-            games = [g for g in games if g.get("game_id") in include_game_ids]
-            if not games:
-                continue
-        if args.limit_games_per_db and args.limit_games_per_db > 0:
-            games = games[: args.limit_games_per_db]
-
-        for game_meta in games:
-            game_id = game_meta["game_id"]
+        if temp_db_path is not None:
+            cleanup.callback(db.close)
+        for game_id in db.query_replay_ids(
+            selected=include_game_ids or None, limit=args.limit_games_per_db
+        ):
             if include_game_ids:
                 filtered_found_game_ids.add(str(game_id))
             total_games += 1
@@ -1962,10 +2041,12 @@ def main() -> None:
     #   - no semantic divergences
     #   - at least one game checked
     is_canonical_mode = mode == "canonical"
+    missing = sorted(include_game_ids.difference(filtered_found_game_ids))
     passed_canonical_parity_gate = False
     if is_canonical_mode:
         passed_canonical_parity_gate = (
             total_games > 0
+            and not missing
             and total_structural_issues == 0
             and games_with_non_canonical_history == 0
             and total_semantic_divergent == 0
@@ -1993,7 +2074,6 @@ def main() -> None:
         "passed_canonical_parity_gate": bool(passed_canonical_parity_gate),
     }
     if include_game_ids:
-        missing = sorted(include_game_ids.difference(filtered_found_game_ids))
         summary.update(
             {
                 "filtered_game_ids_count": len(include_game_ids),
@@ -2030,12 +2110,6 @@ def main() -> None:
             source="check_ts_python_replay_parity",
         )
 
-    # Cleanup temp DB if we created one
-    if temp_db_path is not None:
-        import shutil
-
-        shutil.rmtree(temp_db_path.parent, ignore_errors=True)
-
     # Exit semantics:
     #
     #   - In canonical mode we ALWAYS treat this as a parity gate:
@@ -2055,6 +2129,7 @@ def main() -> None:
                     f"games_with_semantic_divergence={total_semantic_divergent}, "
                     f"games_with_structural_issues={total_structural_issues}, "
                     f"games_with_non_canonical_history={games_with_non_canonical_history}, "
+                    f"filtered_game_ids_missing={len(missing)}, "
                     f"total_games_checked={total_games}"
                 ),
                 file=sys.stderr,

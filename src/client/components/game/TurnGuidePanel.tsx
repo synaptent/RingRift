@@ -109,7 +109,9 @@ export function TurnGuidePanel({
               onClick={onHelp}
               data-testid="turn-guide-help"
             >
-              How this works
+              {guide.topic === 'chain_capture' || guide.topic === 'forced_elimination'
+                ? 'Why is this forced?'
+                : 'How this works'}
             </Button>
           )}
         </div>

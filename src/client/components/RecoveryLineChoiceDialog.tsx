@@ -1,4 +1,3 @@
-import React, { useRef } from 'react';
 import { formatPosition } from '../../shared/engine/notation';
 import {
   positionsEqual,
@@ -7,6 +6,7 @@ import {
   type Move,
   type BoardType,
 } from '../../shared/types/game';
+import { preventRepeatedChoice, useMoveChoiceControls } from '../hooks/useChoiceRevision';
 import { Dialog } from './ui/Dialog';
 import { Button } from './ui/Button';
 import { SpacesPicture, eachSpaceOnce } from './SpacesPicture';
@@ -22,13 +22,13 @@ export function RecoveryLineChoiceDialog({
   choices,
   onChoose,
 }: RecoveryLineChoiceDialogProps) {
-  const firstRef = useRef<HTMLButtonElement | null>(null);
+  const { revision, firstRef } = useMoveChoiceControls(choices);
   if (!choices?.length) return null;
   const coord = (pos: Position) => formatPosition(pos, { boardType, squareRankFromBottom: true });
   const ordered = [...choices].sort(
     (a, b) => Number(b.recoveryOption === 2) - Number(a.recoveryOption === 2)
   );
-  const { from, to } = ordered[0];
+  const { from, to, recoveryMode } = ordered[0];
   // A paid choice names its line only when the slide completes several (R112).
   const severalLines = ordered.some((c) => c.recoveryOption === 1 && c.collapsePositions?.length);
   const all = eachSpaceOnce(ordered.map((c) => c.collapsePositions));
@@ -40,6 +40,7 @@ export function RecoveryLineChoiceDialog({
       labelledBy="recovery-choice-title"
       describedBy="recovery-choice-description"
       initialFocusRef={firstRef}
+      onKeyDown={preventRepeatedChoice}
       className="mx-4 max-h-[calc(100dvh-2rem)] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl bg-raised p-6 text-ink"
       overlayTestId="recovery-choice-overlay"
     >
@@ -48,7 +49,10 @@ export function RecoveryLineChoiceDialog({
           How do you want to pay?
         </h2>
         <p id="recovery-choice-description" className="text-soft">
-          {from ? `You are sliding your marker from ${coord(from)} to ${coord(to)}. ` : ''}
+          {from &&
+            (recoveryMode === 'stack_strike'
+              ? `Sacrifice your marker on ${coord(from)} to remove the top ring at ${coord(to)}. `
+              : `You are sliding your marker from ${coord(from)} to ${coord(to)}. `)}
           {severalLines ? 'This slide makes more than one line. Pick one to claim. ' : ''}
           {ordered[0].recoveryOption === 2
             ? severalLines
@@ -58,7 +62,7 @@ export function RecoveryLineChoiceDialog({
           If this also seals off an area, claiming it costs a buried ring from outside it.
         </p>
       </div>
-      <div className="grid gap-3">
+      <div key={revision} className="grid gap-3">
         {ordered.map((choice, index) => {
           const free = choice.recoveryOption === 2;
           const stack = choice.extractionStacks?.[0];
@@ -101,7 +105,12 @@ export function RecoveryLineChoiceDialog({
           );
         })}
       </div>
-      <Button type="button" variant="secondary" onClick={() => onChoose(null)}>
+      <Button
+        key={'back-' + revision}
+        type="button"
+        variant="secondary"
+        onClick={() => onChoose(null)}
+      >
         Back to the board
       </Button>
     </Dialog>

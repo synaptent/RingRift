@@ -16,22 +16,28 @@ This package is the stable public import surface for the Python game engine mirr
 
 ```python
 from app.game_engine import GameEngine
+from app.models import GameStatus
+from app.training.initial_state import create_initial_state
 
-# Create engine instance
-engine = GameEngine(board_type="hex8", num_players=2)
+state = create_initial_state(num_players=2, rules="standard")
 
-# Initialize game state
-state = engine.create_initial_state()
+# Real moves of a player. Empty when the host has to record a no-action move.
+moves = GameEngine.get_valid_moves(state, state.current_player)
 
-# Get valid moves
-moves = engine.get_valid_moves(state)
+# Apply a move, or the record that the phase requires
+if moves:
+    state = GameEngine.apply_move(state, moves[0])
+else:
+    requirement = GameEngine.get_phase_requirement(state, state.current_player)
+    move = GameEngine.synthesize_bookkeeping_move(requirement, state)
+    state = GameEngine.apply_move(state, move)
 
-# Apply a move
-new_state = engine.apply_move(state, move)
-
-# Check game over
-is_over, winner = engine.is_game_over(state)
+# The end of the game
+finished = state.game_status == GameStatus.COMPLETED
+winner = state.winner
 ```
+
+All methods are static; there is no engine object to create.
 
 ### PhaseRequirement
 

@@ -5,6 +5,9 @@ This is a lightweight operational check. It reports parity-status distribution,
 quarantined/excluded games, and whether each game can replay its first N moves
 through the current canonical Python engine. The optional --fix mode only marks
 games that pass this prefix replay and canonical phase-history check.
+Unreadable recordings or exclusion metadata count as failures outside quarantine.
+They do not stop the remaining checks or qualify for --fix.
+An input that cannot be opened or recognized fails the report before any fixes.
 """
 
 from __future__ import annotations
@@ -12,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import sqlite3
+import zlib
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,7 +25,7 @@ from app.db import GameReplayDB
 from app.db.replay_serialization import UnreadableMovesError
 from app.game_engine import GameEngine
 from app.rules.history_validation import validate_canonical_history_for_game
-
+from scripts.check_canonical_phase_history import _has_replay_schema
 
 QUARANTINE_PARITY_STATUSES = {
     "failed",
@@ -32,14 +36,16 @@ QUARANTINE_PARITY_STATUSES = {
 }
 
 
-def _parse_metadata(raw: Any) -> dict[str, Any]:
-    if not raw:
+def _parse_metadata(raw: bytes | None) -> dict[str, Any] | None:
+    # A missing legacy column or SQL NULL means no metadata was recorded.
+    # A damaged value could hide an exclusion. Keep that game out of --fix.
+    if raw is None:
         return {}
     try:
-        parsed = json.loads(raw) if isinstance(raw, str) else raw
-    except (json.JSONDecodeError, TypeError, ValueError):
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
+        parsed = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
 
 
 def _truthy(value: Any) -> bool:
@@ -57,24 +63,35 @@ def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
 
 
 def _fetch_game_rows(db_path: str) -> tuple[list[dict[str, Any]], set[str]]:
-    conn = sqlite3.connect(db_path)
+    path = Path(db_path)
+    # Recognize the input before GameReplayDB can create or migrate a schema.
+    if not path.is_file() or not _has_replay_schema(path):
+        raise sqlite3.DatabaseError("Expected an existing replay database")
+    conn = sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     try:
         columns = _table_columns(conn, "games")
-        rows = conn.execute("SELECT * FROM games ORDER BY created_at ASC").fetchall()
+        # Read payloads only inside the per-game checks. A legacy inline moves
+        # column can contain invalid text even when normalized rows exist.
+        fields = ("game_id", "parity_status", "source", "excluded_from_training")
+        projection = ", ".join(name for name in fields if name in columns)
+        if "metadata_json" in columns:
+            # Defer text decoding until each game can fail independently.
+            projection += ", CAST(metadata_json AS BLOB) AS metadata_json"
+        rows = conn.execute(f"SELECT {projection} FROM games ORDER BY created_at ASC").fetchall()
         return [dict(row) for row in rows], columns
     finally:
         conn.close()
 
 
 def _is_quarantined(row: dict[str, Any], metadata: dict[str, Any]) -> bool:
-    source = str(row.get("source") or metadata.get("source") or "").lower()
-    parity_status = str(row.get("parity_status") or metadata.get("parity_status") or "pending").lower()
-    return (
-        "quarantine" in source
-        or parity_status in QUARANTINE_PARITY_STATUSES
-        or _truthy(row.get("excluded_from_training", 0))
-        or _truthy(metadata.get("excluded_from_training", False))
+    # Column defaults such as "pending" and "unknown" can mask older
+    # exclusion marks. Honor a veto in either location before offering a fix.
+    return any(
+        "quarantine" in str(record.get("source") or "").lower()
+        or str(record.get("parity_status") or "").lower() in QUARANTINE_PARITY_STATUSES
+        or _truthy(record.get("excluded_from_training"))
+        for record in (row, metadata)
     )
 
 
@@ -84,7 +101,12 @@ def _validate_game_prefix(
     *,
     replay_moves: int,
 ) -> tuple[bool, str | None]:
-    history_report = validate_canonical_history_for_game(db, game_id)
+    # get_move_records decodes stored JSON during the history check, before
+    # the typed prefix read. Report the error without echoing the payload.
+    try:
+        history_report = validate_canonical_history_for_game(db, game_id)
+    except (ValueError, TypeError, RecursionError, OverflowError, sqlite3.Error) as exc:
+        return False, f"unreadable_moves: history ({type(exc).__name__})"
     if not history_report.is_canonical:
         first_issue = history_report.issues[0] if history_report.issues else None
         if first_issue is not None:
@@ -98,10 +120,15 @@ def _validate_game_prefix(
         moves = db.get_moves(game_id, start=0, end=replay_moves)
     except UnreadableMovesError as exc:
         return False, f"unreadable_moves: {exc}"
+    except (ValueError, TypeError, RecursionError, sqlite3.Error) as exc:
+        return False, f"unreadable_moves: prefix ({type(exc).__name__})"
     if not moves:
         return False, "no_moves"
 
-    state = db.get_initial_state(game_id)
+    try:
+        state = db.get_initial_state(game_id)
+    except (ValueError, TypeError, RecursionError, OSError, EOFError, zlib.error, sqlite3.Error) as exc:
+        return False, f"unreadable_initial_state: {type(exc).__name__}"
     if state is None:
         return False, "missing_initial_state"
 
@@ -122,8 +149,9 @@ def validate_training_db(
     fix_status: str = "canonical_history_ok",
     max_failures: int = 50,
 ) -> dict[str, Any]:
-    rows, columns = _fetch_game_rows(db_path)
+    rows: list[dict[str, Any]] = []
     try:
+        rows, columns = _fetch_game_rows(db_path)
         db = GameReplayDB(db_path)
     except Exception as exc:
         return {
@@ -158,33 +186,37 @@ def validate_training_db(
     fixed_count = 0
     fixed_ids: list[str] = []
 
-    for row in rows:
-        game_id = str(row.get("game_id") or "")
-        metadata = _parse_metadata(row.get("metadata_json"))
-        parity_status = str(row.get("parity_status") or metadata.get("parity_status") or "pending")
-        parity_counts[parity_status] += 1
+    with db:
+        for row in rows:
+            game_id = str(row.get("game_id") or "")
+            metadata = _parse_metadata(row.get("metadata_json"))
+            parity_status = str(row.get("parity_status") or (metadata or {}).get("parity_status") or "pending")
+            parity_counts[parity_status] += 1
 
-        if _is_quarantined(row, metadata):
-            quarantine_count += 1
-            continue
+            if _is_quarantined(row, metadata or {}):
+                quarantine_count += 1
+                continue
 
-        ok, reason = _validate_game_prefix(db, game_id, replay_moves=replay_moves)
-        if ok:
-            pass_count += 1
-            if fix and "parity_status" in columns and parity_status != "passed":
-                fixed_ids.append(game_id)
-        else:
-            fail_count += 1
-            failure_key = reason.split(":", 1)[0] if reason else "unknown"
-            failure_reasons[failure_key] += 1
-            if len(failures) < max_failures:
-                failures.append(
-                    {
-                        "game_id": game_id,
-                        "parity_status": parity_status,
-                        "reason": reason or "unknown",
-                    }
-                )
+            if metadata is None:
+                ok, reason = False, "unreadable_metadata"
+            else:
+                ok, reason = _validate_game_prefix(db, game_id, replay_moves=replay_moves)
+            if ok:
+                pass_count += 1
+                if fix and "parity_status" in columns and parity_status != "passed":
+                    fixed_ids.append(game_id)
+            else:
+                fail_count += 1
+                failure_key = reason.split(":", 1)[0] if reason else "unknown"
+                failure_reasons[failure_key] += 1
+                if len(failures) < max_failures:
+                    failures.append(
+                        {
+                            "game_id": game_id,
+                            "parity_status": parity_status,
+                            "reason": reason or "unknown",
+                        }
+                    )
 
     if fix and fixed_ids:
         now = datetime.now(timezone.utc).isoformat()
@@ -244,9 +276,6 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     if args.replay_moves < 1:
         raise ValueError("--replay-moves must be >= 1")
-    if not Path(args.db_path).exists():
-        raise FileNotFoundError(args.db_path)
-
     report = validate_training_db(
         args.db_path,
         replay_moves=args.replay_moves,

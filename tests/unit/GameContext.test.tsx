@@ -25,8 +25,16 @@ import { useBackendChat } from '../../src/client/hooks/useBackendChat';
 import { GameProvider, useGame } from '../../src/client/contexts/GameContext';
 import type { GameEventHandlers, ConnectionStatus } from '../../src/client/domain/GameAPI';
 import type { GameStateUpdateMessage, GameOverMessage } from '../../src/shared/types/websocket';
-import type { GameState, PlayerChoice } from '../../src/shared/types/game';
-import { getConfiguredTotalRingsInPlay, inferTotalRingsInPlay } from '../utils/fixtures';
+import type { GameState, Move, PlayerChoice } from '../../src/shared/types/game';
+import { fingerprintGameState } from '../../src/shared/engine/core';
+import { replayGameNotation, serializeGameNotation } from '../../src/shared/engine/gameNotation';
+import { getValidMoves } from '../../src/shared/engine/orchestration/turnOrchestrator';
+import { SAMPLE_HEX8_RGN } from '../../src/client/components/NotationImportDialog';
+import {
+  createTestGameState,
+  getConfiguredTotalRingsInPlay,
+  inferTotalRingsInPlay,
+} from '../utils/fixtures';
 
 // Mock dependencies
 const mockConnect = jest.fn();
@@ -1195,7 +1203,11 @@ describe('GameContext', () => {
         const showBoard = (gameId: string) =>
           capturedHandlers?.onGameState({
             type: 'game_update',
-            data: { gameId, gameState: createMockGameState({ id: gameId }), validMoves: [] },
+            data: {
+              gameId,
+              gameState: createTestGameState({ id: gameId, gameStatus: 'completed' }),
+              validMoves: [],
+            },
             timestamp,
           });
         act(() => showBoard('b'));
@@ -2331,7 +2343,9 @@ describe('GameContext', () => {
 
       await waitFor(() => {
         expect(result.current.error).toBe('Game not found');
-        expect((mockToast as any).error).toHaveBeenCalledWith('Game not found');
+        expect((mockToast as any).error).toHaveBeenCalledWith('Game not found', {
+          id: 'game-error:Game not found',
+        });
       });
     });
   });
@@ -2640,13 +2654,13 @@ describe('GameContext', () => {
         await result.current.connectToGame('game-123');
       });
 
-      // Set gameId via game state
+      // Join an active game before the server offers the choice.
       act(() => {
         capturedHandlers?.onGameState({
           type: 'game_update',
           data: {
             gameId: 'game-123',
-            gameState: { id: 'game-123' } as any,
+            gameState: createMockGameState({ id: 'game-123', gameStatus: 'active' }),
             validMoves: [],
           },
           timestamp: new Date().toISOString(),
@@ -2737,7 +2751,7 @@ describe('GameContext', () => {
           type: 'game_update',
           data: {
             gameId: 'game-123',
-            gameState: { id: 'game-123' } as any,
+            gameState: createTestGameState({ id: 'game-123', gameStatus: 'completed' }),
             validMoves: [],
           },
           timestamp: new Date().toISOString(),
@@ -3020,6 +3034,63 @@ describe('GameContext - Submit moves', () => {
     });
     afterEach(() => {
       jest.useRealTimers();
+    });
+
+    it('sends the same recording with automatic passes as with manual play', async () => {
+      const { moves, states } = replayGameNotation(SAMPLE_HEX8_RGN);
+      const play = async (automatic: boolean) => {
+        mockSubmitMove.mockClear();
+        jest.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+        const { result, unmount } = renderHook(
+          () => {
+            const game = useGame();
+            useAutoAdvancePhases(game.gameState, game.validMoves, automatic, game.submitMove);
+            return game;
+          },
+          { wrapper: GameProvider }
+        );
+        const gameId = states[0].id;
+        await act(async () => result.current.connectToGame(gameId));
+        for (const [index, move] of moves.entries()) {
+          const gameState = states[index];
+          // The host offers explicit pass records even when the board has no targets.
+          const pass = move.type === 'no_line_action' || move.type === 'no_territory_action';
+          const validMoves = pass ? [move] : getValidMoves(gameState);
+          if (move.type === 'skip_capture') {
+            expect(validMoves.some((m) => m.type === 'overtaking_capture')).toBe(true);
+          }
+          act(() => {
+            capturedHandlers?.onGameState({
+              type: 'game_update',
+              timestamp: new Date().toISOString(),
+              data: { gameId, gameState, validMoves },
+            });
+          });
+          act(() => {
+            jest.advanceTimersByTime(150);
+          });
+          if (!automatic || !pass) {
+            expect(mockSubmitMove).toHaveBeenCalledTimes(index);
+            // Manual passes use the same public action shape as the board. Let
+            // GameContext assign its own ID, timestamp and sequence number.
+            const action = pass ? { type: move.type, player: move.player, to: move.to } : move;
+            act(() => result.current.submitMove(action));
+          }
+          expect(mockSubmitMove).toHaveBeenCalledTimes(index + 1);
+        }
+        unmount();
+        return mockSubmitMove.mock.calls.map(([move]) => move as Move);
+      };
+
+      const manual = await play(false);
+      const automatic = await play(true);
+      expect(automatic.filter((move) => move.type.startsWith('no_'))).toHaveLength(4);
+      expect(JSON.stringify(automatic)).toBe(JSON.stringify(manual));
+      const notation = (history: Move[]) =>
+        serializeGameNotation({ boardType: 'hex8', numPlayers: 2, moves: history });
+      expect(notation(automatic)).toBe(notation(manual));
+      const replay = replayGameNotation(notation(automatic));
+      expect(replay.states.map(fingerprintGameState)).toEqual(states.map(fingerprintGameState));
     });
 
     function snapshot() {
@@ -3662,9 +3733,14 @@ describe('GameContext - Reconnection toast behavior', () => {
       await result.current.connectToGame('game-123');
     });
 
-    // Simulate initial connection
+    // The first join is confirmed by the room, after the socket connects.
     act(() => {
       capturedHandlers?.onConnectionStatusChange?.('connected');
+      capturedHandlers?.onGameState({
+        type: 'game_update',
+        data: { gameId: 'game-123', gameState: createMockGameState(), validMoves: [] },
+        timestamp: new Date().toISOString(),
+      });
     });
 
     // Simulate disconnect then reconnecting

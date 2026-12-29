@@ -1,0 +1,491 @@
+import '@testing-library/jest-dom';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { toast } from 'react-hot-toast';
+import { SandboxProvider, useSandbox } from '../../../src/client/contexts/SandboxContext';
+import { SandboxGameHost } from '../../../src/client/pages/SandboxGameHost';
+import * as picker from '../../../src/client/components/ScenarioPickerModal';
+import { checkOpponents } from '../../../src/client/utils/aiOpponent';
+import { gameApi, type GameHistoryMove, type GameSummary } from '../../../src/client/services/api';
+import * as local from '../../../src/client/services/LocalGameStorage';
+import { getSquareCell } from './SandboxGameHost.testUtils';
+
+let mockViewer: { id: string } | null = null;
+jest.mock('../../../src/client/contexts/AuthContext', () => ({
+  useAuth: () => ({ user: mockViewer }),
+}));
+jest.mock('../../../src/client/utils/aiOpponent', () => ({
+  ...jest.requireActual('../../../src/client/utils/aiOpponent'),
+  checkOpponents: jest.fn().mockResolvedValue('service'),
+}));
+
+const savedFetch = global.fetch;
+afterEach(() => {
+  mockViewer = null;
+  global.fetch = savedFetch;
+  jest.restoreAllMocks();
+  localStorage.clear();
+  toast.remove();
+});
+
+async function pendingLoad() {
+  const modal = jest.spyOn(picker, 'ScenarioPickerModal').mockReturnValue(null);
+  global.fetch = jest.fn(async () => ({ ok: false, status: 503 }) as Response);
+  jest.spyOn(local, 'getPendingCount').mockResolvedValue(0);
+  let sandbox!: ReturnType<typeof useSandbox>;
+  function Board() {
+    sandbox = useSandbox();
+    return <SandboxGameHost />;
+  }
+  render(
+    <MemoryRouter initialEntries={['/sandbox?preset=sq8-2h']}>
+      <SandboxProvider>
+        <Board />
+      </SandboxProvider>
+    </MemoryRouter>
+  );
+  await screen.findByTestId('board-view');
+  const engine = () => {
+    if (!sandbox.sandboxEngine) throw new Error('No sandbox');
+    return sandbox.sandboxEngine;
+  };
+  const place = getSquareCell(3, 4);
+  await act(async () => {
+    fireEvent.click(place);
+  });
+  expect(engine().getGameState().currentPhase).toBe('movement');
+  const original = engine();
+  const card = {
+    id: 'ordinary',
+    name: 'Ordinary position',
+    description: '',
+    category: 'custom',
+    boardType: 'square8',
+    playerCount: 2,
+    createdAt: '2026-01-01T00:00:00Z',
+    source: 'custom',
+    state: original.getSerializedState(),
+  } as const;
+  const check = jest.mocked(checkOpponents).mockClear();
+  const load = async () => {
+    let finish!: () => void;
+    check.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () => resolve('local_heuristic');
+      })
+    );
+    await act(async () => {
+      modal.mock.calls.at(-1)?.[0].onSelectScenario({ ...card, tags: [] });
+    });
+    const call = check.mock.calls.at(-1);
+    if (!call?.[4]) throw new Error('Expected an opponent check with cancellation');
+    expect(call[2].length).toBeGreaterThan(0);
+    return { signal: call[4], finish: () => act(async () => finish()) };
+  };
+  return { original, engine, load, ...(await load()) };
+}
+
+it('keeps a move played while a position is checking opponents', async () => {
+  const game = await pendingLoad();
+  await act(async () => {
+    fireEvent.click(getSquareCell(3, 2));
+  });
+  expect(game.original.getGameState().board.stacks.get('3,2')?.rings).toEqual([1]);
+  await game.finish();
+  expect(game.engine().getGameState().board.stacks.get('3,2')?.rings).toEqual([1]);
+  expect(game.engine()).toBe(game.original);
+  expect(game.signal.aborted).toBe(true);
+});
+
+it('cancels on a changed placement even though the move number stays the same', async () => {
+  const game = await pendingLoad();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: '3', pressed: false }));
+  });
+  const moves = game.engine().getGameState().moveHistory;
+  expect(moves).toHaveLength(1);
+  expect(moves[0].placementCount).toBe(3);
+  expect(game.signal.aborted).toBe(true);
+  const newer = await game.load();
+  await game.finish();
+  expect(game.engine()).toBe(game.original);
+  expect(newer.signal.aborted).toBe(false);
+  await newer.finish();
+  expect(game.engine()).not.toBe(game.original);
+  expect(game.engine().getGameState().board.stacks.get('3,4')?.rings).toEqual([1]);
+});
+
+it('keeps checking when a click made no move', async () => {
+  const game = await pendingLoad();
+  await act(async () => {
+    fireEvent.click(getSquareCell(1, 1));
+  });
+  expect(game.signal.aborted).toBe(false);
+  await game.finish();
+  expect(game.engine()).not.toBe(game.original);
+  expect(game.engine().getGameState().players[1].type).toBe('ai');
+});
+
+async function showHistory() {
+  const tools = screen.getByTestId('sandbox-advanced-sidebar-panels');
+  if (!tools.hasAttribute('open')) fireEvent.click(within(tools).getByText('More'));
+  return screen.findByLabelText('Move scrubber');
+}
+
+it('keeps a newer history selection when an old load finishes', async () => {
+  const game = await pendingLoad();
+  const slider = await showHistory();
+  expect(slider).toHaveValue('1');
+  expect(game.signal.aborted).toBe(false);
+  fireEvent.change(slider, { target: { value: '0' } });
+  expect(slider).toHaveValue('0');
+  await game.finish();
+  expect(screen.getByLabelText('Move scrubber')).toHaveValue('0');
+  expect(game.signal.aborted).toBe(true);
+  expect(game.engine()).toBe(game.original);
+
+  // A deliberate new selection from history still loads normally.
+  const next = await game.load();
+  expect(next.signal.aborted).toBe(false);
+  await next.finish();
+  expect(game.engine()).not.toBe(game.original);
+  expect(game.engine().getGameState().players[1].type).toBe('ai');
+});
+
+async function recordingReady(moves: GameHistoryMove[] = []) {
+  mockViewer = { id: 'first' };
+  const game: GameSummary = {
+    id: 'previous',
+    boardType: 'hex8',
+    status: 'completed',
+    maxPlayers: 2,
+    playerCount: 2,
+    moveCount: moves.length,
+    createdAt: '2026-01-01T00:00:00Z',
+  };
+  jest.spyOn(gameApi, 'getUserGames').mockResolvedValue({
+    games: [game],
+    pagination: { total: 1, offset: 0, limit: 100, hasMore: false },
+  });
+  jest.spyOn(gameApi, 'getGameDetails').mockResolvedValue({
+    ...game,
+    isRated: false,
+    allowSpectators: false,
+    updatedAt: game.createdAt,
+    players: [{ id: 'first', username: 'First', rating: 1200 }],
+  });
+  const data = { gameId: game.id, totalMoves: moves.length, moves };
+  let deliver!: () => void;
+  let fail!: () => void;
+  const read = jest
+    .spyOn(gameApi, 'getGameHistory')
+    .mockReturnValueOnce(
+      new Promise((resolve, reject) => {
+        deliver = () => resolve(data);
+        fail = () => reject(new Error('Outdated recording'));
+      })
+    )
+    .mockResolvedValue(data);
+  const pending = await pendingLoad();
+  const slider = await showHistory();
+  fireEvent.click(await screen.findByText('Game Replay'));
+  const select = async () => {
+    const row = await screen.findByText(game.id);
+    await act(async () => {
+      fireEvent.click(row);
+    });
+  };
+  const board = () => screen.getByTestId('board-view');
+  return { pending, slider, select, board, read, deliver, fail };
+}
+
+it.each(['rewind', 'seek again', 'return to live', 'late error'])(
+  'keeps local history ahead of a pending recording (%s)',
+  async (action) => {
+    const { pending, slider, select, board, read, deliver, fail } = await recordingReady();
+    const exit = action === 'return to live';
+    const seek = (value: string) => {
+      fireEvent.change(slider, { target: { value } });
+    };
+    if (action === 'seek again') {
+      await act(async () => {
+        fireEvent.click(getSquareCell(3, 2));
+      });
+      expect(Number(slider.getAttribute('max'))).toBeGreaterThan(1);
+      seek('1');
+      expect(slider).toHaveValue('1');
+    }
+    if (exit) seek('0');
+    await select();
+    await pending.finish();
+    expect(read.mock.calls[0][1]?.aborted).toBe(false);
+    if (exit)
+      fireEvent.click(
+        within(screen.getByTestId('sandbox-advanced-sidebar-panels')).getByText('Back to the game')
+      );
+    else seek('0');
+    await act(async () => (action === 'late error' ? fail() : deliver()));
+    expect(board()).toHaveAccessibleName(/^8x8/);
+    expect(screen.getByLabelText('Move scrubber')).toHaveValue(exit ? '1' : '0');
+    expect(read.mock.calls[0][1]?.aborted).toBe(true);
+    expect(screen.queryByText(/Outdated recording/)).not.toBeInTheDocument();
+    expect(pending.engine()).toBe(pending.original);
+    await select();
+    expect(board()).toHaveAccessibleName(/^Hex 8/);
+  }
+);
+
+it('pauses local history when the player chooses a recording', async () => {
+  const { pending, select, board, deliver } = await recordingReady();
+  fireEvent.click(screen.getByLabelText('Play'));
+  expect(screen.getByLabelText('Pause')).toBeEnabled();
+  await select();
+  expect(screen.getByLabelText('Play')).toBeEnabled();
+  await pending.finish();
+  await act(async () => deliver());
+  expect(board()).toHaveAccessibleName(/^Hex 8/);
+});
+
+it.each(['recording first', 'old check first', 'new load'])(
+  'honours the latest request while opening a recording (%s)',
+  async (order) => {
+    const { pending, select, board, deliver } = await recordingReady();
+    await select();
+    if (order === 'old check first') await pending.finish();
+    const newer = order === 'new load' ? await pending.load() : null;
+    await act(async () => deliver());
+    expect(board()).toHaveAccessibleName(/^Hex 8/);
+    if (order !== 'old check first') await pending.finish();
+    expect(board()).toHaveAccessibleName(/^Hex 8/);
+    expect(pending.signal.aborted).toBe(true);
+    if (newer) {
+      expect(newer.signal.aborted).toBe(false);
+      await newer.finish();
+      expect(board()).toHaveAccessibleName(/^8x8/);
+      expect(pending.engine()).not.toBe(pending.original);
+      expect(pending.engine().getGameState().players[1].type).toBe('ai');
+      return;
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Exit Replay' }));
+    expect(board()).toHaveAccessibleName(/^8x8/);
+    expect(pending.engine()).toBe(pending.original);
+    expect(pending.engine().getGameState().currentPhase).toBe('movement');
+  }
+);
+
+async function loadFromHistory() {
+  const pending = await pendingLoad();
+  await act(async () => {
+    fireEvent.click(getSquareCell(3, 2));
+  });
+  await pending.finish();
+  expect(pending.signal.aborted).toBe(true);
+  const slider = await showHistory();
+  const last = pending.engine().getGameState().moveHistory.length;
+  expect(last).toBeGreaterThan(1);
+  fireEvent.change(slider, { target: { value: '1' } });
+  expect(slider).toHaveValue('1');
+  const next = await pending.load();
+  expect(next.signal.aborted).toBe(false);
+  return { pending, next, slider, last };
+}
+
+it.each(['scrub', 'step back', 'timeline return', 'guide return'])(
+  'keeps a later decision during a load from history (%s)',
+  async (action) => {
+    const { pending, next, slider, last } = await loadFromHistory();
+    const returning = action.endsWith('return');
+    if (action === 'scrub') fireEvent.change(slider, { target: { value: '0' } });
+    else if (action === 'step back') fireEvent.click(screen.getByLabelText('Step back'));
+    else if (action === 'guide return') {
+      const back = within(screen.getByTestId('turn-guide')).getByText('Back to the game');
+      back.focus();
+      fireEvent.click(back);
+      expect(screen.getByTestId('board-view')).toHaveFocus();
+    } else {
+      const tools = within(screen.getByTestId('sandbox-advanced-sidebar-panels'));
+      fireEvent.click(tools.getByText('Back to the game'));
+    }
+    const chosen = returning ? String(last) : '0';
+    expect(slider).toHaveValue(chosen);
+    await next.finish();
+    expect(screen.getByLabelText('Move scrubber')).toHaveValue(chosen);
+    expect(next.signal.aborted).toBe(true);
+    expect(pending.engine()).toBe(pending.original);
+  }
+);
+
+it('resuming playback supersedes a pending load from history before the first tick', async () => {
+  const { pending, next, slider } = await loadFromHistory();
+  fireEvent.click(screen.getByLabelText('Play'));
+  expect(slider).toHaveValue('1');
+  expect(next.signal.aborted).toBe(true);
+  await next.finish();
+  expect(pending.engine()).toBe(pending.original);
+  expect(screen.getByLabelText('Pause')).toBeEnabled();
+});
+
+it('an automatic return to live play leaves a newer load from history alone', async () => {
+  const pending = await pendingLoad();
+  const slider = await showHistory();
+  fireEvent.change(slider, { target: { value: '0' } });
+  await pending.finish();
+  expect(pending.signal.aborted).toBe(true);
+  jest.useFakeTimers();
+  try {
+    fireEvent.click(screen.getByLabelText('Play'));
+    const next = await pending.load();
+    expect(next.signal.aborted).toBe(false);
+    await act(async () => {
+      jest.advanceTimersByTime(1100);
+    });
+    expect(slider).toHaveValue('1');
+    expect(next.signal.aborted).toBe(false);
+    await next.finish();
+    expect(pending.engine()).not.toBe(pending.original);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+async function openRecording() {
+  const { pending, select, deliver, board } = await recordingReady([
+    {
+      moveNumber: 1,
+      playerId: 'first',
+      playerName: 'First',
+      moveType: 'place_ring',
+      moveData: { type: 'place_ring', player: 1, to: { x: 0, y: 0, z: 0 }, placementCount: 1 },
+      timestamp: '2026-01-01T00:00:00Z',
+    },
+  ]);
+  await select();
+  await pending.finish();
+  expect(pending.signal.aborted).toBe(true);
+  await act(async () => deliver());
+  expect(board()).toHaveAccessibleName(/^Hex 8/);
+  const slider = screen.getByLabelText('Playback position');
+  expect(slider).toHaveValue('1');
+  return { pending, board, slider };
+}
+
+it.each(['Exit Replay', 'Escape', 'Step backward', 'scrub', 'Play', 'Pause'])(
+  'keeps a newer recording choice during a position check (%s)',
+  async (action) => {
+    const { pending, board, slider } = await openRecording();
+    jest.useFakeTimers();
+    try {
+      if (action === 'Pause') fireEvent.click(screen.getByLabelText('Play'));
+      const next = await pending.load();
+      expect(next.signal.aborted).toBe(false);
+      if (action === 'Escape') fireEvent.keyDown(window, { key: 'Escape' });
+      else if (action === 'scrub') fireEvent.change(slider, { target: { value: '0' } });
+      else fireEvent.click(screen.getByRole('button', { name: action }));
+      const exit = action === 'Exit Replay' || action === 'Escape';
+      if (exit) expect(board()).toHaveAccessibleName(/^8x8/);
+      else expect(slider).toHaveValue('0');
+      await next.finish();
+      expect(pending.engine().getGameState().players[1].type).toBe('human');
+      expect(pending.engine()).toBe(pending.original);
+      expect(next.signal.aborted).toBe(true);
+      expect(board()).toHaveAccessibleName(exit ? /^8x8/ : /^Hex 8/);
+    } finally {
+      jest.useRealTimers();
+    }
+  }
+);
+
+it('a recording timer and an unavailable step leave a newer position check alone', async () => {
+  const { pending, slider } = await openRecording();
+  jest.useFakeTimers();
+  try {
+    fireEvent.click(screen.getByLabelText('Play'));
+    const next = await pending.load();
+    expect(slider).toHaveValue('0');
+    await act(async () => {
+      jest.advanceTimersByTime(1500);
+    });
+    expect(slider).toHaveValue('1');
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    expect(next.signal.aborted).toBe(false);
+    await next.finish();
+    expect(pending.engine().getGameState().players[1].type).toBe('ai');
+    expect(pending.engine()).not.toBe(pending.original);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it.each(['move', 'extra ring', 'no change', 'late error'])(
+  'keeps newer play during a recording download (%s)',
+  async (action) => {
+    const { pending, select, deliver, board, read, fail } = await recordingReady();
+    await select();
+    await pending.finish();
+    expect(pending.signal.aborted).toBe(true);
+    expect(read.mock.calls[0][1]?.aborted).toBe(false);
+    await act(async () => {
+      if (action === 'extra ring')
+        fireEvent.click(screen.getByRole('button', { name: '3', pressed: false }));
+      else if (action === 'no change') fireEvent.click(getSquareCell(1, 1));
+      else fireEvent.click(getSquareCell(3, 2));
+    });
+    if (action === 'extra ring')
+      expect(pending.engine().getGameState().moveHistory[0].placementCount).toBe(3);
+    else if (action !== 'no change')
+      expect(pending.engine().getGameState().board.stacks.get('3,2')?.rings).toEqual([1]);
+    // A rendered move cancels the network read even if the service never answers.
+    expect(read.mock.calls[0][1]?.aborted).toBe(action !== 'no change');
+    await act(async () => (action === 'late error' ? fail() : deliver()));
+    if (action === 'no change') {
+      expect(board()).toHaveAccessibleName(/^Hex 8/);
+      return;
+    }
+    expect(board()).toHaveAccessibleName(/^8x8/);
+    expect(screen.queryByText(/Outdated recording/)).not.toBeInTheDocument();
+    expect(read.mock.calls[0][1]?.aborted).toBe(true);
+    expect(pending.engine()).toBe(pending.original);
+    await select();
+    expect(board()).toHaveAccessibleName(/^Hex 8/);
+  }
+);
+
+it('keeps a move made before the host rerenders during a recording download', async () => {
+  const { pending, select, deliver, board, read } = await recordingReady();
+  await select();
+  await pending.finish();
+  await act(async () => {
+    await pending.original.handleHumanCellClick({ x: 3, y: 2 });
+    expect(pending.engine().getGameState().board.stacks.get('3,2')?.rings).toEqual([1]);
+    expect(read.mock.calls[0][1]?.aborted).toBe(false);
+    deliver();
+  });
+  expect(board()).toHaveAccessibleName(/^8x8/);
+  expect(read.mock.calls[0][1]?.aborted).toBe(true);
+  expect(pending.engine()).toBe(pending.original);
+});
+
+it.each(['history', 'recording'])(
+  'Home cancels a load only when it can move the %s timeline',
+  async (source) => {
+    const opening = source === 'history' ? await loadFromHistory() : await openRecording();
+    const { pending, slider } = opening;
+    const first = 'next' in opening ? opening.next : await pending.load();
+    expect(slider).toHaveValue('1');
+    fireEvent.keyDown(window, { key: 'Home' });
+    expect(slider).toHaveValue('0');
+    expect(first.signal.aborted).toBe(true);
+    await first.finish();
+    expect(pending.engine()).toBe(pending.original);
+
+    expect(screen.getByLabelText('Jump to start')).toBeDisabled();
+    const next = await pending.load();
+    fireEvent.keyDown(window, { key: 'ArrowLeft' });
+    expect(next.signal.aborted).toBe(false);
+    fireEvent.keyDown(window, { key: 'Home' });
+    expect(next.signal.aborted).toBe(false);
+    await next.finish();
+    expect(pending.engine()).not.toBe(pending.original);
+    expect(pending.engine().getGameState().players[1].type).toBe('ai');
+  }
+);

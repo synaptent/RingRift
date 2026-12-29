@@ -98,6 +98,12 @@ describe('getTurnGuide', () => {
     expect(getTurnGuide({ ...base, phase: 'chain_capture' }).title).toBe('Keep jumping');
   });
 
+  it('explains a choice of landings according to the phase', () => {
+    const choice = { type: 'capture_direction', options: [] } as unknown as PlayerChoice;
+    expect(getTurnGuide({ ...base, phase: 'capture', choice }).topic).toBe('capturing');
+    expect(getTurnGuide({ ...base, phase: 'chain_capture', choice }).topic).toBe('chain_capture');
+  });
+
   it('names the stack that has to jump again and what it can jump', () => {
     const jump = (x: number, y: number) =>
       ({
@@ -181,6 +187,13 @@ describe('describeLastTurn', () => {
     ({ player, type, ...extra }) as Move;
   const nameOf = (player: number) => (player === 2 ? 'Computer' : 'You');
 
+  it.each([
+    [1, 2, 'You got stuck and lost rings.'],
+    [2, 1, 'Computer got stuck and lost rings.'],
+  ] as const)('explains forced elimination for seat %i', (player, acting, expected) => {
+    expect(describeLastTurn([move(player, 'forced_elimination')], acting, nameOf)).toBe(expected);
+  });
+
   it('says nothing before anybody has moved', () => {
     expect(describeLastTurn([], 1, nameOf)).toBeNull();
     expect(describeLastTurn([move(1, 'place_ring')], 1, nameOf)).toBeNull();
@@ -233,6 +246,33 @@ describe('describeLastTurn', () => {
   it('keeps the last turn when the player only had a step to pass over', () => {
     const moves = [move(2, 'move_stack'), move(1, 'no_placement_action')];
     expect(describeLastTurn(moves, 1, nameOf)).toBe('Computer moved a stack.');
+  });
+
+  it('explains a sacrificed marker even after the next player has passed a step', () => {
+    const turn = [
+      move(2, 'no_placement_action'),
+      move(2, 'recovery_slide', { recoveryMode: 'stack_strike' }),
+      move(2, 'no_line_action'),
+      move(2, 'skip_territory_processing'),
+      move(1, 'no_placement_action'),
+    ];
+    expect(describeLastTurn(turn, 1, nameOf)).toBe(
+      'Computer sacrificed a marker and a buried ring to remove a top ring.'
+    );
+  });
+
+  it('distinguishes a declined recovery from a forced pass', () => {
+    const turn = [
+      move(2, 'skip_recovery'),
+      move(2, 'no_line_action'),
+      move(2, 'no_territory_action'),
+    ];
+    expect(describeLastTurn(turn, 1, nameOf)).toBe('Computer declined recovery.');
+  });
+
+  it.each(['line', 'fallback'] as const)('keeps the marker slide for %s', (recoveryMode) => {
+    const turn = [move(2, 'recovery_slide', { recoveryMode })];
+    expect(describeLastTurn(turn, 1, nameOf)).toBe('Computer slid a marker.');
   });
 
   it('reports a turn without any action', () => {

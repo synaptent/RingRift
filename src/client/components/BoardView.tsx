@@ -1,3 +1,4 @@
+import { lineSegmentColors } from '../utils/lineRewardDisplay';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   BoardType,
@@ -239,15 +240,6 @@ const generateRankLabels = (size: number, fromBottom = false): string[] =>
     ? Array.from({ length: size }, (_, idx) => (size - idx).toString()) // [size..1] - chess style
     : Array.from({ length: size }, (_, idx) => (idx + 1).toString()); // [1..size] - canonical style
 
-/** Classes that colour the segments offered when a line is longer than it needs to be. */
-const lineSegmentClass = (groupId: string, groupIds: string[]): string => {
-  if (groupId === 'collapse-all') return 'line-segment-collapse-all';
-  if (groupId === 'line-context') return 'line-segment-context';
-  if (!groupId.startsWith('segment-')) return '';
-  const index = groupIds.filter((g) => g.startsWith('segment-')).indexOf(groupId);
-  return `line-segment-min-${Math.min(index, 2) + 1}`;
-};
-
 const TERRITORY_REGION_CLASSES = [
   'territory-region-a',
   'territory-region-b',
@@ -394,7 +386,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
   // Precompute a lookup map for decision highlights when provided. When
   // multiple highlights target the same cell, primary intensity wins.
   const highlightByKey = useMemo(() => {
-    type HighlightMeta = { intensity: 'primary' | 'secondary'; groupIds?: string[] };
+    type HighlightMeta = {
+      intensity: 'primary' | 'secondary';
+      groupIds?: string[];
+      reviewLabel?: string | undefined;
+    };
 
     const map = new Map<string, HighlightMeta>();
     if (effectiveDecisionHighlights) {
@@ -403,6 +399,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
         if (!existing) {
           const next: HighlightMeta = {
             intensity: h.intensity,
+            reviewLabel: h.reviewLabel,
           };
           if (h.groupId) {
             next.groupIds = [h.groupId];
@@ -411,8 +408,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
           continue;
         }
 
-        const nextIntensity =
-          existing.intensity === 'primary' || h.intensity === 'primary' ? 'primary' : 'secondary';
+        const preferred = existing.intensity === 'primary' ? existing : h;
 
         const nextGroupIds = existing.groupIds ? [...existing.groupIds] : [];
         if (h.groupId && !nextGroupIds.includes(h.groupId)) {
@@ -420,7 +416,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
         }
 
         const next: HighlightMeta = {
-          intensity: nextIntensity,
+          intensity: preferred.intensity,
+          reviewLabel: preferred.reviewLabel,
         };
         if (nextGroupIds.length > 0) {
           next.groupIds = nextGroupIds;
@@ -436,6 +433,10 @@ export const BoardView: React.FC<BoardViewProps> = ({
   // are used to tailor board-level animations (line bursts, pulsing targets,
   // etc.) without leaking PlayerChoice details into the view.
   const decisionChoiceKind = effectiveDecisionHighlights?.choiceKind;
+  const segmentColors = useMemo(
+    () => lineSegmentColors(effectiveDecisionHighlights),
+    [effectiveDecisionHighlights]
+  );
   const isLineDecisionContext =
     decisionChoiceKind === 'line_order' || decisionChoiceKind === 'line_reward';
   const isCaptureDirectionDecisionContext = decisionChoiceKind === 'capture_direction';
@@ -583,14 +584,6 @@ export const BoardView: React.FC<BoardViewProps> = ({
     [focusedPosition, findNeighbor, allPositions]
   );
 
-  // Clear selection handler
-  const clearSelection = useCallback(() => {
-    // Escape clears the selection while keyboard focus stays on the same cell.
-    onClearSelection?.();
-    // Announce to screen readers
-    setAnnouncement('Selection cleared');
-  }, [onClearSelection]);
-
   // Handle keyboard navigation
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -655,8 +648,12 @@ export const BoardView: React.FC<BoardViewProps> = ({
           }
           break;
         case 'Escape':
+          // A review has no selection to cancel. Leave Escape to its dialog.
+          if (!onClearSelection || isSpectator) return;
           e.preventDefault();
-          clearSelection();
+          if (e.repeat) return;
+          onClearSelection();
+          setAnnouncement('Selection cleared');
           break;
         case 'Home': {
           e.preventDefault();
@@ -704,7 +701,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
       isSpectator,
       board.stacks,
       moveFocus,
-      clearSelection,
+      onClearSelection,
       allPositions,
       onShowKeyboardHelp,
     ]
@@ -869,8 +866,12 @@ export const BoardView: React.FC<BoardViewProps> = ({
   const travellingKey = travelling ? positionToString(pendingAnimation.to) : undefined;
 
   const pendingAnimationId = pendingAnimation?.id;
+  // A frame and the late timer can both report arrival before React
+  // commits it. The settled trace can also survive a parent refresh.
+  const reportedArrival = useRef<string | null>(null);
   const finishAnimation = useCallback(() => {
-    if (pendingAnimationId === undefined) return;
+    if (pendingAnimationId === undefined || reportedArrival.current === pendingAnimationId) return;
+    reportedArrival.current = pendingAnimationId;
     setArrivedAnimationId(pendingAnimationId);
     setDropped(null);
     onAnimationComplete?.();
@@ -1055,6 +1056,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
           ? `Territory of player ${owner}`
           : 'Empty cell';
     const notes: string[] = [];
+    if (highlight?.reviewLabel) notes.push(highlight.reviewLabel);
     if (isCaptureLanding) notes.push('Capture landing, valid move target');
     else if (isCaptureTarget) notes.push('Capture target stack');
     if (isEliminationTarget) notes.push('Ring elimination candidate');
@@ -1093,7 +1095,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
       isTerritoryOption ? 'decision-pulse-territory' : '',
       isTerritoryOption && groupIds.length > 1 ? 'territory-region-overlap' : '',
       regionIndex >= 0 ? TERRITORY_REGION_CLASSES[Math.min(regionIndex, 3)] : '',
-      ...(isLineDecisionContext ? groupIds.map((id) => lineSegmentClass(id, groupIds)) : []),
+      ...groupIds.map((id) => segmentColors.get(id)),
       isSelected ? 'selected-cell' : '',
       showTarget ? 'valid-move-cell' : '',
       isLanding && !intensity ? 'landing-space' : '',
@@ -1188,6 +1190,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
               <g
                 data-piece="marker"
                 data-player={marker}
+                opacity={travellingKey === key && pendingAnimation?.asMarker ? 0 : undefined}
                 {...(claimDelays?.has(key) && {
                   className: 'claimed-marker',
                   style: { animationDelay: `${claimDelays.get(key)}ms` },
@@ -1206,7 +1209,13 @@ export const BoardView: React.FC<BoardViewProps> = ({
                 className={`${getAnimationClass(key) ?? ''} ${
                   isEliminationTarget ? 'decision-elimination-stack-pulse' : ''
                 }`.trim()}
-                opacity={travellingKey === key ? 0 : draggedKey === key ? 0.3 : undefined}
+                opacity={
+                  travellingKey === key && !pendingAnimation?.asMarker
+                    ? 0
+                    : draggedKey === key
+                      ? 0.3
+                      : undefined
+                }
               >
                 <StackArt rings={rings} mode={colorVisionMode} />
               </g>
@@ -1225,6 +1234,15 @@ export const BoardView: React.FC<BoardViewProps> = ({
     );
   };
 
+  const keyboardHelp = [
+    'Use arrow keys to navigate',
+    !isSpectator && onCellClick && 'Enter or Space to select',
+    !isSpectator && onClearSelection && 'Escape to clear selection',
+    'Home or End to jump',
+    onShowKeyboardHelp && 'question mark for board controls and shortcuts',
+  ]
+    .filter(Boolean)
+    .join(', ');
   const boardAriaName =
     effectiveBoardType === 'square8'
       ? '8x8'
@@ -1273,7 +1291,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
       tabIndex={0}
       onKeyDown={handleKeyDown}
       role="region"
-      aria-label={`${boardAriaName} game board.${joined ? ' Its edges are joined: left to right and top to bottom.' : ''} Use arrow keys to navigate, Enter or Space to select, Escape to clear selection, Home or End to jump, question mark for board controls and shortcuts`}
+      aria-label={`${boardAriaName} game board.${joined ? ' Its edges are joined: left to right and top to bottom.' : ''} ${keyboardHelp}`}
     >
       {!boardSize || boardSize < 1 ? (
         <BoardError />

@@ -87,13 +87,15 @@ def get_victory_threshold(
     rings_per_player_override: int | None = None,
 ) -> int:
     """
-    Calculate the ring elimination victory threshold for the given board and player count.
+    Calculate the ring elimination victory threshold of a classic game (RR-CANON-R061).
+
+    Standard games are won by points instead (RR-CANON-R063).
 
     Per RR-CANON-R061:
     victoryThreshold = round(ringsPerPlayer × (2/3 + 1/3 × (numPlayers - 1)))
 
     This is: (2/3 × ownStartingRings) + (1/3 × combinedOpponentRings)
-    For 2-player games, this equals ringsPerPlayer (must eliminate all opponent rings).
+    For 2-player games, this equals ringsPerPlayer (eliminated rings of any colour count).
     For 3-player: 24 (8×8), 96 (19×19), 128 (hex)
     For 4-player: 30 (8×8), 120 (19×19), 160 (hex)
 

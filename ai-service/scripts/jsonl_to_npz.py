@@ -113,6 +113,7 @@ from app.training.replay_filter import (
     with_right_board_size,
 )
 from app.training.search_policy import policy_moves, policy_slots
+from app.training.training_rules import OTHER_RULES, has_other_rules
 from app.utils.npz_publication import publish_npz
 
 try:
@@ -1724,6 +1725,8 @@ def _game_problem(record: dict[str, Any]) -> str | None:
     if isinstance(game, str):
         return game
     start, moves = game
+    if has_other_rules(start):
+        return OTHER_RULES
     if any(record.get(name) not in (None, len(moves)) for name in ("num_moves", "total_moves")):
         return INCOMPLETE
     if any(move.capture_target is None for move in moves):
@@ -2187,7 +2190,7 @@ def convert_jsonl_to_npz(
 
     job = {}
     if checkpoint_mgr.enabled:
-        job = dict(version=7, check=REPLAY_FILTER_VERSION, inputs=[[str(p.resolve()), _digest(p)] for p in input_paths],
+        job = dict(version=8, check=REPLAY_FILTER_VERSION, inputs=[[str(p.resolve()), _digest(p)] for p in input_paths],
                    board=board_type_str, players=players_filter, max_games=max_games,
                    sample_every=sample_every, history=history_length, features=feature_version,
                    gpu=gpu_selfplay_mode, encoder=encoder_version, heuristics=include_heuristics,

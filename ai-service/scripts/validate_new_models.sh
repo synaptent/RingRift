@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run Elo tournaments to validate new v4_large models against existing best models
+# Play new v4_large models against existing best models. Changes no ratings.
 # Usage: ./validate_new_models.sh
 set -euo pipefail
 
@@ -48,11 +48,13 @@ for model_file in $MODEL_DIR/*_v4_large.pth; do
     echo "  Baseline: $best_model"
     echo "  Board: $board_type, Players: $num_players"
     
-    PYTHONPATH=. python scripts/run_model_elo_tournament.py \
+    PYTHONPATH=. python scripts/evaluate_ai_models.py \
+        --player1 neural_network --checkpoint "$model_file" \
+        --player2 neural_network --checkpoint2 "$best_model" \
         --board "$board_type" \
-        --players "$num_players" \
-        --models "$best_model" "$model_file" \
+        --num-players "$num_players" \
         --games "$GAMES_PER_MATCH" \
+        --output "${log_file%.log}.json" \
         2>&1 | tee "$log_file" || echo "[$(date)] Tournament failed for $filename (continuing)"
     
     echo "[$(date)] Tournament complete for $filename"

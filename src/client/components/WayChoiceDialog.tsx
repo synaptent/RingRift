@@ -1,9 +1,9 @@
-import { useRef } from 'react';
 import { getPathOnBoard } from '../../shared/engine/core';
 import { formatPosition } from '../../shared/engine/notation';
 import type { BoardType, Move, Position } from '../../shared/types/game';
 import { SpacesPicture } from './SpacesPicture';
 import { Button } from './ui/Button';
+import { preventRepeatedChoice, useMoveChoiceControls } from '../hooks/useChoiceRevision';
 import { Dialog } from './ui/Dialog';
 
 const nameOf = ({ x, y }: Position) =>
@@ -21,7 +21,7 @@ export function WayChoiceDialog({
   choices: Move[];
   onChoose: (move: Move | null) => void;
 }) {
-  const firstRef = useRef<HTMLButtonElement | null>(null);
+  const { revision, firstRef } = useMoveChoiceControls(choices);
   const [{ from, to }] = choices;
   if (!from) return null;
   // The shortest first: it has the focus, and is what people mostly mean.
@@ -41,6 +41,7 @@ export function WayChoiceDialog({
       labelledBy="way-choice-title"
       describedBy="way-choice-description"
       initialFocusRef={firstRef}
+      onKeyDown={preventRepeatedChoice}
       className="mx-4 max-h-[calc(100dvh-2rem)] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl bg-raised p-6 text-ink"
       overlayTestId="way-choice-overlay"
     >
@@ -52,7 +53,7 @@ export function WayChoiceDialog({
           More than one way leads from {coord(from)} to {coord(to)}, because the edges are joined.
         </p>
       </div>
-      <div className="grid gap-3">
+      <div key={revision} className="grid gap-3">
         {ways.map(({ move, path }, index) => {
           const over = path.some(
             ({ x, y }, i) =>
@@ -82,7 +83,12 @@ export function WayChoiceDialog({
           );
         })}
       </div>
-      <Button type="button" variant="secondary" onClick={() => onChoose(null)}>
+      <Button
+        key={'back-' + revision}
+        type="button"
+        variant="secondary"
+        onClick={() => onChoose(null)}
+      >
         Back to the board
       </Button>
     </Dialog>

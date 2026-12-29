@@ -144,11 +144,12 @@ class BackgroundSelfplayManager:
         cmd = [
             sys.executable,
             "scripts/run_self_play_soak.py",
-            "--board", board,
-            "--players", str(players),
-            "--games", str(games),
+            "--board-type", board,
+            "--num-players", str(players),
+            "--num-games", str(games),
             "--max-moves", str(max_moves),
-            "--replay-db", str(staging_db_path),
+            "--record-db", str(staging_db_path),
+            "--log-jsonl", str(staging_db_path.with_suffix(".jsonl")),
         ]
 
         # Add optional parameters

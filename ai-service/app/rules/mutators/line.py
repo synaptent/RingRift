@@ -4,10 +4,10 @@ This module implements the line formation and reward logic, extracted from
 the legacy GameEngine to enable GameEngine deprecation (Phase 3i consolidation).
 
 Canonical Spec References:
-- RR-CANON-R120: Line formation conditions
-- RR-CANON-R121: Marker collapse during line processing
-- RR-CANON-R122: Ring return during collapse
-- RR-CANON-R123: Line elimination reward (Option 1)
+- RR-CANON-R120: Line definition and detection
+- RR-CANON-R121: Line processing order
+- RR-CANON-R122: Line collapse and its price of one ring
+- RR-CANON-R123: Paying for a line is a separate decision
 
 Architecture Note (2025-12):
     This mutator is now SELF-CONTAINED and does not delegate to GameEngine.

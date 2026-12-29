@@ -95,6 +95,8 @@ def get_runner_for_config(config: SelfplayConfig) -> SelfplayRunner:
 
     elif mode in (EngineMode.NNUE_GUIDED, EngineMode.POLICY_ONLY,
                   EngineMode.NN_MINIMAX, EngineMode.NN_DESCENT):
+        if config.rules != "classic":
+            raise ValueError(f"The engine mode {mode.value} plays the classic rules only")
         # These modes use neural network - try GPU runner
         try:
             from app.training.gpu_mcts_selfplay import GPUMCTSSelfplayRunner
@@ -269,12 +271,13 @@ def main():
     logger.info("=" * 60)
     logger.info(f"Board: {config.board_type}")
     logger.info(f"Players: {config.num_players}")
+    logger.info(f"Rules: {config.rules}")
     logger.info(f"Games: {config.num_games}")
     logger.info(f"Engine: {config.engine_mode.value}")
     logger.info(f"MCTS sims: {config.mcts_simulations}")
     if config.mixed_opponents:
         mix_str = ", ".join(f"{k}: {v:.0%}" for k, v in (config.opponent_mix or {}).items())
-        logger.info(f"Mixed opponents: {mix_str or '30% random, 40% heuristic, 30% MCTS'}")
+        logger.info(f"Mixed opponents: {mix_str or 'the default mix of this board'}")
     if priority_boost != 0.0:
         logger.info(f"Priority boost: {priority_boost:+.2f}")
     if games_multiplier != 1.0:

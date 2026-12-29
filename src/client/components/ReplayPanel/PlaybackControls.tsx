@@ -5,9 +5,11 @@
  */
 
 import React, { useCallback } from 'react';
+import { isScrubberSeek, preventHeldEnter } from '../../utils/playbackShortcuts';
 import type { PlaybackSpeed } from '../../types/replay';
 
 export interface PlaybackControlsProps {
+  scrubberRef?: React.Ref<HTMLInputElement>;
   currentMove: number;
   /** A service-backed seek can be redirected while its frame loads. */
   pendingMove?: number | null;
@@ -32,6 +34,7 @@ export interface PlaybackControlsProps {
 const SPEED_OPTIONS: PlaybackSpeed[] = [0.5, 1, 2, 4];
 
 export function PlaybackControls({
+  scrubberRef,
   currentMove,
   pendingMove = null,
   totalMoves,
@@ -104,6 +107,7 @@ export function PlaybackControls({
         </button>
         <button
           type="button"
+          onKeyDown={preventHeldEnter}
           onClick={onTogglePlay}
           disabled={!isPlaying && !canPlay}
           className={`${buttonClass} px-3 ${isPlaying ? 'bg-emerald-900/40 border-emerald-500/50' : ''}`}
@@ -157,6 +161,7 @@ export function PlaybackControls({
 
       <div className="space-y-1">
         <input
+          ref={scrubberRef}
           type="range"
           min={0}
           max={safeTotal}
@@ -166,6 +171,9 @@ export function PlaybackControls({
           onPointerDown={(event) => {
             // Hold the displayed move even before the thumb starts moving.
             if (event.button === 0 && canSeek && isPlaying) onTogglePlay();
+          }}
+          onKeyDown={(event) => {
+            if (canSeek && isPlaying && isScrubberSeek(event.nativeEvent)) onTogglePlay();
           }}
           onChange={handleScrubberChange}
           className="block h-8 w-full cursor-pointer accent-emerald-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 disabled:cursor-not-allowed"

@@ -270,6 +270,8 @@ Since 28 December 2026 a new game uses the **standard rules**, and this document
 - Points decide instead of a number of eliminated rings: at the end of your turn you score the rings you eliminated in it times the stacks you control (Section 13.1).
 - A claim must leave you a stack (Section 12.2). The option **sudden death** lets your last stack pay.
 
+The **default games on the small boards** are for two players with 24 rings each: 8×8 with ordinary edges to **48 points**, and Hex8 to **60 points**.
+
 **Classic rules** are the earlier ones. They can still be chosen, and every game started before keeps them. Several examples were written for them; they are marked as classic where the difference matters. All numbers are in [STANDARD_RULES.md](STANDARD_RULES.md).
 
 ### 1.1 Game Overview
@@ -299,7 +301,7 @@ The game's rich strategic depth, tension and drama emerge from the interplay bet
 | ------------------------ | ----------------------------------------------- | ----------------------------------------------- | ----------------------------------------------- | ----------------------------------------------- |
 | Board Size               | 361 spaces (19×19)                              | 64 spaces (8×8)                                 | 61 spaces (radius 4)                            | 469 spaces (13 per side)                        |
 | Rings per Player         | 72 rings                                        | 24 rings                                        | 24 rings                                        | 96 rings                                        |
-| Points that Win          | 120 (2p), 60 (3p), 48 (4p)                      | 48 (2p), 24 (3p), 24 (4p)                       | 56 (2p), 36 (3p), 30 (4p)                       | 336 (2p), 240 (3p), 168 (4p)                    |
+| Points that Win          | 120 (2p), 60 (3p), 48 (4p)                      | 48 (2p), 24 (3p), 24 (4p)                       | 60 (2p), 36 (3p), 30 (4p)                       | 336 (2p), 240 (3p), 168 (4p)                    |
 | Classic: Rings that Win  | 72 (2p), 96 (3p), 120 (4p)                      | 18 (2p), 24 (3p), 30 (4p)                       | 18 (2p), 24 (3p), 30 (4p)                       | 96 (2p), 128 (3p), 160 (4p)                     |
 | Movement Adjacency       | Moore (8-direction)                             | Moore (8-direction)                             | Hexagonal (6-direction)                         | Hexagonal (6-direction)                         |
 | Line Formation Adjacency | Moore (8-direction)                             | Moore (8-direction)                             | Hexagonal (6-direction)                         | Hexagonal (6-direction)                         |
@@ -319,7 +321,7 @@ Hex8 note: hex8 is the small hex variant (61 spaces, the ring supply of 8×8) th
 
 RingRift is a territory control and ring elimination game where you'll build stacks, capture rings, claim territory, and form temporary alliances. To win, either:
 
-- Eliminate a number of rings equal to two thirds of your starting rings plus one third of your opponents' combined starting rings (threshold varies by player count)
+- Reach the points target. A turn scores the rings you eliminated in it × the stacks you control when it ends; the target depends on the board and the number of players (Section 13.1). In a classic game you win by eliminating enough rings instead: two thirds of your starting rings plus one third of your opponents' combined starting rings
 - Control enough territory to dominate (at least floor(totalSpaces/numPlayers)+1 AND more than all opponents combined)
 - Win by last-player-standing: be the only player with a **real action** (a legal placement, movement or overtaking capture) available for **three consecutive full rounds**. Forced elimination and recovery are not real actions (see Section 13.3 for details)
 
@@ -329,7 +331,7 @@ We recommend beginning with the **8×8 version** - it has simpler rules but pres
 
 #### Setup in 30 Seconds
 
-- Each player takes the appropriate number of rings of their own color for the chosen version (18 for 8×8 or hex8, 72 for 19×19, 96 for Hexagonal); this is their entire personal ring supply for the game.
+- Each player takes the appropriate number of rings of their own color for the chosen version (24 for 8×8 or hex8, or 18 in a classic game, 72 for 19×19, 96 for Hexagonal); this is their entire personal ring supply for the game.
 - No rings start on the board - players place and move them during play.
 - Decide turn order and begin!
 
@@ -357,7 +359,7 @@ Each turn follows the same rhythm. Here's the short version:
 
 - Lines of your markers collapse into permanent territory (see Section 11 for thresholds by board type: 8×8/hex8 vs 19×19/Hex)
 - Cut-off areas in which at least one player has no stack can also become your territory, if you choose to claim them
-- Both usually cost you rings of your own, and claiming a region also removes every ring inside it; all of these count toward your elimination total
+- Both usually cost you rings of your own, and claiming a region also removes every ring inside it; all of these count as rings you eliminated
 
 That's the core loop! Now let's look at each phase in more detail.
 
@@ -416,7 +418,7 @@ Before diving into the detailed rules, it's helpful to understand some core conc
 
 - **Overtaking**: Captures that occur during movement when jumping over a ring or stack. The top ring from the captured stack is added to the bottom of the capturing ring stack, and hence remains in play.
 
-- **Elimination**: When rings are permanently removed from play (line costs, territory collapse and its cost, landing on a marker, forced elimination, or recovery). Each eliminated ring is credited to the player whose action removed it and counts toward that player's victory total.
+- **Elimination**: When rings are permanently removed from play (line costs, territory collapse and its cost, landing on a marker, forced elimination, or recovery). Each eliminated ring is credited to the player whose action removed it. Where this rulebook says that a ring counts toward your **victory total**, it means: in a standard game it scores at the end of your turn (Section 13.1), and in a classic game it counts toward the elimination threshold. Rings from a forced elimination score 0 points in a standard game.
 
 ### 2.4 Territory Terms
 
@@ -460,7 +462,7 @@ Before diving into the detailed rules, it's helpful to understand some core conc
 
 #### 3.2.1 Rings (19×19 Full Version)
 
-• Quantity: Each player has a fixed personal supply of rings of their own colour: 72 in the 19×19 version, 96 in the Hexagonal version, 18 in the 8×8 or hex8 version.
+• Quantity: Each player has a fixed personal supply of rings of their own colour: 72 in the 19×19 version, 96 in the Hexagonal version, 24 in the 8×8 or hex8 version (18 in a classic game).
 • Supply limit: At any time, the total number of rings of a player's colour that are in play (on the board in any stack, regardless of who controls those stacks, plus in that player's hand) can never exceed this limit. Captured rings of other colours in stacks you control do not count against your own supply—they still belong, by colour, to their original owner for conservation and victory accounting. A quick check (including eliminations): `ringsInHand + ringsOnBoardOfColor + eliminatedRingsOfColor = ringsPerPlayer` for that board size, so `ringsInHand + ringsOnBoardOfColor` can be less than `ringsPerPlayer` once eliminations occur.
 • Characteristics:
 • Begin "in hand" (off the board)
@@ -500,7 +502,7 @@ Otherwise placement is optional. With no rings in hand, or with no legal placeme
 • **Placement Restrictions**:
 
 - Ring placement must only occur before the movement phase
-- **Subsequent Move Prerequisite:** Before a placement is considered valid, it must be confirmed that the resulting stack (at its new position and with its potentially new height) would have at least one legal move available according to the standard movement rules (Section 8 and Sections 16.5.1 / 16.9.4.1). This check is performed on the hypothetical state _after_ placement. If no legal move would be possible, the placement itself is illegal and cannot be chosen. For example, placing a ring to create a stack of height 9 on an 8×8 board is illegal anywhere, as no subsequent move is possible. This check applies to both placing on empty spaces and placing on top of existing stacks.
+- **Subsequent Move Prerequisite:** Before a placement is considered valid, it must be confirmed that the resulting stack (at its new position and with its potentially new height) would have at least one legal move (Section 8 and Sections 16.5.1 / 16.9.4.1) or overtaking capture (Sections 9–10) available. This check is performed on the hypothetical state _after_ placement. If neither would be possible, the placement itself is illegal and cannot be chosen. For example, placing a ring to create a stack of height 9 on an 8×8 board is illegal anywhere, as no subsequent move or capture is possible. This check applies to both placing on empty spaces and placing on top of existing stacks.
 
 • **Edge Cases**:
 
@@ -579,13 +581,13 @@ This option is available **only once**, immediately after Player 1's first turn,
 ### 4.4 Forced Elimination When Blocked
 
 • **Condition:** A player who, at the _beginning_ of their turn, has no valid placement (Sections 4.1, 6.1-6.3), standard move (Sections 4.2.1, 8.1) or capture (Sections 4.3, 10.1) but controls one or more ring stacks on the board is **blocked**.
-• **Action:** The player _must_ eliminate the entire cap (all consecutive top rings of the controlling color) of one of their controlled ring stacks.
+• **Action:** The player _must_ eliminate the entire cap (all consecutive top rings of the controlling color) of one of their controlled ring stacks, unless they claimed a disconnected region this turn. Claiming one counts as acting, so no forced elimination follows; declining to claim one does not avoid it.
 • **Choice:** The choice of which stack's cap to eliminate is up to the player.
-• **Victory Condition:** These eliminated rings are removed from play and count towards the player's total for the Ring Elimination victory condition.
+• **Victory Condition:** These rings leave play and count as eliminated by the player, but they score 0 points in a standard game. In a classic game they count toward the elimination threshold.
 • **Control-Flip Edge Case:** If the player's only control over a stack was a cap of height 1 (a single ring of their color on top of opponent rings), forced elimination removes that cap and flips stack control to the opponent. If this causes the player to have **zero controlled stacks** and **zero rings in hand**, they become "temporarily inactive" (see Section 13.3) for Last Player Standing purposes. However, they still receive turns and must record the canonical no-action moves for each phase. Only players who are **permanently eliminated** (no rings anywhere—not in controlled stacks, not buried in opponent stacks, not in hand) are skipped during turn rotation.
 • **Ensuring the Game Continues:** As long as **any stacks remain on the board**, the game cannot reach a state where no player has any available action. If no player has a legal placement, movement, or capture but at least one stack exists, the player whose turn it is must perform a forced elimination. Successive forced eliminations continue (possibly cycling through multiple players) until **no stacks remain**; only then can the game reach an endgame state resolved by the stalemate rules in Section 13.4.
 • **Phase & recording:** Forced elimination is its own phase (`forced_elimination`) with an explicit move; never apply it silently during territory or line processing.
-• **Last Player Standing:** LPS is determined after post-processing/FE when only one player has real actions available (see Section 13.3). A player has real actions if they have any ring placement, non-capture movement, or overtaking capture available. **Note:** Recovery actions are NOT counted as real actions for LPS purposes - this creates strategic tension where rings in hand become a "survival budget." Forced eliminations can trigger LPS by exhausting a player's real actions.
+• **Last Player Standing:** LPS needs three full rounds in which only one player had real actions available, and is declared at the start of that player's next turn (see Section 13.3). A player has real actions if they have any ring placement, non-capture movement, or overtaking capture available. **Note:** Recovery actions are NOT counted as real actions for LPS purposes - this creates strategic tension where rings in hand become a "survival budget." Forced eliminations can trigger LPS by exhausting a player's real actions.
 
 ### 4.5 Recovery Action
 
@@ -664,7 +666,7 @@ A **recovery action** allows a player who controls no stacks but has markers and
         - **Option 2:** Replace exactly the required number of _any_ consecutive markers of your choice within the line with collapsed spaces of your color **without eliminating any of your rings**. Option 2 is always available for overlength lines, even if you have no rings you wish to eliminate.
       - After resolving a line, check again for any remaining eligible lines; continue until none remain.
       - Collapsed spaces never form part of a valid line.
-    - All rings eliminated as part of line processing count toward the ring‑elimination victory condition.
+    - All rings eliminated as part of line processing count toward your victory total.
 
 2.  **Disconnected regions**
     - Check for disconnected regions after all line processing is complete.
@@ -801,7 +803,7 @@ _In these examples, the Blue player controls both stacks (as Blue is on top). Ex
 
 ### 6.2 Placement on Empty Spaces
 
-- You may place **1–3 rings** on any empty, non-collapsed space, forming a stack. The exact number is constrained by both your remaining rings in hand and your supply limit for the board type (18 for 8×8 or hex8, 72 for 19×19, 96 for Hexagonal): the total number of rings of your color currently on the board in any stack, plus in your hand, must not exceed this limit. Captured opponent-color rings in stacks you control do not reduce this capacity.
+- You may place **1–3 rings** on any empty, non-collapsed space, forming a stack. The exact number is constrained by both your remaining rings in hand and your supply limit for the board type (24 for 8×8 or hex8, or 18 in a classic game, 72 for 19×19, 96 for Hexagonal): the total number of rings of your color currently on the board in any stack, plus in your hand, must not exceed this limit. Captured opponent-color rings in stacks you control do not reduce this capacity.
   • Before a placement is legal, the resulting stack must have at least one legal move or capture available according to the standard movement and capture rules (the **no-dead-placement** rule).
   • Must move the newly placed stack immediately.
   • The placed stack's movement follows standard rules for its initial height (e.g., placing 3 rings requires moving at least 3 spaces).
@@ -818,8 +820,8 @@ _In these examples, the Blue player controls both stacks (as Blue is on top). Ex
 
 ### 7.1 Stack Building
 
-• Stacks grow through Overtaking captures
-• New rings always added to bottom
+• Stacks grow through Overtaking captures and through placing a ring on them
+• Captured rings always go to the bottom; rings you place go on top (Section 6)
 • Order of rings cannot be changed
 • Height increases affect movement requirements
 
@@ -1113,7 +1115,7 @@ When you form an eligible line, you convert it to permanent territory—but ther
 
 - All markers in the line become collapsed spaces (your territory)
 - You must sacrifice **one ring** from the top of any stack you control (including height-1 standalone rings). Any controlled stack is an eligible target.
-- The sacrificed ring counts toward your elimination victory total, as every ring you pay does
+- The sacrificed ring counts toward your victory total, as every ring you pay does
 
 #### Longer lines give you a choice
 
@@ -1397,17 +1399,19 @@ _4. For a region to be processed as "disconnected", it must also lack representa
     - **Active Players:** Only players who currently have rings on the board (not just in hand) are considered for this check.
     - **Empty Regions:** A region containing no ring stacks (only empty spaces and/or markers) automatically lacks representation from **all** active players, which satisfies the color representation requirement. Such empty regions are fully eligible for processing, subject to the self-elimination prerequisite.
 
+> **Decided on 29 December 2026, not yet in the game.** A region may be claimed only if **at most one player** has stacks in it, besides the conditions above. With two players nothing changes (RR-CANON-R147; [details](STANDARD_RULES.md#decided-not-yet-in-the-game-three-and-four-players)). Classic games are unchanged.
+
 • When you choose to **process** a region that meets both criteria above:
 
 - **Interior collapse:** Fill the region with collapsed spaces of the moving player's (your) color, removing all stacks and markers from the interior.
 - **Border-marker collapse:** Collapse the border-color markers that are territory-adjacent to the region: orthogonally on square boards, any of the 6 neighbours on hex boards (as in Section 4.6). Markers that touch the region only diagonally, markers further along a chain, and markers of other colors stay as markers.
 - **Ring elimination inside the region:** Eliminate all rings within the region (all rings in all stacks, regardless of colour); they are credited to you as Eliminated rings. For empty regions (containing no ring stacks), this step eliminates zero rings, but processing is still valid.
-- **Self-Elimination Prerequisite Check (Per Region):** Before you process a specific disconnected region, you must already have at least one stack cap (controlled stack) located _outside that particular region_.
-  - Each stack cap outside the region can be used to process **exactly one** disconnected region.
-  - Disconnected regions are processed one at a time, in any order you choose. Before processing each region, you re-check that you still have at least one stack cap outside that region available for the mandatory self-elimination.
-  - **Keep a stack (standard):** you need **two** controlled stacks outside the region, so that one is left after you pay. With the option **sudden death** one is enough and your last stack may pay. This applies to classic games too. Claims in a recovery action are not limited, because they are paid with a buried ring.
-  - **Equivalent Hypothetical View:** If you _hypothetically_ eliminated all rings currently inside that region, you must still have at least one controlled stack somewhere else on the board afterward in order to pay the self-elimination cost. Because eliminating rings inside the region does not affect stacks outside it, these two formulations are logically equivalent.
-  - If you do **not** have any controlled stack outside that specific region that could be self-eliminated, processing that region is **illegal**: the region remains unchanged and no rings are eliminated.
+- **Self-Elimination Prerequisite Check (Per Region):** Before you process a specific disconnected region, you must already have enough controlled stacks located _outside that particular region_: **two** in a standard game, one in a sudden death or classic game.
+  - Each cap you pay with processes **exactly one** disconnected region.
+  - Disconnected regions are processed one at a time, in any order you choose. Before processing each region, you re-check that you still have enough controlled stacks outside that region.
+  - **Keep a stack (standard):** you need **two** controlled stacks outside the region, so that one is left after you pay. With the option **sudden death** one is enough and your last stack may pay. In classic games, too, your last stack may pay. Claims in a recovery action are not limited, because they are paid with a buried ring.
+  - **Equivalent Hypothetical View:** If you _hypothetically_ eliminated all rings currently inside that region, you must still have two controlled stacks (one with sudden death or in a classic game) somewhere else on the board afterward in order to pay the self-elimination cost. Because eliminating rings inside the region does not affect stacks outside it, these two formulations are logically equivalent.
+  - If you do **not** have that many controlled stacks outside that specific region, processing that region is **illegal**: the region remains unchanged and no rings are eliminated.
   - If the prerequisite **is** satisfied:
     - You collapse the region and the relevant single-color border markers to your color.
     - Then, you eliminate all rings within the now-collapsed region.
@@ -1498,7 +1502,7 @@ RingRift offers three distinct paths to victory, with clear resolution mechanics
 | Board     | 2 players | 3 players | 4 players |
 | --------- | --------: | --------: | --------: |
 | 8×8       |        48 |        24 |        24 |
-| Hex8      |        56 |        36 |        30 |
+| Hex8      |        60 |        36 |        30 |
 | 19×19     |       120 |        60 |        48 |
 | Hexagonal |       336 |       240 |       168 |
 
@@ -1547,6 +1551,8 @@ Note: The threshold formula `round((2/3) × ringsPerPlayer + (1/3) × opponentsC
 
 Note: Simultaneous territory victory by multiple players is impossible because condition 2 requires strict dominance over all opponents combined.
 
+> **Decided on 29 December 2026, not yet in the game.** The land target alone will decide: more than 2 / (players + 2) of the board. That is 26 / 22 spaces on 8×8, 25 / 21 on Hex8, 145 / 121 on 19×19 and 188 / 157 on the large hexagon with 3 / 4 players. "More than all opponents combined" will no longer be needed. With two players nothing changes (RR-CANON-R064; [details](STANDARD_RULES.md#decided-not-yet-in-the-game-three-and-four-players)). Classic games are unchanged.
+
 ### 13.3 Last Player Standing
 
 > **Optional rule set, not the default.** explicit-v2 follows the earlier wording of this rule: the win is declared at the end of the third round, and real actions must actually be taken in every round. The default rule below differs on both counts (it checks at the start of P's next turn and counts actions that are available). explicit-v2 also skips one forced-elimination shortcut at the end of line processing. It is enabled only per recording or study, never by default.
@@ -1577,11 +1583,13 @@ Note: Simultaneous territory victory by multiple players is impossible because c
 
 • **Recovery:** A temporarily inactive player can return to full activity if they regain a real action, most commonly by gaining control of a multicolored stack through its top ring becoming their color, thereby regaining a controlled stack, or by reduction of the height of a stack they control so that it can move again. If any temporarily inactive player regains a real action **before** the three-round condition above has been satisfied, the Last Player Standing condition is not met.
 
+> **Decided on 29 December 2026, not yet in the game.** A turn in which you only place **one ring** and lose it on a marker will not be a real move, unless the turn also forms a line or claims a region. It stays legal and still scores. Last Player Standing will count the real moves that are **played**: you win at the start of your turn if you made a real move on each of your last three turns, nobody else has made one since the first of them, and you can make another. See the end of Section 13.4.
+
 ### 13.4 End of Game "Stalemate" Resolution
 
 • Global Stalemate Is Applied and Game Ends When:
 • No player can complete any legal actions during their turn, including forced eliminations
-• Equivalently, all players must consecutively take turns with no legal actions available (recording required no‑action moves), and no one has won by Last Player Standing
+• The game ends as soon as this is true, at the end of the turn that caused it. Nobody has to sit through a round of empty turns first, and no one may have won in another way
 • Importantly, this **global stalemate** can only occur when **no player** has any legal placement, non‑capture move, capture, or forced elimination available. This means that all stacks have been eliminated from the board. Global stalemate due to structural terminality is ruled out by the forced‑elimination rule in Section 4.4 if there are any rings or stacks still present on the board, as a forced elimination action is treated as a turn action completing a player turn.
 
 • Upon Global Stalemate The Following Events Occur:
@@ -1595,6 +1603,14 @@ Note: Simultaneous territory victory by multiple players is impossible because c
 4.  The tied player who most recently completed a turn action (placement, movement, capture, recovery slide, line or Territory processing, or ring elimination; no-action bookkeeping moves and skips do not count), if still tied after comparing the above.
 
 This victory system ensures every game reaches a definitive conclusion with a definitive winner, while rewarding both tactical play (ring control) and strategic positioning (territorial control), and it formalises the idea that **structural terminality only happens once both ordinary actions and forced eliminations have been exhausted**.
+
+> **Decided on 29 December 2026, not yet in the game: a round without a real move (RR-CANON-R174).** The game will also end after a full round in which nobody makes a real move. The tie-break above names the winner.
+>
+> - Placing, moving and capturing are real moves. Recovery, forced elimination and turns without an action are not. Neither is placing one ring on an empty space and losing it on a marker, unless the turn also forms a line or claims a region.
+> - **A lost single ring counts toward this ending only if you had no real move.** If you had one, the count starts again. It also starts again after a forced elimination.
+> - Placing two or three rings, or placing on a stack, is a real move, also when the stack lands on a marker.
+>
+> Classic games keep the rules above without this change.
 
 ### 13.5 Progress & Termination Guarantee
 
@@ -1617,7 +1633,7 @@ Under the rules above:
 - **Forced elimination when blocked** always eliminates at least one ring, so it strictly increases `E` even on turns where no movement is possible.
 - No rule ever decreases the number of collapsed spaces or eliminated rings.
 
-On any turn where a player performs a legal action (movement, chain capture segment, region processing, or forced elimination), **S strictly increases**. The only turns that may leave `S` unchanged are rare “pure no‑op” turns where a player has no legal placement, controls no stacks, and has no legal recovery action, so their entire turn is a sequence of required no‑action moves.
+Every movement, capture segment, claimed region and forced elimination makes **S strictly increase**. Two actions alone do not. A **placement** leaves `S` unchanged, but it uses up rings in hand, which are never refilled, and a movement or capture always follows in the same turn. A **free recovery line** (Section 4.5) turns markers into the same number of collapsed spaces; `S` stays the same, but `C` rises, and `C` never falls. The only turns that change nothing at all are rare “pure no‑op” turns where a player has no legal placement, controls no stacks, and has no legal recovery action, so their entire turn is a sequence of required no‑action moves.
 
 Because the board has a finite number of spaces and a finite total number of rings, there is a finite upper bound on `S`:
 
@@ -1625,7 +1641,7 @@ Because the board has a finite number of spaces and a finite total number of rin
 S ≤ (#boardSpaces) + (#boardSpaces) + (totalRingsInPlay) = 2·N + R_total.
 ```
 
-Since `S` is non-decreasing and bounded, there can only be **finitely many** turns that involve a real action (movement or forced elimination) in any game. Eventually, no player can have any legal placement, movement, or capture without exceeding this bound. At that point the game is in a global no-moves state and must be resolved by the rules in this section (victory thresholds, last-player-standing, or stalemate tiebreakers).
+Since `S` is non-decreasing and bounded, and since `C` is bounded too, there can only be **finitely many** turns that change anything in any game. Eventually, no player can have any legal placement, movement, or capture without exceeding this bound. At that point the game is in a global no-moves state and must be resolved by the rules in this section (victory thresholds, last-player-standing, or stalemate tiebreakers).
 
 This ensures that every game of RingRift will reach a definite conclusion with a winner, regardless of how the players choose to play.
 
@@ -1878,7 +1894,7 @@ flowchart TD
     J0 --> |Yes| H[Move Placed/Chosen Ring/Stack] %% Combined H and I for simplicity
     J0 --> |No| J1{Control Stacks?}
 
-    J1 --> |Yes| J2[Force Eliminate Stack Cap] --> U
+    J1 --> |Yes| J2[Claim a region, or else Force Eliminate Stack Cap] --> U
     J1 --> |No| W %% No actions, no stacks -> Next Turn (Stalemate check implied)
 
     %% If action was possible, proceed with move/capture logic
@@ -1997,7 +2013,7 @@ Uses multiple ring or stack targets to jump over the same stack more than once b
 
 #### Q1: Can I split or rearrange the order of rings in a stack?
 
-A1: No. Once rings are stacked, their stacking order cannot be changed except through captures. New rings always are pushed to the bottom of the capturing stack and overtaken rings are always popped off the top cap of the target stack.
+A1: No. Once rings are stacked, their stacking order cannot be changed except through captures. Overtaken rings are always taken from the top of the target stack and pushed to the bottom of the capturing stack. A ring you place on a stack goes on top.
 
 #### Q2: What exactly counts for the minimum jump requirement? (Version-Specific)
 
@@ -2047,7 +2063,7 @@ A5: Yes and no. In a single jump segment, you can only Overtake (capture) the to
 
 #### Q6: What's the difference between Overtaking and Elimination captures?
 
-A6: Overtaking captures occur during movement when you jump over a ring or stack - the captured ring stays in play, placed at the bottom of your Overtaking (capturing) ring stack. Elimination captures happen when rings are permanently Eliminated from the board due to line formations, surrounded territory, or being in disconnected regions. Only Eliminated rings count toward the victory threshold (formula: round((2/3) × ringsPerPlayer + (1/3) × opponentsCombinedStartingRings)).
+A6: Overtaking captures occur during movement when you jump over a ring or stack - the captured ring stays in play, placed at the bottom of your Overtaking (capturing) ring stack. Elimination means that rings leave the board for good: as the price of a line or a claim, inside a claimed region, by landing on a marker, in a forced elimination, or in a recovery (Section 9.2). Only Eliminated rings score points, and rings from a forced elimination score 0 (Section 13.1). In a classic game all of them count toward the threshold round((2/3) × ringsPerPlayer + (1/3) × opponentsCombinedStartingRings).
 
 #### Q7: What happens if I form multiple lines of markers? (Version Specific Length)
 
@@ -2084,7 +2100,7 @@ A9: You must complete the chain — even if it blocks all your future moves. The
 
 #### Q10: How are disconnected regions evaluated with multicolored stacks?
 
-A10: When checking if a region is disconnected, only the current control state of stacks matters (based on their top rings). Potential future control changes that might occur if top rings were captured do not affect whether a region is considered disconnected.
+A10: When checking if a region is disconnected, the players represented _inside_ the region are those who control a stack there now (the top ring decides). The players it is compared with are all who have any ring on the board, including players whose only rings are buried in other players' stacks (Section 12.2). Potential future control changes that might occur if top rings were captured do not affect whether a region is considered disconnected.
 
 #### Q11: What happens in a stalemate with rings in hand?
 
@@ -2110,7 +2126,7 @@ A13: These terms describe different ways of considering adjacent spaces:
 
 Great question—this catches a lot of new players.
 
-**Starting a capture:** Totally optional. After your initial move, you can choose whether to begin capturing or not.
+**Starting a capture:** Optional. After your initial move, you can choose whether to begin capturing or not. The one exception: if you did not move and a capture is the only thing you can do, you must take it.
 
 **Once you start:** You're committed. If any legal capture exists from your current position, you _must_ take one.
 
@@ -2134,7 +2150,7 @@ A region is considered disconnected when it meets two criteria:
       - Region contains R, G, and B stacks: Lacks no representation -> NOT Disconnected.
       - Region contains only R stacks and G markers: Lacks G and B representation (markers don't count) -> Disconnected.
       - Region contains only markers/empty spaces: Lacks R, G, and B representation -> Disconnected.
-    - **General Rule:** If the set of players controlling stacks _inside_ the region is a proper subset of the set of players with stacks _anywhere on the board_, the region is disconnected.
+    - **General Rule:** If the set of players controlling stacks _inside_ the region is a proper subset of the set of players with any ring _on the board_ (buried rings count too), the region is disconnected.
       • **Examples (Original):**
       • 3 players with rings on board: A region with only 1 or 2 colors represented (via stacks) is disconnected.
       • 2 players with rings on board: A region with only 1 color represented (via stacks) is disconnected.
@@ -2142,7 +2158,7 @@ A region is considered disconnected when it meets two criteria:
       • **IMPORTANT EXCEPTION:** A region containing representation from **ALL** player colors currently on the board is **NEVER** disconnected, regardless of physical surrounding.
 
 When a region satisfies these two criteria, it is processed exactly as described in **Section 12.2 (Disconnection Process)**:
-• **Self-Elimination Prerequisite Check (see also Q23):** _Before_ processing a region, perform the hypothetical check from Section 12.2: if all rings within the region were eliminated, would the moving player still have at least one controlled stack elsewhere on the board? If not, the region **cannot** be processed at all.
+• **Self-Elimination Prerequisite Check (see also Q23):** _Before_ processing a region, perform the hypothetical check from Section 12.2: if all rings within the region were eliminated, would the moving player still have two controlled stacks elsewhere on the board (one with sudden death or in a classic game)? If not, the region **cannot** be processed at all.
 • If the prerequisite is satisfied, the moving player may choose to process that region (and any other qualifying regions one at a time): collapse the region and any single-color border markers to their color, eliminate all rings inside (regardless of color), and _then_ perform the mandatory self-elimination of the **entire cap** (all consecutive top rings of their colour) from one of their remaining stacks outside that region. The stack used for cap elimination can be **any controlled stack, including height-1 standalone rings**. **Exception:** Recovery actions pay with one buried ring extraction instead of an entire cap. All eliminated rings (internal + self-eliminated cap) count toward the moving player's victory total.
 
 #### Q16: How does control transfer in a multicolored ring stack?
@@ -2158,18 +2174,18 @@ A17: No. Even on an entirely empty board, when you place your first ring, it mus
 A18:
 • Points Victory (Ring Elimination in a classic game): Only the player whose turn it is scores, so two players cannot reach it together.
 • Territory Victory: Similarly, this condition cannot be met by multiple players simultaneously since it requires strict dominance (more territory than all opponents combined).
-• Priority of Victory Conditions: If a player achieves both victory conditions in the same turn (reaching the target and meeting the territory victory conditions), they have won either way. With points the game is recorded as a Territory Victory, because territory ends the game during the turn; in a classic game as a Ring Elimination Victory.
+• Priority of Victory Conditions: If a player achieves both victory conditions in the same turn (reaching the target and meeting the territory victory conditions), they have won either way. With points the game is recorded as a Territory Victory, because territory is checked first: after your last claim, before the points are counted; in a classic game as a Ring Elimination Victory.
 • If no player reaches either the Elimination or Territory Control threshold: The game will resolve either through "Last Player Standing" or, if necessary, the tie-breakers listed under Stalemate Resolution.
 
 #### Q19: Can RingRift be played with 2 or 4 players? (Player Count Variations)
 
 A19: Yes, RingRift can be played with 2, 3, or 4 players, though 3 players is the recommended count that best balances the game's social dynamics. When playing with different player counts:
 
-• 2 Players: The game retains most core mechanics but loses some of the alliance dynamics. Each player uses 72 rings in the 19×19 version and 24 rings in the 8×8/hex8 version. The points target is 120 for 19×19, 48 for 8×8 and 56 for hex8.
+• 2 Players: The game retains most core mechanics but loses some of the alliance dynamics. Each player uses 72 rings in the 19×19 version and 24 rings in the 8×8/hex8 version. The points target is 120 for 19×19, 48 for 8×8 and 60 for hex8.
 
-• 3 Players: This is the preferred player count, using 72 rings per player in the 19×19 version (18 in the 8×8/hex8 version). The points target is 96 for 19×19 and 30 for 8×8 and hex8.
+• 3 Players: This is the preferred player count, using 72 rings per player in the 19×19 version (24 in the 8×8/hex8 version). The points target is 60 for 19×19, 24 for 8×8 and 36 for hex8.
 
-• 4 Players: The 19×19 version can accommodate 4 players, each using 72 rings (288 total). The points target is 96 for 19×19 and 30 for 8×8 and hex8. Four-player games create the richest alliance dynamics and strategic depth, but with longer playtimes.
+• 4 Players: The 19×19 version can accommodate 4 players, each using 72 rings (288 total). The points target is 48 for 19×19, 24 for 8×8 and 30 for hex8. Four-player games create the richest alliance dynamics and strategic depth, but with longer playtimes.
 
 Regardless of player count, the core mechanics remain the same, and victory can also be achieved through territory control (meeting the dual-condition rule in Section 13.2) or by Last Player Standing (Section 13.3).
 
@@ -2215,13 +2231,13 @@ A22: When you form a **line longer than the required length for your board** (an
 
 #### Q23: What happens if I cannot eliminate any rings when processing a disconnected region?
 
-A23: (The standard rules ask for one stack more than described here, so that one is left after paying; see Section 12.2.) The ability to perform the mandatory self-elimination is a **prerequisite** checked _hypothetically_ _before_ processing a disconnected region (the same Self-Elimination Prerequisite defined in Section 12.2 and referenced in Q15). You must determine: "If I were to eliminate all rings currently inside this region, would I still control at least one stack (even a single ring) somewhere else on the board _after_ that hypothetical elimination?" If the answer is no (meaning eliminating the internal rings would leave you with nothing to perform the mandatory self-elimination with), then you cannot fulfill the prerequisite. Therefore, you are **disallowed** from processing that region. It remains unchanged, and no rings (internal or self-eliminated) are removed.
+A23: The ability to perform the mandatory self-elimination is a **prerequisite** checked _hypothetically_ _before_ processing a disconnected region (the same Self-Elimination Prerequisite defined in Section 12.2 and referenced in Q15). You must determine: "If I were to eliminate all rings currently inside this region, would I still control at least two stacks (single rings are enough) somewhere else on the board _after_ that hypothetical elimination?" One stack pays and one must be left. With sudden death or in a classic game one stack is enough, and it may be your last. If the answer is no, then you cannot fulfill the prerequisite. Therefore, you are **disallowed** from processing that region. It remains unchanged, and no rings (internal or self-eliminated) are removed.
 
-This creates an interesting strategic consideration: if you're running low on rings, you might want to avoid creating disconnected regions that you cannot claim. Also, if you have only one ring/cap left _outside_ a potential disconnected region, you must choose carefully if multiple regions become disconnected simultaneously, as you can only process one before potentially losing your last piece for self-elimination. (During a recovery, the same test applies to buried rings instead: you need one buried ring in a stack outside the region.)
+This creates an interesting strategic consideration: if you're running low on rings, you might want to avoid creating disconnected regions that you cannot claim. Also, if several regions become disconnected at once, choose carefully which to claim first: with two stacks outside you can pay for only one of them, because the last stack must stay (with sudden death or in a classic game it may pay as well). (During a recovery, the same test applies to buried rings instead: you need one buried ring in a stack outside the region.)
 
 #### Q24: What happens if I control stacks but have no valid placement, movement, or capture options on my turn?
 
-A24: In this specific situation, you cannot simply skip your turn. You _must_ choose one of the ring stacks you control and eliminate its entire cap (all consecutive top rings of your color). They score no points; in a classic game they count towards your victory total. See Section 4.4 for the formal rule.
+A24: In this specific situation, you cannot simply skip your turn. Unless you claim a disconnected region this turn, you _must_ choose one of the ring stacks you control and eliminate its entire cap (all consecutive top rings of your color). They score no points; in a classic game they count towards your victory total. See Section 4.4 for the formal rule.
 
 Note that by definition, any stack you control must have at least one ring of your colour at the top—that's what "control" means. Therefore, there is always a non-empty cap to eliminate. The situation of "controlling stacks but having no cap to eliminate" simply cannot arise in a properly played game.
 
@@ -2233,7 +2249,7 @@ Note that by definition, any stack you control must have at least one ring of yo
 | ------------------------ | ----------------------------------------------- | ----------------------------------------------- | ----------------------------------------------- | ----------------------------------------------- |
 | Board Size               | 361 spaces (19×19)                              | 64 spaces (8×8)                                 | 61 spaces (radius 4)                            | 469 spaces (13 per side)                        |
 | Rings per Player         | 72 rings                                        | 24 rings                                        | 24 rings                                        | 96 rings                                        |
-| Points that Win          | 120 (2p), 60 (3p), 48 (4p)                      | 48 (2p), 24 (3p), 24 (4p)                       | 56 (2p), 36 (3p), 30 (4p)                       | 336 (2p), 240 (3p), 168 (4p)                    |
+| Points that Win          | 120 (2p), 60 (3p), 48 (4p)                      | 48 (2p), 24 (3p), 24 (4p)                       | 60 (2p), 36 (3p), 30 (4p)                       | 336 (2p), 240 (3p), 168 (4p)                    |
 | Classic: Rings that Win  | 72 (2p), 96 (3p), 120 (4p)                      | 18 (2p), 24 (3p), 30 (4p)                       | 18 (2p), 24 (3p), 30 (4p)                       | 96 (2p), 128 (3p), 160 (4p)                     |
 | Movement Adjacency       | Moore (8-direction)                             | Moore (8-direction)                             | Hexagonal (6-direction)                         | Hexagonal (6-direction)                         |
 | Line Formation Adjacency | Moore (8-direction)                             | Moore (8-direction)                             | Hexagonal (6-direction)                         | Hexagonal (6-direction)                         |
@@ -2289,7 +2305,7 @@ Despite these changes from the full version, we preserve:
 • Markers: Enough markers for each space. Each marker has faces for 3 colors + 3 collapsed color sides (if you like the physical version). A physical four-player game needs markers with a fourth color.
 • Initial Setup:
 
-1.  No rings on the board initially; each player has 18 in hand.
+1.  No rings on the board initially; each player has 24 in hand.
 2.  Decide turn order (A → B → C → A → … for 3 players).
 
 ### 16.5 Key Rules & Turn Flow (Simplified)
@@ -2337,7 +2353,7 @@ Turn Flow Summary:
 
 ### 16.6 Winning Conditions (8×8)
 
-1.  Points Victory: Once a player's points reach 48/30/30 for 2/3/4 players, they win at the end of that turn (Section 13.1). In a classic game the same holds for 18/24/30 eliminated rings (RR-CANON-R061).
+1.  Points Victory: Once a player's points reach 48/24/24 for 2/3/4 players, they win at the end of that turn (Section 13.1). In a classic game the same holds for 18/24/30 eliminated rings (RR-CANON-R061).
 2.  Territory Victory: At the end of a turn you hold at least 33/22/17 collapsed spaces (2/3/4 players on 8×8) and more than all opponents combined (Section 13.2).
 3.  Last Player Standing: If you satisfy the Last Player Standing condition from Section 13.3 (for three consecutive full rounds you are the only player with a real action available), then you win by Last Player Standing.
 4.  Stalemate: If no player can act at all, not even by forced elimination, compare collapsed spaces (then ring Elimination totals, then markers, then which tied player most recently completed a turn action) to pick a winner.
@@ -2446,7 +2462,7 @@ Every Turn:
 4.  Chain Overtaking (forced if available).
 5.  Line Check (Moore adjacency): 4+ markers collapse the line → Eliminate rings (with graduated reward for 5+).
 6.  Territory Disconnection Check (Von Neumann). Collapse the regions you choose to claim → Eliminate rings.
-7.  Check for Victory: If any player satisfies Ring Elimination, Territory Control, or Last Player Standing (Sections 13.1–13.3 / 16.9.4.5), the game ends with that victory; otherwise, next player.
+7.  Check for Victory: If any player satisfies Points (Ring Elimination in a classic game), Territory Control, or Last Player Standing (Sections 13.1–13.3 / 16.9.4.5), the game ends with that victory; otherwise, next player.
 
 #### 16.9.4 Detailed Rules
 
@@ -2583,6 +2599,8 @@ _This example is a classic game: the number of eliminated rings wins._
 
 #### 16.9.8 Chain Reaction Example
 
+_This example is a classic game: the number of eliminated rings wins._
+
 1.  Initial Board State:
     • Player A has 82 Eliminated rings
     • Board is almost divided into three regions by collapsed spaces:
@@ -2639,14 +2657,14 @@ Hex8 Version:
 • Dual adjacency: 8-dir Moore (movement & lines), 4-dir Von Neumann (territory disconnection).
 • Line formation requires **4+** markers.
 • Unified minimum-distance movement: Can land on any valid space beyond markers meeting stack height requirement.
-• 72 rings/player, victory threshold scales with player count per RR-CANON-R061 (72/96/120 for 2/3/4 players).
+• 72 rings per player. The points targets are in Section 13.1; in a classic game 72/96/120 eliminated rings win for 2/3/4 players (RR-CANON-R061).
 • Both orthogonal and diagonal movement and lines.
 • Richer, more advanced environment with higher branching factor and high tactical complexity.
 
 Hexagonal Version:
 • Regular hexagon with 13 spaces per side (469 total spaces).
 • 6-direction hexagonal adjacency used for movement, line formation, AND territory connectivity.
-• 96 rings/player, victory threshold scales with player count per RR-CANON-R061 (96/128/160 for 2/3/4 players).
+• 96 rings per player. The points targets are in Section 13.1; in a classic game 96/128/160 eliminated rings win for 2/3/4 players (RR-CANON-R061).
 • Movement landing rule: Min distance, any valid space beyond markers (Unified rule).
 • Capture landing rule: Min distance, any empty or marker beyond target (same as 19×19).
 • Unique spatial dynamics due to 6-directional movement and 3 line axes.

@@ -131,7 +131,7 @@ describe('practice games with the standard rules', () => {
     expect(screen.queryByText(/points win/)).toBeNull();
     expect(screen.queryByText('Board edges')).toBeNull();
     rerender(picker(undefined, 'hex8'));
-    expect(screen.getByText(/56 points win/)).toBeInTheDocument();
+    expect(screen.getByText(/60 points win/)).toBeInTheDocument();
     expect(screen.getByLabelText(/^Sudden death/)).toBeInTheDocument();
     expect(screen.queryByText('Board edges')).toBeNull();
   });

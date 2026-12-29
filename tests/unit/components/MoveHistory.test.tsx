@@ -130,6 +130,44 @@ describe('MoveHistory', () => {
       expect(scroll).not.toHaveBeenCalled();
     });
 
+    it('rewinds the list at the opening without selecting a move or fighting manual scrolling', () => {
+      const moves = Array.from({ length: 32 }, (_, i) =>
+        createTestMove(i, 'place_ring', (i % 2) + 1)
+      );
+      const view = (rows: Move[], step: number) => (
+        <MoveHistory moves={rows} boardType={boardType} currentMoveIndex={step - 1} />
+      );
+      const { rerender } = render(view(moves, moves.length));
+      const list = screen.getByRole('list', { name: 'Move history' });
+      list.scrollTop = 640;
+
+      rerender(view(moves, 0));
+      expect(list.scrollTop).toBe(0);
+      expect(list.querySelector('[aria-current]')).toBeNull();
+
+      list.scrollTop = 120;
+      rerender(
+        view(
+          moves.map((move) => ({ ...move })),
+          0
+        )
+      );
+      expect(list.scrollTop).toBe(120);
+    });
+
+    it('shows the start of a different recording even when both are at step zero', () => {
+      const { update } = setup(-1);
+      const rows = Array.from({ length: 12 }, (_, i) =>
+        createTestMove(i, 'place_ring', (i % 2) + 1)
+      );
+      update(rows);
+      const list = screen.getByRole('list', { name: 'Move history' });
+      list.scrollTop = 100;
+      update(rows.map((move) => ({ ...move, id: 'new-' + move.id })));
+      expect(list.scrollTop).toBe(0);
+      expect(list.querySelector('[aria-current]')).toBeNull();
+    });
+
     it('leaves an already visible replacement alone', () => {
       const { scroll, update } = setup(0);
       jest

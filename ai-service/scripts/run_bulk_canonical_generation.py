@@ -136,8 +136,6 @@ def run_selfplay_for_config(
     num_players: int,
     num_games: int,
     db_path: Path,
-    demo: bool = False,
-    verify_parity: bool = True,
 ) -> dict[str, Any]:
     """Run selfplay for a single configuration.
 
@@ -160,13 +158,6 @@ def run_selfplay_for_config(
         "--num-games", str(num_games),
         "--db", str(db_path),
     ]
-
-    if demo:
-        # Demo mode: fewer games, faster AI
-        cmd.extend(["--demo-mode"])
-
-    if not verify_parity:
-        cmd.append("--skip-parity")
 
     try:
         result = subprocess.run(
@@ -217,8 +208,6 @@ def run_bulk_generation(
     configs: list[ConfigStatus],
     games_per_config: int,
     parallel: int = 3,
-    demo: bool = False,
-    verify_parity: bool = True,
 ) -> list[dict[str, Any]]:
     """Run bulk data generation for multiple configurations."""
     results = []
@@ -243,8 +232,6 @@ def run_bulk_generation(
                     status.num_players,
                     games_needed,
                     status.db_path,
-                    demo,
-                    verify_parity,
                 )
                 futures[future] = config_key(status.board, status.num_players)
 
@@ -276,8 +263,6 @@ def run_bulk_generation(
                 status.num_players,
                 games_needed,
                 status.db_path,
-                demo,
-                verify_parity,
             )
             results.append(result)
 
@@ -360,14 +345,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Specific configs to generate (e.g., 'square8_2p hexagonal_3p').",
     )
     parser.add_argument(
-        "--skip-parity",
-        action="store_true",
-        help="Skip parity verification (faster but less reliable).",
-    )
-    parser.add_argument(
         "--demo",
         action="store_true",
-        help="Use lightweight demo mode (fewer games, faster AI).",
+        help="Generate at most 10 games per configuration.",
     )
     parser.add_argument(
         "--output-json",
@@ -437,8 +417,6 @@ def main(argv: list[str] | None = None) -> int:
         configs=statuses,
         games_per_config=target_games,
         parallel=args.parallel,
-        demo=args.demo,
-        verify_parity=not args.skip_parity,
     )
 
     elapsed = time.time() - start_time

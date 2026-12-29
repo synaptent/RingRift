@@ -84,12 +84,13 @@ def test_a_gumbel_game_replays_from_its_moves(board, players, tmp_path, gumbel_g
 
 
 # A game with the search's probabilities is stored in another way than one without
+@pytest.mark.parametrize("rules", ["classic", "standard"])
 @pytest.mark.parametrize("probabilities", [True, False])
 @pytest.mark.parametrize("board, players", BOARDS)
-def test_a_mixed_game_replays_from_its_moves(board, players, probabilities, tmp_path, monkeypatch):
+def test_a_mixed_game_replays_from_its_moves(board, players, probabilities, rules, tmp_path, monkeypatch):
     path = tmp_path / "games.db"
     config = SelfplayConfig(
-        board_type=board.value, num_players=players, seed=7, record_db=str(path),
+        board_type=board.value, num_players=players, seed=7, record_db=str(path), rules=rules,
         store_history_entries=False,  # What --lean-db sets
     )
     runner = MixedOpponentSelfplayRunner(config, opponent_mix={"random": 1.0})
@@ -102,7 +103,7 @@ def test_a_mixed_game_replays_from_its_moves(board, players, probabilities, tmp_
         chosen[:] = [first.select_move(state)]
         return chosen[0]
 
-    runner._player1_mcts = SimpleNamespace(
+    runner._network_mcts = SimpleNamespace(
         select_move=select_move, get_visit_distribution=lambda: (chosen, [1.0]) if probabilities else ([], []),
     )
     runner._random_ai = others
@@ -111,6 +112,7 @@ def test_a_mixed_game_replays_from_its_moves(board, players, probabilities, tmp_
 
     result = runner.run_game(0)
     assert any(result.move_probs) is probabilities
+    assert (result.final_state.rules_options or {}).get("scoring") == ("multiplier" if rules == "standard" else None)
     runner._save_game_to_db(result)
     _check(path, result.game_id, result.final_state)
 

@@ -33,7 +33,7 @@
 
 - `TrainingOrchestrator` from the archived `archive/deprecated_training/orchestrated_training.py` implementation was a manager lifecycle coordinator
 - Its functionality (checkpoint management, rollback, promotion, curriculum) has been integrated into `UnifiedTrainingOrchestrator`
-- The archived implementation now lives at `archive/deprecated_training/orchestrated_training.py`
+- The old archive path and `app.training` now share `app/_legacy_training_orchestrator.py`.
 - The direct `app.training.orchestrated_training` module path has been removed from the active package tree
 - Consolidation reduces maintenance burden and provides a single entry point for training
 
@@ -51,6 +51,9 @@ See app/training/ORCHESTRATOR_GUIDE.md for migration instructions.
 **Before (Compatibility path while migrating)**:
 
 ```python
+from time import monotonic
+
+from app.coordination.training_protocol import HEARTBEAT_INTERVAL_SECONDS
 from app.training import (
     TrainingOrchestrator,
     TrainingOrchestratorConfig,
@@ -66,9 +69,12 @@ config = TrainingOrchestratorConfig(
 orchestrator = TrainingOrchestrator(config)
 await orchestrator.initialize()
 
-async with orchestrator.training_context():
-    # Training loop
-    for batch in dataloader:
+async with orchestrator.training_context(board_type="square8", num_players=2):
+    next_report = monotonic() + HEARTBEAT_INTERVAL_SECONDS
+    for step, batch in enumerate(dataloader, start=1):
+        if monotonic() >= next_report:
+            await orchestrator.report_progress()
+            next_report = monotonic() + HEARTBEAT_INTERVAL_SECONDS
         loss = train_step(batch)
         orchestrator.record_step(step)
 
@@ -77,6 +83,18 @@ async with orchestrator.training_context():
 
 await orchestrator.shutdown()
 ```
+
+Use the actual board and player count when entering the session. The old
+argumentless example could neither request nor release a training slot.
+If the coordinator refuses the request, the context raises before the loop
+starts. Long sessions should report progress every heartbeat interval, including
+inside unusually long steps. A lost reservation raises an error. Save the model
+state explicitly before shutdown.
+
+Initialization registers rollback and promotion listeners by default. Reuse
+the same manager across sessions. Shutdown does not unsubscribe process-wide
+listeners. For isolated runs, set `enable_rollback=False` and
+`enable_promotion=False` before the first initialization.
 
 Use that root-package compatibility import only for short-lived migrations. New
 code should move directly to `UnifiedTrainingOrchestrator`.
@@ -113,14 +131,14 @@ with orchestrator:
 
 #### Feature Mapping
 
-| Old (TrainingOrchestrator)         | New (UnifiedTrainingOrchestrator)      |
-| ---------------------------------- | -------------------------------------- |
-| `orchestrator.initialize()`        | `with orchestrator:` (context manager) |
-| `orchestrator.record_step(step)`   | Automatic in `train_step()`            |
-| `orchestrator.should_checkpoint()` | Automatic in `train_step()`            |
-| `orchestrator.save_checkpoint()`   | Automatic via `checkpoint_interval`    |
-| `orchestrator.training_context()`  | `with orchestrator:`                   |
-| `orchestrator.shutdown()`          | Automatic on context exit              |
+| Old (TrainingOrchestrator)                                       | New (UnifiedTrainingOrchestrator)      |
+| ---------------------------------------------------------------- | -------------------------------------- |
+| `orchestrator.initialize()`                                      | `with orchestrator:` (context manager) |
+| `orchestrator.record_step(step)`                                 | Automatic in `train_step()`            |
+| `orchestrator.should_checkpoint()`                               | Automatic in `train_step()`            |
+| `orchestrator.save_checkpoint(model_state=model.state_dict())`   | Automatic via `checkpoint_interval`    |
+| `orchestrator.training_context(board_type=..., num_players=...)` | `with orchestrator:`                   |
+| `orchestrator.shutdown()`                                        | Automatic on context exit              |
 
 ---
 

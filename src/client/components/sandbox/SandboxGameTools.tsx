@@ -104,6 +104,7 @@ export interface SandboxGameToolsProps {
   sandboxEngine: ClientSandboxEngine | null;
 
   // Handlers - Replay/History
+  onReviewRequest?: () => void;
   onReplayStateChange: (state: GameState | null) => void;
   onReplayModeChange: (mode: boolean) => void;
   onReplayAnimationChange: (animation: MoveAnimationData | null) => void;
@@ -176,6 +177,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
   isEvaluating,
   eventLogViewModel,
   sandboxEngine,
+  onReviewRequest,
   onReplayStateChange,
   onReplayModeChange,
   onReplayAnimationChange,
@@ -208,6 +210,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
   const showSync = syncAvailable && (pendingLocalGames > 0 || syncState?.status === 'error');
   const retryHelpId = React.useId();
   const pausePlayback = React.useRef<(() => void) | null>(null);
+  const historyRegion = React.useRef<HTMLDivElement>(null);
   const syncFailed = showSync && syncState?.status === 'error';
   const retryAt = syncFailed ? syncState.nextRetryAt : null;
   const [now, setNow] = React.useState(Date.now);
@@ -226,6 +229,16 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
     gameState?.players.filter((p) => p.type === 'human').length ??
     config.playerTypes.slice(0, config.numPlayers).filter((t) => t === 'human').length;
   const aiSeatCount = (gameState?.players.length ?? config.numPlayers) - humanSeatCount;
+  // The sandbox's debug switch also enables diagnostics. A display preference
+  // must never opt a player into evaluation requests or change the legal moves.
+  const [beginnerView, setBeginnerView] = React.useState(isBeginnerMode);
+  const offerBeginnerView =
+    !isInReplayMode &&
+    !isViewingHistory &&
+    gameState?.gameStatus === 'active' &&
+    gameState.boardType === 'hex8' &&
+    gameState.players.length === 2 &&
+    humanSeatCount > 0;
   // Match useSandboxPersistence without turning off saving for the next game.
   const savingUnavailable = !isInReplayMode && hasJoinedEdges(gameState?.rulesOptions);
   const sandboxModeNotes = isInReplayMode
@@ -341,7 +354,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
       </MoreSection>
 
       {!isInReplayMode && gameState && (
-        <div className="grid gap-3">
+        <div ref={historyRegion} className="grid gap-3">
           {gameState.moveHistory.length > 0 && (
             <HistoryPlaybackPanel
               totalMoves={gameState.moveHistory.length}
@@ -353,10 +366,12 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
                   onExitHistoryView();
                 }
               }}
+              onManualNavigation={onReviewRequest}
               onExitHistoryView={onExitHistoryView}
               onEnterHistoryView={onEnterHistoryView}
               hasSnapshots={hasHistorySnapshots}
               pauseRef={pausePlayback}
+              historyRegionRef={historyRegion}
             />
           )}
           <MoveHistory
@@ -365,13 +380,16 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
             currentMoveIndex={
               isViewingHistory ? historyViewIndex - 1 : gameState.moveHistory.length - 1
             }
-            onMoveClick={(index) => {
-              if (hasHistorySnapshots) {
-                pausePlayback.current?.();
-                onEnterHistoryView();
-                onHistoryIndexChange(index + 1);
-              }
-            }}
+            onMoveClick={
+              hasHistorySnapshots
+                ? (index) => {
+                    pausePlayback.current?.();
+                    onReviewRequest?.();
+                    onEnterHistoryView();
+                    onHistoryIndexChange(index + 1);
+                  }
+                : undefined
+            }
             notationOptions={notationOptions}
           />
           <GameEventLog viewModel={eventLogViewModel} />
@@ -379,7 +397,22 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
       )}
 
       <MoreSection title="On the board">
-        <OptionList options={display} />
+        {offerBeginnerView && (
+          <>
+            <OptionList
+              options={[
+                { label: 'Beginner view', checked: beginnerView, onChange: setBeginnerView },
+              ]}
+            />
+            {beginnerView && (
+              <p className="text-soft">
+                The turn guide shows your choices as they come up. Turn this off to adjust board
+                markings.
+              </p>
+            )}
+          </>
+        )}
+        {(!offerBeginnerView || !beginnerView) && <OptionList options={display} />}
       </MoreSection>
 
       <MoreSection title="Saving">
@@ -445,10 +478,17 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
       </MoreSection>
 
       <ReplayPanel
+        onManualNavigation={() => {
+          // A timer tick must not look like a new seek during the download.
+          pausePlayback.current?.();
+          onReviewRequest?.();
+        }}
         onStateChange={onReplayStateChange}
         onReplayModeChange={onReplayModeChange}
         hostInReplayMode={isInReplayMode}
         hostSession={sandboxEngine}
+        hostGame={gameState}
+        hostHistoryIndex={isViewingHistory ? historyViewIndex : undefined}
         onForkFromPosition={onForkFromReplay}
         onAnimationChange={onReplayAnimationChange}
         defaultCollapsed={true}

@@ -39,6 +39,7 @@ export const endedByMove = (reason: string | undefined) =>
   !['resignation', 'timeout', 'abandonment'].includes(reason ?? '');
 
 export interface TurnGuideInput {
+  linePaymentWaived?: boolean;
   phase: GamePhase;
   actor: {
     name: string;
@@ -79,6 +80,8 @@ export interface TurnGuideInput {
   claimReason?: string | null | undefined;
   /** How many of the marked areas would cost the player their last stack. */
   lastStackClaims?: 'all' | 'some' | null | undefined;
+  /** The player slid a marker this turn, so an area costs one buried ring (RR-CANON-R114). */
+  claimAfterSlide?: boolean | undefined;
 }
 
 export interface TurnGuide {
@@ -148,7 +151,7 @@ function forPayment(reason: RingEliminationChoice['eliminationContext']): TurnGu
 function forChoice(
   choice: PlayerChoice,
   optional: boolean,
-  { claimReason, lastStackClaims }: TurnGuideInput
+  { claimReason, lastStackClaims, claimAfterSlide, linePaymentWaived }: TurnGuideInput
 ): TurnGuide {
   switch (choice.type) {
     case 'line_order':
@@ -160,7 +163,9 @@ function forChoice(
     case 'line_reward_option':
       return {
         title: 'You made an extra-long line',
-        text: 'Take all of it as territory and give up a ring, or take part of it for free.',
+        text: linePaymentWaived
+          ? 'You control no stacks. Take all or part of the line for free.'
+          : 'Take all of it as territory and give up a ring, or take part of it for free.',
         topic: 'line_bonus',
       };
     case 'ring_elimination':
@@ -170,7 +175,10 @@ function forChoice(
         title: optional ? 'You can claim an area' : 'Claim an area',
         text: sentences(
           claimReason,
-          'Press a marked area to make it your territory. You pay with the rings you have on top of one stack outside it.',
+          'Press a marked area to make it your territory.',
+          claimAfterSlide
+            ? 'You pay with one of your rings inside a stack outside it.'
+            : 'You pay with the rings you have on top of one stack outside it.',
           lastStackClaims === 'all' && 'Careful: paying takes your last stack.',
           lastStackClaims === 'some' && 'Careful: some of these areas cost you your last stack.'
         ),
@@ -196,8 +204,17 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
     return { title: `Waiting for ${actor.name}`, text: '', topic: null };
   }
 
-  if (choice) return forChoice(choice, optionalStep === 'territory', input);
+  if (choice) {
+    const guide = forChoice(choice, optionalStep === 'territory', input);
+    // A choice of landings does not make continuing a chain optional.
+    if (choice.type === 'capture_direction' && phase === 'chain_capture') {
+      return { ...guide, topic: 'chain_capture' };
+    }
+    return guide;
+  }
   if (input.owesRingsFor) return forPayment(input.owesRingsFor);
+
+  if (input.isSending) return { title: 'Sending your move', text: '', topic: null };
 
   if (phase === 'chain_capture') {
     return {
@@ -236,8 +253,6 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
       topic: 'forced_elimination',
     };
   }
-
-  if (input.isSending) return { title: 'Sending your move', text: '', topic: null };
 
   if (mustSlide) {
     return picked
@@ -461,16 +476,21 @@ export function describeLastTurn(
   const placed = turn
     .filter((move) => move.type === 'place_ring')
     .reduce((sum, move) => sum + (move.placementCount ?? 1), 0);
+  const recovery = turn.find((move) => move.type === 'recovery_slide');
   const jumps = count('overtaking_capture', 'continue_capture_segment');
   const lines = count('process_line', 'choose_line_option') > 0;
   const did = [
     placed > 0 && `placed ${placed} ${plural(placed, 'ring', 'rings')}`,
     has('move_stack') && 'moved a stack',
-    has('recovery_slide') && 'slid a marker',
+    recovery &&
+      (recovery.recoveryMode === 'stack_strike'
+        ? 'sacrificed a marker and a buried ring to remove a top ring'
+        : 'slid a marker'),
+    has('skip_recovery') && 'declined recovery',
     jumps > 0 && `jumped ${jumps} ${plural(jumps, 'stack', 'stacks')}`,
     lines && 'made a line',
     has('choose_territory_option') && 'claimed an area',
-    has('forced_elimination') && 'was stuck and lost rings',
+    has('forced_elimination') && 'got stuck and lost rings',
   ].filter((part): part is string => !!part);
 
   if (did.length === 0) return say(`${nameOf(player)} could not move.`);

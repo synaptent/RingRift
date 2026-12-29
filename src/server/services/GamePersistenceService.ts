@@ -1,4 +1,4 @@
-import { serializableWrite } from '../database/serializableWrite';
+import { gameWrite } from '../database/serializableWrite';
 import {
   Prisma,
   Game as PrismaGame,
@@ -165,6 +165,40 @@ export interface SaveMoveData {
   move: Move;
 }
 
+// Snapshots retain game-specific metadata. Only revive Dates at known GameState paths.
+const savedDate = z.iso.datetime().transform((value) => new Date(value));
+const savedMove = z.looseObject({ timestamp: savedDate });
+const savedMap = z.array(z.tuple([z.string(), z.unknown()])).transform((pairs) => new Map(pairs));
+const savedBoard = (entries: z.ZodType<Map<string, unknown>>) =>
+  z.looseObject({
+    type: z.string(),
+    stacks: entries,
+    markers: entries,
+    collapsedSpaces: entries,
+    territories: entries,
+  });
+const snapshot = z.looseObject({
+  id: z.string(),
+  boardType: z.string(),
+  currentPlayer: z.number(),
+  currentPhase: z.string(),
+  gameStatus: z.string(),
+  players: z.array(z.unknown()),
+});
+const legacySnapshot = snapshot.extend({
+  numPlayers: z.number(),
+  turnNumber: z.number(),
+  board: savedBoard(savedMap.default(() => new Map())),
+});
+const currentSnapshot = snapshot.extend({
+  board: savedBoard(savedMap),
+  maxPlayers: z.int().positive(),
+  createdAt: savedDate,
+  lastMoveAt: savedDate,
+  moveHistory: z.array(savedMove),
+  history: z.array(z.looseObject({ action: savedMove })),
+});
+
 /**
  * Service for persisting and loading game state to/from the database.
  *
@@ -205,7 +239,7 @@ export class GamePersistenceService {
       clock.timeRemaining > actor.timeRemaining
     )
       throw new Error('Invalid clock at shutdown');
-    await serializableWrite(prisma, async (tx) => {
+    await gameWrite(prisma, gameId, async (tx) => {
       const game = await tx.game.findUniqueOrThrow({
         where: { id: gameId },
         select: {
@@ -263,7 +297,7 @@ export class GamePersistenceService {
     const prisma = getDatabaseClient();
     if (!prisma) throw new Error('Database not available');
     const { checkpoint, playerId, offer } = pending;
-    await serializableWrite(prisma, async (tx) => {
+    await gameWrite(prisma, gameId, async (tx) => {
       const game = await tx.game.findUniqueOrThrow({
         where: { id: gameId },
         select: {
@@ -333,7 +367,7 @@ export class GamePersistenceService {
   ): Promise<void> {
     const prisma = getDatabaseClient();
     if (!prisma) throw new Error('Database not available');
-    await serializableWrite(prisma, async (tx) => {
+    await gameWrite(prisma, gameId, async (tx) => {
       const game = await tx.game.findUniqueOrThrow({
         where: { id: gameId },
         select: { status: true, gameState: true },
@@ -447,7 +481,7 @@ export class GamePersistenceService {
     const winnerId =
       state.players.find((p) => p.type === 'human' && p.playerNumber === result?.winner)?.id ??
       null;
-    const committed = await serializableWrite(prisma, async (tx) => {
+    const committed = await gameWrite(prisma, gameId, async (tx) => {
       const existing = await tx.game.findUniqueOrThrow({
         where: { id: gameId },
         select: {
@@ -1171,8 +1205,7 @@ export class GamePersistenceService {
         ? (rawPosition as Record<string, unknown>)
         : {};
     const to = (data.to ?? position.to ?? (position.x !== undefined ? position : undefined)) as
-      | Move['to']
-      | undefined;
+      Move['to'] | undefined;
     const from = (data.from ?? position.from) as Move['from'] | undefined;
     // Validate the same fallback type we return for legacy rows with an empty type.
     const type = (data.type || dbMove.moveType) as Move['type'];
@@ -1226,33 +1259,6 @@ export class GamePersistenceService {
   }
 
   /**
-   * Zod schema for validating deserialized game state structure.
-   * Uses passthrough() to allow additional fields for forward compatibility.
-   */
-  private static readonly GameStateSchema = z
-    .object({
-      id: z.string(),
-      boardType: z.string(),
-      numPlayers: z.number(),
-      currentPlayer: z.number(),
-      currentPhase: z.string(),
-      turnNumber: z.number(),
-      gameStatus: z.string(),
-      board: z
-        .object({
-          type: z.string(),
-          // stacks, markers, collapsedSpaces, territories are arrays (serialized Maps)
-          stacks: z.array(z.tuple([z.string(), z.any()])).optional(),
-          markers: z.array(z.tuple([z.string(), z.any()])).optional(),
-          collapsedSpaces: z.array(z.tuple([z.string(), z.any()])).optional(),
-          territories: z.array(z.tuple([z.string(), z.any()])).optional(),
-        })
-        .passthrough(),
-      players: z.array(z.any()),
-    })
-    .passthrough();
-
-  /**
    * Deserialize GameState from storage with validation.
    * @throws Error if JSON is invalid or doesn't match expected schema
    */
@@ -1266,8 +1272,10 @@ export class GamePersistenceService {
       throw new Error(`Invalid game state JSON: ${message}`);
     }
 
-    // Validate basic structure
-    const validationResult = this.GameStateSchema.safeParse(parsed);
+    // Either legacy counter identifies the old format, which requires both.
+    const legacy =
+      parsed && typeof parsed === 'object' && ('numPlayers' in parsed || 'turnNumber' in parsed);
+    const validationResult = (legacy ? legacySnapshot : currentSnapshot).safeParse(parsed);
     if (!validationResult.success) {
       const issues = validationResult.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`);
       logger.error('Game state validation failed', {
@@ -1277,32 +1285,8 @@ export class GamePersistenceService {
       throw new Error(`Game state validation failed: ${issues.join(', ')}`);
     }
 
-    const validated = validationResult.data;
-
-    // Reconstruct Maps from serialized arrays.
-    // We create a new board object since Zod's types are strict about array vs Map.
-    const reconstructedBoard = {
-      ...validated.board,
-      stacks: Array.isArray(validated.board.stacks)
-        ? new Map(validated.board.stacks)
-        : (validated.board.stacks ?? new Map()),
-      markers: Array.isArray(validated.board.markers)
-        ? new Map(validated.board.markers)
-        : (validated.board.markers ?? new Map()),
-      collapsedSpaces: Array.isArray(validated.board.collapsedSpaces)
-        ? new Map(validated.board.collapsedSpaces)
-        : (validated.board.collapsedSpaces ?? new Map()),
-      territories: Array.isArray(validated.board.territories)
-        ? new Map(validated.board.territories)
-        : (validated.board.territories ?? new Map()),
-    };
-
-    // Cast through unknown since passthrough() preserves additional GameState fields
-    // that aren't in our validation schema
-    return {
-      ...validated,
-      board: reconstructedBoard,
-    } as unknown as GameState;
+    // This checks the storage shape, leaving game-specific fields intact.
+    return validationResult.data as unknown as GameState;
   }
 }
 

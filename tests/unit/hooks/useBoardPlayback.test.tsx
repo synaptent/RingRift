@@ -47,7 +47,7 @@ const slid = state([slide], [stack(3, 0, [1, 1]), stack(5, 5, [2])]);
 const claimed = state([slide, claim], [stack(3, 0, [1, 1])], ['5,5', '5,6'], 1);
 const won = { ...claimed, gameStatus: 'completed' as const };
 
-type Props = { game: GameState } & Partial<UseBoardPlaybackOptions>;
+type Props = { game: GameState | null } & Partial<UseBoardPlaybackOptions>;
 const play = (initial: Props) =>
   renderHook(
     ({ game, ...options }: Props) =>
@@ -133,6 +133,67 @@ describe('useBoardPlayback', () => {
     expect(result.current.ending).toBe(false);
   });
 
+  it.each(['first result', 'winning animation', 'final pause'])(
+    'lets the corrected position be seen after a replaced move during the %s',
+    async (stage) => {
+      const { result, rerender } = play({ game: slid });
+      if (stage !== 'first result') rerender({ game: won, over: true });
+      if (stage === 'final pause') {
+        fireEvent.pointerDown(board);
+        fireEvent.click(board);
+        expect(result.current.shown).toBe(won);
+      }
+      const amended = { ...slide, from: { x: 3, y: 3 } };
+      const corrected = state([amended, claim], [stack(3, 0, [1])], ['5,5'], 2, 'completed');
+      rerender({ game: corrected, over: true });
+      expect(result.current).toMatchObject({ ending: true, shown: corrected });
+      expect(result.current.animation).toBeUndefined();
+      expect(result.current.claim).toBeUndefined();
+      await wait(1700);
+      expect(result.current.ending).toBe(true);
+      await wait(100);
+      expect(result.current.ending).toBe(false);
+    }
+  );
+
+  it('allows a full press to skip the corrected ending without replaying an acknowledged result', () => {
+    const { result, rerender } = play({ game: slid });
+    const corrected = state(
+      [{ ...slide, to: { x: 0, y: 3 } }],
+      [stack(0, 3, [1])],
+      [],
+      1,
+      'completed'
+    );
+    rerender({ game: corrected, over: true });
+    expect(result.current.ending).toBe(true);
+    fireEvent.pointerDown(board);
+    fireEvent.click(board);
+    expect(result.current.ending).toBe(false);
+    rerender({ game: won, over: true });
+    expect(result.current).toMatchObject({ ending: false, shown: won });
+  });
+
+  it('requires a fresh press when the ending changes while the pointer is down', () => {
+    const { result, rerender } = play({ game: slid });
+    rerender({ game: won, over: true });
+    fireEvent.pointerDown(board);
+    const corrected = state(
+      [{ ...slide, to: { x: 0, y: 3 } }],
+      [stack(0, 3, [1])],
+      [],
+      1,
+      'completed'
+    );
+    rerender({ game: corrected, over: true });
+    fireEvent.click(board);
+    expect(result.current.ending).toBe(true);
+    fireEvent.pointerDown(board);
+    rerender({ game: { ...corrected }, over: true });
+    fireEvent.click(board);
+    expect(result.current.ending).toBe(false);
+  });
+
   it('skips the end with a full press, not with the release of an earlier one', () => {
     const { result, rerender } = play({ game: slid });
     rerender({ game: won, over: true });
@@ -168,7 +229,8 @@ describe('useBoardPlayback', () => {
       return result;
     };
     const press = (selector: string, key?: string) => {
-      const target = page.querySelector(selector)!;
+      const target = page.querySelector(selector);
+      if (!target) throw new Error('Missing control ' + selector);
       if (key === undefined) {
         fireEvent.pointerDown(target);
         fireEvent.click(target);

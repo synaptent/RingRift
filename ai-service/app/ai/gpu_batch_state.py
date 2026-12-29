@@ -165,7 +165,7 @@ class BatchGameState:
     in_capture_chain: torch.Tensor  # bool (batch_size,)
     capture_chain_depth: torch.Tensor  # int16 (batch_size,) - 0 = no chain
 
-    # Forced elimination detection (December 2025 - RR-CANON-R160)
+    # Forced elimination detection (December 2025 - RR-CANON-R100)
     # Track if player took a "real" action this turn (placement, movement, capture)
     # If turn ends with no real action and player has stacks → FORCED_ELIMINATION
     turn_had_real_action: torch.Tensor  # bool (batch_size,)
@@ -308,7 +308,7 @@ class BatchGameState:
             in_capture_chain=torch.zeros(batch_size, dtype=torch.bool, device=device),
             capture_chain_depth=torch.zeros(batch_size, dtype=torch.int16, device=device),
 
-            # Forced elimination detection (December 2025 - RR-CANON-R160)
+            # Forced elimination detection (December 2025 - RR-CANON-R100)
             turn_had_real_action=torch.zeros(batch_size, dtype=torch.bool, device=device),
 
             # RR-CANON-R123: Pending line elimination tracking

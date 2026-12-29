@@ -11,7 +11,7 @@
  * @jest-environment jsdom
  */
 
-import { createTestPlayer } from '../utils/fixtures';
+import { addStack, createTestGameState, createTestPlayer } from '../utils/fixtures';
 import { renderHook, act } from '@testing-library/react';
 import { useBackendBoardHandlers } from '../../src/client/hooks/useBackendBoardHandlers';
 import type { UseBackendBoardHandlersDeps } from '../../src/client/hooks/useBackendBoardHandlers';
@@ -224,7 +224,10 @@ describe('useBackendBoardHandlers', () => {
         if (placing) act(() => view.result.current.handleCellClick(from, board));
         act(() => view.result.current.handleCellClick(to, board));
         expect(deps.submitMove).toHaveBeenCalledTimes(1);
-        expect(deps.submitMove).toHaveBeenCalledWith(expect.objectContaining({ type: requested }));
+        expect(deps.submitMove).toHaveBeenCalledWith(
+          expect.objectContaining({ type: requested }),
+          expect.any(Function)
+        );
 
         // Another tab may have won the race. The same landing can still be legal.
         const recorded =
@@ -275,7 +278,10 @@ describe('useBackendBoardHandlers', () => {
           const view = renderHook(useBackendBoardHandlers, { initialProps: deps });
           if (!skip) act(() => view.result.current.handleCellClick(from, board));
           act(() => view.result.current.handleCellClick(to, board));
-          expect(deps.submitMove).toHaveBeenCalledWith(expect.objectContaining({ type }));
+          expect(deps.submitMove).toHaveBeenCalledWith(
+            expect.objectContaining({ type }),
+            expect.any(Function)
+          );
           const landing = createMove('move_stack', 1, to, from);
           view.rerender({
             ...deps,
@@ -504,6 +510,69 @@ describe('useBackendBoardHandlers', () => {
     });
   });
 
+  it('keeps overlapping line segments distinct on Hex8 and accepts a unique end', () => {
+    const positions = Array.from({ length: 5 }, (_, i) => ({ x: i - 2, y: 0, z: 2 - i }));
+    const gameState = createGameState({ boardType: 'hex8', currentPhase: 'line_processing' });
+    gameState.board.type = 'hex8';
+    const respond = jest.fn();
+    const choice = {
+      type: 'line_reward_option',
+      id: 'line',
+      gameId: gameState.id,
+      playerNumber: 1,
+      prompt: 'Choose a segment',
+      options: ['option_2_min_collapse_no_elimination', 'option_2_min_collapse_no_elimination'],
+      segments: [
+        { optionId: 'left', positions: positions.slice(0, 4), isCollapseAll: false },
+        { optionId: 'right', positions: positions.slice(1), isCollapseAll: false },
+      ],
+    } satisfies NonNullable<UseBackendBoardHandlersDeps['pendingChoice']>;
+    const deps = createDeps({ gameState, pendingChoice: choice, onRespondToChoice: respond });
+    const { result } = renderHook(() => useBackendBoardHandlers(deps));
+    const click = (pos: Position) =>
+      act(() => result.current.handleCellClick(pos, gameState.board));
+    click(positions[2]);
+    expect(respond).not.toHaveBeenCalled();
+    expect(mockToast).toHaveBeenCalledWith(expect.stringMatching(/buttons/i), expect.any(Object));
+    click(positions[4]);
+    expect(respond).toHaveBeenCalledTimes(1);
+    expect(respond).toHaveBeenCalledWith(choice, 'right');
+  });
+
+  it.each([true, false])(
+    'blocks unrelated eliminations during a pending line choice (segments %s)',
+    (segments) => {
+      const to = { x: 0, y: 0 };
+      const gameState = createGameState({
+        currentPhase: 'line_processing',
+        board: createBoardState([to]),
+      });
+      const deps = createDeps({
+        gameState,
+        validMoves: [createMove('eliminate_rings_from_stack', 1, to)],
+        pendingChoice: {
+          id: 'reward',
+          gameId: gameState.id,
+          playerNumber: 1,
+          prompt: 'Choose',
+          type: 'line_reward_option',
+          options: ['option_1_collapse_all_and_eliminate', 'option_2_min_collapse_no_elimination'],
+          ...(segments
+            ? {
+                segments: [{ optionId: 'free', positions: [{ x: 3, y: 3 }], isCollapseAll: false }],
+              }
+            : {}),
+        },
+        onRespondToChoice: jest.fn(),
+      });
+      const { result } = renderHook(() => useBackendBoardHandlers(deps));
+      act(() => result.current.handleCellClick(to, gameState.board));
+      expect(deps.onRespondToChoice).not.toHaveBeenCalled();
+      expect(deps.submitMove).not.toHaveBeenCalled();
+      expect(deps.submitMoveById).not.toHaveBeenCalled();
+    }
+  );
+
   describe('territory dialog ownership', () => {
     const cell = { x: 2, y: 2 };
     const other = { x: 5, y: 5 };
@@ -539,6 +608,97 @@ describe('useBackendBoardHandlers', () => {
       const click = (where = cell) => act(() => view.result.current.handleCellClick(where, board));
       return { ...view, click, respond, deps, choice, options };
     }
+
+    it.each(['square8', 'hex8'] as const)(
+      'never interprets an unrelated cell as skip on %s',
+      (boardType) => {
+        const origin = boardType === 'square8' ? { x: 0, y: 0 } : { x: 0, y: 0, z: 0 };
+        const target = boardType === 'square8' ? cell : { x: 2, y: 0, z: -2 };
+        const board = createBoardState();
+        board.type = boardType;
+        const gameState = createGameState({
+          currentPhase: 'territory_processing',
+          board,
+          boardType,
+        });
+        const skip = {
+          regionId: 'skip',
+          size: 0,
+          moveId: 'decline',
+          representativePosition: { x: 0, y: 0 },
+        };
+        const claim = {
+          regionId: 'area',
+          size: 1,
+          moveId: 'take',
+          representativePosition: target,
+          spaces: [target],
+        };
+        const choice = {
+          id: 'choose',
+          gameId: gameState.id,
+          playerNumber: 1,
+          type: 'region_order' as const,
+          prompt: 'Claim?',
+          options: [skip, claim],
+        };
+        const respond = jest.fn();
+        const deps = createDeps({
+          gameState,
+          pendingChoice: choice,
+          onRespondToChoice: respond,
+          validMoves: [createMove('eliminate_rings_from_stack', 1, origin)],
+        });
+        const { result } = renderHook(() => useBackendBoardHandlers(deps));
+        act(() => result.current.handleCellClick(origin, board));
+        expect(respond).not.toHaveBeenCalled();
+        expect(deps.submitMoveById).not.toHaveBeenCalled();
+        expect(deps.submitMove).not.toHaveBeenCalled();
+        act(() => result.current.handleCellClick(target, board));
+        expect(respond.mock.calls).toEqual([[choice, claim]]);
+      }
+    );
+
+    it('answers a region offered to this player during another turn', () => {
+      const h = setupDialog();
+      h.rerender({ ...h.deps, isMyTurn: false });
+      h.click(other);
+      expect(h.respond).toHaveBeenCalledWith(h.choice, h.options[2]);
+      expect(h.deps.triggerInvalidMove).not.toHaveBeenCalled();
+    });
+
+    it('still claims the origin when it belongs to a real area sharing the skip placeholder', () => {
+      const h = setupDialog();
+      const origin = { x: 0, y: 0 };
+      const claim = { ...h.options[2], representativePosition: origin, spaces: [origin] };
+      const skip = { ...claim, regionId: 'skip', moveId: 'decline', size: 0, spaces: [] };
+      const choice = { ...h.choice, options: [skip, claim] };
+      h.rerender({ ...h.deps, pendingChoice: choice });
+      h.click(origin);
+      expect(h.respond.mock.calls).toEqual([[choice, claim]]);
+    });
+
+    it('uses current region geometry even if the previous area reused its ID', () => {
+      const h = setupDialog();
+      const stale = { x: 0, y: 1 };
+      const old = h.deps.gameState?.board.territories.get('away');
+      if (!old) throw new Error('Missing prior region');
+      old.spaces.push(stale);
+      h.click(stale);
+      expect(h.respond).not.toHaveBeenCalled();
+      h.click(other);
+      expect(h.respond.mock.calls).toEqual([[h.choice, h.options[2]]]);
+    });
+
+    it('asks about both painted regions when only one includes explicit spaces', () => {
+      const h = setupDialog();
+      const right = { ...h.options[1], spaces: [] };
+      const replacement = { ...h.choice, options: [h.options[0], right] };
+      h.rerender({ ...h.deps, pendingChoice: replacement });
+      h.click();
+      expect(h.respond).not.toHaveBeenCalled();
+      expect(h.result.current.territoryRegionPrompt?.options).toEqual(replacement.options);
+    });
 
     it.each([false, true])(
       'retires a replaced prompt and ignores delayed clicks (map only %s)',
@@ -926,6 +1086,27 @@ it('cycles only legal placement counts and confirms the selected count', () => {
   expect(submitMove).toHaveBeenCalledWith(expect.objectContaining({ placementCount: 2 }));
 });
 
+it('cycles unsorted placements once per count for the current player', () => {
+  const pos = { x: 3, y: 4 };
+  const gameState = createGameState({ currentPhase: 'ring_placement' });
+  const validMoves = [
+    createMove('place_ring', 2, pos, undefined, { placementCount: 2 }),
+    ...[3, 1, 1].map((placementCount) =>
+      createMove('place_ring', 1, pos, undefined, { placementCount })
+    ),
+  ];
+  const submitMove = jest.fn();
+  const deps = createDeps({ gameState, validMoves, submitMove });
+  const { result } = renderHook(() => useBackendBoardHandlers(deps));
+  for (const n of [1, 3, 1, 3]) {
+    act(() => result.current.handleCellClick(pos, gameState.board));
+    expect(result.current.pendingRingPlacement?.currentCount).toBe(n);
+  }
+  act(() => result.current.confirmPendingRingPlacement());
+  expect(submitMove).toHaveBeenCalledWith(expect.objectContaining({ placementCount: 3 }));
+  expect(validMoves.map((move) => move.placementCount)).toEqual([2, 3, 1, 1]);
+});
+
 it('submits the sole legal count on double click, including three', () => {
   const pos = { x: 0, y: 0 };
   const gameState = createGameState({ currentPhase: 'ring_placement' });
@@ -1026,3 +1207,265 @@ it.each(['new position', 'new game', 'disconnected', 'other player', 'finished']
     expect(deps.submitMove).not.toHaveBeenCalled();
   }
 );
+
+describe('online board turn ownership', () => {
+  const from = { x: 3, y: 4 };
+  const to = { x: 5, y: 4 };
+
+  it('explains repeated movement taps on another turn without picking or playing', () => {
+    const board = createBoardState([from]);
+    const deps = createDeps({
+      gameState: createGameState({ board, currentPlayer: 2 }),
+      isMyTurn: false,
+      validMoves: [createMove('move_stack', 2, to, from)],
+    });
+    const { result } = renderHook(useBackendBoardHandlers, { initialProps: deps });
+    act(() => result.current.handleCellClick(from, board));
+    act(() => result.current.handleCellClick(to, board));
+    expect(deps.submitMove).not.toHaveBeenCalled();
+    expect(deps.submitMoveById).not.toHaveBeenCalled();
+    expect(deps.setSelected).not.toHaveBeenCalled();
+    expect(deps.setValidTargets).not.toHaveBeenCalled();
+    expect(deps.triggerInvalidMove).toHaveBeenLastCalledWith(to, 'not_your_turn');
+  });
+
+  it('does not tell a player to wait for a turn after the game is over', () => {
+    const gameState = createGameState({ gameStatus: 'completed' });
+    const deps = createDeps({ gameState, isMyTurn: false });
+    const { result } = renderHook(useBackendBoardHandlers, { initialProps: deps });
+    act(() => result.current.handleCellClick(from, gameState.board));
+    expect(deps.triggerInvalidMove).not.toHaveBeenCalled();
+  });
+
+  it.each(['other turn', 'finished game'])('ignores one-click placements during %s', (reason) => {
+    const gameState = createGameState({
+      currentPhase: 'ring_placement',
+      gameStatus: reason === 'finished game' ? 'completed' : 'active',
+    });
+    const deps = createDeps({
+      gameState,
+      isMyTurn: reason !== 'other turn',
+      validMoves: [createMove('place_ring', 1, to)],
+    });
+    const { result } = renderHook(useBackendBoardHandlers, { initialProps: deps });
+    act(() => result.current.handleCellClick(to, gameState.board));
+    expect(deps.submitMove).not.toHaveBeenCalled();
+  });
+
+  it.each([1, 2])('uses only the acting player’s placement on player %i’s stack', (owner) => {
+    const board = createBoardState();
+    board.stacks.set('3,4', {
+      position: from,
+      rings: [owner],
+      controllingPlayer: owner,
+      stackHeight: 1,
+      capHeight: 1,
+    });
+    const place = (player: number) =>
+      createMove('place_ring', player, from, undefined, {
+        placementCount: 1,
+        placedOnStack: true,
+      });
+    const deps = createDeps({
+      gameState: createGameState({ board, currentPhase: 'ring_placement' }),
+      selected: owner === 1 ? from : undefined,
+      validMoves: [place(2)],
+    });
+    const { result, rerender } = renderHook(useBackendBoardHandlers, { initialProps: deps });
+    const tap = () => act(() => result.current.handleCellClick(from, board));
+    tap();
+    expect(deps.submitMove).not.toHaveBeenCalled();
+    rerender({ ...deps, validMoves: [place(2), place(1)] });
+    tap();
+    expect(deps.submitMove).toHaveBeenCalledTimes(1);
+    expect(deps.submitMove).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'place_ring',
+        to: from,
+        placementCount: 1,
+        placedOnStack: true,
+      })
+    );
+  });
+
+  it('does not offer movement from an opponent stack without a placement there', () => {
+    const board = createBoardState();
+    board.stacks.set('3,4', {
+      position: from,
+      rings: [2],
+      controllingPlayer: 2,
+      stackHeight: 1,
+      capHeight: 1,
+    });
+    const deps = createDeps({
+      gameState: createGameState({ board, currentPhase: 'ring_placement' }),
+      validMoves: [createMove('place_ring', 1, to)],
+    });
+    const { result } = renderHook(useBackendBoardHandlers, { initialProps: deps });
+    act(() => result.current.handleCellClick(from, board));
+    expect(deps.setSelected).not.toHaveBeenCalledWith(from);
+    expect(deps.submitMove).not.toHaveBeenCalled();
+    expect(deps.triggerInvalidMove).toHaveBeenCalledWith(from, expect.any(String));
+  });
+
+  it.each(['skip_placement', 'no_placement_action'] as const)(
+    'does not chain another player’s %s into a landing',
+    (type) => {
+      const board = createBoardState([from]);
+      const deps = createDeps({
+        gameState: createGameState({ board, currentPhase: 'ring_placement' }),
+        selected: from,
+        validMoves: [createMove(type, 2, from)],
+      });
+      const { result, rerender } = renderHook(useBackendBoardHandlers, { initialProps: deps });
+      const land = () => act(() => result.current.handleCellClick(to, board));
+      land();
+      expect(deps.submitMove).not.toHaveBeenCalled();
+      rerender({
+        ...deps,
+        validMoves: [createMove('skip_placement', 2, from), createMove(type, 1, from)],
+      });
+      land();
+      expect(deps.submitMove).toHaveBeenCalledWith(
+        expect.objectContaining({ type }),
+        expect.any(Function)
+      );
+    }
+  );
+
+  it.each([
+    ['movement', 'move_stack'],
+    ['capture', 'overtaking_capture'],
+    ['chain_capture', 'continue_capture_segment'],
+    ['territory_processing', 'choose_territory_option'],
+    ['line_processing', 'eliminate_rings_from_stack'],
+    ['territory_processing', 'eliminate_rings_from_stack'],
+  ] as const)('%s ignores another player’s %s', (currentPhase, type) => {
+    const gameState = createGameState({
+      currentPhase,
+      board: createBoardState(type === 'eliminate_rings_from_stack' ? [to] : [from]),
+    });
+    const deps = createDeps({
+      gameState,
+      selected: from,
+      validMoves: [createMove(type, 2, to, from)],
+    });
+    const { result, rerender } = renderHook(useBackendBoardHandlers, { initialProps: deps });
+    const click = () => act(() => result.current.handleCellClick(to, gameState.board));
+    click();
+    expect(deps.submitMove).not.toHaveBeenCalled();
+    expect(deps.submitMoveById).not.toHaveBeenCalled();
+
+    const own = createMove(type, 1, to, from);
+    rerender({ ...deps, validMoves: [own] });
+    click();
+    if (type === 'choose_territory_option' || type === 'eliminate_rings_from_stack') {
+      expect(deps.submitMoveById).toHaveBeenCalledWith(own.id);
+    } else {
+      expect(deps.submitMove).toHaveBeenCalledWith(expect.objectContaining({ type, from, to }));
+    }
+  });
+});
+
+describe('online forced elimination', () => {
+  it.each([
+    ['square8', { x: 2, y: 3 }],
+    ['hex8', { x: -2, y: 1, z: 1 }],
+  ] as const)('submits only the current %s cap by its server ID', (boardType, to) => {
+    const gameState = createTestGameState({
+      boardType,
+      currentPlayer: 1,
+      currentPhase: 'forced_elimination',
+    });
+    addStack(gameState.board, to, 1);
+    const forced = createMove('forced_elimination', 1, to, undefined, { id: 'pay-cap' });
+    const deps = createDeps({
+      gameState,
+      validMoves: [
+        createMove('eliminate_rings_from_stack', 1, to),
+        createMove('forced_elimination', 2, to),
+        forced,
+      ],
+    });
+    const { result } = renderHook(() => useBackendBoardHandlers(deps));
+    act(() => result.current.handleCellClick(to, gameState.board));
+    expect(deps.submitMoveById).toHaveBeenCalledTimes(1);
+    expect(deps.submitMoveById).toHaveBeenCalledWith(forced.id);
+    expect(deps.submitMove).not.toHaveBeenCalled();
+  });
+
+  it.each(['line_processing', 'territory_processing'] as const)(
+    'does not take a forced cap during %s',
+    (currentPhase) => {
+      const to = { x: 1, y: 1 };
+      const gameState = createGameState({ currentPhase });
+      const deps = createDeps({ gameState, validMoves: [createMove('forced_elimination', 1, to)] });
+      const { result } = renderHook(() => useBackendBoardHandlers(deps));
+      act(() => result.current.handleCellClick(to, gameState.board));
+      expect(deps.submitMoveById).not.toHaveBeenCalled();
+      expect(deps.submitMove).not.toHaveBeenCalled();
+    }
+  );
+});
+
+describe('same-turn placement refresh', () => {
+  const pos = { x: 3, y: 4 };
+  const offer = (...counts: number[]) =>
+    counts.map((placementCount) => createMove('place_ring', 1, pos, undefined, { placementCount }));
+  function preview() {
+    const gameState = createGameState({ currentPhase: 'ring_placement' });
+    const deps = createDeps({ gameState, validMoves: offer(1, 2, 3) });
+    const { result, rerender } = renderHook(useBackendBoardHandlers, { initialProps: deps });
+    const tap = () => act(() => result.current.handleCellClick(pos, gameState.board));
+    tap();
+    tap();
+    expect(result.current.pendingRingPlacement?.currentCount).toBe(2);
+    const refresh = (validMoves: Move[] | null) => rerender({ ...deps, validMoves });
+    return { result, refresh, board: gameState.board, submitMove: deps.submitMove };
+  }
+
+  it('keeps the selected count when only IDs, order or other cells change', () => {
+    const { result, refresh, submitMove } = preview();
+    refresh([
+      ...offer(3, 1, 2, 2).map((m, i) => ({ ...m, id: 'new-' + i })),
+      createMove('place_ring', 1, { x: 0, y: 0 }),
+    ]);
+    act(() => result.current.confirmPendingRingPlacement());
+    expect(submitMove).toHaveBeenCalledWith(
+      expect.objectContaining({ to: pos, placementCount: 2 })
+    );
+  });
+
+  it.each(['Enter', 'second click', 'landing', 'double click'])(
+    'ignores a retained %s handler after a count is withdrawn',
+    (action) => {
+      const { result, refresh, board, submitMove } = preview();
+      const old = result.current;
+      refresh([...offer(1, 3), createMove('place_ring', 2, pos, undefined, { placementCount: 2 })]);
+      act(() => {
+        if (action === 'Enter') old.confirmPendingRingPlacement();
+        if (action === 'landing') old.handleCellClick({ x: 5, y: 4 }, board);
+        if (action === 'second click') old.handleCellClick(pos, board);
+        if (action === 'double click') old.handleCellDoubleClick(pos, board);
+      });
+      expect(submitMove).not.toHaveBeenCalled();
+      expect(result.current.pendingRingPlacement).toBeNull();
+    }
+  );
+
+  it.each(['missing list', 'different stack', 'changed alternatives'])(
+    'clears the old count and dialog on %s',
+    (change) => {
+      const { result, refresh, board, submitMove } = preview();
+      act(() => result.current.handleCellContextMenu(pos, board));
+      expect(result.current.ringPlacementCountPrompt).not.toBeNull();
+      const changed = offer(1, 2, 3);
+      if (change === 'different stack') changed[1].placedOnStack = true;
+      if (change === 'changed alternatives') changed.pop();
+      refresh(change === 'missing list' ? null : changed);
+      expect(result.current.ringPlacementCountPrompt).toBeNull();
+      expect(result.current.pendingRingPlacement).toBeNull();
+      expect(submitMove).not.toHaveBeenCalled();
+    }
+  );
+});

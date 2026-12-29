@@ -199,6 +199,71 @@ describe('useBackendGameStatus', () => {
       expect(result.current.isVictoryModalDismissed).toBe(false);
     });
 
+    it('keeps duplicate announcements closed and shows new scores and corrected outcomes', () => {
+      const early = { reason: 'timeout', winner: 1 } as GameResult;
+      const { result, rerender } = renderHook(
+        (victoryState: GameResult) => useBackendGameStatus(createDeps({ victoryState })),
+        { initialProps: early }
+      );
+      act(() => result.current.dismissVictoryModal());
+      rerender({ ...early });
+      expect(result.current.isVictoryModalDismissed).toBe(true);
+
+      const complete = createVictoryState({ reason: 'timeout' });
+      rerender(complete);
+      expect(result.current.isVictoryModalDismissed).toBe(false);
+      act(() => result.current.dismissVictoryModal());
+      const { ringsRemaining, territorySpaces, ringsEliminated } = complete.finalScore;
+      rerender({ ...complete, finalScore: { territorySpaces, ringsRemaining, ringsEliminated } });
+      expect(result.current.isVictoryModalDismissed).toBe(true);
+      rerender({ ...complete, winner: 2 });
+      expect(result.current.isVictoryModalDismissed).toBe(false);
+      act(() => result.current.dismissVictoryModal());
+      rerender({ ...complete, winner: 2, reason: 'resignation' });
+      expect(result.current.isVictoryModalDismissed).toBe(false);
+    });
+
+    it('reopens for corrected point awards, even when the room keeps the same game result', () => {
+      const victoryState = createVictoryState();
+      const board = (points: number[], reverse = false) => {
+        const state = createGameState({ id: 'test-game-123', winner: 1, gameStatus: 'completed' });
+        if (reverse) state.players.reverse();
+        return Object.assign(state, {
+          rulesOptions: { scoring: 'multiplier' as const, pointsTarget: 36 },
+          turnPoints: { points, ringsAtTurnStart: 0 },
+        });
+      };
+      const { result, rerender } = renderHook(
+        (gameState: GameState) => useBackendGameStatus(createDeps({ gameState, victoryState })),
+        { initialProps: board([32, 18]) as GameState }
+      );
+      act(() => result.current.dismissVictoryModal());
+      rerender(board([18, 32], true));
+      expect(result.current.isVictoryModalDismissed).toBe(true);
+      rerender(board([36, 18]));
+      expect(result.current.isVictoryModalDismissed).toBe(false);
+      act(() => result.current.dismissVictoryModal());
+      rerender(board([36, 21]));
+      expect(result.current.isVictoryModalDismissed).toBe(false);
+    });
+
+    it('keeps a repeated ranking dismissed but shows a corrected place and permits manual reopening', () => {
+      const ranked = (second: number, third: number, left: number[]): GameResult =>
+        createVictoryState({ finalRanking: { ranks: { 1: 1, 2: second, 3: third, 4: 4 }, left } });
+      const { result, rerender } = renderHook(
+        (victoryState: GameResult) => useBackendGameStatus(createDeps({ victoryState })),
+        { initialProps: ranked(2, 3, [3, 4]) }
+      );
+      act(() => result.current.dismissVictoryModal());
+      rerender(ranked(2, 3, [4, 3]));
+      expect(result.current.isVictoryModalDismissed).toBe(true);
+      rerender(ranked(3, 2, [4, 3]));
+      expect(result.current.isVictoryModalDismissed).toBe(false);
+      act(() => result.current.dismissVictoryModal());
+      act(() => result.current.showVictoryModal());
+      expect(result.current.isVictoryModalDismissed).toBe(false);
+    });
+
     it('should reset dismissal when route game ID changes', () => {
       const deps = createDeps();
       const { result, rerender } = renderHook(({ deps }) => useBackendGameStatus(deps), {

@@ -30,7 +30,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
 
 - §1–2 Components and game state
 - §3 Resources and scoring thresholds
-- §4 Turn/phase structure (and §4.5: blocked players and forced elimination)
+- §4 Turn/phase structure (with blocked players and forced elimination)
 - §5 Placement, movement, capture and recovery
 - §6 Lines
 - §7 Territory
@@ -86,8 +86,8 @@ The canonical rules here are binding whenever the two source documents diverge. 
 
 - **[RR-CANON-R010] Player identifiers.**
   - Each player has a unique `PlayerId`.
-  - Exactly 2–4 players participate; 3 is the default.
-  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §1.3, §7; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§1.1, 1.2, 13, 15.1, 19×19/8×8 setup sections.
+  - Exactly 2–4 players participate. Examples use 3 unless they say otherwise; the default games on the small boards have 2 (RR-CANON-R063).
+  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §1.4, §7; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§1.1, 1.2, 13, 15.1, 19×19/8×8 setup sections.
 
 ### 1.3 Rings, stacks, and control
 
@@ -107,7 +107,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - A stack is an ordered sequence of one or more rings on a single board cell.
   - Each stack has one physical order, with its controller at the top. TypeScript memory, shared contract vectors and shared replay JSON list rings **top first** (index 0). Python memory, native Python snapshots and raw AI service request bodies list rings **bottom first** (top at the last index). Reverse exactly once at the boundary. For example the same stack held by player 1 reads [1, 1, 2] in a TypeScript replay and [2, 1, 1] at the Python AI endpoint. The controller, height and cap must agree with the complete sequence.
   - A cell may contain **either** a stack, **or** a marker, **or** be empty, **or** be collapsed; never more than one of these simultaneously.
-  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §1.3; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§5–7.
+  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §1.4; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§5–7.
 
 - **[RR-CANON-R022] Control and cap height.**
   - `controllingPlayer` of a stack is the color of its top ring.
@@ -118,7 +118,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - **Entire cap elimination (for territory processing):** When territory processing requires eliminating the "entire cap" or "stack cap", this means eliminating all consecutive top rings of the controlling color. **All controlled stacks are eligible cap targets for territory processing**, including: (1) **multicolor stacks** (P's rings on top with other players' rings buried beneath), (2) **single-color stacks of height > 1** consisting entirely of P's colour, and (3) **height-1 standalone rings**. For multicolor stacks, eliminating the cap exposes the buried rings of other colours. For single-color stacks (any height), this eliminates all rings and removes the stack entirely.
   - **Entire cap elimination (for forced elimination):** When forced elimination occurs (player had no valid actions but still controls stacks), P must eliminate the entire cap from **any** controlled stack—**including height-1 standalone rings**. All controlled stacks are eligible targets for forced elimination, regardless of height or composition.
   - Control changes whenever the top ring changes color (due to overtaking or elimination).
-  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §1.3; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§5.1–5.3, 7.2, 15.4 Q16.
+  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §1.4; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§5.1–5.3, 7.2, 15.4 Q16.
 
 - **[RR-CANON-R023] Stack mutation operations.**
   - Legal stack mutations are limited to:
@@ -142,7 +142,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - Each marker belongs to exactly one player.
   - Markers are created only as departure markers from movement/capture (RR-CANON-R092, R102). A recovery slide moves an existing marker (RR-CANON-R111).
   - Markers may be flipped to another player or collapsed into Territory as movement/capture passes over them.
-  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §§1.3, 3.2, 4.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§3.2.2, 8, 11, 12, 16.5–16.6.
+  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §§1.4, 3.2, 4.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§3.2.2, 8, 11, 12, 16.5–16.6.
 
 - **[RR-CANON-R031] Collapsed spaces.**
   - A collapsed space is a cell permanently claimed as Territory by exactly one player.
@@ -151,7 +151,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
     - A stack passing over one of its mover's own markers (RR-CANON-R092, R102).
     - Line processing (RR-CANON-R120–R122), including a line collapsed by a recovery slide (RR-CANON-R112).
     - Territory region processing (RR-CANON-R140–R145).
-  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §§1.3, 3–6; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§2.4, 3.1, 11–12, 16.8.
+  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §§1.4, 3–6; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§2.4, 3.1, 11–12, 16.8.
 
 ### 1.5 Regions and Territories
 
@@ -165,7 +165,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - Each player `P` has an integer `territorySpaces[P]` = number of collapsed spaces whose owner is `P`.
   - This is used for Territory-victory and stalemate tiebreaks.
   - **Crediting rule:** Whenever any turn action causes a space to collapse (via marker path processing, line processing, or territory region processing), the acting player's `territorySpaces` must be incremented by the number of newly collapsed spaces.
-  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §§1.3, 7.2, 7.4; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§11–13.2, 13.4.
+  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §§1.4, 7.2, 7.4; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§11–13.2, 13.4.
 
 ---
 
@@ -178,7 +178,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
     - `collapsedSpaces: Map<PosKey, PlayerId>`.
     - Optionally cached: territories, formedLines, etc.
     - Board metadata: `size`, `type`.
-  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §1.3; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§3–12.
+  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §1.4; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§3–12.
 
 - **[RR-CANON-R051] GameState fields.**
   - Canonical `GameState` must at minimum contain:
@@ -190,7 +190,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
     - Turn/phase: `currentPlayer`, `currentPhase` ∈ { `ring_placement`, `movement`, `capture`, `chain_capture`, `line_processing`, `territory_processing`, `forced_elimination` } during active play, and `game_over` once victory/stalemate is reached. `game_over` is terminal-only and MUST NOT be used for move recording or phase traversal.
     - Victory metadata: `totalRingsInPlay`, `totalRingsEliminated`, `victoryThreshold`, `territoryVictoryMinimum` (and legacy `territoryVictoryThreshold` for backward compatibility).
     - History: `moveHistory` (implementation-defined structure).
-  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §1.3, §2, §7; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§4, 13, 15.2.
+  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §1.4, §2, §7; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§4, 13, 15.2.
 
 - **[RR-CANON-R052] State validity invariants.**
   - For any valid state:
@@ -212,7 +212,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
     - Credited to a **causing player** `P` as part of `P.eliminatedRingsTotal`.
   - Eliminated rings from any color (including self-elimination) contribute to the causing player's elimination total. The causing player is always the player whose turn it is; stalemate conversion credits each player with their own hand.
   - **Rings you pay count for you.** Every ring P pays as a cost (line, region, marker landing, forced elimination or recovery) is credited to P. In a standard game it also scores (RR-CANON-R063), except in a forced elimination; in a classic game it moves P closer to an elimination victory. This is deliberate (Section 12.8).
-  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §§1.3, 5–7, 9; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§9.2, 11–13, 15.4 Q6, Q11–Q12.
+  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §§1.4, 5–7, 9; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§9.2, 11–13, 15.4 Q6, Q11–Q12.
 
 - **[RR-CANON-R061] Ring-elimination victory threshold (classic games).**
   - This threshold decides classic games only: those without `rulesOptions.scoring`, which includes every game started before the standard rules of 28 December 2026. In standard games no number of eliminated rings wins by itself; points do (RR-CANON-R063).
@@ -238,7 +238,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
       - 4 players: `round(96 × 5/3) = 160`
   - A player wins by elimination when their credited eliminated ring total reaches or exceeds `victoryThreshold`.
   - Rationale: In multi-player games, a player must eliminate more rings to win, proportional to the total rings controlled by opponents.
-  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §1.3, §7.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§1.3, 13.1, 16.3, 16.9.4.5.
+  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §1.4, §7.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§1.3, 13.1, 16.3, 16.9.4.5.
 
 - **[RR-CANON-R062] Territory-control victory threshold (v2).**
   - `territoryVictoryMinimum = floor(totalSpaces / numPlayers) + 1`.
@@ -246,26 +246,36 @@ The canonical rules here are binding whenever the two source documents diverge. 
     1. `territorySpaces[P] >= territoryVictoryMinimum`
     2. `territorySpaces[P] > sum(territorySpaces[Q])` for all opponents Q ≠ P
   - This dual-condition rule makes territory victory achievable in multiplayer games (where >50% is impossible) while requiring clear dominance.
+  - **Decided change, not yet in the engines:** RR-CANON-R064 replaces both conditions by one land target.
   - Legacy: The old `territoryVictoryThreshold = floor(totalSpaces / 2) + 1` is maintained for backward compatibility with 2-player serialized states but is not used for victory checks.
-  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §1.3, §7.2; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§13.2, 16.2.
+  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §1.4, §7.2; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§13.2, 16.2.
+
+- **[RR-CANON-R064] Land target (decided, not yet in the engines).**
+  - **Status:** decided by the project owner on 29 December 2026 as an official rule for every board, to stay unless test games speak against it. No engine applies it yet; until one does, games follow RR-CANON-R062, and no recording may claim this rule. Classic games keep RR-CANON-R062.
+  - A player wins by Territory by owning **more than 2 / (players + 2) of all spaces**: more than 1/2 with two players, 2/5 with three, 1/3 with four. In numbers: `floor(2 × totalSpaces / (numPlayers + 2)) + 1`.
+  - **Nothing else is needed.** Condition 2 of RR-CANON-R062 (more than all opponents together) is dropped.
+  - **Two players:** nothing changes. The number is the same, and more than half of the board is always more than the opponent has.
+  - Spaces needed with 2 / 3 / 4 players: `square8` 33 / 26 / 22, `hex8` 31 / 25 / 21, `square19` 181 / 145 / 121, `hexagonal` 235 / 188 / 157.
+  - It belongs together with RR-CANON-R147 and with its own points targets for three and four players, which are provisional: [STANDARD_RULES](docs/rules/STANDARD_RULES.md#decided-not-yet-in-the-game-three-and-four-players).
 
 - **[RR-CANON-R063] Points: rings times stacks (standard games).**
   - Every new game is a standard game unless the players choose otherwise. It stores `rulesOptions.scoring = 'multiplier'` and `rulesOptions.pointsTarget`.
   - **Points for a turn = rings credited to P during the turn (RR-CANON-R060) × stacks P controls when the turn ends.** The turn ends after movement, captures, lines, claims and every ring paid for them. Stacks are counted once, at that moment.
   - A turn that ends without a stack scores 0. A forced elimination (RR-CANON-R100) scores 0. A payment in a recovery counts like any other ring.
   - Points and eliminated rings are kept apart: `turnPoints` holds the points, `eliminatedRings` stays the true number of rings.
+  - The default games on the small boards have two players and ordinary edges: `square8` to 48 points and `hex8` to 60, both with 24 rings and keep a stack.
   - Points that win, with two players:
 
     | Board                                                                    | Rings | Points | Claims (RR-CANON-R143) | State         |
     | ------------------------------------------------------------------------ | ----: | -----: | ---------------------- | ------------- |
-    | `square8`                                                                |    24 |     48 | keep a stack           | claim decided |
+    | `square8`                                                                |    24 |     48 | keep a stack           | default       |
     | `square8`, joined sides ([STANDARD_RULES](docs/rules/STANDARD_RULES.md)) |    24 |     36 | keep a stack           | claim decided |
     | `square8`, joined sides and corners                                      |    24 |     60 | keep a stack           | claim decided |
     | `square19`                                                               |    72 |    120 | keep a stack           | decided       |
-    | `hex8`                                                                   |    24 |     56 | keep a stack           | claim decided |
+    | `hex8`                                                                   |    24 |     60 | keep a stack           | default       |
     | `hexagonal`                                                              |    96 |    336 | keep a stack           | claim decided |
 
-  - With three / four players, and the same rings and claim rule, the target is 24 / 24 on `square8`, 60 / 48 on `square19`, 36 / 30 on `hex8` and 240 / 168 on `hexagonal`. The two hex boards are provisional.
+  - With three / four players, and the same rings and claim rule, the target is 24 / 24 on `square8`, 60 / 48 on `square19`, 36 / 30 on `hex8` and 240 / 168 on `hexagonal`. The two hex boards are provisional. Other targets will go with RR-CANON-R064 and R147 once the engines apply them.
   - The table's source is `src/shared/engine/standardRules.ts`. A game keeps the numbers it was started with.
   - References: [`docs/rules/STANDARD_RULES.md`](docs/rules/STANDARD_RULES.md); [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §7.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §13.1.
 
@@ -305,8 +315,8 @@ The canonical rules here are binding whenever the two source documents diverge. 
     - **capture → line_processing:** After executing an `overtaking_capture` segment where no chain continuation is required (no further captures from landing), `currentPhase` MUST change to `line_processing`.
     - **movement → line_processing:** After a non-capture movement where no capture segments exist from the landing position, `currentPhase` MUST change to `line_processing`.
     - **line_processing → territory_processing:** After all lines for the current player are processed (or none existed), `currentPhase` MUST change to `territory_processing`.
-    - **territory_processing → forced_elimination:** After all territory regions are processed (or none existed), if P made **no board state changes** during their turn (no ring placed, no stack moved/captured, no territory collapsed) but P still controls at least one stack, `currentPhase` MUST change to `forced_elimination`. **IMPORTANT:** Voluntary skips (`skip_placement`, `skip_territory_processing`, `skip_capture`) do NOT count as board state changes and do NOT prevent forced elimination—they are decisions to forgo actions, not actions themselves. Only moves that actually modify the board (placement, movement, capture, territory collapse) satisfy the "board state change" criterion.
-    - **territory_processing → ring_placement (next player):** After all territory regions are processed (or none existed), if P made at least one board state change during their turn (placement, movement, capture, or territory collapse) OR P has no controlled stacks, the turn ends and the next player's `currentPhase` is set to `ring_placement`. Players with `ringsInHand == 0` will emit `no_placement_action` and proceed to `movement`. This ensures all phases are visited with explicit moves per RR-CANON-R075.
+    - **territory_processing → forced_elimination:** After all territory regions are processed (or none existed), if P made **no board state changes** during their turn (no ring placed, no stack moved/captured, no recovery slide, no line processed, no region claimed) but P still controls at least one stack, `currentPhase` MUST change to `forced_elimination`. **IMPORTANT:** Voluntary skips (`skip_placement`, `skip_territory_processing`, `skip_capture`) do NOT count as board state changes and do NOT prevent forced elimination—they are decisions to forgo actions, not actions themselves. Only moves that actually modify the board (placement, movement, capture, recovery slide, line, claimed region) satisfy the "board state change" criterion.
+    - **territory_processing → ring_placement (next player):** After all territory regions are processed (or none existed), if P made at least one board state change during their turn (placement, movement, capture, recovery slide, line, or claimed region) OR P has no controlled stacks, the turn ends and the next player's `currentPhase` is set to `ring_placement`. Players with `ringsInHand == 0` will emit `no_placement_action` and proceed to `movement`. This ensures all phases are visited with explicit moves per RR-CANON-R075.
     - **forced_elimination → ring_placement (next player):** After P executes the `forced_elimination` move, victory checks are performed and the turn ends. The next player always starts in `ring_placement`.
   - These transitions are not optional; any engine implementation that does not perform them violates the canonical rules.
   - **CRITICAL INVARIANT: NO PHASE SKIPPING.** ALL players MUST enter `ring_placement` phase at the start of their turn without exception. The engine MUST NOT skip directly to `movement` phase based on `ringsInHand` count. Players with `ringsInHand == 0` will naturally emit `no_placement_action` which triggers the transition to `movement`. This explicit phase entry is required for:
@@ -337,7 +347,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
 - **[RR-CANON-R075] Canonical replay and between-move semantics.**
   - Canonical recordings (for example, GameReplayDBs used for AI training and TS↔Python parity) are sequences of explicit moves and decisions. For such recordings:
     - **Every phase must be visited and every phase transition must produce a recorded action.** When a turn advances through any phase (`ring_placement`, `movement`, `capture`, `line_processing`, `territory_processing`, `forced_elimination`), the canonical move history must contain an explicit move for that phase—even if no actions are possible. Phase transitions MUST NOT occur silently without a corresponding move in the canonical history.
-    - **All players must visit all phases:** Even players who are eliminated, have no material, or otherwise have no chance of making a turn action must still traverse each phase and record the appropriate "no action" move. This ensures replay consistency and enables deterministic state reconstruction from move history alone.
+    - **All players must visit all phases:** Every player still in turn rotation, also one who is temporarily eliminated or has no chance of making a turn action, must still traverse each phase and record the appropriate "no action" move. This ensures replay consistency and enables deterministic state reconstruction from move history alone.
     - **Recording requirements—distinguishing "no action possible" from "voluntary skip":**
       - **No actions possible (forced no-op):** When a player enters a phase with no possible actions (e.g., no regions eligible for processing in `territory_processing`, no lines formed in `line_processing`, no legal moves in `movement`), the canonical history must record a distinct "no action" move type such as `no_territory_action`, `no_line_action`, `no_movement_action`, etc. This semantically indicates the player had no choice.
       - **Voluntary skip when choices exist:** When a player has one or more available actions but chooses to skip (e.g., `skip_placement` when ring placement is legal, `skip_capture` when an optional capture exists, `skip_territory_processing` when regions could be processed), the voluntary skip must be recorded as a distinct "skip" move type. This semantically indicates the player made an active choice to forgo available actions.
@@ -858,7 +868,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
     movement or capture moves, even when there is only a single eligible line
     for P. Every processed line (exact-length or overlength) corresponds to
     at least one explicit decision move recorded in the game history.
-  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §5.2; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§4.5, 11.2–11.3, 15.4 Q7.
+  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §5.2; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§4.6, 11.2–11.3, 15.4 Q7.
 
 - **[RR-CANON-R122] Line collapse and elimination.**
   - Let requiredLen be the effective threshold defined in RR-CANON-R120 (3 or 4).
@@ -877,7 +887,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
         must not silently default to either option for overlength lines.
     - **No-controlled-stacks waiver:** If P controls zero stacks when an elimination would be required (exact-length lines or Option 1), the elimination cost is waived. The line still collapses, no `eliminate_rings_from_stack` move is recorded, and line processing continues.
   - After each processed line, update all counters and recompute lines.
-  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §5.3; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§4.5, 11.2–11.3, 15.4 Q7, Q22.
+  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §5.3; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§4.6, 11.2–11.3, 15.4 Q7, Q22.
 
 - **[RR-CANON-R123] Line elimination requires a separate interactive decision (canonical clarification).**
   - The ring elimination cost for line processing (when required by RR-CANON-R122 and P controls at least one eligible stack) is represented as an **explicit, separate** `eliminate_rings_from_stack` move following the `process_line` or `choose_line_option` move.
@@ -948,9 +958,17 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - Let RegionColors be the set of players that control at least one stack (by top ring) whose cell lies in R.
   - R is **color-disconnected** if RegionColors is a **strict subset** of ActiveColors.
   - If RegionColors == ActiveColors, R is **never** treated as disconnected, regardless of physical barriers.
+  - **Decided change, not yet in the engines:** RR-CANON-R147 adds that at most one player may control stacks in R.
   - The two sets are measured differently on purpose. A player whose only rings on the board are buried counts as active but cannot represent themselves in any region, so while such a player exists every enclosed region is color-disconnected.
   - **Empty regions:** If a region contains no stacks at all (only empty cells and/or markers), then RegionColors = ∅ (empty set). Since the empty set is always a strict subset of any non-empty ActiveColors set, an empty region automatically satisfies the color-disconnection criterion. Such regions are fully eligible for processing, subject to physical disconnection (RR-CANON-R141) and the self-elimination prerequisite (RR-CANON-R143).
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §6.2; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§12.1–12.2, 15.4 Q10, Q15.
+
+- **[RR-CANON-R147] At most one player's stacks in a claimed region (decided, not yet in the engines).**
+  - **Status:** decided by the project owner on 29 December 2026 as an official rule for every board, to stay unless test games speak against it. No engine applies it yet; until one does, RR-CANON-R142 alone decides, and no recording may claim this rule. Classic games keep RR-CANON-R142 as it is.
+  - A region R may be claimed only if, besides RR-CANON-R141 and R142, **at most one player controls stacks in R** (`|RegionColors| ≤ 1`). It may be any player, also the one who claims. Markers and buried rings in R do not count.
+  - It also applies to claims in a recovery action.
+  - **Two players:** nothing changes. A region with stacks of both players never meets RR-CANON-R142.
+  - RR-CANON-R142 still matters when only one player has rings on the board: a region with a stack of that player cannot be claimed.
 
 - **[RR-CANON-R143] Self-elimination prerequisite.**
   - For each candidate region R and moving player P:
@@ -1009,10 +1027,11 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §7.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§13.1, 16.9.4.5.
 
 - **[RR-CANON-R171] Territory-control victory.**
-  - After a full turn, if any player P satisfies BOTH conditions in RR-CANON-R062 (v2), that player wins immediately by Territory:
+  - Checked once a turn, when its last line and claim are settled and before its points are counted. If any player P satisfies BOTH conditions in RR-CANON-R062 (v2), that player wins immediately by Territory:
     1. `territorySpaces[P] >= territoryVictoryMinimum`
     2. `territorySpaces[P] > sum(territorySpaces[Q])` for all opponents Q
   - Multiple players cannot simultaneously satisfy this because condition 2 requires strict dominance over all opponents combined.
+  - **Decided change, not yet in the engines:** RR-CANON-R064 needs only the land target. Two players still cannot reach it together, because only the player on turn gains spaces and the game ends at once.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §7.2; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§13.2, 16.2.
 
 - **[RR-CANON-R172] Last-player-standing victory.**
@@ -1039,6 +1058,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - **Empty/temporarily inactive seats still take turns:** All non-permanently-eliminated seats, including those with no stacks and no rings in hand, must still traverse every phase of their turn and record the canonical no-action/FE moves required by RR-CANON-R075. Permanently eliminated players are removed from turn rotation (RR‑CANON‑R201) and do not participate in the full-round count.
   - Temporarily inactive players prevent an LPS victory until they have been continuously in this "no real actions" state on each of their turns throughout all three qualifying rounds above. A temporarily inactive player can return to full activity if they regain a real action, most commonly by gaining control of a multicolour stack whose top ring becomes their colour or by reduction of the height of a stack they control so that it can move again. If any such player regains a real action before all three rounds have been completed, the last-player-standing condition is not met and must be re-established from that point.
   - **Optional explicit-v2 rule set (not the default):** recordings and studies that set `turnProtocol: "explicit-v2"` follow the earlier wording of this rule. The win is declared at the end of the third round, before the next round's first seat acts, and real actions must actually be **taken** (the winner places, moves or captures in every round; a blocked seat must not act). The default rule above differs on both counts: it checks at the start of P's next turn, and counts real actions that are available. explicit-v2 also skips one forced-elimination shortcut at the end of line processing. No game mode, server default, AI or training configuration enables it by default; it is opted into per recording or study (for example `qualify_search.py --explicit-turns`).
+  - **Decided change, not yet in the engines:** RR-CANON-R174 counts real moves that are played, and a single ring placed and lost on a marker is not one.
   - References: [`docs/rules/HUMAN_RULES.md`](docs/rules/HUMAN_RULES.md) §5.3; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §13.3.
 
 - **[RR-CANON-R173] Global stalemate and tiebreaks.**
@@ -1051,7 +1071,21 @@ The canonical rules here are binding whenever the two source documents diverge. 
       3. If still tied, most markers on the board.
       4. If still tied, the tied player who most recently completed a turn action (RR-CANON-R074, including `recovery_slide`; bookkeeping no-action moves and skips do not count).
     - Highest rank wins.
+  - **Decided change, not yet in the engines:** under RR-CANON-R174 a full round without a real move also ends the game, by this same ladder.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §7.4; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§13.4, 15.4 Q11.
+
+- **[RR-CANON-R174] Round without a real move (decided, not yet in the engines).**
+  - **Status:** decided by the project owner on 29 December 2026. No engine applies it yet. Until one does, games follow RR-CANON-R172 and R173 as written above, and no recording may claim this rule.
+  - It is part of the standard rules, for every board and 2, 3 or 4 players. Classic games keep RR-CANON-R172 and R173 as they are.
+  - **Real move.** A turn is a **real move** if the player places, moves or captures in it, or if a blocked player claims a region in it (RR-CANON-R072), with one exception, the **lost single ring**: the player places exactly **one** ring on an empty space, moves it onto a marker, and it is eliminated there (RR-CANON-R091, R092), and the turn forms no line and claims no region. Such a turn stays legal and its ring still scores, but it is not a real move. Placing two or three rings, or placing on a stack, is a real move, also when the stack lands on a marker. Recovery, forced elimination and turns without an action are not real moves.
+  - **A round without a real move ends the game.** Count the turns in a row that were not real moves. When every player still in turn rotation has had such a turn in a row, the game ends and the ladder of RR-CANON-R173 names the winner, with rings in hand counted as eliminated. The count starts again after:
+    - a real move,
+    - a forced elimination, or
+    - a lost single ring, if the player had a real move available at the start of that turn. **So a lost single ring counts toward ending the game only if the player had no real move.**
+  - **Available** means: some placement, movement or capture would be a real move, judged without looking at lines and claims.
+  - **Last player standing is counted by real moves played.** Where this rule applies, it replaces "available, not taken" in RR-CANON-R172. At the start of P's turn, P wins if P made a real move on each of P's last three turns, no other player has made one since the first of those three, and P has a real move available. A lost single ring is never a real move here, whether or not the player had another choice.
+  - **Why.** At the end of many games players only placed single rings and lost them on markers, which changed nothing. The condition "only if the player had no real move" is needed because otherwise one player could lose a ring, the next could copy it, and the leader would win on a nearly open board.
+  - References: [`docs/rules/STANDARD_RULES.md`](docs/rules/STANDARD_RULES.md#decided-not-yet-in-the-game-a-lost-single-ring); [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §13.4; [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §7.4; [`docs/rules/HUMAN_RULES.md`](docs/rules/HUMAN_RULES.md) §5.4.
 
 ### 8.4 Players Who Leave
 
@@ -1201,7 +1235,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
 
 > Private replay qualification uses the explicit-v2 protocol to test RR-CANON-R075, R172 and R204. A cycle can begin at any seat. Evaluate the completed cycle after its last required action, counting a real action actually taken in each qualifying round. Record an empty territory step before a forced elimination. An optional r185-v1 recording applies a departure when it takes effect. It ends the game as soon as only one player has rings, which RR-CANON-R185 does not. A departure or a swap restarts the three-round observation. Public play and older recordings keep their existing behavior.
 
-The canonical ruleset is **parameterized** by board type: the board-type configuration (RR-CANON-R001) encodes all standard variants. The one optional rule is the pie rule:
+The canonical ruleset is **parameterized** by board type: the board-type configuration (RR-CANON-R001) encodes all standard variants. Players may also choose **sudden death** claims (RR-CANON-R143), joined edges on `square8` ([STANDARD_RULES](docs/rules/STANDARD_RULES.md)) or a **classic** game (RR-CANON-R063). The one optional rule that is not part of a preset is the pie rule:
 
 - **[RR-CANON-R180] Pie rule (swap sides).**
   - Optional, 2-player games only, **off by default** (`rulesOptions.swapRuleEnabled`).

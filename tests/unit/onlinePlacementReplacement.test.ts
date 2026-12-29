@@ -89,7 +89,8 @@ describe.each(['square8', 'hex8'] as const)('%s hosted placement preview', (boar
     submitMove.mockImplementationOnce(() => confirmPrevious());
     click(boardType === 'square8' ? { x: 4, y: 4 } : { x: 2, y: 1, z: -3 });
     expect(submitMove).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'place_ring', to: first, placementCount: 1 })
+      expect.objectContaining({ type: 'place_ring', to: first, placementCount: 1 }),
+      expect.any(Function)
     );
     expect(submitMove).toHaveBeenCalledTimes(1);
     expect(result.current.pendingRingPlacement).toBeNull();

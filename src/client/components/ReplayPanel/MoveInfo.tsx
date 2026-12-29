@@ -2,17 +2,20 @@
  * MoveInfo - Display details about the current move in replay.
  */
 
+import { describeRecordedChoice } from '../../adapters/decisionHistory';
 import type { ReplayMoveRecord } from '../../types/replay';
 import {
   formatPosition as formatBoardPosition,
   type MoveNotationOptions,
 } from '../../../shared/engine/notation';
 import { hasBoardCoordinates, isValidPosition } from '../../../shared/engine/validators/utils';
-import { BOARD_CONFIGS, type MoveType, type Position } from '../../../shared/types/game';
+import { BOARD_CONFIGS, type Move, type MoveType, type Position } from '../../../shared/types/game';
 import { formatMoveTypeLabel, positionlessMoveLabel } from '../../utils/moveTypeLabels';
 
 export interface MoveInfoProps {
   move: ReplayMoveRecord | null;
+  /** The decoded action backing the selected row in hosted replays. */
+  recordedMove?: Move | undefined;
   moveNumber: number;
   notationOptions?: MoveNotationOptions | undefined;
   className?: string;
@@ -61,7 +64,13 @@ function formatEval(value: number | undefined | null): string {
   return `${sign}${value.toFixed(2)}`;
 }
 
-export function MoveInfo({ move, moveNumber, notationOptions, className = '' }: MoveInfoProps) {
+export function MoveInfo({
+  move,
+  recordedMove,
+  moveNumber,
+  notationOptions,
+  className = '',
+}: MoveInfoProps) {
   if (moveNumber === 0) {
     return (
       <div className={`text-xs text-slate-400 ${className}`}>
@@ -74,7 +83,24 @@ export function MoveInfo({ move, moveNumber, notationOptions, className = '' }: 
     return <div className={`text-xs text-slate-400 ${className}`}>No move data available</div>;
   }
 
+  // The raw payload may be JSON text. Read the choice from the same
+  // decoded move as the list, without losing the replay's engine data.
+  const choice =
+    notationOptions &&
+    recordedMove?.moveNumber === moveNumber &&
+    move.moveNumber === moveNumber &&
+    recordedMove.player === move.player &&
+    recordedMove.type === move.moveType
+      ? describeRecordedChoice(recordedMove, notationOptions)
+      : null;
   const action = positionlessMoveLabel(move.moveType as MoveType);
+  // A line or area representative is not a movement destination.
+  const showPath =
+    !choice &&
+    !action &&
+    move.moveType !== 'choose_line_option' &&
+    move.moveType !== 'process_line' &&
+    move.moveType !== 'choose_territory_option';
   const fromPos = move.move?.from as Position | undefined;
   const toPos = move.move?.to as Position | undefined;
   const target = fromPos && toPos && jumpTarget(move, notationOptions);
@@ -88,7 +114,9 @@ export function MoveInfo({ move, moveNumber, notationOptions, className = '' }: 
             Move {moveNumber}
           </span>
           <span className="text-xs text-slate-200">
-            P{move.player}: {action ?? formatMoveType(move)}
+            {choice
+              ? `P${move.player} ${choice}.`
+              : `P${move.player}: ${action ?? formatMoveType(move)}`}
           </span>
         </div>
         {typeof move.thinkTimeMs === 'number' &&
@@ -99,7 +127,7 @@ export function MoveInfo({ move, moveNumber, notationOptions, className = '' }: 
       </div>
 
       {/* Position info */}
-      {!action && (fromPos || toPos) && (
+      {showPath && (fromPos || toPos) && (
         <div className="text-[10px] text-slate-400">
           {fromPos && <span>{formatPosition(fromPos, notationOptions)}</span>}
           {target && <span> over {formatPosition(target, notationOptions)}</span>}

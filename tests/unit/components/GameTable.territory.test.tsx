@@ -4,6 +4,11 @@ import { toHUDViewModel } from '../../../src/client/adapters/gameViewModels';
 import { GameTable } from '../../../src/client/components/game/GameTable';
 import { AccessibilityProvider } from '../../../src/client/contexts/AccessibilityContext';
 import { withShownTotals } from '../../../src/client/hooks/useBoardPlayback';
+import { IDLE, receive } from '../../../src/client/utils/boardPlayback';
+import {
+  deserializeGameState,
+  serializeGameState,
+} from '../../../src/shared/engine/contracts/serialization';
 import { evaluateVictory } from '../../../src/shared/engine/aggregates/VictoryAggregate';
 import { isPositionOnBoard } from '../../../src/shared/engine/gameNotation';
 import { createInitialGameState } from '../../../src/shared/engine/initialState';
@@ -89,5 +94,51 @@ describe('territory progress on the game table', () => {
     expect(territory(1)).toHaveTextContent('22 of 24');
     rerender(table(position([0, 0], 'hex8')));
     expect(territory(1)).toHaveTextContent('0 of 31');
+  });
+
+  it('uses the restored board for both the score and the combined target during a move', () => {
+    const stored = serializeGameState(position([22, 12, 10]));
+    stored.players.forEach((player, i) => {
+      player.territorySpaces = [0, 3, 4][i];
+    });
+    const shown = deserializeGameState(stored);
+    const later = position([22, 12, 11]);
+    const { rerender } = render(table(later, shown));
+    expect(territory(1)).toHaveTextContent('22 of 23');
+    expect(territory(2)).toHaveTextContent('12 of 33');
+    expect(shown.players.map((seat) => seat.territorySpaces)).toEqual([0, 3, 4]);
+    rerender(table(later));
+    expect(territory(1)).toHaveTextContent('22 of 24');
+  });
+
+  it('includes a departed Hex8 seat in the target even when its saved counter is zero', () => {
+    const shown = position([16, 8, 7, 5], 'hex8');
+    shown.rulesOptions = { departureProtocol: 'play-on-v1' };
+    shown.moveHistory.push({ ...createTestMove(4), type: 'timeout' });
+    shown.players[3].ringsInHand = 0;
+    shown.players[3].territorySpaces = 0;
+    render(table(shown, shown));
+    expect(screen.getByTestId('player-panel-4')).toHaveTextContent('ran out of time');
+    expect(territory(1)).toHaveTextContent('16 of 21');
+  });
+
+  it.each([true, false])('counts a claim when its cells appear, motion %s', (motion) => {
+    const before = position([0, 0]);
+    const after = position([1, 0]);
+    before.players[0].territorySpaces = 6;
+    after.players[0].territorySpaces = 0;
+    after.moveHistory = [{ ...createTestMove(1), type: 'choose_territory_option' }];
+    const options = { motion, rate: 1, isLocal: () => false };
+    const playback = receive(receive(IDLE, before, false, options), after, false, options);
+    const { rerender } = render(table(after));
+    expect(playback.steps.some((step) => step.kind === 'claim')).toBe(true);
+    const counts = playback.steps.map(({ state }) => {
+      const cells = state.board.collapsedSpaces.size;
+      rerender(table(after, state));
+      expect(territory(1)).toHaveTextContent(`${cells} of 33`);
+      return cells;
+    });
+    expect(counts).toContain(0);
+    expect(counts).toContain(1);
   });
 });

@@ -264,7 +264,7 @@ export const TEACHING_SCENARIOS: readonly TeachingScenarioMetadata[] = [
     showInSandboxPresets: true,
     showInTutorialCarousel: false,
     learningObjectiveShort:
-      'Pay for a region correctly – if you claim it, you eliminate the entire cap of one stack you control OUTSIDE the region. Without such a stack you cannot claim it.',
+      'Pay for a region correctly – if you claim it, you eliminate the entire cap of one stack you control OUTSIDE the region. In a standard game a second one must be left there, or you cannot claim it.',
     difficultyTag: 'advanced',
   },
 

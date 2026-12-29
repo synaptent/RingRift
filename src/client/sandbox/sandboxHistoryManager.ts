@@ -16,7 +16,7 @@
  */
 
 import type { BoardState, GameState, Move } from '../../shared/types/game';
-import { createHistoryEntry } from '../../shared/engine';
+import { createHistoryEntry, hashGameState } from '../../shared/engine';
 import { createInitialGameState } from '../../shared/engine/initialState';
 import { processTurn } from '../../shared/engine/orchestration/turnOrchestrator';
 import { BOARD_CONFIGS } from '../../shared/engine';
@@ -26,6 +26,8 @@ import {
   type SerializedGameState,
 } from '../../shared/engine/contracts/serialization';
 import { scenarioPositionError } from './scenarioValidation';
+import { isDeparture, playsOnAfterDeparture } from '../../shared/engine/departures';
+import { reopenFinishedGame, startReopenedTurn } from './sandboxStateManager';
 
 /**
  * Interface for accessing and modifying game state from the sandbox engine.
@@ -121,8 +123,6 @@ export function appendHistoryEntry(
     hooks.setInitialStateSnapshot(cloneGameState(before));
   }
 
-  hooks.setStateSnapshots([...snapshots, cloneGameState(after)]);
-
   const newState: GameState = {
     ...after,
     // Keep moveHistory in sync with canonical actions so board
@@ -134,6 +134,8 @@ export function appendHistoryEntry(
     history: [...after.history, entry],
   };
 
+  // A player can save this board later. Include the action that produced it.
+  hooks.setStateSnapshots([...snapshots, cloneGameState(newState)]);
   hooks.updateGameState(newState);
 }
 
@@ -273,6 +275,26 @@ export function restoreOpening(
   }
 }
 
+export type HistoryLoadMode = 'review' | 'reopen' | 'practice';
+
+/** A clock or reopening can change who is to play, but never the saved pieces or score. */
+export function matchesSavedPosition(
+  rebuilt: GameState,
+  saved: GameState,
+  reopened: boolean
+): boolean {
+  const hostDecides =
+    reopened || (rebuilt.gameStatus === 'active') !== (saved.gameStatus === 'active');
+  const { gameStatus, currentPhase, currentPlayer, winner } = saved;
+  const end = hostDecides
+    ? { ...rebuilt, gameStatus, currentPhase, currentPlayer, winner }
+    : rebuilt;
+  return (
+    end.totalRingsEliminated === saved.totalRingsEliminated &&
+    hashGameState(end) === hashGameState(saved)
+  );
+}
+
 /**
  * Rebuild state snapshots from a game's move history.
  *
@@ -285,19 +307,20 @@ export function restoreOpening(
  * @param startState - The position before the first move, if it is known
  * @param reopened - Where a finished game was opened again as a live one. The moves
  *   after it follow from this position, not from the ending that the replay reaches.
+ * @param mode - Review a recording, reopen an ending or resume active practice.
+ * @returns The new starting position if a timeout ended the original game.
  */
 export function rebuildSnapshotsFromMoveHistory(
   hooks: HistoryManagerHooks,
   finalState: GameState,
   startState?: GameState | null,
-  reopened?: GameState | null
-): void {
+  reopened?: GameState | null,
+  mode: HistoryLoadMode = 'review'
+): GameState | null {
   const moveHistory = finalState.moveHistory;
 
   // No moves to replay - nothing to do
-  if (!moveHistory || moveHistory.length === 0) {
-    return;
-  }
+  if (!moveHistory || moveHistory.length === 0) return null;
 
   try {
     // Create a fresh initial state matching the fixture's configuration.
@@ -345,6 +368,7 @@ export function rebuildSnapshotsFromMoveHistory(
 
     // Replay each move and capture snapshots
     const newSnapshots: GameState[] = [];
+    let practice: GameState | null = null;
     for (const move of moveHistory) {
       try {
         // Rebuild phase transitions as well as board mutations. The lower
@@ -363,6 +387,20 @@ export function rebuildSnapshotsFromMoveHistory(
 
         if (reopened && reopened.moveHistory.length === newSnapshots.length + 1) {
           currentState = cloneGameState(reopened);
+        } else if (
+          (mode === 'practice' ||
+            (mode === 'reopen' && newSnapshots.length + 1 < moveHistory.length)) &&
+          !practice &&
+          isDeparture(move.type) &&
+          currentState.gameStatus === 'completed' &&
+          playsOnAfterDeparture(currentState) &&
+          currentState.rulesOptions?.scoring === 'multiplier'
+        ) {
+          // Playing on adds no move. An active save or later actions show the player
+          // continued. For a newly opened ending, verify the last timeout as recorded.
+          // Recreate that one practice turn from the replay, never the edited save.
+          currentState = startReopenedTurn(reopenFinishedGame(currentState));
+          practice = cloneGameState(currentState);
         }
 
         // Capture snapshot after this move
@@ -388,11 +426,13 @@ export function rebuildSnapshotsFromMoveHistory(
         `[sandboxHistoryManager] Rebuilt ${newSnapshots.length} snapshots from ${moveHistory.length} moves`
       );
     }
+    return practice;
   } catch (err) {
     // If initial state creation fails, leave snapshots empty
     if (process.env.NODE_ENV === 'development') {
       console.warn('[sandboxHistoryManager] Failed to rebuild snapshots from move history:', err);
     }
+    return null;
   }
 }
 

@@ -19,6 +19,7 @@ import { recordSandboxAiDiagnostics } from '../../src/client/sandbox/sandboxAiDi
 import type { StoreGameResponse } from '../../src/client/types/replay';
 import { createTestGameState, createTestMove, createTestPlayer } from '../utils/fixtures';
 import { SandboxGameHost } from '../../src/client/pages/SandboxGameHost';
+import { ClientSandboxEngine } from '../../src/client/sandbox/ClientSandboxEngine';
 import { useSandbox } from '../../src/client/contexts/SandboxContext';
 import { useAuth } from '../../src/client/contexts/AuthContext';
 import { useSandboxInteractions } from '../../src/client/hooks/useSandboxInteractions';
@@ -294,6 +295,96 @@ describe('SandboxGameHost', () => {
       ).toBe(expected);
     });
 
+    it('retires a stale practice review when the recorded placement changes under the same result', async () => {
+      const { refresh } = finishGame(['human', 'ai'], 1, 2, 'timeout');
+      const engine = sandboxValue.sandboxEngine;
+      const id = engine.getGameState().id;
+      const restore = async (x: number) => {
+        const recording = new ClientSandboxEngine({
+          config: { boardType: 'square8', numPlayers: 2, playerKinds: ['human', 'ai'] },
+          interactionHandler: { requestChoice: jest.fn() },
+        });
+        expect(await recording.tryPlaceRings({ x, y: 3 }, 1)).toBe(true);
+        expect(recording.forfeitOnTime(1)).toBe(true);
+        engine.getGameState.mockReturnValue({ ...recording.getGameState(), id });
+        engine.getVictoryResult.mockReturnValue(recording.getVictoryResult());
+        engine.getStateAtMoveIndex = (step: number) => {
+          const frame = recording.getStateAtMoveIndex(step);
+          return frame && { ...frame, id };
+        };
+        sandboxValue.sandboxStateVersion++;
+        refresh();
+      };
+      await restore(3);
+      fireEvent.click(screen.getByRole('button', { name: 'Review game' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Step forward' }));
+      expect(screen.getByTestId('review-step')).toHaveTextContent('d5');
+      await restore(3);
+      expect(screen.getByTestId('review-step')).toHaveTextContent('d5');
+      await restore(4);
+      expect(screen.queryByTestId('review-step')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Step forward' }));
+      expect(screen.getByTestId('review-step')).toHaveTextContent('e5');
+    });
+
+    it('reopens the finished board result and review without a rematch', async () => {
+      const user = userEvent.setup();
+      finishGame(['human', 'ai'], 1, 2, 'timeout');
+      const engine = sandboxValue.sandboxEngine;
+      engine.getStateAtMoveIndex = (step: number) => (step === 0 ? engine.getGameState() : null);
+      const showResult = () => screen.getByRole('button', { name: 'See the result' });
+      expect(screen.queryByRole('button', { name: 'See the result' })).toBeNull();
+      await user.click(screen.getByText('See the board'));
+      expect(showResult()).toHaveFocus();
+      expect(fireEvent.keyDown(showResult(), { key: 'Enter', repeat: true })).toBe(false);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      await user.keyboard('{Enter}');
+      expect(screen.queryByRole('button', { name: 'See the result' })).toBeNull();
+      await user.click(screen.getByRole('button', { name: 'Review game' }));
+      expect(await screen.findByTestId('review-step')).toHaveTextContent(
+        'Player 1 ran out of time before the first move. Player 2 won.'
+      );
+      await user.click(screen.getByText('Back to result'));
+      await user.keyboard('{Escape}');
+      expect(showResult()).toHaveFocus();
+      expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+      expect(sandboxValue.resetSandboxEngine).not.toHaveBeenCalled();
+    });
+
+    it('keeps the result reachable after cancelling Play again from the board', async () => {
+      const user = userEvent.setup();
+      finishGame(['human', 'ai'], 1, 1);
+      await user.click(screen.getByText('See the board'));
+      let finish!: () => void;
+      jest.mocked(checkOpponents).mockReturnValueOnce(
+        new Promise<'service'>((resolve) => {
+          finish = () => resolve('service');
+        })
+      );
+      await user.click(screen.getByRole('button', { name: 'Play again' }));
+      expect(screen.queryByRole('button', { name: 'See the result' })).toBeNull();
+      await user.click(screen.getByRole('button', { name: 'Cancel check' }));
+      await user.click(screen.getByRole('button', { name: 'See the result' }));
+      await act(async () => finish());
+      expect(screen.getByRole('dialog')).toBeVisible();
+      expect(checkOpponents).toHaveBeenCalledTimes(1);
+      expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+    });
+
+    it('reopens the same draw from the board without inventing a review', async () => {
+      const user = userEvent.setup();
+      const { refresh } = finishGame(['human', 'ai', 'human'], 1);
+      const first = screen.getByRole('dialog').textContent;
+      await user.keyboard('{Escape}');
+      const reopen = screen.getByRole('button', { name: 'See the result' });
+      refresh();
+      await user.click(reopen);
+      expect(screen.getByRole('dialog').textContent).toBe(first);
+      expect(screen.queryByRole('button', { name: 'Review game' })).toBeNull();
+      expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+    });
+
     it('reviews the result when the opening clock expires without a move', async () => {
       finishGame(['human', 'ai'], 1, 2, 'timeout');
       const engine = sandboxValue.sandboxEngine;
@@ -422,6 +513,73 @@ describe('SandboxGameHost', () => {
         if (original) Object.defineProperty(prototype, 'showModal', original);
         else Reflect.deleteProperty(prototype, 'showModal');
       }
+    });
+
+    describe('Play again from the final board', () => {
+      async function startCheck() {
+        const user = userEvent.setup();
+        finishGame(['human', 'ai'], 1, 1);
+        await user.click(screen.getByText('See the board'));
+        const play = screen.getByRole('button', { name: 'Play again' });
+        let finish!: (reply: 'service' | null) => void;
+        jest.mocked(checkOpponents).mockReturnValueOnce(
+          new Promise<'service' | null>((resolve) => {
+            finish = resolve;
+          })
+        );
+        play.focus();
+        await user.keyboard('{Enter}');
+        const cancel = screen.getByRole('button', { name: 'Cancel check' });
+        return { user, play, cancel, finish };
+      }
+
+      it('requires an intentional key press even before the first focus handoff', async () => {
+        const user = userEvent.setup();
+        finishGame(['human', 'ai'], 1, 1);
+        await user.click(screen.getByText('See the board'));
+        const play = screen.getByRole('button', { name: 'Play again' });
+        play.focus();
+        expect(fireEvent.keyDown(play, { key: 'Enter', repeat: true })).toBe(false);
+        expect(checkOpponents).not.toHaveBeenCalled();
+        await user.keyboard('[Space]');
+        expect(sandboxValue.initLocalSandboxEngine).toHaveBeenCalledTimes(1);
+      });
+
+      it('moves focus to cancellation and back without repeating either action', async () => {
+        const { user, play, cancel, finish } = await startCheck();
+        expect(cancel).toHaveFocus();
+        expect(play).toBeDisabled();
+        expect(fireEvent.keyDown(cancel, { key: 'Enter', repeat: true })).toBe(false);
+        await user.keyboard('{Enter}');
+        expect(play).toHaveFocus();
+        expect(play).toBeEnabled();
+        expect(fireEvent.keyDown(play, { key: 'Enter', repeat: true })).toBe(false);
+        await act(async () => finish('service'));
+        expect(checkOpponents).toHaveBeenCalledTimes(1);
+        expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+      });
+
+      it('allows a fresh retry after failure but ignores a held key', async () => {
+        const { user, play, finish } = await startCheck();
+        await user.keyboard('[Space>]');
+        await act(async () => finish(null));
+        expect(play).toHaveFocus();
+        await user.keyboard('[/Space]');
+        expect(fireEvent.keyDown(play, { key: 'Enter', repeat: true })).toBe(false);
+        expect(checkOpponents).toHaveBeenCalledTimes(1);
+        expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+        await user.keyboard('{Enter}');
+        expect(checkOpponents).toHaveBeenCalledTimes(2);
+        expect(sandboxValue.initLocalSandboxEngine).toHaveBeenCalledTimes(1);
+      });
+
+      it('leaves focus alone if the player moved away during the check', async () => {
+        const { finish } = await startCheck();
+        const other = screen.getByRole('button', { name: 'Show board controls' });
+        other.focus();
+        await act(async () => finish(null));
+        expect(other).toHaveFocus();
+      });
     });
 
     describe('sandbox rematch check', () => {
@@ -1153,6 +1311,31 @@ describe('SandboxGameHost', () => {
           }
         }
       );
+
+      it('returns to a pending replay save without submitting a second copy', async () => {
+        const { store, complete } = pendingShare();
+        win();
+        submit();
+        fireEvent.click(screen.getByText('See the board'));
+        fireEvent.click(screen.getByRole('button', { name: 'See the result' }));
+        expect(screen.getByText('Saving…')).toBeInTheDocument();
+        await complete({ success: true });
+        expect(screen.getByText(/^Replay saved/)).toBeInTheDocument();
+        expect(store).toHaveBeenCalledTimes(1);
+        expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+      });
+
+      it('leaves a failed save available for a deliberate retry after viewing the board', async () => {
+        const { store, complete } = pendingShare();
+        win();
+        submit();
+        fireEvent.click(screen.getByText('See the board'));
+        await complete({ success: false, message: 'Please retry' });
+        fireEvent.click(screen.getByRole('button', { name: 'See the result' }));
+        expect(screen.getByRole('button', { name: 'Try again', hidden: true })).toBeEnabled();
+        expect(store).toHaveBeenCalledTimes(1);
+        expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+      });
 
       it('retains the saved receipt after a version update', async () => {
         const { store, complete } = pendingShare();

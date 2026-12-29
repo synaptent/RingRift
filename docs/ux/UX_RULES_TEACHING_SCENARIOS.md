@@ -266,7 +266,7 @@ Each subsection describes one scenario family (flow), its id, and its steps.
      Extend step 2 by including one outside stack for the acting player; after region processing, the player must eliminate the entire cap of that stack.
    - **Expected outcome:**  
      Player sees:
-     - That at least one controlled stack outside the region must exist for processing.
+     - That two controlled stacks outside the region must exist for processing, so that one is left after paying (one is enough in a sudden death or classic game).
      - How that self‑elimination contributes to elimination totals.
 
 ---

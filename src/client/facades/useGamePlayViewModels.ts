@@ -14,6 +14,7 @@
  * @module facades/useGamePlayViewModels
  */
 
+import { scoreEnding } from '../utils/scoreEnding';
 import { useMemo } from 'react';
 import type { Position } from '../../shared/types/game';
 import { positionToString } from '../../shared/types/game';
@@ -311,6 +312,7 @@ export function useGamePlayViewModels(
   const eventLogBoardType = facade?.gameState?.boardType ?? 'square8';
   const eventLogSquareRankFromBottom =
     eventLogBoardType === 'square8' || eventLogBoardType === 'square19';
+  const finalScoring = scoreEnding(facade?.victoryState, facade?.gameState);
   const eventLogViewModel = useMemo<EventLogViewModel>(() => {
     return toEventLogViewModel(
       facade?.gameState?.history ?? [],
@@ -319,11 +321,15 @@ export function useGamePlayViewModels(
       {
         maxEntries: 40,
         boardType: eventLogBoardType,
+        rulesOptions: facade?.gameState?.rulesOptions,
+        scoreEnding: finalScoring,
         squareRankFromBottom: eventLogSquareRankFromBottom,
       }
     );
   }, [
     facade?.gameState?.history,
+    facade?.gameState?.rulesOptions,
+    finalScoring,
     additionalEventLogEntries,
     facade?.victoryState,
     eventLogBoardType,

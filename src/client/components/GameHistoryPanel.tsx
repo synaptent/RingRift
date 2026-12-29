@@ -1,18 +1,60 @@
-import { useState, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef } from 'react';
+import {
+  type KeyboardEvent,
+  type MouseEvent,
+  useState,
+  useCallback,
+  useId,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from 'react';
 import { z } from 'zod';
-import { isTerminalReplayStatus, readWithDeadline, replayReadMessage } from '../utils/replayRead';
+import {
+  checkReviewRounds,
+  reviewOpening,
+  reviewRounds,
+  isTerminalReplayStatus,
+  readWithDeadline,
+  replayReadMessage,
+} from '../utils/replayRead';
+import { replayScoreLabel } from '../utils/scoreEnding';
 import { gameApi, type GameHistoryResponse, type GameHistoryMove } from '../services/api';
 import { Badge } from './ui/Badge';
+import { captureFocusReturn } from './ui/Dialog';
+import { readStoredMove } from '../../shared/replay/storedMove';
+import {
+  describeRecordedPayment,
+  recordedArea,
+  recordedLineCells,
+  reviewStepHighlights,
+  type PaymentMove,
+} from '../adapters/decisionHistory';
 import { formatVictoryReason } from '../adapters/gameViewModels';
 import { BoardView } from './BoardView';
 import { MoveHistory } from './MoveHistory';
 import { HistoryPlaybackPanel } from './HistoryPlaybackPanel';
-import { ZodMoveTypeSchema } from '../../shared/engine/contracts/validators';
-import { reconstructStateAtMove } from '../../shared/engine/replayHelpers';
-import { reviewClock } from '../services/gameReview';
+import { recordsDepartures } from '../../shared/engine/departures';
+import { ZodMoveSchema, ZodMoveTypeSchema } from '../../shared/engine/contracts/validators';
+import {
+  reviewBoardError,
+  reviewPlayerError,
+  reviewScoreError,
+  reviewClock,
+  reviewActionRevision,
+  checkReviewActions,
+  reconstructReviewPosition,
+} from '../services/gameReview';
 import { adaptHistoryToGameRecord } from '../services/ReplayService';
 import type { GameRecord } from '../../shared/types/gameRecord';
-import { BOARD_CONFIGS, type BoardType, type Move } from '../../shared/types/game';
+import {
+  BOARD_CONFIGS,
+  type BoardType,
+  type GameResult,
+  type GameState,
+  type Move,
+} from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
 import { hasBoardCoordinates, isValidPosition } from '../../shared/engine/validators/utils';
 import { formatMoveTypeLabel, positionlessMoveLabel } from '../utils/moveTypeLabels';
@@ -28,6 +70,13 @@ export interface GameHistoryPanelProps {
   boardType?: BoardType | undefined;
   /** Changes when a live move or the game result changes. */
   historyRevision?: string;
+  /** Compare hosted replays with the latest room, including the seat whose clock expired. */
+  roomState?: GameState;
+  roomScore?: GameResult['finalScore'] | undefined;
+  /** An announcement may correct the last board without replacing it. */
+  roomReason?: NonNullable<GameHistoryResponse['result']>['reason'] | undefined;
+  /** The final seat, null for a winnerless result, undefined when unknown. */
+  roomWinner?: number | null | undefined;
   /** Whether the panel is initially collapsed */
   defaultCollapsed?: boolean;
   /** Optional class name for additional styling */
@@ -39,6 +88,56 @@ export interface GameHistoryPanelProps {
 // ═══════════════════════════════════════════════════════════════════════════
 // Helper Functions
 // ═══════════════════════════════════════════════════════════════════════════
+
+// The history endpoint also uses draw for older game_completed results.
+// A tiebreak winner still needs to match independently of this label.
+function endingCategory(reason: string) {
+  return reason === 'game_completed' ? 'draw' : reason;
+}
+
+// A held Enter must not start another read or toggle the replacement control.
+function preventHeldEnter(event: KeyboardEvent<HTMLButtonElement>) {
+  if (event.key === 'Enter' && event.repeat) event.preventDefault();
+}
+
+// The clock can be corrected without changing a single move. Check the
+// room against the final frame even while the user is viewing an earlier one.
+function matchesRoomClock(
+  room: GameState,
+  final: Pick<GameState, 'winner' | 'currentPlayer'>,
+  announcedWinner?: number | null
+): boolean {
+  if (room.gameStatus !== 'completed' && room.gameStatus !== 'finished') return false;
+  try {
+    // As in BackendGameHost's review, the announcement can correct the
+    // winner without replacing the final board or shifting the clock.
+    if (announcedWinner === null) return false;
+    const game = announcedWinner === undefined ? room : { ...room, winner: announcedWinner };
+    reviewClock(game, final.winner, final.currentPlayer);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readReplayPosition(replayRecord: GameRecord, index: number, roomMoves?: readonly Move[]) {
+  const finalTimeout = index === replayRecord.moves.length && replayRecord.outcome === 'timeout';
+  try {
+    const state = reconstructReviewPosition(replayRecord, index, roomMoves);
+    if (finalTimeout) reviewClock(state, replayRecord.winner);
+    return { state };
+  } catch (error) {
+    return {
+      error,
+      message:
+        error instanceof Error && error.message.startsWith('Cannot replay move')
+          ? error.message
+          : finalTimeout
+            ? 'Could not verify the timeout against the last position.'
+            : 'Failed to reconstruct game state for replay.',
+    };
+  }
+}
 
 /**
  * Format a move type for display
@@ -181,12 +280,84 @@ function Chevron({ open }: { open: boolean }) {
   );
 }
 
+// The list can open before strict replay. Check only the payment fields
+// here and keep the original payload intact for details and playback.
+const paymentFields = ZodMoveSchema.pick({
+  type: true,
+  from: true,
+  to: true,
+  recoveryMode: true,
+  recoveryOption: true,
+  extractionStacks: true,
+  eliminatedRings: true,
+  eliminationFromStack: true,
+}).extend({ player: z.number().int().min(1).max(4) });
+
+function roomChoice(type: string, move: GameHistoryMove, boardType?: GameState['boardType']) {
+  if (
+    type === 'process_line' ||
+    type === 'choose_line_option' ||
+    type === 'choose_territory_option'
+  ) {
+    // A history list can open without room details. Use the stored move
+    // decoder for nested cells and never show a lone anchor as the choice.
+    const label = formatMoveType(type);
+    if (!boardType) return label;
+    try {
+      const record = readStoredMove(move, move.moveNumber, 4);
+      const options = { boardType, squareRankFromBottom: true };
+      if (type === 'choose_territory_option')
+        return recordedArea(record, options, 'compact') ?? label;
+      const cells = recordedLineCells(record, options);
+      return cells ? 'Line ' + cells : label;
+    } catch {
+      return label;
+    }
+  }
+  const data = move.moveData;
+  if (!boardType || (type !== 'forced_elimination' && type !== 'recovery_slide')) return null;
+  // Python records can have null optional fields and z: null on square boards.
+  const fields = Object.fromEntries(Object.entries(data).filter(([, value]) => value != null));
+  const source = fields.eliminationFromStack;
+  if (source && typeof source === 'object' && 'position' in source) {
+    fields.eliminationFromStack = { ...source, position: paymentCell(source.position) };
+  }
+  // A bad or missing line should not hide a confirmed payment.
+  const cells = fields.collapsePositions;
+  const line =
+    type === 'recovery_slide' && Array.isArray(cells)
+      ? ZodMoveSchema.shape.collapsePositions.safeParse(cells.map(paymentCell))
+      : undefined;
+  const parsed = paymentFields.safeParse({
+    ...fields,
+    type,
+    from: paymentCell(fields.from),
+    to: paymentCell(fields.to),
+  });
+  if (!parsed.success) return null;
+  // The schema allows explicit undefined on optional fields, unlike Move.
+  return describeRecordedPayment(
+    { ...parsed.data, ...(line?.success && { collapsePositions: line.data }) } as PaymentMove,
+    { boardType, squareRankFromBottom: true },
+    'compact'
+  );
+}
+
+function paymentCell(pos: unknown) {
+  if (pos && typeof pos === 'object' && 'z' in pos && pos.z === null) {
+    const { z: _z, ...xy } = pos;
+    return xy;
+  }
+  return pos;
+}
+
 interface MoveItemProps {
   move: GameHistoryMove;
+  playerName: string;
   boardType: BoardType | undefined;
 }
 
-function MoveItem({ move, boardType }: MoveItemProps) {
+function MoveItem({ playerName, move, boardType }: MoveItemProps) {
   const [expanded, setExpanded] = useState(false);
 
   // As in readStoredMove, older imports may group several actions under one row type.
@@ -198,7 +369,9 @@ function MoveItem({ move, boardType }: MoveItemProps) {
       ? stored
       : move.moveType;
   const action = positionlessMoveLabel(moveType as Move['type']);
-  const positionDesc = action ? '' : getPositionDescription(move.moveData, moveType, boardType);
+  const choice = roomChoice(moveType, move, boardType);
+  const positionDesc =
+    action || choice ? '' : getPositionDescription(move.moveData, moveType, boardType);
   const hasDetails =
     Object.keys(move.moveData).length > 0 &&
     Object.keys(move.moveData).some((k) => !['id', 'type', 'player', 'from', 'to'].includes(k));
@@ -239,11 +412,12 @@ function MoveItem({ move, boardType }: MoveItemProps) {
         className={`flex min-h-11 flex-wrap items-center gap-x-3 px-3 py-1.5 ${hasDetails ? 'cursor-pointer hover:bg-raised' : ''}`}
         onClick={() => hasDetails && setExpanded((prev) => !prev)}
         role={hasDetails ? 'button' : undefined}
+        aria-expanded={hasDetails ? expanded : undefined}
         tabIndex={hasDetails ? 0 : undefined}
         onKeyDown={(e) => {
           if (hasDetails && (e.key === 'Enter' || e.key === ' ')) {
             e.preventDefault();
-            setExpanded((prev) => !prev);
+            if (!e.repeat) setExpanded((prev) => !prev);
           }
         }}
       >
@@ -251,13 +425,15 @@ function MoveItem({ move, boardType }: MoveItemProps) {
         <span className="w-7 text-right text-soft tabular-nums">{move.moveNumber}.</span>
 
         {/* Player */}
-        <span className="max-w-32 truncate font-bold" title={move.playerName}>
-          {move.playerName}
+        <span className="max-w-32 truncate font-bold" title={playerName}>
+          {playerName}
         </span>
 
         {/* Move Type + Auto-resolve badge (if present) */}
         <div className="flex min-w-0 flex-auto flex-wrap items-center gap-2">
-          <span className="truncate">{action ?? describeAction(moveType, move.moveData)}</span>
+          <span className={choice ? 'min-w-0 whitespace-normal break-words' : 'truncate'}>
+            {choice ?? action ?? describeAction(moveType, move.moveData)}
+          </span>
           {autoResolvedText && (
             <Badge
               variant="warning"
@@ -318,18 +494,61 @@ function MoveItem({ move, boardType }: MoveItemProps) {
 export function GameHistoryPanel({
   gameId,
   boardType,
-  historyRevision,
+  historyRevision: revision,
+  roomState,
+  roomScore,
+  roomReason,
+  roomWinner,
   defaultCollapsed = false,
   className = '',
   onError,
 }: GameHistoryPanelProps) {
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const [loading, setLoading] = useState(false);
+  const roomStatus = roomState?.gameStatus;
+  const roomMoves = roomState?.moveHistory;
+  const roomBoard = roomState?.boardType;
+  const roomPlayerCount = roomState?.players.length;
+  const roomRounds = roomState && reviewRounds(roomState);
+  const opening = roomState && reviewOpening(roomState.boardType, roomState.rulesOptions);
+  const requiresDeparture = roomState && recordsDepartures(roomState);
+  const terminalRoom = roomStatus !== undefined && isTerminalReplayStatus(roomStatus);
+  // As in loadOnlineReview, only a final board with a supplied timeline
+  // can disprove a saved count. An announcement may precede that board.
+  const finalMoves = terminalRoom && roomMoves?.length ? roomMoves : undefined;
+  const finalMoveCount = finalMoves?.length;
+  const actions = useMemo(() => finalMoves && reviewActionRevision(finalMoves), [finalMoves]);
+  // A recovered replay can change seats even when the saved JSON and
+  // caller's move revision are identical. Retire its details as well.
+  const historyRevision = useMemo(
+    () => ({
+      revision,
+      roomStatus,
+      roomRounds,
+      roomBoard,
+      roomPlayerCount,
+      opening,
+      actions,
+      roomReason,
+      roomWinner,
+    }),
+    [
+      revision,
+      roomStatus,
+      roomRounds,
+      roomBoard,
+      roomPlayerCount,
+      opening,
+      actions,
+      roomReason,
+      roomWinner,
+    ]
+  );
   // A new turn or room renders before the previous request's effects are
   // cleaned up. Neither its recording nor its error belongs to that render.
   const [response, setResponse] = useState<{
     gameId: string;
-    revision: string | undefined;
+    revision: typeof historyRevision;
     history: GameHistoryResponse | null;
     error: string | null;
   } | null>(null);
@@ -342,13 +561,18 @@ export function GameHistoryPanel({
   // Backend replay state (single-game, backend-history based).
   const [replayOpen, setReplayOpen] = useState(false);
   const [replayLoading, setReplayLoading] = useState(false);
-  const [cachedRecord, setReplayRecord] = useState<GameRecord | null>(null);
+  const [replay, setReplay] = useState<{
+    record: GameRecord;
+    moves: Move[];
+    roomMoves: readonly Move[] | undefined;
+  } | null>(null);
+  const cachedRecord = replay?.record ?? null;
+  const replayMoves = replay?.moves ?? [];
   // A legal prefix can fit several boards. Check the current room even if
   // its board became known after the replay request or a cached review.
   const wrongBoard =
     cachedRecord && boardType !== undefined && cachedRecord.boardType !== boardType;
   const replayRecord = wrongBoard ? null : cachedRecord;
-  const [replayMoves, setReplayMoves] = useState<Move[]>([]);
   const [metadataError, setMetadataError] = useState<{
     message: string;
     disputed: boolean;
@@ -356,6 +580,49 @@ export function GameHistoryPanel({
   const [currentMoveIndex, setCurrentMoveIndex] = useState(0);
   const pausePlayback = useRef<(() => void) | null>(null);
   const [isViewingHistory, setIsViewingHistory] = useState(false);
+
+  // A fresh read removes Retry or Reload history, and browsers can blur
+  // Replay while it is disabled. Only restore focus for the original read.
+  const historyToggle = useRef<HTMLButtonElement>(null);
+  const retryOrReplay = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef<ReturnType<typeof captureFocusReturn>>(null);
+  useLayoutEffect(() => {
+    restoreFocus.current = null;
+  }, [collapsed, gameId, historyRevision]);
+  useLayoutEffect(() => {
+    if (loading || replayLoading) return;
+    const restore = restoreFocus.current;
+    restoreFocus.current = null;
+    const target = retryOrReplay.current ?? historyToggle.current;
+    if (restore && target && !target.closest('details:not([open])')) restore(target);
+  }, [loading, replayLoading]);
+
+  // A board correction swaps just the timeline for a retry. A new revision
+  // removes the entire entry, including its toggle, while fetching history.
+  const replayErrorId = useId();
+  const historyContent = useRef<HTMLDivElement>(null);
+  const reloadReplay = useRef<HTMLButtonElement>(null);
+  const replayFocus = useRef<ReturnType<typeof captureFocusReturn>>(null);
+  const trackReplayPanel = useCallback((panel: HTMLDivElement | null) => {
+    if (!panel) return;
+    return () => {
+      replayFocus.current ??= captureFocusReturn(panel);
+    };
+  }, []);
+  useLayoutEffect(() => {
+    // Only transfer within one commit, never to a later reopening or another room.
+    const restore = replayFocus.current;
+    replayFocus.current = null;
+    if (!restore || collapsed || response?.gameId !== gameId) return;
+    const target = !current
+      ? historyToggle.current
+      : replayOpen && !loading && !replayLoading
+        ? (reloadReplay.current ??
+          historyContent.current?.querySelector<HTMLInputElement>('input[type="range"]') ??
+          retryOrReplay.current)
+        : null;
+    if (target && !target.closest('details:not([open])')) restore(target);
+  });
 
   // A new parent error handler should receive pending failures without
   // invalidating the history request on every host render.
@@ -369,8 +636,7 @@ export function GameHistoryPanel({
     setReplayOpen(false);
     setReplayLoading(false);
     setMetadataError(null);
-    setReplayRecord(null);
-    setReplayMoves([]);
+    setReplay(null);
     setCurrentMoveIndex(0);
     setIsViewingHistory(false);
   });
@@ -415,6 +681,52 @@ export function GameHistoryPanel({
         if (!displayHistory.safeParse(data).success || data.moves.length !== data.totalMoves) {
           throw new Error('The move history is incomplete or invalid.');
         }
+        // Even a fresh request can return the previous ending after a rejoin.
+        const saved = data.result;
+        if (saved && roomRounds !== undefined) {
+          checkReviewRounds(roomRounds, data.rulesOptions?.lpsRoundsRequired);
+        }
+        if (
+          saved &&
+          roomBoard !== undefined &&
+          (opening === null || opening !== reviewOpening(roomBoard, data.rulesOptions))
+        ) {
+          throw new Error('The recorded opening rules differ from this game.');
+        }
+        if (saved && finalMoveCount !== undefined && data.totalMoves !== finalMoveCount) {
+          throw new Error('This recording has a different number of moves than the finished game.');
+        }
+        if (
+          saved &&
+          roomReason !== undefined &&
+          endingCategory(saved.reason) !== endingCategory(roomReason)
+        ) {
+          throw new Error('The recorded ending does not match this game.');
+        }
+        // The winner is visible before the replay opens. Check zero-action
+        // endings here, while the panel can still withhold a stale result.
+        if (
+          data.totalMoves === 0 &&
+          roomStatus !== undefined &&
+          (saved?.reason === 'timeout' || saved?.reason === 'resignation')
+        ) {
+          if (requiresDeparture) {
+            throw new Error('This game is missing the recorded departure.');
+          }
+          // A legacy clock can be checked against the board. A resignation
+          // needs the room announcement as well, as in loadOnlineReview.
+          const finished = roomStatus === 'completed' || roomStatus === 'finished';
+          if (!finished || (saved.reason === 'resignation' && roomReason !== 'resignation')) {
+            throw new Error(`The room has not confirmed a ${saved.reason} before the first move.`);
+          }
+        }
+        if (
+          roomWinner !== undefined &&
+          saved?.winner !== undefined &&
+          saved.winner !== roomWinner
+        ) {
+          throw new Error('The recorded winner does not match this game.');
+        }
         reconcileReplay(data);
         setResponse({ gameId, revision: historyRevision, history: data, error: null });
       } catch (err) {
@@ -445,31 +757,39 @@ export function GameHistoryPanel({
       replayRequest.current?.abort();
       replayRequest.current = null;
     };
-  }, [gameId, collapsed, historyRevision, reloadVersion]);
+  }, [
+    gameId,
+    collapsed,
+    historyRevision,
+    reloadVersion,
+    finalMoveCount,
+    requiresDeparture,
+    roomStatus,
+    roomRounds,
+    roomBoard,
+    opening,
+    roomReason,
+    roomWinner,
+  ]);
 
-  // Commit the selected step and its board together. A passive rebuild briefly
-  // pairs the new move with the previous position.
+  // A result describes the entire game, even while viewing an earlier move.
+  // Reuse the checked final board on return instead of rebuilding it on every seek.
+  const finalPosition = useMemo(
+    () =>
+      replayRecord &&
+      readReplayPosition(replayRecord, replayRecord.moves.length, replay?.roomMoves),
+    [replayRecord, replay?.roomMoves]
+  );
   const position = useMemo(() => {
-    // Hiding the board keeps its checked result in the history banner.
-    if (!replayRecord) return null;
-    const index = isViewingHistory ? currentMoveIndex : replayRecord.moves.length;
-    const finalTimeout = index === replayRecord.moves.length && replayRecord.outcome === 'timeout';
-    try {
-      const state = reconstructStateAtMove(replayRecord, index);
-      if (finalTimeout) reviewClock(state, replayRecord.winner);
-      return { state };
-    } catch (error) {
-      return {
-        error,
-        message:
-          error instanceof Error && error.message.startsWith('Cannot replay move')
-            ? error.message
-            : finalTimeout
-              ? 'Could not verify the timeout against the last position.'
-              : 'Failed to reconstruct game state for replay.',
-      };
-    }
-  }, [replayRecord, currentMoveIndex, isViewingHistory]);
+    if (
+      !replayRecord ||
+      !finalPosition?.state ||
+      !isViewingHistory ||
+      currentMoveIndex === replayRecord.moves.length
+    )
+      return finalPosition;
+    return readReplayPosition(replayRecord, currentMoveIndex);
+  }, [replayRecord, finalPosition, currentMoveIndex, isViewingHistory]);
 
   useEffect(() => {
     if (position?.message) {
@@ -477,14 +797,76 @@ export function GameHistoryPanel({
     }
   }, [position]);
 
-  const replayGameState = position?.state;
+  // Before the first move the opening seat is known (createInitialGameState).
+  // Even before Replay is opened, a room correction can invalidate the winner.
+  const openingClock =
+    history?.totalMoves === 0 &&
+    history.result?.reason === 'timeout' &&
+    typeof history.result.winner === 'number'
+      ? { currentPlayer: 1, winner: history.result.winner }
+      : undefined;
+  const clock = replayRecord?.outcome === 'timeout' ? finalPosition?.state : openingClock;
+  const wrongClock =
+    roomState &&
+    clock &&
+    !matchesRoomClock(roomState, clock, roomReason === 'timeout' ? roomWinner : undefined);
+  // An announcement can precede the last board. Once it arrives, compare
+  // the room with the cached final frame, never the selected earlier move.
+  const boardError =
+    terminalRoom && roomState && finalPosition?.state
+      ? reviewBoardError(roomState, finalPosition.state)
+      : undefined;
+  const scoreError = finalPosition?.state && reviewScoreError(finalPosition.state, roomScore);
+  const playerError =
+    terminalRoom && roomState && finalPosition?.state
+      ? reviewPlayerError(roomState, finalPosition.state)
+      : undefined;
+  const playbackError = wrongClock
+    ? 'The recorded timeout does not match this game.'
+    : (boardError ?? scoreError ?? playerError ?? position?.message);
+  const replayGameState = playbackError ? undefined : position?.state;
   const failure = wrongBoard
     ? { message: 'The replay board does not match this game.', disputed: true }
-    : (metadataError ?? (position?.message ? { message: position.message, disputed: true } : null));
+    : (metadataError ?? (playbackError ? { message: playbackError, disputed: true } : null));
   const replayError = failure?.message;
   // Older histories can omit the seat. Only a replay that opens successfully
   // can recover it from the winning account, including after a swap.
   const result = history?.result;
+  // Keep the move text available without attributing a disputed recording
+  // to somebody who is no longer in this room.
+  const actorLabel = (move: GameHistoryMove) => {
+    if (
+      !playerError &&
+      (!terminalRoom || !result || roomState?.players.some((p) => p.id === move.playerId))
+    )
+      return move.playerName;
+    const seat = move.moveData.player;
+    return typeof seat === 'number' && Number.isInteger(seat) && seat >= 1 && seat <= 4
+      ? `Player ${seat}`
+      : 'Player';
+  };
+  // These external endings can have a final board without a first action.
+  const canReplay =
+    history?.result &&
+    (history.moves.length > 0 ||
+      history.result.reason === 'timeout' ||
+      history.result.reason === 'resignation');
+
+  // After rejoining, either the moves or the result may arrive first.
+  // A game can be abandoned without a move. For a win earned through
+  // play, only name the winner if the room independently agrees.
+  const roomEnded = roomReason !== undefined || roomWinner !== undefined || terminalRoom;
+  let historyGap: string | null = null;
+  if (roomEnded && history && !result) {
+    historyGap = history.moves.length
+      ? 'This recording has no final result.'
+      : 'This recording has no moves or final result.';
+  } else if (result && !canReplay && result.reason !== 'abandonment') {
+    historyGap =
+      roomWinner != null && result.winner === roomWinner
+        ? `Player ${roomWinner} won. The recording has no moves.`
+        : 'This recording has no moves.';
+  }
   const unconfirmed =
     failure?.disputed ||
     (result?.reason === 'draw' && result.winner === undefined && !replayGameState);
@@ -493,25 +875,20 @@ export function GameHistoryPanel({
     : result?.winner === undefined && replayGameState
       ? replayRecord?.winner
       : result?.winner;
-  // Fetch the moves again when the cached list itself could not be replayed.
+  // Fetch the moves again when the recording is incomplete or cannot be replayed.
   // Retrying metadata alone would keep rejecting the same recording.
-  const reloadHistory = () => {
+  const reloadHistory = (event: MouseEvent<HTMLButtonElement>) => {
+    restoreFocus.current = captureFocusReturn(event.currentTarget);
     // As on reopening the panel, keep the last response for comparison.
     // An identical list cannot clear a dispute, but new details might.
     setLoading(true);
     setReplayOpen(false);
-    setReplayRecord(null);
+    setReplay(null);
     setMetadataError(failure);
     setReloadVersion((v) => v + 1);
   };
 
   const retryMetadata = replayOpen && !replayRecord && !!replayError;
-  // These external endings can have a final board without a first action.
-  const canReplay =
-    history?.result &&
-    (history.moves.length > 0 ||
-      history.result.reason === 'timeout' ||
-      history.result.reason === 'resignation');
   const handleToggleReplay = async () => {
     if (!history || !canReplay) {
       return;
@@ -533,8 +910,9 @@ export function GameHistoryPanel({
     replayRequest.current?.abort();
     replayRequest.current = request;
     setReplayOpen(false);
+    restoreFocus.current = captureFocusReturn(retryOrReplay.current);
     setReplayLoading(true);
-    setReplayRecord(null);
+    setReplay(null);
     // Keep the disputed result unconfirmed until the retry succeeds.
     setMetadataError(failure);
 
@@ -555,9 +933,20 @@ export function GameHistoryPanel({
         throw new Error('Game details do not confirm that the game ended. Please retry.');
       }
       const { record, movesForDisplay } = adaptHistoryToGameRecord(history, details);
+      // As in loadOnlineReview, count all seats. The accounts in details
+      // can omit bots, and a short game may never reach their turns.
+      if (roomPlayerCount !== undefined && record.numPlayers !== roomPlayerCount) {
+        throw new Error('The recorded player count differs from this game.');
+      }
+      // A legacy recording can omit the winner. Only the adapter knows
+      // which seat the winning account owned after a swap.
+      if (roomWinner !== undefined && (record.winner ?? null) !== roomWinner) {
+        throw new Error('The recorded winner does not match this game.');
+      }
+      if (actions === null) throw new Error('Could not verify the final moves in this room.');
+      if (finalMoves) checkReviewActions(finalMoves, movesForDisplay);
       setMetadataError(null);
-      setReplayRecord(record);
-      setReplayMoves(movesForDisplay);
+      setReplay({ record, moves: movesForDisplay, roomMoves: finalMoves });
       setCurrentMoveIndex(record.moves.length);
       setIsViewingHistory(false);
       setReplayOpen(true);
@@ -604,6 +993,10 @@ export function GameHistoryPanel({
   // At step zero no move has been played. MoveHistory reserves undefined
   // for following the most recent move, so the opening uses index -1.
   const activeMoveIndex = isViewingHistory ? currentMoveIndex - 1 : undefined;
+  const decisionHighlights = reviewStepHighlights(
+    replayMoves[activeMoveIndex ?? replayMoves.length - 1],
+    replayGameState?.boardType
+  );
 
   return (
     <div
@@ -618,6 +1011,8 @@ export function GameHistoryPanel({
           if (collapsed && gameId) setLoading(true);
           setCollapsed(!collapsed);
         }}
+        ref={historyToggle}
+        onKeyDown={preventHeldEnter}
         aria-expanded={!collapsed}
         aria-controls="game-history-content"
       >
@@ -635,18 +1030,26 @@ export function GameHistoryPanel({
       {/* Content */}
       {!collapsed && (
         <div
+          ref={historyContent}
           id="game-history-content"
           className="max-h-80 overflow-y-auto"
           role="region"
           aria-label="Move history"
         >
           {/* Terminal result summary, when available */}
-          {result && !loading && !error && (
+          {result && !historyGap && !loading && !error && (
             <div className="flex flex-wrap items-center justify-between gap-x-3 border-b border-line/50 px-3 py-2">
               {/* Older saves can group a decided game under draw without the tiebreak reason. */}
               {(result.reason !== 'draw' || winner == null) && (
                 <span className="font-bold">
-                  Result: {unconfirmed ? 'Unconfirmed' : formatVictoryReason(result.reason)}
+                  Result:{' '}
+                  {unconfirmed
+                    ? 'Unconfirmed'
+                    : (replayScoreLabel(
+                        result.reason,
+                        history?.rulesOptions,
+                        finalPosition?.state
+                      ) ?? formatVictoryReason(result.reason))}
                 </span>
               )}
               {winner != null && <span className="text-soft">Won by player {winner}</span>}
@@ -655,12 +1058,14 @@ export function GameHistoryPanel({
 
           {/* Backend replay entry point for finished games */}
           {canReplay && !loading && !error && (
-            <div className="grid gap-2 border-b border-line/50 px-3 py-3">
+            <div ref={trackReplayPanel} className="grid gap-2 border-b border-line/50 px-3 py-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-bold">Replay this game</span>
                 <button
                   type="button"
                   className="min-h-11 rounded-xl bg-raised px-4 font-display font-bold hover:bg-line disabled:cursor-not-allowed disabled:opacity-55"
+                  ref={retryOrReplay}
+                  onKeyDown={preventHeldEnter}
                   onClick={handleToggleReplay}
                   disabled={replayLoading}
                   data-testid="open-replay-button"
@@ -670,7 +1075,12 @@ export function GameHistoryPanel({
               </div>
 
               {(replayOpen || replayLoading) && (
-                <div className="mt-2 space-y-3" data-testid="backend-replay-panel">
+                <div
+                  key={replayError ? 'unavailable' : 'playback'}
+                  ref={trackReplayPanel}
+                  className="mt-2 space-y-3"
+                  data-testid="backend-replay-panel"
+                >
                   {replayLoading && (
                     <div role="status" className="text-soft">
                       Preparing replay…
@@ -679,10 +1089,13 @@ export function GameHistoryPanel({
 
                   {replayError && !replayLoading && (
                     <div className="text-red-300">
-                      <p>Replay unavailable: {replayError}</p>
+                      <p id={replayErrorId}>Replay unavailable: {replayError}</p>
                       <button
+                        ref={reloadReplay}
+                        aria-describedby={replayErrorId}
                         type="button"
                         className="min-h-11 font-bold underline underline-offset-4"
+                        onKeyDown={preventHeldEnter}
                         onClick={reloadHistory}
                       >
                         Reload history
@@ -717,6 +1130,7 @@ export function GameHistoryPanel({
                               showMovementGrid={false}
                               showLineOverlays={false}
                               showTerritoryRegionOverlays={false}
+                              {...(decisionHighlights && { decisionHighlights })}
                             />
                           </div>
                           <div className="w-full md:w-56">
@@ -752,21 +1166,30 @@ export function GameHistoryPanel({
             </p>
           )}
 
-          {/* Error state */}
-          {error && !loading && (
+          {/* History recovery */}
+          {!loading && (error || historyGap) && (
             <div className="grid justify-items-start gap-1 px-3 py-3">
-              <p className="text-red-300">{error}</p>
+              {error ? (
+                <p className="text-red-300">{error}</p>
+              ) : (
+                <p role="status" className="text-soft">
+                  {historyGap}
+                </p>
+              )}
               <button
+                type="button"
                 className="min-h-11 font-bold underline underline-offset-4"
+                ref={retryOrReplay}
+                onKeyDown={preventHeldEnter}
                 onClick={reloadHistory}
               >
-                Retry
+                {error ? 'Retry' : 'Reload history'}
               </button>
             </div>
           )}
 
           {/* Empty state */}
-          {!loading && !error && history && history.moves.length === 0 && !canReplay && (
+          {!loading && !historyGap && history && history.moves.length === 0 && !canReplay && (
             <div className="px-3 py-4 text-soft">
               {history.result ? 'No moves were recorded.' : 'No moves recorded yet.'}
             </div>
@@ -778,6 +1201,7 @@ export function GameHistoryPanel({
               {history.moves.map((move) => (
                 <MoveItem
                   key={`${move.moveNumber}-${move.playerId}`}
+                  playerName={actorLabel(move)}
                   move={move}
                   boardType={boardType}
                 />

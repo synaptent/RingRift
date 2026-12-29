@@ -293,13 +293,13 @@ def start_training_job(job: TrainingJob, epochs: int = 30, batch_size: int = 512
 
     node = job.node
 
-    # Build the training command
+    # Build the training command. Without --data-path, train.py looks for the best data itself.
     train_cmd = (
         f"cd {node.ringrift_path} && "
         f"mkdir -p logs && "
         f"PYTHONPATH=. nohup python -m app.training.train "
         f"--board-type {job.board_type} --num-players {job.num_players} "
-        f"--use-discovery --epochs {epochs} --batch-size {batch_size} "
+        f"--epochs {epochs} --batch-size {batch_size} "
         f"> logs/train_{job.config}.log 2>&1 &"
     )
 

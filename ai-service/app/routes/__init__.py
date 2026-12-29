@@ -39,6 +39,7 @@ from app.routes.replay import router as replay_router
 from app.routes.cluster import admin_router as cluster_admin_router
 from app.routes.cluster import router as cluster_router
 from app.routes.training import router as training_router
+from app.routes.game_review import router as game_review_router
 from app.routes.human_games import router as human_games_router
 from app.routes.online_learning import router as online_learning_router
 
@@ -75,6 +76,8 @@ def include_all_routes(
     Args:
         app: FastAPI application instance
     """
+    app.include_router(game_review_router, dependencies=[Depends(verify_admin)])
+
     # Replay routes
     app.include_router(replay_router, tags=["replay"])
 

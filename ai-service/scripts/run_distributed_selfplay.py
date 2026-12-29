@@ -92,6 +92,7 @@ from app.models import (
     GameState,
     GameStatus,
 )
+from app.rules.standard_rules import RULES_CHOICES, RULES_HELP, rules_for_new_game
 from app.training.cloud_storage import (
     TrainingSample,
     get_storage,
@@ -103,6 +104,7 @@ from app.training.env import (
     make_env,
 )
 from app.training.selfplay_config import SelfplayConfig, create_argument_parser
+from app.training.unified_model_store import _parse_config_from_name
 
 # ---------------------------------------------------------------------------
 # Model Pool for Diverse Selfplay
@@ -118,15 +120,20 @@ class ModelPoolEntry:
 
 
 def scan_model_pool(
+    board_type: BoardType,
+    num_players: int,
     models_dir: str | None = None,
     include_baselines: bool = True,
 ) -> list[ModelPoolEntry]:
     """Scan for available model checkpoints to build a diverse pool.
 
     Returns a list of ModelPoolEntry objects representing available models
-    that can be assigned to neural-based AI types in selfplay.
+    that can be assigned to neural-based AI types in selfplay. A network can only
+    play the board and the number of players it was made for: its name tells which.
 
     Args:
+        board_type: Board of the games
+        num_players: Number of players in the games
         models_dir: Directory to scan for .pth files. Defaults to ai-service/models/
         include_baselines: If True, include non-neural baselines (random, heuristic)
 
@@ -176,6 +183,8 @@ def scan_model_pool(
 
             # Skip MPS-specific variants (they're duplicates)
             if "_mps" in model_id:
+                continue
+            if _parse_config_from_name(model_id) != (board_type.value, num_players):
                 continue
 
             # Determine which AI types can use this model
@@ -236,6 +245,7 @@ class WorkerConfig:
     gc_interval: int
     telemetry_path: str | None = None
     telemetry_interval: int = 50
+    rules: str = "classic"
 
 
 @dataclass
@@ -544,7 +554,9 @@ def build_ai_pool(
             rngSeed=game_rng.randrange(0, 2**31),
             heuristic_profile_id=heuristic_profile_id,
             heuristic_eval_mode=heuristic_eval_mode,
-            nn_model_id=model_id,
+            # "mcts_heuristic" and the like name no network, and play without one
+            nn_model_id=model_id if model_path else None,
+            use_neural_net=False if model_id and not model_path else None,
             weight_noise=weight_noise,
         )
         ai_by_player[pnum] = _create_ai_instance(ai_type, pnum, cfg)
@@ -771,13 +783,16 @@ def run_worker(config: WorkerConfig) -> WorkerStats:
         num_players=config.num_players,
         max_moves=config.max_moves,
         reward_mode="terminal",
+        rules=config.rules,
     )
     env = make_env(env_config)
 
     # Scan model pool for diverse selfplay
     model_pool: list[ModelPoolEntry] | None = None
     if config.engine_mode in ("diverse", "descent-only"):
-        model_pool = scan_model_pool(include_baselines=(config.engine_mode == "diverse"))
+        model_pool = scan_model_pool(
+            config.board_type, config.num_players, include_baselines=(config.engine_mode == "diverse")
+        )
         logger.info(f"Loaded model pool with {len(model_pool)} entries for {config.engine_mode} mode")
 
     # Load checkpoint if resuming
@@ -846,6 +861,7 @@ def run_worker(config: WorkerConfig) -> WorkerStats:
             metadata={
                 "worker_id": config.worker_id,
                 "engine_mode": config.engine_mode,
+                "rules": config.rules,
                 "difficulty_band": config.difficulty_band,
                 "seed": config.seed,
                 "player_assignments": game_info.get("player_assignments", {}),
@@ -972,6 +988,8 @@ def parse_args() -> argparse.Namespace:
         ),
     )
 
+    parser.add_argument("--rules", choices=RULES_CHOICES, default="classic", help=RULES_HELP)
+
     return parser.parse_args()
 
 
@@ -1020,7 +1038,8 @@ def main():
     board_type = parse_board_type(args.board)
     max_moves = args.max_moves
     if max_moves is None:
-        max_moves = get_theoretical_max_moves(board_type, args.num_players)
+        rings = rules_for_new_game(board_type, args.num_players, args.rules).get("ringsPerPlayer")
+        max_moves = get_theoretical_max_moves(board_type, args.num_players, rings)
         logger.info(f"Auto-calculated max_moves={max_moves} for {args.board} {args.num_players}p")
 
     config = WorkerConfig(
@@ -1039,6 +1058,7 @@ def main():
         gc_interval=selfplay_config.extra_options["gc_interval"],
         telemetry_path=selfplay_config.telemetry_path,
         telemetry_interval=selfplay_config.telemetry_interval,
+        rules=args.rules,
     )
 
     logger.info(f"Starting distributed self-play worker: {worker_id}")

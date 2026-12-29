@@ -1,4 +1,5 @@
 import { useRef, useEffect } from 'react';
+import { describeRecordedChoice } from '../adapters/decisionHistory';
 import { positionlessMoveLabel } from '../utils/moveTypeLabels';
 import {
   formatMove,
@@ -18,7 +19,7 @@ export interface MoveHistoryProps {
   moves: Move[];
   /** Board type for position notation formatting */
   boardType: BoardType;
-  /** Current move index (0-based), usually moves.length - 1 for the latest */
+  /** Zero-based move index. Use -1 for the opening or omit to follow the latest move. */
   currentMoveIndex?: number | undefined;
   /** Optional callback when a move is clicked (for future position review) */
   onMoveClick?: ((index: number) => void) | undefined;
@@ -80,8 +81,6 @@ function getMoveTypeSymbol(move: Move): string {
       return '⇆'; // Swap symbol
     case 'skip_placement':
       return '−'; // Skip
-    case 'recovery_slide':
-      return '↻'; // Recovery action
     case 'skip_recovery':
       return '↻'; // Recovery skip
     case 'process_line':
@@ -146,33 +145,11 @@ function formatMoveCompact(move: Move, options: MoveNotationOptions): string {
       }
       return `${typeSymbol}${safeFormatPosition(move.to, options)}`;
     }
-    case 'recovery_slide': {
-      // Recovery: ↻ a3→b3 or ↻ a3→b3 (min) for Option 2
-      if (move.from) {
-        const optionSuffix = move.recoveryOption === 2 ? ' (min)' : '';
-        return `${typeSymbol}${safeFormatPosition(move.from, options)}→${safeFormatPosition(move.to, options)}${optionSuffix}`;
-      }
-      return `${typeSymbol}${safeFormatPosition(move.to, options)}`;
-    }
     case 'process_line':
     case 'choose_line_option':
       return `${typeSymbol} Line`;
     case 'choose_territory_option':
       return `${typeSymbol} Territory`;
-    case 'eliminate_rings_from_stack': {
-      // Line and territory payments both have their own recorded stack choice.
-      const stack = safeFormatPosition(move.to, options);
-      const payment = move.eliminatedRings?.length === 1 ? move.eliminatedRings[0] : undefined;
-      if (
-        !payment ||
-        payment.player !== move.player ||
-        !Number.isSafeInteger(payment.count) ||
-        payment.count < 1
-      ) {
-        return `${stack} · Remove rings`;
-      }
-      return `${stack} · Remove ${payment.count} ${payment.count === 1 ? 'ring' : 'rings'}`;
-    }
     default:
       try {
         return formatMove(move, options);
@@ -210,10 +187,11 @@ function MoveItem({
     boardType: explicitOptions?.boardType ?? boardType,
   };
   const action = positionlessMoveLabel(move.type);
+  const choice = describeRecordedChoice(move, notationOptions, 'compact');
   const notation = action
     ? `${getMoveTypeSymbol(move)} ${action}`
-    : formatMoveCompact(move, notationOptions);
-  const label = move.type === 'eliminate_rings_from_stack' ? notation : action;
+    : (choice ?? formatMoveCompact(move, notationOptions));
+  const label = choice ?? action;
   const description = label
     ? `P${move.player}: ${label}`
     : (() => {
@@ -263,7 +241,9 @@ function MoveItem({
       />
 
       {/* Move notation */}
-      <span className="truncate">{notation}</span>
+      <span className={choice ? 'min-w-0 whitespace-normal break-words text-left' : 'truncate'}>
+        {notation}
+      </span>
     </button>
   );
 }
@@ -303,9 +283,15 @@ export function MoveHistory({
   // Follow the latest move by default. A replacement game can change the
   // highlighted row without changing its index. Cloned lists should not scroll.
   const effectiveCurrentIndex = currentMoveIndex ?? (moves?.length ?? 0) - 1;
-  const currentMoveId = moves?.[effectiveCurrentIndex]?.id;
+  // At the opening no row is selected. Follow the first entry so switching
+  // recordings also rewinds the list, while a refresh preserves manual scrolling.
+  const scrollAnchorId = moves?.[effectiveCurrentIndex === -1 ? 0 : effectiveCurrentIndex]?.id;
 
   useEffect(() => {
+    if (effectiveCurrentIndex === -1 && scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+      return;
+    }
     if (currentMoveRef.current && scrollRef.current) {
       const container = scrollRef.current;
       const element = currentMoveRef.current;
@@ -326,7 +312,7 @@ export function MoveHistory({
         });
       }
     }
-  }, [effectiveCurrentIndex, currentMoveId]);
+  }, [effectiveCurrentIndex, scrollAnchorId]);
 
   if (!moves || moves.length === 0) {
     return (

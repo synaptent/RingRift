@@ -24,10 +24,12 @@ def run_episode(board_type: str, num_players: int, seed: int, max_moves: int | N
 def test_small_board_full_game(board_type, num_players):
     env, steps = run_episode(board_type, num_players, seed=11 if board_type == "hex8" else 13)
     assert steps > 0
+    assert all(env.terminations.values())
+    assert not any(env.truncations.values())
     info = env.infos[env.possible_agents[0]]
     assert "victory_reason" in info
     winner = info["winner"]
-    if winner is not None and not env.truncations[env.possible_agents[0]]:
+    if winner is not None:
         assert env.rewards[f"player_{winner}"] == 1.0
         losers = [a for a in env.possible_agents if a != f"player_{winner}"]
         assert all(env.rewards[a] == -1.0 for a in losers)
@@ -38,10 +40,25 @@ def test_large_board_truncated_episode(board_type, num_players):
     # Large boards take thousands of random moves to finish; a capped
     # episode exercises the full step/mask/truncation path quickly.
     env, steps = run_episode(board_type, num_players, seed=5, max_moves=120)
-    assert steps <= 130
-    assert all(
-        env.truncations[a] or env.terminations[a] for a in env.possible_agents
-    )
+    assert 0 < steps <= 120
+    assert env.legal_action_indices() == []
+    for agent in env.possible_agents:
+        assert env.truncations[agent] and not env.terminations[agent]
+        assert env.infos[agent]["victory_reason"] == "max_moves"
+        assert env.infos[agent]["move_count"] >= 120
+        assert env.infos[agent]["winner"] is None
+        assert env.rewards[agent] == 0.0
+
+
+def test_reset_after_one_move_cutoff():
+    env = RingRiftAECEnv(max_moves=1)
+    for seed in (11, 12):
+        env.reset(seed=seed)
+        assert not any(env.truncations.values())
+        env.step(env.sample_random_action())
+        assert all(env.truncations.values())
+        assert not any(env.terminations.values())
+        assert not env.legal_moves()
 
 
 @pytest.mark.slow
@@ -54,3 +71,5 @@ def test_large_board_truncated_episode(board_type, num_players):
 def test_full_length_games(board_type, num_players):
     env, steps = run_episode(board_type, num_players, seed=99)
     assert steps > 0
+    assert all(env.terminations.values())
+    assert not any(env.truncations.values())

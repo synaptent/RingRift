@@ -126,8 +126,8 @@ class MoveType(str, Enum):
     CHOOSE_TERRITORY_OPTION = "choose_territory_option"
 
     # Recovery (RR-CANON-R110–R115)
-    # Temporarily eliminated players (no stacks, no rings in hand, has markers
-    # and buried rings) can perform recovery actions.
+    # Players without stacks, but with markers and buried rings, can perform
+    # recovery actions. Rings in hand do not prevent it.
     RECOVERY_SLIDE = "recovery_slide"
     # Skip recovery: player chooses to pass their turn without moving a marker
     # or extracting a buried ring. Per RR-CANON-R112 skip option.
@@ -779,13 +779,12 @@ class AIConfig(BaseModel):
     race_scoring: bool = Field(
         False,
         alias="raceScoring",
-        description="HeuristicAI and the searches built on it, two players on "
-        "square8 and hex8. True: value positions by the ring race "
-        "(static_value in app/ai/turn_race.py), or in games with points by "
-        "points_value in app/ai/points_value.py, and load no value network "
-        "(MinimaxAI, DescentAI). Positions the "
-        "compiled turn search does not cover get the hand evaluation. Off for "
-        "every level.",
+        description="HeuristicAI and the searches built on it, two players on square8 and hex8. "
+        "True: load no value network and value positions by points_value "
+        "(app/ai/points_value.py) in games with points, else by the ring race "
+        "(static_value in app/ai/turn_race.py). Positions neither covers get "
+        "the hand evaluation. On for square8 and hex8 levels 4 to 10 in two-player "
+        "games with points (app/ai/points_judgement.py).",
     )
     network_history: Optional[Literal["blank", "copies", "real"]] = Field(
         None,

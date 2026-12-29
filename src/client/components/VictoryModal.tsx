@@ -1,5 +1,5 @@
 import { CHALLENGE_PATH, useLinkCopy } from '../hooks/useLinkCopy';
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { GameResult, Player, GameState } from '../../shared/types/game';
 import {
   toVictoryViewModel,
@@ -23,15 +23,27 @@ import {
 import { logRulesUxEvent, newOverlaySessionId } from '../utils/rulesUxTelemetry';
 import type { GameEndExplanation } from '../../shared/engine/gameEndExplanation';
 import { useAccessibility } from '../contexts/AccessibilityContext';
-import { isFlatLook, useLook } from '../contexts/ThemeContext';
-import type { GameReviewLoader } from '../services/gameReview';
+import { useLook, useStackView } from '../contexts/ThemeContext';
+import {
+  announcedReviewScore,
+  sameReviewPosition,
+  type GameReviewLoader,
+} from '../services/gameReview';
 import { msToDisplaySeconds } from '../utils/countdown';
 import { GameReviewDialog } from './GameReviewDialog';
 import { Dialog } from './ui/Dialog';
+import { useRematchFocus } from '../hooks/useRematchFocus';
 import { Button } from './ui/Button';
+import { StatusBanner } from './ui/StatusBanner';
+import type { RematchRequestPayload } from '../../shared/types/websocket';
 import { MarkerArt, RingArt, StackArt } from './board/pieces';
 import { BOARD_CHOICES } from './BoardPicker';
 import type { ColorVisionMode } from '../utils/playerTheme';
+
+const replyText = {
+  accept: 'Accepting the rematch…',
+  decline: 'Declining the rematch…',
+};
 
 /**
  * Status of a pending rematch request.
@@ -39,8 +51,12 @@ import type { ColorVisionMode } from '../utils/playerTheme';
 export interface RematchStatus {
   /** Whether a rematch request is currently pending */
   isPending: boolean;
+  /** Local answer awaiting confirmation from the server. */
+  reply?: 'accept' | 'decline';
   /** ID of the pending rematch request */
   requestId?: string;
+  /** Identity of the player who made the offer. */
+  requesterId?: string;
   /** Username of the player who requested the rematch */
   requesterUsername?: string;
   /** Whether the current user initiated the request */
@@ -48,7 +64,7 @@ export interface RematchStatus {
   /** Expiration timestamp (ISO-8601) */
   expiresAt?: string;
   /** Current status */
-  status?: 'pending' | 'accepted' | 'declined' | 'expired';
+  status?: 'requesting' | 'unconfirmed' | 'pending' | 'accepted' | 'declined' | 'expired';
 }
 
 /**
@@ -95,6 +111,8 @@ interface VictoryModalProps {
   onClose: () => void;
   onReturnToLobby: () => void;
   onReview?: GameReviewLoader | undefined;
+  /** Final position used to verify the recording, independent of the result summary. */
+  reviewPosition?: GameState | undefined;
   /** Called when user requests a rematch (for local/sandbox games) */
   onRematch?: () => void;
   /** Present while a sandbox rematch is checking opponent availability. */
@@ -145,8 +163,9 @@ function WinnersStack({
   mode: ColorVisionMode;
 }) {
   const look = useLook();
-  if (look !== 'tabletop') {
-    const box = isFlatLook(look) ? '-50 -50 100 100' : '-53 -58 106 106';
+  const fromAbove = useStackView() === 'above';
+  if (look !== 'tabletop' || fromAbove) {
+    const box = fromAbove ? '-50 -50 100 100' : '-53 -58 106 106';
     return (
       <svg viewBox={box} className="w-24 shrink-0 sm:w-28" aria-hidden="true">
         <g className={drop ? 'result-ring-drop' : undefined}>
@@ -179,6 +198,7 @@ function FinalScores({
   decidedBy,
   ringTarget,
   pointsGoal,
+  showPoints,
   territoryTarget,
 }: {
   stats: PlayerFinalStatsViewModel[];
@@ -186,9 +206,11 @@ function FinalScores({
   ringTarget: number | undefined;
   /** Set under the optional scoring rules: the column then shows points. */
   pointsGoal: number | undefined;
+  showPoints: boolean;
   territoryTarget: number | undefined;
 }) {
   const { colorVisionMode } = useAccessibility();
+  if (stats.length === 0) return null;
   const rows = [...stats].sort((a, b) =>
     a.place !== undefined && b.place !== undefined
       ? a.place - b.place
@@ -218,8 +240,8 @@ function FinalScores({
             Player
           </th>
           <th scope="col" className="w-24 py-2 text-right font-medium">
-            {pointsGoal ? 'Points' : 'Rings out'}
-            {target(pointsGoal ?? ringTarget)}
+            {showPoints ? 'Points' : 'Rings out'}
+            {target(showPoints ? pointsGoal : ringTarget)}
           </th>
           <th scope="col" className="w-24 py-2 text-right font-medium">
             Territory
@@ -250,7 +272,9 @@ function FinalScores({
             <td
               className={number(stat.isWinner && (decidedBy === 'rings' || decidedBy === 'points'))}
             >
-              {pointsGoal ? (stat.player.points ?? 0) : stat.ringsEliminated}
+              {showPoints
+                ? (stat.player.points ?? <span className="text-sm">Unavailable</span>)
+                : stat.ringsEliminated}
             </td>
             <td className={number(stat.isWinner && decidedBy === 'territory')}>
               {stat.territorySpaces}
@@ -347,7 +371,64 @@ function useCountdown(deadline: number): number {
   return seconds;
 }
 
+/** Leave the board visible until the player chooses to review the invitation. */
+export function RematchNotice({
+  offer,
+  reply,
+  onReview,
+  buttonRef,
+}: {
+  offer: RematchRequestPayload;
+  reply?: RematchStatus['reply'] | null;
+  onReview: () => void;
+  buttonRef?: React.RefCallback<HTMLButtonElement>;
+}) {
+  const deadline = Date.parse(offer.expiresAt);
+  const seconds = useCountdown(deadline);
+  // Removing the focused button sends keyboard users back to the start
+  // of the page. Keep it inert until they move on.
+  const [focused, setFocused] = useState(false);
+  if (!seconds && !focused) return null;
+
+  return (
+    <StatusBanner
+      actions={
+        <Button
+          ref={buttonRef}
+          type="button"
+          size="sm"
+          className="min-h-11 aria-disabled:cursor-not-allowed"
+          aria-disabled={!seconds}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
+          onClick={() => {
+            if (seconds && Date.now() < deadline) onReview();
+          }}
+        >
+          {seconds ? (
+            <>
+              Review rematch
+              <span aria-hidden="true" className="ml-2 tabular-nums">
+                {seconds}s
+              </span>
+            </>
+          ) : (
+            'Invitation expired'
+          )}
+        </Button>
+      }
+    >
+      <span className="break-words">
+        {reply && seconds
+          ? replyText[reply]
+          : `${offer.requesterUsername || 'Your opponent'} invited you to a rematch.`}
+      </span>
+    </StatusBanner>
+  );
+}
+
 function RematchSection({
+  trackRematch,
   rematchStatus,
   onCancelRematchCheck,
   onRematch,
@@ -355,6 +436,7 @@ function RematchSection({
   onAcceptRematch,
   onDeclineRematch,
 }: {
+  trackRematch: React.RefCallback<HTMLElement>;
   rematchStatus?: RematchStatus | undefined;
   onRematch?: (() => void) | undefined;
   onCancelRematchCheck?: (() => void) | undefined;
@@ -406,13 +488,31 @@ function RematchSection({
     );
   }
 
-  // No rematch functionality available
-  if (!onRequestRematch) {
+  // A room can still have a live invitation even if it cannot create a new one.
+  if (
+    !onRequestRematch &&
+    !(rematchStatus?.isPending && rematchStatus.requestId && countdown > 0)
+  ) {
     return null;
   }
 
+  if (rematchStatus?.status === 'requesting') {
+    return <p role="status">Requesting a rematch…</p>;
+  }
+
+  function preventHeldEnter(event: React.KeyboardEvent<HTMLButtonElement>) {
+    if (event.key === 'Enter' && event.repeat) event.preventDefault();
+  }
+
   const ask = (
-    <Button type="button" size="lg" fullWidth onClick={onRequestRematch}>
+    <Button
+      type="button"
+      size="lg"
+      ref={trackRematch}
+      fullWidth
+      onKeyDown={preventHeldEnter}
+      onClick={onRequestRematch}
+    >
       Ask for a rematch
     </Button>
   );
@@ -425,10 +525,19 @@ function RematchSection({
     return <p role="status">The rematch was declined.</p>;
   }
 
-  if (rematchStatus?.status === 'expired' || (rematchStatus?.isPending && countdown <= 0)) {
+  const unconfirmed = rematchStatus?.status === 'unconfirmed';
+  if (
+    unconfirmed ||
+    rematchStatus?.status === 'expired' ||
+    (rematchStatus?.isPending && countdown <= 0)
+  ) {
     return (
       <div className="space-y-2">
-        <p role="status">The rematch offer ran out.</p>
+        <p role="status">
+          {unconfirmed
+            ? 'No confirmation from the server. You can try again.'
+            : 'The rematch offer ran out.'}
+        </p>
         {ask}
       </div>
     );
@@ -436,15 +545,25 @@ function RematchSection({
 
   // An offer from another player
   if (rematchStatus?.isPending && !rematchStatus.isRequester && rematchStatus.requestId) {
+    if (rematchStatus.reply) {
+      return <p role="status">{replyText[rematchStatus.reply]}</p>;
+    }
     const requestId = rematchStatus.requestId;
+    // A press must only answer the invitation it began on. Keep the same
+    // controls for countdown ticks and deadline updates from the same player.
+    const answerKey = JSON.stringify([
+      requestId,
+      rematchStatus.requesterId,
+      rematchStatus.requesterUsername,
+    ]);
     return (
       <div className="space-y-2">
         <p role="status">{rematchStatus.requesterUsername || 'Your opponent'} wants a rematch.</p>
-        {/* A press begun on the previous offer must not answer this one. */}
-        <div key={requestId} className="grid grid-cols-2 gap-3">
+        <div key={answerKey} ref={trackRematch} className="grid grid-cols-2 gap-3">
           <Button
             type="button"
             size="lg"
+            onKeyDown={preventHeldEnter}
             onClick={() => {
               if (Date.now() < deadline) onAcceptRematch?.(requestId);
             }}
@@ -455,6 +574,7 @@ function RematchSection({
             type="button"
             size="lg"
             variant="secondary"
+            onKeyDown={preventHeldEnter}
             onClick={() => {
               if (Date.now() < deadline) onDeclineRematch?.(requestId);
             }}
@@ -579,6 +699,7 @@ export function VictoryModal({
   onClose,
   onReturnToLobby,
   onReview,
+  reviewPosition,
   availableRematch,
   onRematch,
   onCancelRematchCheck,
@@ -603,11 +724,58 @@ export function VictoryModal({
   const { currentTopic, isOpen: isTeachingOpen, showTopic, hideTopic } = useTeachingOverlay();
   const { colorVisionMode, effectiveReducedMotion } = useAccessibility();
 
-  // Capture the loader only on Review or Try again. A new room snapshot
-  // can correct the result without restarting an open review.
-  const [review, setReview] = useState<GameReviewLoader | null>(null);
+  // Repeated room snapshots should leave the reader at the same move.
+  // A different winner or ending invalidates the original recording, even
+  // if another update later restores that result. Only retry on a click.
+  const [review, setReview] = useState<
+    | {
+        load: GameReviewLoader;
+        position: GameState | undefined;
+        winner: number | undefined;
+        reason: GameResult['reason'] | undefined;
+        score: string | undefined;
+      }
+    | 'changed'
+    | null
+  >(null);
+  const reviewWinner = gameResult ? gameResult.winner : viewModel?.winner?.playerNumber;
+  const reviewReason = effectiveGameResult?.reason;
+  // Hosted scores can change without a new board. Compare complete counters
+  // in seat order so that a duplicate announcement preserves the scrubber.
+  const reviewScore =
+    reviewPosition &&
+    JSON.stringify(
+      announcedReviewScore(effectiveGameResult?.finalScore, reviewPosition.players.length)
+    );
+  const positionChanged = useMemo(
+    () =>
+      review &&
+      review !== 'changed' &&
+      !sameReviewPosition(review.position, reviewPosition, review.reason),
+    [review, reviewPosition]
+  );
+  if (
+    review &&
+    review !== 'changed' &&
+    (review.winner !== reviewWinner ||
+      review.reason !== reviewReason ||
+      review.score !== reviewScore ||
+      positionChanged)
+  ) {
+    setReview('changed');
+  }
+  const openReview = () => {
+    if (onReview)
+      setReview({
+        load: onReview,
+        position: reviewPosition,
+        winner: reviewWinner,
+        reason: reviewReason,
+        score: reviewScore,
+      });
+  };
   const backToResult = useCallback(() => setReview(null), []);
-  const titleRef = useRef<HTMLHeadingElement>(null);
+  const { titleRef, trackRematch } = useRematchFocus();
 
   // Losing the recording or result closes the review. If it returns after a
   // resync, wait for another click instead of reopening the previous snapshot.
@@ -718,9 +886,9 @@ export function VictoryModal({
   if (review && onReview)
     return (
       <GameReviewDialog
-        load={review}
+        load={review === 'changed' ? null : review.load}
         onBack={backToResult}
-        onRetry={() => setReview(() => onReview)}
+        onRetry={openReview}
         nameOf={(seat) =>
           effectiveViewModel.finalStats.find(({ player }) => player.playerNumber === seat)?.player
             .username || `Player ${seat}`
@@ -909,6 +1077,7 @@ export function VictoryModal({
               decidedBy={decidedBy}
               ringTarget={gameState?.victoryThreshold ?? ending?.ringThreshold}
               pointsGoal={ending?.pointsGoal}
+              showPoints={ending?.showPoints ?? ending?.pointsGoal !== undefined}
               territoryTarget={gameState?.territoryVictoryMinimum ?? ending?.territoryMinimum}
             />
 
@@ -936,6 +1105,7 @@ export function VictoryModal({
             {availableRematch && (
               <Button
                 key={availableRematch.gameId}
+                ref={trackRematch}
                 type="button"
                 size="lg"
                 onClick={availableRematch.open}
@@ -943,8 +1113,11 @@ export function VictoryModal({
                 {rematchStatus?.isPending ? 'Open previous rematch' : 'Open rematch'}
               </Button>
             )}
-            {(onRematch || onRequestRematch) && (
+            {(onRematch ||
+              onRequestRematch ||
+              (rematchStatus?.isPending && onAcceptRematch && onDeclineRematch)) && (
               <RematchSection
+                trackRematch={trackRematch}
                 rematchStatus={rematchStatus}
                 onRematch={onRematch}
                 onCancelRematchCheck={onCancelRematchCheck}
@@ -960,7 +1133,7 @@ export function VictoryModal({
                   variant="secondary"
                   onClick={() => {
                     onCancelRematchCheck?.();
-                    setReview(() => onReview);
+                    openReview();
                   }}
                 >
                   Review game

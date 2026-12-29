@@ -61,8 +61,16 @@ export interface BackendConnectionShellState {
  * @returns Object with connection state and reconnect action
  */
 export function useBackendConnectionShell(routeGameId: string): BackendConnectionShellState {
-  const { gameId, status, isConnecting, error, lastHeartbeatAt, connectToGame, disconnect } =
-    useGameConnection();
+  const {
+    gameId,
+    status,
+    firstBoardAttempt,
+    isConnecting,
+    error,
+    lastHeartbeatAt,
+    connectToGame,
+    disconnect,
+  } = useGameConnection();
 
   useEffect(() => {
     if (!routeGameId) {
@@ -80,22 +88,28 @@ export function useBackendConnectionShell(routeGameId: string): BackendConnectio
   // The socket connects before it joins the room. Allow the first
   // snapshot to arrive before offering Retry. Never retry automatically.
   const waitingRoom = status === 'connected' && !gameId && !error ? routeGameId : null;
-  const [expiredRoom, setExpiredRoom] = useState<string | null>(null);
+  const [expired, setExpired] = useState<{ room: string; attempt: number } | null>(null);
+  const timedOut =
+    expired !== null && expired.room === waitingRoom && expired.attempt === firstBoardAttempt;
   useEffect(() => {
-    if (expiredRoom !== null) {
-      if (waitingRoom !== expiredRoom) setExpiredRoom(null);
+    if (!waitingRoom) {
+      setExpired(null);
       return;
     }
-    if (!waitingRoom) return;
-    const timer = window.setTimeout(() => setExpiredRoom(waitingRoom), FIRST_BOARD_WAIT_MS);
+    // Manual Retry clears the expiry, even if the next render is still connected.
+    if (timedOut) return;
+    const timer = window.setTimeout(
+      () => setExpired({ room: waitingRoom, attempt: firstBoardAttempt }),
+      FIRST_BOARD_WAIT_MS
+    );
     return () => window.clearTimeout(timer);
-  }, [waitingRoom, expiredRoom]);
+  }, [waitingRoom, firstBoardAttempt, timedOut]);
 
   return {
     routeGameId,
     gameId,
     connectionStatus: status,
-    isConnecting: isConnecting || (!!waitingRoom && waitingRoom !== expiredRoom),
+    isConnecting: isConnecting || (!!waitingRoom && !timedOut),
     error,
     lastHeartbeatAt,
     reconnect: () => {
@@ -105,7 +119,7 @@ export function useBackendConnectionShell(routeGameId: string): BackendConnectio
       // A connected socket can still be waiting for its first board.
       // Release that join before retrying or GameContext deduplicates it.
       if (status === 'connected' && !gameId) {
-        setExpiredRoom(null);
+        setExpired(null);
         disconnect();
       }
       void connectToGame(routeGameId);

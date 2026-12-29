@@ -30,7 +30,7 @@ interface Standard {
 const STANDARD: Record<BoardType, Standard> = {
   square8: { rings: 24, targets: [48, 24, 24] },
   square19: { rings: 72, targets: [120, 60, 48] },
-  hex8: { rings: 24, targets: [56, 36, 30] },
+  hex8: { rings: 24, targets: [60, 36, 30] },
   hexagonal: { rings: 96, targets: [336, 240, 168] },
 };
 

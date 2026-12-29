@@ -1,4 +1,9 @@
-import type { GameHistoryEntry, GameResult, BoardType } from '../../shared/types/game';
+import type {
+  GameHistoryEntry,
+  GameResult,
+  BoardType,
+  RulesOptions,
+} from '../../shared/types/game';
 import { toEventLogViewModel, type EventLogViewModel } from '../adapters/gameViewModels';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -17,6 +22,7 @@ export interface GameEventLogLegacyProps {
    */
   systemEvents?: string[];
   victoryState?: GameResult | null;
+  rulesOptions?: RulesOptions | undefined;
   maxEntries?: number;
   /** Board type for position formatting (defaults to square8) */
   boardType?: BoardType;
@@ -75,6 +81,7 @@ function toLegacyViewModel(props: GameEventLogLegacyProps): EventLogViewModel {
 
   return toEventLogViewModel(history, systemEvents, victoryState ?? null, {
     maxEntries: maxEntries ?? DEFAULT_MAX_ENTRIES,
+    rulesOptions: props.rulesOptions,
     boardType: effectiveBoardType,
     squareRankFromBottom: effectiveSquareRankFromBottom,
   });

@@ -1,12 +1,12 @@
 /**
- * Integration tests for AI game creation and lifecycle
- *
- * Tests the full flow from lobby UI through game creation API to
- * GameSession initialization with AI opponents.
+ * AI creation request validation and configuration examples.
+ * GameRoutesLifecycle.safety tests the actual create endpoint and lobby events.
+ * GameSession.initializationOwnership checks seat setup. The browser journey
+ * from the lobby through a human turn and the AI reply is in ai-game.e2e.spec.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
-import { CreateGameRequest, GameState, AIProfile } from '../../src/shared/types/game';
+import { describe, it, expect } from '@jest/globals';
+import type { CreateGameRequest, AIProfile } from '../../src/shared/types/game';
 import { CreateGameSchema } from '../../src/shared/validation/schemas';
 
 describe('AI Game Creation Integration', () => {
@@ -210,31 +210,6 @@ describe('AI Game Creation Integration', () => {
       }
     });
 
-    it('should create AI vs AI game for testing', () => {
-      const request: CreateGameRequest = {
-        boardType: 'hexagonal',
-        timeControl: {
-          type: 'rapid',
-          initialTime: 600,
-          increment: 0,
-        },
-        isRated: false,
-        isPrivate: true,
-        maxPlayers: 2,
-        aiOpponents: {
-          count: 2, // Both players are AI
-          difficulty: [3, 7], // Different difficulties
-        },
-      };
-
-      const result = CreateGameSchema.safeParse(request);
-      expect(result.success).toBe(true);
-      if (result.success) {
-        expect(result.data.aiOpponents?.count).toBe(2);
-        expect(result.data.aiOpponents?.difficulty).toEqual([3, 7]);
-      }
-    });
-
     it('should create 4-player game with mixed human/AI', () => {
       const request: CreateGameRequest = {
         boardType: 'square19',
@@ -259,27 +234,6 @@ describe('AI Game Creation Integration', () => {
         expect(result.data.aiOpponents?.count).toBe(2);
       }
     });
-  });
-
-  describe('AI Game Lifecycle', () => {
-    // AI games should:
-    // 1. Create with status 'active' instead of 'waiting'
-    // 2. Set startedAt timestamp immediately
-    // 3. Not appear in public lobby (since they're already full)
-    // 4. Trigger AI turn loop via GameSession.maybePerformAITurn
-
-    // This is a documentation test - actual behavior is tested
-    // via WebSocketServer integration tests
-    it.todo('should document auto-start behavior for AI games');
-
-    // When GameSession initializes with aiOpponents config:
-    // 1. Creates AI Player entries with type='ai'
-    // 2. Sets aiProfile with difficulty, mode, and optional aiType
-    // 3. Calls globalAIEngine.createAIFromProfile for each AI player
-    // 4. AI players are marked isReady=true automatically
-
-    // See GameSession.ts lines 98-147 for implementation
-    it.todo('should document AI player initialization');
   });
 
   describe('Difficulty Presets', () => {
@@ -351,145 +305,6 @@ describe('AI Game Creation Integration', () => {
     });
   });
 
-  describe('Error Handling', () => {
-    it('should validate AI game cannot be rated', () => {
-      const request: CreateGameRequest = {
-        boardType: 'square8',
-        timeControl: {
-          type: 'rapid',
-          initialTime: 600,
-          increment: 0,
-        },
-        isRated: true, // Should be rejected
-        isPrivate: false,
-        maxPlayers: 2,
-        aiOpponents: {
-          count: 1,
-          difficulty: [5],
-        },
-      };
-
-      // The backend route validates this and throws:
-      // 'AI games cannot be rated', 400, 'AI_GAMES_UNRATED'
-      expect(request.isRated).toBe(true);
-      expect(request.aiOpponents?.count).toBeGreaterThan(0);
-    });
-
-    it('should validate difficulty array length matches count', () => {
-      const request: CreateGameRequest = {
-        boardType: 'square8',
-        timeControl: {
-          type: 'rapid',
-          initialTime: 600,
-          increment: 0,
-        },
-        isRated: false,
-        isPrivate: false,
-        maxPlayers: 3,
-        aiOpponents: {
-          count: 2,
-          difficulty: [5], // Should have 2 values
-        },
-      };
-
-      // Backend validates: difficulty.length >= count
-      expect(request.aiOpponents?.difficulty.length).toBeLessThan(request.aiOpponents?.count ?? 0);
-    });
-  });
-
-  describe('API Contract', () => {
-    it('should document create game request format', () => {
-      const exampleRequest: CreateGameRequest = {
-        boardType: 'square8',
-        timeControl: {
-          type: 'blitz',
-          initialTime: 300,
-          increment: 2,
-        },
-        isRated: false,
-        isPrivate: false,
-        maxPlayers: 2,
-        aiOpponents: {
-          count: 1,
-          difficulty: [7], // Advanced Minimax
-          mode: 'service',
-          aiType: 'minimax',
-        },
-      };
-
-      // Request is sent to POST /api/games
-      // Response includes created game with:
-      // - game.id
-      // - game.status = 'active' (auto-started)
-      // - game.gameState.aiOpponents (persisted config)
-      // - game.startedAt (timestamp)
-
-      expect(exampleRequest.aiOpponents).toBeDefined();
-      expect(exampleRequest.aiOpponents?.count).toBe(1);
-    });
-
-    it('should document game state AI opponent storage', () => {
-      // The game.gameState JSON field stores:
-      // {
-      //   aiOpponents: {
-      //     count: number,
-      //     difficulty: number[],
-      //     mode?: 'local_heuristic' | 'service',
-      //     aiType?: 'random' | 'heuristic' | 'minimax' | 'mcts'
-      //   }
-      // }
-
-      // GameSession.initialize reads this to configure AI players
-      const aiOpponents = {
-        count: 1,
-        difficulty: [5],
-        mode: 'service' as const,
-      };
-
-      expect(aiOpponents.count).toBe(1);
-      expect(aiOpponents.difficulty.length).toBeGreaterThanOrEqual(aiOpponents.count);
-    });
-  });
-
-  describe('GameSession AI Initialization', () => {
-    it('should document AI player creation process', () => {
-      // From GameSession.initialize (lines 98-147):
-      // 1. Reads aiOpponents from game.gameState
-      // 2. Creates AI Player objects with:
-      //    - id: 'ai-{gameId}-{playerNumber}'
-      //    - username: 'AI (Level {difficulty})'
-      //    - type: 'ai'
-      //    - aiProfile: { difficulty, mode, aiType? }
-      // 3. Calls globalAIEngine.createAIFromProfile
-      // 4. AI players added to game with isReady=true
-
-      const mockAIPlayer = {
-        id: 'ai-game123-2',
-        username: 'AI (Level 5)',
-        playerNumber: 2,
-        type: 'ai' as const,
-        isReady: true,
-        aiProfile: {
-          difficulty: 5,
-          mode: 'service' as const,
-        },
-      };
-
-      expect(mockAIPlayer.type).toBe('ai');
-      expect(mockAIPlayer.aiProfile?.difficulty).toBe(5);
-    });
-
-    // After each move/choice resolution:
-    // 1. GameSession.maybePerformAITurn checks currentPlayer.type
-    // 2. If 'ai', calls globalAIEngine.getAIMove
-    // 3. AIEngine calls AIServiceClient with difficulty/aiType
-    // 4. On service failure, falls back to local heuristic
-    // 5. Move applied via RulesBackendFacade
-    // 6. State broadcast to all clients
-    // 7. Loop continues if next player is also AI
-    it.todo('should document AI turn trigger flow');
-  });
-
   describe('Frontend Display', () => {
     it('should document AI difficulty label mapping', () => {
       const getDifficultyLabel = (difficulty: number): string => {
@@ -523,30 +338,4 @@ describe('AI Game Creation Integration', () => {
       expect(typeLabels.mcts).toBe('MCTS');
     });
   });
-});
-
-describe('AI Game Creation E2E Flow', () => {
-  // User Journey:
-  // 1. User navigates to /lobby
-  // 2. Fills out "Create Backend Game" form:
-  //    - Board: square8
-  //    - Time control: 10+0
-  //    - AI opponents: 1
-  //    - Difficulty: 7 (Advanced/Minimax)
-  //    - Clicks "Create Game"
-  // 3. Frontend sends POST /api/games with aiOpponents config
-  // 4. Backend validates request
-  // 5. Backend creates game with:
-  //    - player1Id = creator
-  //    - status = 'active' (auto-started)
-  //    - gameState.aiOpponents = config
-  //    - startedAt = now
-  // 6. Frontend redirects to /game/{gameId}
-  // 7. GamePage connects via WebSocket
-  // 8. GameSession initializes with AI player
-  // 9. If AI is first player, AI turn executes immediately
-  // 10. User sees board with AI opponent labeled
-  // 11. Game proceeds with AI responding to user moves
-  // 12. Victory modal shows when game completes
-  it.todo('should document complete user journey');
 });

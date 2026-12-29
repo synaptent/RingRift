@@ -15,6 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - "Classic" games with the earlier rules can still be chosen. Existing games and replays keep the rules they were
   started with.
 - See `docs/rules/STANDARD_RULES.md` for the numbers and for what is still provisional.
+- **Rules documents only, not yet in the game:** placing one ring and losing it on a marker will not be a real move, and a
+  full round without a real move will end the game. The lost ring counts toward that ending only if the player had no real
+  move (RR-CANON-R174).
+- **Rules documents only, not yet in the game:** with three and four players more than 2/5 or 1/3 of the board will win by
+  territory, without "more than all others together", and a region can be claimed only if at most one player has stacks in it
+  (RR-CANON-R064 and R147). With two players nothing changes. A 10×10 board is listed as a tested option.
+- The rulebooks, in-game lessons and code comments no longer give the earlier rules as today's, and practice positions
+  that use the classic rules say so.
 
 ### Fixed
 

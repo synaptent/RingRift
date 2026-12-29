@@ -1,4 +1,5 @@
 import '@testing-library/jest-dom';
+import userEvent from '@testing-library/user-event';
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { BoardView, type MoveAnimationData } from '../../../src/client/components/BoardView';
 import { RulesPicker } from '../../../src/client/components/RulesPicker';
@@ -207,6 +208,28 @@ describe('choosing the way', () => {
     fireEvent.click(left);
     expect(onChoose).toHaveBeenCalledWith(goingLeft(choices));
     expect(formatMove(goingLeft(choices) as Move, { boardType: 'square8' })).toMatch(/ ←$/);
+  });
+
+  it('does not jump on a release over a reissued route', async () => {
+    const user = userEvent.setup();
+    const engine = withStacks([stack(0, 0, [1, 1]), stack(7, 0, [2])]);
+    const choices = engine.getWaysTo(A8, E8);
+    const onChoose = jest.fn();
+    const prompt = (moves: Move[]) => (
+      <WayChoiceDialog boardType="square8" choices={moves} onChoose={onChoose} />
+    );
+    const { rerender } = render(prompt(choices));
+    const jump = () => screen.getByRole('button', { name: /^Go left/ });
+    const old = jump();
+    await user.pointer({ target: old, keys: '[MouseLeft>]' });
+    rerender(prompt(choices));
+    expect(jump()).toBe(old);
+    rerender(prompt(choices.slice()));
+    await user.pointer({ target: jump(), keys: '[/MouseLeft]' });
+    expect(onChoose).not.toHaveBeenCalled();
+    expect(fireEvent.keyDown(jump(), { key: 'Enter', repeat: true })).toBe(false);
+    fireEvent.click(jump());
+    expect(onChoose).toHaveBeenCalledWith(goingLeft(choices));
   });
 
   it('offers the shortest way first', () => {

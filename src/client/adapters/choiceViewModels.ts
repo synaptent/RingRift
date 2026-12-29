@@ -92,7 +92,7 @@ const CHOICE_VIEW_MODEL_MAP: Record<PlayerChoiceType, ChoiceViewModelConfig> = {
     copy: {
       title: 'How much of the line do you want?',
       description:
-        'Your line is longer than it needs to be. Claim all of it for one of your rings, or part of it for free.',
+        'Take part of the line for free. Taking it all costs one ring only if you control a stack.',
       shortLabel: 'Line choice',
       spectatorLabel: ({ actingPlayerName }) =>
         `${formatActorName(actingPlayerName)} is choosing their line reward`,
@@ -115,7 +115,7 @@ const CHOICE_VIEW_MODEL_MAP: Record<PlayerChoiceType, ChoiceViewModelConfig> = {
     copy: {
       title: 'Claim an area',
       description:
-        'Every space inside becomes yours, and the rings inside are knocked out. It costs all the rings of your colour on top of one stack outside it.',
+        'Every space inside becomes yours, and the rings inside are knocked out. It costs all the rings of your colour on top of one stack outside it, or one buried ring if you slid a marker this turn.',
       shortLabel: 'Area',
       spectatorLabel: ({ actingPlayerName }) =>
         `${formatActorName(actingPlayerName)} is choosing which territory to claim`,

@@ -106,7 +106,7 @@ export interface ActionAvailabilityDelegates {
  * NOT real actions (for LPS purposes):
  * - Recovery slide (recovery_slide) - player can still use recovery but it
  *   does not count as a real action for LPS (only placement/movement/capture do).
- * - Forced elimination (eliminate_rings_from_stack when stack > 5)
+ * - Forced elimination (forced_elimination, RR-CANON-R100)
  * - Line processing decisions
  * - Territory processing decisions
  * - Skip placement (pass)

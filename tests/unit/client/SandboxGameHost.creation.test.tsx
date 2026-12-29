@@ -674,5 +674,6 @@ describe('SandboxGameHost - Creation & Selection', () => {
     );
 
     expect(screen.getByRole('heading', { name: 'Keep jumping' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Why is this forced?' })).toBeVisible();
   });
 });

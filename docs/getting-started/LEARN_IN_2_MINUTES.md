@@ -67,6 +67,10 @@ BEFORE                    AFTER
 | **Territory Control** | Own at least floor(spaces ÷ players) + 1 spaces (33 on 8×8 2-player) and more than all opponents combined |
 | **Last Standing**     | Be the only player able to place, move or capture for three rounds in a row                               |
 
+Decided, not yet in the game, for three and four players: more than 2/5 or 1/3 of the board wins without beating all others together, and you can claim an area only if at most one player has stacks in it ([details](../rules/STANDARD_RULES.md#decided-not-yet-in-the-game-three-and-four-players)).
+
+Decided, not yet in the game: a full round without a real move will end the game, and the most territory wins. Placing one ring on an empty space and losing it on a marker is not a real move, unless the turn also forms a line or claims a region. It counts toward that ending only if you had no real move ([details](../rules/STANDARD_RULES.md#decided-not-yet-in-the-game-a-lost-single-ring)).
+
 ---
 
 ## Captures (Bonus Mechanic)
@@ -89,7 +93,7 @@ BEFORE                      AFTER
 
 ## If You Get Stuck
 
-- **You have stacks but can't place, move or capture:** eliminate all your top rings of one of your stacks
+- **You have stacks but can't place, move or capture:** eliminate all your top rings of one of your stacks, unless you claim a sealed-off area this turn
 - **You have no stacks:** if you have a marker and a ring buried in some stack, you may come back by sliding a marker
 
 ---

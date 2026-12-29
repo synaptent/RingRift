@@ -101,6 +101,42 @@ describe('sandbox decision handoff', () => {
     jest.useRealTimers();
   });
 
+  it('ignores a skip placeholder in an old map and accepts exactly the marked region', () => {
+    const { requestChoice, resolver, result } = setup();
+    const engine = result.current.sandbox.sandboxEngine;
+    if (!engine) throw new Error('Expected a configured sandbox');
+    const state = engine.getGameState();
+    const origin = { x: 0, y: 0 };
+    const old = { x: 0, y: 1 };
+    state.board.territories.set('former', {
+      spaces: [origin, old],
+      controllingPlayer: 1,
+      isDisconnected: true,
+    });
+    const read = jest.spyOn(engine, 'getGameState').mockReturnValue(state);
+    const skip = { regionId: 'skip', size: 0, moveId: 'decline', representativePosition: origin };
+    const claim = {
+      regionId: 'area',
+      size: 1,
+      moveId: 'take',
+      representativePosition: cell,
+      spaces: [cell],
+    };
+    act(() => {
+      void requestChoice({ ...common, type: 'region_order', options: [skip, claim] });
+    });
+    const reply = resolver.current;
+    act(() => {
+      expect(result.current.handlers.handleDecisionClick(old)).toBe(true);
+    });
+    expect(reply).not.toHaveBeenCalled();
+    act(() => {
+      result.current.handlers.handleDecisionClick(cell);
+    });
+    expect(reply).toHaveBeenCalledWith(expect.objectContaining({ selectedOption: claim }));
+    read.mockRestore();
+  });
+
   it('also accepts a valid choice from the territory map fallback', () => {
     const { requestChoice, resolver, result } = setup();
     const engine = result.current.sandbox.sandboxEngine;
@@ -313,6 +349,41 @@ describe('sandbox decision handoff', () => {
       expect(wake).toHaveBeenCalledTimes(1);
     }
   );
+
+  it('keeps a shared line marker pending without waking the next player', async () => {
+    const { result, requestChoice, resolver, wake, bump } = setup();
+    const line = Array.from({ length: 5 }, (_, x) => ({ x, y: 2 }));
+    const choice = {
+      ...common,
+      type: 'line_reward_option',
+      options: ['option_2_min_collapse_no_elimination', 'option_2_min_collapse_no_elimination'],
+      segments: [
+        { optionId: 'left', positions: line.slice(0, 4), isCollapseAll: false },
+        { optionId: 'right', positions: line.slice(1), isCollapseAll: false },
+      ],
+    } satisfies PlayerChoice;
+    act(() => {
+      void requestChoice(choice);
+    });
+    const answer = resolver.current;
+    const click = (pos: typeof cell) =>
+      act(() => {
+        expect(result.current.handlers.handleDecisionClick(pos)).toBe(true);
+      });
+    click(line[2]);
+    click(stack);
+    await act(async () => {
+      jest.advanceTimersByTime(0);
+    });
+    expect(answer).not.toHaveBeenCalled();
+    expect(resolver.current).toBe(answer);
+    expect(result.current.sandbox.sandboxPendingChoice).toBe(choice);
+    expect(wake).not.toHaveBeenCalled();
+    expect(bump).not.toHaveBeenCalled();
+    click(line[4]);
+    expect(answer).toHaveBeenCalledTimes(1);
+    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ selectedOption: 'right' }));
+  });
 
   it.each(['line', 'elimination'])('keeps a follow-up with a reused id after %s', async (kind) => {
     const { result, requestChoice, wake } = setup();

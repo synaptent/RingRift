@@ -61,6 +61,9 @@ Semantics must always match:
 - _Real moves_ are placements, movements, and captures.
 - Forced elimination, recovery and automatic line/territory processing are **not** real moves for LPS.
 - Last‑Player‑Standing is determined only by availability of real moves across three consecutive full rounds.
+- **Decided on 29 December 2026, not yet in the game (RR-CANON-R174):** a single ring placed and lost on a marker is not a real move, and it counts toward ending the game only if the player had no real move. Do not show this in the game before the engines apply it. The copy to use then is in 3.3.
+
+- **Decided on 29 December 2026, not yet in the game (RR-CANON-R064 and R147):** with three and four players more than 2/5 or 1/3 of the board wins by territory, and a region can be claimed only if at most one player has stacks in it. Do not show this in the game before the engines apply it.
 
 **Elimination cost distinctions (RR-CANON-R022)**
 
@@ -93,7 +96,7 @@ This section defines the canonical labels and one‑liners used by:
 
 **HUD label (classic)**
 
-- `"Ring Elimination"`
+- `"Rings out"`
 
 **HUD one‑liner (classic)**
 
@@ -115,7 +118,7 @@ Short description (used in [`TeachingOverlay.TEACHING_CONTENT.victory_eliminatio
 
 **HUD label**
 
-- `"Territory Control"`
+- `"Territory"`
 
 **HUD one‑liner**
 
@@ -136,7 +139,7 @@ Description (used in [`TeachingOverlay.TEACHING_CONTENT.victory_territory`](../.
 
 **HUD label**
 
-- `"Last Player Standing"`
+- `"Last one moving"`
 
 **HUD one‑liner**
 
@@ -147,6 +150,12 @@ Description (used in [`TeachingOverlay.TEACHING_CONTENT.victory_territory`](../.
 - Line 1: `"Real moves are placements, movements, and captures – forced elimination and automatic line/territory processing do not count."`
 - Line 2: `"Last Player Standing requires three consecutive full rounds in which you can take a real action and no other player can."`
 - Line 3: `"If any other player regains a real move before all three rounds complete, the LPS condition resets and victory is not declared."`
+
+**Copy for RR-CANON-R174 (use only once the engines apply the rule)**
+
+- LPS one‑liner: `"Win when you make a real move on three turns in a row and nobody else makes one."`
+- Lost single ring: `"Placing one ring and losing it on a marker is not a real move, unless the turn also forms a line or claims a region."`
+- Ending: `"A full round without a real move ends the game, and the most territory wins. A lost ring counts toward this only if you had no real move."`
 
 **TeachingOverlay victory topic – stalemate / LPS**
 Description (used in [`TeachingOverlay.TEACHING_CONTENT.victory_stalemate`](../../src/client/components/TeachingOverlay.tsx)):
@@ -169,10 +178,8 @@ Used in [`TeachingOverlay.TEACHING_CONTENT.stack_movement`](../../src/client/com
 
 - `"Move any stack with your ring on top in a straight line, at least as many spaces as it has rings. It leaves one of your markers where it started."`
 
-**Sandbox phase copy – Movement**
-Used in [`SandboxGameHost.PHASE_COPY.movement.summary`](../../src/client/pages/SandboxGameHost.tsx):
-
-- `"Pick a stack and move it in a straight line at least as far as its height, and farther if the path stays clear (stacks and territory block; markers do not)."`
+**Turn guide – Movement**
+See section 8.
 
 ## 5. Capture and chain capture semantics
 
@@ -201,13 +208,8 @@ Used in [`TeachingOverlay.TEACHING_CONTENT.chain_capture`](../../src/client/comp
 
 - `"Starting to jump is your choice. Once you start, you have to keep jumping as long as you can."`
 
-**Sandbox phase copy – Capture / Chain Capture**
-Used in [`SandboxGameHost.PHASE_COPY.capture`](../../src/client/pages/SandboxGameHost.tsx) and [`SandboxGameHost.PHASE_COPY.chain_capture`](../../src/client/pages/SandboxGameHost.tsx):
-
-- Capture phase label: `"Capture"`
-- Capture summary: `"Start an overtaking capture by jumping in a straight line over a stack whose cap is no taller than yours, landing on an empty or marker space beyond it, at least your stack's height from where you started."`
-- Chain Capture label: `"Chain Capture"`
-- Chain Capture summary: `"Continue the capture chain: you must keep jumping while any capture exists, but you choose which capture direction to take next."`
+**Turn guide – Capture / Chain Capture**
+See section 8.
 
 ## 6. Lines and rewards
 
@@ -230,7 +232,7 @@ Used in [`TeachingOverlay.TEACHING_CONTENT.line_bonus`](../../src/client/compone
 The cards say how long a line has to be in the game being played, what a longer line lets you choose, and that the ring you give up counts towards your rings out. See [`describeLineLengthRequirement`](../../src/client/components/TeachingOverlay.tsx). Never say that a ring returns to a player's hand.
 
 **Curated scenarios – line‑focused rulesSnippet template**
-For scenarios like `learn.lines.formation.Rules_11_2_Q7_Q20` in [`curated.json`](../../src/client/public/scenarios/curated.json):
+For scenarios about lines in [`curated.json`](../../src/client/public/scenarios/curated.json):
 
 - `"When a contiguous line of your markers reaches the minimum scoring length, it becomes a line to resolve after your move. A line of exactly that length collapses into permanent Territory and costs one ring from the top of any stack you control. For a longer line, you may instead collapse just the required length and pay nothing. Rings are never returned to hand as a line reward."`
 
@@ -239,7 +241,7 @@ For scenarios like `learn.lines.formation.Rules_11_2_Q7_Q20` in [`curated.json`]
 **Core semantics (R140–R145)**
 
 - Territory processing examines **disconnected regions**: regions walled off by collapsed spaces, board edges and markers of one colour, in which at least one player with rings on the board has no stack.
-- On your turn you may process any such region if you control a stack outside it:
+- On your turn you may process any such region if you control two stacks outside it, one to pay with and one that stays (RR-CANON-R143). In a sudden death or classic game one is enough:
   - All spaces in that region become your Territory spaces (collapsed).
   - All rings in the region are eliminated and credited to you.
   - You must pay the **territory elimination cost** from a stack you control **outside** the region.
@@ -251,27 +253,20 @@ Used in [`TeachingOverlay.TEACHING_CONTENT.territory`](../../src/client/componen
 
 - `"Territory is space you own for good. You get it by making lines, by passing over your own markers and by sealing off an area."`
 
-**Sandbox phase copy – Territory Processing**
-Used in [`SandboxGameHost.PHASE_COPY.territory_processing.summary`](../../src/client/pages/SandboxGameHost.tsx):
+**Turn guide – Territory Processing**
+See section 8.
 
-- `"Resolve disconnected regions into permanent Territory, eliminating rings in that region and paying any required self‑elimination cost from your other stacks."`
+## 8. Turn guide (what to do now)
 
-## 8. Sandbox phase‑copy summary (movement, capture, chains, lines, territory)
+One panel beside the board tells the player the next step, in online games and in the sandbox. Its texts are built in [`getTurnGuide()`](../../src/client/components/game/turnGuide.ts) from the moves that are legal at that moment. That file is the source; copy it instead of repeating the texts here. Examples:
 
-The canonical short summaries used in [`SandboxGameHost.PHASE_COPY`](../../src/client/pages/SandboxGameHost.tsx):
-
-- **Ring Placement – label**: `"Ring Placement"`
-  - summary: `"Place new rings or add to existing stacks. The stack you place on must be able to move, and you must move it this turn."`
-- **Movement – label**: `"Movement"`
-  - summary: `"Pick a stack and move it in a straight line at least as far as its height, and farther if the path stays clear (stacks and territory block; markers do not)."`
-- **Capture – label**: `"Capture"`
-  - summary: `"Start an overtaking capture by jumping in a straight line over a stack whose cap is no taller than yours, landing on an empty or marker space beyond it, at least your stack's height from where you started."`
-- **Chain Capture – label**: `"Chain Capture"`
-  - summary: `"Continue the capture chain: you must keep jumping while any capture exists, but you choose which capture direction to take next."`
-- **Line Processing – label**: `"Line Completion"`
-  - summary: `"Resolve completed marker lines into Territory and pay one ring for each. A longer line may be taken short to avoid the cost."`
-- **Territory Processing – label**: `"Territory Claim"`
-  - summary: `"Evaluate disconnected regions, collapse them into Territory, and pay any required self‑elimination cost; territory wins are checked here."`
+- **First visit:** the short introduction to placement, movement and capture is `ONBOARDING_COPY` in [`rulesUxTelemetry.ts`](../../src/client/utils/rulesUxTelemetry.ts).
+- **Movement:** `"Now move 2 or more spaces"`, `"Press a marked space. Landing on a marker costs your top ring."` Costs are named only when they apply.
+- **Capture:** `"You can jump a stack"`, `"Press a marked space to jump over a stack and take its top ring."`
+- **Chain capture:** `"Keep jumping"`, and which stack has to jump over what.
+- **Extra-long line:** `"Take all of it as territory and give up a ring, or take part of it for free."`
+- **Claim:** `"Press a marked area to make it your territory. You pay with the rings you have on top of one stack outside it."` After a marker slide the price is `"one of your rings inside a stack outside it"`.
+- **Forced elimination:** `"You are stuck"`, `"None of your stacks can move. Press a marked stack. All your rings on top of it leave the board."`
 
 ## 9. Surface‑ID to component mapping
 
@@ -303,14 +298,9 @@ This section ties each text block in this spec to its implementation surface.
 
 ### 9.3 Sandbox & curated scenarios
 
-- `sandbox.phase.movement.summary` → [`PHASE_COPY.movement.summary`](../../src/client/pages/SandboxGameHost.tsx).
-- `sandbox.phase.capture.summary` → [`PHASE_COPY.capture.summary`](../../src/client/pages/SandboxGameHost.tsx).
-- `sandbox.phase.chain_capture.summary` → [`PHASE_COPY.chain_capture.summary`](../../src/client/pages/SandboxGameHost.tsx).
-- `sandbox.phase.line_processing.summary` → [`PHASE_COPY.line_processing.summary`](../../src/client/pages/SandboxGameHost.tsx).
-- `sandbox.phase.territory_processing.summary` → [`PHASE_COPY.territory_processing.summary`](../../src/client/pages/SandboxGameHost.tsx).
-- `scenario.learn.movement.basics.rulesSnippet` → `learn.movement.basics` in [`curated.json`](../../src/client/public/scenarios/curated.json).
-- `scenario.learn.capture.chain.rulesSnippet` → `learn.capture.chain` in [`curated.json`](../../src/client/public/scenarios/curated.json).
-- `scenario.learn.lines.formation.rulesSnippet` → `learn.lines.formation.Rules_11_2_Q7_Q20` in [`curated.json`](../../src/client/public/scenarios/curated.json).
+- What to do now → [`getTurnGuide()`](../../src/client/components/game/turnGuide.ts), shown by `TurnGuidePanel`.
+- Lessons and practice positions → `description` and `rulesSnippet` of each scenario in [`curated.json`](../../src/client/public/scenarios/curated.json).
+- `"Classic rules"` in the scenario picker and the note on the practice page → [`scenarioRules.ts`](../../src/client/sandbox/scenarioRules.ts). Every position without points carries it. Its texts must say where a standard game differs.
 
 **Curated sandbox rules‑concept mapping (`src/client/public/scenarios/curated.json`)**
 
@@ -374,11 +364,11 @@ These surfaces are **explanatory only** and must not redefine rules semantics; t
 HUD banner text (used by [`HUDWeirdStateViewModel`](../../src/client/adapters/gameViewModels.ts) in [`TurnGuidePanel`](../../src/client/components/game/TurnGuidePanel.tsx)):
 
 - **Title (local player)**
-  `"You have no legal moves this turn"`
+  `"You have no moves this turn"`
 - **Title (other player)**
-  `"<Name> has no legal moves"`
-- **Body (both)**
-  `"You have no legal placements, movements, or captures this turn. Choose one of your stacks. Its whole cap is eliminated."`
+  `"<Name> has no moves"`
+- **Body (local player)**
+  `"You have stacks but nowhere to go this turn. Unless you claim an area, you must choose one of your stacks and give up all your rings on top of it."`
 
 Semantics reference:
 
@@ -434,7 +424,7 @@ Semantics reference:
   - Player has turn material,
   - No legal placements or movement/capture,
   - At least one legal forced‑elimination action.
-- Rings removed by FE are **eliminated rings** and count toward elimination victory (see §3.1).
+- Rings removed by FE are **eliminated rings**. They count toward elimination victory in a classic game (see §3.1). In a standard game they score no points.
 
 ### 10.3 Structural stalemate / plateau banners
 

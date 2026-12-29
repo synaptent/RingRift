@@ -1,5 +1,6 @@
 import { useLayoutEffect } from 'react';
 import '@testing-library/jest-dom';
+import userEvent from '@testing-library/user-event';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { BoardControlsOverlay } from '../../../src/client/components/BoardControlsOverlay';
 import { ReplayPanel } from '../../../src/client/components/ReplayPanel';
@@ -624,6 +625,255 @@ describe('completed game browser', () => {
       expect(list).toHaveBeenCalledTimes(2);
     });
 
+    it.each([
+      ['board', { boardType: 'square8' }, true],
+      ['length', { moveCount: 6 }, true],
+      ['source withdrawn', { sourceAvailable: false }, true],
+      ['source whitespace only', { source: ' online_game ' }, false],
+      ['filtered out', { playerCount: 1 }, true],
+      ['winner name only', { winnerName: 'Renamed' }, false],
+      ['winner', { winnerSeat: 2 }, true],
+      ['ending', { resultReason: 'timeout' }, true],
+      ['unchanged', {}, false],
+    ] as const)(
+      'rechecks a selected row on a later overlapping page (%s)',
+      async (_, change, changed) => {
+        const first = batch(0, 101);
+        const game = first.games[0];
+        game.moveCount = 0;
+        game.source = 'online_game';
+        game.sourceAvailable = true;
+        const next = batch(100, 101);
+        next.games[0] = { ...game, ...change };
+        list.mockResolvedValueOnce(first);
+        const finish = pending();
+        const history = jest.mocked(gameApi.getGameHistory);
+        const details = jest.mocked(gameApi.getGameDetails);
+        let release!: () => void;
+        const wait = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const recording = {
+          gameId: game.id,
+          moves: [],
+          totalMoves: 0,
+          result: { reason: 'abandonment' as const },
+        };
+        const original = {
+          ...game,
+          isRated: false,
+          allowSpectators: false,
+          updatedAt: game.createdAt,
+          players: [{ id: 'player', username: 'First', rating: 1200 }],
+        };
+        history.mockReturnValueOnce(wait.then(() => recording));
+        details.mockReturnValueOnce(wait.then(() => original));
+        render(panel());
+        await screen.findByText(game.id);
+        await loadMore();
+        if ('playerCount' in change) {
+          fireEvent.change(screen.getByLabelText('Filter by player count'), {
+            target: { value: '2' },
+          });
+        }
+        fireEvent.click(screen.getByText(game.id));
+        expect(screen.getByText(/Preparing replay/)).toBeVisible();
+        screen.getByRole('button', { name: 'Cancel loading replay' }).focus();
+        await act(async () => finish(next));
+        expect(history.mock.calls[0][1]?.aborted).toBe(changed);
+        expect(details.mock.calls[0][1]?.aborted).toBe(changed);
+        await act(async () => release());
+        expect(screen.queryByText(/Preparing replay/)).toBeNull();
+        if (changed) {
+          expect(props.onReplayModeChange).not.toHaveBeenCalledWith(true);
+          expect(props.onStateChange).not.toHaveBeenCalledWith(expect.anything());
+          expect(screen.getByRole('alert')).toHaveTextContent(/recording changed/i);
+          if ('playerCount' in change) {
+            expect(screen.queryByText(game.id)).toBeNull();
+            expect(screen.getByRole('button', { name: /Game Replay/ })).toHaveFocus();
+          } else {
+            expect(screen.getByText(game.id).closest('button')).toHaveFocus();
+          }
+          if ('moveCount' in change) expect(screen.getByText('6 moves')).toBeVisible();
+          if ('boardType' in change) {
+            history.mockResolvedValueOnce(recording);
+            details.mockResolvedValueOnce({ ...original, ...change });
+            await act(async () => {
+              fireEvent.click(screen.getByText(game.id));
+            });
+            expect(screen.queryByRole('alert')).toBeNull();
+            expect(props.onStateChange).toHaveBeenCalledWith(expect.objectContaining(change));
+          }
+        } else {
+          expect(props.onReplayModeChange).toHaveBeenCalledWith(true);
+        }
+        expect(list).toHaveBeenCalledTimes(2);
+      }
+    );
+
+    describe('an older page arriving during playback', () => {
+      async function playWhileLoading() {
+        const first = batch(0, 101);
+        const game = first.games[0];
+        Object.assign(game, { boardType: 'square8', moveCount: 1 });
+        list.mockResolvedValueOnce(first);
+        const finish = pending();
+        jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
+          gameId: game.id,
+          totalMoves: 1,
+          moves: [
+            {
+              moveNumber: 1,
+              playerId: 'player',
+              playerName: 'First',
+              moveType: 'place_ring',
+              moveData: { type: 'place_ring', player: 1, to: { x: 0, y: 0 }, placementCount: 1 },
+              timestamp: game.createdAt,
+            },
+          ],
+        });
+        jest.mocked(gameApi.getGameDetails).mockResolvedValueOnce({
+          ...game,
+          isRated: false,
+          allowSpectators: false,
+          updatedAt: game.createdAt,
+          players: [{ id: 'player', username: 'First', rating: 1200 }],
+        });
+        const animate = jest.fn();
+        render(<ReplayPanel {...props} onAnimationChange={animate} />);
+        await screen.findByText(game.id);
+        fireEvent.change(screen.getByLabelText('Filter by board type'), {
+          target: { value: 'square8' },
+        });
+        await loadMore();
+        await act(async () => {
+          fireEvent.click(screen.getByText(game.id));
+        });
+        fireEvent.click(screen.getByLabelText('Play'));
+        const pause = screen.getByLabelText('Pause');
+        pause.focus();
+        expect(screen.getByText('Fork')).toBeVisible();
+        const next = batch(100, 101);
+        next.games[0] = { ...game };
+        return { animate, pause, next, finish };
+      }
+
+      beforeEach(() => {
+        jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'nextTick'] });
+      });
+      afterEach(() => {
+        jest.useRealTimers();
+      });
+
+      it('withdraws the old board, fork and timer and focuses the corrected row', async () => {
+        const { animate, next, finish } = await playWhileLoading();
+        next.games[0].moveCount = 3;
+        await act(async () => finish(next));
+        expect(screen.queryByText('Fork')).toBeNull();
+        expect(screen.getByRole('alert')).toHaveTextContent(/recording changed/i);
+        const corrected = screen.getByRole('button', { name: /^g0 / });
+        expect(corrected).toHaveFocus();
+        expect(props.onReplayModeChange).toHaveBeenLastCalledWith(false);
+        expect(props.onStateChange).toHaveBeenLastCalledWith(null);
+        expect(animate).toHaveBeenLastCalledWith(null);
+        const calls = props.onStateChange.mock.calls.length;
+        expect(fireEvent.keyDown(corrected, { key: 'ArrowRight' })).toBe(true);
+        act(() => {
+          jest.advanceTimersByTime(2000);
+        });
+        expect(props.onStateChange).toHaveBeenCalledTimes(calls);
+        expect(gameApi.getGameHistory).toHaveBeenCalledTimes(1);
+      });
+
+      it('returns focus from help to the panel if a corrected row no longer matches the filter', async () => {
+        const { next, finish } = await playWhileLoading();
+        const help = render(<BoardControlsOverlay mode="sandbox" onClose={jest.fn()} />);
+        next.games[0].boardType = 'hex8';
+        await act(async () => finish(next));
+        expect(screen.getByLabelText('Close board controls')).toHaveFocus();
+        help.unmount();
+        expect(screen.getByRole('button', { name: /Game Replay/ })).toHaveFocus();
+        expect(screen.queryByText('g0')).toBeNull();
+        expect(screen.getByLabelText('Filter by board type')).toHaveValue('square8');
+      });
+
+      it('keeps playing when only the displayed winner name changes', async () => {
+        const { pause, next, finish } = await playWhileLoading();
+        next.games[0].winnerName = 'Updated';
+        await act(async () => finish(next));
+        expect(pause).toHaveFocus();
+        expect(screen.queryByRole('alert')).toBeNull();
+        act(() => {
+          jest.advanceTimersByTime(1000);
+        });
+        expect(screen.getByLabelText('Playback position')).toHaveValue('1');
+      });
+    });
+
+    it('keeps a filtered list usable when an overlapping correction removes the final page', async () => {
+      const first = batch(0, 101);
+      for (const game of first.games.slice(0, 11)) game.boardType = 'square8';
+      const next = batch(100, 101);
+      next.games[0].id = 'g10';
+      list.mockResolvedValueOnce(first).mockResolvedValueOnce(next);
+      render(panel());
+      await screen.findByText('g0');
+      fireEvent.change(screen.getByLabelText('Filter by board type'), {
+        target: { value: 'square8' },
+      });
+      fireEvent.click(screen.getByLabelText('Next page'));
+      expect(screen.getByText('g10')).toBeVisible();
+      await loadMore();
+      expect(screen.getByLabelText('Filter by board type')).toHaveValue('square8');
+      expect(screen.getByText('g0')).toBeVisible();
+      expect(screen.queryByText('g10')).toBeNull();
+      expect(screen.getByText('1–10 of 10')).toBeVisible();
+    });
+
+    it.each([false, true])(
+      'restores focus when a pending row shifts off this page (Help open %s)',
+      async (withHelp) => {
+        const first = batch(0, 101);
+        for (const game of first.games.slice(0, 12)) game.boardType = 'square8';
+        const next = batch(100, 101);
+        next.games[0].id = 'g0';
+        list.mockResolvedValueOnce(first);
+        const finish = pending();
+        const history = jest.mocked(gameApi.getGameHistory);
+        history.mockReturnValueOnce(new Promise(() => {}));
+        jest.mocked(gameApi.getGameDetails).mockReturnValueOnce(new Promise(() => {}));
+        render(panel());
+        await screen.findByText('g0');
+        fireEvent.change(screen.getByLabelText('Filter by board type'), {
+          target: { value: 'square8' },
+        });
+        fireEvent.click(screen.getByLabelText('Next page'));
+        await loadMore();
+        const row = screen.getByRole('button', { name: /^g10 / });
+        row.focus();
+        fireEvent.click(row);
+        const help = withHelp
+          ? render(<BoardControlsOverlay mode="sandbox" onClose={jest.fn()} />)
+          : null;
+        await act(async () => finish(next));
+        if (help) {
+          expect(screen.getByLabelText('Close board controls')).toHaveFocus();
+          help.unmount();
+        }
+        expect(screen.getByRole('button', { name: /Game Replay/ })).toHaveFocus();
+        expect(screen.queryByText('g10')).toBeNull();
+        expect(screen.getByText('g11')).toBeVisible();
+        expect(history.mock.calls[0][1]?.aborted).toBe(false);
+        const cancel = screen.getByRole('button', { name: 'Cancel loading replay' });
+        cancel.focus();
+        await act(async () => {
+          fireEvent.click(cancel);
+        });
+        expect(history.mock.calls[0][1]?.aborted).toBe(true);
+        expect(screen.getByRole('button', { name: /Game Replay/ })).toHaveFocus();
+      }
+    );
+
     it('deduplicates overlapping pages but advances by the raw page size', async () => {
       const overlap = batch(100, 201);
       overlap.games[0].id = 'g99';
@@ -693,6 +943,75 @@ describe('completed game browser', () => {
         return page;
       }
 
+      describe('list action focus', () => {
+        it('moves from Retry to the results, then tabs into the first game', async () => {
+          const user = userEvent.setup();
+          list.mockRejectedValueOnce(new Error('Offline'));
+          render(panel());
+          const retry = await screen.findByRole('button', { name: 'Retry' });
+          retry.focus();
+          await user.keyboard('{Enter}');
+          expect(await screen.findByText('first')).toBeVisible();
+          expect(document.activeElement).toHaveAccessibleName('Replay results');
+          await user.tab();
+          expect(screen.getByRole('button', { name: /^first / })).toHaveFocus();
+        });
+
+        it('keeps a return target behind Help when Refresh empties the list', async () => {
+          const user = userEvent.setup();
+          await shiftedList();
+          const finish = pending();
+          refresh().focus();
+          await user.keyboard('{Enter}');
+          const help = render(<BoardControlsOverlay mode="sandbox" onClose={jest.fn()} />);
+          await act(async () => finish(rows()));
+          expect(screen.getByLabelText('Close board controls')).toHaveFocus();
+          help.unmount();
+          expect(screen.getByText(/No games found/)).toBeVisible();
+          expect(document.activeElement).toHaveAccessibleName('Replay results');
+          await user.tab({ shift: true });
+          expect(screen.getByLabelText('Filter by source')).toHaveFocus();
+        });
+
+        it('returns to the action after a failed refresh and leaves a later focus choice alone', async () => {
+          const user = userEvent.setup();
+          await shiftedList();
+          list.mockRejectedValueOnce(new Error('Offline'));
+          refresh().focus();
+          await user.keyboard('{Enter}');
+          expect(await screen.findByRole('alert')).toHaveTextContent(/could not refresh/i);
+          expect(refresh()).toHaveFocus();
+          const finish = pending();
+          await user.keyboard('{Enter}');
+          const results = screen.getByRole('region', { name: 'Replay results' });
+          expect(results).toHaveFocus();
+          expect(results).toHaveAttribute('aria-busy', 'true');
+          const filter = screen.getByLabelText('Filter by board type');
+          filter.focus();
+          await act(async () => finish(rows('latest')));
+          expect(filter).toHaveFocus();
+          expect(results).toHaveAttribute('aria-busy', 'false');
+          expect(screen.getByText('latest')).toBeVisible();
+        });
+
+        it('can load successive pages from the keyboard through the last result', async () => {
+          const user = userEvent.setup();
+          list
+            .mockResolvedValueOnce(batch(0, 201))
+            .mockResolvedValueOnce(batch(100, 201))
+            .mockResolvedValueOnce(batch(200, 201));
+          render(panel());
+          await screen.findByText('g0');
+          older().focus();
+          await user.keyboard('{Enter}');
+          expect(older()).toHaveFocus();
+          await user.keyboard('{Enter}');
+          expect(screen.getByText('1–10 of 201')).toBeVisible();
+          expect(document.activeElement).toHaveAccessibleName('Replay results');
+          expect(list).toHaveBeenCalledTimes(3);
+        });
+      });
+
       it('allows an explicit refresh with an empty filter result and keeps that filter', async () => {
         await shiftedList();
         const board = screen.getByLabelText('Filter by board type');
@@ -751,6 +1070,10 @@ describe('completed game browser', () => {
         if (reason === 'collapse') {
           expect(list).toHaveBeenCalledTimes(3);
           expect(screen.getByText('g0')).toBeVisible();
+          expect(screen.getByRole('region', { name: 'Replay results' })).toHaveAttribute(
+            'aria-busy',
+            'false'
+          );
           expect(refresh()).toBeEnabled();
         } else {
           expect(screen.getByText('first')).toBeVisible();
@@ -1150,6 +1473,60 @@ describe('completed game browser', () => {
       updatedAt: game.createdAt,
       players: [first, second],
     });
+
+    it.each(['retry', 'refresh'])(
+      'keeps the other stale recording recoverable after a successful retry (%s)',
+      async (action) => {
+        const page = rows('earlier', 'later');
+        const [earlier, later] = page.games;
+        earlier.moveCount = later.moveCount = 0;
+        list.mockResolvedValueOnce(page);
+        const read = async (game: typeof earlier, boardType = game.boardType) => {
+          jest
+            .mocked(gameApi.getGameDetails)
+            .mockResolvedValueOnce({ ...detailsFor(game), boardType });
+          jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
+            gameId: game.id,
+            moves: [],
+            totalMoves: 0,
+          });
+          await act(async () => {
+            fireEvent.click(screen.getByText(game.id));
+          });
+        };
+        const refresh = () => screen.queryByRole('button', { name: 'Refresh games' });
+        render(panel());
+        await screen.findByText(earlier.id);
+
+        await read(earlier, 'square8');
+        await read(later, 'square19');
+        expect(props.onReplayModeChange).not.toHaveBeenCalledWith(true);
+        expect(refresh()).toBeEnabled();
+        await read(later);
+        fireEvent.click(screen.getByText('Exit Replay'));
+        expect(refresh()).toBeEnabled();
+        expect(list).toHaveBeenCalledTimes(1);
+
+        if (action === 'retry') {
+          await read(earlier);
+          fireEvent.click(screen.getByText('Exit Replay'));
+          expect(list).toHaveBeenCalledTimes(1);
+        } else {
+          list.mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce(rows('renewed'));
+          await act(async () => {
+            fireEvent.click(screen.getByRole('button', { name: 'Refresh games' }));
+          });
+          expect(refresh()).toBeEnabled();
+          expect(screen.getByText(earlier.id)).toBeVisible();
+          await act(async () => {
+            fireEvent.click(screen.getByRole('button', { name: 'Refresh games' }));
+          });
+          expect(screen.getByText('renewed')).toBeVisible();
+          expect(gameApi.getGameHistory).toHaveBeenCalledTimes(3);
+        }
+        expect(refresh()).toBeNull();
+      }
+    );
 
     it.each([
       ['square8', 2, 'opening player won on time', 1, 'timeout'],
@@ -1834,6 +2211,40 @@ describe('completed game browser', () => {
       expect(header).toHaveFocus();
     });
 
+    it('does not restart a replay request on held Enter during selection or cancellation', async () => {
+      const user = userEvent.setup();
+      const { finish } = await beginRead();
+      const repeat = { key: 'Enter', repeat: true };
+      expect(fireEvent.keyDown(secondRow(), repeat)).toBe(false);
+      const cancel = screen.getByRole('button', { name: 'Cancel loading replay' });
+      cancel.focus();
+      await user.keyboard('{Enter}');
+      expect(secondRow()).toHaveFocus();
+      expect(fireEvent.keyDown(secondRow(), repeat)).toBe(false);
+      await act(async () => finish());
+      expect(gameApi.getGameHistory).toHaveBeenCalledTimes(1);
+      expect(gameApi.getGameDetails).toHaveBeenCalledTimes(1);
+      expect(props.onReplayModeChange).not.toHaveBeenCalledWith(true);
+
+      jest.mocked(gameApi.getGameHistory).mockRejectedValueOnce(new Error('Recording unavailable'));
+      await user.keyboard('{Enter}');
+      expect(await screen.findByRole('alert')).toHaveTextContent('Recording unavailable');
+      expect(gameApi.getGameHistory).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps a single header toggle when Enter repeats after collapse', async () => {
+      const user = userEvent.setup();
+      render(panel());
+      await screen.findByText('second');
+      const header = screen.getByRole('button', { name: /Game Replay/ });
+      header.focus();
+      await user.keyboard('{Enter}');
+      expect(header).toHaveAttribute('aria-expanded', 'false');
+      expect(fireEvent.keyDown(header, { key: 'Enter', repeat: true })).toBe(false);
+      await user.keyboard('[Space]');
+      expect(header).toHaveAttribute('aria-expanded', 'true');
+    });
+
     it('returns to the same game when the Cancel button disappears', async () => {
       const { finish } = await beginRead();
       const cancel = screen.getByRole('button', { name: 'Cancel loading replay' });
@@ -1869,6 +2280,22 @@ describe('completed game browser', () => {
         reconstruct.mockRestore();
         log.mockRestore();
       }
+    });
+
+    it('keeps the replay open when Escape repeats after closing board controls', async () => {
+      const { finish } = await beginRead();
+      await act(async () => finish());
+      const details = screen.getByRole('group', { name: 'Replay details' });
+      const close = jest.fn();
+      const help = render(<BoardControlsOverlay mode="sandbox" onClose={close} />);
+      fireEvent.keyDown(screen.getByLabelText('Close board controls'), { key: 'Escape' });
+      expect(close).toHaveBeenCalledTimes(1);
+      help.unmount();
+      expect(details).toHaveFocus();
+      fireEvent.keyDown(details, { key: 'Escape', repeat: true });
+      expect(details).toHaveFocus();
+      fireEvent.keyDown(details, { key: 'Escape' });
+      expect(secondRow()).toHaveFocus();
     });
 
     it.each(['Escape', 'Exit Replay'])('restores the selected row on %s', async (action) => {

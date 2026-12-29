@@ -386,22 +386,10 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
   const resetToSetup = useCallback(() => {
     launch.cancel();
     resetSandboxEngine();
-    setSelected(undefined);
-    setValidTargets([]);
-    setBackendSandboxError(null);
-    clearSandboxChoices();
-    setIsSandboxVictoryModalDismissed(false);
-    setLastLoadedScenario(null);
-  }, [
-    launch,
-    resetSandboxEngine,
-    setSelected,
-    setValidTargets,
-    setBackendSandboxError,
-    clearSandboxChoices,
-    setIsSandboxVictoryModalDismissed,
-    setLastLoadedScenario,
-  ]);
+    // Drop the previous recording before the next board or its controls mount.
+    clearScenarioContext();
+    resetGameUIState();
+  }, [launch, resetSandboxEngine, clearScenarioContext, resetGameUIState]);
 
   /**
    * Start a rematch with the same configuration.

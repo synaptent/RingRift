@@ -5,7 +5,7 @@ GameEngine._get_movement_moves to establish SSoT.
 
 Canonical Spec References:
 - RR-CANON-R076: Interactive decision moves only
-- RR-CANON-R085: Stack movement rules
+- RR-CANON-R091: Stack movement rules
 - RR-CANON-R091/R092: Marker landing rules
 
 Architecture Note (2025-12):
@@ -83,7 +83,7 @@ class MovementGenerator(Generator):
 
     Enumerates legal MOVE_STACK moves for a player (non-capture movements).
 
-    Per RR-CANON-R085: Stacks move in straight lines, minimum distance
+    Per RR-CANON-R091: Stacks move in straight lines, minimum distance
     equals stack height. Cannot land on other stacks (that's capture).
     Can land on markers (own or opponent - marker removed, ring eliminated).
     """

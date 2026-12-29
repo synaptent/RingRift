@@ -1,6 +1,7 @@
-import type { GameState } from '../../../shared/types/game';
+import type { GameResult, GameState } from '../../../shared/types/game';
 import type { PositionEvaluationPayload } from '../../../shared/types/websocket';
 import type { EventLogViewModel } from '../../adapters/gameViewModels';
+import { liveHistoryRevision } from '../../utils/replayRead';
 import { EvaluationPanel } from '../EvaluationPanel';
 import { GameEventLog } from '../GameEventLog';
 import { GameHistoryPanel } from '../GameHistoryPanel';
@@ -14,7 +15,7 @@ export interface BackendGameToolsProps {
   onToggle: (open: boolean) => void;
   gameId: string;
   gameState: GameState;
-  isOver: boolean;
+  victoryState: GameResult | null;
   ringGoal: number | undefined;
   pointsGoal: number | undefined;
   territoryGoal: number | undefined;
@@ -32,7 +33,7 @@ export function BackendGameTools({
   onToggle,
   gameId,
   gameState,
-  isOver,
+  victoryState,
   ringGoal,
   pointsGoal,
   territoryGoal,
@@ -42,8 +43,7 @@ export function BackendGameTools({
   onToggleTechnicalNotes,
   evaluationHistory,
 }: BackendGameToolsProps) {
-  const { boardType, moveHistory, gameStatus, players } = gameState;
-  const lastMove = moveHistory[moveHistory.length - 1];
+  const { boardType, moveHistory, players } = gameState;
   return (
     <MorePanel open={open} onToggle={onToggle} testId="backend-advanced-sidebar-panels">
       <MoreSection title="Three ways to win">
@@ -76,7 +76,11 @@ export function BackendGameTools({
         <GameHistoryPanel
           gameId={gameId}
           boardType={boardType}
-          historyRevision={`${moveHistory.length}:${lastMove?.id ?? ''}:${gameStatus}:${isOver}`}
+          historyRevision={liveHistoryRevision(gameState, victoryState)}
+          roomState={gameState}
+          roomReason={victoryState?.reason}
+          roomScore={victoryState?.finalScore}
+          roomWinner={victoryState ? (victoryState.winner ?? null) : gameState.winner}
           defaultCollapsed
           onError={(error) => console.warn('Failed to load game history:', error.message)}
         />

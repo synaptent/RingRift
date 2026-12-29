@@ -1,4 +1,3 @@
-import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { RingPlacementCountDialog } from '../../../src/client/components/RingPlacementCountDialog';
@@ -102,4 +101,75 @@ it('does not accept a gap in the permitted counts or a decimal', () => {
   fireEvent.change(input, { target: { value: '3' } });
   fireEvent.submit(input.closest('form')!);
   expect(onConfirm).toHaveBeenCalledWith(3);
+});
+
+it('submits the smaller legal placement when the server lists the larger one first', () => {
+  const onConfirm = jest.fn();
+  render(
+    <RingPlacementCountDialog
+      isOpen
+      maxCount={3}
+      legalCounts={[3, 1]}
+      onClose={jest.fn()}
+      onConfirm={onConfirm}
+    />
+  );
+  const input = screen.getByRole('spinbutton');
+  fireEvent.change(input, { target: { value: '1' } });
+  const place = screen.getByRole('button', { name: 'Place' });
+  expect(place).toBeEnabled();
+  fireEvent.click(place);
+  expect(onConfirm).toHaveBeenCalledWith(1);
+  expect(input).toBeValid();
+});
+
+it('keeps the selected placement when the same legal placement counts arrive in a new order', () => {
+  const show = (legalCounts: number[]) => (
+    <RingPlacementCountDialog
+      isOpen
+      maxCount={3}
+      legalCounts={legalCounts}
+      onClose={jest.fn()}
+      onConfirm={jest.fn()}
+    />
+  );
+  const original = [3, 1, 3];
+  const { rerender } = render(show(original));
+  const input = screen.getByRole('spinbutton');
+  expect(screen.getByText('Place 1 or 3 rings on this cell.')).toBeInTheDocument();
+  expect(input).toHaveValue(1);
+  expect(input).toHaveAttribute('step', '2');
+  expect(original).toEqual([3, 1, 3]);
+  fireEvent.change(input, { target: { value: '3' } });
+  rerender(show([1, 3]));
+  expect(input).toHaveValue(3);
+  fireEvent.change(input, { target: { value: '2' } });
+  expect(screen.getByRole('button', { name: 'Place' })).toBeDisabled();
+});
+
+it('only allows the offered single ring on a stack and never invents a missing count', () => {
+  const confirm = jest.fn();
+  const show = (legalCounts: number[]) => (
+    <RingPlacementCountDialog
+      isOpen
+      isStackPlacement
+      maxCount={3}
+      legalCounts={legalCounts}
+      onClose={jest.fn()}
+      onConfirm={confirm}
+    />
+  );
+  const { rerender } = render(show([3, 1]));
+  const input = screen.getByRole('spinbutton');
+  expect(input).toHaveValue(1);
+  expect(input).toHaveAttribute('max', '1');
+  fireEvent.change(input, { target: { value: '3' } });
+  const place = screen.getByRole('button', { name: 'Place' });
+  expect(place).toBeDisabled();
+  fireEvent.click(place);
+  expect(confirm).not.toHaveBeenCalled();
+  rerender(show([]));
+  expect(screen.getByText(/no legal placement/i)).toBeInTheDocument();
+  expect(input).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Place' })).toBeDisabled();
 });

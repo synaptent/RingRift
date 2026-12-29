@@ -1,0 +1,221 @@
+import '@testing-library/jest-dom';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { GameHistoryPanel } from '../../../src/client/components/GameHistoryPanel';
+import { gameApi } from '../../../src/client/services/api';
+import type { BoardType } from '../../../src/shared/types/game';
+import { createTestBoard, createTestGameState } from '../../utils/fixtures';
+import hosted from '../../fixtures/hosted-recovery-712.json';
+
+jest.mock('../../../src/client/services/api', () => ({
+  gameApi: { getGameHistory: jest.fn() },
+}));
+
+async function history(boardType: BoardType, data: Record<string, unknown>[]) {
+  const roomState = createTestGameState({ boardType, board: createTestBoard(boardType) });
+  jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
+    gameId: roomState.id,
+    totalMoves: data.length,
+    moves: data.map((payload, i) => ({
+      playerId: 'p2',
+      playerName: 'Second',
+      moveNumber: i + 1,
+      moveType: 'move_stack',
+      moveData: { player: 2, ...payload, moveNumber: i + 1 },
+      timestamp: hosted.startedAt,
+    })),
+  });
+  render(<GameHistoryPanel gameId={roomState.id} roomState={roomState} boardType={boardType} />);
+  return screen.findAllByRole('button', { name: /Second/ });
+}
+
+it('names the actual forced loss, recovery and strike in the room history without opening raw data', async () => {
+  const [loss, slide, strike] = await history(
+    'square8',
+    [131, 137, 153].map((n) => hosted.moves[n - 1])
+  );
+  expect(loss).toHaveTextContent(/b7.*Forced loss of 4 rings/);
+  expect(slide).toHaveTextContent(/d6→c6.*Pay 1 from a1/);
+  expect(strike).toHaveAccessibleName(/Strike a2→a1.*Pay 1 from d8/);
+  expect(strike).not.toHaveTextContent('from a2 to a1');
+  expect(strike).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(strike);
+  expect(screen.getByText(/"stack_strike"/)).toHaveTextContent('"3,0"');
+});
+
+const hit = {
+  type: 'recovery_slide',
+  recoveryMode: 'stack_strike',
+  from: { x: -3, y: 4, z: -1 },
+  to: { x: -4, y: 4, z: 0 },
+};
+
+it('distinguishes otherwise identical Hex8 strikes and never chooses a payer from alternatives', async () => {
+  const rows = await history(
+    'hex8',
+    [['-2,3,-1'], ['1,1,-2'], ['-3,0,3'], ['-2,3,-1', '1,1,-2'], ['1,1,1']].map(
+      (extractionStacks) => ({ ...hit, extractionStacks })
+    )
+  );
+  for (const [n, cell] of ['h7', 'f4', 'e8'].entries()) {
+    expect(rows[n]).toHaveAccessibleName(new RegExp('Strike i8→i9.*Pay 1 from ' + cell));
+  }
+  for (const row of rows.slice(3)) {
+    expect(row).toHaveTextContent('Strike i8→i9');
+    expect(row).not.toHaveTextContent(/Pay|h7|f4/);
+  }
+});
+
+it('does not charge for a free segment or credit a whole stack on ambiguous evidence', async () => {
+  const to = { x: 1, y: 1, z: null };
+  const cap = {
+    type: 'forced_elimination',
+    to,
+    eliminationFromStack: { position: to, capHeight: 2, totalHeight: 5 },
+  };
+  const [free, paid, wrongSeat, wrongCount] = await history('square8', [
+    {
+      type: 'recovery_slide',
+      from: { x: 3, y: 2, z: null },
+      to: { x: 2, y: 2, z: null },
+      recoveryOption: 2,
+      recoveryMode: 'line',
+      extractionStacks: [],
+    },
+    cap,
+    { ...cap, eliminatedRings: [{ player: 1, count: 2 }] },
+    { ...cap, eliminatedRings: [{ player: 2, count: 5 }] },
+  ]);
+  expect(free).toHaveTextContent(/d6→c6.*Free segment/);
+  expect(free).not.toHaveTextContent(/Pay/);
+  expect(paid).toHaveTextContent(/b7.*Forced loss of 2 rings/);
+  for (const row of [wrongSeat, wrongCount]) {
+    expect(row).toHaveTextContent(/b7.*Forced cap loss/);
+    expect(row).not.toHaveTextContent(/\d+ rings/);
+  }
+});
+
+it('does not infer a payment when malformed details are still available to inspect', async () => {
+  const [wrongCount, wrongStack, wrongSeat] = await history('square8', [
+    {
+      type: 'forced_elimination',
+      to: { x: 1, y: 1 },
+      eliminatedRings: [{ player: 2, count: '4' }],
+    },
+    { type: 'recovery_slide', from: { x: 0, y: 6 }, to: { x: 0, y: 7 }, extractionStacks: [42] },
+    {
+      type: 'forced_elimination',
+      player: 5,
+      to: { x: 1, y: 1 },
+      eliminatedRings: [{ player: 5, count: 4 }],
+    },
+  ]);
+  for (const row of [wrongCount, wrongStack, wrongSeat]) {
+    expect(row).not.toHaveTextContent(/4 rings|Pay 1/);
+  }
+  fireEvent.click(wrongCount);
+  expect(screen.getByText(/"eliminatedRings"/)).toHaveTextContent('"count": "4"');
+});
+
+it('distinguishes the selected line cells from the representative in raw room history', async () => {
+  const positions = [0, 1, 2, 3, 4].map((x) => ({ x, y: 2, z: null }));
+  const step = {
+    type: 'choose_line_option',
+    to: positions[0],
+    formedLines: [{ player: 2, length: 5, positions, direction: { x: 1, y: 0 } }],
+  };
+  const [full, end, missing, malformed] = await history('square8', [
+    { ...step, collapsedMarkers: positions },
+    { ...step, collapsedMarkers: positions.slice(1) },
+    step,
+    { ...step, collapsedMarkers: [null] },
+  ]);
+  expect(full).toHaveAccessibleName(/a6–e6/);
+  expect(end).toHaveAccessibleName(/b6–e6/);
+  expect(end).not.toHaveTextContent('a6');
+  for (const row of [missing, malformed]) {
+    expect(row).toHaveTextContent(/Line/);
+    expect(row).not.toHaveTextContent(/a6|b6|e6/);
+  }
+});
+
+it('shows a recorded exact line in room history but never its representative alone', async () => {
+  const positions = [0, 1, 2, 3].map((x) => ({ x, y: 2, z: null }));
+  const formed = { player: 2, length: 4, positions, direction: { x: 1, y: 0 } };
+  const step = { type: 'process_line', to: positions[0] };
+  const [valid, ...incomplete] = await history('square8', [
+    { ...step, formedLines: [formed] },
+    step,
+    { ...step, formedLines: [formed, formed] },
+    { ...step, formedLines: [{ ...formed, player: 1 }] },
+    { ...step, formedLines: [formed], collapsedMarkers: positions.slice(1) },
+    {
+      ...step,
+      formedLines: [{ ...formed, positions: [positions[0], positions[0], ...positions.slice(2)] }],
+    },
+  ]);
+  expect(valid).toHaveAccessibleName(/a6–d6/);
+  for (const row of incomplete) {
+    expect(row).toHaveTextContent(/Line/);
+    expect(row).not.toHaveTextContent(/a6|b6|d6/);
+  }
+});
+
+it('names a Hex8 area in raw room history only with one consistent recorded region', async () => {
+  const first = { x: -2, y: 3, z: -1 };
+  const second = { x: -2, y: 2, z: 0 };
+  const step = { type: 'choose_territory_option', to: first };
+  const region = { spaces: [second, first], isDisconnected: true, controllingPlayer: 1 };
+  const [valid, ...unknown] = await history('hex8', [
+    { ...step, disconnectedRegions: [region] },
+    step,
+    { ...step, disconnectedRegions: [region, region] },
+    { ...step, disconnectedRegions: [{ ...region, spaces: [second] }] },
+    { ...step, disconnectedRegions: [{ ...region, spaces: [first, first] }] },
+    { ...step, disconnectedRegions: [{ ...region, isDisconnected: false }] },
+    { ...step, disconnectedRegions: [{ ...region, controllingPlayer: 0 }] },
+    { type: step.type, disconnectedRegions: [region] },
+    { ...step, disconnectedRegions: [{ ...region, spaces: [first, { x: 2, y: 2, z: 2 }] }] },
+    { ...step, disconnectedRegions: [{ ...region, spaces: [first, null] }] },
+  ]);
+  expect(valid).toHaveAccessibleName(/Territory.*h7.*2 spaces/);
+  for (const row of unknown) {
+    expect(row).toHaveTextContent(/Territory/);
+    expect(row).not.toHaveTextContent(/h7|spaces|\bto\b/);
+  }
+});
+
+it('shows the recovery line independently of the path and payment in room history', async () => {
+  const at = (x: number, y: number) => ({ x, y, z: null });
+  const slide = {
+    type: 'recovery_slide',
+    from: at(2, 2),
+    to: at(3, 3),
+    recoveryMode: 'line',
+    recoveryOption: 1,
+    extractionStacks: ['7,7'],
+  };
+  const row = [1, 2, 3, 4].map((x) => at(x, 3));
+  const col = [1, 2, 3, 4, 5].map((y) => at(3, y));
+  const free = { ...slide, recoveryOption: 2, extractionStacks: [] };
+  const [paid, other, first, last, ...unknown] = await history('square8', [
+    { ...slide, collapsePositions: row },
+    { ...slide, collapsePositions: col },
+    { ...free, collapsePositions: col.slice(0, 4) },
+    { ...free, collapsePositions: col.slice(1).reverse() },
+    slide,
+    { ...slide, collapsePositions: [...row, row[0]] },
+    { ...slide, collapsePositions: row.filter((p) => p.x !== 3) },
+    { ...slide, collapsePositions: [null, ...row] },
+    { ...slide, collapsePositions: [at(8, 3), ...row] },
+    { ...slide, collapsePositions: row, recoveryMode: 'fallback' },
+    { ...slide, collapsePositions: row, recoveryMode: 'stack_strike' },
+  ]);
+  expect(paid).toHaveAccessibleName(/c6→d5.*Line b5–e5.*Pay 1 from h1/);
+  expect(other).toHaveAccessibleName(/c6→d5.*Line d7–d3.*Pay 1 from h1/);
+  expect(first).toHaveAccessibleName(/c6→d5.*Free segment d7–d4/);
+  expect(last).toHaveAccessibleName(/c6→d5.*Free segment d6–d3/);
+  for (const item of unknown) {
+    expect(item).toHaveTextContent('Pay 1 from h1');
+    expect(item).not.toHaveTextContent(/Line|segment|–/);
+  }
+});

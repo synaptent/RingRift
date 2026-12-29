@@ -513,13 +513,18 @@ def _run_canonical_history_check(
             flush=True,
         )
 
-    for idx, gid in enumerate(game_ids):
-        if idx and idx % 25 == 0:
+    games_checked = 0
+    for gid in game_ids:
+        # Missing states and unreadable moves also end a diagnostic sample.
+        if stop_after_first_failure and issues_by_game:
+            break
+        if games_checked and games_checked % 25 == 0:
             print(
-                f"[generate_canonical_selfplay] Canonical history progress: {idx}/{len(game_ids)}",
+                f"[generate_canonical_selfplay] Canonical history progress: {games_checked}/{len(game_ids)}",
                 file=sys.stderr,
                 flush=True,
             )
+        games_checked += 1
         state = db.get_initial_state(gid)
         if state is None:
             issues_by_game[gid] = [
@@ -560,10 +565,7 @@ def _run_canonical_history_check(
                     }
                 ]
                 break
-        if stop_after_first_failure and gid in issues_by_game:
-            break
 
-    games_checked = len(game_ids)
     non_canonical_games = len(issues_by_game)
 
     # For brevity, surface at most a few sample issues.
@@ -612,14 +614,18 @@ def _run_canonical_config_check(
             flush=True,
         )
 
-    for idx, gid in enumerate(game_ids):
-        if idx and idx % 100 == 0:
+    games_checked = 0
+    for gid in game_ids:
+        if stop_after_first_failure and issues_by_game:
+            break
+        if games_checked and games_checked % 100 == 0:
             print(
-                f"[generate_canonical_selfplay] Canonical config progress: {idx}/{len(game_ids)}",
+                f"[generate_canonical_selfplay] Canonical config progress: {games_checked}/{len(game_ids)}",
                 file=sys.stderr,
                 flush=True,
             )
 
+        games_checked += 1
         report = validate_canonical_config_for_game(db, gid)
         if report.is_canonical:
             continue
@@ -632,10 +638,7 @@ def _run_canonical_config_check(
             }
             for issue in report.issues[:25]
         ]
-        if stop_after_first_failure:
-            break
 
-    games_checked = len(game_ids)
     non_canonical_games = len(issues_by_game)
 
     sample_issues: dict[str, Any] = {}

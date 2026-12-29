@@ -50,6 +50,7 @@ function createWrapper() {
 describe('useReplayService hooks', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockService.getMoves.mockReset();
   });
 
   it('useReplayServiceAvailable calls service.isAvailable', async () => {
@@ -136,6 +137,43 @@ describe('useReplayService hooks', () => {
     expect(mockService.getMoves).toHaveBeenCalledTimes(1);
     expect(mockService.getMoves).toHaveBeenCalledWith('g1', 0, undefined, 1000);
     expect(result.current.data).toEqual(moves);
+  });
+
+  it.each([1, 3])('useAllMoves reloads when the move count changes from 2 to %i', async (count) => {
+    const page = (length: number) => ({
+      moves: Array.from({ length }, (_, moveNumber) => ({ moveNumber })),
+      hasMore: false,
+    });
+    const { wrapper } = createWrapper();
+    mockService.getMoves.mockResolvedValueOnce(page(2));
+    const { result, rerender } = renderHook((n: number) => useAllMoves('g1', n), {
+      wrapper,
+      initialProps: 2,
+    });
+    await waitFor(() => expect(result.current.data).toEqual(page(2)));
+    rerender(2);
+    expect(mockService.getMoves).toHaveBeenCalledTimes(1);
+
+    mockService.getMoves.mockResolvedValueOnce(page(count));
+    rerender(count);
+    await waitFor(() => expect(result.current.data).toEqual(page(count)));
+    expect(mockService.getMoves).toHaveBeenCalledTimes(2);
+  });
+
+  it('useAllMoves hides cached moves when the count returns to zero without fetching', async () => {
+    const { wrapper } = createWrapper();
+    mockService.getMoves.mockResolvedValueOnce({ moves: [{ moveNumber: 0 }], hasMore: false });
+    const { result, rerender } = renderHook((n: number) => useAllMoves('g1', n), {
+      wrapper,
+      initialProps: 0,
+    });
+    expect(result.current.data).toBeUndefined();
+    expect(mockService.getMoves).not.toHaveBeenCalled();
+    rerender(1);
+    await waitFor(() => expect(result.current.data?.moves).toHaveLength(1));
+    rerender(0);
+    expect(result.current.data).toBeUndefined();
+    expect(mockService.getMoves).toHaveBeenCalledTimes(1);
   });
 
   it('useAllMoves pages a game longer than 1000 moves without exceeding the server limit', async () => {

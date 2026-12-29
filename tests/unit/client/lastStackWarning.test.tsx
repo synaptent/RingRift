@@ -190,6 +190,22 @@ describe('claimCostsLastStack', () => {
     expect(text('some')).toMatch(/Careful: some of these areas cost you your last stack\.$/);
     expect(text(null)).not.toContain('Careful');
   });
+
+  it('names a buried ring as the price after a marker slide', () => {
+    const text = (claimAfterSlide: boolean) =>
+      getTurnGuide({
+        phase: 'territory_processing',
+        actor: { name: 'You', kind: 'you' },
+        choice: { type: 'region_order', options: [] } as unknown as PlayerChoice,
+        canPlace: false,
+        canMoveNow: false,
+        mustSlide: false,
+        claimAfterSlide,
+      }).text;
+    expect(text(true)).toContain('one of your rings inside a stack outside it');
+    expect(text(true)).not.toContain('on top of');
+    expect(text(false)).toContain('on top of one stack outside it');
+  });
 });
 
 describe('useLastStackWarning', () => {

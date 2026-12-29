@@ -11,15 +11,21 @@ import {
   useEffect,
   useEffectEvent,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
   type ChangeEvent,
   type Ref,
+  type RefObject,
 } from 'react';
-import { isSidebarPlaybackBlocked, shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
+import {
+  isScrubberSeek,
+  isSidebarPlaybackBlocked,
+  shouldHandlePlaybackKey,
+} from '../utils/playbackShortcuts';
 import { schedulePlaybackStep } from '../utils/playbackTimer';
 import { Button } from './ui/Button';
-import { isInTopDialog } from './ui/Dialog';
+import { captureFocusReturn, isInTopDialog } from './ui/Dialog';
 
 export interface HistoryPlaybackPanelProps {
   /** Total number of moves in the history */
@@ -30,6 +36,8 @@ export interface HistoryPlaybackPanelProps {
   isViewingHistory: boolean;
   /** Callback to change the viewed move index */
   onMoveIndexChange: (index: number) => void;
+  /** The player chose a frame, toggled playback or returned to live play. Excludes timer ticks. */
+  onManualNavigation?: (() => void) | undefined;
   /** Callback to exit history view and return to live game */
   onExitHistoryView: () => void;
   /** Callback to enter history view mode */
@@ -48,6 +56,8 @@ export interface HistoryPlaybackPanelProps {
   shortcutScope?: 'sidebar' | 'review';
   /** The adjacent move list can pause even when selecting the already highlighted row. */
   pauseRef?: Ref<() => void>;
+  /** The sandbox timeline and move list can both initiate a seek. */
+  historyRegionRef?: RefObject<HTMLElement | null>;
 }
 
 type PlaybackSpeed = 0.5 | 1 | 2 | 5;
@@ -62,22 +72,77 @@ export function HistoryPlaybackPanel({
   totalMoves,
   currentMoveIndex,
   isViewingHistory,
-  onMoveIndexChange,
-  onExitHistoryView,
+  onMoveIndexChange: seek,
+  onManualNavigation,
+  onExitHistoryView: exitHistory,
   onEnterHistoryView,
   visible = true,
   hasSnapshots = true,
   reviewOnly = false,
   shortcutScope = reviewOnly ? 'review' : 'sidebar',
   pauseRef,
+  historyRegionRef,
 }: HistoryPlaybackPanelProps) {
   const panelRef = useRef<HTMLDivElement>(null);
+  const scrubber = useRef<HTMLInputElement>(null);
+  const restoreFocus = useRef<ReturnType<typeof captureFocusReturn>>(null);
+
+  // The host can apply a seek later. Only move focus if the original control
+  // disappears or becomes disabled when the requested position is shown.
+  const onMoveIndexChange = useCallback(
+    (index: number, source: 'manual' | 'timer' = 'manual') => {
+      if (source === 'manual') onManualNavigation?.();
+      restoreFocus.current =
+        index === 0 || index === totalMoves ? captureFocusReturn(panelRef.current) : null;
+      seek(index);
+    },
+    [onManualNavigation, seek, totalMoves]
+  );
+  const onExitHistoryView = useCallback(() => {
+    restoreFocus.current = captureFocusReturn(panelRef.current);
+    onManualNavigation?.();
+    exitHistory();
+  }, [onManualNavigation, exitHistory]);
+  useLayoutEffect(() => {
+    const restore = restoreFocus.current;
+    restoreFocus.current = null;
+    if (
+      restore &&
+      scrubber.current &&
+      !scrubber.current.disabled &&
+      isTimelineOpen(panelRef.current)
+    ) {
+      restore(scrubber.current);
+    }
+  }, [currentMoveIndex, isViewingHistory, totalMoves, visible, hasSnapshots]);
+
+  // The sandbox checks the requested frame after render. Remember the focused
+  // control before a failed seek disables the whole timeline and its move list.
+  const unavailable = useRef<HTMLParagraphElement>(null);
+  const returnOnFailure = useRef<ReturnType<typeof captureFocusReturn>>(null);
+  useLayoutEffect(() => {
+    const restore = returnOnFailure.current;
+    returnOnFailure.current = null;
+    if (!isTimelineOpen(panelRef.current)) return;
+    if (unavailable.current) restore?.(unavailable.current);
+    else if (isViewingHistory && hasSnapshots && historyRegionRef?.current) {
+      returnOnFailure.current = captureFocusReturn(historyRegionRef.current);
+    }
+  }, [currentMoveIndex, isViewingHistory, hasSnapshots, historyRegionRef, visible, totalMoves]);
+
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<PlaybackSpeed>(1);
   useImperativeHandle(pauseRef, () => () => setIsPlaying(false), []);
   const showTimeline = visible && Number.isFinite(totalMoves) && totalMoves > 0;
   const canAdvance =
     showTimeline && hasSnapshots && isViewingHistory && currentMoveIndex < totalMoves;
+
+  // A speed change can restart the timer while the parent is still loading
+  // the next snapshot. Only a new position or a new Play should rearm it.
+  const advanceRequested = useRef(false);
+  useEffect(() => {
+    advanceRequested.current = false;
+  }, [currentMoveIndex, isPlaying]);
 
   // Parents may supply a fresh handler on every render. Use the latest
   // handler without restarting the delay until the displayed move changes.
@@ -91,7 +156,9 @@ export function HistoryPlaybackPanel({
       setIsPlaying(false);
       return;
     }
-    onMoveIndexChange(index);
+    if (advanceRequested.current) return;
+    advanceRequested.current = true;
+    onMoveIndexChange(index, 'timer');
   });
   useEffect(() => {
     if (!isPlaying) return;
@@ -139,6 +206,8 @@ export function HistoryPlaybackPanel({
       onMoveIndexChange(0);
     } else if (reviewOnly && currentMoveIndex >= totalMoves) {
       onMoveIndexChange(0);
+    } else {
+      onManualNavigation?.();
     }
     setIsPlaying((prev) => !prev);
   }, [
@@ -147,16 +216,19 @@ export function HistoryPlaybackPanel({
     totalMoves,
     isViewingHistory,
     onEnterHistoryView,
+    onManualNavigation,
     onMoveIndexChange,
   ]);
 
+  const atStart = currentMoveIndex === 0 && isViewingHistory;
   const handleJumpToStart = useCallback(() => {
+    if (atStart) return;
     if (!isViewingHistory) {
       onEnterHistoryView();
     }
     onMoveIndexChange(0);
     setIsPlaying(false);
-  }, [isViewingHistory, onEnterHistoryView, onMoveIndexChange]);
+  }, [atStart, isViewingHistory, onEnterHistoryView, onMoveIndexChange]);
 
   const handleJumpToEnd = useCallback(() => {
     // As with stepping and scrubbing, the host owns the transition back to live play.
@@ -189,7 +261,7 @@ export function HistoryPlaybackPanel({
       // Board controls can open over a finished review. The timeline keeps its keys
       // when a click beside the buttons has moved the focus to the page.
       if (shortcutScope === 'review' && !isInTopDialog(panelRef.current)) return;
-      if (!shouldHandlePlaybackKey(e, shortcutScope)) return;
+      if (!shouldHandlePlaybackKey(e, shortcutScope, scrubber.current)) return;
 
       switch (e.key) {
         case 'ArrowLeft':
@@ -242,12 +314,20 @@ export function HistoryPlaybackPanel({
     return null;
   }
 
-  const atStart = currentMoveIndex === 0 && isViewingHistory;
   const atEnd = currentMoveIndex >= totalMoves;
   const shownMove = isViewingHistory ? currentMoveIndex : totalMoves;
 
   return (
-    <div ref={panelRef} className="grid gap-3">
+    <div
+      ref={panelRef}
+      className="grid gap-3"
+      onKeyDown={(event) => {
+        // A held Enter can click Pause just after Play. Arrows still repeat.
+        if (event.repeat && event.key === 'Enter' && event.target instanceof HTMLButtonElement) {
+          event.preventDefault();
+        }
+      }}
+    >
       {shortcutScope === 'sidebar' && (
         <div className="flex min-h-9 items-center justify-between gap-2">
           <h2 className="text-xl">Look back</h2>
@@ -304,6 +384,7 @@ export function HistoryPlaybackPanel({
 
       <div className="flex items-center gap-3">
         <input
+          ref={scrubber}
           type="range"
           min={0}
           max={totalMoves}
@@ -311,6 +392,9 @@ export function HistoryPlaybackPanel({
           onPointerDown={(event) => {
             // A drag can start just before the last tick, without a value change.
             if (event.button === 0) setIsPlaying(false);
+          }}
+          onKeyDown={(event) => {
+            if (hasSnapshots && isPlaying && isScrubberSeek(event.nativeEvent)) setIsPlaying(false);
           }}
           onChange={hasSnapshots ? handleScrubberChange : undefined}
           className="h-6 min-w-0 flex-1 cursor-pointer accent-accent disabled:cursor-not-allowed"
@@ -328,6 +412,7 @@ export function HistoryPlaybackPanel({
           <button
             key={speed}
             type="button"
+            disabled={!hasSnapshots}
             onClick={() => setPlaybackSpeed(speed)}
             aria-pressed={playbackSpeed === speed}
             className="min-h-9 min-w-9 rounded-lg px-2 text-base font-medium hover:bg-raised aria-pressed:bg-ink aria-pressed:text-ground"
@@ -338,7 +423,9 @@ export function HistoryPlaybackPanel({
       </fieldset>
 
       {!hasSnapshots && (
-        <p className="text-soft">This position was saved without its earlier moves.</p>
+        <p ref={unavailable} role="status" tabIndex={-1} className="text-soft">
+          Earlier board positions are unavailable. You can still read the move list.
+        </p>
       )}
     </div>
   );

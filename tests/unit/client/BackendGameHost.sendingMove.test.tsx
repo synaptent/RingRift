@@ -4,6 +4,7 @@ import { EventEmitter } from 'events';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
+import { toast } from 'react-hot-toast';
 import { io } from 'socket.io-client';
 import { useAuth } from '../../../src/client/contexts/AuthContext';
 import { GameProvider } from '../../../src/client/contexts/GameContext';
@@ -98,6 +99,24 @@ afterEach(() => {
 });
 
 describe('the turn guide while a move is on its way to the server', () => {
+  it('explains an out-of-turn tap without carrying the hint into later turns', () => {
+    const move = slide(from, landing);
+    const { sent, snapshot } = open({ currentPlayer: 2 }, []);
+    press(from);
+    press(landing);
+    expect(sent).not.toHaveBeenCalled();
+    expect(guide()).toHaveTextContent('It is not your turn yet.');
+
+    snapshot({ currentPlayer: 1, mustMoveFromStackKey: '2,2' }, [move]);
+    expect(guide()).not.toHaveTextContent('not your turn');
+    expect(guide()).toHaveTextContent('Now move 2 or more spaces');
+    press(landing);
+    expect(sent).toHaveBeenCalledTimes(1);
+    snapshot({ currentPlayer: 2, moveHistory: [move] }, []);
+    expect(guide()).toHaveTextContent('Waiting for');
+    expect(guide()).not.toHaveTextContent('not your turn');
+  });
+
   it('says the move is being sent, not that the stack cannot move', () => {
     const { game, sent, snapshot } = mustMove();
     expect(guide()).toHaveTextContent('Now move 2 or more spaces');
@@ -181,6 +200,78 @@ describe('the turn guide while a move is on its way to the server', () => {
     expect(guide()).not.toHaveTextContent('Sending your move');
   });
 
+  it('waits for the server choice to clear before advancing an automatic pass', () => {
+    jest.useFakeTimers();
+    try {
+      const { sent, socket, game } = open({ currentPhase: 'line_processing' }, [
+        { id: 'pass', type: 'no_line_action', player: 1, to: from } as Move,
+      ]);
+      act(() => {
+        jest.advanceTimersByTime(100);
+        socket.emit('player_choice_required', {
+          gameId: game.id,
+          id: 'lines',
+          type: 'line_order',
+          prompt: 'Choose a line',
+          playerNumber: 1,
+          options: ['row', 'column'].map((lineId) => ({
+            lineId,
+            moveId: 'line-' + lineId,
+            markerPositions: [1, 2, 3, 4].map((i) =>
+              lineId === 'row' ? { x: i, y: 2 } : { x: 2, y: i }
+            ),
+          })),
+          timeoutMs: 5000,
+        });
+      });
+      act(() => {
+        jest.advanceTimersByTime(300);
+      });
+      expect(sent).not.toHaveBeenCalled();
+      act(() => {
+        socket.emit('player_choice_canceled', 'lines');
+      });
+      act(() => {
+        jest.advanceTimersByTime(200);
+      });
+      expect(sent).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('keeps the automatic pass paused while a broken choice awaits correction', () => {
+    jest.useFakeTimers();
+    try {
+      const { sent, socket, game } = open({ currentPhase: 'line_processing' }, [
+        { id: 'pass', type: 'no_line_action', player: 1, to: from } as Move,
+      ]);
+      act(() => {
+        socket.emit('player_choice_required', {
+          gameId: game.id,
+          id: 'lines',
+          type: 'line_order',
+          playerNumber: 1,
+          prompt: 'Choose a line',
+          options: [{ markerPositions: null }],
+        });
+      });
+      act(() => {
+        jest.advanceTimersByTime(300);
+      });
+      expect(sent).not.toHaveBeenCalled();
+      act(() => {
+        socket.emit('player_choice_canceled', 'lines');
+      });
+      act(() => {
+        jest.advanceTimersByTime(200);
+      });
+      expect(sent).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('stays quiet about a step the rules pass over', () => {
     jest.useFakeTimers();
     try {
@@ -225,5 +316,172 @@ describe('the turn guide while a move is on its way to the server', () => {
     press(from);
     expect(guide()).toHaveTextContent('That stack cannot move');
     expect(guide()).toHaveTextContent('Pick another one.');
+  });
+});
+
+describe('presses on the board while a jump is on its way to the server', () => {
+  const jump = (start: Position, over: Position, to: Position, type = 'overtaking_capture') =>
+    ({ ...slide(start, to), type, captureTarget: over }) as Move;
+  const over = { x: 2, y: 3 };
+  const further = { x: 2, y: 6 };
+  const elsewhere = { x: 7, y: 7 };
+  const jumps = [jump(from, over, landing), jump(from, over, further)];
+
+  function jumping(phase: 'movement' | 'capture' | 'chain_capture' = 'capture') {
+    const type = phase === 'chain_capture' ? 'continue_capture_segment' : 'overtaking_capture';
+    const moves = jumps.map((move) => ({ ...move, type }) as Move);
+    const page = open({ currentPhase: phase }, moves);
+    // Only the movement phase puts the first stack down by itself.
+    if (phase !== 'movement') addStack(page.game.board, from, 1, 2);
+    addStack(page.game.board, over, 2, 1);
+    page.snapshot();
+    return page;
+  }
+  const lose = (socket: EventEmitter & { connected: boolean }) =>
+    act(() => {
+      socket.connected = false;
+      socket.emit('disconnect', 'transport close');
+    });
+  const comeBack = (socket: EventEmitter & { connected: boolean }) =>
+    act(() => {
+      socket.connected = true;
+      socket.emit('connect');
+    });
+  const pressKey = (key: string) => fireEvent.keyDown(screen.getByTestId('board-view'), { key });
+
+  it.each(['movement', 'capture', 'chain_capture'] as const)(
+    'sends one move for a double press and blames nobody (%s)',
+    (phase) => {
+      const { sent } = jumping(phase);
+      press(landing);
+      press(landing);
+      press(further);
+      press(elsewhere);
+      press(from);
+      expect(sent).toHaveBeenCalledTimes(1);
+      expect(guide()).toHaveTextContent('Sending your move');
+      expect(guide()).not.toHaveTextContent('cannot land');
+      expect(guide()).not.toHaveTextContent('have to keep jumping');
+    }
+  );
+
+  it('drops the complaint about an earlier press once the jump leaves', () => {
+    const { sent } = jumping();
+    press(elsewhere);
+    expect(guide()).toHaveTextContent('That stack cannot land there');
+    press(landing);
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(guide()).not.toHaveTextContent('cannot land');
+  });
+
+  it.each(['player_move', undefined])('takes a new press after a refusal (%s)', (event) => {
+    const { socket, sent } = jumping('chain_capture');
+    press(landing);
+    refuse(socket, event);
+    expect(guide()).toHaveTextContent('Keep jumping');
+    expect(sent).toHaveBeenCalledTimes(1);
+    press(further);
+    expect(sent).toHaveBeenCalledTimes(2);
+  });
+
+  it('takes a new press after a reconnect, once the board is back', () => {
+    const { socket, sent, snapshot } = jumping();
+    press(landing);
+    lose(socket);
+    comeBack(socket);
+    press(landing);
+    expect(sent).toHaveBeenCalledTimes(1);
+    snapshot();
+    press(landing);
+    expect(sent).toHaveBeenCalledTimes(2);
+  });
+
+  it('takes a new press when the answer never comes', () => {
+    jest.useFakeTimers();
+    try {
+      const { sent } = jumping();
+      press(landing);
+      act(() => {
+        jest.advanceTimersByTime(9_000);
+      });
+      press(landing);
+      expect(sent).toHaveBeenCalledTimes(1);
+      act(() => {
+        jest.advanceTimersByTime(1_000);
+      });
+      expect(sent).toHaveBeenCalledTimes(1);
+      expect(guide()).toHaveTextContent('Jump a stack');
+      press(landing);
+      expect(sent).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('plays a chain of jumps, one press for each board', () => {
+    const { game, sent, snapshot } = jumping();
+    press(landing);
+    press(landing);
+    const next = { x: 5, y: 5 };
+    game.board.stacks.clear();
+    addStack(game.board, landing, 1, 3);
+    addStack(game.board, { x: 3, y: 5 }, 2, 1);
+    snapshot({ currentPhase: 'chain_capture', moveHistory: [jumps[0]] }, [
+      jump(landing, { x: 3, y: 5 }, next, 'continue_capture_segment'),
+    ]);
+    expect(guide()).toHaveTextContent('Keep jumping');
+    press(next);
+    press(next);
+    expect(sent).toHaveBeenCalledTimes(2);
+    expect(sent.mock.calls[1][0].move).toMatchObject({ moveType: 'continue_capture_segment' });
+  });
+
+  it('answers a decision that the server asks for before it shows the jump', () => {
+    const { game, sent, socket } = jumping();
+    const answered = jest.fn();
+    socket.on('player_choice_response', answered);
+    press(landing);
+    act(() => {
+      socket.emit('player_choice_required', {
+        gameId: game.id,
+        id: 'pay',
+        type: 'ring_elimination',
+        eliminationContext: 'line',
+        playerNumber: 1,
+        prompt: 'Pay',
+        options: [{ stackPosition: from, capHeight: 2, totalHeight: 2, moveId: 'pay-1' }],
+      });
+    });
+    press(from);
+    expect(answered).toHaveBeenCalledTimes(1);
+    press(landing);
+    expect(sent).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds and releases the keyboard too', () => {
+    const { socket, sent } = jumping();
+    fireEvent.focus(screen.getByTestId('board-view'));
+    const cell = () =>
+      screen
+        .getByTestId('board-view')
+        .querySelector<HTMLElement>(`button[data-x="${landing.x}"][data-y="${landing.y}"]`);
+    act(() => cell()?.focus());
+    pressKey('Enter');
+    pressKey('Enter');
+    pressKey(' ');
+    expect(sent).toHaveBeenCalledTimes(1);
+    refuse(socket, 'player_move');
+    pressKey('Enter');
+    expect(sent).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows the same refusal once, however often it comes', () => {
+    const note = jest.spyOn(toast, 'error');
+    const { socket } = jumping();
+    refuse(socket, 'player_move');
+    refuse(socket, 'player_move');
+    const ids = note.mock.results.map((shown) => shown.value);
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(1);
   });
 });

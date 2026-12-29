@@ -1,0 +1,387 @@
+import type { BoardDecisionHighlightsViewModel } from './gameViewModels';
+import { positionlessMoveLabel } from '../utils/moveTypeLabels';
+import { formatPosition, type MoveNotationOptions } from '../../shared/engine/notation';
+import { hasBoardCoordinates, isValidPosition } from '../../shared/engine/validators/utils';
+import {
+  BOARD_CONFIGS,
+  positionToString,
+  stringToPosition,
+  type Move,
+  type Position,
+} from '../../shared/types/game';
+
+// The room history can describe a payment without constructing a replay move.
+export type PaymentMove = Pick<
+  Move,
+  | 'type'
+  | 'player'
+  | 'from'
+  | 'to'
+  | 'eliminatedRings'
+  | 'eliminationFromStack'
+  | 'eliminationContext'
+  | 'extractionStacks'
+  | 'recoveryMode'
+  | 'recoveryOption'
+  | 'collapsePositions'
+>;
+
+// Only a full-cap payment can use the old cap height when a history
+// omits the cost. A line or recovery can cost one ring from a taller stack.
+function ringCost(move: PaymentMove, fullCap: boolean): number | undefined {
+  const cost = move.eliminatedRings;
+  const source = move.eliminationFromStack;
+  if (
+    cost != null &&
+    (!Array.isArray(cost) || cost.length !== 1 || cost[0]?.player !== move.player)
+  ) {
+    return undefined;
+  }
+  if (
+    fullCap &&
+    source &&
+    (!move.to ||
+      !source.position ||
+      positionToString(source.position) !== positionToString(move.to) ||
+      !Number.isSafeInteger(source.totalHeight) ||
+      source.totalHeight < source.capHeight ||
+      (cost && cost[0].count !== source.capHeight))
+  ) {
+    return undefined;
+  }
+  const count = cost ? cost[0].count : fullCap ? source?.capHeight : undefined;
+  return count !== undefined && Number.isSafeInteger(count) && count > 0 ? count : undefined;
+}
+
+function historyCell(pos: Position | undefined, options?: MoveNotationOptions): string {
+  const board = options?.boardType ?? 'square8';
+  const size = options?.boardSizeOverride ?? BOARD_CONFIGS[board]?.size;
+  return size && hasBoardCoordinates(pos, board) && isValidPosition(pos, board, size)
+    ? formatPosition(pos, options)
+    : '';
+}
+
+// A recovery can offer the same path with several ways to pay. Use only
+// the one stack actually recorded, never a default or a list of alternatives.
+function recoveryPayer(move: PaymentMove, options?: MoveNotationOptions) {
+  const stacks = move.extractionStacks;
+  if (move.recoveryOption === 2 || !Array.isArray(stacks) || stacks.length !== 1) return null;
+  const key = stacks[0];
+  if (typeof key !== 'string') return null;
+  const position = stringToPosition(key);
+  if (positionToString(position) !== key) return null;
+  const name = historyCell(position, options);
+  return name ? { key, name } : null;
+}
+
+type LineSelection = { cells: Position[]; names: string[] };
+
+// One recovery slide can complete several lines with the same payer.
+// Show only the recorded choice, never a line inferred from the slide.
+function recoveryLine(
+  move: PaymentMove,
+  to: string,
+  options?: MoveNotationOptions
+): LineSelection | null {
+  const cells = move.collapsePositions;
+  if (
+    !to ||
+    (move.recoveryMode ?? 'line') !== 'line' ||
+    (move.recoveryOption !== 1 && move.recoveryOption !== 2) ||
+    !Array.isArray(cells) ||
+    cells.length < 3
+  )
+    return null;
+  const names = Array.from(cells, (cell) => historyCell(cell, options));
+  if (!names.includes(to) || names.includes('') || new Set(names).size !== cells.length)
+    return null;
+  return { cells, names };
+}
+
+// Resolve costs once for the compact move list, game log and review.
+// The caller supplies the player's name or seat at that step.
+export function describeRecordedPayment(
+  move: PaymentMove,
+  notationOptions?: MoveNotationOptions,
+  format: 'sentence' | 'compact' = 'sentence'
+): string | null {
+  switch (move.type) {
+    case 'eliminate_rings_from_stack':
+    case 'forced_elimination': {
+      const context = move.type === 'forced_elimination' ? 'forced' : move.eliminationContext;
+      const count = ringCost(move, context === 'forced' || context === 'territory');
+      const target = historyCell(move.to, notationOptions);
+      const where = target ? ` from ${target}` : '';
+      const rings = count ? `${count} ring${count === 1 ? '' : 's'}` : '';
+      if (format === 'compact') {
+        const stack = target || '?';
+        if (context !== 'forced') return `${stack} · Remove ${rings || 'rings'}`;
+        return rings ? `${stack} · Forced loss of ${rings}` : `${stack} · Forced cap loss`;
+      }
+      if (context === 'forced') {
+        return `was blocked and had to remove ${rings || 'a cap'}${where}`;
+      }
+      const reason =
+        context === 'line'
+          ? ' to score a line'
+          : context === 'territory' || context === 'recovery'
+            ? ' to claim territory'
+            : '';
+      const buried = context === 'recovery' ? 'buried ' : '';
+      const payment = count ? `${count} ${buried}ring${count === 1 ? '' : 's'}` : `${buried}rings`;
+      return `gave up ${payment}${where}${reason}`;
+    }
+    case 'recovery_slide': {
+      const from = historyCell(move.from, notationOptions);
+      const to = historyCell(move.to, notationOptions);
+      const strike = move.recoveryMode === 'stack_strike';
+      const payer = recoveryPayer(move, notationOptions)?.name;
+      const line = formatCellRun(recoveryLine(move, to, notationOptions), notationOptions);
+      const free = move.recoveryOption === 2 && (move.recoveryMode ?? 'line') === 'line';
+      if (format === 'compact') {
+        const route = from ? `${from}→${to || '?'}` : to || '?';
+        const action = strike ? `Strike ${route}` : `↻${route}`;
+        if (free) return action + ' · Free segment' + (line ? ' ' + line : '');
+        const selected = line ? action + ' · Line ' + line : action;
+        return payer ? `${selected} · Pay 1 from ${payer}` : selected;
+      }
+      if (!from || !to) return 'used recovery';
+      const action = strike
+        ? `sacrificed the marker on ${from} to strike the stack on ${to}`
+        : `slid a marker from ${from} to ${to} for recovery`;
+      if (free && line) return `${action} and chose the free segment ${line}`;
+      const selected = line
+        ? action + (payer ? ', chose the line ' : ' and chose the line ') + line
+        : action;
+      return payer ? `${selected} and gave up 1 buried ring from ${payer}` : selected;
+    }
+    default:
+      return null;
+  }
+}
+
+// Two intersecting lines can share move.to. An exact line records its
+// geometry in formedLines. An overlength choice needs the actual collapse.
+type LineMove = Pick<Move, 'type' | 'player' | 'formedLines' | 'collapsedMarkers'>;
+function lineSelection(move: LineMove, options?: MoveNotationOptions): LineSelection | null {
+  const whole = move.type === 'process_line';
+  const lines = move.formedLines;
+  const cells = move.collapsedMarkers ?? (whole ? lines?.[0]?.positions : undefined);
+  if (!Array.isArray(cells) || !cells.length) return null;
+  if (whole && (!lines || cells.length !== lines[0]?.length)) return null;
+  const names = Array.from(cells, (cell) => historyCell(cell, options));
+  if (names.includes('') || new Set(names).size !== names.length) return null;
+
+  if (lines != null) {
+    const line = lines[0];
+    if (
+      !Array.isArray(lines) ||
+      lines.length !== 1 ||
+      line?.player !== move.player ||
+      !Array.isArray(line.positions) ||
+      line.length !== line.positions.length
+    )
+      return null;
+    const members = new Set(line.positions.map((cell) => historyCell(cell, options)));
+    if (members.has('') || members.size !== line.length || names.some((name) => !members.has(name)))
+      return null;
+  }
+
+  return { cells, names };
+}
+
+export function recordedLineCells(move: LineMove, options?: MoveNotationOptions): string | null {
+  return formatCellRun(lineSelection(move, options), options);
+}
+
+function formatCellRun(
+  selection: LineSelection | null,
+  options?: MoveNotationOptions
+): string | null {
+  if (!selection) return null;
+  const { cells, names } = selection;
+  // Replay compares sets of cells. Compress only consecutive cells on a
+  // straight line. For example, g6, h6, a6, b6 crosses a joined edge.
+  if (cells.length === 1) return names[0];
+  const ordered = [...cells].sort((a, b) => a.x - b.x || a.y - b.y);
+  const [start, next] = ordered;
+  const dx = next.x - start.x;
+  const dy = next.y - start.y;
+  const dz = (next.z ?? 0) - (start.z ?? 0);
+  if (
+    Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz)) === 1 &&
+    ordered.every((cell, i) => cell.x === start.x + i * dx && cell.y === start.y + i * dy)
+  ) {
+    return historyCell(start, options) + '–' + historyCell(ordered[ordered.length - 1], options);
+  }
+  return names.join(', ');
+}
+
+// The player choosing a region need not own its boundary. Report only
+// the selected spaces, excluding extra markers scored or rings paid later.
+type AreaMove = Partial<Pick<Move, 'to' | 'disconnectedRegions'>>;
+function areaSelection(move: AreaMove, options?: MoveNotationOptions) {
+  const regions = move.disconnectedRegions;
+  if (!Array.isArray(regions) || regions.length !== 1) return null;
+  const region = regions[0];
+  if (
+    region?.isDisconnected !== true ||
+    !Number.isInteger(region.controllingPlayer) ||
+    region.controllingPlayer < 1 ||
+    region.controllingPlayer > 4 ||
+    !Array.isArray(region.spaces) ||
+    !region.spaces.length
+  )
+    return null;
+  const anchor = historyCell(move.to, options);
+  if (!anchor) return null;
+  const cells = new Set(Array.from(region.spaces, (cell) => historyCell(cell, options)));
+  if (cells.has('') || cells.size !== region.spaces.length || !cells.has(anchor)) return null;
+
+  return { anchor, spaces: region.spaces };
+}
+
+export function recordedArea(
+  move: AreaMove,
+  options?: MoveNotationOptions,
+  format: 'sentence' | 'compact' = 'sentence'
+): string | null {
+  const area = areaSelection(move, options);
+  if (!area) return null;
+  const { anchor, spaces } = area;
+  const size = spaces.length;
+  if (format === 'compact')
+    return 'Territory · ' + anchor + ' (' + size + (size === 1 ? ' space)' : ' spaces)');
+  return size === 1
+    ? 'chose the single space ' + anchor
+    : 'chose the ' + size + '-space area containing ' + anchor;
+}
+
+// A recorded decision is never a live capture prompt. The board and
+// caption must use the same selection, not the engine's representative.
+export function reviewStepHighlights(
+  move: Move | undefined,
+  boardType: MoveNotationOptions['boardType']
+): BoardDecisionHighlightsViewModel | undefined {
+  if (!move || !boardType || positionlessMoveLabel(move.type)) return undefined;
+  const options = { boardType };
+  const highlights: BoardDecisionHighlightsViewModel['highlights'] = [];
+  let selected: Position[] | undefined;
+  let selectedLabel = 'Move ended here';
+  switch (move.type) {
+    case 'process_line':
+    case 'choose_line_option':
+      selected = lineSelection(move, options)?.cells;
+      selectedLabel = 'Selected line';
+      break;
+    case 'choose_territory_option':
+      selected = areaSelection(move, options)?.spaces;
+      selectedLabel = 'Selected area';
+      break;
+    default: {
+      const from = historyCell(move.from, options);
+      const to = historyCell(move.to, options);
+      if (move.from && from)
+        highlights.push({
+          positionKey: positionToString(move.from),
+          intensity: 'secondary',
+          reviewLabel: move.type === 'recovery_slide' ? 'Marker started here' : 'Move started here',
+        });
+      if (move.type === 'place_ring') selectedLabel = 'Ring placement';
+      if (move.type === 'forced_elimination') selectedLabel = 'Forced ring removal';
+      if (move.type === 'eliminate_rings_from_stack') selectedLabel = 'Ring payment';
+      // A jump can remove the last ring. Use its recorded target even
+      // when the post-move board has no stack left there.
+      if (move.type === 'overtaking_capture' || move.type === 'continue_capture_segment') {
+        const target = historyCell(move.captureTarget, options);
+        if (move.captureTarget && from && to && target && target !== from && target !== to)
+          highlights.push({
+            positionKey: positionToString(move.captureTarget),
+            intensity: 'secondary',
+            reviewLabel: 'Jumped over this cell',
+          });
+      }
+      if (move.type === 'recovery_slide') {
+        const line = recoveryLine(move, to, options);
+        selected = line?.cells;
+        selectedLabel = line
+          ? 'Selected line'
+          : move.recoveryMode === 'stack_strike'
+            ? 'Stack struck here'
+            : 'Marker moved here';
+        // A strike can be paid from the struck stack itself. Keep its
+        // primary mark and add only a distinct, recorded payment.
+        const payer = recoveryPayer(move, options);
+        if (payer && from && to && payer.name !== from) {
+          const payment = 'Buried ring taken here';
+          if (payer.name === to && move.recoveryMode === 'stack_strike') {
+            selectedLabel += '. ' + payment;
+          } else if (payer.name !== to && !line?.names.includes(payer.name)) {
+            highlights.push({
+              positionKey: payer.key,
+              intensity: 'secondary',
+              reviewLabel: payment,
+            });
+          }
+        }
+      }
+      if (!selected && to) selected = [move.to];
+    }
+  }
+  for (const cell of selected ?? [])
+    highlights.push({
+      positionKey: positionToString(cell),
+      intensity: 'primary',
+      reviewLabel: selectedLabel,
+    });
+  return highlights.length ? { choiceKind: 'other', highlights } : undefined;
+}
+
+export function describeRecordedChoice(
+  move: Move,
+  options?: MoveNotationOptions,
+  format: 'sentence' | 'compact' = 'sentence'
+): string | null {
+  if (move.type === 'choose_territory_option')
+    return format === 'compact'
+      ? '◼ ' + (recordedArea(move, options, format) ?? 'Territory')
+      : recordedArea(move, options);
+  if (move.type !== 'choose_line_option' && move.type !== 'process_line')
+    return describeRecordedPayment(move, options, format);
+  const cells = recordedLineCells(move, options);
+  if (format === 'compact') return cells ? '━ Line ' + cells : '━ Line';
+  if (!cells) return null;
+  return move.type === 'process_line'
+    ? 'selected the line ' + cells
+    : 'chose ' + cells + ' for the line';
+}
+
+// A verb phrase for the recorded action. Never give forced no-ops
+// a destination or describe a mandatory payment as a voluntary pass.
+export function describeRecordedDecision(
+  move: Move,
+  notationOptions?: MoveNotationOptions
+): string | null {
+  switch (move.type) {
+    case 'no_placement_action':
+      return 'had no legal placement';
+    case 'no_movement_action':
+      return 'could neither move nor capture';
+    case 'no_line_action':
+      return 'had no line to score';
+    case 'no_territory_action':
+      return 'had no region to claim';
+    case 'skip_capture':
+      return 'declined a capture';
+    case 'skip_recovery':
+      return 'declined recovery';
+    case 'process_line':
+      return describeRecordedChoice(move, notationOptions);
+    case 'choose_line_option':
+      return describeRecordedChoice(move, notationOptions) ?? 'chose how to score a line';
+    case 'choose_territory_option':
+      return recordedArea(move, notationOptions) ?? 'chose a region to claim';
+    default:
+      return describeRecordedPayment(move, notationOptions);
+  }
+}

@@ -13,6 +13,8 @@
     "docs/ARCHITECTURE_OVERVIEW.md",
     "docs/data/ai_surface_manifest.json",
     "docs/LESSONS_LEARNED.md",
+    "packages/ringrift-env/README.md",
+    "docs/research/SILENT_ALPHAZERO_FAILURES_ARTICLE.md",
     "docs/research/SILENT_ALPHAZERO_FAILURES.md",
     "docs/research/FV3_QUALITY_GATE_RESUME_NOTE_2026-04-29.md"
   ],
@@ -44,6 +46,22 @@
     {
       "path": "ai-service/scripts/minimal_alphazero_loop.py",
       "role": "Supported AlphaZero-style proof harness"
+    },
+    {
+      "path": "packages/ringrift-env",
+      "role": "Multi-agent environment over the Python rules mirror"
+    },
+    {
+      "path": "ai-service/scripts/mine_chain_capture_puzzles.py",
+      "role": "Extract chain capture puzzles from existing games"
+    },
+    {
+      "path": "src/shared/puzzles/compactChainBank.ts",
+      "role": "Project the puzzle bank into its public format"
+    },
+    {
+      "path": "src/client/utils/chainPuzzle.ts",
+      "role": "Validate and play puzzle solutions using the shared engine"
     },
     {
       "path": "scripts/run_proven_experiment.sh",

@@ -20,7 +20,7 @@ import { ProfileSkeleton } from '../components/Skeleton';
 import { InlineAlert } from '../components/ui/InlineAlert';
 import { Button } from '../components/ui/Button';
 import { extractErrorMessage, isUnconfirmed } from '../utils/errorReporting';
-import { formatVictoryReason } from '../adapters/gameViewModels';
+import { formatSummaryVictoryReason } from '../adapters/gameViewModels';
 import { RatingHistoryChart } from '../components/RatingHistoryChart';
 import {
   computeAchievements,
@@ -568,7 +568,7 @@ function AccountProfile({
             // has a separate game_completed reason, even for a draw category.
             const reasonLabel =
               game.resultReason && game.resultReason !== 'draw' && result !== 'Abandoned'
-                ? formatVictoryReason(game.resultReason as GameResult['reason'])
+                ? formatSummaryVictoryReason(game.resultReason as GameResult['reason'])
                 : null;
 
             return (

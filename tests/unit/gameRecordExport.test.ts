@@ -27,6 +27,7 @@ import { selfPlayFixture } from '../utils/selfPlayDetail';
 // Mock database client used by GameRecordRepository and self-play import
 // to avoid touching a real database.
 const mockGameFindMany = jest.fn();
+const mockGameFindUnique = jest.fn();
 const mockGameCreate = jest.fn();
 const mockGameUpdate = jest.fn();
 const mockMoveCreate = jest.fn();
@@ -45,6 +46,7 @@ jest.mock('../../src/server/database/connection', () => ({
     $transaction: mockTransaction,
     game: {
       findMany: mockGameFindMany,
+      findUnique: mockGameFindUnique,
       create: mockGameCreate,
       update: mockGameUpdate,
     },
@@ -71,11 +73,42 @@ jest.mock('../../src/server/utils/logger', () => ({
 describe('GameRecordRepository.exportAsJsonl mapping', () => {
   beforeEach(() => {
     mockGameFindMany.mockReset();
+    mockGameFindUnique.mockReset();
     mockGameCreate.mockReset();
     mockGameUpdate.mockReset();
     mockMoveCreate.mockReset();
     mockUserFindUnique.mockReset();
     mockUserCreate.mockReset();
+  });
+
+  it('loads the same ordered moves and selected player fields for all full records only', async () => {
+    mockGameFindUnique.mockResolvedValue(null);
+    mockGameFindMany.mockResolvedValue([]);
+    await gameRecordRepository.getGameRecord('sample');
+    await gameRecordRepository.exportAsJsonl().next();
+    await gameRecordRepository.exportHumanVsAiGamesAsJsonl().next();
+    await gameRecordRepository.listGameRecords();
+
+    const player = { select: { username: true, rating: true } };
+    const include = {
+      moves: {
+        orderBy: { moveNumber: 'asc' },
+        include: { player: { select: { username: true } } },
+      },
+      player1: player,
+      player2: player,
+      player3: player,
+      player4: player,
+      winner: { select: { username: true } },
+    };
+    expect(mockGameFindUnique).toHaveBeenCalledWith({ where: { id: 'sample' }, include });
+    const [all, evaluation, summaries] = mockGameFindMany.mock.calls;
+    expect(all[0].include).toEqual(include);
+    expect(evaluation[0].include).toEqual(include);
+    expect(summaries[0].include).toEqual({
+      _count: { select: { moves: true } },
+      moves: { where: { moveType: 'swap_sides' }, select: { moveNumber: true } },
+    });
   });
 
   it('maps a completed DB game row into a canonical GameRecord JSONL line', async () => {

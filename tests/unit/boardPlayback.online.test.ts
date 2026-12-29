@@ -4,6 +4,8 @@
  * the move together with the answers. Each move must still be seen exactly once.
  */
 import { GameEngine } from '../../src/server/game/GameEngine';
+import { rulesForNewGame } from '../../src/shared/engine/standardRules';
+import { toHUDViewModel } from '../../src/client/adapters/gameViewModels';
 import { PlayerInteractionManager } from '../../src/server/game/PlayerInteractionManager';
 import {
   deserializeBoardState,
@@ -74,6 +76,37 @@ const total = (state: GameState, field: 'eliminatedRings' | 'territorySpaces') =
   state.players.reduce((sum, player) => sum + (player[field] ?? 0), 0);
 
 describe('a game played on a server', () => {
+  it.each(['resign', 'timeout'] as const)(
+    'keeps zero points when the opening action is %s',
+    async (type) => {
+      const engine = new GameEngine(
+        'opening',
+        'square8',
+        [1, 2, 3].map((seat) => createTestPlayer(seat)),
+        { initialTime: 600, increment: 0, type: 'blitz' },
+        false,
+        undefined,
+        1,
+        rulesForNewGame('square8', 3)
+      );
+      engine.startGame();
+      try {
+        expect(await engine.playOnWithout(1, type)).toMatchObject({ success: true });
+        const state = overTheWire(engine.getGameState());
+        expect(state.gameStatus).toBe('active');
+        expect(state.moveHistory.map((move) => move.type)).toEqual([type]);
+        const hud = toHUDViewModel(state, {
+          connectionStatus: 'connected',
+          lastHeartbeatAt: null,
+          isSpectator: true,
+        });
+        expect(hud.players.map((player) => player.points)).toEqual([0, 0, 0]);
+      } finally {
+        engine.stopClocks();
+      }
+    }
+  );
+
   // The last seed of the first and fourth has a marker that recovers by striking a stack.
   const boards: [BoardType, number, number[]][] = [
     ['square8', 2, [1, 2, 3, 4, 125]],

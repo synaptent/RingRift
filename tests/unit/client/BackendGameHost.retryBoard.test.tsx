@@ -2,6 +2,7 @@
 
 import { EventEmitter } from 'events';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import { io } from 'socket.io-client';
@@ -10,8 +11,10 @@ import { GameProvider } from '../../../src/client/contexts/GameContext';
 import { BackendGameHost } from '../../../src/client/pages/BackendGameHost';
 import { gameApi } from '../../../src/client/services/api';
 import * as gameReview from '../../../src/client/services/gameReview';
+import { scorePosition } from '../../../src/shared/engine/finalScore';
 import { serializeBoardState } from '../../../src/shared/engine/contracts/serialization';
 import type { LineOrderChoice } from '../../../src/shared/types/game';
+import type { AIFallbackMeta } from '../../../src/shared/types/websocket';
 import { addMarker, createTestGameState } from '../../utils/fixtures';
 
 jest.mock('socket.io-client', () => ({ io: jest.fn() }));
@@ -32,19 +35,21 @@ function nextSocket() {
   return { socket, join };
 }
 
-function openReturningGame(beforeDisconnect?: () => void) {
-  const game = createTestGameState({ numPlayers: 3, currentPlayer: 2 });
+function openReturningGame(
+  beforeDisconnect?: () => void,
+  game = createTestGameState({ numPlayers: 3, currentPlayer: 2 })
+) {
   jest
     .mocked(useAuth)
     .mockReturnValue({ user: game.players[0] } as unknown as ReturnType<typeof useAuth>);
   const { socket, join } = nextSocket();
-  const snapshot = (target: EventEmitter) =>
+  const snapshot = (target: EventEmitter, gameStatus = game.gameStatus) =>
     act(() => {
       target.emit('game_state', {
         type: 'game_update',
         data: {
           gameId: game.id,
-          gameState: { ...game, board: serializeBoardState(game.board) },
+          gameState: { ...game, gameStatus, board: serializeBoardState(game.board) },
           validMoves: [],
         },
         timestamp: new Date().toISOString(),
@@ -91,6 +96,781 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
+const completeScore = {
+  ringsEliminated: { 1: 2, 2: 4, 3: 3 },
+  territorySpaces: { 1: 0, 2: 12, 3: 1 },
+  ringsRemaining: { 1: 10, 2: 9, 3: 10 },
+};
+
+it('stops the running clock after a result arrives without its final board', () => {
+  const { socket, gameId, game } = openReturningGame();
+  const board = serializeBoardState(game.board);
+  const sendBoard = (gameStatus: 'active' | 'completed', timeRemaining: number) => {
+    const players = game.players.map((p) => ({ ...p, timeRemaining }));
+    const gameState = { ...game, board, players, gameStatus };
+    act(() => {
+      socket.emit('game_state', {
+        type: 'game_update',
+        data: { gameId, gameState },
+        timestamp: new Date().toISOString(),
+      });
+    });
+  };
+  const advance = (ms: number) =>
+    act(() => {
+      jest.advanceTimersByTime(ms);
+    });
+  const clock = () => screen.getByTestId('player-clock-2').textContent;
+  sendBoard('active', 45_000);
+  expect(clock()).toBe('0:45');
+  advance(1000);
+  expect(clock()).toBe('0:44');
+
+  act(() => {
+    socket.emit('game_over', {
+      type: 'game_over',
+      data: { gameId, gameResult: { reason: 'resignation', winner: 1 } },
+      timestamp: new Date().toISOString(),
+    });
+  });
+  advance(2000);
+  expect(screen.getByRole('dialog')).toBeVisible();
+  const stopped = clock();
+  advance(4000);
+  expect(clock()).toBe(stopped);
+  expect(screen.getByTestId('player-panel-2')).not.toHaveAttribute('aria-current', 'true');
+
+  // A late authoritative reading can still correct the time.
+  sendBoard('completed', 39_000);
+  advance(2000);
+  expect(clock()).toBe('0:39');
+});
+
+it.each([
+  ['no scores', undefined],
+  ['empty historical counters', { ringsEliminated: {}, territorySpaces: {}, ringsRemaining: {} }],
+  ['a missing seat', { ...completeScore, ringsRemaining: { 1: 10, 2: 9 } }],
+  ['a seat outside the game', { ...completeScore, territorySpaces: { 1: 0, 2: 12, 4: 1 } }],
+  ['only eliminations', { ringsEliminated: { 2: 4 } }],
+  ['invalid territory', { ringsEliminated: {}, territorySpaces: null, ringsRemaining: {} }],
+  ['a nonnumeric count', { ringsEliminated: { 2: {} }, territorySpaces: {}, ringsRemaining: {} }],
+] as const)(
+  'keeps the result visible on rejoin with %s until a full score arrives',
+  (_, finalScore) => {
+    const { gameId, socket } = openReturningGame();
+    const finish = (scores: unknown) =>
+      act(() => {
+        socket.emit('game_over', {
+          type: 'game_over',
+          data: { gameId, gameResult: { reason: 'timeout', winner: 2, finalScore: scores } },
+          timestamp: new Date().toISOString(),
+        });
+      });
+    finish(finalScore);
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent('Player 2 won');
+    expect(dialog).toHaveTextContent(/timeout/i);
+    expect(dialog).toHaveTextContent('Final scores unavailable');
+    expect(within(dialog).queryByRole('table')).not.toBeInTheDocument();
+    expect(screen.getByTestId('board-view')).toBeInTheDocument();
+
+    finish(completeScore);
+    const full = screen.getByRole('dialog');
+    expect(full).not.toHaveTextContent('Final scores unavailable');
+    expect(within(full).getByRole('table')).toHaveTextContent('12');
+    expect(io).toHaveBeenCalledTimes(1);
+  }
+);
+
+it.each([
+  [
+    'full',
+    {
+      ringsEliminated: { 1: 9, 2: 10, 3: 8 },
+      territorySpaces: { 1: 1, 2: 1, 3: 1 },
+      ringsRemaining: { 1: 0, 2: 0, 3: 0 },
+    },
+  ],
+  ['absent', undefined],
+] as const)('announces an awarded stalemate with %s scores after rejoin', async (_, finalScore) => {
+  const { gameId, game, socket } = openReturningGame();
+  const move = {
+    id: 'first',
+    type: 'place_ring',
+    player: 1,
+    to: { x: 3, y: 3 },
+    placementCount: 1,
+    moveNumber: 1,
+    timestamp: new Date(),
+    thinkTime: 0,
+  } as const;
+  const read = jest.spyOn(gameReview, 'loadOnlineReview').mockResolvedValue({
+    moves: [move],
+    boardAt: () => game.board,
+  });
+  act(() => {
+    socket.emit('game_over', {
+      type: 'game_over',
+      data: {
+        gameId,
+        gameState: {
+          ...game,
+          gameStatus: 'completed',
+          currentPhase: 'game_over',
+          winner: 2,
+          moveHistory: [move],
+          board: serializeBoardState(game.board),
+        },
+        gameResult: { reason: 'draw', winner: 2, finalScore },
+      },
+      timestamp: new Date().toISOString(),
+    });
+  });
+  const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 });
+  expect(dialog).not.toHaveTextContent(/draw|ended level/i);
+  expect(dialog).toHaveTextContent(/stalemate|nobody could play on|tiebreak/i);
+  expect(dialog).toHaveTextContent(/TestPlayer2|Player 2 won/i);
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Review game' }));
+  await screen.findByRole('button', { name: 'Step forward' });
+  expect(read.mock.calls[0]?.[0].winner).toBe(2);
+  expect(read.mock.calls[0]?.[2]).toBe('draw');
+
+  // The displayed wording can stay the same when the stored reason changes.
+  // An open review still belongs to the old recording.
+  act(() => {
+    socket.emit('game_over', {
+      type: 'game_over',
+      data: { gameId, gameResult: { reason: 'game_completed', winner: 2, finalScore } },
+      timestamp: new Date().toISOString(),
+    });
+  });
+  expect(screen.getByRole('alert')).toHaveTextContent(/changed/i);
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
+it('keeps a winnerless draw even if an earlier board named a winner', async () => {
+  const { position, outcome } = reviewRoom();
+  position('completed', 2);
+  outcome(undefined, 'draw');
+  const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 });
+  expect(dialog).toHaveTextContent(/draw/i);
+  expect(dialog).not.toHaveTextContent(/you lost|player 2 won/i);
+});
+
+it('waits for a corrected final board when the ending omits a move on rejoin', () => {
+  const { gameId, game, socket } = openReturningGame();
+  const finish = (moveHistory: unknown[]) =>
+    act(() => {
+      const gameState = {
+        ...game,
+        gameStatus: 'completed',
+        currentPhase: 'game_over',
+        winner: 2,
+        board: serializeBoardState(game.board),
+        moveHistory,
+      };
+      socket.emit('game_over', {
+        type: 'game_over',
+        data: {
+          gameId,
+          gameState,
+          gameResult: { reason: 'timeout', winner: 2, finalScore: completeScore },
+        },
+        timestamp: new Date().toISOString(),
+      });
+    });
+  finish([null]);
+  expect(screen.getByTestId('board-view')).toBeVisible();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(retryButton()).toBeDisabled();
+  finish([{ type: 'no_territory_action', player: 1, moveNumber: 1, to: { x: 0, y: 0 } }]);
+  expect(screen.getByRole('dialog')).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+});
+
+function openRematchDialog(
+  gameStatus: 'completed' | 'finished' | 'abandoned' = 'completed',
+  reason: 'timeout' | 'abandonment' = 'timeout',
+  position?: ReturnType<typeof createTestGameState>
+) {
+  const { gameId, game, socket } = openReturningGame(undefined, position);
+  const request = {
+    id: 'rematch-123',
+    gameId,
+    requesterId: 'two',
+    requesterUsername: 'Second',
+    expiresAt: new Date(Date.now() + 60000).toISOString(),
+  };
+  act(() => {
+    socket.emit('game_over', {
+      type: 'game_over',
+      data: {
+        gameId,
+        gameResult: { winner: 2, reason },
+        gameState: {
+          ...game,
+          gameStatus,
+          winner: 2,
+          board: serializeBoardState(game.board),
+        },
+      },
+      timestamp: new Date().toISOString(),
+    });
+  });
+  return { socket, request, player: game.players[0], dialog: screen.getByRole('dialog') };
+}
+
+const askForRematch = (dialog: HTMLElement) =>
+  within(dialog).getByRole('button', { name: 'Ask for a rematch' });
+
+it.each(['completed', 'finished'] as const)(
+  'keeps rematches for an abandonment result in a %s room',
+  (gameStatus) => {
+    const { socket, request, dialog } = openRematchDialog(gameStatus, 'abandonment');
+    const sent = jest.fn();
+    socket.on('rematch_request', sent);
+    fireEvent.click(askForRematch(dialog));
+    expect(sent.mock.calls).toEqual([[{ gameId: request.gameId }]]);
+  }
+);
+
+it.each([2, 3, 4])(
+  'has no rematch to request against computers alone in a %i-seat room',
+  (numPlayers) => {
+    const position = createTestGameState({ numPlayers, currentPlayer: 2 });
+    for (const player of position.players.slice(1)) {
+      player.type = 'ai';
+      player.id = 'ai-' + position.id + '-' + player.playerNumber;
+    }
+    const { dialog } = openRematchDialog('completed', 'timeout', position);
+    expect(dialog).toBeVisible();
+    expect(within(dialog).queryByRole('button', { name: 'Ask for a rematch' })).toBeNull();
+  }
+);
+
+it('keeps rematch requests in a mixed room when the human opponent has no rings left', () => {
+  const position = createTestGameState({ numPlayers: 3, currentPlayer: 2 });
+  position.players[1].type = 'ai';
+  position.players[2].ringsInHand = 0;
+  const { dialog, socket } = openRematchDialog('completed', 'timeout', position);
+  const sent = jest.fn();
+  socket.on('rematch_request', sent);
+  fireEvent.click(askForRematch(dialog));
+  expect(sent.mock.calls).toEqual([[{ gameId: position.id }]]);
+});
+
+it('shows the abandoned room result without offering a new rematch', () => {
+  const { socket, request, dialog } = openRematchDialog('abandoned', 'abandonment');
+  const ask = () => within(dialog).queryByRole('button', { name: 'Ask for a rematch' });
+  expect(dialog).toBeVisible();
+  expect(ask()).toBeNull();
+
+  // A broadcast invitation can still be answered. Its expiry cannot
+  // make this room eligible to create another one.
+  act(() => {
+    socket.emit('rematch_requested', request);
+  });
+  expect(within(dialog).getByRole('button', { name: 'Accept' })).toBeEnabled();
+  act(() => {
+    jest.advanceTimersByTime(60000);
+  });
+  expect(within(dialog).queryByRole('button', { name: 'Accept' })).toBeNull();
+  expect(ask()).toBeNull();
+});
+
+it('keeps an accepted rematch accessible from an abandoned room', () => {
+  const { socket, request, dialog } = openRematchDialog('abandoned', 'abandonment');
+  act(() => {
+    socket.emit('rematch_response', {
+      gameId: request.gameId,
+      requestId: request.id,
+      status: 'accepted',
+      newGameId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+    });
+  });
+  expect(within(dialog).getByRole('button', { name: 'Open rematch' })).toBeEnabled();
+});
+
+it('waits for a new rematch request to be confirmed before showing the offer', () => {
+  const { socket, request, player, dialog } = openRematchDialog();
+  const sent = jest.fn();
+  socket.on('rematch_request', sent);
+  const ask = askForRematch(dialog);
+  fireEvent.click(ask);
+  fireEvent.click(ask);
+  expect(sent.mock.calls).toEqual([[{ gameId: request.gameId }]]);
+  expect(dialog).toHaveTextContent('Requesting a rematch…');
+  expect(ask).not.toBeInTheDocument();
+  act(() => {
+    socket.emit('rematch_requested', { ...request, requesterId: player?.id });
+  });
+  expect(dialog).not.toHaveTextContent('Requesting a rematch…');
+  expect(dialog).toHaveTextContent('Waiting for an answer');
+  act(() => {
+    jest.advanceTimersByTime(30000);
+  });
+  expect(dialog).not.toHaveTextContent('No confirmation');
+  expect(sent).toHaveBeenCalledTimes(1);
+});
+
+it('offers a manual retry for an unconfirmed rematch without sending one automatically', () => {
+  const { socket, request, dialog } = openRematchDialog();
+  const sent = jest.fn();
+  socket.on('rematch_request', sent);
+  fireEvent.click(askForRematch(dialog));
+  act(() => {
+    socket.emit('rematch_requested', { ...request, gameId: 'another-room' });
+    socket.emit('error', {
+      type: 'error',
+      event: 'chat_message',
+      code: 'INTERNAL_ERROR',
+      message: 'Chat unavailable',
+    });
+    jest.advanceTimersByTime(29999);
+  });
+  expect(dialog).toHaveTextContent('Requesting a rematch…');
+  act(() => {
+    jest.advanceTimersByTime(1);
+  });
+  expect(dialog).toHaveTextContent('No confirmation');
+  expect(sent).toHaveBeenCalledTimes(1);
+  fireEvent.click(askForRematch(dialog));
+  expect(sent).toHaveBeenCalledTimes(2);
+  act(() => {
+    socket.emit('error', {
+      type: 'error',
+      event: 'rematch_request',
+      code: 'INVALID_PAYLOAD',
+      message: 'Try again',
+    });
+  });
+  expect(askForRematch(dialog)).toBeEnabled();
+  act(() => {
+    jest.advanceTimersByTime(30000);
+  });
+  expect(dialog).not.toHaveTextContent('No confirmation');
+  expect(sent).toHaveBeenCalledTimes(2);
+});
+
+it('keeps an expired rematch invitation from unlocking a newer request', () => {
+  const { socket, request, dialog } = openRematchDialog();
+  const expired = { ...request, expiresAt: new Date(Date.now() - 1000).toISOString() };
+  act(() => {
+    socket.emit('rematch_requested', expired);
+  });
+  fireEvent.click(askForRematch(dialog));
+  act(() => {
+    socket.emit('rematch_requested', expired);
+    socket.emit('rematch_response', {
+      gameId: request.gameId,
+      requestId: request.id,
+      status: 'expired',
+    });
+  });
+  expect(dialog).toHaveTextContent('Requesting a rematch…');
+  act(() => {
+    socket.emit('rematch_requested', { ...request, id: 'other' });
+  });
+  expect(within(dialog).getByRole('button', { name: 'Accept' })).toBeEnabled();
+});
+
+function openRematchOffer() {
+  const { socket, request } = openRematchDialog();
+  const sent = jest.fn();
+  socket.on('rematch_respond', sent);
+  act(() => {
+    socket.emit('rematch_requested', request);
+  });
+  return { socket, sent, request };
+}
+
+it.each([
+  { name: 'Accept', correction: { requesterId: 'three' } },
+  { name: 'Decline', correction: { requesterUsername: 'Third' } },
+])(
+  'requires a fresh $name after a corrected inviter on the same rematch',
+  async ({ name, correction }) => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    const { socket, sent, request } = openRematchOffer();
+    const button = () => screen.getByRole('button', { name });
+    await user.pointer({ target: button(), keys: '[MouseLeft>]' });
+    act(() => {
+      socket.emit('rematch_requested', { ...request, ...correction });
+    });
+    await user.pointer({ target: button(), keys: '[/MouseLeft]' });
+    expect(sent).not.toHaveBeenCalled();
+
+    await user.click(button());
+    expect(sent.mock.calls).toEqual([[{ requestId: request.id, accept: name === 'Accept' }]]);
+  }
+);
+
+it('returns keyboard focus to the result after a corrected inviter during a press', async () => {
+  const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+  const { socket, sent, request } = openRematchOffer();
+  screen.getByRole('button', { name: 'Accept' }).focus();
+  await user.keyboard('[Space>]');
+  act(() => {
+    socket.emit('rematch_requested', {
+      ...request,
+      requesterId: 'three',
+      requesterUsername: 'Third',
+    });
+  });
+  act(() => jest.runAllTicks());
+  await user.keyboard('[/Space]');
+  expect(sent).not.toHaveBeenCalled();
+  const dialog = screen.getByRole('dialog');
+  expect(dialog).toHaveTextContent('Third');
+  expect(within(dialog).getByRole('heading', { level: 1 })).toHaveFocus();
+});
+
+it('keeps a held answer valid through a repeat, a new deadline and a rematch countdown tick', async () => {
+  const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+  const { socket, sent, request } = openRematchOffer();
+  const button = () => screen.getByRole('button', { name: 'Accept' });
+  const original = button();
+  await user.pointer({ target: original, keys: '[MouseLeft>]' });
+  act(() => {
+    socket.emit('rematch_requested', { ...request });
+  });
+  act(() => {
+    socket.emit('rematch_requested', {
+      ...request,
+      expiresAt: new Date(Date.now() + 45000).toISOString(),
+    });
+  });
+  act(() => {
+    jest.advanceTimersByTime(1000);
+  });
+  expect(button()).toBe(original);
+  await user.pointer({ target: button(), keys: '[/MouseLeft]' });
+  expect(sent.mock.calls).toEqual([[{ requestId: request.id, accept: true }]]);
+});
+
+it.each(['Accept', 'Decline'])(
+  'shows a pending rematch reply for %s and restores both choices on rejection',
+  async (answer) => {
+    const { socket, sent, request } = openRematchOffer();
+    const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 });
+    const button = (name: string) => within(dialog).getByRole('button', { name });
+    fireEvent.click(button(answer));
+    act(() => {
+      socket.emit('rematch_requested', { ...request });
+      socket.emit('error', {
+        type: 'error',
+        event: 'chat_message',
+        code: 'INTERNAL_ERROR',
+        message: 'Chat unavailable',
+      });
+    });
+    expect(sent.mock.calls).toEqual([[{ requestId: request.id, accept: answer === 'Accept' }]]);
+    expect(within(dialog).queryAllByRole('button', { name: /^(Accept|Decline)$/ })).toHaveLength(0);
+    expect(dialog).toHaveTextContent(
+      answer === 'Accept' ? 'Accepting the rematch…' : 'Declining the rematch…'
+    );
+    act(() => {
+      socket.emit('error', {
+        type: 'error',
+        event: 'rematch_respond',
+        code: 'INTERNAL_ERROR',
+        message: 'Please try again',
+      });
+    });
+    expect(button('Accept')).toBeEnabled();
+    expect(button('Decline')).toBeEnabled();
+    fireEvent.click(button(answer === 'Accept' ? 'Decline' : 'Accept'));
+    expect(sent).toHaveBeenLastCalledWith({ requestId: request.id, accept: answer !== 'Accept' });
+    expect(sent).toHaveBeenCalledTimes(2);
+  }
+);
+
+it('clears a pending rematch reply on replacement and ignores the old result', async () => {
+  const { socket, sent, request } = openRematchOffer();
+  const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Accept' }));
+  act(() => {
+    socket.emit('rematch_requested', { ...request, id: 'new-offer' });
+  });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Decline' }));
+  act(() => {
+    socket.emit('rematch_response', {
+      gameId: request.gameId,
+      requestId: request.id,
+      status: 'declined',
+    });
+  });
+  expect(dialog).toHaveTextContent('Declining the rematch…');
+  expect(sent.mock.calls).toEqual([
+    [{ requestId: request.id, accept: true }],
+    [{ requestId: 'new-offer', accept: false }],
+  ]);
+  act(() => {
+    socket.emit('rematch_response', {
+      gameId: request.gameId,
+      requestId: 'new-offer',
+      status: 'declined',
+    });
+  });
+  expect(dialog).toHaveTextContent(/rematch (was )?declined/i);
+});
+
+it('shows a pending rematch reply on the board and when reopened until expiry', () => {
+  const { sent } = openRematchOffer();
+  const dialog = screen.getByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Accept' }));
+  fireEvent.click(within(dialog).getByText('See the board'));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByText('Accepting the rematch…')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Review rematch' }));
+  const reopened = screen.getByRole('dialog');
+  expect(reopened).toHaveTextContent('Accepting the rematch…');
+  expect(within(reopened).queryAllByRole('button', { name: /^(Accept|Decline)$/ })).toHaveLength(0);
+  act(() => {
+    jest.advanceTimersByTime(60000);
+  });
+  expect(reopened).not.toHaveTextContent('Accepting the rematch…');
+  expect(reopened).toHaveTextContent(/rematch offer (expired|ran out)/i);
+  expect(sent).toHaveBeenCalledTimes(1);
+});
+
+it('keeps a dismissed result closed when the server resends the final board and scores', () => {
+  const { gameId, game, socket, join } = openReturningGame();
+  const finish = (territory: number) =>
+    act(() => {
+      const gameState = {
+        ...game,
+        gameStatus: 'completed',
+        board: serializeBoardState(game.board),
+      };
+      const timestamp = new Date().toISOString();
+      socket.emit('game_state', { type: 'game_update', data: { gameId, gameState }, timestamp });
+      socket.emit('game_over', {
+        type: 'game_over',
+        data: {
+          gameId,
+          gameState,
+          gameResult: {
+            reason: 'timeout',
+            winner: 2,
+            finalScore: {
+              ...completeScore,
+              territorySpaces: { ...completeScore.territorySpaces, 2: territory },
+            },
+          },
+        },
+        timestamp,
+      });
+    });
+  finish(12);
+  const dialog = screen.getByRole('dialog');
+  fireEvent.click(within(dialog).getByText('See the board'));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  act(() => {
+    socket.connected = false;
+    socket.emit('disconnect', 'transport close');
+    socket.io.emit('reconnect_attempt', 1);
+    socket.connected = true;
+    socket.emit('connect');
+  });
+  expect(join).toHaveBeenCalledTimes(3);
+  finish(12);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByTestId('board-view')).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+
+  // A real correction must still reach a player who closed the previous result.
+  finish(13);
+  expect(within(screen.getByRole('dialog')).getByRole('table')).toHaveTextContent('13');
+});
+
+it('shows a draw before the first board without offering an ineffective Retry', () => {
+  const game = createTestGameState({ numPlayers: 2 });
+  jest
+    .mocked(useAuth)
+    .mockReturnValue({ user: game.players[0] } as unknown as ReturnType<typeof useAuth>);
+  const { socket } = nextSocket();
+  render(
+    <MemoryRouter>
+      <GameProvider>
+        <BackendGameHost gameId={game.id} />
+      </GameProvider>
+    </MemoryRouter>
+  );
+  act(() => {
+    socket.emit('connect');
+    socket.emit('game_over', {
+      type: 'game_over',
+      data: { gameId: game.id, gameResult: { reason: 'draw' } },
+      timestamp: new Date().toISOString(),
+    });
+  });
+  expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Draw' })).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Lobby' })).toBeEnabled();
+  act(() => {
+    socket.emit('game_state', {
+      type: 'game_update',
+      data: {
+        gameId: game.id,
+        gameState: { ...game, gameStatus: 'completed', board: serializeBoardState(game.board) },
+      },
+      timestamp: new Date().toISOString(),
+    });
+  });
+  expect(screen.getByRole('dialog')).toHaveTextContent('Draw');
+  expect(screen.getByTestId('board-view')).toBeInTheDocument();
+});
+
+it('lets a player request the missing final board without losing the last position', async () => {
+  const { gameId, socket, snapshot } = openReturningGame();
+  snapshot(socket);
+  act(() => {
+    socket.emit('game_over', {
+      type: 'game_over',
+      data: { gameId, gameResult: { reason: 'timeout', winner: 2 } },
+      timestamp: new Date().toISOString(),
+    });
+  });
+  const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 });
+  fireEvent.click(within(dialog).getByText('See the board'));
+  const title = screen.getByRole('heading', { name: 'Last known position' });
+  const retry = () => screen.queryByRole('button', { name: 'Retry final board' });
+  act(() => {
+    jest.advanceTimersByTime(1999);
+  });
+  expect(retry()).toBeNull();
+  act(() => {
+    jest.advanceTimersByTime(10000);
+  });
+  expect(io).toHaveBeenCalledTimes(1);
+
+  const replacement = nextSocket();
+  const button = screen.getByRole('button', { name: 'Retry final board' });
+  button.focus();
+  fireEvent.click(button);
+  act(() => {
+    jest.runAllTicks();
+    replacement.socket.emit('connect');
+  });
+  expect(replacement.join.mock.calls).toEqual([[{ gameId }]]);
+  expect(retry()).toBeNull();
+  expect(screen.getByTestId('board-view')).toBeVisible();
+  snapshot(replacement.socket, 'active');
+  expect(title).toHaveTextContent('Last known position');
+  expect(retryButton()).toBeDisabled();
+  snapshot(replacement.socket, 'completed');
+  expect(title).toHaveTextContent('Final board');
+  expect(title).toHaveFocus();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  act(() => {
+    jest.advanceTimersByTime(10000);
+  });
+  expect(retry()).toBeNull();
+  expect(io).toHaveBeenCalledTimes(2);
+});
+
+it('cancels the final board offer on a late snapshot without disturbing the player', async () => {
+  const { position, outcome } = reviewRoom();
+  position('paused');
+  outcome(2);
+  const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 });
+  fireEvent.click(within(dialog).getByText('See the board'));
+  act(() => {
+    jest.advanceTimersByTime(1999);
+  });
+  position('finished', 2);
+  act(() => {
+    jest.advanceTimersByTime(10000);
+  });
+  expect(screen.queryByRole('button', { name: 'Retry final board' })).toBeNull();
+  expect(screen.getByRole('heading', { name: 'Final board' })).toHaveFocus();
+  expect(io).toHaveBeenCalledTimes(1);
+});
+
+it.each(['late reply', 'manual retry', 'connected retry'])(
+  'recovers the missing final board before the first position (%s)',
+  (recovery) => {
+    const game = createTestGameState({ numPlayers: 2, currentPlayer: 1 });
+    const gameId = game.id;
+    const timestamp = new Date().toISOString();
+    jest
+      .mocked(useAuth)
+      .mockReturnValue({ user: game.players[0] } as unknown as ReturnType<typeof useAuth>);
+    const { socket, join } = nextSocket();
+    render(
+      <MemoryRouter>
+        <GameProvider>
+          <BackendGameHost gameId={gameId} />
+        </GameProvider>
+      </MemoryRouter>
+    );
+    const retry = () => screen.queryByRole('button', { name: 'Retry' });
+    act(() => {
+      socket.emit('connect');
+      socket.emit('game_over', {
+        type: 'game_over',
+        data: { gameId, gameResult: { reason: 'draw' } },
+        timestamp,
+      });
+    });
+    const connected = recovery === 'connected retry';
+    if (connected) {
+      act(() => {
+        jest.advanceTimersByTime(2000);
+      });
+      expect(screen.getByRole('button', { name: 'Retry final board' })).toBeEnabled();
+      expect(join).toHaveBeenCalledTimes(1);
+    } else {
+      expect(retry()).toBeNull();
+      act(() => {
+        socket.connected = false;
+        socket.emit('disconnect', 'transport close');
+        socket.io.emit('reconnect_attempt', 1);
+        socket.connected = true;
+        socket.emit('connect');
+        jest.advanceTimersByTime(9999);
+      });
+      expect(retry()).toBeNull();
+      act(() => {
+        jest.advanceTimersByTime(1);
+      });
+      expect(screen.getByRole('heading', { name: 'Draw' })).toBeVisible();
+      expect(join).toHaveBeenCalledTimes(2);
+      expect(retry()).toBeEnabled();
+    }
+    let current = socket;
+    if (recovery !== 'late reply') {
+      const replacement = nextSocket();
+      fireEvent.click(
+        screen.getByRole('button', { name: connected ? 'Retry final board' : 'Retry' })
+      );
+      current = replacement.socket;
+      act(() => {
+        current.emit('connect');
+      });
+      expect(replacement.join.mock.calls).toEqual([[{ gameId }]]);
+      expect(screen.getByText('Reconnecting to the final board…')).toBeVisible();
+      expect(retry()).toBeNull();
+      expect(screen.getByRole('heading', { name: 'Draw' })).toBeVisible();
+    }
+    act(() => {
+      current.emit('game_state', {
+        type: 'game_update',
+        data: {
+          gameId,
+          gameState: { ...game, gameStatus: 'completed', board: serializeBoardState(game.board) },
+        },
+        timestamp,
+      });
+    });
+    expect(screen.getByTestId('board-view')).toBeVisible();
+    expect(screen.getByRole('dialog')).toHaveTextContent('Draw');
+    expect(retry()).toBeNull();
+    expect(io).toHaveBeenCalledTimes(recovery === 'late reply' ? 1 : 2);
+  }
+);
+
 it('keeps the visible board and enables Retry only after the returning room times out', () => {
   const { gameId, join, snapshot } = openReturningGame();
   expect(retryButton()).toBeDisabled();
@@ -120,6 +900,86 @@ it('keeps the visible board and enables Retry only after the returning room time
   expect(screen.getByTestId('board-view')).toBeVisible();
 });
 
+it.each(['completed', 'finished', 'abandoned'] as const)(
+  'recovers a final board without a result on request (%s)',
+  (gameStatus) => {
+    const { gameId, game, socket, join } = openReturningGame();
+    const timestamp = new Date().toISOString();
+    const gameState = { ...game, board: serializeBoardState(game.board), gameStatus };
+    const resultButton = () => screen.queryByRole('button', { name: 'Retry result' });
+    act(() => {
+      socket.emit('game_state', { type: 'game_update', data: { gameId, gameState }, timestamp });
+    });
+    expect(resultButton()).toBeNull();
+    act(() => {
+      jest.advanceTimersByTime(2000);
+    });
+    expect(screen.getByTestId('board-view')).toBeVisible();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(resultButton()).toBeEnabled();
+    expect(join).toHaveBeenCalledTimes(2);
+
+    const replacement = nextSocket();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry result' }));
+    expect(io).toHaveBeenCalledTimes(2);
+    act(() => {
+      replacement.socket.emit('connect');
+      socket.emit('game_over', { data: { gameId, gameResult: { reason: 'timeout', winner: 1 } } });
+      replacement.socket.emit('game_state', {
+        type: 'game_update',
+        data: { gameId, gameState: { ...gameState, gameStatus: 'active' } },
+        timestamp,
+      });
+    });
+    expect(replacement.join.mock.calls).toEqual([[{ gameId }]]);
+    expect(screen.getByTestId('board-view')).toBeVisible();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(retryButton()).toBeDisabled();
+
+    act(() => {
+      replacement.socket.emit('game_over', {
+        type: 'game_over',
+        data: { gameId, gameState, gameResult: { reason: 'abandonment', winner: 2 } },
+        timestamp,
+      });
+      jest.advanceTimersByTime(10000);
+    });
+    expect(screen.getByRole('dialog')).toBeVisible();
+    expect(resultButton()).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  }
+);
+
+it('cancels the result offer when a late draw arrives on the same connection', () => {
+  const { gameId, game, socket, join } = openReturningGame();
+  const timestamp = new Date().toISOString();
+  const gameState = { ...game, board: serializeBoardState(game.board), gameStatus: 'completed' };
+  const snapshot = () =>
+    socket.emit('game_state', { type: 'game_update', data: { gameId, gameState }, timestamp });
+  act(() => {
+    snapshot();
+  });
+  act(() => {
+    jest.advanceTimersByTime(1999);
+  });
+  expect(screen.queryByRole('button', { name: 'Retry result' })).toBeNull();
+  act(() => {
+    socket.emit('game_over', {
+      type: 'game_over',
+      data: { gameId, gameResult: { reason: 'draw' } },
+      timestamp,
+    });
+    snapshot();
+  });
+  act(() => {
+    jest.advanceTimersByTime(10000);
+  });
+  expect(screen.getByRole('dialog')).toHaveTextContent('Draw');
+  expect(screen.queryByRole('button', { name: 'Retry result' })).toBeNull();
+  expect(join).toHaveBeenCalledTimes(2);
+  expect(io).toHaveBeenCalledTimes(1);
+});
+
 it('removes the retry banner on a timely snapshot and never creates a replacement socket', () => {
   const { socket, join, snapshot } = openReturningGame();
   expect(retryButton()).toBeDisabled();
@@ -134,6 +994,74 @@ it('removes the retry banner on a timely snapshot and never creates a replacemen
   expect(screen.getByTestId('board-view')).toBeVisible();
   expect(join).toHaveBeenCalledTimes(2);
   expect(io).toHaveBeenCalledTimes(1);
+});
+
+function returnToOpponentOffer() {
+  const { socket, game, gameId } = openReturningGame();
+  const replies = jest.fn();
+  socket.on('ai_fallback_response', replies);
+  const gameState = {
+    ...game,
+    board: serializeBoardState(game.board),
+    players: game.players.map((p) =>
+      p.playerNumber === 2 ? { ...p, type: 'ai', aiDifficulty: 7 } : p
+    ),
+  };
+  const host = game.players[0];
+  if (!host) throw new Error('Missing host');
+  const send = (changes: Partial<AIFallbackMeta> = {}) => {
+    const aiFallback = {
+      hostId: host.id,
+      offerId: 'first',
+      playerNumber: 2,
+      aiTier: 7,
+      reason: 'timeout',
+      ...changes,
+    };
+    socket.emit('game_state', {
+      type: 'game_update',
+      data: { gameId, gameState, validMoves: [], meta: { aiFallback } },
+      timestamp: new Date().toISOString(),
+    });
+  };
+  act(() => send());
+  return { send, replies, gameId };
+}
+
+it.each([
+  ['retry', 'Try level 7 again'],
+  ['local', 'Play a weaker opponent'],
+])(
+  "keeps the host's %s click when the same opponent offer arrives again before render",
+  (action, name) => {
+    const { send, replies, gameId } = returnToOpponentOffer();
+    const button = screen.getByRole('button', { name });
+    act(() => {
+      send();
+      button.click();
+      send();
+      button.click();
+    });
+    expect(replies.mock.calls).toEqual([[{ gameId, offerId: 'first', action }]]);
+    expect(screen.getByRole('button', { name })).toBeDisabled();
+  }
+);
+
+it.each([
+  ['replacement', { offerId: 'second' }],
+  ['level change', { aiTier: 8 }],
+  ['new host', { hostId: 'player-3' }],
+  ['retry restriction', { retryOnly: true }],
+  ['seat change', { playerNumber: 3 }],
+  ['reason change', { reason: 'requested_neural_net_unavailable' }],
+] as const)('ignores the old opponent button after a %s', (_, changes) => {
+  const { send, replies } = returnToOpponentOffer();
+  const retry = screen.getByRole('button', { name: 'Try level 7 again' });
+  act(() => {
+    send(changes);
+    retry.click();
+  });
+  expect(replies).not.toHaveBeenCalled();
 });
 
 it('requires fresh resignation intent after retrying a stalled three-seat return', () => {
@@ -165,6 +1093,131 @@ it('requires fresh resignation intent after retrying a stalled three-seat return
   fireEvent.click(screen.getByTestId('resign-confirm-button'));
   expect(leave).toHaveBeenCalledTimes(1);
   expect(leave).toHaveBeenCalledWith(gameId, 'active', game.players[0].id);
+});
+
+function livePrompts() {
+  return screen
+    .queryAllByTestId(/^sr-announcer-/)
+    .map((region) => region.textContent)
+    .join('');
+}
+
+it('retires turn announcements during a pause on the same connection', () => {
+  const { socket, snapshot, join } = openReturningGame();
+  snapshot(socket);
+  expect(livePrompts()).toContain("TestPlayer2's turn");
+
+  snapshot(socket, 'paused');
+  expect(livePrompts()).not.toMatch(/turn|seconds remaining/i);
+  expect(screen.queryByText(/^(Game over|The last move|The game has ended)$/)).toBeNull();
+  expect(screen.getByText('Game paused')).toBeVisible();
+  expect(screen.queryByRole('dialog')).toBeNull();
+
+  snapshot(socket);
+  expect(screen.queryByText('Game paused')).toBeNull();
+  expect(livePrompts()).toContain("TestPlayer2's turn");
+  expect(join).toHaveBeenCalledTimes(2);
+});
+
+it('keeps a paused board until the server supplies a result without a new board', () => {
+  const { socket, gameId, snapshot } = openReturningGame();
+  snapshot(socket, 'paused');
+  expect(screen.queryByText('Game over')).toBeNull();
+  expect(screen.getByText('Game paused')).toBeVisible();
+
+  act(() => {
+    socket.emit('game_over', {
+      type: 'game_over',
+      data: { gameId, gameResult: { reason: 'timeout', winner: 2 } },
+      timestamp: new Date().toISOString(),
+    });
+  });
+  expect(screen.queryByText('Game paused')).toBeNull();
+  expect(livePrompts()).toBe('Game over. TestPlayer2 won on time.');
+  act(() => {
+    jest.advanceTimersByTime(2000);
+  });
+  expect(screen.getByRole('dialog')).toHaveTextContent('Player 2 won');
+  expect(screen.getByTestId('board-view')).toBeVisible();
+});
+
+it('a final snapshot cancels the turn prompt even before the result arrives', () => {
+  const { socket, snapshot } = openReturningGame();
+  snapshot(socket, 'completed');
+  expect(livePrompts()).not.toMatch(/turn|seconds remaining/i);
+  expect(screen.queryByText('Game paused')).toBeNull();
+});
+
+it('only answers the reissued choice after a paused game resumes', () => {
+  const { socket, gameId, game } = openReturningGame();
+  const replies = jest.fn();
+  socket.on('player_choice_response', replies);
+  const choice: LineOrderChoice = {
+    id: 'lines',
+    gameId,
+    type: 'line_order',
+    playerNumber: 1,
+    prompt: 'Which line first?',
+    options: ['row', 'column'].map((lineId) => ({
+      lineId,
+      moveId: 'process-' + lineId,
+      markerPositions: [1, 2, 3].map((i) => (lineId === 'row' ? { x: i, y: 2 } : { x: 2, y: i })),
+    })),
+  };
+  for (const line of choice.options) {
+    for (const position of line.markerPositions) addMarker(game.board, position, 1);
+  }
+  const restore = (gameStatus: 'paused' | 'active', timeoutMs: number) => {
+    const gameState = {
+      ...game,
+      board: serializeBoardState(game.board),
+      gameStatus,
+      currentPlayer: 1,
+      currentPhase: 'line_processing',
+    };
+    socket.emit('game_state', {
+      type: 'game_update',
+      data: { gameId, gameState, validMoves: [] },
+      timestamp: new Date().toISOString(),
+    });
+    socket.emit('player_choice_required', { ...choice, timeoutMs });
+  };
+
+  act(() => restore('paused', 5000));
+  expect(screen.getByText('Game paused')).toBeVisible();
+  expect(screen.getByTestId('board-view')).toBeVisible();
+  expect(screen.queryAllByRole('option')).toHaveLength(0);
+  expect(replies).not.toHaveBeenCalled();
+
+  act(() => restore('active', 2000));
+  expect(screen.queryByText('Game paused')).toBeNull();
+  const [previous] = screen.getAllByRole('option');
+  if (!previous) throw new Error('Missing first line');
+  act(() => {
+    // A second pause can arrive before the old controls leave the screen.
+    restore('paused', 1500);
+    previous.click();
+  });
+  expect(screen.getByText('Game paused')).toBeVisible();
+  expect(livePrompts()).not.toMatch(/turn|seconds remaining/i);
+  expect(replies).not.toHaveBeenCalled();
+  expect(screen.queryAllByRole('option')).toHaveLength(0);
+
+  act(() => restore('active', 1000));
+  const [, column] = screen.getAllByRole('option');
+  if (!column) throw new Error('Missing second line');
+  expect(column).toBeEnabled();
+  fireEvent.click(column);
+  expect(replies.mock.calls).toEqual([
+    [
+      {
+        choiceId: choice.id,
+        choiceType: choice.type,
+        playerNumber: 1,
+        selectedOption: choice.options[1],
+      },
+    ],
+  ]);
 });
 
 it('answers a refreshed line prompt only on the replacement socket after Retry', () => {
@@ -216,6 +1269,23 @@ it('answers a refreshed line prompt only on the replacement socket after Retry',
       timeoutMs,
     } satisfies LineOrderChoice);
   }
+
+  // A partial resend must not crash the board or leave just one answer.
+  act(() => {
+    resume(6000);
+    replacement.socket.emit('player_choice_required', {
+      gameId,
+      id: 'lines',
+      type: 'line_order',
+      prompt: 'Choose a line',
+      playerNumber: 1,
+      options: [options[0], { ...options[1], markerPositions: null }],
+      timeoutMs: 5500,
+    });
+  });
+  expect(screen.queryByRole('option')).not.toBeInTheDocument();
+  expect(screen.getByTestId('resign-button')).toBeInTheDocument();
+  expect(reply).not.toHaveBeenCalled();
 
   act(() => resume(5000));
   const [oldButton] = screen.getAllByRole('option');
@@ -272,31 +1342,113 @@ async function reviewOpening(reason: 'timeout' | 'resignation', winner: number) 
   });
   const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 });
   expect(within(dialog).queryByRole('button', { name: 'Review game' })).toBeNull();
-  act(() => {
-    const gameState = {
-      ...game,
-      currentPlayer: 1,
-      winner,
-      gameStatus: 'completed',
-      currentPhase: 'game_over',
-      board: serializeBoardState(game.board),
-    };
-    socket.emit('game_state', { type: 'game_update', data: { gameId, gameState }, timestamp });
-  });
+  function refresh(
+    type: 'human' | 'ai',
+    status: 'completed' | 'finished' | 'abandoned' = 'completed',
+    firstId = game.players[0].id
+  ) {
+    act(() => {
+      const gameState = {
+        ...game,
+        players: game.players.map((p) =>
+          p.playerNumber === 1 ? { ...p, id: firstId, type, timeRemaining: 0 } : p
+        ),
+        currentPlayer: 1,
+        winner,
+        gameStatus: status,
+        currentPhase: 'game_over',
+        board: serializeBoardState(game.board),
+      };
+      socket.emit('game_state', { type: 'game_update', data: { gameId, gameState }, timestamp });
+    });
+  }
+  refresh('human');
   expect(history).not.toHaveBeenCalled();
   fireEvent.click(within(dialog).getByRole('button', { name: 'Review game' }));
   const step = await screen.findByTestId('review-step');
   expect(history).toHaveBeenCalledTimes(1);
-  return step;
+  const announce = (finalScore: unknown) =>
+    act(() => {
+      socket.emit('game_over', {
+        type: 'game_over',
+        data: { gameId, gameResult: { ...result, finalScore } },
+        timestamp,
+      });
+    });
+  return { step, refresh, history, announce };
 }
 
+it('withdraws a resignation review on a new human account and rejects stale details on retry', async () => {
+  const { step, refresh, history } = await reviewOpening('resignation', 2);
+  refresh('human', 'completed', 'another-user');
+  expect(step).not.toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent(/changed/i);
+  expect(history).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByText(/recorded players/i)).toBeVisible();
+  expect(screen.queryByTestId('review-step')).toBeNull();
+  refresh('human');
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByTestId('review-step')).toBeVisible();
+  expect(history).toHaveBeenCalledTimes(3);
+});
+
+it('rechecks a corrected score without changing the timeout winner or repeating the request automatically', async () => {
+  const { step, history, announce } = await reviewOpening('timeout', 2);
+  announce({ ringsRemaining: { 1: 8 } });
+  expect(step).toBeVisible();
+  const score = {
+    ringsEliminated: { 1: 0, 2: 0, 3: 0 },
+    territorySpaces: { 1: 0, 2: 0, 3: 0 },
+    ringsRemaining: { 1: 18, 2: 18, 3: 18 },
+  };
+  announce({ ...score, ringsRemaining: { 1: 18, 2: 17, 3: 18 } });
+  expect(screen.queryByTestId('review-step')).toBeNull();
+  expect(screen.getByRole('alert')).toHaveTextContent(/changed/i);
+  expect(history).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByText(/announced score/i)).toBeVisible();
+  expect(screen.queryByTestId('review-step')).toBeNull();
+  announce(score);
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  const verified = await screen.findByTestId('review-step');
+  announce({
+    ringsRemaining: score.ringsRemaining,
+    territorySpaces: score.territorySpaces,
+    ringsEliminated: score.ringsEliminated,
+  });
+  expect(verified).toBeVisible();
+  expect(history).toHaveBeenCalledTimes(3);
+});
+
 it('reviews a hosted opening timeout only after the final board and an explicit click', async () => {
-  const step = await reviewOpening('timeout', 2);
+  const { step } = await reviewOpening('timeout', 2);
   expect(step).toHaveTextContent('Player 1 ran out of time before the first move. Player 2 won.');
 });
 
+it.each(['computer', 'abandonment'] as const)(
+  'retires an opening timeout when corrected to %s despite an unchanged winner',
+  async (change) => {
+    const { step, refresh, history } = await reviewOpening('timeout', 2);
+    refresh('human', 'finished');
+    expect(step).toBeVisible();
+    expect(history).toHaveBeenCalledTimes(1);
+    if (change === 'computer') refresh('ai');
+    else refresh('human', 'abandoned');
+    expect(screen.queryByTestId('review-step')).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent(/changed/i);
+    expect(history).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await screen.findByText(
+      change === 'computer' ? /recorded clock differs/i : /no completed move record/i
+    );
+    expect(screen.queryByTestId('review-step')).toBeNull();
+    expect(history).toHaveBeenCalledTimes(2);
+  }
+);
+
 it('reviews a hosted opening resignation without guessing who left', async () => {
-  const step = await reviewOpening('resignation', 1);
+  const { step } = await reviewOpening('resignation', 1);
   expect(step).toHaveTextContent('Player 1 won by resignation before the first move.');
   expect(step).not.toHaveTextContent(/ran out of time|player [123] resigned/i);
 });
@@ -331,14 +1483,26 @@ function reviewRoom() {
   const timestamp = new Date().toISOString();
   const position = (
     gameStatus: 'active' | 'paused' | 'completed' | 'abandoned' | 'finished',
-    winner?: number
+    winner?: number,
+    correction?: 'original' | 'metadata' | 'landing' | 'count' | 'points'
   ) =>
     act(() => {
       const gameState = {
         ...game,
         gameStatus,
         winner,
-        moveHistory: [move],
+        moveHistory: [
+          {
+            ...move,
+            ...(correction === 'metadata' && { id: 'refreshed', thinkTime: 45 }),
+            ...(correction === 'landing' && { to: { x: 4, y: 3 } }),
+            ...(correction === 'count' && { placementCount: 2 }),
+          },
+        ],
+        ...(correction && {
+          rulesOptions: { scoring: 'multiplier', pointsTarget: 36 },
+          turnPoints: { points: [0, correction === 'points' ? 9 : 3, 0], ringsAtTurnStart: 0 },
+        }),
         board: serializeBoardState(game.board),
       };
       socket.emit('game_state', { type: 'game_update', data: { gameId, gameState }, timestamp });
@@ -376,6 +1540,30 @@ it.each([
 });
 
 it.each([
+  ['active', 'completed'],
+  ['paused', 'abandoned'],
+  ['active', 'finished'],
+] as const)('labels the retained %s position until the %s board arrives', async (previous, end) => {
+  const { position, outcome, read } = reviewRoom();
+  position(previous);
+  outcome(2, end === 'abandoned' ? 'abandonment' : 'timeout');
+  const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 });
+  fireEvent.click(within(dialog).getByText('See the board'));
+
+  const title = screen.getByRole('heading', { name: 'Last known position' });
+  expect(title).toHaveFocus();
+  expect(title).not.toHaveClass('sr-only');
+  expect(screen.getByTestId('board-view')).toBeVisible();
+  expect(screen.queryByRole('heading', { name: 'Final board' })).toBeNull();
+
+  position(end, 2);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByRole('heading', { name: 'Final board' })).toBe(title);
+  expect(title).toHaveFocus();
+  expect(read).not.toHaveBeenCalled();
+});
+
+it.each([
   ['completed', 'draw', undefined],
   ['abandoned', 'abandonment', undefined],
   ['abandoned', 'abandonment', 3],
@@ -392,6 +1580,76 @@ it.each([
     expect(read.mock.calls[0]?.[2]).toBe(reason);
   }
 );
+
+it.each(['landing', 'count', 'points'] as const)(
+  'retires a correction to %s at the same move and winner but keeps a metadata refresh',
+  async (change) => {
+    const { position, outcome, read } = reviewRoom();
+    position('completed', 2, 'original');
+    outcome(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Review game' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Step forward' }));
+    position('completed', 2, 'metadata');
+    expect(screen.getByLabelText('Move scrubber')).toHaveValue('1');
+    position('completed', 2, change);
+    expect(screen.queryByTestId('review-step')).toBeNull();
+    expect(read.mock.calls[0]?.[1]?.aborted).toBe(true);
+    expect(read).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(read.mock.calls[1]?.[0].moveHistory[0]).toMatchObject({
+      to: { x: change === 'landing' ? 4 : 3, y: 3 },
+      placementCount: change === 'count' ? 2 : 1,
+    });
+    await screen.findByRole('button', { name: 'Step forward' });
+  }
+);
+
+it('retires an open review on a new winner but preserves the step on duplicate results', async () => {
+  const { position, outcome, read } = reviewRoom();
+  position('completed');
+  outcome(2);
+  fireEvent.click(screen.getByRole('button', { name: 'Review game' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Step forward' }));
+  outcome(2);
+  expect(screen.getByLabelText('Move scrubber')).toHaveValue('1');
+  expect(read.mock.calls[0]?.[1]?.aborted).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Export notation' }));
+  expect(screen.getByTestId('review-notation-text')).toBeVisible();
+  outcome(3);
+  expect(screen.queryByTestId('review-step')).toBeNull();
+  expect(screen.queryByTestId('review-notation-text')).toBeNull();
+  expect(screen.getByText(/game result changed/i)).toBeVisible();
+  expect(read.mock.calls[0]?.[1]?.aborted).toBe(true);
+  expect(read).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(read.mock.calls[1]?.[0].winner).toBe(3);
+  await screen.findByRole('button', { name: 'Step forward' });
+});
+
+it('ignores a late recording after the winner is cleared and waits for a new request', async () => {
+  const { position, outcome, read } = reviewRoom();
+  position('completed');
+  outcome(2);
+  let finish!: (recording: gameReview.GameReview) => void;
+  read.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Review game' }));
+  outcome(undefined, 'draw');
+  expect(read.mock.calls[0]?.[1]?.aborted).toBe(true);
+  await act(async () => {
+    finish({ moves: [], boardAt: () => createTestGameState().board, resignationWinner: 2 });
+  });
+  expect(screen.queryByTestId('review-step')).toBeNull();
+  outcome(2);
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(screen.getByText(/game result changed/i)).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Back to result' }));
+  expect(screen.getByRole('button', { name: 'Review game' })).toBeVisible();
+});
 
 it('uses the corrected outcome only on explicit review retry without resetting a running review', async () => {
   const { position, outcome, read } = reviewRoom();
@@ -503,7 +1761,7 @@ it('preserves a started board when the server refuses a rejoin', () => {
 });
 
 describe('waiting room reconnect', () => {
-  const game = createTestGameState({ numPlayers: 3 });
+  const game = createTestGameState({ numPlayers: 3, currentPlayer: 1 });
   const userId = game.players[0].id;
   const board = serializeBoardState(game.board);
 
@@ -595,6 +1853,73 @@ describe('waiting room reconnect', () => {
     }
   });
 
+  it.each([
+    ['draw', undefined, 'Draw'],
+    ['timeout', 2, 'Player 2 won'],
+  ] as const)(
+    'replaces the rejoined lobby with the %s result before the board',
+    async (reason, winner, headline) => {
+      const { get, socket, join } = await returnToRoom();
+      const timestamp = new Date().toISOString();
+      act(() => {
+        socket.emit('game_over', {
+          type: 'game_over',
+          data: { gameId: game.id, gameResult: { reason: 'timeout', winner: 5 } },
+          timestamp,
+        });
+      });
+      expect(retryButton()).toBeDisabled();
+      act(() => {
+        socket.emit('game_over', {
+          type: 'game_over',
+          data: {
+            gameId: game.id,
+            gameResult: { reason, winner, finalScore: scorePosition(game) },
+          },
+          timestamp,
+        });
+      });
+      expect(screen.queryByTestId('waiting-room')).toBeNull();
+      expect(screen.queryByText(/join\/invite-a/)).toBeNull();
+      act(() => send(socket, true));
+      expect(screen.getByRole('heading', { name: headline })).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Review game' })).toBeNull();
+      expect(screen.getByText('The final board is unavailable.')).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Lobby' })).toBeEnabled();
+      expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+
+      act(() => {
+        socket.emit('game_state', {
+          type: 'game_update',
+          data: {
+            gameId: game.id,
+            gameState: {
+              ...game,
+              board,
+              players: game.players.map((p) =>
+                winner && p.playerNumber === 1 ? { ...p, timeRemaining: 0 } : p
+              ),
+              gameStatus: 'completed',
+              currentPhase: 'game_over',
+              winner,
+            },
+          },
+          timestamp,
+        });
+      });
+      expect(screen.getByTestId('board-view')).toBeVisible();
+      const dialog = screen.getByRole('dialog');
+      expect(dialog).toHaveTextContent(winner ? 'TestPlayer2 (winner)' : 'A draw');
+      const scores = within(dialog).getByRole('table');
+      expect(within(scores).getAllByRole('row')).toHaveLength(4);
+      expect(scores).toHaveTextContent('TestPlayer3');
+      if (winner) expect(within(dialog).getByRole('button', { name: 'Review game' })).toBeEnabled();
+      expect(screen.queryByText('The final board is unavailable.')).toBeNull();
+      expect(join).toHaveBeenCalledTimes(2);
+      expect(get).toHaveBeenCalledTimes(1);
+    }
+  );
+
   it('retires the invite until the returning game board arrives', async () => {
     const { get, socket, join } = await returnToRoom();
     expect(screen.queryByText(/join\/invite-a/)).toBeNull();
@@ -683,4 +2008,43 @@ describe('waiting room reconnect', () => {
     expect(screen.getByTestId('waiting-room')).toBeVisible();
     expect(screen.getByText(/join\/invite-a/)).toBeVisible();
   });
+});
+
+it('keeps the board through a reconnect with a missing history action and its correction', () => {
+  const { game, snapshot, socket } = openReturningGame();
+  const action = { type: 'no_territory_action', player: 1, moveNumber: 1, to: { x: 0, y: 0 } };
+  const entry = { actor: 1, moveNumber: 1 };
+  Object.assign(game, { moveHistory: [action], history: [entry] });
+  snapshot(socket);
+  expect(screen.getByTestId('board-view')).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  Object.assign(game, { history: [{ ...entry, action }] });
+  snapshot(socket);
+  expect(screen.getByTestId('board-view')).toBeVisible();
+});
+
+it.each([
+  ['missing move list', { moveHistory: undefined }],
+  ['missing move', { moveHistory: [null] }],
+  ['missing type', { moveHistory: [{ player: 1 }] }],
+  ['blank type', { moveHistory: [{ player: 1, type: '  ' }] }],
+  ['zero seat', { moveHistory: [{ player: 0, type: 'no_line_action' }] }],
+  ['seat outside the room', { moveHistory: [{ player: 4, type: 'no_line_action' }] }],
+  ['missing player', { moveHistory: [{ type: 'no_line_action' }] }],
+  ['broken event log', { history: {} }],
+] as const)('keeps the last usable board and Retry after a %s on rejoin', (_, change) => {
+  const { game, snapshot, socket } = openReturningGame();
+  Object.assign(game, change);
+  snapshot(socket);
+  expect(screen.getByTestId('board-view')).toBeVisible();
+  expect(retryButton()).toBeDisabled();
+  act(() => {
+    jest.advanceTimersByTime(10000);
+  });
+  expect(retryButton()).toBeEnabled();
+  const action = { type: 'no_territory_action', player: 1, moveNumber: 1, to: { x: 0, y: 0 } };
+  Object.assign(game, { moveHistory: [action], history: [{ actor: 1, moveNumber: 1, action }] });
+  snapshot(socket);
+  expect(screen.getByTestId('board-view')).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
 });

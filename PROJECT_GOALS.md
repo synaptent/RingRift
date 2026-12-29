@@ -42,14 +42,14 @@ The RingRift ruleset is intentionally designed around a **modest number of simpl
   The core rules are meant to be teachable and mechanically consistent across board types and player counts, while still producing a rich decision space with deep tactical and strategic play. Complexity arises from the interaction of stacking, movement constraints, capture chains, line rewards, and territory disconnection, not from rule bloat. This is the primary reason RingRift exists as a distinct abstract strategy game rather than reusing an existing design.
 
 - **Exciting, tense, and strategically non-trivial games.**  
-  Games should remain **live and contested** for a long time: temporary leads in ring count or territory are deliberately not a straightforward proxy for eventual victory. Multiple victory paths (ring elimination, territory control, last-player-standing) plus multi-player dynamics and chain reactions are designed so that:
+  Games should remain **live and contested** for a long time: temporary leads in ring count or territory are deliberately not a straightforward proxy for eventual victory. Multiple victory paths (points, territory control, last-player-standing) plus multi-player dynamics and chain reactions are designed so that:
   - Seemingly “won” positions can still collapse through territory cascades or alliance shifts.
   - Short-term sacrifices and self-elimination can be correct play toward long-term advantage.
   - The board’s geometry (lines and region disconnections) constantly reshapes incentives and risk.
 
 - **Human–computer competitive balance in a perfect-information, zero-sum game.**  
   Unlike many classic perfect-information strategy games where engines quickly outclass humans, RingRift is explicitly tuned so that strong human players can **compete with and sometimes outplay strong AIs**:
-  - The default 3-player configuration and multi-player variants create social and political dynamics (temporary alliances, leader-punishing behaviour) that are difficult for purely algorithmic agents to model.
+  - Games with three or four players create social and political dynamics (temporary alliances, leader-punishing behaviour) that are difficult for purely algorithmic agents to model.
   - The extremely high branching factor (up to millions of choices per turn), long tactical chains (especially in captures and territory disconnections), and subtle tradeoffs between rings, markers, and territory make exhaustive search prohibitively expensive even for well-optimized engines.
   - The rules support a spectrum of AI strengths while intentionally preserving room for human creativity, intuition, long-term strategic play, coalition forming, and non-myopic tactical planning to matter at all skill levels.
 
@@ -214,7 +214,7 @@ These are **release gate criteria**, not a live progress checklist. For current 
 
 - [ ] All 24 FAQ scenarios from the rules document have corresponding tests
 - [ ] All four board types (8×8, 19×19, hex8, hexagonal) fully playable end-to-end
-- [ ] All victory conditions (Ring Elimination, Territory Control, Last Player Standing) correctly implemented and surfaced via game-end explanations
+- [ ] All victory conditions (Points, or Ring Elimination in a classic game, Territory Control, Last Player Standing) correctly implemented and surfaced via game-end explanations
 - [ ] AI difficulty ladder (1–10) functional with fallback handling
 - [ ] Backend-driven games playable end-to-end via the web client
 - [ ] Sandbox mode provides rules-complete local play
@@ -275,8 +275,8 @@ Sections 6–8 collectively define what is in scope for the current v1.0 phase (
 
 **Board types (must have)**
 
-- 8×8 square board (24 rings/player with two players, otherwise 18; 64 spaces)
-- Hex8 board (24 rings/player with two players, otherwise 18; 61 spaces, 5 per side)
+- 8×8 square board (24 rings/player, 64 spaces; two players play to 48 points)
+- Hex8 board (24 rings/player, 61 spaces, 5 per side; two players play to 60 points)
 - 19×19 square board (72 rings/player, 361 spaces)
 - Hexagonal board (96 rings/player, 469 spaces, 13 per side)
 
@@ -445,8 +445,8 @@ RingRift's design is guided by these core principles:
 1. **Perfect information** – No hidden information, no random elements. All game state is visible to all players at all times.
 2. **Deterministic resolution** – Given the same inputs, the same outcomes always result. This enables reproducibility, AI training, and replay verification.
 3. **Emergent complexity** – Simple rules create complex interactions. Stack building, marker flipping, line formation, and territory disconnection interweave to produce deep strategic possibilities.
-4. **Multi-player dynamics** – Designed for 3 players (extensible to 2–4), creating natural alliance formation and leader-balancing behavior that pure 2-player games lack.
-5. **Three victory paths** – Ring elimination (tactical), territory control (strategic) and last player standing provide multiple routes to victory, rewarding different play styles.
+4. **Multi-player dynamics** – Playable with 2, 3 or 4 players. A new game is for two; three and four players bring natural alliance formation and leader-balancing behavior that pure 2-player games lack.
+5. **Three victory paths** – Points for eliminated rings (tactical), territory control (strategic) and last player standing provide multiple routes to victory, rewarding different play styles.
 6. **Incremental learning** – The 8×8 square and hex8 boards provide accessible entry points; 19×19 and full hexagonal versions offer increased depth for experienced players.
 
 ---

@@ -600,9 +600,11 @@ The shared `territoryDetection` implementation is the normative algorithm for de
 
 ### 5.2 Q23: Self-Elimination Prerequisite
 
+> In a standard game a claim must also **leave** the player a stack, so two stacks outside the region are needed (RR-CANON-R143). The text below describes what a classic or sudden death game needs.
+
 **Intent (FAQ Q23):**
 
-> A player may only collapse and score a disconnected Territory region they control if they have at least one stack or cap **outside** that region from which the mandatory self-elimination cost can be paid.
+> A player may only collapse and score a disconnected Territory region they control if they have at least one stack **outside** that region from which the mandatory self-elimination cost can be paid.
 
 We distinguish two cases for the controlling (moving) player:
 
@@ -636,22 +638,23 @@ Elimination in RingRift falls into three broad categories:
    - Occurs when a player processes a Territory region they control under positive Q23.
    - The cost is paid by removing one of the player's own stacks or caps **outside** the region.
    - Canonical behaviour (sandbox + `CaptureMutator.mutateEliminateStack`):
-     - If a **cap** is chosen, the **entire capped stack** is removed and the player is credited with `capHeight` eliminated rings.
-     - If a plain stack (no cap) is chosen, its entire height is removed and contributes that many rings.
+     - The **entire cap** (all consecutive top rings of the player's colour) of the chosen stack is removed, and the player is credited with `capHeight` eliminated rings. Rings below the cap stay on the board and decide who controls the stack then.
+     - After a recovery slide the cost is one buried ring instead (RR-CANON-R114).
 
 2. **Internal eliminations (inside the region):**
    - All stacks inside the collapsing Territory region are eliminated when the region is processed.
-   - Each eliminated stack contributes its full height (or cap height when relevant) to `eliminatedRings`.
-   - Ownership of eliminated stacks determines how scores/metrics are attributed, but for S-invariant purposes only the count of eliminated rings matters.
+   - Each eliminated stack contributes its full height to `eliminatedRings`.
+   - All of these rings are credited to the player who claims the region, whatever their colour (RR-CANON-R145).
 
-3. **Opponent eliminations (captures, lines):**
-   - Governed by capture and line rules elsewhere (see capture/line sections and tests), but they also contribute to `eliminatedRings`.
+3. **Eliminations by lines, markers and forced elimination:**
+   - A line costs one ring, landing on a marker the top ring, a forced elimination one entire cap. They also contribute to `eliminatedRings`.
+   - A **capture eliminates nothing**: the captured ring goes to the bottom of the capturing stack and stays in play.
    - Self-elimination and opponent elimination share the same underlying elimination mutator (`CaptureMutator` / Python equivalents) to maintain consistent bookkeeping.
 
 Across all categories:
 
-- The **canonical rule** is that when a stack is eliminated, the number of rings added to `eliminatedRings` equals the number of markers removed from the board for that stack (cap height or full stack height).
-- Territory processing must use the same elimination pipeline as captures/lines; no bespoke deletion logic is allowed.
+- The **canonical rule** is that when a stack is eliminated, the number of rings added to `eliminatedRings` equals the number of rings that leave the board (cap height or full stack height).
+- Territory processing must use the same elimination pipeline as lines; no bespoke deletion logic is allowed.
 
 ### 5.4 S-Invariant
 
@@ -663,7 +666,7 @@ Where:
 
 - `markers` = total count of non-empty marker cells on the board (all players).
 - `collapsedSpaces` = number of spaces that have been converted into collapsed Territory.
-- `eliminatedRings` = cumulative count of rings removed from stacks via capture, self-elimination, line processing, or Territory collapse.
+- `eliminatedRings` = cumulative count of rings eliminated by landing on a marker, self-elimination, line processing, forced elimination, recovery, or Territory collapse.
 
 **Properties:**
 
