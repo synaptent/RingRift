@@ -7,6 +7,8 @@ in the compiled core (``native/turn_search.cpp``, ``Player``).
 
 ``style`` (a search option) chooses among four searches of that list: "best_first"
 (as before), "monte_carlo", "descent" and "alpha_beta" (``Player::Style``).
+``net`` is the file of a small network that judges the most promising turns
+instead of the static value, on square8 in games with points.
 
 ``select_move`` thinks once per turn, for ``AIConfig.think_time`` ms, and plays
 the turn it chose for as long as the game follows it. Before a turn is played
@@ -155,16 +157,19 @@ class TurnRaceAI(BaseAI):
         if deadline is not None:
             seconds = min(seconds, max(0.001, deadline - time.monotonic()))
         try:
+            options = dict(self.search_options)
+            if not (encoded.points_target and state.board.type == BoardType.SQUARE8):
+                options.pop("net", None)  # it knows no other games; `thoughts` shows it stayed out
             line, found, after = core.think(encoded, seconds, _weights_for(state, self.weights),
                                             seed=self.rng.getrandbits(32), cancelled=cancel_flag(),
-                                            **self.search_options)
+                                            **options)
         finally:
             check_search_cancelled()  # as in the other players: nobody waits for the answer
         self.thoughts.append({
             "value": round(found.value, 2), "exact": bool(found.exact), "expansions": found.expansions,
             "plan_turns": found.plan_turns, "deepest": found.deepest, "root_turns": found.root_turns,
             "all_listed": bool(found.root_complete), "nodes": found.nodes, "steps": len(line),
-            "judged": found.judged, "safe": found.safe, "bytes": found.bytes,
+            "judged": found.judged, "safe": found.safe, "bytes": found.bytes, "rated": found.rated,
         })
         self.plan = self._confirm(state, line, after)
         move = self._find(state, moves, self.plan.pop(0)[1])

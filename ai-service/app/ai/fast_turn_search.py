@@ -95,7 +95,7 @@ class RtThink(ctypes.Structure):
     _fields_ = [("value", ctypes.c_float), ("exact", ctypes.c_int32), ("expansions", ctypes.c_int32),
                 ("plan_turns", ctypes.c_int32), ("deepest", ctypes.c_int32), ("root_turns", ctypes.c_int32),
                 ("root_complete", ctypes.c_int32), ("judged", ctypes.c_int32), ("safe", ctypes.c_int32),
-                ("nodes", ctypes.c_int64), ("bytes", ctypes.c_int64)]
+                ("nodes", ctypes.c_int64), ("bytes", ctypes.c_int64), ("rated", ctypes.c_int64)]
 
 
 THINK_STYLES = ("best_first", "monte_carlo", "descent", "alpha_beta")  # Order of Player::Style in the core
@@ -406,7 +406,11 @@ class Core:
         lib.rt_terms.argtypes = [state, weights]
         lib.rt_think.argtypes = [state, ctypes.c_double, ctypes.c_int, ctypes.c_uint64, weights, ctypes.c_double,
                                  ctypes.c_int64, ctypes.c_int, ctypes.c_int, ctypes.c_int, move, ctypes.c_int,
-                                 ctypes.POINTER(RtThink), state, ctypes.POINTER(ctypes.c_int)]
+                                 ctypes.POINTER(RtThink), state, ctypes.POINTER(ctypes.c_int),
+                                 ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+        lib.rt_net_load.argtypes, lib.rt_net_load.restype = [ctypes.c_char_p], ctypes.c_void_p
+        lib.rt_net_rate.argtypes = [ctypes.c_void_p, state, ctypes.c_int, weights]
+        self._nets: dict[str, int] = {}  # by path; a loaded network stays
         self._lib = lib
 
     def generate(self, state: RtState) -> list[RtMove]:
@@ -453,20 +457,39 @@ class Core:
         _need(self._lib.rt_terms(ctypes.byref(state), out) == TERMS)
         return list(out)
 
+    def net(self, path: str | Path) -> int:
+        """The small network in this file, for ``think`` and ``rate``. ValueError when the file is not one."""
+        key = str(Path(path).resolve())
+        with _net_lock:
+            if key not in self._nets:
+                handle = self._lib.rt_net_load(key.encode())
+                if not handle:
+                    raise ValueError(f"{path} is not a network of the whole-turn search")
+                self._nets[key] = handle
+            return self._nets[key]
+
+    def rate(self, path: str | Path, states: list[RtState]) -> list[float]:
+        """What the network says of positions at the start of a turn, in log-odds for the player to move."""
+        out = (ctypes.c_float * len(states))()
+        _need(self._lib.rt_net_rate(self.net(path), (RtState * len(states))(*states), len(states), out) == len(states))
+        return list(out)
+
     def think(
         self, state: RtState, seconds: float, weights, seed: int = 0, max_expansions: int = 2**31 - 1,
         explore: float = 0.1, inner_nodes: int = 3000, root_width: int = 40, width: int = 12,
-        style: str = "best_first",
+        style: str = "best_first", net: str | Path | None = None, net_root: int = 1000, net_inner: int = 24,
         cancelled: ctypes.c_int | None = None,
     ) -> tuple[list[RtMove], RtThink, RtState]:
         """A whole turn for the player to move, what the search found, and the position the turn ends in.
 
+        ``net``: the file of a network that judges the best turns of each list, for square8 games with points.
         Once another thread sets ``cancelled`` the search ends, and what it returns is of no use.
         """
         line, found, after = (RtMove * _MAX_LINE)(), RtThink(), RtState()
         n = self._lib.rt_think(ctypes.byref(state), seconds, max_expansions, seed, _Weights(*weights), explore,
                                inner_nodes, root_width, width, THINK_STYLES.index(style), line, _MAX_LINE, ctypes.byref(found), ctypes.byref(after),
-                               None if cancelled is None else ctypes.byref(cancelled))
+                               None if cancelled is None else ctypes.byref(cancelled),
+                               None if net is None else self.net(net), net_root, net_inner)
         _need(n > 0)
         return line[:n], found, after
 
@@ -475,6 +498,7 @@ _core: Core | None = None
 _why_not: str | None = None
 _tried = False
 _lock = threading.Lock()
+_net_lock = threading.Lock()
 
 
 def get_core() -> Core | None:
