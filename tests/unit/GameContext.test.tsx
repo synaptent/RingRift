@@ -2343,7 +2343,9 @@ describe('GameContext', () => {
 
       await waitFor(() => {
         expect(result.current.error).toBe('Game not found');
-        expect((mockToast as any).error).toHaveBeenCalledWith('Game not found');
+        expect((mockToast as any).error).toHaveBeenCalledWith('Game not found', {
+          id: 'game-error:Game not found',
+        });
       });
     });
   });

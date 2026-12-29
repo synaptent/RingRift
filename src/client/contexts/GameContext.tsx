@@ -60,6 +60,8 @@ export type AIFallbackStatus = 'idle' | 'sending' | 'failed';
 
 // This bounds confirmation of the host's choice, not the AI's thinking time.
 const FALLBACK_CONFIRMATION_MS = 30_000;
+// The board ignores presses while a move is on its way. A lost answer must not lock it.
+const MOVE_CONFIRMATION_MS = 10_000;
 interface LiveFallback {
   offer: AIFallbackMeta;
   timer: ReturnType<typeof setTimeout> | null;
@@ -338,6 +340,13 @@ export function GameProvider({
   const [error, setError] = useState<string | null>(null);
   const [pendingChoice, setPendingChoice] = useState<PlayerChoice | 'unavailable' | null>(null);
   const choiceUnavailable = pendingChoice === 'unavailable';
+  // The server can ask for a decision before it shows the move. Thinking time does not count.
+  const isAsked = pendingChoice !== null && !choiceUnavailable;
+  useEffect(() => {
+    if (!sentFrom || isAsked) return;
+    const timer = setTimeout(() => setSentFrom(null), MOVE_CONFIRMATION_MS);
+    return () => clearTimeout(timer);
+  }, [sentFrom, isAsked]);
   useEffect(() => {
     if (!choiceUnavailable) return;
     const id = 'incomplete-choice';
@@ -665,7 +674,8 @@ export function GameProvider({
         const unreachable = payload instanceof ServerUnreachableError;
         setError(message);
         if (!unreachable) {
-          toast.error(message);
+          // The same refusal again replaces its note instead of adding another.
+          toast.error(message, { id: `game-error:${message}` });
           setIsConnecting(false);
         }
 
