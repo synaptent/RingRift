@@ -38,7 +38,9 @@ class MovementValidator(Validator):
         if state.must_move_from_stack_key:
             if not move.from_pos:
                 return False
-            if move.from_pos.to_key() != state.must_move_from_stack_key:
+            if not BoardManager.matches_position_key(
+                move.from_pos, state.must_move_from_stack_key, state.board.type
+            ):
                 return False
 
         # 2. Turn Check

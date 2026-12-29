@@ -5,6 +5,7 @@ during movement and chain capture phases, delegating geometric validation to
 the canonical capture_chain module.
 """
 
+from app.board_manager import BoardManager
 from app.models import GamePhase, GameState, Move, MoveType
 from app.rules.capture_chain import validate_capture_segment_on_board_py
 from app.rules.interfaces import Validator
@@ -60,7 +61,7 @@ class CaptureValidator(Validator):
             ):
                 return False
             required = last.to.to_key()
-        if required and move.from_pos.to_key() != required:
+        if required and not BoardManager.matches_position_key(move.from_pos, required, state.board.type):
             return False
 
         # 4. Core Validation

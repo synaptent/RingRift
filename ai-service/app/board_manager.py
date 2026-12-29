@@ -136,6 +136,33 @@ class BoardManager:
         return next((key for key in keys if key in board.stacks), keys[0])
 
     @staticmethod
+    def get_marker_key(position: Position, board: BoardState) -> str:
+        """Return the stored key for marker mutation and incremental hashing."""
+        primary = position.to_key()
+        if primary in board.markers or board.type not in (BoardType.HEX8, BoardType.HEXAGONAL):
+            return primary
+        for alternate in _get_position_keys_for_lookup(position, board.type)[1:]:
+            if alternate in board.markers:
+                return alternate
+        return primary
+
+    @staticmethod
+    def matches_position_key(position: Position, key: str, board_type: BoardType) -> bool:
+        """A saved origin may be axial even though the action must be a cube."""
+        if position.to_key() == key:
+            return True
+        if position.z is not None and position.z != -position.x - position.y:
+            return False
+        return key in _get_position_keys_for_lookup(position, board_type)
+
+    @staticmethod
+    def move_origin(position: Position, board_type: BoardType) -> Position:
+        """Emit legal cube coordinates from a saved axial origin during enumeration."""
+        if position.z is None and board_type in (BoardType.HEX8, BoardType.HEXAGONAL):
+            return Position(x=position.x, y=position.y, z=-position.x - position.y)
+        return position
+
+    @staticmethod
     def is_valid_position(
         position: Position, board_type: BoardType, size: int
     ) -> bool:
