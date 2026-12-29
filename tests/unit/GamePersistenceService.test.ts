@@ -1517,6 +1517,7 @@ describe('atomic turn checkpoint', () => {
         findFirst: jest.fn(),
         findMany: jest.fn(),
       },
+      $queryRaw: jest.fn(),
       $transaction: jest.fn((fn) => fn(db)),
     };
     (getDatabaseClient as jest.Mock).mockReturnValue(db);
@@ -1588,6 +1589,7 @@ describe('atomic turn checkpoint', () => {
         findFirst: jest.fn(),
         findMany: jest.fn(),
       },
+      $queryRaw: jest.fn(),
       $transaction: jest.fn((run) => run(db)),
     };
     (getDatabaseClient as jest.Mock).mockReturnValue(db);
@@ -1649,6 +1651,7 @@ describe('atomic turn checkpoint', () => {
         findMany: jest.fn(),
         createMany: jest.fn().mockResolvedValue({ count: 4 }),
       },
+      $queryRaw: jest.fn(),
       $transaction: jest.fn((fn) => fn(db)),
     };
     (getDatabaseClient as jest.Mock).mockReturnValue(db);
@@ -1705,6 +1708,7 @@ describe('Durable opponent offers', () => {
         update: jest.fn(async ({ data }) => Object.assign(game, data)),
       },
       move: { findFirst: jest.fn(async () => ({ moveNumber: 4 })) },
+      $queryRaw: jest.fn(),
       $transaction: jest.fn((fn) => fn(db)),
     };
     (getDatabaseClient as jest.Mock).mockReturnValue(db);
