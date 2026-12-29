@@ -18,7 +18,11 @@ import {
   type Ref,
   type RefObject,
 } from 'react';
-import { isSidebarPlaybackBlocked, shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
+import {
+  isScrubberSeek,
+  isSidebarPlaybackBlocked,
+  shouldHandlePlaybackKey,
+} from '../utils/playbackShortcuts';
 import { schedulePlaybackStep } from '../utils/playbackTimer';
 import { Button } from './ui/Button';
 import { captureFocusReturn, isInTopDialog } from './ui/Dialog';
@@ -379,6 +383,9 @@ export function HistoryPlaybackPanel({
           onPointerDown={(event) => {
             // A drag can start just before the last tick, without a value change.
             if (event.button === 0) setIsPlaying(false);
+          }}
+          onKeyDown={(event) => {
+            if (hasSnapshots && isPlaying && isScrubberSeek(event.nativeEvent)) setIsPlaying(false);
           }}
           onChange={hasSnapshots ? handleScrubberChange : undefined}
           className="h-6 min-w-0 flex-1 cursor-pointer accent-accent disabled:cursor-not-allowed"

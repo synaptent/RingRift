@@ -82,7 +82,13 @@ jest.mock('../../../src/client/components/BoardView', () => {
       const ariaLabel = boardType === 'hexagonal' ? 'Hexagonal game board' : 'Square game board';
       return React.createElement(
         'div',
-        { 'data-testid': 'board-view', 'data-board-type': boardType, 'aria-label': ariaLabel },
+        {
+          'data-testid': 'board-view',
+          'data-board-type': boardType,
+          'aria-label': ariaLabel,
+          className: 'board-container',
+          tabIndex: 0,
+        },
         cells
       );
     }),
@@ -622,6 +628,40 @@ describe('SandboxGameHost - Replay & Autosave', () => {
       expect(screen.queryByTestId('player-panel-3')).toBeNull();
       expect(screen.getByTestId('player-panel-1')).toHaveTextContent('You');
       expect(screen.getByTestId('player-panel-2')).toHaveAttribute('aria-current', 'true');
+    });
+
+    it.each([false, true])(
+      'returns focus from the history guide with tools closed = %s',
+      (closed) => {
+        const { live, opening } = openBoard();
+        fireEvent.change(screen.getByLabelText('Move scrubber'), { target: { value: '0' } });
+        expect(lastBoardViewProps.board).toBe(opening.board);
+        const tools = screen.getByTestId('sandbox-advanced-sidebar-panels');
+        if (closed) {
+          tools.removeAttribute('open');
+          fireEvent(tools, new Event('toggle'));
+        }
+        const back = screen.getAllByText('Back to the game').find((node) => !tools.contains(node));
+        if (!back) throw new Error('No return button outside the history controls');
+        back.focus();
+        expect(back).toHaveFocus();
+        fireEvent.click(back);
+        expect(lastBoardViewProps.board).toBe(live.board);
+        expect(screen.getByTestId('board-view')).toHaveFocus();
+      }
+    );
+
+    it('leaves focus on the timeline when the guide did not have it', () => {
+      openBoard();
+      const slider = screen.getByLabelText('Move scrubber');
+      fireEvent.change(slider, { target: { value: '0' } });
+      slider.focus();
+      const tools = screen.getByTestId('sandbox-advanced-sidebar-panels');
+      const back = screen.getAllByText('Back to the game').find((node) => !tools.contains(node));
+      if (!back) throw new Error('Missing guide action');
+      fireEvent.click(back);
+      expect(slider).toHaveValue('1');
+      expect(slider).toHaveFocus();
     });
 
     it('rewinds the hand and turn with the history slider and restores both on exit', () => {

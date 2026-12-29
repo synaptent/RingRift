@@ -382,6 +382,83 @@ describe('statePersistence', () => {
     }
   );
 
+  it.each([[], [0], [0, 0, 36]].map((points) => ({ points })))(
+    'rejects multiplier totals $points that do not match the seats before saving',
+    async ({ points }) => {
+      const data = scenario();
+      const state = {
+        ...data.state,
+        rulesOptions: { scoring: 'multiplier' },
+        turnPoints: { points, ringsAtTurnStart: 0 },
+      };
+      jest.mocked(saveCustomScenario).mockClear();
+      await expect(importAndSaveScenarioFromFile(asFile({ ...data, state }))).rejects.toThrow(
+        /points/i
+      );
+      await expect(
+        importScenarioFromFile(asFile({ kind: 'ringrift_sandbox_fixture_v1', state }))
+      ).rejects.toThrow(/points/i);
+      expect(saveCustomScenario).not.toHaveBeenCalled();
+    }
+  );
+
+  it('preserves one multiplier total per seat including zero', async () => {
+    const data = scenario();
+    const turnPoints = { points: [0, 17], ringsAtTurnStart: 0 };
+    const state = { ...data.state, rulesOptions: { scoring: 'multiplier' }, turnPoints };
+    const imported = await importScenarioFromFile(asFile({ ...data, state }));
+    expect(imported.state).toMatchObject({ turnPoints });
+  });
+
+  describe('multiplier turn on import', () => {
+    function secondSeat(currentPhase: string, ringsAtTurnStart: number) {
+      const data = scenario();
+      data.state.players[0].eliminatedRings = 5;
+      data.state.players[1].eliminatedRings = 2;
+      return {
+        ...data,
+        state: {
+          ...data.state,
+          currentPlayer: 2,
+          currentPhase,
+          rulesOptions: { scoring: 'multiplier' },
+          turnPoints: { points: [10, 4], ringsAtTurnStart },
+        },
+      };
+    }
+
+    it.each([
+      ['movement', 5],
+      ['territory_processing', 3],
+      ['ring_placement', 1],
+    ] as const)('refuses a turn starting at %s with %i eliminations', async (phase, start) => {
+      const data = secondSeat(phase, start);
+      jest.mocked(saveCustomScenario).mockClear();
+      await expect(importAndSaveScenarioFromFile(asFile(data))).rejects.toThrow(/eliminat/i);
+      await expect(
+        importScenarioFromFile(asFile({ kind: 'ringrift_sandbox_fixture_v1', state: data.state }))
+      ).rejects.toThrow(/eliminat/i);
+      expect(saveCustomScenario).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['ring_placement', 2],
+      ['territory_processing', 1],
+      ['forced_elimination', 2],
+    ] as const)('keeps a valid %s turn at %i eliminations', async (phase, start) => {
+      const data = secondSeat(phase, start);
+      const loaded = await importScenarioFromFile(asFile(data));
+      expect(loaded.state).toMatchObject({ currentPlayer: 2, turnPoints: data.state.turnPoints });
+    });
+
+    it('accepts a finished game where the winner did not take the last turn', async () => {
+      const data = secondSeat('game_over', 5);
+      const state = { ...data.state, gameStatus: 'completed', winner: 2 };
+      const loaded = await importScenarioFromFile(asFile({ ...data, state }));
+      expect(loaded.state).toMatchObject({ winner: 2, turnPoints: state.turnPoints });
+    });
+  });
+
   it.each([
     ['board mismatch', { boardType: 'hex8' }],
     ['unknown board', { boardType: 'other' }],

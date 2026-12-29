@@ -7,7 +7,7 @@ import {
   saveCurrentGameState,
   exportScenarioToFile,
 } from '../sandbox/statePersistence';
-import { Dialog } from './ui/Dialog';
+import { captureFocusReturn, Dialog } from './ui/Dialog';
 import { InlineAlert } from './ui/InlineAlert';
 import { Button } from './ui/Button';
 
@@ -45,6 +45,15 @@ function SaveStateForm({
   const nameInputRef = useRef<HTMLInputElement | null>(null);
 
   const [pendingExport, setPendingExport] = useState<LoadableScenario | null>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  const retryRef = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef<ReturnType<typeof captureFocusReturn>>(null);
+
+  React.useLayoutEffect(() => {
+    const restore = returnFocus.current;
+    returnFocus.current = null;
+    if (pendingExport && retryRef.current) restore?.(retryRef.current);
+  }, [pendingExport]);
 
   if (!pendingExport && gameState && gameState.id !== position?.id) {
     setKept({ position: gameState, readOpening: getOpening });
@@ -105,6 +114,7 @@ function SaveStateForm({
         exportScenarioToFile(scenario);
       } catch {
         // Saving generated a new ID. Only retry the download of that exact snapshot.
+        if (!pendingExport) returnFocus.current = captureFocusReturn(formRef.current);
         setPendingExport(scenario);
         setError(
           'Game state saved locally. JSON export failed. Retry the export or close this dialog.'
@@ -139,7 +149,19 @@ function SaveStateForm({
       )}
 
       <form
+        ref={formRef}
         onSubmit={handleSubmit}
+        onKeyDown={(event) => {
+          // A held Enter can activate Retry export as soon as Save changes. Keep notes multiline.
+          if (
+            event.key === 'Enter' &&
+            event.repeat &&
+            !event.nativeEvent.isComposing &&
+            (event.target instanceof HTMLInputElement || event.target instanceof HTMLButtonElement)
+          ) {
+            event.preventDefault();
+          }
+        }}
         onChange={() => {
           if (fileOption === 'requested') setFileOption('available');
         }}
@@ -209,7 +231,7 @@ function SaveStateForm({
           <Button type="button" variant="secondary" onClick={onClose} disabled={saving}>
             {pendingExport ? 'Close' : 'Cancel'}
           </Button>
-          <Button type="submit" disabled={saving || !name.trim()}>
+          <Button ref={retryRef} type="submit" disabled={saving || !name.trim()}>
             {pendingExport ? 'Retry export' : saving ? 'Saving...' : 'Save'}
           </Button>
         </div>

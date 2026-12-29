@@ -5,7 +5,7 @@
  */
 
 import React, { useCallback } from 'react';
-import { preventHeldEnter } from '../../utils/playbackShortcuts';
+import { isScrubberSeek, preventHeldEnter } from '../../utils/playbackShortcuts';
 import type { PlaybackSpeed } from '../../types/replay';
 
 export interface PlaybackControlsProps {
@@ -171,6 +171,9 @@ export function PlaybackControls({
           onPointerDown={(event) => {
             // Hold the displayed move even before the thumb starts moving.
             if (event.button === 0 && canSeek && isPlaying) onTogglePlay();
+          }}
+          onKeyDown={(event) => {
+            if (canSeek && isPlaying && isScrubberSeek(event.nativeEvent)) onTogglePlay();
           }}
           onChange={handleScrubberChange}
           className="block h-8 w-full cursor-pointer accent-emerald-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 disabled:cursor-not-allowed"

@@ -1084,6 +1084,9 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       ['arrow key', 1],
       ['scrubber', 1],
       ['scrubber press', 1],
+      ['scrubber Home', 0],
+      ['scrubber ArrowLeft', 0],
+      ['scrubber ArrowRight', 1],
       ['start button', 0],
     ] as const)(
       'holds the position chosen with the %s until Play resumes',
@@ -1124,6 +1127,22 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
             case 'scrubber':
               fireEvent.change(position, { target: { value: '1' } });
               break;
+            case 'scrubber Home':
+            case 'scrubber ArrowLeft':
+            case 'scrubber ArrowRight': {
+              position.focus();
+              mockReconstructStateAtMove.mockClear();
+              const key = control.slice('scrubber '.length);
+              expect(fireEvent.keyDown(position, { key })).toBe(true);
+              expect(mockReconstructStateAtMove).not.toHaveBeenCalled();
+              // The browser only changes the range when the thumb can move.
+              if (key === 'ArrowRight') {
+                fireEvent.input(position, { target: { value: '1' } });
+                expect(mockReconstructStateAtMove).toHaveBeenCalledTimes(1);
+              }
+              expect(position).toHaveFocus();
+              break;
+            }
             case 'start button':
               fireEvent.click(screen.getByLabelText('Jump to start'));
               break;

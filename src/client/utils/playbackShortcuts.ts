@@ -6,6 +6,16 @@ export function preventHeldEnter(event: ReactKeyboardEvent<HTMLButtonElement>) {
 }
 
 const PLAYBACK_KEYS = new Set(['ArrowLeft', 'ArrowRight', ' ', 'Home', 'End', 'Escape']);
+const RANGE_KEYS = new Set([
+  'Home',
+  'End',
+  'ArrowLeft',
+  'ArrowRight',
+  'ArrowUp',
+  'ArrowDown',
+  'PageUp',
+  'PageDown',
+]);
 const CONTROL_SELECTOR = [
   'input',
   'textarea',
@@ -18,6 +28,23 @@ const CONTROL_SELECTOR = [
   '[role="textbox"]',
 ].join(', ');
 
+function isPlainKey(event: KeyboardEvent): boolean {
+  return !(
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey
+  );
+}
+
+// Pause on intent, just like a pointer press. At an endpoint the range may
+// emit no change event. Leave the actual seek to the native input.
+export function isScrubberSeek(event: KeyboardEvent): boolean {
+  return RANGE_KEYS.has(event.key) && isPlainKey(event);
+}
+
 /** A modal takes over both keyboard input and timed playback from the sidebar. */
 export function isSidebarPlaybackBlocked(): boolean {
   return document.querySelector('[aria-modal="true"], dialog[open]') !== null;
@@ -29,16 +56,7 @@ export function shouldHandlePlaybackKey(
   surface: 'sidebar' | 'review',
   scrubber?: HTMLInputElement | null
 ): boolean {
-  if (
-    !PLAYBACK_KEYS.has(event.key) ||
-    event.defaultPrevented ||
-    event.isComposing ||
-    event.altKey ||
-    event.ctrlKey ||
-    event.metaKey ||
-    event.shiftKey
-  )
-    return false;
+  if (!PLAYBACK_KEYS.has(event.key) || !isPlainKey(event)) return false;
   if (surface === 'sidebar' && isSidebarPlaybackBlocked()) return false;
 
   const target = event.target;
