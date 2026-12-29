@@ -39,6 +39,10 @@ export interface GameHistoryPanelProps {
   boardType?: BoardType | undefined;
   /** Changes when a live move or the game result changes. */
   historyRevision?: string;
+  /** An announcement may correct the last board without replacing it. */
+  roomReason?: NonNullable<GameHistoryResponse['result']>['reason'] | undefined;
+  /** The final seat, null for a winnerless result, undefined when unknown. */
+  roomWinner?: number | null | undefined;
   /** Whether the panel is initially collapsed */
   defaultCollapsed?: boolean;
   /** Optional class name for additional styling */
@@ -50,6 +54,12 @@ export interface GameHistoryPanelProps {
 // ═══════════════════════════════════════════════════════════════════════════
 // Helper Functions
 // ═══════════════════════════════════════════════════════════════════════════
+
+// The history endpoint also uses draw for older game_completed results.
+// A tiebreak winner still needs to match independently of this label.
+function endingCategory(reason: string) {
+  return reason === 'game_completed' ? 'draw' : reason;
+}
 
 // A held Enter must not start another read or toggle the replacement control.
 function preventHeldEnter(event: KeyboardEvent<HTMLButtonElement>) {
@@ -354,18 +364,26 @@ function MoveItem({ move, boardType }: MoveItemProps) {
 export function GameHistoryPanel({
   gameId,
   boardType,
-  historyRevision,
+  historyRevision: revision,
+  roomReason,
+  roomWinner,
   defaultCollapsed = false,
   className = '',
   onError,
 }: GameHistoryPanelProps) {
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const [loading, setLoading] = useState(false);
+  // A recovered replay can change seats even when the saved JSON and
+  // caller's move revision are identical. Retire its details as well.
+  const historyRevision = useMemo(
+    () => ({ revision, roomReason, roomWinner }),
+    [revision, roomReason, roomWinner]
+  );
   // A new turn or room renders before the previous request's effects are
   // cleaned up. Neither its recording nor its error belongs to that render.
   const [response, setResponse] = useState<{
     gameId: string;
-    revision: string | undefined;
+    revision: typeof historyRevision;
     history: GameHistoryResponse | null;
     error: string | null;
   } | null>(null);
@@ -467,6 +485,22 @@ export function GameHistoryPanel({
         if (!displayHistory.safeParse(data).success || data.moves.length !== data.totalMoves) {
           throw new Error('The move history is incomplete or invalid.');
         }
+        // Even a fresh request can return the previous ending after a rejoin.
+        const saved = data.result;
+        if (
+          saved &&
+          roomReason !== undefined &&
+          endingCategory(saved.reason) !== endingCategory(roomReason)
+        ) {
+          throw new Error('The recorded ending does not match this game.');
+        }
+        if (
+          roomWinner !== undefined &&
+          saved?.winner !== undefined &&
+          saved.winner !== roomWinner
+        ) {
+          throw new Error('The recorded winner does not match this game.');
+        }
         reconcileReplay(data);
         setResponse({ gameId, revision: historyRevision, history: data, error: null });
       } catch (err) {
@@ -497,7 +531,7 @@ export function GameHistoryPanel({
       replayRequest.current?.abort();
       replayRequest.current = null;
     };
-  }, [gameId, collapsed, historyRevision, reloadVersion]);
+  }, [gameId, collapsed, historyRevision, reloadVersion, roomReason, roomWinner]);
 
   // A result describes the entire game, even while viewing an earlier move.
   // Reuse the checked final board on return instead of rebuilding it on every seek.
@@ -602,6 +636,11 @@ export function GameHistoryPanel({
         throw new Error('Game details do not confirm that the game ended. Please retry.');
       }
       const { record, movesForDisplay } = adaptHistoryToGameRecord(history, details);
+      // A legacy recording can omit the winner. Only the adapter knows
+      // which seat the winning account owned after a swap.
+      if (roomWinner !== undefined && (record.winner ?? null) !== roomWinner) {
+        throw new Error('The recorded winner does not match this game.');
+      }
       setMetadataError(null);
       setReplayRecord(record);
       setReplayMoves(movesForDisplay);

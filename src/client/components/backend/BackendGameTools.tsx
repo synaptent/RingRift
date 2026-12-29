@@ -77,6 +77,8 @@ export function BackendGameTools({
           gameId={gameId}
           boardType={boardType}
           historyRevision={liveHistoryRevision(gameState, victoryState)}
+          roomReason={victoryState?.reason}
+          roomWinner={victoryState ? (victoryState.winner ?? null) : gameState.winner}
           defaultCollapsed
           onError={(error) => console.warn('Failed to load game history:', error.message)}
         />
