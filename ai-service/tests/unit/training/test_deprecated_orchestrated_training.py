@@ -104,6 +104,50 @@ def test_configures_current_managers_without_starting_training(tmp_path, monkeyp
     asyncio.run(manager.shutdown())
 
 
+def test_restart_reuses_subscribed_managers(tmp_path, monkeypatch):
+    from app.training import TrainingOrchestrator, TrainingOrchestratorConfig
+
+    wire, promotion = Mock(), Mock()
+    monkeypatch.setattr("app.training.model_registry.get_model_registry", Mock())
+    monkeypatch.setattr("app.training.rollback_manager.RollbackManager", Mock())
+    monkeypatch.setattr("app.training.rollback_manager.wire_regression_to_rollback", wire)
+    monkeypatch.setattr("app.training.promotion_controller.PromotionController", promotion)
+    monkeypatch.setattr("app.coordination.training_coordinator.get_training_coordinator", Mock())
+    monkeypatch.setattr("app.training.elo_service.get_elo_service", Mock())
+    manager = TrainingOrchestrator(
+        TrainingOrchestratorConfig(checkpoint_dir=str(tmp_path), enable_curriculum=False, use_data_coordinator=False)
+    )
+    for _ in range(2):
+        assert asyncio.run(manager.initialize())
+        assert "rollback_manager" in manager.state.managers_loaded
+        assert "promotion_controller" in manager.state.managers_loaded
+        asyncio.run(manager.shutdown())
+    wire.assert_called_once()
+    promotion.assert_called_once()
+    assert manager._rollback_manager is wire.return_value.rollback_manager
+
+
+@pytest.mark.asyncio
+async def test_long_session_reports_progress_only_for_the_owned_job():
+    from app.training import TrainingOrchestrator
+
+    manager = TrainingOrchestrator()
+    manager.state.initialized = True
+    coordinator = manager._training_coordinator = Mock()
+    coordinator.start_training.return_value = "long-job"
+    with pytest.raises(RuntimeError, match="lost"):
+        async with manager.training_context(board_type="hex8", num_players=2):
+            manager.record_epoch(7)
+            await manager.report_progress()
+            coordinator.update_progress.assert_called_once_with("long-job", epochs_completed=7)
+            coordinator.update_progress.return_value = False
+            await manager.report_progress()
+    coordinator.complete_training.assert_called_once_with("long-job", status="failed")
+    with pytest.raises(RuntimeError, match="active"):
+        await manager.report_progress()
+    assert coordinator.update_progress.call_count == 2
+
+
 def test_checkpoint_calls_use_the_recorded_progress_and_return_paths(tmp_path):
     from app.training import TrainingOrchestrator
     from app.training.checkpoint_unified import UnifiedCheckpointManager

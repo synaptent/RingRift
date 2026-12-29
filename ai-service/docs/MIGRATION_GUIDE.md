@@ -51,6 +51,9 @@ See app/training/ORCHESTRATOR_GUIDE.md for migration instructions.
 **Before (Compatibility path while migrating)**:
 
 ```python
+from time import monotonic
+
+from app.coordination.training_protocol import HEARTBEAT_INTERVAL_SECONDS
 from app.training import (
     TrainingOrchestrator,
     TrainingOrchestratorConfig,
@@ -67,8 +70,11 @@ orchestrator = TrainingOrchestrator(config)
 await orchestrator.initialize()
 
 async with orchestrator.training_context(board_type="square8", num_players=2):
-    # Training loop
+    next_report = monotonic() + HEARTBEAT_INTERVAL_SECONDS
     for step, batch in enumerate(dataloader, start=1):
+        if monotonic() >= next_report:
+            await orchestrator.report_progress()
+            next_report = monotonic() + HEARTBEAT_INTERVAL_SECONDS
         loss = train_step(batch)
         orchestrator.record_step(step)
 
@@ -81,7 +87,14 @@ await orchestrator.shutdown()
 Use the actual board and player count when entering the session. The old
 argumentless example could neither request nor release a training slot.
 If the coordinator refuses the request, the context raises before the loop
-starts. Save the model state explicitly before shutdown.
+starts. Long sessions should report progress every heartbeat interval, including
+inside unusually long steps. A lost reservation raises an error. Save the model
+state explicitly before shutdown.
+
+Initialization registers rollback and promotion listeners by default. Reuse
+the same manager across sessions. Shutdown does not unsubscribe process-wide
+listeners. For isolated runs, set `enable_rollback=False` and
+`enable_promotion=False` before the first initialization.
 
 Use that root-package compatibility import only for short-lived migrations. New
 code should move directly to `UnifiedTrainingOrchestrator`.

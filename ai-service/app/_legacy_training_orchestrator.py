@@ -136,8 +136,9 @@ class TrainingOrchestrator:
     - Data coordination
     """
 
-    # Older serialized instances have no pending-session field.
+    # Older serialized instances have no session fields.
     _session_open = False
+    _active_job_id: str | None = None
 
     def __init__(self, config: TrainingOrchestratorConfig | None = None):
         self.config = config or TrainingOrchestratorConfig()
@@ -180,29 +181,21 @@ class TrainingOrchestrator:
             logger.warning(f"[TrainingOrchestrator] Could not load checkpoint_manager: {e}")
             self.state.errors.append(f"checkpoint_manager: {e}")
 
-        # Load rollback manager and wire regression→rollback automation (December 2025)
+        # Both managers subscribe to process-wide events. Reuse them when
+        # restarting this orchestrator so a single event has one listener.
         if self.config.enable_rollback:
             try:
-                from app.training.model_registry import get_model_registry
-                from app.training.rollback_manager import (
-                    RollbackManager,
-                    wire_regression_to_rollback,
-                )
+                if self._rollback_manager is None:
+                    from app.training.model_registry import get_model_registry
+                    from app.training.rollback_manager import wire_regression_to_rollback
 
-                # Get registry and create rollback manager
-                registry = get_model_registry()
-                self._rollback_manager = RollbackManager(registry)
-
-                # Wire regression detector to auto-rollback handler
-                # This enables automatic rollback on CRITICAL regressions
-                # and pending rollbacks requiring approval for SEVERE regressions
-                wire_regression_to_rollback(
-                    registry=registry,
-                    auto_rollback_enabled=self.config.auto_rollback,
-                    require_approval_for_severe=True,
-                    subscribe_to_events=True,
-                )
-                logger.info(f"[TrainingOrchestrator] Regression→Rollback wired (auto={self.config.auto_rollback})")
+                    handler = wire_regression_to_rollback(
+                        registry=get_model_registry(),
+                        auto_rollback_enabled=self.config.auto_rollback,
+                        require_approval_for_severe=True,
+                        subscribe_to_events=True,
+                    )
+                    self._rollback_manager = handler.rollback_manager
                 managers_loaded.append("rollback_manager")
             except ImportError as e:
                 logger.warning(f"[TrainingOrchestrator] Could not load rollback_manager: {e}")
@@ -211,9 +204,10 @@ class TrainingOrchestrator:
         # Load promotion controller
         if self.config.enable_promotion:
             try:
-                from app.training.promotion_controller import PromotionController
+                if self._promotion_controller is None:
+                    from app.training.promotion_controller import PromotionController
 
-                self._promotion_controller = PromotionController()
+                    self._promotion_controller = PromotionController()
                 managers_loaded.append("promotion_controller")
             except ImportError as e:
                 logger.warning(f"[TrainingOrchestrator] Could not load promotion_controller: {e}")
@@ -305,10 +299,12 @@ class TrainingOrchestrator:
                     raise cancelled
                 if not job_id:
                     raise RuntimeError("Could not acquire a training slot")
+                self._active_job_id = job_id
                 self.state.training_active = True
                 yield self
                 status = "completed"
             finally:
+                self._active_job_id = None
                 self.state.training_active = False
                 if job_id:
                     try:
@@ -323,6 +319,20 @@ class TrainingOrchestrator:
                         logger.exception("Could not release training slot %s", job_id)
         finally:
             self._session_open = False
+
+    async def report_progress(self) -> None:
+        """Refresh the session's reservation from a long-running training loop."""
+        job_id, coordinator = self._active_job_id, self._training_coordinator
+        if not job_id or not self.state.training_active or coordinator is None:
+            raise RuntimeError("No active training session")
+        epoch = self.state.current_epoch
+        updated, cancelled = await _finish_slot_call(
+            lambda: coordinator.update_progress(job_id, epochs_completed=epoch)
+        )
+        if cancelled is not None:
+            raise cancelled
+        if not updated:
+            raise RuntimeError("Training slot lost")
 
     def should_checkpoint(self) -> bool:
         """Check if we should save a checkpoint."""
