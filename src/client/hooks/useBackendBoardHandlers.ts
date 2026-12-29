@@ -40,7 +40,7 @@ import {
   type MovementBoardView,
   type CaptureBoardAdapters,
 } from '../../shared/engine';
-import type { PartialMove } from './useGameActions';
+import type { PartialMove, SubmitMove } from './useGameActions';
 import {
   analyzeInvalidMove as analyzeInvalid,
   type InvalidMoveReason,
@@ -303,7 +303,7 @@ export interface UseBackendBoardHandlersDeps {
   /** Function to set valid targets */
   setValidTargets: (targets: Position[]) => void;
   /** Function to submit a move to the backend */
-  submitMove: (move: PartialMove) => void;
+  submitMove: SubmitMove;
   /** Function to submit an authoritative move from validMoves by id */
   submitMoveById: (moveId: string) => void;
   /** Whether the current user is a player (not spectator) */
@@ -515,6 +515,22 @@ export function useBackendBoardHandlers(
     setSelected,
     setValidTargets,
   });
+
+  const submitWithLanding = useCallback(
+    (move: PartialMove, placement: Move, from: Position, to: Position) => {
+      if (!movementOwner) return;
+      const landing = { owner: movementOwner, placement, from, to, timestamp: Date.now() };
+      // A suppressed second press must leave the first destination intact.
+      // A later refusal must forget only the shortcut that actually went out.
+      let cancelled = false;
+      submitMove(move, () => {
+        cancelled = true;
+        if (pendingMovementRef.current === landing) pendingMovementRef.current = null;
+      });
+      if (!cancelled) pendingMovementRef.current = landing;
+    },
+    [movementOwner, pendingMovementRef, submitMove]
+  );
 
   // Refs for pendingChoice and onRespondToChoice to avoid stale closure issues
   // The handleCellClick callback can capture stale values; refs always have current values
@@ -935,19 +951,12 @@ export function useBackendBoardHandlers(
             const isValidLanding = landings.some((landing) => positionsEqual(landing, pos));
 
             if (placementSkipMove && isValidLanding && movementOwner) {
-              // Store the pending movement and submit the appropriate skip move
-              pendingMovementRef.current = {
-                owner: movementOwner,
-                placement: placementSkipMove,
-                from: selected,
-                to: pos,
-                timestamp: Date.now(),
-              };
-
-              submitMove({
-                type: placementSkipMove.type,
-                to: { x: 0, y: 0 }, // skip moves don't use 'to' meaningfully
-              } as PartialMove);
+              submitWithLanding(
+                { type: placementSkipMove.type, to: { x: 0, y: 0 } } as PartialMove,
+                placementSkipMove,
+                selected,
+                pos
+              );
 
               // Keep selection for the movement phase
               return;
@@ -993,21 +1002,18 @@ export function useBackendBoardHandlers(
             const isValidLanding = validLandings.some((landing) => positionsEqual(landing, pos));
 
             if (isValidLanding && movementOwner) {
-              // Submit placement, store pending movement for after phase transition
-              pendingMovementRef.current = {
-                owner: movementOwner,
-                placement: pendingPlaceMove,
-                from: pendingRingPlacement.position,
-                to: pos,
-                timestamp: Date.now(),
-              };
               openPendingPlacement.current = null;
-              submitMove({
-                type: 'place_ring',
-                to: pendingPlaceMove.to,
-                placementCount: pendingRingPlacement.currentCount,
-                placedOnStack: pendingPlaceMove.placedOnStack,
-              } as PartialMove);
+              submitWithLanding(
+                {
+                  type: 'place_ring',
+                  to: pendingPlaceMove.to,
+                  placementCount: pendingRingPlacement.currentCount,
+                  placedOnStack: pendingPlaceMove.placedOnStack,
+                } as PartialMove,
+                pendingPlaceMove,
+                pendingRingPlacement.position,
+                pos
+              );
               setPendingRingPlacement(null);
               setSelected(undefined);
               setValidTargets([]);
@@ -1479,6 +1485,7 @@ export function useBackendBoardHandlers(
       triggerInvalidMove,
       requestRecoveryChoice,
       movementOwner,
+      submitWithLanding,
       pendingChoice,
       onRespondToChoice,
       pendingRingPlacement,

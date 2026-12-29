@@ -224,7 +224,10 @@ describe('useBackendBoardHandlers', () => {
         if (placing) act(() => view.result.current.handleCellClick(from, board));
         act(() => view.result.current.handleCellClick(to, board));
         expect(deps.submitMove).toHaveBeenCalledTimes(1);
-        expect(deps.submitMove).toHaveBeenCalledWith(expect.objectContaining({ type: requested }));
+        expect(deps.submitMove).toHaveBeenCalledWith(
+          expect.objectContaining({ type: requested }),
+          expect.any(Function)
+        );
 
         // Another tab may have won the race. The same landing can still be legal.
         const recorded =
@@ -275,7 +278,10 @@ describe('useBackendBoardHandlers', () => {
           const view = renderHook(useBackendBoardHandlers, { initialProps: deps });
           if (!skip) act(() => view.result.current.handleCellClick(from, board));
           act(() => view.result.current.handleCellClick(to, board));
-          expect(deps.submitMove).toHaveBeenCalledWith(expect.objectContaining({ type }));
+          expect(deps.submitMove).toHaveBeenCalledWith(
+            expect.objectContaining({ type }),
+            expect.any(Function)
+          );
           const landing = createMove('move_stack', 1, to, from);
           view.rerender({
             ...deps,

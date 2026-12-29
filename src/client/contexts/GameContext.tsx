@@ -114,8 +114,11 @@ interface GameContextType {
   choiceDeadline: number | null;
   respondToChoice: (choice: PlayerChoice, selectedOption: unknown) => void;
 
-  // Move submission (backend game mode)
-  submitMove: (partialMove: Omit<Move, 'id' | 'timestamp' | 'thinkTime' | 'moveNumber'>) => void;
+  // A shortcut may queue a landing. Discard it if this submission fails or is ignored.
+  submitMove: (
+    partialMove: Omit<Move, 'id' | 'timestamp' | 'thinkTime' | 'moveNumber'>,
+    cancelLanding?: () => void
+  ) => void;
   submitMoveById: (moveId: string) => void;
   /** The player's move has left, and the server has neither shown its result nor refused it. */
   isSendingMove: boolean;
@@ -324,7 +327,12 @@ export function GameProvider({
   // rooms and can receive another snapshot before React renders it.
   const activeBoard = useRef<GameState | null>(null);
   // A second press can arrive before React renders the pending move.
-  const sentBoard = useRef<GameState | null>(null);
+  const pendingSend = useRef<{ board: GameState; cancelLanding?: () => void } | null>(null);
+  const cancelMove = useCallback(() => {
+    const pending = pendingSend.current;
+    pendingSend.current = null;
+    pending?.cancelLanding?.();
+  }, []);
   // The socket connects before join_game returns. Keep the previous board
   // visible, but retire its actions even if React batches the whole reconnect.
   const liveSession = useRef<AbortController | null>(null);
@@ -433,7 +441,7 @@ export function GameProvider({
   // manual actions until the server sends the next authoritative snapshot.
   const retireLiveBoard = useCallback(() => {
     activeBoard.current = null;
-    sentBoard.current = null;
+    cancelMove();
     retireSession();
     setValidMoves(null);
     setSentFrom(null);
@@ -443,7 +451,7 @@ export function GameProvider({
     // The server reissues any surviving choice after its fresh snapshot.
     updateChoice(null);
     setDecisionPhaseTimeoutWarning(null);
-  }, [presence, retireSession, updateChoice]);
+  }, [cancelMove, presence, retireSession, updateChoice]);
   // A click and a room event can share a render. Use the same snapshot for both.
   const [rematch, setRematch] = useState<ActiveRematch | null>(null);
   const pendingRematchRequest = rematch?.offer ?? null;
@@ -541,7 +549,10 @@ export function GameProvider({
         joinedRoom.current = board.gameStatus === 'waiting' ? 'waiting' : 'started';
         startedSeats.current = board.gameStatus === 'waiting' ? undefined : board.players?.length;
         activeBoard.current = board.gameStatus === 'active' ? board : null;
-        sentBoard.current = null;
+        // Only movement can complete a placement shortcut. The board hook
+        // also checks the recorded placement and the legal destinations.
+        if (activeBoard.current && board.currentPhase === 'movement') pendingSend.current = null;
+        else cancelMove();
         if (!activeBoard.current) {
           retireSession();
         } else if (!liveSession.current) {
@@ -639,7 +650,7 @@ export function GameProvider({
           asRecord?.event === 'player_move_by_id' ||
           (asRecord?.type === 'error' && asRecord.code && !asRecord.event)
         ) {
-          sentBoard.current = null;
+          cancelMove();
           setSentFrom(null);
         }
 
@@ -904,6 +915,7 @@ export function GameProvider({
     connectionRef.current = connection;
     return connection;
   }, [
+    cancelMove,
     disconnect,
     presence,
     updateChoice,
@@ -965,7 +977,7 @@ export function GameProvider({
       cancelFallbackWait(liveFallback.current);
       liveFallback.current = null;
       activeBoard.current = null;
-      sentBoard.current = null;
+      cancelMove();
       liveSession.current?.abort();
       liveSession.current = null;
       requestedGame.current = null;
@@ -973,7 +985,7 @@ export function GameProvider({
         connectionRef.current.disconnect();
       }
     };
-  }, []);
+  }, [cancelMove]);
 
   // Show toast when a decision is auto-resolved due to timeout
   useEffect(() => {
@@ -1031,36 +1043,42 @@ export function GameProvider({
   // A send can retire the viewer synchronously. Never show the old room's
   // failure on a replacement board or retry a move on the player's behalf.
   const handleMoveSend = useCallback(
-    (send: () => boolean, automatic = false) => {
-      if (!gameState || activeBoard.current !== gameState || sentBoard.current === gameState)
+    (send: () => boolean, cancelLanding?: () => void, automatic = false) => {
+      if (
+        !gameState ||
+        activeBoard.current !== gameState ||
+        pendingSend.current?.board === gameState
+      ) {
+        cancelLanding?.();
         return;
+      }
 
-      sentBoard.current = gameState;
+      const pending = { board: gameState, cancelLanding };
+      pendingSend.current = pending;
       let sent = false;
       try {
         sent = send();
       } finally {
-        if (!sent && sentBoard.current === gameState) sentBoard.current = null;
+        if (!sent && pendingSend.current === pending) cancelMove();
       }
       if (activeBoard.current !== gameState) return;
       if (sent === false) {
         toast.error('Move not sent. Check the board after reconnecting.', { id: 'move-offline' });
-      } else if (!automatic && sentBoard.current === gameState) {
+      } else if (!automatic && pendingSend.current === pending) {
         setSentFrom(gameState);
       }
     },
-    [gameState]
+    [cancelMove, gameState]
   );
 
-  const submitMove = useCallback(
-    (partialMove: Omit<Move, 'id' | 'timestamp' | 'thinkTime' | 'moveNumber'>) => {
+  const submitMove = useCallback<GameContextType['submitMove']>(
+    (partialMove, cancelLanding) => {
       const connection = connectionRef.current;
       if (!connection || !gameId) {
         console.warn('submitMove called without active connection/game');
+        cancelLanding?.();
         return;
       }
-
-      if (!gameState || activeBoard.current !== gameState) return;
 
       // Spread all fields from partialMove (includes placementCount, placedOnStack,
       // captureTarget, recoveryOption, etc.) and override auto-generated fields
@@ -1078,7 +1096,7 @@ export function GameProvider({
       };
 
       // The page itself sends the steps that the rules pass over ('no_…').
-      handleMoveSend(() => connection.submitMove(move), move.type.startsWith('no_'));
+      handleMoveSend(() => connection.submitMove(move), cancelLanding, move.type.startsWith('no_'));
     },
     [gameId, gameState, handleMoveSend]
   );
