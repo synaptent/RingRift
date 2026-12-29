@@ -859,25 +859,24 @@ class GameEngine:
         #   must-move origin.
         # - After movement/capture originating from that stack, advance
         #   the tracked key to the new landing position.
-        if move.type == MoveType.PLACE_RING and move.to:
-            new_state.must_move_from_stack_key = move.to.to_key()
-        elif (
-            new_state.must_move_from_stack_key is not None
-            and move.from_pos is not None
-            and move.to is not None
-            and move.type
-            in (
-                MoveType.MOVE_STACK,
-                MoveType.MOVE_RING,
-                MoveType.BUILD_STACK,
-                MoveType.OVERTAKING_CAPTURE,
-                MoveType.CONTINUE_CAPTURE_SEGMENT,
-                MoveType.CHAIN_CAPTURE,
+        required = new_state.must_move_from_stack_key
+        if move.to is not None and (
+            move.type == MoveType.PLACE_RING
+            or (
+                required is not None
+                and move.from_pos is not None
+                and move.type in (
+                    MoveType.MOVE_STACK,
+                    MoveType.MOVE_RING,
+                    MoveType.BUILD_STACK,
+                    MoveType.OVERTAKING_CAPTURE,
+                    MoveType.CONTINUE_CAPTURE_SEGMENT,
+                    MoveType.CHAIN_CAPTURE,
+                )
+                and BoardManager.matches_position_key(move.from_pos, required, new_state.board.type)
             )
         ):
-            from_key = move.from_pos.to_key()
-            if from_key == new_state.must_move_from_stack_key:
-                new_state.must_move_from_stack_key = move.to.to_key()
+            new_state.must_move_from_stack_key = move.to.to_key()
 
         if is_terminal_move:
             GameEngine._apply_terminal_move(new_state, move)
@@ -2273,7 +2272,7 @@ class GameEngine:
         zobrist = ZobristHash()
         # Exclude start and end positions
         for pos in path[1:-1]:
-            pos_key = pos.to_key()
+            pos_key = BoardManager.get_marker_key(pos, board)
             marker = board.markers.get(pos_key)
             if marker is None:
                 continue
@@ -2281,7 +2280,9 @@ class GameEngine:
                 # Remove marker hash
                 if game_state.zobrist_hash is not None:
                     game_state.zobrist_hash ^= zobrist.get_marker_hash(pos_key, marker.player)
-                BoardManager.set_collapsed_space(pos, player_number, board)
+                # Keep the stored spelling of this cell for the territory and hash.
+                del board.markers[pos_key]
+                board.collapsed_spaces[pos_key] = player_number
                 # Add collapsed hash
                 if game_state.zobrist_hash is not None:
                     game_state.zobrist_hash ^= zobrist.get_collapsed_hash(pos_key)
@@ -2297,6 +2298,18 @@ class GameEngine:
                 # Add new marker hash
                 if game_state.zobrist_hash is not None:
                     game_state.zobrist_hash ^= zobrist.get_marker_hash(pos_key, new_marker.player)
+
+    @staticmethod
+    def _charge_landing_marker(game_state: GameState, position: Position, player: int) -> None:
+        """R092/R102: a marker of either color costs exactly one top ring."""
+        board = game_state.board
+        key = BoardManager.get_marker_key(position, board)
+        marker = board.markers.pop(key, None)
+        if marker is None:
+            return
+        if game_state.zobrist_hash is not None:
+            game_state.zobrist_hash ^= ZobristHash().get_marker_hash(key, marker.player)
+        GameEngine._eliminate_top_ring_at(game_state, position, player)
 
     @staticmethod
     def _eliminate_top_ring_at(game_state: GameState, position: Position, credited_player: int) -> None:
@@ -2943,7 +2956,9 @@ class GameEngine:
                     continue
 
                 # Filter by must_move_from_stack_key if set
-                if must_move_key is not None and stack.position.to_key() != must_move_key:
+                if must_move_key is not None and not BoardManager.matches_position_key(
+                    stack.position, must_move_key, board.type
+                ):
                     continue
 
                 stack_captures = enumerate_capture_moves_py(
@@ -3108,8 +3123,9 @@ class GameEngine:
                 continue
 
             # When must_move_from_stack_key is set, only that stack can capture
-            stack_key = stack.position.to_key()
-            if must_move_key and stack_key != must_move_key:
+            if must_move_key and not BoardManager.matches_position_key(
+                stack.position, must_move_key, game_state.board.type
+            ):
                 continue
 
             # Check captures from this stack position
@@ -3576,10 +3592,12 @@ class GameEngine:
                     )
                 continue
 
-            from_pos = stack.position
+            from_pos = BoardManager.move_origin(stack.position, board.type)
 
             # If we must move a specific stack, skip others
-            if must_move_key is not None and from_pos.to_key() != must_move_key:
+            if must_move_key is not None and not BoardManager.matches_position_key(
+                from_pos, must_move_key, board.type
+            ):
                 if DEBUG_ENGINE:
                     _debug(
                         f"DEBUG: Skipping stack {from_pos} because "
@@ -3609,8 +3627,7 @@ class GameEngine:
                         # exploration along this ray.
                         break
 
-                    to_key = to_pos.to_key()
-                    dest_stack = board.stacks.get(to_key)
+                    dest_stack = BoardManager.get_stack(to_pos, board)
                     # Marker presence checked implicitly via stack/empty logic
 
                     if dest_stack is None or dest_stack.stack_height == 0:
@@ -3778,9 +3795,9 @@ class GameEngine:
                 f"Cannot move stack - move.from_pos is None for move by player {move.player}"
             )
 
-        from_key = move.from_pos.to_key()
-        to_key = move.to.to_key()
         board = game_state.board
+        from_key = BoardManager.get_stack_key(move.from_pos, board)
+        to_key = move.to.to_key()
 
         source_stack = board.stacks.get(from_key)
         if not source_stack:
@@ -3800,13 +3817,14 @@ class GameEngine:
         del board.stacks[from_key]
 
         # Leave a marker at departure
-        board.markers[from_key] = MarkerInfo(
+        departure_key = move.from_pos.to_key()
+        board.markers[departure_key] = MarkerInfo(
             player=move.player,
             position=move.from_pos,
             type="regular",
         )
         if game_state.zobrist_hash is not None:
-            game_state.zobrist_hash ^= zobrist.get_marker_hash(from_key, move.player)
+            game_state.zobrist_hash ^= zobrist.get_marker_hash(departure_key, move.player)
 
         # Process markers along movement path (excluding endpoints)
         # Track collapsed space delta for territory_spaces update
@@ -3819,18 +3837,6 @@ class GameEngine:
                 if p.player_number == move.player:
                     p.territory_spaces += collapsed_delta
                     break
-
-        # Check for marker at landing
-        # Per RR-CANON-R091/R092: landing on any marker (own or opponent) removes
-        # the marker and eliminates the top ring of the moving stack's cap.
-        landing_marker = board.markers.get(to_key)
-        landed_on_marker = landing_marker is not None
-
-        if landed_on_marker:
-            # Remove marker before landing
-            if game_state.zobrist_hash is not None:
-                game_state.zobrist_hash ^= zobrist.get_marker_hash(to_key, landing_marker.player)
-            del board.markers[to_key]
 
         # Handle merge with any existing stack at destination
         dest_stack = board.stacks.get(to_key)
@@ -3876,9 +3882,7 @@ class GameEngine:
                     to_key, moving_stack.controlling_player, moving_stack.stack_height, tuple(moving_stack.rings)
                 )
 
-        # Cap-elimination when landing on any marker
-        if landed_on_marker:
-            GameEngine._eliminate_top_ring_at(game_state, move.to, move.player)
+        GameEngine._charge_landing_marker(game_state, move.to, move.player)
 
     @staticmethod
     def _apply_overtaking_capture(game_state: GameState, move: Move):
@@ -3924,8 +3928,8 @@ class GameEngine:
         target_pos = move.capture_target
         landing_pos = move.to
 
-        from_key = from_pos.to_key()
-        target_key = target_pos.to_key()
+        from_key = BoardManager.get_stack_key(from_pos, board)
+        target_key = BoardManager.get_stack_key(target_pos, board)
         landing_key = landing_pos.to_key()
 
         attacker = board.stacks.get(from_key)
@@ -3952,13 +3956,14 @@ class GameEngine:
         del board.stacks[from_key]
 
         # Leave a marker at departure
-        board.markers[from_key] = MarkerInfo(
+        departure_key = from_pos.to_key()
+        board.markers[departure_key] = MarkerInfo(
             player=move.player,
             position=from_pos,
             type="regular",
         )
         if game_state.zobrist_hash is not None:
-            game_state.zobrist_hash ^= zobrist.get_marker_hash(from_key, move.player)
+            game_state.zobrist_hash ^= zobrist.get_marker_hash(departure_key, move.player)
 
         # Process markers along from→target and target→landing
         # Track collapsed space delta for territory_spaces update (per RR-CANON-R092/R102)
@@ -4077,17 +4082,7 @@ class GameEngine:
                     landing_key, attacker.controlling_player, attacker.stack_height, tuple(attacker.rings)
                 )
 
-        # Handle landing on marker
-        # Per RR-CANON-R101/R102: landing on any marker (own or opponent) removes
-        # the marker and eliminates the top ring of the attacking stack's cap.
-        landing_marker = board.markers.get(landing_key)
-        if landing_marker is not None:
-            # Remove marker (do not collapse it)
-            if game_state.zobrist_hash is not None:
-                game_state.zobrist_hash ^= zobrist.get_marker_hash(landing_key, landing_marker.player)
-            del board.markers[landing_key]
-            # Eliminate top ring of the attacking stack's cap
-            GameEngine._eliminate_top_ring_at(game_state, landing_pos, move.player)
+        GameEngine._charge_landing_marker(game_state, landing_pos, move.player)
 
         # Update chain capture state (Python analogue of
         # updateChainCaptureStateAfterCapture)
