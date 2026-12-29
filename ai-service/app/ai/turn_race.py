@@ -25,7 +25,7 @@ import logging
 import time
 from collections.abc import Mapping
 
-from ..models import AIConfig, BoardType, GamePhase, GameState, GameStatus, Move
+from ..models import AIConfig, BoardType, GameState, GameStatus, Move
 from ..rules.multiplier_scoring import uses_multiplier_scoring
 from . import fast_turn_search as fts
 from .base import BaseAI
@@ -109,8 +109,6 @@ def _encode(state: GameState) -> fts.RtState:
 class TurnRaceAI(BaseAI):
     """Whole-turn search. ``thoughts`` holds what each search found, latest last."""
 
-    plans_mid_turn = True  # so a forced first step needs no thought; the next step can be planned then
-
     def __init__(self, player_number: int, config: AIConfig, **search_options) -> None:
         super().__init__(player_number, config)
         self.search_options = search_options
@@ -153,13 +151,17 @@ class TurnRaceAI(BaseAI):
                 return move
         if fts.get_core() is None:
             raise fts.Unsupported
-        if len(moves) == 1 and (self.plans_mid_turn or state.current_phase != GamePhase.RING_PLACEMENT):
+        if len(moves) == 1 and not self._needs_whole_turn(state, encoded):
             return moves[0]
         self.plan = self._new_plan(state, encoded)
         move = self._find(state, moves, self.plan.pop(0)[1])
         if move is None:
             raise fts.Unsupported
         return move
+
+    def _needs_whole_turn(self, state: GameState, encoded: fts.RtState) -> bool:
+        """Whether even a forced step needs a plan. Not here: the search can start at any step."""
+        return False
 
     def _new_plan(self, state: GameState, encoded: fts.RtState) -> list[tuple[tuple, tuple]]:
         """Think about this turn: its steps, each with the position before it."""

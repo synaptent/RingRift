@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import subprocess
 import time
+import zlib
 from collections.abc import Callable, Sequence
+from pathlib import Path
 
 from ..models import AIConfig, BoardType, GamePhase, GameState, GameStatus, Move
 from ..rules.multiplier_scoring import points_of
@@ -32,13 +34,16 @@ from .turn_race import DEFAULT_THINK_MS, TurnRaceAI, _encode, logger, position
 from .turn_tactics import _moves_for
 
 _SHIFT = {BoardType.SQUARE8: 0, BoardType.HEX8: 4}
+_BOTS = Path(__file__).resolve().parent / "native" / "bots"  # built by native/build_bots.py
+_BOARD = {BoardType.SQUARE8: ("s8", 48), BoardType.HEX8: ("h4", 60)}  # name in the programs, points to win
+# Numbers of the styles in styles.cpp: balanced, low risk, builder, breaker, camper, lander.
+STYLES = (0, 1, 5, 6, 12, 14)
+BOTS, BOARDS = ("tree", "styles"), frozenset(_BOARD)
 _MOST_TRIES = 5000  # positions looked at while the steps of one turn are looked up
 
 
 class BotProgramAI(TurnRaceAI):
     """``command(seed)`` is the program with its arguments, ``rules`` the rules options it plays."""
-
-    plans_mid_turn = False
 
     def __init__(
         self, player_number: int, config: AIConfig, *, command: Callable[[int], Sequence[str]], rules: dict,
@@ -47,9 +52,14 @@ class BotProgramAI(TurnRaceAI):
         super().__init__(player_number, config)
         self.command, self.rules, self.cwd, self.header = command, rules, cwd, header
 
+    def _needs_whole_turn(self, state: GameState, encoded: fts.RtState) -> bool:
+        """At the start of a turn: also in the movement phase when nothing was placed (the host plays that empty step)."""
+        return state.current_phase == GamePhase.RING_PLACEMENT or (
+            state.current_phase == GamePhase.MOVEMENT and encoded.must_move < 0)
+
     def _new_plan(self, state: GameState, encoded: fts.RtState) -> list[tuple[tuple, tuple]]:
         options = state.rules_options or {}
-        if state.current_phase != GamePhase.RING_PLACEMENT or any(options.get(k) != v for k, v in self.rules.items()):
+        if not self._needs_whole_turn(state, encoded) or any(options.get(k) != v for k, v in self.rules.items()):
             raise fts.Unsupported
         started, seed = time.monotonic(), self.rng.getrandbits(31)
         text = (self.header(seed) if self.header else "") + position_line(state) + "\n"
@@ -92,6 +102,23 @@ class BotProgramAI(TurnRaceAI):
             logger.warning("The bot program failed with code %d", program.returncode)
             raise fts.Unsupported
         return answer
+
+
+def bot_player(name: str, player_number: int, config: AIConfig, state: GameState) -> BotProgramAI:
+    """The bot ``name`` (one of ``BOTS``) for this game, at the settings it was measured with. A board it does not know: KeyError."""
+    board, target = _BOARD[state.board.type]
+    if name == "tree":
+        def command(seed: int) -> list[str]:
+            return [str(_BOTS / "_tree"), "turn", board, "2", "24", str(target), "3", "w30000,0.3,2,8,4", str(seed)]
+    elif name == "styles":  # one style for the whole game, drawn by its name
+        style = STYLES[zlib.crc32(str(state.id).encode()) % len(STYLES)]
+
+        def command(seed: int) -> list[str]:
+            return [str(_BOTS / "_style_turn"), board, str(target), str(style), "5", str(seed)]
+    else:
+        raise ValueError(f"no bot program {name!r}")
+    rules = {"scoring": "multiplier", "pointsTarget": target, "ringsPerPlayer": 24, "territoryClaim": "keep-a-stack"}
+    return BotProgramAI(player_number, config, command=command, rules=rules, cwd=str(_BOTS))
 
 
 def _cell(kind: BoardType, x: int, y: int) -> str:
@@ -143,7 +170,8 @@ class _Turn:
         self.tries = 0
 
     def plan(self) -> list[tuple[tuple, tuple]] | None:
-        return self._from(self.state, 0, [])
+        placed = self.state.current_phase != GamePhase.RING_PLACEMENT and self.steps[0] == ["skip"]
+        return self._from(self.state, int(placed), [])
 
     def _ends_here(self, state: GameState) -> bool:
         if self.winner is not None:

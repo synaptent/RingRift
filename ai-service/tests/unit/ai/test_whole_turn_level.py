@@ -8,14 +8,17 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import main
-from app.ai import fast_turn_search as fts
-from app.ai.native import build
+from app.ai import (
+    bot_program,
+    fast_turn_search as fts,
+)
+from app.ai.native import build, build_bots
 from app.ai.turn_clock import TurnClock
 from app.ai.turn_race import TurnRaceAI
 from app.ai.turn_tactics import _moves_for
 from app.config.ladder_config import get_ladder_tier_config, list_ladder_tiers
 from app.game_engine import GameEngine
-from app.models import AIType, BoardType, GamePhase, GameStatus, Move
+from app.models import AIConfig, AIType, BoardType, GamePhase, GameStatus, Move
 from app.training.initial_state import create_initial_state
 
 BOARDS = (BoardType.SQUARE8, BoardType.HEX8)
@@ -138,9 +141,11 @@ def test_games_at_the_same_position_keep_their_own_plans(service, searches):
     assert len(searches) == 2
 
 
-def with_points(state):
+def with_points(state, target=48):
+    for seat in state.players:
+        seat.rings_in_hand = 24
     state.rules_options = {"swapRuleEnabled": False, "ringsPerPlayer": 24, "scoring": "multiplier",
-                           "pointsTarget": 48, "territoryClaim": "keep-a-stack"}
+                           "pointsTarget": target, "territoryClaim": "keep-a-stack"}
     return state
 
 
@@ -183,6 +188,47 @@ def test_without_its_network_the_level_plays_as_before(service, core, network, t
     service.changes |= {"whole_turn_net": "other.bin"}
     state = with_points(start(BoardType.SQUARE8))
     assert same(service(state), own_move(service, state))
+
+
+@pytest.fixture(scope="module")
+def programs(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("bots")
+    build_bots.build_bots(folder)
+    (folder / "weights").symlink_to(build_bots.SOURCES / "weights")
+    return folder
+
+
+@pytest.mark.parametrize("bot", bot_program.BOTS)
+@pytest.mark.parametrize("board, target", [(BoardType.SQUARE8, 48), (BoardType.HEX8, 60)])
+def test_a_level_can_be_a_bot_program(service, core, monkeypatch, programs, bot, board, target):
+    monkeypatch.setattr(bot_program, "_BOTS", programs)
+    service.changes |= {"whole_turn_bot": bot, "whole_turn_ms": 30000}
+    state = with_points(start(board), target)
+    while state.current_player == 1:
+        reply = service(state)
+        assert (reply["ai_type"], reply["use_neural_net"], reply["model_id"]) == ("whole_turn", False, None)
+        state = after(state, reply)
+    (ai,) = [entry.ai for entry in main.ai_instances.values()]
+    assert isinstance(ai, bot_program.BotProgramAI) and len(ai.thoughts) == 1
+
+
+@pytest.mark.parametrize("target", [None, 36, 48])
+def test_without_its_program_or_settings_a_bot_level_plays_as_before(service, core, monkeypatch, tmp_path, target):
+    monkeypatch.setattr(bot_program, "_BOTS", tmp_path)  # nothing is built there
+    service.changes["whole_turn_bot"] = "tree"
+    state = start(BoardType.SQUARE8)
+    if target:
+        with_points(state, target)
+    assert same(service(state), own_move(service, state))
+
+
+def test_a_game_keeps_its_style_and_all_styles_are_drawn():
+    def style(name):
+        ai = bot_program.bot_player("styles", 1, AIConfig(difficulty=6), start(BoardType.HEX8, name=name))
+        return ai.command(1)[3]
+
+    assert len({style("game") for _ in range(5)}) == 1
+    assert {style(f"game {i}") for i in range(60)} == set(map(str, bot_program.STYLES))
 
 
 def own_move(service, state):

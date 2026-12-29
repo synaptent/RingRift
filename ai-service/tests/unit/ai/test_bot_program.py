@@ -54,7 +54,7 @@ def text_of(kind, move) -> str | None:
         return f"cap {at(move.from_pos)}x{at(move.capture_target)}-{at(move.to)}"
     if move.type == "recovery_slide":
         return f"slide {at(move.from_pos)}-{at(move.to)}"
-    return "skip" if move.type == "skip_placement" else None
+    return "skip" if move.type in ("skip_placement", "no_placement_action") else None
 
 
 def random_turn(state, rng):
@@ -83,6 +83,8 @@ def test_every_turn_of_random_games_is_played_as_answered(tmp_path, board, seed)
         after, text = random_turn(state, rng)
         answer.write_text(text)
         first = True
+        if [m.type for m in _moves_for(state)] == ["no_placement_action"]:  # the host plays this step itself
+            state, first = GameEngine.apply_move(state, _moves_for(state)[0]), False
         while state.game_status == GameStatus.ACTIVE and (first or state.current_phase != "ring_placement"):
             move, first = ais[me].covered_move(state), False
             assert move is not None, text

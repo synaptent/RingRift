@@ -1658,6 +1658,7 @@ async def _whole_turn_move(
 
     It thinks once a turn and keeps its plan for the later steps in the AI cache.
     """
+    from .ai.bot_program import BOARDS as WHOLE_TURN_BOARDS, bot_player
     from .ai.turn_race import TurnRaceAI
 
     state, player, level = request.game_state, request.player_number, request.difficulty
@@ -1669,8 +1670,14 @@ async def _whole_turn_move(
     key = f"{state.id}|{state.board_type.value}|{player}|{level}|whole_turn|{think_ms}"
     ai = _get_cached_ai(key) if AI_INSTANCE_CACHE_ENABLED and state.id else None
     if ai is None:
-        ai = TurnRaceAI(player, AIConfig(difficulty=level, think_time=think_ms, randomness=0.0, num_players=2),
-                        style=tier.whole_turn_style, net={state.board.type: MODELS_DIR / net} if net else None)
+        config = AIConfig(difficulty=level, think_time=think_ms, randomness=0.0, num_players=2)
+        if not tier.whole_turn_bot:
+            ai = TurnRaceAI(player, config, style=tier.whole_turn_style,
+                            net={state.board.type: MODELS_DIR / net} if net else None)
+        elif state.board.type in WHOLE_TURN_BOARDS:
+            ai = bot_player(tier.whole_turn_bot, player, config, state)
+        else:
+            return None
         if AI_INSTANCE_CACHE_ENABLED and state.id:
             _put_cached_ai(key, ai, (state.id, player))
     slot.cache_keys.add(key)
@@ -1694,7 +1701,7 @@ async def _whole_turn_move(
     judged = bool(ai.thoughts and ai.thoughts[-1].get("rated"))  # by the network, in this turn's search
     response.headers["X-RingRift-Model-Version"] = net if judged else "none"
     logger.info("AI move: type=%s, search=%s, net=%s, difficulty=%d, time=%dms, eval=%s", WHOLE_TURN,
-                tier.whole_turn_style, net if judged else None, level, seconds * 1000, evaluation)
+                tier.whole_turn_bot or tier.whole_turn_style, net if judged else None, level, seconds * 1000, evaluation)
     return MoveResponse(
         move=move, evaluation=evaluation, thinking_time_ms=int(seconds * 1000), ai_type=WHOLE_TURN,
         difficulty=level, use_neural_net=judged, model_id=net if judged else None,
