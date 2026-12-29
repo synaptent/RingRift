@@ -266,7 +266,18 @@ def _load_game_id_filter(
     return game_ids
 
 
-def import_json_to_temp_db(json_path: str) -> tuple[Path, str]:
+def _remove_json_import(directory: Path) -> None:
+    import shutil
+
+    try:
+        shutil.rmtree(directory)
+    except OSError as exc:
+        print(f"[json] Could not remove temporary import {directory}: {exc}", file=sys.stderr)
+
+
+def import_json_to_temp_db(
+    json_path: str, *, cleanup: contextlib.ExitStack | None = None
+) -> tuple[Path, str]:
     """Import a JSON scenario/fixture file into a temporary GameReplayDB.
 
     Supports three formats:
@@ -274,13 +285,26 @@ def import_json_to_temp_db(json_path: str) -> tuple[Path, str]:
       2. ringrift_sandbox_fixture_v1: { kind, boardType, state, moveHistory }
       3. GameRecord (golden games): { id, boardType, numPlayers, players, moves }
 
-    Returns (temp_db_path, game_id).
+    Returns (temp_db_path, game_id). Direct callers own a successful import
+    unless they provide an exit stack to remove it at the end of their run.
     """
-    import sqlite3
-    from datetime import datetime
-
     with open(json_path) as f:
         data = json.load(f)
+
+    with contextlib.ExitStack() as on_error:
+        directory = Path(tempfile.mkdtemp(prefix="parity_json_"))
+        on_error.callback(_remove_json_import, directory)
+        path = directory / "imported.db"
+        with contextlib.closing(sqlite3.connect(str(path))) as conn:
+            game_id = _write_json_game(conn, data, json_path)
+        if cleanup is not None:
+            cleanup.callback(_remove_json_import, directory)
+        on_error.pop_all()
+        return path, game_id
+
+
+def _write_json_game(conn: sqlite3.Connection, data: dict, json_path: str) -> str:
+    from datetime import datetime
 
     # Detect format and extract fields
     players: list = []  # For GameRecord format
@@ -315,10 +339,6 @@ def import_json_to_temp_db(json_path: str) -> tuple[Path, str]:
     else:
         raise ValueError(f"Unrecognized JSON format in {json_path}")
 
-    # Create temporary DB
-    temp_dir = tempfile.mkdtemp(prefix="parity_json_")
-    temp_db_path = Path(temp_dir) / "imported.db"
-    conn = sqlite3.connect(str(temp_db_path))
     cur = conn.cursor()
 
     # Create full schema (version 6) to match GameReplayDB and TS replay expectations
@@ -492,9 +512,7 @@ def import_json_to_temp_db(json_path: str) -> tuple[Path, str]:
         )
 
     conn.commit()
-    conn.close()
-
-    return temp_db_path, game_id
+    return game_id
 
 
 def summarize_python_state(db: GameReplayDB, game_id: str, move_index: int) -> StateSummary:
@@ -1531,6 +1549,11 @@ def trace_game(
 
 
 def main() -> None:
+    with contextlib.ExitStack() as cleanup:
+        _main(cleanup)
+
+
+def _main(cleanup: contextlib.ExitStack) -> None:
     parser = argparse.ArgumentParser(description="Check TS vs Python replay parity for all self-play GameReplayDBs.")
     parser.add_argument(
         "--db",
@@ -1734,10 +1757,8 @@ def main() -> None:
     temp_db_path: Path | None = None
     json_game_id: str | None = None
     if args.json:
-        import shutil
-
         try:
-            temp_db_path, json_game_id = import_json_to_temp_db(args.json)
+            temp_db_path, json_game_id = import_json_to_temp_db(args.json, cleanup=cleanup)
             print(f"[json] Imported {args.json} -> temp DB at {temp_db_path}, game_id={json_game_id}")
         except Exception as e:
             print(f"[json] Failed to import {args.json}: {e}")
@@ -1788,6 +1809,8 @@ def main() -> None:
     if args.trace_game:
         for db_path in db_paths:
             db = GameReplayDB(str(db_path), enforce_canonical_history=enforce_canonical_history)
+            if temp_db_path is not None:
+                cleanup.callback(db.close)
             try:
                 meta = db.get_game_metadata(args.trace_game)
             except (sqlite3.Error, KeyError, ValueError):
@@ -1834,6 +1857,8 @@ def main() -> None:
 
     for db_path in db_paths:
         db = GameReplayDB(str(db_path), enforce_canonical_history=enforce_canonical_history)
+        if temp_db_path is not None:
+            cleanup.callback(db.close)
         for game_id in db.query_replay_ids(
             selected=include_game_ids or None, limit=args.limit_games_per_db
         ):
@@ -2065,12 +2090,6 @@ def main() -> None:
             },
             source="check_ts_python_replay_parity",
         )
-
-    # Cleanup temp DB if we created one
-    if temp_db_path is not None:
-        import shutil
-
-        shutil.rmtree(temp_db_path.parent, ignore_errors=True)
 
     # Exit semantics:
     #
