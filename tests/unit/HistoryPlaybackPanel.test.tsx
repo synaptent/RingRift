@@ -352,7 +352,7 @@ describe('HistoryPlaybackPanel', () => {
     it('shows disabled state message when hasSnapshots is false', () => {
       render(<HistoryPlaybackPanel {...defaultProps} hasSnapshots={false} />);
 
-      expect(screen.getByText(/saved without its earlier moves/)).toBeInTheDocument();
+      expect(screen.getByText(/Earlier board positions are unavailable/)).toBeInTheDocument();
     });
 
     it('disables controls when hasSnapshots is false', () => {

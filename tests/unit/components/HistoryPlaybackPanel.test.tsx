@@ -1036,7 +1036,19 @@ describe('HistoryPlaybackPanel', () => {
     it('shows unavailable message when hasSnapshots is false', () => {
       render(<HistoryPlaybackPanel {...defaultProps} hasSnapshots={false} />);
 
-      expect(screen.getByText(/saved without its earlier moves/)).toBeInTheDocument();
+      expect(screen.getByText(/Earlier board positions are unavailable/)).toBeInTheDocument();
+    });
+
+    it('cannot change speed until a board can be played back', () => {
+      const { rerender } = render(<HistoryPlaybackPanel {...defaultProps} hasSnapshots={false} />);
+      const fast = screen.getByRole('button', { name: '5x' });
+      expect(fast).toBeDisabled();
+      fireEvent.click(fast);
+      expect(fast).toHaveAttribute('aria-pressed', 'false');
+      rerender(<HistoryPlaybackPanel {...defaultProps} hasSnapshots />);
+      expect(fast).toBeEnabled();
+      fireEvent.click(fast);
+      expect(fast).toHaveAttribute('aria-pressed', 'true');
     });
 
     it('disables controls when hasSnapshots is false', () => {

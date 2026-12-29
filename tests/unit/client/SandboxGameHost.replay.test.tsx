@@ -822,62 +822,82 @@ describe('SandboxGameHost - Replay & Autosave', () => {
     expect(screen.getByLabelText('Hexagonal game board')).toBeInTheDocument();
   });
 
-  it('disables move rows after a missing frame and enables them for a fresh recording', () => {
-    const live = createSandboxGameState({
-      moveHistory: [
-        { id: 'a', type: 'place_ring', player: 1, moveNumber: 1, to: { x: 0, y: 0 } },
-        {
-          id: 'b',
-          type: 'move_stack',
-          player: 1,
-          moveNumber: 2,
-          from: { x: 0, y: 0 },
-          to: { x: 1, y: 1 },
-        },
-      ] as GameState['moveHistory'],
-    });
-    const prior = createSandboxGameState({ moveHistory: live.moveHistory.slice(0, 1) });
-    const first = () => screen.getByTitle(/^Move 1:/);
-    const second = () => screen.getByTitle(/^Move 2:/);
-    const seek = jest.fn((index: number) => (index === 1 ? null : live));
-    const engine = {
-      getGameState: () => live,
-      getStateAtMoveIndex: seek,
-      getVictoryResult: () => null,
-      getGameEndExplanation: () => null,
-    };
-    mockSandboxValue = createMockSandboxContext({ isConfigured: true, sandboxEngine: engine });
-    const { rerender } = render(
-      <MemoryRouter>
-        <SandboxGameHost />
-      </MemoryRouter>
-    );
-    expect(first()).toBeEnabled();
-    fireEvent.click(first());
-    expect(seek).toHaveBeenCalledWith(1);
-    expect(lastBoardViewProps.board).toBe(live.board);
-    expect(screen.getByLabelText('Move scrubber')).toBeDisabled();
-    expect(first()).toBeDisabled();
-    expect(second()).toBeDisabled();
-    expect(second()).toHaveAttribute('aria-current', 'true');
+  it.each(['move row', 'scrubber', 'outside'] as const)(
+    'handles a missing frame with focus on the %s and restores a fresh recording',
+    (origin) => {
+      const live = createSandboxGameState({
+        moveHistory: [
+          { id: 'a', type: 'place_ring', player: 1, moveNumber: 1, to: { x: 0, y: 0 } },
+          {
+            id: 'b',
+            type: 'move_stack',
+            player: 1,
+            moveNumber: 2,
+            from: { x: 0, y: 0 },
+            to: { x: 1, y: 1 },
+          },
+        ] as GameState['moveHistory'],
+      });
+      const prior = createSandboxGameState({ moveHistory: live.moveHistory.slice(0, 1) });
+      const first = () => screen.getByTitle(/^Move 1:/);
+      const second = () => screen.getByTitle(/^Move 2:/);
+      const seek = jest.fn((index: number) => (index === 1 ? null : live));
+      const engine = {
+        getGameState: () => live,
+        getStateAtMoveIndex: seek,
+        getVictoryResult: () => null,
+        getGameEndExplanation: () => null,
+      };
+      mockSandboxValue = createMockSandboxContext({ isConfigured: true, sandboxEngine: engine });
+      const { rerender } = render(
+        <MemoryRouter>
+          <SandboxGameHost />
+        </MemoryRouter>
+      );
+      expect(first()).toBeEnabled();
+      const slider = screen.getByLabelText('Move scrubber');
+      const outside = screen
+        .getByTestId('sandbox-advanced-sidebar-panels')
+        .querySelector('summary');
+      if (origin === 'move row') {
+        first().focus();
+        fireEvent.click(first());
+      } else {
+        if (origin === 'scrubber') slider.focus();
+        else {
+          if (!outside) throw new Error('Missing panel toggle');
+          outside.focus();
+          expect(outside).toHaveFocus();
+        }
+        fireEvent.change(slider, { target: { value: '1' } });
+      }
+      expect(seek).toHaveBeenCalledWith(1);
+      expect(lastBoardViewProps.board).toBe(live.board);
+      expect(screen.getByLabelText('Move scrubber')).toBeDisabled();
+      expect(first()).toBeDisabled();
+      expect(second()).toBeDisabled();
+      expect(second()).toHaveAttribute('aria-current', 'true');
+      if (origin === 'outside') expect(outside).toHaveFocus();
+      else expect(screen.getByText(/Earlier board positions are unavailable/)).toHaveFocus();
 
-    mockSandboxValue = createMockSandboxContext({
-      isConfigured: true,
-      sandboxEngine: {
-        ...engine,
-        getStateAtMoveIndex: (index: number) => (index === 1 ? prior : live),
-      },
-    });
-    rerender(
-      <MemoryRouter>
-        <SandboxGameHost />
-      </MemoryRouter>
-    );
-    expect(first()).toBeEnabled();
-    fireEvent.click(first());
-    expect(screen.getByLabelText('Move scrubber')).toHaveValue('1');
-    expect(lastBoardViewProps.board).toBe(prior.board);
-  });
+      mockSandboxValue = createMockSandboxContext({
+        isConfigured: true,
+        sandboxEngine: {
+          ...engine,
+          getStateAtMoveIndex: (index: number) => (index === 1 ? prior : live),
+        },
+      });
+      rerender(
+        <MemoryRouter>
+          <SandboxGameHost />
+        </MemoryRouter>
+      );
+      expect(first()).toBeEnabled();
+      fireEvent.click(first());
+      expect(screen.getByLabelText('Move scrubber')).toHaveValue('1');
+      expect(lastBoardViewProps.board).toBe(prior.board);
+    }
+  );
 
   it.each([1, 2])('holds move %i when chosen from the list during playback', (move) => {
     jest.useFakeTimers();
