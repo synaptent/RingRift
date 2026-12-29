@@ -28,6 +28,7 @@ from app.rules.global_actions import has_phase_local_interactive_move
 from app.rules.history_contract import phase_move_contract
 from app.rules.history_validation import validate_canonical_history_for_game
 from app.rules.legacy.phase_auto_advance import auto_advance_phase
+from app.rules.legacy.replay_compatibility import replay_with_legacy_fallback
 from app.rules.legacy.replay_phase_injection import auto_inject_before_move
 from app.rules.legacy.state_normalization import normalize_legacy_state
 from app.rules.move_validation import validate_move_json
@@ -132,6 +133,16 @@ def test_canonical_game_serialization_sqlite_replay_and_validation_e2e(
         assert report.is_canonical, f"Expected canonical history, got issues: {report.issues}"
         assert report.game_id == game_id
         assert report.issues == []
+
+        # The batch reader returns a moveType column and a nested move payload.
+        # Losing those payloads used to report success with the starting board.
+        rows = reopened.get_move_records(game_id)
+        result = replay_with_legacy_fallback({"initial_state": initial, "moves": rows}, strict=True)
+        assert result.final_state is not None
+        assert result.final_state.board == states[-1].board
+        assert result.final_state.current_phase == states[-1].current_phase
+        assert result.final_state.current_player == states[-1].current_player
+        assert [m.move_number for m in result.final_state.move_history] == [m.move_number for m in moves]
     finally:
         reopened.close()
 

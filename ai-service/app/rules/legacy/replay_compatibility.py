@@ -20,14 +20,18 @@ Design Goals:
 
 from __future__ import annotations
 
+import copy
 import logging
-from dataclasses import dataclass
-from typing import TYPE_CHECKING
+import threading
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import TYPE_CHECKING, SupportsInt
 
 ReplayRecord = dict[str, object]
 
 if TYPE_CHECKING:
-    from app.models import GameState
+    from app.models import GameState, Move
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +57,19 @@ class ReplayResult:
     warnings: list[str] | None = None
 
 
+def _move_type_names(record: ReplayRecord) -> list[str]:
+    """Read flat move fields and the nested payload from get_move_records."""
+    names = []
+    for source in (record, record.get("move")):
+        if isinstance(source, dict):
+            for key in ("move_type", "type", "moveType"):
+                value = source.get(key)
+                if value is not None and value != "":
+                    # MoveType is a str enum. str(value) includes its class name.
+                    names.append(value if isinstance(value, str) else str(value))
+    return names
+
+
 def requires_legacy_replay(
     game_record: ReplayRecord,
     schema_version: int | None = None,
@@ -75,16 +92,15 @@ def requires_legacy_replay(
     """
     # Old schema versions
     if schema_version is not None and schema_version in LEGACY_SCHEMA_VERSIONS:
-        logger.debug(
-            f"LEGACY_REPLAY: Game from schema v{schema_version} requires legacy handling"
-        )
+        logger.debug(f"LEGACY_REPLAY: Game from schema v{schema_version} requires legacy handling")
         return True
 
     # Hexagonal games from before geometry change
     if board_type in ("hexagonal", "hex8"):
         # Check for old geometry markers
-        board_data = game_record.get("initial_state", {}).get("board", {})
-        if board_data:
+        initial = game_record.get("initial_state")
+        board_data = initial.get("board") if isinstance(initial, dict) else None
+        if isinstance(board_data, dict):
             # Old hex geometry had different cell counts
             # radius 10 = 331 cells, radius 12 = 469 cells
             positions = board_data.get("positions") or board_data.get("cells") or {}
@@ -94,17 +110,15 @@ def requires_legacy_replay(
 
     # Check for legacy move types in move history
     moves = game_record.get("moves", [])
-    if moves:
+    if isinstance(moves, (list, tuple)) and moves:
         from app.rules.legacy.move_type_aliases import is_legacy_move_type
 
         for move in moves[:10]:  # Check first 10 moves
             if isinstance(move, dict):
-                move_type = move.get("move_type") or move.get("type") or ""
-                if is_legacy_move_type(str(move_type)):
-                    logger.debug(
-                        f"LEGACY_REPLAY: Detected legacy move type '{move_type}'"
-                    )
-                    return True
+                for name in _move_type_names(move):
+                    if is_legacy_move_type(name):
+                        logger.debug("LEGACY_REPLAY: Detected legacy move type '%s'", name)
+                        return True
 
     return False
 
@@ -118,6 +132,7 @@ def replay_with_legacy_fallback(
 
     This function first attempts to replay using canonical rules. If that fails,
     it normalizes the game record and retries with legacy-compatible settings.
+    Any unreadable move fails the whole replay.
 
     Args:
         game_record: Game record dictionary from replay database
@@ -154,34 +169,18 @@ def replay_with_legacy_fallback(
             f"{type(canonical_error).__name__}: {canonical_error}"
         )
 
-    # Normalize legacy state
+    # Normalize a private starting state. Decode moves as we apply them:
+    # a normalization pass over an iterator would exhaust the history.
     try:
         from app.rules.legacy.state_normalization import normalize_legacy_state
 
-        # Deep copy to avoid modifying original
-        import copy
-
-        normalized_record = copy.deepcopy(game_record)
-
-        # Normalize initial state (only when represented as a mutable dict)
-        if isinstance(normalized_record.get("initial_state"), dict):
-            normalize_legacy_state(normalized_record["initial_state"])
-
-        # Normalize moves
-        moves = normalized_record.get("moves", [])
-        for move in moves:
-            if isinstance(move, dict):
-                normalize_legacy_state(move)
-
+        normalized_record = game_record.copy()
+        if "initial_state" in game_record:
+            initial = copy.deepcopy(game_record["initial_state"])
+            if isinstance(initial, dict):
+                normalize_legacy_state(initial)
+            normalized_record["initial_state"] = initial
         warnings.append("Applied legacy state normalization")
-
-    except Exception as norm_error:
-        warnings.append(f"State normalization failed: {norm_error}")
-        logger.warning(f"LEGACY_FALLBACK: State normalization failed: {norm_error}")
-        normalized_record = game_record
-
-    # Try replay with legacy-compatible settings
-    try:
         final_state = _replay_with_legacy_engine(normalized_record)
 
         logger.warning(
@@ -213,8 +212,7 @@ def replay_with_legacy_fallback(
 
         if strict:
             raise ValueError(
-                f"Game replay failed with both canonical and legacy handlers: "
-                f"{warnings}"
+                f"Game replay failed with both canonical and legacy handlers: {warnings}"
             ) from legacy_error
 
         return ReplayResult(
@@ -230,37 +228,44 @@ def _coerce_legacy_move(
     move_data: dict[str, object],
     index: int,
     default_player: int,
-):
+) -> Move:
     """Normalize a legacy or canonical move dict into a validated Move."""
-    import contextlib
-
     from app.models import Move, MoveType
     from app.rules.legacy.move_type_aliases import convert_legacy_move_type
+    from app.rules.legacy.state_normalization import normalize_legacy_state
 
-    move_type_str = str(move_data.get("move_type") or move_data.get("type") or "")
-    with contextlib.suppress(ValueError, KeyError):
-        move_type_str = convert_legacy_move_type(move_type_str, warn=False)
-
+    names = {convert_legacy_move_type(name, warn=False) for name in _move_type_names(move_data)}
+    if not names:
+        raise ValueError(f"Missing move type at index {index}")
+    if len(names) != 1:
+        raise ValueError(f"Conflicting move types at index {index}")
+    name = names.pop()
     try:
-        move_type = MoveType(move_type_str.lower())
-    except ValueError:
-        logger.warning(f"Unknown move type '{move_type_str}' at index {index}")
-        return None
+        move_type = MoveType(name)
+    except ValueError as exc:
+        raise ValueError(f"Unknown move type {name!r} at index {index}") from exc
 
-    payload: dict[str, object] = dict(move_data)
+    # The database row's moveNumber is a storage offset. Preserve the actual
+    # move's own fields, including its moveNumber, instead of overlaying the row.
+    if "move" in move_data:
+        inner = move_data["move"]
+        if not isinstance(inner, dict):
+            raise ValueError(f"Invalid move payload at index {index}")
+        if "player" in move_data and "player" in inner and str(move_data["player"]) != str(inner["player"]):
+            raise ValueError(f"Conflicting move players at index {index}")
+        move_data = {"player": move_data.get("player", default_player), **inner}
+
+    payload = copy.deepcopy(move_data)
+    normalize_legacy_state(payload)
     payload["id"] = str(move_data.get("id") or f"legacy-{index + 1}")
     payload["type"] = move_type
-    payload["player"] = int(move_data.get("player", default_player))
+    payload.setdefault("player", default_player)
 
     if "from_pos" not in payload and "from" not in payload and "from_position" in move_data:
         payload["from_pos"] = move_data["from_position"]
     if "to" not in payload and "to_position" in move_data:
         payload["to"] = move_data["to_position"]
-    if (
-        "capture_target" not in payload
-        and "captureTarget" not in payload
-        and "target_position" in move_data
-    ):
+    if "capture_target" not in payload and "captureTarget" not in payload and "target_position" in move_data:
         payload["capture_target"] = move_data["target_position"]
     if "move_number" not in payload and "moveNumber" not in payload:
         payload["move_number"] = index + 1
@@ -286,12 +291,15 @@ def _replay_with_legacy_engine(game_record: ReplayRecord) -> GameState:
         Exception: If replay fails
     """
     from app.game_engine import GameEngine
-    from app.models import BoardType, GameState
+    from app.models import BoardType, GameState, Move
     from app.training.initial_state import create_initial_state
 
     # Extract game configuration
     raw_board_type = game_record.get("board_type", "square8")
-    num_players = int(game_record.get("num_players", 2))
+    raw_count = game_record.get("num_players", 2)
+    if not isinstance(raw_count, (SupportsInt, str, bytes, bytearray)):
+        raise ValueError("Invalid player count")
+    num_players = int(raw_count)
 
     # Convert board type string/enum to BoardType
     if isinstance(raw_board_type, BoardType):
@@ -316,15 +324,16 @@ def _replay_with_legacy_engine(game_record: ReplayRecord) -> GameState:
 
     # Apply moves
     moves = game_record.get("moves", [])
+    if not isinstance(moves, Iterable) or isinstance(moves, (str, bytes, bytearray, Mapping)):
+        raise ValueError("Expected a sequence of moves")
     for i, move_data in enumerate(moves):
         if isinstance(move_data, dict):
             move = _coerce_legacy_move(move_data, i, state.current_player)
-            if move is None:
-                continue
-            state = GameEngine.apply_move(state, move, trace_mode=True)
+        elif isinstance(move_data, Move):
+            move = move_data
         else:
-            # Already a Move object
-            state = GameEngine.apply_move(state, move_data, trace_mode=True)
+            raise ValueError(f"Invalid move at index {i}")
+        state = GameEngine.apply_move(state, move, trace_mode=True)
 
     return state
 
@@ -332,11 +341,6 @@ def _replay_with_legacy_engine(game_record: ReplayRecord) -> GameState:
 # =============================================================================
 # Legacy Replay Metrics Tracking
 # =============================================================================
-
-# Thread-safe counters for replay metrics
-import threading
-from dataclasses import dataclass, field
-from datetime import datetime
 
 
 @dataclass
@@ -382,9 +386,7 @@ class LegacyReplayMetrics:
                 "canonical_replays_total": self.canonical_replays,
                 "fallback_replays": self.fallback_replays,
                 "failed_replays": self.failed_replays,
-                "legacy_fallback_rate": (
-                    self.legacy_replays / total if total > 0 else 0.0
-                ),
+                "legacy_fallback_rate": (self.legacy_replays / total if total > 0 else 0.0),
                 "legacy_by_reason": dict(self.legacy_by_reason),
                 "last_reset": self.last_reset,
                 "total_replays": total,
