@@ -1189,6 +1189,50 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       expect(server.gameRooms.has(gameId)).toBe(false);
     });
 
+    it.each(['departure', 'subscription', 'cleanup'])(
+      'keeps the deciding retry subscribed after cancellation during %s',
+      async (phase) => {
+        socket.userId = userId;
+        const other = 'earlier-room';
+        mockGetSession.mockImplementation((id: string) =>
+          id === gameId ? mockSession : undefined
+        );
+        const lock = jest.spyOn(server.sessionManager, 'withGameLock');
+        let unblock!: () => void;
+        const held = new Promise<void>((resolve) => {
+          unblock = resolve;
+        });
+        socket.join.mockImplementation(async (id: string) => {
+          socket.rooms.add(id);
+          if (phase === 'subscription') await held;
+        });
+        socket.leave.mockImplementation(async (id: string) => {
+          if (id === other || phase === 'cleanup') await held;
+          socket.rooms.delete(id);
+        });
+        let leaving;
+        if (phase === 'departure') {
+          socket.gameId = other;
+          socket.rooms.add(other);
+          server.gameRooms.set(other, new Set([socket.id]));
+          leaving = wsServer['leaveGame'](socket, other);
+        }
+        const first = join();
+        if (phase === 'departure') await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(socket.rooms.has(gameId)).toBe(true);
+        await wsServer['handleLeaveGame'](socket, gameId);
+        const retry = join();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        unblock();
+        await Promise.all([leaving, first, retry]);
+        expect(handler.resumeChoice).toHaveBeenCalledTimes(1);
+        expect(lock).not.toHaveBeenCalled();
+        expect(socket.gameId).toBe(gameId);
+        expect(server.gameRooms.get(gameId)).toEqual(new Set([socket.id]));
+        expect(socket.rooms).toEqual(new Set([gameId]));
+      }
+    );
+
     it.each(['active', 'unseated', 'departing'])(
       'rechecks a returning %s observer when an earlier room registers during preview',
       async (mode) => {

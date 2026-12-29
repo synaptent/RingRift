@@ -6,6 +6,7 @@ import {
   rematchPayload,
   socketPlayer,
 } from './roomEvents';
+import { subscribeToRoom } from './roomSubscription';
 import { personalLobbyRoom, notifyPersonalLobbies } from './personalLobby';
 import { Server as SocketIOServer } from 'socket.io';
 import { Server as HTTPServer } from 'http';
@@ -74,6 +75,7 @@ export interface AuthenticatedSocket extends Socket<ClientToServerEvents, Server
   gameId?: string;
   joiningGames?: Map<string, symbol>;
   leavingGame?: Promise<void>;
+  provisionalRooms?: Map<string, Promise<void>>;
 }
 
 const seatSelection = {
@@ -1288,8 +1290,8 @@ export class WebSocketServer {
       return { latest, live };
     };
 
-    const alreadyJoined = this.gameRooms.get(gameId)?.has(socket.id) || socket.rooms?.has(gameId);
-    if (!alreadyJoined) await socket.join(gameId);
+    const tracked = () => !!this.gameRooms.get(gameId)?.has(socket.id);
+    const finish = tracked() ? undefined : await subscribeToRoom(socket, gameId, isCurrent);
     let preview;
     try {
       // An earlier room may have registered while the adapter subscribed.
@@ -1305,7 +1307,8 @@ export class WebSocketServer {
       if (!preview) return false;
       this.trackGameRoom(socket, gameId);
     } finally {
-      if (!alreadyJoined && !this.gameRooms.get(gameId)?.has(socket.id)) await socket.leave(gameId);
+      const cleanup = finish?.(tracked());
+      if (cleanup) await cleanup;
     }
     const { latest, live } = preview;
     this.userSockets.set(userId, socket.id);
@@ -1505,7 +1508,7 @@ export class WebSocketServer {
 
       // A failed restore or room subscribe must leave the grace period intact.
       if (socket.connected === false || cancelled()) return;
-      if (!resumed) await socket.join(gameId);
+      const finish = resumed ? undefined : await subscribeToRoom(socket, gameId, current);
       try {
         // Joins authorized concurrently must share the same departure result.
         while (!cancelled() && socket.gameId && socket.gameId !== gameId) {
@@ -1516,8 +1519,8 @@ export class WebSocketServer {
         if (cancelled()) return;
         this.trackGameRoom(socket, gameId);
       } finally {
-        // Undo a provisional subscription, never one claimed by a newer join.
-        if (!this.gameRooms.get(gameId)?.has(socket.id)) await socket.leave(gameId);
+        const cleanup = finish?.(!!this.gameRooms.get(gameId)?.has(socket.id));
+        if (cleanup) await cleanup;
       }
 
       // Check if this is a reconnection - clear any pending disconnect timeout
