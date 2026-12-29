@@ -56,7 +56,8 @@ function open(boardType: 'square8' | 'hex8') {
     player = 1,
     id = 'pass',
     moveHistory: Move[] = [],
-    currentPhase = game.currentPhase
+    currentPhase = game.currentPhase,
+    moves?: Move[]
   ) =>
     act(() => {
       const pass = { id, type: 'no_line_action', player, to: { x: 0, y: 0 } } as Move;
@@ -71,7 +72,7 @@ function open(boardType: 'square8' | 'hex8') {
             moveHistory,
             board: serializeBoardState(game.board),
           },
-          validMoves: [pass],
+          validMoves: moves ?? [pass],
         },
         timestamp: new Date(0).toISOString(),
       });
@@ -302,4 +303,47 @@ describe.each(['square8', 'hex8'] as const)('%s automatic pass', (boardType) => 
     expect(sent).toHaveBeenCalledTimes(1);
     expect(retry()).toBeNull();
   });
+});
+
+describe('optional passes during an online decision', () => {
+  it.each([
+    ['capture', 'capture', 'skip_capture', 'overtaking_capture'],
+    ['recovery', 'movement', 'skip_recovery', 'recovery_slide'],
+    ['territory', 'territory_processing', 'skip_territory_processing', 'choose_territory_option'],
+  ] as const)(
+    'retires the %s button as soon as a server prompt arrives',
+    (step, phase, skip, action) => {
+      const { sent, publish, socket, ask } = open('square8');
+      const button = () => screen.queryByTestId('backend-skip-' + step + '-button');
+      const moves = [
+        { id: 'leave', type: skip, player: 1, to: { x: 0, y: 0 } },
+        {
+          id: 'play',
+          type: action,
+          player: 1,
+          from: { x: 2, y: 2 },
+          to: { x: 2, y: 5 },
+          captureTarget: { x: 2, y: 3 },
+        },
+      ] as Move[];
+      publish(1, 'optional', [], phase, moves);
+      const prior = button();
+      if (!prior) throw new Error('Missing ' + step + ' button');
+      expect(prior).toBeEnabled();
+      act(() => {
+        ask();
+        fireEvent.click(prior);
+      });
+      expect(sent).not.toHaveBeenCalled();
+      expect(button()).toBeNull();
+      act(() => {
+        socket.emit('player_choice_canceled', 'lines');
+      });
+      const restored = button();
+      if (!restored) throw new Error('Missing ' + step + ' after cancellation');
+      fireEvent.click(restored);
+      expect(sent).toHaveBeenCalledTimes(1);
+      expect(sent.mock.calls[0][0].move.moveType).toBe(skip);
+    }
+  );
 });

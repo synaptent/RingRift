@@ -1073,7 +1073,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       : undefined;
   const optionalStep: OptionalStep | null = territorySkip
     ? 'territory'
-    : !isPlayer || !isMyTurn
+    : pendingChoice || choiceUnavailable || !isPlayer || !isMyTurn
       ? null
       : canSkipCapture
         ? 'capture'

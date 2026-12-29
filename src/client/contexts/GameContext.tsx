@@ -1063,12 +1063,14 @@ export function GameProvider({
   // failure on a replacement board or retry a move on the player's behalf.
   const handleMoveSend = useCallback(
     (send: () => boolean, onDiscard?: MoveDiscard, passKey: string | null = null) => {
-      // A prompt can arrive in the same render batch as the automatic timer.
+      // A prompt can arrive in the same render batch as a pass or a press.
+      // Only a response to that choice may proceed until it clears.
       if (
         !gameState ||
         activeBoard.current !== gameState ||
         pendingSend.current ||
-        (passKey && (liveChoice.current || liveFallback.current))
+        liveChoice.current ||
+        (passKey && liveFallback.current)
       ) {
         onDiscard?.('superseded');
         return;
