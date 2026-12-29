@@ -155,6 +155,7 @@ function setUp(options: { ai?: number; rated?: boolean } = {}) {
         return { count: data.length };
       },
     },
+    $queryRaw: async () => [],
   };
   (getDatabaseClient as jest.Mock).mockReturnValue({
     ...tx,

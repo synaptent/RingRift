@@ -65,6 +65,7 @@ async function save(
         return { count: data.length };
       },
     },
+    $queryRaw: async () => [],
   };
   (getDatabaseClient as jest.Mock).mockReturnValue({
     ...tx,

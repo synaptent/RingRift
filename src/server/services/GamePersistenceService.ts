@@ -1,4 +1,4 @@
-import { serializableWrite } from '../database/serializableWrite';
+import { gameWrite } from '../database/serializableWrite';
 import {
   Prisma,
   Game as PrismaGame,
@@ -239,7 +239,7 @@ export class GamePersistenceService {
       clock.timeRemaining > actor.timeRemaining
     )
       throw new Error('Invalid clock at shutdown');
-    await serializableWrite(prisma, async (tx) => {
+    await gameWrite(prisma, gameId, async (tx) => {
       const game = await tx.game.findUniqueOrThrow({
         where: { id: gameId },
         select: {
@@ -297,7 +297,7 @@ export class GamePersistenceService {
     const prisma = getDatabaseClient();
     if (!prisma) throw new Error('Database not available');
     const { checkpoint, playerId, offer } = pending;
-    await serializableWrite(prisma, async (tx) => {
+    await gameWrite(prisma, gameId, async (tx) => {
       const game = await tx.game.findUniqueOrThrow({
         where: { id: gameId },
         select: {
@@ -367,7 +367,7 @@ export class GamePersistenceService {
   ): Promise<void> {
     const prisma = getDatabaseClient();
     if (!prisma) throw new Error('Database not available');
-    await serializableWrite(prisma, async (tx) => {
+    await gameWrite(prisma, gameId, async (tx) => {
       const game = await tx.game.findUniqueOrThrow({
         where: { id: gameId },
         select: { status: true, gameState: true },
@@ -481,7 +481,7 @@ export class GamePersistenceService {
     const winnerId =
       state.players.find((p) => p.type === 'human' && p.playerNumber === result?.winner)?.id ??
       null;
-    const committed = await serializableWrite(prisma, async (tx) => {
+    const committed = await gameWrite(prisma, gameId, async (tx) => {
       const existing = await tx.game.findUniqueOrThrow({
         where: { id: gameId },
         select: {

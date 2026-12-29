@@ -180,6 +180,7 @@ function setUp(options: { seats: number; ai?: number; rated?: boolean; oldRules?
         return { count: data.length };
       },
     },
+    $queryRaw: async () => [],
   };
   (getDatabaseClient as jest.Mock).mockReturnValue({
     ...tx,

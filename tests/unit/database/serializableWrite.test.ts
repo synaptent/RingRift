@@ -4,12 +4,13 @@
  * Pins the retry policy: up to eight attempts, only on a confirmed
  * serialization conflict (Prisma P2034 or a DriverAdapterError whose cause
  * kind is TransactionWriteConflict). Everything else is rethrown at once.
- * The waits are mocked, and their sizes are checked.
+ * The waits are mocked, and their sizes are checked. What the row lock of
+ * gameWrite does in PostgreSQL is tested in tests/e2e/game-saves.e2e.spec.ts.
  */
 
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { setTimeout as delay } from 'node:timers/promises';
-import { serializableWrite } from '../../../src/server/database/serializableWrite';
+import { gameWrite, serializableWrite } from '../../../src/server/database/serializableWrite';
 
 jest.mock('node:timers/promises', () => ({ setTimeout: jest.fn(async () => undefined) }));
 
@@ -161,5 +162,46 @@ describe('serializableWrite', () => {
         timeout: 30_000,
       });
     }
+  });
+});
+
+describe('gameWrite', () => {
+  it('locks the game before the callback runs, at Read Committed', async () => {
+    const calls: string[] = [];
+    const tx = {
+      $queryRaw: jest.fn(async (sql: TemplateStringsArray, id: string) => {
+        calls.push(`${sql.join('?')} ${id}`);
+      }),
+    };
+    const { db, $transaction } = makeDb();
+    $transaction.mockImplementation((run) => run(tx));
+
+    const saved = gameWrite(db, 'g1', async (given) => {
+      expect(given).toBe(tx);
+      calls.push('write');
+      return 'saved';
+    });
+
+    await expect(saved).resolves.toBe('saved');
+    expect(calls).toEqual(['SELECT "id" FROM "games" WHERE "id" = ? FOR UPDATE g1', 'write']);
+    expect($transaction).toHaveBeenCalledTimes(1);
+    expect($transaction.mock.calls[0][1]).toEqual({
+      isolationLevel: 'ReadCommitted',
+      timeout: 30_000,
+      maxWait: 15_000,
+    });
+  });
+
+  it('locks again and re-runs the callback after a deadlock, and rethrows anything else', async () => {
+    const tx = { $queryRaw: jest.fn(async () => []) };
+    const { db, $transaction } = makeDb();
+    $transaction.mockImplementation((run) => run(tx));
+    const stale = new Error('Stale turn');
+    const write = jest.fn().mockRejectedValueOnce(conflict()).mockRejectedValueOnce(stale);
+
+    await expect(gameWrite(db, 'g1', write)).rejects.toBe(stale);
+
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
   });
 });
