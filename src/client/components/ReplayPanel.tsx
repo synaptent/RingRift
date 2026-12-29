@@ -17,7 +17,12 @@ import {
   shouldHandlePlaybackKey,
 } from '../utils/playbackShortcuts';
 import { schedulePlaybackStep } from '../utils/playbackTimer';
-import type { GameState, Move, BoardType } from '../../shared/types/game';
+import {
+  positionToString,
+  type GameState,
+  type Move,
+  type BoardType,
+} from '../../shared/types/game';
 import type { MoveAnimationData } from './BoardView';
 import { MoveHistory } from './MoveHistory';
 import { positionlessMoveLabel } from '../utils/moveTypeLabels';
@@ -37,7 +42,10 @@ import {
 } from '../services/api';
 import { adaptHistoryToGameRecord } from '../services/ReplayService';
 import { reviewClock } from '../services/gameReview';
-import { reconstructStateAtMove } from '../../shared/engine/replayHelpers';
+import {
+  reconstructStateAtMove,
+  reconstructStateAtMoveWithOptions,
+} from '../../shared/engine/replayHelpers';
 import type { GameRecord } from '../../shared/types/gameRecord';
 import type {
   ReplayGameQueryParams,
@@ -313,6 +321,35 @@ function buildReplayMoveRecords(
   return result;
 }
 
+interface ReplayFrame {
+  state: GameState;
+  rings?: readonly number[];
+}
+
+// A capture adds a bottom ring and landing on a marker can remove the top
+// one. Read the moving stack before the last action in the same strict pass.
+function replayFrame(record: GameRecord, count: number): ReplayFrame {
+  const move = record.moves[count - 1];
+  if (
+    !move?.from ||
+    (move.type !== 'move_stack' &&
+      move.type !== 'overtaking_capture' &&
+      move.type !== 'continue_capture_segment')
+  ) {
+    return { state: reconstructStateAtMove(record, count) };
+  }
+  const source = positionToString(move.from);
+  let rings: readonly number[] | undefined;
+  const state = reconstructStateAtMoveWithOptions(record, count, {
+    skipAutoLineProcessing: true,
+    skipSingleTerritoryAutoProcess: true,
+    onBeforeMove: (before, index) => {
+      if (index === count - 1) rings = before.board.stacks.get(source)?.rings.slice();
+    },
+  });
+  return { state, ...(rings && { rings }) };
+}
+
 /**
  * Determine animation type from a canonical Move.
  */
@@ -407,7 +444,8 @@ function AccountReplayPanel({
   const [movesForDisplay, setMovesForDisplay] = useState<Move[]>([]);
   const [replayMoves, setReplayMoves] = useState<ReplayMoveRecord[]>([]);
   const [currentMoveIndex, setCurrentMoveIndex] = useState(0);
-  const [currentState, setCurrentState] = useState<GameState | null>(null);
+  const [frame, setFrame] = useState<ReplayFrame | null>(null);
+  const currentState = frame?.state ?? null;
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<PlaybackSpeed>(1);
   const [isLoadingReplay, setIsLoadingReplay] = useState(false);
@@ -635,7 +673,7 @@ function AccountReplayPanel({
     setMovesForDisplay([]);
     setReplayMoves([]);
     setCurrentMoveIndex(0);
-    setCurrentState(null);
+    setFrame(null);
     setIsPlaying(false);
     setPlaybackSpeed(1);
     setIsLoadingReplay(false);
@@ -668,13 +706,13 @@ function AccountReplayPanel({
       const clamped = Math.max(0, Math.min(targetIndex, nextRecord.moves.length));
       const finalTimeout = clamped === nextRecord.moves.length && nextRecord.outcome === 'timeout';
       try {
-        const nextState = reconstructStateAtMove(nextRecord, clamped);
+        const next = replayFrame(nextRecord, clamped);
         // Only the final frame has the running clock at expiry. Earlier
         // positions can have a different player or precede a seat swap.
-        if (finalTimeout) reviewClock(nextState, nextRecord.winner);
-        setCurrentState(nextState);
+        if (finalTimeout) reviewClock(next.state, nextRecord.winner);
+        setFrame(next);
         setReplayError(null);
-        return nextState;
+        return next;
       } catch (err) {
         // A missing board cannot be played or forked. Release replay mode and
         // keep the error visible alongside the list so the player can retry.
@@ -699,7 +737,12 @@ function AccountReplayPanel({
    * animations without depending on the AI replay database.
    */
   const triggerAnimationForIndex = useCallback(
-    (moves: readonly Move[], targetIndex: number, hopMs?: number) => {
+    (
+      moves: readonly Move[],
+      targetIndex: number,
+      rings: readonly number[] | undefined,
+      hopMs?: number
+    ) => {
       if (!onAnimationChange) return;
 
       // Recorded passes can have placeholder coordinates. Keep the latest
@@ -711,6 +754,7 @@ function AccountReplayPanel({
         onAnimationChange({
           type: getAnimationTypeFromMove(move),
           ...(move.type === 'recovery_slide' && { asMarker: true }),
+          ...(rings && { rings }),
           ...(move.from ? { from: move.from } : {}),
           to: move.to,
           playerNumber: move.player,
@@ -733,13 +777,14 @@ function AccountReplayPanel({
       if (!record) return false;
 
       const clamped = Math.max(0, Math.min(target, record.moves.length));
-      if (!updateStateForIndex(record, clamped)) return false;
+      const next = updateStateForIndex(record, clamped);
+      if (!next) return false;
       // At either end, the browser can drop focus when the seek button disables.
       if (clamped === 0 || clamped === record.moves.length) {
         restoreFocus.current = captureFocusReturn(contentRef.current);
       }
       setCurrentMoveIndex(clamped);
-      triggerAnimationForIndex(movesForDisplay, clamped, hopMs);
+      triggerAnimationForIndex(movesForDisplay, clamped, next.rings, hopMs);
       return true;
     },
     [record, movesForDisplay, updateStateForIndex, triggerAnimationForIndex]
@@ -752,8 +797,8 @@ function AccountReplayPanel({
       setIsPlaying(false);
       // Clicking the highlighted row can replay its animation, but must not
       // replace the snapshot that owns an outstanding fork check.
-      if (currentState && target === currentMoveIndex) {
-        triggerAnimationForIndex(movesForDisplay, target);
+      if (frame && target === currentMoveIndex) {
+        triggerAnimationForIndex(movesForDisplay, target, frame.rings);
         return;
       }
       showMove(target);
@@ -761,7 +806,7 @@ function AccountReplayPanel({
     [
       clearPlaybackTimer,
       currentMoveIndex,
-      currentState,
+      frame,
       movesForDisplay,
       showMove,
       triggerAnimationForIndex,
@@ -997,14 +1042,14 @@ function AccountReplayPanel({
 
         setReplay({
           record: nextRecord,
-          resultLabel: replayResultLabel(nextRecord, history.result, final),
+          resultLabel: replayResultLabel(nextRecord, history.result, final.state),
         });
         setMovesForDisplay(nextMoves);
         setReplayMoves(replayMoveRecords);
 
         setCurrentMoveIndex(initialIndex);
         // The new move list is not in React state until the next render.
-        triggerAnimationForIndex(nextMoves, initialIndex);
+        triggerAnimationForIndex(nextMoves, initialIndex, final.rings);
         setIsPlaying(false);
 
         onReplayModeChange(true);
@@ -1015,7 +1060,7 @@ function AccountReplayPanel({
         setReplay(null);
         setMovesForDisplay([]);
         setReplayMoves([]);
-        setCurrentState(null);
+        setFrame(null);
         onStateChange(null);
         onReplayModeChange(false);
       } finally {
