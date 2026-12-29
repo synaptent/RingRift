@@ -51,6 +51,8 @@ const engines = new Map([
   ['descent', 'Descent'],
   ['mcts', 'MCTS'],
   ['gumbel_mcts', 'Gumbel MCTS'],
+  ['brs', 'Best reply'],
+  ['whole_turn', 'Whole-turn search'],
 ]);
 
 export function describeLevel(tier: Tier | undefined) {

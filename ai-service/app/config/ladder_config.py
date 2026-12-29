@@ -58,6 +58,12 @@ class LadderTierConfig:
     # tier instead of ``ai_type``. Where it can't, and when a request names an ai_type, the tier
     # plays as it does with None.
     whole_turn_ms: int | None = None
+    # Its search (``TurnRaceAI``) and the file in models/ of the small network that judges games with
+    # points for it. Without that file the tier plays as it does with ``whole_turn_ms`` None.
+    whole_turn_style: str = "best_first"
+    whole_turn_net: str | None = None
+    # Instead of that search a bot program (``BOTS`` in app/ai/bot_program.py), which has at most whole_turn_ms.
+    whole_turn_bot: str | None = None
     notes: str = ""
 
 
@@ -1439,16 +1445,16 @@ def _with_turn_limit(
     return {key: replace(tier, turn_limit=_TURN_LIMIT_TIERS.get(key)) for key, tier in configs.items()}
 
 
-# Tiers that the whole-turn player plays, with its milliseconds a turn. There are
+# Tiers that the whole-turn player plays, with their ``whole_turn_...`` fields. There are
 # none: it is ready for two players on square8 and hex8, but no level may use it
 # before the user approves that. Like the turn limit this comes after the copy of level 7.
-_WHOLE_TURN_TIERS: dict[LadderKey, int] = {}
+_WHOLE_TURN_TIERS: dict[LadderKey, dict] = {}
 
 
 def _with_whole_turn(
     configs: dict[LadderKey, LadderTierConfig],
 ) -> dict[LadderKey, LadderTierConfig]:
-    return {key: replace(tier, whole_turn_ms=_WHOLE_TURN_TIERS.get(key)) for key, tier in configs.items()}
+    return {key: replace(tier, **_WHOLE_TURN_TIERS.get(key, {})) for key, tier in configs.items()}
 
 
 _LADDER_TIER_CONFIGS: dict[LadderKey, LadderTierConfig] = _with_whole_turn(_with_turn_limit(_with_turn_guard(_with_turn_win_search(_with_gumbel_network_tree(_levels_8_to_10_from_level_7({

@@ -7,7 +7,7 @@ from copy import deepcopy
 import pytest
 
 from app.game_engine import GameEngine
-from app.models import BoardType, GameState, Move, MoveType
+from app.models import BoardType, GamePhase, GameState, GameStatus, Move, MoveType
 from app.rules.legacy.replay_compatibility import (
     get_legacy_replay_stats,
     replay_with_legacy_fallback,
@@ -92,6 +92,36 @@ def test_replay_with_legacy_fallback_accepts_move_objects_and_initial_state() ->
         assert result.final_state is not None
         assert set(result.final_state.board.stacks.keys()) == set(expected_state.board.stacks.keys())
         assert result.final_state.current_phase == expected_state.current_phase
+
+
+@pytest.mark.parametrize("ending", ["last_player", "different_winner", "abandoned", "elimination"])
+def test_only_an_old_last_player_record_can_continue_after_an_ending(ending: str) -> None:
+    initial, _, moves = _build_opening_placement_and_movement()
+    ended = initial.model_copy(
+        deep=True,
+        update={
+            "game_status": GameStatus.ABANDONED if ending == "abandoned" else GameStatus.COMPLETED,
+            "current_phase": GamePhase.GAME_OVER,
+            "winner": 2 if ending == "different_winner" else 1,
+            "lps_consecutive_exclusive_player": 1,
+            "lps_consecutive_exclusive_rounds": 3,
+        },
+    )
+    if ending == "elimination":
+        ended.players[0].eliminated_rings = ended.victory_threshold
+
+    snapshot = deepcopy(ended)
+    stopped = replay_with_legacy_fallback({"initial_state": ended, "moves": []}, strict=True)
+    assert stopped.final_state == snapshot
+    result = replay_with_legacy_fallback({"initial_state": ended, "moves": [moves[0]]})
+    assert ended == snapshot
+    if ending == "last_player":
+        assert result.final_state is not None
+        assert result.final_state.board == GameEngine.apply_move(initial, moves[0]).board
+        assert result.final_state.current_phase == GamePhase.MOVEMENT
+    else:
+        assert result.final_state is None
+        assert "after the game ended" in (result.error_message or "")
 
 
 def test_replay_with_legacy_fallback_handles_illegal_move() -> None:

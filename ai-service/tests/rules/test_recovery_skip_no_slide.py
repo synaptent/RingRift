@@ -23,7 +23,8 @@ from app.models import GamePhase, Move, MoveType, Position
 from app.rules import global_actions as ga
 from app.rules.default_engine import DefaultRulesEngine
 from app.rules.fsm import validate_move_for_phase
-from tests.rules.test_placement_helpers import _b050_position, _b050_stack
+from app.rules.legacy import replay_with_legacy_fallback
+from tests.rules.test_placement_helpers import _b050_blocked_recovery, _b050_position, _b050_stack
 
 
 def _movement(free):
@@ -42,7 +43,7 @@ def _slide():
     return _movement([(0, 0), (0, 1), (7, 7)])
 
 
-def _move(move_type):
+def _move(move_type, number=1):
     return Move(
         id=f"b051-{move_type.value}",
         type=move_type,
@@ -50,7 +51,7 @@ def _move(move_type):
         to=Position(x=0, y=0),
         timestamp=datetime(2026, 1, 1),
         thinkTime=0,
-        moveNumber=1,
+        moveNumber=number,
     )
 
 
@@ -108,9 +109,13 @@ def test_no_slide_no_movement_action_reaches_line_processing_for_same_player() -
 
 def test_old_no_slide_skip_record_replays_like_no_movement_action() -> None:
     state = _no_slide()
-    legacy = GameEngine.apply_move(
-        state, _move(MoveType.SKIP_RECOVERY), trace_mode=True, recorded_replay=True
-    )
+
+    skip = _move(MoveType.SKIP_RECOVERY)
+    legacy = GameEngine.apply_move(state, skip, trace_mode=True, recorded_replay=True)
+    result = replay_with_legacy_fallback({"initial_state": state, "moves": [skip.model_dump(mode="json")]}, strict=True)
+    assert result.final_state is not None
+    assert result.final_state.current_phase == legacy.current_phase
+    assert result.final_state.zobrist_hash == legacy.zobrist_hash
     canonical = GameEngine.apply_move(state, _move(MoveType.NO_MOVEMENT_ACTION))
 
     assert legacy.current_phase == canonical.current_phase == GamePhase.LINE_PROCESSING
@@ -119,6 +124,19 @@ def test_old_no_slide_skip_record_replays_like_no_movement_action() -> None:
     assert legacy.board.markers.keys() == canonical.board.markers.keys()
     assert [p.rings_in_hand for p in legacy.players] == [p.rings_in_hand for p in canonical.players]
     assert legacy.zobrist_hash == canonical.zobrist_hash
+
+
+def test_legacy_reader_replays_both_blocked_skips_in_sequence() -> None:
+    state = _b050_blocked_recovery()
+    old = [_move(MoveType.SKIP_PLACEMENT), _move(MoveType.SKIP_RECOVERY, 2)]
+    expected = GameEngine.apply_move(state, _move(MoveType.NO_PLACEMENT_ACTION))
+    expected = GameEngine.apply_move(expected, _move(MoveType.NO_MOVEMENT_ACTION, 2))
+    result = replay_with_legacy_fallback({"initial_state": state, "moves": iter(old)}, strict=True)
+    assert result.final_state is not None
+    assert result.final_state.current_phase == expected.current_phase == GamePhase.LINE_PROCESSING
+    assert result.final_state.current_player == expected.current_player
+    assert result.final_state.board == expected.board
+    assert result.final_state.zobrist_hash == expected.zobrist_hash
 
 
 def test_no_slide_player_is_still_anm() -> None:
@@ -151,7 +169,8 @@ def test_recorded_replay_refuses_skip_for_a_player_who_is_not_eligible() -> None
     state = _b050_position([_b050_stack(7, 7, [2])], [], [(0, 0), (7, 7)])
     state = state.model_copy(update={"current_phase": GamePhase.MOVEMENT})
 
+    skip = _move(MoveType.SKIP_RECOVERY)
     with pytest.raises(ValueError):
-        GameEngine.apply_move(
-            state, _move(MoveType.SKIP_RECOVERY), trace_mode=True, recorded_replay=True
-        )
+        GameEngine.apply_move(state, skip, trace_mode=True, recorded_replay=True)
+    with pytest.raises(ValueError, match="Cannot skip recovery"):
+        replay_with_legacy_fallback({"initial_state": state, "moves": [skip]}, strict=True)

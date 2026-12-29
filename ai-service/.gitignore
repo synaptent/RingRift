@@ -218,3 +218,5 @@ ai-service/nohup*.out
 
 # Compiled turn search (app/ai/native/build.py)
 app/ai/native/_turn_search.so*
+# Bot programs (app/ai/native/build_bots.py)
+app/ai/native/bots/_*

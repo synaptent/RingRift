@@ -142,6 +142,23 @@ def test_plays_whole_turns_and_beats_random_moves(board):
     assert not any("fallback" in t for t in ai.thoughts)
 
 
+@pytest.mark.parametrize("style", fts.THINK_STYLES[1:])
+@pytest.mark.parametrize("board", BOARDS)
+def test_the_other_searches_play_whole_turns_and_beat_random_moves(board, style):
+    state, rng = after_random_moves(board, 1, 30), random.Random(2)
+    ai = TurnRaceAI(1, AIConfig(difficulty=5, think_time=30, rngSeed=1), style=style)
+    while state.game_status == GameStatus.ACTIVE:
+        state = GameEngine.apply_move(state, ai.select_move(state) if state.current_player == 1 else rng.choice(_moves_for(state)))
+    assert state.winner == 1
+    assert fts.get_core() is not None
+    assert not any("fallback" in t for t in ai.thoughts)
+
+
+def test_an_unknown_search_is_refused(core):
+    with pytest.raises(ValueError):
+        core.think(fts.encode(start(BoardType.SQUARE8)), 1, WEIGHTS[BoardType.SQUARE8], style="other")
+
+
 @pytest.mark.parametrize("board", BOARDS)
 def test_out_of_time_it_still_plays_a_whole_turn(board):
     """The turn is chosen before its first step, so time can not run out between two steps."""

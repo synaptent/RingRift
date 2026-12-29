@@ -34,6 +34,8 @@ COPY archive/deprecated_ai/ ./archive/deprecated_ai/
 # check here that it loads.
 RUN python app/ai/native/build.py && \
     python -c "from app.ai.fast_turn_search import get_core; assert get_core()"
+# Bot programs of the new ladder (RINGRIFT_NEW_LADDER, off by default).
+RUN python app/ai/native/build_bots.py
 RUN python -m scripts.check_playable_ladder --help && \
     python -c "from app.main import app; assert '/ai/move' in app.openapi()['paths']"
 
