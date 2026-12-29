@@ -11,10 +11,7 @@ export interface GameResultTextInput {
   players: readonly { playerNumber: number; username: string }[];
   /** The seat of the one person at this screen. Absent for watchers and shared screens. */
   you?: number | undefined;
-  gameState?:
-    | (Pick<GameState, 'board' | 'players' | 'victoryThreshold' | 'territoryVictoryMinimum'> &
-        Partial<Pick<GameState, 'rulesOptions' | 'moveHistory' | 'turnPoints'>>)
-    | undefined;
+  gameState?: GameState | undefined;
   lpsRoundsRequired?: number | undefined;
 }
 
