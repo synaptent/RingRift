@@ -63,7 +63,7 @@ export interface ReplayPanelProps {
   /** Callback when replay state changes (pass null when exiting replay) */
   onStateChange: (state: GameState | null) => void;
   /** Retire an older position load on deliberate replay navigation, never on a playback tick. */
-  onManualNavigation?: (() => void) | undefined;
+  onManualNavigation?: ((action?: 'play') => void) | undefined;
   /** Callback when entering/exiting replay mode */
   onReplayModeChange: (inReplayMode: boolean) => void;
   /** The sandbox can also end replay after a successful fork or scenario load. */
@@ -865,7 +865,7 @@ function AccountReplayPanel({
 
   const togglePlay = useCallback(() => {
     if (!record || record.moves.length === 0) return;
-    onManualNavigation?.();
+    onManualNavigation?.(isPlaying ? undefined : 'play');
     if (isPlaying) {
       clearPlaybackTimer();
       setIsPlaying(false);

@@ -699,3 +699,35 @@ it('cancels a recording download as soon as the live clock expires', async () =>
     jest.useRealTimers();
   }
 });
+
+it.each(['Play', 'Space'])(
+  'keeps playback after %s while an older fork is checking the opening',
+  async (control) => {
+    const { pending, slider, board } = await openRecording();
+    fireEvent.click(screen.getByLabelText('Jump to start'));
+    expect(slider).toHaveValue('0');
+    jest.useFakeTimers();
+    try {
+      const fork = beginFork();
+      fireEvent.keyDown(window, { key: 'Home' });
+      expect(fork.signal.aborted).toBe(false);
+      if (control === 'Play') fireEvent.click(screen.getByLabelText('Play'));
+      else fireEvent.keyDown(window, { key: ' ' });
+      expect(screen.getByLabelText('Pause')).toBeEnabled();
+      expect(slider).toHaveValue('0');
+      // The old answer beats the first playback tick.
+      await fork.finish();
+      expect(pending.engine() === pending.original).toBe(true);
+      expect(fork.signal.aborted).toBe(true);
+      expect(board()).toHaveAccessibleName(/^Hex 8/);
+      await act(async () => jest.advanceTimersByTimeAsync(1500));
+      expect(slider).toHaveValue('1');
+      const newer = beginFork();
+      await newer.finish();
+      expect(pending.engine().getGameState().currentPhase).toBe('movement');
+      expect(slider).not.toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  }
+);

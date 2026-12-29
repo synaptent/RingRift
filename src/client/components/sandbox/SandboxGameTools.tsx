@@ -105,7 +105,7 @@ export interface SandboxGameToolsProps {
   sandboxEngine: ClientSandboxEngine | null;
 
   // Handlers - Replay/History
-  onReviewRequest?: () => void;
+  onReviewRequest?: (action?: 'play') => void;
   positionDialogOpen?: boolean;
   onReplayStateChange: (state: GameState | null) => void;
   onReplayModeChange: (mode: boolean) => void;
@@ -481,10 +481,10 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
       </MoreSection>
 
       <ReplayPanel
-        onManualNavigation={() => {
+        onManualNavigation={(action) => {
           // A timer tick must not look like a new seek during the download.
           pausePlayback.current?.();
-          onReviewRequest?.();
+          onReviewRequest?.(action);
         }}
         onStateChange={onReplayStateChange}
         onReplayModeChange={onReplayModeChange}

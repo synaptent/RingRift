@@ -713,7 +713,7 @@ export const SandboxGameHost: React.FC = () => {
     if (session.generation > 0) launch.cancel();
   }, [launch, session.generation]);
 
-  // A fork is tied to one snapshot, even when another move has the same game id.
+  // A seek cancels a fork only if it leaves its snapshot. Play cancels before its first tick.
   useEffect(() => {
     const fork = pendingFork.current;
     if (fork && !fork.signal.aborted && (!isInReplayMode || replayState !== fork.position)) {
@@ -734,11 +734,11 @@ export const SandboxGameHost: React.FC = () => {
     isViewingHistory,
   });
 
-  const openPositionDialog = (action: 'load' | 'save') => {
-    if (pendingFork.current?.signal.aborted === false) launch.cancel();
+  const handleReviewRequest = (action?: 'load' | 'save' | 'play') => {
+    if (action && pendingFork.current?.signal.aborted === false) launch.cancel();
     else stopLoad();
     if (action === 'load') setShowScenarioPicker(true);
-    else diagnosticsActions.setShowSaveStateDialog(true);
+    if (action === 'save') diagnosticsActions.setShowSaveStateDialog(true);
   };
 
   const handleLoadScenario = useCallback(
@@ -2672,7 +2672,7 @@ export const SandboxGameHost: React.FC = () => {
               onResetPlayerTimes={resetSandboxPlayerTimes}
               onStartGame={handleStartLocalGame}
               onQuickStartPreset={applyQuickStartPreset}
-              onShowScenarioPicker={() => openPositionDialog('load')}
+              onShowScenarioPicker={() => handleReviewRequest('load')}
               onShowSelfPlayBrowser={() => setShowSelfPlayBrowser(true)}
               onImportScenario={handleLoadScenario}
               onShowIntro={() => setShowIntro(true)}
@@ -2942,7 +2942,7 @@ export const SandboxGameHost: React.FC = () => {
                   isEvaluating={isSandboxAnalysisRunning}
                   eventLogViewModel={sandboxEventLogViewModel}
                   sandboxEngine={sandboxEngine}
-                  onReviewRequest={stopLoad}
+                  onReviewRequest={handleReviewRequest}
                   positionDialogOpen={positionDialogOpen}
                   onReplayStateChange={setReplayState}
                   onReplayModeChange={setIsInReplayMode}
@@ -2971,8 +2971,8 @@ export const SandboxGameHost: React.FC = () => {
                   onExportScenario={diagnosticsActions.exportScenarioJson}
                   onCopyTestFixture={diagnosticsActions.copyTestFixture}
                   onRequestEvaluation={requestSandboxEvaluation}
-                  onSaveState={() => openPositionDialog('save')}
-                  onLoadScenario={() => openPositionDialog('load')}
+                  onSaveState={() => handleReviewRequest('save')}
+                  onLoadScenario={() => handleReviewRequest('load')}
                   onDeveloperMode={(on) => setSandboxMode(on ? 'debug' : 'beginner')}
                 />
               </>
