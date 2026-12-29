@@ -17,12 +17,9 @@
  * skip-placement eligibility.
  */
 
-import type { GameState, Move, Position, BoardState } from '../types/game';
-import { positionToString } from '../types/game';
-import { hasAnyLegalMoveOrCaptureFromOnBoard, MovementBoardView, calculateCapHeight } from './core';
-import { isValidPosition } from './validators/utils';
-import { enumeratePlacementOptions } from './aggregates/PlacementAggregate';
-import { isEligibleForRecovery } from './playerStateHelpers';
+import type { GameState, Move } from '../types/game';
+import { storedKey } from './positionKeys';
+import { mutatePlacement, validateSkipPlacement } from './aggregates/PlacementAggregate';
 
 /**
  * Shared helpers for placement application and skip-placement decisions.
@@ -137,70 +134,14 @@ export function applyPlacementMove(state: GameState, move: Move): PlacementAppli
     };
   }
 
-  const isHex = state.board.type === 'hexagonal' || state.board.type === 'hex8';
-  const posKey = positionToString(move.to);
-  const altKey = isHex
-    ? typeof move.to.z === 'number'
-      ? `${move.to.x},${move.to.y}`
-      : `${move.to.x},${move.to.y},${-move.to.x - move.to.y || 0}`
-    : undefined;
-  const existingStack =
-    state.board.stacks.get(posKey) ??
-    (altKey !== undefined ? state.board.stacks.get(altKey) : undefined);
-  const isPlacingOnStack = !!(existingStack && existingStack.rings.length > 0);
-
-  // Update board state with new placement
-  const newBoard: BoardState = {
-    ...state.board,
-    stacks: new Map(state.board.stacks),
-    markers: new Map(state.board.markers),
-  };
-
-  // Maintain stack/marker exclusivity: clear any marker at the destination (both 2D/3D hex keys)
-  newBoard.markers.delete(posKey);
-  if (altKey !== undefined) {
-    newBoard.markers.delete(altKey);
-    // Avoid duplicate stack entries if existing stack was stored under alternate hex key
-    newBoard.stacks.delete(altKey);
-  }
-
-  const placementRings = new Array(effectiveCount).fill(move.player);
-
-  if (isPlacingOnStack && existingStack) {
-    const rings = [...placementRings, ...existingStack.rings];
-    newBoard.stacks.set(posKey, {
-      ...existingStack,
-      rings,
-      stackHeight: rings.length,
-      capHeight: calculateCapHeight(rings),
-      controllingPlayer: rings[0],
-    });
-  } else {
-    const rings = placementRings;
-    newBoard.stacks.set(posKey, {
-      position: move.to,
-      rings,
-      stackHeight: rings.length,
-      capHeight: calculateCapHeight(rings),
-      controllingPlayer: rings[0],
-    });
-  }
-
-  // Update player's ringsInHand
-  const players = state.players.map((p) => {
-    if (p.playerNumber === move.player) {
-      return { ...p, ringsInHand: p.ringsInHand - effectiveCount };
-    }
-    return { ...p };
+  const key = storedKey(state.board.stacks, move.to, state.board.type);
+  const isPlacingOnStack = (state.board.stacks.get(key)?.rings.length ?? 0) > 0;
+  const nextState = mutatePlacement(state, {
+    type: 'PLACE_RING',
+    playerId: move.player,
+    position: move.to,
+    count: effectiveCount,
   });
-
-  const nextState: GameState = {
-    ...state,
-    board: newBoard,
-    players,
-    moveHistory: [...state.moveHistory],
-    lastMoveAt: new Date(),
-  };
 
   return {
     nextState,
@@ -213,9 +154,7 @@ export function applyPlacementMove(state: GameState, move: Move): PlacementAppli
  * Result of evaluating whether the active player is allowed to perform a
  * `skip_placement` decision in the current state.
  *
- * This helper is intended to become the canonical definition of
- * skip-eligibility for both backend and sandbox engines, replacing bespoke
- * `hasValidPlacements` / `validateSkipPlacement` implementations.
+ * This compatibility API uses canSkip in place of the validator's valid flag.
  */
 export interface SkipPlacementEligibilityResult {
   /**
@@ -237,158 +176,14 @@ export interface SkipPlacementEligibilityResult {
   code?: string;
 }
 
-/**
- * Evaluate whether the specified player is allowed to perform an explicit
- * `skip_placement` move in the current GameState.
- *
- * Target semantics (subject to clarification in future rules updates):
- *
- * - Phase / turn:
- *   - Only meaningful during the `ring_placement` phase.
- *   - Only the active player may attempt to skip.
- * - Supply:
- *   - Player must have at least one ring in hand; when `ringsInHand === 0`
- *     placement is impossible and the engine should advance phases without
- *     requiring an explicit skip.
- * - Action availability:
- *   - Player must control at least one stack on the board.
- *   - At least one controlled stack must have a legal movement or overtaking
- *     capture according to
- *     [`hasAnyLegalMoveOrCaptureFromOnBoard()`](src/shared/engine/core.ts:367).
- * - Placement exhaustion (dead-placement alignment):
- *   - **Design assumption for this helper:** the player may skip placement
- *     *only when no legal placements remain* that satisfy the no-dead-
- *     placement rule implemented by
- *     [`validatePlacementOnBoard()`](src/shared/engine/validators/PlacementValidator.ts:76).
- *   - This means that if at least one legal placement exists, hosts should
- *     not surface `skip_placement` as an explicit decision; the player
- *     instead chooses between specific placements and starting movement/
- *     capture after any desired placement.
- *
- * NOTE:
- *
- * - Existing backend and sandbox implementations differ slightly in how they
- *   treat skip-eligibility (some variants allow skipping even when legal
- *   placements remain). This helper encodes the stricter "no legal
- *   placements remaining" interpretation to match the dead-placement rule,
- *   and the design doc
- *   [`P0_TASK_21_SHARED_HELPER_MODULES_DESIGN.md`](P0_TASK_21_SHARED_HELPER_MODULES_DESIGN.md:1)
- *   calls out this divergence as an open question.
- *
- * Implementation sketch (not yet wired in this stub):
- *
- * - If structural/phase/turn checks fail, return `canSkip = false` with an
- *   appropriate `code`.
- * - Use a lightweight placement enumerator based on
- *   [`validatePlacementOnBoard()`](src/shared/engine/validators/PlacementValidator.ts:76)
- *   to detect whether *any* legal placement exists for the player.
- * - Use a MovementBoardView + `hasAnyLegalMoveOrCaptureFromOnBoard` to
- *   detect whether any movement/capture from a controlled stack exists.
- */
+/** R075 requires a legal placement to decline and a move, capture or recovery right. */
 export function evaluateSkipPlacementEligibility(
   state: GameState,
   player: number
 ): SkipPlacementEligibilityResult {
-  // Phase check
-  if (state.currentPhase !== 'ring_placement') {
-    return {
-      canSkip: false,
-      reason: 'Not in ring placement phase',
-      code: 'INVALID_PHASE',
-    };
-  }
-
-  // Turn check
-  if (player !== state.currentPlayer) {
-    return {
-      canSkip: false,
-      reason: 'Not your turn',
-      code: 'NOT_YOUR_TURN',
-    };
-  }
-
-  const playerObj = state.players.find((p) => p.playerNumber === player);
-  if (!playerObj) {
-    return {
-      canSkip: false,
-      reason: 'Player not found',
-      code: 'PLAYER_NOT_FOUND',
-    };
-  }
-
-  // Supply gate: skip_placement is only valid when the player has rings in hand.
-  if (playerObj.ringsInHand <= 0) {
-    return {
-      canSkip: false,
-      reason: 'Cannot skip placement with no rings in hand; use no_placement_action',
-      code: 'NO_RINGS_IN_HAND',
-    };
-  }
-
-  // R075: skip_placement needs at least one legal placement to decline.
-  if (enumeratePlacementOptions(state, player).length === 0) {
-    return {
-      canSkip: false,
-      reason: 'Cannot skip placement when no legal placement exists; use no_placement_action',
-      code: 'NO_LEGAL_PLACEMENT',
-    };
-  }
-
-  // Build a movement board view for checking legal moves/captures
-  const boardView: MovementBoardView = {
-    edges: state.board.edges,
-    isValidPosition: (pos: Position) => isValidPosition(pos, state.board.type, state.board.size),
-    isCollapsedSpace: (pos: Position) => state.board.collapsedSpaces.has(positionToString(pos)),
-    getStackAt: (pos: Position) => {
-      const key = positionToString(pos);
-      const stack = state.board.stacks.get(key);
-      if (!stack) return undefined;
-      return {
-        controllingPlayer: stack.controllingPlayer,
-        capHeight: stack.capHeight,
-        stackHeight: stack.stackHeight,
-      };
-    },
-    getMarkerOwner: (pos: Position) => {
-      const marker = state.board.markers.get(positionToString(pos));
-      return marker?.player;
-    },
-  };
-
-  let hasControlledStack = false;
-  let hasLegalActionFromStack = false;
-
-  for (const stack of state.board.stacks.values()) {
-    if (stack.controllingPlayer !== player || stack.stackHeight <= 0) {
-      continue;
-    }
-    hasControlledStack = true;
-
-    if (hasAnyLegalMoveOrCaptureFromOnBoard(state.board.type, stack.position, player, boardView)) {
-      hasLegalActionFromStack = true;
-      break;
-    }
-  }
-
-  if (!hasControlledStack) {
-    // Voluntary gateway to recovery in movement phase (RR-CANON-R075 / R110)
-    if (isEligibleForRecovery(state, player)) {
-      return { canSkip: true };
-    }
-    return {
-      canSkip: false,
-      reason: 'Cannot skip placement when you control no stacks on the board',
-      code: 'NO_CONTROLLED_STACKS',
-    };
-  }
-
-  if (!hasLegalActionFromStack) {
-    return {
-      canSkip: false,
-      reason: 'Cannot skip placement when no legal moves or captures are available',
-      code: 'NO_LEGAL_ACTIONS',
-    };
-  }
-
-  return { canSkip: true };
+  const { valid, ...details } = validateSkipPlacement(state, {
+    type: 'SKIP_PLACEMENT',
+    playerId: player,
+  });
+  return { canSkip: valid, ...details };
 }

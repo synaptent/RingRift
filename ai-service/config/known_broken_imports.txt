@@ -70,7 +70,6 @@ scripts/distributed_tournament.py scripts.run_massive_tournament:run_local_tourn
 scripts/dynamic_data_distribution.py app.coordination.event_router:emit
 scripts/evaluate_nn_models.py app.ai.ebmo_ai:create_ebmo_ai
 scripts/evaluate_nn_models.py app.ai.ig_gmo:create_ig_gmo
-scripts/holdout_validation.py app.training.nnue_model
 scripts/model_promotion_manager.py app.coordination.event_router:emit_error
 scripts/p2p/gossip_protocol.py app.coordination.data_events
 scripts/p2p/gossip_protocol.py app.coordination.sync_planner

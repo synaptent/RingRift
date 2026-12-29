@@ -10,6 +10,10 @@ Features:
 3. Track generalization metrics over time
 4. Detect model overfitting (train/holdout gap)
 
+Evaluation needs a known winner or an explicit completed draw and a full
+pre-move GameState under state_before or boardState. Move-only reservations
+and partial boards stay in the database but do not contribute scores.
+
 Usage:
     # Reserve 10% of recent games for holdout
     python scripts/holdout_validation.py --reserve --percent 10
@@ -31,12 +35,17 @@ import hashlib
 import json
 import sqlite3
 import sys
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from app.ai.nnue import RingRiftNNUE
+    from app.models import BoardType
 
 # Add project root to path
 SCRIPT_DIR = Path(__file__).parent
@@ -416,126 +425,145 @@ def get_holdout_stats() -> dict[str, Any]:
     return stats
 
 
+def _labeled_game(data: str, num_players: int) -> tuple[list, int | None] | None:
+    """Require a known result. An absent outcome is common in move-only exports."""
+    try:
+        game = json.loads(data)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(game, dict) or not isinstance(game.get("moveHistory"), list):
+        return None
+    status = game.get("gameStatus", game.get("game_status"))
+    winner = game.get("winner")
+    if status is not None and status != "completed":
+        return None
+    if winner is None:
+        if status != "completed" or "winner" not in game:
+            return None
+    elif type(winner) is not int or not 1 <= winner <= num_players:
+        return None
+    return game["moveHistory"], winner
+
+
+def _position_features(move: dict, board: BoardType, num_players: int) -> np.ndarray | None:
+    """Use the deployed NNUE encoding. Partial boards lack the required game context."""
+    from app.ai.nnue import extract_features_from_gamestate
+    from app.models import GameState, GameStatus
+
+    player = move.get("player")
+    if type(player) is not int or not 1 <= player <= num_players:
+        return None
+    try:
+        state = GameState.model_validate(move.get("state_before", move.get("boardState")))
+        if (
+            state.board_type != board
+            or state.board.type != board
+            or state.game_status != GameStatus.ACTIVE
+            or state.current_player != player
+            or len(state.players) != num_players
+            or {p.player_number for p in state.players} != set(range(1, num_players + 1))
+        ):
+            return None
+        return extract_features_from_gamestate(state, player)
+    except (ValueError, TypeError, KeyError, IndexError):
+        return None
+
+
+def _positions(
+    conn: sqlite3.Connection, board_type: str, num_players: int, limit: int, *, stratified: bool
+) -> dict[str, list[tuple[np.ndarray, float]]]:
+    """Collect the same labeled, full pre-move states for both reports."""
+    from app.models import BoardType
+    from app.utils.canonical_naming import normalize_board_type
+
+    buckets: dict[str, list[tuple[np.ndarray, float]]] = {p: [] for p in (GAME_PHASES if stratified else ["all"])}
+    if num_players not in (2, 3, 4) or limit <= 0:
+        return buckets
+    try:
+        board = BoardType(normalize_board_type(board_type))
+    except ValueError:
+        return buckets
+    rows = conn.execute(
+        """
+        SELECT game_data FROM holdout_games
+        WHERE board_type = ? AND num_players = ?
+        ORDER BY reserved_at DESC
+    """,
+        (board_type, num_players),
+    )
+    for row in rows:
+        game = _labeled_game(row[0], num_players)
+        if game is None:
+            continue
+        history, winner = game
+        for index, move in enumerate(history):
+            key = classify_move_phase(index, len(history)) if stratified else "all"
+            if len(buckets[key]) >= limit or not isinstance(move, dict):
+                continue
+            features = _position_features(move, board, num_players)
+            if features is None:
+                continue
+            value = 0.0 if winner is None else (1.0 if winner == move["player"] else -1.0)
+            buckets[key].append((features, value))
+            if all(len(bucket) >= limit for bucket in buckets.values()):
+                return buckets
+    return buckets
+
+
 def extract_positions_for_config(
     board_type: str,
     num_players: int,
     max_positions: int = 10000,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Extract feature vectors and values from holdout games.
+    """Return NNUE features and outcomes for labeled games with full pre-move states."""
+    with closing(get_db_connection()) as conn:
+        samples = _positions(conn, board_type, num_players, max_positions, stratified=False)["all"]
+    return np.array([x for x, _ in samples]), np.array([y for _, y in samples])
 
-    Returns (features, values) numpy arrays ready for model evaluation.
-    """
-    conn = get_db_connection()
 
-    try:
-        # Import feature extraction
-        from app.training.nnue_dataset import extract_features_from_state
+def _holdout_model(model_path: str | Path, board_type: str, num_players: int) -> RingRiftNNUE | None:
+    """Use the exact requested checkpoint and the same checks as batched inference."""
+    from app.ai.nnue import BatchNNUEEvaluator
+    from app.models import BoardType
+    from app.utils.canonical_naming import normalize_board_type
 
-        features_list = []
-        values_list = []
+    board = BoardType(normalize_board_type(board_type))
+    evaluator = BatchNNUEEvaluator(board, num_players, model_path=str(model_path))
+    if not evaluator.available:
+        print(f"Could not load a compatible NNUE checkpoint from {model_path}")
+        return None
+    return evaluator.model
 
-        rows = conn.execute("""
-            SELECT game_data FROM holdout_games
-            WHERE board_type = ? AND num_players = ?
-            ORDER BY reserved_at DESC
-        """, (board_type, num_players)).fetchall()
 
-        for row in rows:
-            if len(features_list) >= max_positions:
-                break
+def _metrics(model: RingRiftNNUE, features: np.ndarray, values: np.ndarray) -> tuple[float, float]:
+    import torch
 
-            game_data = row[0]
-            if not game_data:
-                continue
-
-            try:
-                state = json.loads(game_data)
-                move_history = state.get("moveHistory", [])
-
-                # Sample positions from the game
-                for _i, move in enumerate(move_history):
-                    if len(features_list) >= max_positions:
-                        break
-
-                    # Get board state at this position
-                    position_state = move.get("state_before", move.get("boardState"))
-                    if not position_state:
-                        continue
-
-                    # Extract features
-                    features = extract_features_from_state(
-                        position_state,
-                        board_type,
-                        num_players,
-                        current_player=move.get("player", 0),
-                    )
-
-                    # Get value from game outcome
-                    winner = state.get("winner")
-                    current_player = move.get("player", 0)
-                    if winner is not None:
-                        value = 1.0 if winner == current_player else -1.0
-                    else:
-                        value = 0.0
-
-                    features_list.append(features)
-                    values_list.append(value)
-
-            except (json.JSONDecodeError, KeyError, ValueError, TypeError):
-                continue
-
-        if not features_list:
-            return np.array([]), np.array([])
-
-        return np.array(features_list), np.array(values_list)
-
-    finally:
-        conn.close()
+    with torch.inference_mode():
+        predictions = model(torch.from_numpy(features).float())
+        targets = torch.from_numpy(values).float().unsqueeze(1)
+        loss = torch.nn.functional.mse_loss(predictions, targets).item()
+        correct = ((predictions > 0) == (targets > 0)).float().mean().item()
+    return loss, correct
 
 
 def evaluate_model_on_holdout(
-    model_path: Path,
+    model_path: str | Path,
     board_type: str,
     num_players: int,
-    train_loss: float = 0.0,
+    train_loss: float | None = 0.0,
 ) -> EvaluationResult | None:
     """Evaluate a model on the holdout set."""
-    import torch
-
-    # Extract holdout positions
     features, values = extract_positions_for_config(board_type, num_players)
-
     if len(features) == 0:
         print(f"No holdout positions found for {board_type}_{num_players}p")
         return None
 
-    # Load model
-    try:
-        from app.training.nnue_model import RingRiftNNUE
-
-        from app.utils.torch_utils import safe_load_checkpoint
-        model = RingRiftNNUE(board_type=board_type)
-        checkpoint = safe_load_checkpoint(model_path, map_location="cpu")
-        state_dict = checkpoint.get("model_state_dict", checkpoint) if isinstance(checkpoint, dict) else checkpoint
-        model.load_state_dict(state_dict)
-        model.eval()
-    except Exception as e:
-        print(f"Error loading model {model_path}: {e}")
+    model = _holdout_model(model_path, board_type, num_players)
+    if model is None:
         return None
-
-    # Evaluate
-    with torch.no_grad():
-        features_tensor = torch.from_numpy(features).float()
-        values_tensor = torch.from_numpy(values).float().unsqueeze(1)
-
-        predictions = model(features_tensor)
-
-        # MSE loss
-        loss = torch.nn.functional.mse_loss(predictions, values_tensor).item()
-
-        # Accuracy (correct sign prediction)
-        correct = ((predictions > 0) == (values_tensor > 0)).float().mean().item()
-
+    loss, correct = _metrics(model, features, values)
+    if train_loss is None:
+        train_loss = 0.0
     overfit_gap = loss - train_loss if train_loss > 0 else 0.0
 
     result = EvaluationResult(
@@ -577,7 +605,7 @@ def evaluate_model_on_holdout(
 
 
 def evaluate_model_stratified(
-    model_path: Path,
+    model_path: str | Path,
     board_type: str,
     num_players: int,
     max_positions_per_phase: int = 3000,
@@ -586,99 +614,23 @@ def evaluate_model_stratified(
 
     Returns dict mapping phase -> StratifiedEvaluation.
     """
-    import torch
-
     conn = get_db_connection()
     results = {}
 
     try:
-        from app.training.nnue_dataset import extract_features_from_state
-
-        # Organize positions by phase
-        phase_features: dict[str, list] = {phase: [] for phase in GAME_PHASES}
-        phase_values: dict[str, list] = {phase: [] for phase in GAME_PHASES}
-
-        rows = conn.execute("""
-            SELECT game_data FROM holdout_games
-            WHERE board_type = ? AND num_players = ?
-            ORDER BY reserved_at DESC
-        """, (board_type, num_players)).fetchall()
-
-        for row in rows:
-            # Check if we have enough for all phases
-            if all(len(phase_features[p]) >= max_positions_per_phase for p in GAME_PHASES):
-                break
-
-            game_data = row[0]
-            if not game_data:
-                continue
-
-            try:
-                state = json.loads(game_data)
-                move_history = state.get("moveHistory", [])
-                total_moves = len(move_history)
-
-                for i, move in enumerate(move_history):
-                    phase = classify_move_phase(i, total_moves)
-
-                    if len(phase_features[phase]) >= max_positions_per_phase:
-                        continue
-
-                    position_state = move.get("state_before", move.get("boardState"))
-                    if not position_state:
-                        continue
-
-                    features = extract_features_from_state(
-                        position_state,
-                        board_type,
-                        num_players,
-                        current_player=move.get("player", 0),
-                    )
-
-                    winner = state.get("winner")
-                    current_player = move.get("player", 0)
-                    if winner is not None:
-                        value = 1.0 if winner == current_player else -1.0
-                    else:
-                        value = 0.0
-
-                    phase_features[phase].append(features)
-                    phase_values[phase].append(value)
-
-            except (json.JSONDecodeError, KeyError, ValueError, TypeError):
-                continue
-
-        # Load model
-        try:
-            from app.training.nnue_model import RingRiftNNUE
-
-            from app.utils.torch_utils import safe_load_checkpoint
-            model = RingRiftNNUE(board_type=board_type)
-            checkpoint = safe_load_checkpoint(model_path, map_location="cpu")
-            state_dict = checkpoint.get("model_state_dict", checkpoint) if isinstance(checkpoint, dict) else checkpoint
-            model.load_state_dict(state_dict)
-            model.eval()
-        except Exception as e:
-            print(f"Error loading model {model_path}: {e}")
+        buckets = _positions(conn, board_type, num_players, max_positions_per_phase, stratified=True)
+        if not any(buckets.values()):
+            return {}
+        model = _holdout_model(model_path, board_type, num_players)
+        if model is None:
             return {}
 
-        # Evaluate each phase
-        for phase in GAME_PHASES:
-            features = phase_features[phase]
-            values = phase_values[phase]
-
-            if not features:
+        for phase, samples in buckets.items():
+            if not samples:
                 continue
-
-            with torch.no_grad():
-                features_tensor = torch.from_numpy(np.array(features)).float()
-                values_tensor = torch.from_numpy(np.array(values)).float().unsqueeze(1)
-
-                predictions = model(features_tensor)
-
-                loss = torch.nn.functional.mse_loss(predictions, values_tensor).item()
-                correct = ((predictions > 0) == (values_tensor > 0)).float().mean().item()
-
+            features = np.array([x for x, _ in samples])
+            values = np.array([y for _, y in samples])
+            loss, correct = _metrics(model, features, values)
             evaluated_at = datetime.utcnow().isoformat()
 
             result = StratifiedEvaluation(
