@@ -127,6 +127,7 @@ import { chainPathOf } from '../utils/chainPath';
 import { sandboxReplayOpponents, sandboxReplayPlayer } from '../sandbox/sandboxReplayPlayers';
 import { continueRecording, useSandboxPersistence } from '../hooks/useSandboxPersistence';
 import { useSandboxEvaluation } from '../hooks/useSandboxEvaluation';
+import { useHistoryReturn } from '../hooks/useHistoryReturn';
 import { useSandboxScenarios, type LoadedScenario } from '../hooks/useSandboxScenarios';
 import { useGameSoundEffects } from '../hooks/useGameSoundEffects';
 import { continueClock, useSandboxClock } from '../hooks/useSandboxClock';
@@ -1436,6 +1437,12 @@ export const SandboxGameHost: React.FC = () => {
     }
   }, [canShareReplay, initialGameStateRef, reviewWinner, sandboxEngine, sandboxGameState]);
 
+  function exitHistory() {
+    setIsViewingHistory(false);
+    if (sandboxGameState) setHistoryViewIndex(sandboxGameState.moveHistory.length);
+  }
+  const historyReturn = useHistoryReturn(isViewingHistory, exitHistory);
+
   // Get historical state when viewing history (for fixture/scenario playback)
   const historyState: GameState | null =
     isViewingHistory && sandboxEngine ? sandboxEngine.getStateAtMoveIndex(historyViewIndex) : null;
@@ -2400,14 +2407,7 @@ export const SandboxGameHost: React.FC = () => {
           }}
           actions={
             isViewingHistory && !isInReplayMode ? (
-              <Button
-                onClick={() => {
-                  setIsViewingHistory(false);
-                  setHistoryViewIndex(sandboxGameState.moveHistory.length);
-                }}
-              >
-                Back to the game
-              </Button>
+              <Button onClick={historyReturn.backToGame}>Back to the game</Button>
             ) : null
           }
         />
@@ -2864,7 +2864,7 @@ export const SandboxGameHost: React.FC = () => {
       />
 
       {tableHud && (
-        <main id="main-content">
+        <main ref={historyReturn.table} id="main-content">
           <GameTable
             viewModel={tableHud}
             nearPlayer={nearSeat ?? 1}
@@ -2957,12 +2957,7 @@ export const SandboxGameHost: React.FC = () => {
                       setIsViewingHistory(false);
                     }
                   }}
-                  onExitHistoryView={() => {
-                    setIsViewingHistory(false);
-                    if (sandboxGameState) {
-                      setHistoryViewIndex(sandboxGameState.moveHistory.length);
-                    }
-                  }}
+                  onExitHistoryView={exitHistory}
                   onEnterHistoryView={() => setIsViewingHistory(true)}
                   onToggleMovementGrid={setShowMovementGrid}
                   onToggleValidTargets={setShowValidTargets}
