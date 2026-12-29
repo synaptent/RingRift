@@ -66,6 +66,19 @@ describe('the two ways to show stacks and markers', () => {
     }
   );
 
+  it.each(['tabletop', 'original'])('%s: a tall stack still shows whose it is', (look) => {
+    const svg = draw(look, 'above', <StackArt rings={[1, 2, 2, 2, 2, 2, 2, 2, 2, 2]} />);
+    const own = svg.querySelector('circle[stroke="var(--color-p1)"]');
+    const others = [...svg.querySelectorAll('circle[stroke="var(--color-p2)"]')];
+    expect(others).toHaveLength(7);
+    for (const other of others) {
+      const width = Number(other.getAttribute('stroke-width'));
+      expect(width).toBeGreaterThan(0);
+      expect(Number(own?.getAttribute('stroke-width'))).toBeGreaterThan(2 * width);
+      expect(Number(other.getAttribute('r'))).toBeGreaterThan(Number(own?.getAttribute('r')));
+    }
+  });
+
   it.each(LOOKS)('%s: draws a marker for every player, with a side only in 3D', (look) => {
     for (const player of [1, 2, 3, 4]) {
       const solid = draw(look, '3d', <MarkerArt player={player} />);

@@ -43,18 +43,23 @@ function BrightStack({
   shadow: string;
 }) {
   const bands = bandsOf(rings);
-  const width = Math.min(18, (FIRST_OUTER - 14) / bands.length);
+  const room = FIRST_OUTER - 14;
+  const width = Math.min(18, room / bands.length);
+  // The middle is dark, so in a tall stack the top ring keeps enough width to show its owner.
+  const topWidth = Math.max(width, 6);
+  const lower = topWidth > width ? (room - topWidth) / (bands.length - 1) : width;
   return (
     <g>
       <circle cx={x} cy={y + 2.5} r={FIRST_OUTER + 1} fill={shadow} opacity={0.35} />
       <circle cx={x} cy={y} r={FIRST_OUTER} fill={middle} />
       {bands.map((player, i) => {
         const c = pieceColors(player, mode);
-        const r = FIRST_OUTER - 1 - i * width - width / 2;
+        const own = i === bands.length - 1 ? topWidth : lower;
+        const r = FIRST_OUTER - 1 - i * lower - own / 2;
         return (
           <g key={i} fill="none">
-            <circle cx={x} cy={y} r={r} stroke={c.face} strokeWidth={width - 1.5} />
-            <circle cx={x} cy={y} r={r + width / 2 - 1.5} stroke={c.shine} strokeWidth={1.5} />
+            <circle cx={x} cy={y} r={r} stroke={c.face} strokeWidth={own - 1.5} />
+            <circle cx={x} cy={y} r={r + own / 2 - 1.5} stroke={c.shine} strokeWidth={1.5} />
           </g>
         );
       })}
