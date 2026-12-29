@@ -583,6 +583,72 @@ describe('ScenarioPickerModal', () => {
       expect(screen.queryByText('Earlier error')).toBeNull();
     });
 
+    it('returns to search after a keyboard removal without targeting the device save', async () => {
+      mockLoadCustomScenarios.mockReturnValueOnce([
+        createMockScenario('previous', 'Saved copy', 'custom'),
+      ]);
+      const { user, finish } = await startImport();
+      await act(async () => finish());
+      screen.getByRole('button', { name: 'Remove' }).focus();
+      await user.keyboard('{Enter}');
+      expect(screen.getByPlaceholderText('Search scenarios...')).toHaveFocus();
+      expect(screen.queryByText('Earlier file')).toBeNull();
+      expect(screen.getByText('Saved copy')).toBeVisible();
+      expect(mockDeleteCustomScenario).not.toHaveBeenCalled();
+      expect(mockOnSelectScenario).not.toHaveBeenCalled();
+    });
+
+    it('keeps a failed Delete focused until a deliberate retry succeeds', async () => {
+      const other = createMockScenario('other', 'Second save', 'custom');
+      mockLoadCustomScenarios.mockReturnValueOnce([...mockCustomScenarios, other]);
+      mockDeleteCustomScenario.mockReturnValueOnce(false);
+      const { user } = await renderOpenModal({ developerToolsEnabled: true });
+      await user.click(screen.getByText(/My Scenarios/));
+      const first = screen.getAllByRole('button', { name: 'Delete' })[0];
+      first.focus();
+      await user.keyboard('{Enter}');
+      expect(first).toHaveFocus();
+      expect(screen.getByText(/could not delete/i)).toBeVisible();
+      expect(fireEvent.keyDown(first, { key: 'Enter', repeat: true })).toBe(false);
+      expect(mockDeleteCustomScenario).toHaveBeenCalledTimes(1);
+      await user.keyboard('{Enter}');
+      expect(mockDeleteCustomScenario.mock.calls).toEqual([
+        [mockCustomScenarios[0]],
+        [mockCustomScenarios[0]],
+      ]);
+      expect(screen.getByPlaceholderText('Search scenarios...')).toHaveFocus();
+      expect(screen.getByText('Second save')).toBeVisible();
+      expect(screen.queryByText('My Saved Game')).toBeNull();
+    });
+
+    it('does not redirect focus from an unrelated control on a pointer removal', async () => {
+      const { user } = await renderOpenModal({ developerToolsEnabled: true });
+      await user.click(screen.getByText(/My Scenarios/));
+      const filter = screen.getByRole('combobox');
+      filter.focus();
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+      expect(screen.queryByText('My Saved Game')).toBeNull();
+      expect(filter).toHaveFocus();
+    });
+
+    it('blocks a held Enter on Export but leaves search and fresh presses alone', async () => {
+      const { user } = await renderOpenModal({ developerToolsEnabled: true });
+      await user.click(screen.getByText(/My Scenarios/));
+      const button = screen.getByRole('button', { name: 'Export' });
+      const held = { key: 'Enter', repeat: true };
+      expect(fireEvent.keyDown(screen.getByPlaceholderText('Search scenarios...'), held)).toBe(
+        true
+      );
+      expect(fireEvent.keyDown(button, { ...held, isComposing: true })).toBe(true);
+      expect(fireEvent.keyDown(button, { ...held, key: 'Tab' })).toBe(true);
+      button.focus();
+      await user.keyboard('{Enter}');
+      expect(fireEvent.keyDown(button, held)).toBe(false);
+      expect(mockExportScenarioToFile).toHaveBeenCalledTimes(1);
+      await user.keyboard('{Enter}');
+      expect(mockExportScenarioToFile).toHaveBeenCalledTimes(2);
+    });
+
     it('removes an imported preview without deleting the save with the same ID', async () => {
       mockLoadCustomScenarios.mockReturnValueOnce([
         createMockScenario('previous', 'Saved copy', 'custom'),
@@ -793,6 +859,7 @@ describe('ScenarioPickerModal', () => {
         expect(download).not.toHaveBeenCalled();
         const exportOld = () => screen.getByRole('button', { name: 'Download damaged list' });
         await user.click(exportOld());
+        expect(fireEvent.keyDown(exportOld(), { key: 'Enter', repeat: true })).toBe(false);
         expect(download).toHaveBeenCalledWith(raw);
         expect(localStorage.getItem(key)).toBe(raw);
 

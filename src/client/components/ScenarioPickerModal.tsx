@@ -117,8 +117,14 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
     };
   }, [isOpen, readDeviceSaves]);
 
-  const handleDelete = (scenario: LoadableScenario) => {
+  const handleDelete = (scenario: LoadableScenario, trigger: HTMLButtonElement) => {
+    // Leave a failed action focused. On success move off the disappearing card
+    // before React can reuse its controls for another position.
+    const focusSearch = () => {
+      if (document.activeElement === trigger) searchInputRef.current?.focus();
+    };
     if (previews.includes(scenario)) {
+      focusSearch();
       // Drop the position, but remember which read it superseded until
       // the picker closes. An older read must not bring it back.
       setImports((prev) =>
@@ -138,6 +144,7 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
       return;
     }
     if (deleteConflict?.scenario === scenario) setDeleteConflict(null);
+    focusSearch();
     setError(null);
     setScenarios((prev) => ({
       ...prev,
@@ -220,6 +227,17 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
       onClose={onClose}
       labelledBy="scenario-picker-title"
       initialFocusRef={searchInputRef}
+      onKeyDown={(event) => {
+        // A held key must not retry a failed deletion or start another download.
+        if (
+          event.key === 'Enter' &&
+          event.repeat &&
+          !event.nativeEvent.isComposing &&
+          event.target instanceof HTMLButtonElement
+        ) {
+          event.preventDefault();
+        }
+      }}
       className="bg-slate-900 rounded-2xl border border-slate-700 w-full max-w-3xl max-h-[80vh] flex flex-col shadow-2xl"
     >
       {/* Header */}
@@ -457,7 +475,7 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
                   }}
                   onDelete={
                     activeTab === 'custom' && developerToolsEnabled
-                      ? () => handleDelete(scenario)
+                      ? (button) => handleDelete(scenario, button)
                       : undefined
                   }
                   onExport={
@@ -480,7 +498,7 @@ interface ScenarioCardProps {
   temporary?: boolean;
   scenario: LoadableScenario;
   onSelect: () => void;
-  onDelete?: (() => void) | undefined;
+  onDelete?: ((button: HTMLButtonElement) => void) | undefined;
   onExport?: (() => void) | undefined;
   developerToolsEnabled?: boolean;
   /** When true, renders the scenario.rulesSnippet callout if present. */
@@ -606,7 +624,7 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
           <button
             onClick={(e) => {
               e.stopPropagation();
-              onDelete();
+              onDelete(e.currentTarget);
             }}
             className="px-2 py-1 text-xs rounded border border-red-600 text-red-400 hover:bg-red-900/30 transition-colors"
             title={temporary ? 'Remove imported preview' : 'Delete scenario'}
