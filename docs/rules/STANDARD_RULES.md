@@ -42,6 +42,12 @@ the server writes the options; single options from a client are refused.
 | `ringsPerPlayer: 24`             | Rings at the start                                                | The classic number          |
 | `boardEdges: 'joined'`           | Left joins right and top joins bottom                             | Edges end the board         |
 | `territoryJoins: 'corners'`      | With joined edges: territory also connects over corners           | Over the 4 sides only       |
+| `landTarget: 'alone'`            | More than 2 / (players + 2) of the board wins (R064)              | Also more than all others   |
+| `claimStacks: 'one-player'`      | Stacks of at most one player in a claimed region (R147)           | R142 alone                  |
+| `quietRound: 'ends-game'`        | A round without a real move ends the game (R174)                  | R172 and R173               |
+
+The last three are the rules decided on 29 December 2026. They are built, but **no new game has them yet**: switching them on
+needs a decision of its own.
 
 ## Where the rules work
 
@@ -170,8 +176,8 @@ A claim in a recovery turn is not limited: it is paid with a buried ring, by a p
 
 ## Decided, not yet in the game: a lost single ring
 
-The project owner decided this on 29 December 2026 (RR-CANON-R174). Today's games, online and on the practice board, do
-not apply it yet. It is meant for every board and 2, 3 or 4 players. "Classic" keeps the earlier rules.
+The project owner decided this on 29 December 2026 (RR-CANON-R174). The engines know it as an option (`quietRound`),
+but no new game has it yet, online or on the practice board. It is meant for every board and 2, 3 or 4 players. "Classic" keeps the earlier rules.
 
 You may place one ring on an empty space and move it onto a marker. The ring is lost, and it still scores. **But that turn is not a real move**,
 unless it also forms a line or claims a region.
@@ -201,7 +207,7 @@ between two players, 30% ended in other ways than territory or points without th
 ## Decided, not yet in the game: three and four players
 
 The project owner made these two rules official on 29 December 2026, for every board, to stay unless test games speak
-against them (RR-CANON-R064 and R147). Today's games do not apply them yet. "Classic" keeps the earlier rules.
+against them (RR-CANON-R064 and R147). The engines know them as options (`landTarget`, `claimStacks`), but no new game has them yet. "Classic" keeps the earlier rules.
 
 1. **Land target:** you win when you own **more than 2 / (players + 2) of the board**: 1/2 with two players, 2/5 with three,
    1/3 with four. You no longer need more than all others together.

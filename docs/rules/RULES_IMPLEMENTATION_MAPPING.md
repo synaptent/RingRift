@@ -490,17 +490,21 @@ Status legend:
 - **Supporting / tests**
   - FAQ-style stalemate tests and invariants under `tests/scenarios/**` and `ai-service/tests/invariants/**`.
 
-**R174 Round without a real move (decided 29 December 2026, not implemented)**
+**R174 Round without a real move (decided 29 December 2026; built, no new game uses it)**
 
-- **Primary implementation:** none yet, neither in TypeScript nor in Python. The engines still apply R172 by real actions that are available (`lpsTracking.ts`) and R173 only when nobody can act (`VictoryAggregate.ts`).
-- **What an implementation needs:** whether each turn was a real move, a lost single ring or a forced elimination; for a lost single ring, whether a real move was available at the start of the turn; the count of turns in a row without a real move; and a rules option, so that classic games and existing recordings keep R172 and R173 as they are.
-- **Supporting / tests:** none in this repository. The rule was played only in a separate offline test engine.
+- **Option:** `rulesOptions.quietRound = 'ends-game'`. Without it R172 and R173 apply as they are. It cannot be combined with `turnProtocol: 'explicit-v2'`.
+- **Primary implementation:** [`quietTurns.ts`](../../src/shared/engine/quietTurns.ts), called at the end of `processTurn`. `GameState.quietTurns` holds what the turn was so far, the players who had a turn without a real move, and the only player with real moves. The ranking is the R173 ladder in `VictoryAggregate.ts`. `lpsTracking.ts` no longer decides such a game.
+- **Python:** [`quiet_turns.py`](../../ai-service/app/rules/quiet_turns.py), called after `score_move`. The search state `MutableGameState` counts too.
+- **Order:** points and territory come first. A departure (R185) and a swap of sides start the count again.
+- **Supporting / tests:** `tests/unit/decidedRules.test.ts`, `ai-service/tests/test_decided_rules.py`, and `check_optional_rules_parity.py --decided`.
 
-**R064 Land target and R147 At most one player's stacks in a claimed region (decided 29 December 2026, not implemented)**
+**R064 Land target and R147 At most one player's stacks in a claimed region (decided 29 December 2026; built, no new game uses them)**
 
-- **Primary implementation:** none yet, neither in TypeScript nor in Python. The engines still apply R062 and R142.
-- **What an implementation needs:** a rules option for new games, so that classic games and existing recordings keep R062 and R142; the land target in `VictoryAggregate.ts` without the comparison with all opponents; the test `|RegionColors| ≤ 1` in `territoryDetection.ts`; the points targets that go with it in `standardRules.ts`; and the same in Python.
-- **Supporting / tests:** none in this repository. The rules were played only in a separate offline test engine.
+- **Options:** `rulesOptions.landTarget = 'alone'` and `rulesOptions.claimStacks = 'one-player'`. Without them R062 and R142 apply alone.
+- **Primary implementation:** the number in `computeTerritoryVictoryMinimum` (`core.ts`) and the winner in `VictoryAggregate.ts`; the claim check in `claimLimits.ts`, used by both `canProcessTerritoryRegion` functions, also in a recovery.
+- **Python:** `get_territory_victory_minimum` and `territory_winner` in `app/rules/core.py`; `has_stacks_of_several_players` in `multiplier_scoring.py`, used by the territory generator and mutator.
+- **Not known to:** the fast C++ search and the GPU engine. The first leaves such games to the Python engine, the second refuses them.
+- **Supporting / tests:** as for R174.
 
 **R190–R191 No randomness, progress & termination invariant (HC for accounting; NM for strict enforcement of “no randomness” at engine boundary)**
 

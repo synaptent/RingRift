@@ -160,7 +160,7 @@ The scenarios below capture concrete shapes that have historically exercised the
   - Stalemate scenarios in [`tests/unit/GameEngine.victory.scenarios.test.ts`](../../tests/unit/GameEngine.victory.scenarios.test.ts) and Python parity tests.
 - **RR-CANON mapping:**
   - `RR-CANON-R173` plus the global ANM property that no non-terminal ACTIVE state may be a global stalemate.
-- **Decided change, not implemented:** under `RR-CANON-R174` (29 December 2026) a full round without a real move will also end the game by this ladder, while players may still have legal turns. A single ring placed and lost on a marker counts toward it only if the player had no real move. That ending is not an ANM state.
+- **Decided change, built but switched off (`rulesOptions.quietRound`):** under `RR-CANON-R174` (29 December 2026) a full round without a real move will also end the game by this ladder, while players may still have legal turns. A single ring placed and lost on a marker counts toward it only if the player had no real move. That ending is not an ANM state.
 
 ### ANM-SCEN-07 – Last-player-standing with only one player having real actions
 

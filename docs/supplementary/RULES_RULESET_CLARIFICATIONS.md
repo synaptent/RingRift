@@ -9,7 +9,7 @@ It is intended to complement the canonical rules in [`RULES_CANONICAL_SPEC.md`](
 - [`archive/RULES_DYNAMIC_VERIFICATION.md`](../../archive/RULES_DYNAMIC_VERIFICATION.md)
 - [`docs/supplementary/RULES_CONSISTENCY_EDGE_CASES.md`](RULES_CONSISTENCY_EDGE_CASES.md)
 
-CLAR-001 to CLAR-003 are **resolved**; CLAR-004 is decided but not yet built. RR-CANON-R064 and R147 (land target and claims with three and four players) are also decided and not yet built; they need no clarification. The resolved items are kept as a record of how the rules were settled; the "candidate interpretations", "current implementation" and "questions" parts describe the situation before the decision. They were raised because they were not resolved in Sections 11–12 of [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md) at the time. Each CLAR entry is structured for use by an orchestrator agent to ask the human rules author targeted questions.
+CLAR-001 to CLAR-003 are **resolved**; CLAR-004 is decided and built, but switched off. RR-CANON-R064 and R147 (land target and claims with three and four players) are also decided, built and switched off; they need no clarification. The resolved items are kept as a record of how the rules were settled; the "candidate interpretations", "current implementation" and "questions" parts describe the situation before the decision. They were raised because they were not resolved in Sections 11–12 of [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md) at the time. Each CLAR entry is structured for use by an orchestrator agent to ask the human rules author targeted questions.
 
 ## 1. CLAR Items Overview
 
@@ -163,9 +163,9 @@ The implementation at the time adopted a conservative approximation: it treats t
 
 - **ID:** CLAR-004
 - **Type:** Design decision
-- **Status:** Decided by the project owner on 29 December 2026, not implemented
+- **Status:** Decided by the project owner on 29 December 2026; built, but no new game uses it
 - **Resolution:** A turn that only places one ring and loses it on a marker is legal and scores, but is not a real move. A full round without a real move ends the game by the ladder of RR-CANON-R173. The lost ring counts toward that ending only if the player had no real move; if there was one, the count starts again. Last-player-standing counts real moves that are played.
-- **Until it is implemented:** RR-CANON-R172 and R173 apply unchanged.
+- **Until it is switched on:** RR-CANON-R172 and R173 apply unchanged. A game has the new rule only with `rulesOptions.quietRound = 'ends-game'`.
 
 ---
 
@@ -173,5 +173,5 @@ The implementation at the time adopted a conservative approximation: it treats t
 
 - CLAR-001, CLAR-002, and CLAR-003 are now **Resolved**, and their chosen interpretations have been integrated into [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md), [`../rules/COMPLETE_RULES.md`](../rules/COMPLETE_RULES.md), and [`../rules/COMPACT_RULES.md`](../rules/COMPACT_RULES.md).
 - There are currently **no** open CLAR items that block implementation or documentation work on Last-Player-Standing victory or per-player ring caps.
-- CLAR-004 is decided and waits for its implementation.
+- CLAR-004 is decided and built as an option of a game. Switching it on for new games is a separate decision.
 - Future clarification items, if any, should be added as new `CLAR-00X` entries below, with their own status and resolution notes.

@@ -61,9 +61,9 @@ Semantics must always match:
 - _Real moves_ are placements, movements, and captures.
 - Forced elimination, recovery and automatic line/territory processing are **not** real moves for LPS.
 - Last‑Player‑Standing is determined only by availability of real moves across three consecutive full rounds.
-- **Decided on 29 December 2026, not yet in the game (RR-CANON-R174):** a single ring placed and lost on a marker is not a real move, and it counts toward ending the game only if the player had no real move. Do not show this in the game before the engines apply it. The copy to use then is in 3.3.
+- **Decided on 29 December 2026, not yet in the game (RR-CANON-R174):** a single ring placed and lost on a marker is not a real move, and it counts toward ending the game only if the player had no real move. Do not show this in the game before new games use it. The copy to use then is in 3.3.
 
-- **Decided on 29 December 2026, not yet in the game (RR-CANON-R064 and R147):** with three and four players more than 2/5 or 1/3 of the board wins by territory, and a region can be claimed only if at most one player has stacks in it. Do not show this in the game before the engines apply it.
+- **Decided on 29 December 2026, not yet in the game (RR-CANON-R064 and R147):** with three and four players more than 2/5 or 1/3 of the board wins by territory, and a region can be claimed only if at most one player has stacks in it. Do not show this in the game before new games use it.
 
 **Elimination cost distinctions (RR-CANON-R022)**
 
