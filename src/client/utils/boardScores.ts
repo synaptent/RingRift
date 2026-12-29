@@ -18,12 +18,16 @@ export function recordedPoints(state: ScoreState) {
 // up every total in the seat order of the board that recorded it.
 export function boardPoints(state: GameState, players = state.players) {
   if (!usesMultiplierScoring(state)) return undefined;
+  // Restored frames can lack both histories and the aggregate count.
+  // A claim or an elimination still rules out an implicit opening zero.
   if (
     state.turnPoints === undefined &&
-    state.moveHistory?.every((move) => isDeparture(move.type)) &&
-    (!state.history?.length || state.history.every((entry) => isDeparture(entry.action.type))) &&
+    state.moveHistory?.every((move) => isDeparture(move?.type)) &&
+    (!state.history?.length || state.history.every((entry) => isDeparture(entry?.action?.type))) &&
     !state.totalRingsEliminated &&
-    state.players.every((p) => !p.eliminatedRings)
+    !state.board?.collapsedSpaces?.size &&
+    Object.values(state.board?.eliminatedRings ?? {}).every((count) => count === 0) &&
+    state.players.every((p) => !p.eliminatedRings && !p.territorySpaces)
   ) {
     return players.map(() => 0);
   }

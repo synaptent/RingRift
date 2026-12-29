@@ -27,6 +27,52 @@ function panelPoints(points?: number[], moved = true) {
 describe('points in the live player panels', () => {
   it('starts at zero before any moves', () =>
     expect(panelPoints(undefined, false)).toEqual([0, 0]));
+  it.each(['claim', 'board credit', 'player territory count'] as const)(
+    'does not turn a missing score into zero after a %s survives a history gap',
+    (evidence) => {
+      const state = position(undefined, false);
+      if (evidence === 'claim') state.board.collapsedSpaces.set('3,4', 1);
+      if (evidence === 'board credit') state.board.eliminatedRings[1] = 2;
+      if (evidence === 'player territory count') state.players[0].territorySpaces = 1;
+      const totals = () =>
+        toHUDViewModel(state, {
+          connectionStatus: 'connected',
+          lastHeartbeatAt: null,
+          isSpectator: false,
+        }).players.map((p) => p.points);
+      expect(totals()).toEqual([undefined, undefined]);
+      expect(sameBoardPoints(state, position([0, 0], false))).toBe(false);
+      Object.assign(state, { turnPoints: { points: [0, 0], ringsAtTurnStart: 0 } });
+      expect(totals()).toEqual([0, 0]);
+    }
+  );
+
+  it('keeps a genuine zero after departures before play, but not after the first placed ring', () => {
+    const state = createTestGameState({ numPlayers: 4, gameStatus: 'active', currentPlayer: 3 });
+    Object.assign(state, {
+      rulesOptions: { scoring: 'multiplier', departureProtocol: 'play-on-v1' },
+    });
+    state.moveHistory = [
+      { ...createTestMove(1), type: 'timeout' },
+      { ...createTestMove(2, { moveNumber: 2 }), type: 'resign' },
+    ];
+    expect(boardPoints(state)).toEqual([0, 0, 0, 0]);
+    state.moveHistory.push({ ...createTestMove(3, { moveNumber: 3 }), type: 'place_ring' });
+    expect(boardPoints(state)).toBeUndefined();
+  });
+
+  it('does not mistake a partial history row for a departure before play', () => {
+    const state = position(undefined, false);
+    Object.assign(state, { history: [{ moveNumber: 1 }] });
+    expect(boardPoints(state)).toBeUndefined();
+  });
+
+  it('does not infer an opening score from a missing move in a restored timeline', () => {
+    const state = position(undefined, false);
+    Object.assign(state, { moveHistory: [null] });
+    expect(boardPoints(state)).toBeUndefined();
+  });
+
   it('preserves an earned score and a real zero', () =>
     expect(panelPoints([0, 15])).toEqual([0, 15]));
   it('does not invent a zero on a restored board missing the totals', () =>
