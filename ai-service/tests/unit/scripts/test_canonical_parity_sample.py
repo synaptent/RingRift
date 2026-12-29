@@ -125,6 +125,90 @@ def invoke(monkeypatch, db, *extra):
     return code, json.loads(report.read_text()) if report.exists() else None
 
 
+@pytest.fixture
+def discovery(monkeypatch, tmp_path):
+    # Never let the CLI discover files in the checkout.
+    monkeypatch.setattr(parity, "REPO_ROOT", tmp_path)
+    first = tmp_path / "data/games"
+    first.mkdir(parents=True)
+    other = first / "jobs #1?100%.db"
+    with closing(sqlite3.connect(other)) as db:
+        db.execute("CREATE TABLE jobs(id INTEGER)")
+
+    def run(*args):
+        monkeypatch.setattr(sys, "argv", ["checker", "--compact", *map(str, args)])
+        try:
+            parity.main()
+        except SystemExit as end:
+            return end.code
+        return 0
+
+    return other, run
+
+
+@pytest.mark.parametrize("trace", [False, True])
+def test_discovery_skips_unrelated_databases_before_migration(discovery, games, compare, monkeypatch, trace):
+    other, run = discovery
+    original = other.read_bytes()
+    path = games.parent / "ai-service/logs/cmaes/nested/experimental_game.db"
+    path.parent.mkdir(parents=True)
+    path.symlink_to(games)
+    report = games.parent / "report.json"
+    traced = []
+
+    def run_trace(db, game, **kwargs):
+        traced.append((db.resolve(), game))
+        return True
+
+    monkeypatch.setattr(parity, "trace_game", run_trace)
+    if trace:
+        assert run("--trace-game", "game-1") == 0
+        assert traced == [(games, "game-1")] and not compare
+    else:
+        assert run("--summary-json", report) == 0
+        summary = json.loads(report.read_text())
+        assert summary["total_databases"] == 1
+        assert summary["total_games_checked"] == len(compare) == 2
+    assert other.read_bytes() == original
+    assert list(other.parent.iterdir()) == [other]
+
+
+def test_discovery_with_no_replays_does_not_create_one(discovery, compare):
+    other, run = discovery
+    original = other.read_bytes()
+    assert run("--mode", "legacy") == 1
+    assert other.read_bytes() == original and not compare
+
+
+@pytest.mark.parametrize("suffix", ["", "-wal", "-shm", "-journal"])
+def test_discovery_protects_skipped_files_before_filtering(discovery, compare, capsys, suffix):
+    other, run = discovery
+    assert run("--summary-json", str(other) + suffix) == 2
+    assert "must be separate" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("kind", ["partial", "orphan", "view", "empty", "corrupt"])
+def test_discovery_does_not_hide_an_unreadable_candidate(discovery, games, compare, capsys, kind):
+    other, run = discovery
+    other.with_name("experimental_valid.db").symlink_to(games)
+    path = other.with_name("experimental_damaged.db")
+    if kind in {"partial", "orphan", "view"}:
+        with closing(sqlite3.connect(path)) as db:
+            db.execute(
+                {
+                    "partial": "CREATE TABLE games(game_id TEXT, board_type TEXT, num_players INTEGER)",
+                    "orphan": "CREATE TABLE game_moves(game_id TEXT)",
+                    "view": "CREATE VIEW games AS SELECT 1 AS game_id",
+                }[kind]
+            )
+    else:
+        path.write_bytes(b"" if kind == "empty" else b"not a database")
+    original = path.read_bytes()
+    assert run() == 2
+    assert str(path) in capsys.readouterr().err
+    assert path.read_bytes() == original
+
+
 @pytest.mark.parametrize("option", ["--db", "--json", "--trace-game"])
 def test_empty_selector_never_expands_to_a_sweep(monkeypatch, games, compare, capsys, option):
     discovered = []
