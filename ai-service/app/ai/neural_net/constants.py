@@ -6,7 +6,7 @@ hex geometry constants, and encoding layout spans.
 """
 
 
-from app.models import BoardType
+from app.models import BoardType, require_ai_board
 
 # Invalid move marker
 INVALID_MOVE_INDEX = -1
@@ -215,11 +215,13 @@ BOARD_SPATIAL_SIZES: dict[BoardType, int] = {
 
 def get_policy_size_for_board(board_type: BoardType) -> int:
     """Get the optimal policy head size for a board type."""
+    require_ai_board(board_type)
     return BOARD_POLICY_SIZES.get(board_type, POLICY_SIZE_19x19)
 
 
 def get_spatial_size_for_board(board_type: BoardType) -> int:
     """Get the spatial (H, W) size for a board type."""
+    require_ai_board(board_type)
     return BOARD_SPATIAL_SIZES.get(board_type, 19)
 
 

@@ -22,6 +22,7 @@ import {
   Move,
   ProgressSnapshot,
   RulesOptions,
+  isSquareBoard,
   positionToString,
   stringToPosition,
 } from './game';
@@ -673,15 +674,10 @@ export const CoordinateUtils = {
   getAllPositions(boardType: BoardType): Position[] {
     const positions: Position[] = [];
 
-    if (boardType === 'square8') {
-      for (let x = 0; x < 8; x++) {
-        for (let y = 0; y < 8; y++) {
-          positions.push({ x, y });
-        }
-      }
-    } else if (boardType === 'square19') {
-      for (let x = 0; x < 19; x++) {
-        for (let y = 0; y < 19; y++) {
+    if (isSquareBoard(boardType)) {
+      const { size } = BOARD_CONFIGS[boardType];
+      for (let x = 0; x < size; x++) {
+        for (let y = 0; y < size; y++) {
           positions.push({ x, y });
         }
       }
@@ -703,10 +699,9 @@ export const CoordinateUtils = {
    * Check if a position is valid for a given board type.
    */
   isValid(pos: Position, boardType: BoardType): boolean {
-    if (boardType === 'square8') {
-      return pos.x >= 0 && pos.x < 8 && pos.y >= 0 && pos.y < 8;
-    } else if (boardType === 'square19') {
-      return pos.x >= 0 && pos.x < 19 && pos.y >= 0 && pos.y < 19;
+    if (isSquareBoard(boardType)) {
+      const { size } = BOARD_CONFIGS[boardType];
+      return pos.x >= 0 && pos.x < size && pos.y >= 0 && pos.y < size;
     } else if (boardType === 'hexagonal' || boardType === 'hex8') {
       // Hexagonal validation using cube coordinates
       const radius = (BOARD_CONFIGS[boardType].size - 1) / 2;

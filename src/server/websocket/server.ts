@@ -31,6 +31,7 @@ import {
   ClientToServerEvents,
   ServerToClientEvents,
   DiagnosticPongPayload,
+  ChatMessagePersisted,
 } from '../../shared/types/websocket';
 import { webSocketConnectionsGauge } from '../utils/rulesParityMetrics';
 import { getMetricsService } from '../services/MetricsService';
@@ -41,7 +42,7 @@ import {
   markDisconnectedExpired,
   markDisconnectedPendingReconnect,
 } from '../../shared/stateMachines/connection';
-import { getChatPersistenceService } from '../services/ChatPersistenceService';
+import { type ChatMessageDTO, getChatPersistenceService } from '../services/ChatPersistenceService';
 import { getRematchService, type RematchRequestDTO } from '../services/RematchService';
 import { rematchSetup } from '../services/rematchSetup';
 import { generateGameSeed } from '../../shared/utils/rng';
@@ -66,6 +67,11 @@ export interface AuthenticatedSocket extends Socket<ClientToServerEvents, Server
   username?: string;
   gameId?: string;
   joiningGames?: Map<string, symbol>;
+}
+
+function chatPayload(messageRow: ChatMessageDTO): ChatMessagePersisted {
+  const { id, gameId, userId, username, message, createdAt } = messageRow;
+  return { id, gameId, userId, username, message, createdAt: createdAt.toISOString() };
 }
 
 export class WebSocketServer {
@@ -1269,10 +1275,8 @@ export class WebSocketServer {
       if (!alreadyJoined && !this.gameRooms.get(gameId)?.has(socket.id)) await socket.leave(gameId);
       return false;
     }
-    socket.gameId = gameId;
+    this.trackGameRoom(socket, gameId);
     this.userSockets.set(userId, socket.id);
-    if (!this.gameRooms.has(gameId)) this.gameRooms.set(gameId, new Set());
-    this.gameRooms.get(gameId)?.add(socket.id);
     const reconnect = this.pendingReconnections.get(key);
     if (reconnect) {
       clearTimeout(reconnect.timeout);
@@ -1340,13 +1344,39 @@ export class WebSocketServer {
     };
   }
 
+  private trackGameRoom(socket: AuthenticatedSocket, gameId: string) {
+    // Map insertion order is request order. Only a successful join supersedes
+    // earlier requests. A denied or still-pending one cannot evict a player.
+    const joins = socket.joiningGames;
+    if (joins?.has(gameId)) {
+      for (const earlier of joins.keys()) {
+        if (earlier === gameId) break;
+        this.cancelJoin(socket, earlier);
+      }
+    }
+    socket.gameId = gameId;
+    if (!this.gameRooms.has(gameId)) this.gameRooms.set(gameId, new Set());
+    this.gameRooms.get(gameId)?.add(socket.id);
+  }
+
+  private cancelJoin(socket: AuthenticatedSocket, gameId: string) {
+    socket.joiningGames?.delete(gameId);
+    this.pendingReconnections.get(`${gameId}:${socket.userId}`)?.returning?.delete(socket);
+  }
+
   private async handleJoinGame(socket: AuthenticatedSocket, gameId: string) {
     // Socket.IO does not serialize event callbacks. Reserve before the first
     // await, including the preview lookup, and distinguish a leave/rejoin.
     const joins = (socket.joiningGames ??= new Map<string, symbol>());
-    if (joins.has(gameId)) return;
-    const attempt = Symbol();
+    // B, C, B makes B the latest choice without starting another lookup.
+    const pending = joins.get(gameId);
+    const attempt = pending ?? Symbol();
+    joins.delete(gameId);
     joins.set(gameId, attempt);
+    if (socket.gameId === gameId && this.gameRooms.get(gameId)?.has(socket.id)) {
+      this.trackGameRoom(socket, gameId);
+    }
+    if (pending) return;
     const owner = socket.userId;
     this.noteReturn(socket, gameId);
     const current = () => joins.get(gameId) === attempt && socket.userId === owner;
@@ -1439,69 +1469,51 @@ export class WebSocketServer {
     const originalRoom = socket.gameId;
     const resumed = await this.resumePendingChoice(socket, gameId, current);
     if (resumed === true || (!resumed && socket.gameId !== originalRoom)) return;
-    const leftPreview = () =>
-      !current() ||
-      socket.disconnected ||
-      (resumed && (socket.gameId !== gameId || !this.gameRooms.get(gameId)?.has(socket.id)));
+    const inRoom = () => socket.gameId === gameId && this.gameRooms.get(gameId)?.has(socket.id);
+    const cancelled = () => !current() || socket.disconnected || (resumed && !inRoom());
     const finishJoin = async () => {
-      if (leftPreview()) return;
+      if (cancelled()) return;
       const prisma = getDatabaseClient();
-      if (!prisma) {
-        throw new Error('Database not available');
-      }
-
-      // Verify game exists and user has access
+      if (!prisma) throw new Error('Database not available');
       const game = await prisma.game.findUnique({
         where: { id: gameId },
-        include: {
-          player1: { select: { id: true, username: true } },
-          player2: { select: { id: true, username: true } },
-          player3: { select: { id: true, username: true } },
-          player4: { select: { id: true, username: true } },
+        select: {
+          player1Id: true,
+          player2Id: true,
+          player3Id: true,
+          player4Id: true,
+          allowSpectators: true,
+          status: true,
         },
       });
-
-      if (leftPreview()) return;
-      if (!game) {
-        throw new Error('Game not found');
-      }
-
-      const playerIds = [game.player1Id, game.player2Id, game.player3Id, game.player4Id].filter(
-        Boolean
-      );
-
+      if (cancelled()) return;
+      if (!game) throw new Error('Game not found');
+      const playerIds = [game.player1Id, game.player2Id, game.player3Id, game.player4Id];
       const joiningUser = socket.userId;
-      const isPlayer = joiningUser ? playerIds.includes(joiningUser) : false;
+      const isPlayer = !!joiningUser && playerIds.includes(joiningUser);
       const canSpectate = game.allowSpectators;
+      if (!isPlayer && !canSpectate) throw new Error('Access denied');
 
-      if (!isPlayer && !canSpectate) {
-        throw new Error('Access denied');
-      }
-
-      // Get or create game session
       const session = await this.sessionManager.getOrCreateSession(gameId);
       const gameState = session.getGameState();
 
       // A failed restore or room subscribe must leave the grace period intact.
-      if (socket.connected === false || leftPreview()) return;
+      if (socket.connected === false || cancelled()) return;
       if (!resumed) await socket.join(gameId);
-      if (socket.disconnected || !current()) {
+      try {
+        // An earlier join can finish while the adapter is leaving the old
+        // room. Follow a changed room, never spin on a departure in progress.
+        while (!cancelled() && socket.gameId && socket.gameId !== gameId) {
+          const previous = socket.gameId;
+          await this.leaveGame(socket, previous);
+          if (socket.gameId === previous) break;
+        }
+        if (cancelled()) return;
+        this.trackGameRoom(socket, gameId);
+      } finally {
+        // Undo a provisional subscription, never one claimed by a newer join.
         if (!this.gameRooms.get(gameId)?.has(socket.id)) await socket.leave(gameId);
-        return;
       }
-      // If this socket is switching from another game room without an explicit
-      // leave_game, leave the previous room first so gameRooms and Socket.IO
-      // subscriptions never leak stale room membership.
-      if (socket.gameId && socket.gameId !== gameId) {
-        await this.leaveGame(socket, socket.gameId);
-      }
-      socket.gameId = gameId;
-
-      // Add to game room tracking
-      if (!this.gameRooms.has(gameId)) {
-        this.gameRooms.set(gameId, new Set());
-      }
-      this.gameRooms.get(gameId)?.add(socket.id);
 
       // Check if this is a reconnection - clear any pending disconnect timeout
       const reconnectionKey = socket.userId ? `${gameId}:${socket.userId}` : undefined;
@@ -1610,28 +1622,13 @@ export class WebSocketServer {
         });
       }
 
-      // Trigger AI turn if the current player is AI (handles case where human joins
-      // an active game where it's already AI's turn)
-      if (gameState.gameStatus === 'active') {
-        await session.maybePerformAITurn();
-      }
+      if (gameState.gameStatus === 'active') await session.maybePerformAITurn();
 
-      // Send chat history for this game
+      if (cancelled() || !inRoom()) return;
       try {
-        const chatService = getChatPersistenceService();
-        const chatMessages = await chatService.getMessagesForGame(gameId);
-        if (chatMessages.length > 0) {
-          socket.emit('chat_history', {
-            gameId,
-            messages: chatMessages.map((msg) => ({
-              id: msg.id,
-              gameId: msg.gameId,
-              userId: msg.userId,
-              username: msg.username,
-              message: msg.message,
-              createdAt: msg.createdAt.toISOString(),
-            })),
-          });
+        const messages = await getChatPersistenceService().getMessagesForGame(gameId);
+        if (messages.length && !cancelled() && inRoom()) {
+          socket.emit('chat_history', { gameId, messages: messages.map(chatPayload) });
         }
       } catch (chatError) {
         // Non-fatal: log and continue without chat history
@@ -1658,9 +1655,9 @@ export class WebSocketServer {
     };
 
     try {
-      if (leftPreview()) return;
+      if (cancelled()) return;
       const returningSeat = await this.sessionManager.withGameLock(gameId, finishJoin);
-      if (!returningSeat || leftPreview() || (resumed && resumed.sent.offer)) return;
+      if (!returningSeat || cancelled() || (resumed && resumed.sent.offer)) return;
       await this.restoreRematch(
         socket,
         gameId,
@@ -1710,8 +1707,7 @@ export class WebSocketServer {
   /** Take a socket out of a game's room. Returns whether it was in there. */
   private async handleLeaveGame(socket: AuthenticatedSocket, gameId: string): Promise<boolean> {
     // Cancel an in-flight lookup even if the socket has not subscribed yet.
-    socket.joiningGames?.delete(gameId);
-    this.pendingReconnections.get(`${gameId}:${socket.userId}`)?.returning?.delete(socket);
+    this.cancelJoin(socket, gameId);
     const room = this.gameRooms.get(gameId);
     // Only the first departure from an actual subscription is an event.
     if (!room?.delete(socket.id)) return false;
@@ -1841,14 +1837,7 @@ export class WebSocketServer {
       });
 
       // Broadcast persisted chat message to all players in the game
-      this.io.to(gameId).emit('chat_message_persisted', {
-        id: savedMessage.id,
-        gameId: savedMessage.gameId,
-        userId: savedMessage.userId,
-        username: savedMessage.username,
-        message: savedMessage.message,
-        createdAt: savedMessage.createdAt.toISOString(),
-      });
+      this.io.to(gameId).emit('chat_message_persisted', chatPayload(savedMessage));
 
       // Also emit legacy chat_message for backward compatibility
       this.io.to(gameId).emit('chat_message', {

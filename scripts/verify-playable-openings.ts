@@ -9,6 +9,7 @@ import { hashGameState, legacyFingerprintGameState } from '../src/shared/engine/
 import { getValidMoves } from '../src/shared/engine/orchestration/turnOrchestrator';
 import { moveMatchKey } from '../src/shared/engine/serviceMove';
 import { CanonicalReplayEngine } from '../src/shared/replay/CanonicalReplayEngine';
+import { isPracticeOnlyBoard } from '../src/shared/engine/standardRules';
 import { BOARD_CONFIGS, type BoardType, type Move } from '../src/shared/types/game';
 
 interface Selection {
@@ -49,7 +50,9 @@ const key = (s: Selection) => [s.board_type, s.num_players, s.difficulty].join('
 export async function verifyOpenings(run: Run, archive?: 'legacy-v1') {
   const fingerprint = archive === 'legacy-v1' ? legacyFingerprintGameState : hashGameState;
   const expected = new Set<string>();
-  for (const board of Object.keys(BOARD_CONFIGS)) {
+  for (const board of (Object.keys(BOARD_CONFIGS) as BoardType[]).filter(
+    (type) => !isPracticeOnlyBoard(type)
+  )) {
     for (const n of [2, 3, 4]) {
       for (let level = 1; level <= 10; level++) expected.add([board, n, level].join('/'));
     }

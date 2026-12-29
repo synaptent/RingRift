@@ -9,6 +9,7 @@ def test_package_dir_lists_declared_model_surface() -> None:
     module = importlib.import_module("app.models")
 
     expected = [
+        "AI_BOARDS",
         "AIConfig",
         "AIType",
         "AuxiliaryTask",
@@ -49,6 +50,7 @@ def test_package_dir_lists_declared_model_surface() -> None:
         "TransformerConfig",
         "create_default_multitask_config",
         "create_transformer_model",
+        "require_ai_board",
     ]
 
     assert module.__all__ == expected

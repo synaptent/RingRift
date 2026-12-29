@@ -1,9 +1,11 @@
 import { lineSegmentColors } from '../utils/lineRewardDisplay';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
+  BOARD_CONFIGS,
   BoardType,
   BoardState,
   Position,
+  isSquareBoard,
   positionToString,
   positionsEqual,
 } from '../../shared/types/game';
@@ -299,6 +301,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
   // Keyboard navigation state
   const [focusedPosition, setFocusedPosition] = useState<Position | null>(null);
   const dragging = useStackDrag({
+    liveSession,
+    reviewing: traceMode !== 'live',
     drag: isSpectator ? undefined : stackDrag,
     selected: selectedPosition,
     onCellClick,
@@ -326,6 +330,14 @@ export const BoardView: React.FC<BoardViewProps> = ({
     longPressKey: null,
   });
 
+  // The host can start sending a move during the hold. Use the committed
+  // handler when the hold fires without restarting the timer on every render.
+  const longPressAction = onCellLongPress ?? onCellContextMenu;
+  const latestLongPress = useRef(longPressAction);
+  React.useLayoutEffect(() => {
+    latestLongPress.current = longPressAction;
+  }, [longPressAction]);
+
   // The native menu and our timer can arrive in either order for the same touch.
   const fireLongPress = (pos: Position, key: string) => {
     const ts = touchStateRef.current;
@@ -334,7 +346,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
     ts.longPressTimer = null;
     ts.lastTapKey = null;
     ts.longPressKey = key;
-    (onCellLongPress ?? onCellContextMenu)?.(pos);
+    latestLongPress.current?.(pos);
   };
 
   // After release only suppress events identified as touch, never a new mouse or key action.
@@ -349,27 +361,33 @@ export const BoardView: React.FC<BoardViewProps> = ({
     );
   };
 
-  const clearPendingLongPress = useCallback(() => {
+  // An interrupted press also breaks a double tap. Keep longPressKey until
+  // the next touch so a delayed native menu cannot repeat a completed hold.
+  const cancelTouchGesture = useCallback(() => {
     const ts = touchStateRef.current;
-    if (ts.longPressTimer) {
-      clearTimeout(ts.longPressTimer);
-      ts.longPressTimer = null;
-    }
+    if (ts.longPressTimer) clearTimeout(ts.longPressTimer);
+    ts.longPressTimer = null;
     ts.activeKey = null;
+    ts.lastTapKey = null;
+    ts.clickAfterTap = false;
   }, []);
 
   // Replay removes the live handlers without unmounting the board. Retire both
   // halves of a gesture on that boundary, but not on ordinary handler re-renders.
-  const canLongPress = !!(onCellLongPress || onCellContextMenu);
+  const canLongPress = !!longPressAction;
   const canDoubleTap = !!onCellDoubleClick;
   React.useLayoutEffect(() => {
     const ts = touchStateRef.current;
+    if (!isSpectator && (canLongPress || canDoubleTap)) {
+      window.addEventListener('blur', cancelTouchGesture);
+    }
     return () => {
-      clearPendingLongPress();
-      ts.lastTapKey = null;
-      ts.clickAfterTap = false;
+      window.removeEventListener('blur', cancelTouchGesture);
+      // A native touch menu can arrive after the original board was replaced.
+      if (ts.activeKey !== null) ts.longPressKey = ts.activeKey;
+      cancelTouchGesture();
     };
-  }, [isSpectator, canLongPress, canDoubleTap, clearPendingLongPress]);
+  }, [liveSession, isSpectator, canLongPress, canDoubleTap, cancelTouchGesture]);
 
   // Screen reader announcements
   const [announcement, setAnnouncement] = useState<string>('');
@@ -509,14 +527,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
   }, [showTerritoryRegionOverlays, board]);
 
   const effectiveBoardType: BoardType = viewModel?.boardType ?? boardType;
-  const boardSize =
-    effectiveBoardType === 'square8'
-      ? 8
-      : effectiveBoardType === 'square19'
-        ? 19
-        : isHexBoardType(effectiveBoardType)
-          ? (viewModel?.size ?? board.size)
-          : 0;
+  const boardSize = isSquareBoard(effectiveBoardType)
+    ? BOARD_CONFIGS[effectiveBoardType].size
+    : isHexBoardType(effectiveBoardType)
+      ? (viewModel?.size ?? board.size)
+      : 0;
   const look = useLook();
   const layout = useMemo(
     () => createBoardLayout(effectiveBoardType, boardSize || 0, showCoordinateLabels),
@@ -855,10 +870,14 @@ export const BoardView: React.FC<BoardViewProps> = ({
           : [],
     [pendingAnimation]
   );
-  // The player has just carried this stack there by hand.
+  // A new game or replay can show the same move before the old drop clears.
   const carriedByHand =
+    traceMode === 'live' &&
     !!dropped &&
+    dropped.liveSession === liveSession &&
     !!pendingAnimation?.from &&
+    !pendingAnimation.asMarker &&
+    dropped.player === pendingAnimation.playerNumber &&
     positionsEqual(dropped.from, pendingAnimation.from) &&
     positionsEqual(dropped.to, pendingAnimation.to);
   const travelling =
@@ -954,7 +973,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
   const touchHandlers = (pos: Position, key: string) => ({
     onTouchStart: (e: React.TouchEvent) => {
       if (isSpectator || e.touches.length !== 1) {
-        clearPendingLongPress();
+        cancelTouchGesture();
         return;
       }
       const ts = touchStateRef.current;
@@ -964,7 +983,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
       ts.longPressTimer = setTimeout(() => fireLongPress(pos, key), LONG_PRESS_DELAY_MS);
     },
     onTouchEnd: (e: React.TouchEvent) => {
-      if (isSpectator) return;
+      if (isSpectator || e.touches.length !== 0) return cancelTouchGesture();
       const ts = touchStateRef.current;
       const wasActive = ts.activeKey === key;
       if (ts.longPressTimer) {
@@ -987,8 +1006,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
         ts.clickAfterTap = false;
       }
     },
-    onTouchMove: clearPendingLongPress,
-    onTouchCancel: clearPendingLongPress,
+    onTouchMove: cancelTouchGesture,
+    onTouchCancel: cancelTouchGesture,
   });
 
   const owners = new Map<string, number>(board.collapsedSpaces);
@@ -1260,13 +1279,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
     .filter(Boolean)
     .join(', ');
   const boardAriaName =
-    effectiveBoardType === 'square8'
-      ? '8x8'
-      : effectiveBoardType === 'square19'
-        ? '19x19'
-        : effectiveBoardType === 'hex8'
-          ? 'Hex 8'
-          : 'Hexagonal';
+    effectiveBoardType === 'hex8'
+      ? 'Hex 8'
+      : effectiveBoardType === 'hexagonal'
+        ? 'Hexagonal'
+        : `${boardSize}x${boardSize}`;
 
   if (!boardSize || boardSize < 1) {
     console.error('[BoardView] The board has no size to draw:', {
@@ -1316,7 +1333,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
           role="grid"
           aria-label={layout.hex ? 'Hexagonal game board' : `${boardAriaName} game board`}
           className={`absolute inset-0 ${draggedKey ? 'dragging-stack' : ''}`}
-          onClickCapture={dragging.swallowClick}
+          {...dragging.gridEvents}
         >
           <BoardSurface
             layout={layout}

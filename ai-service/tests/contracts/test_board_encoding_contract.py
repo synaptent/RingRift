@@ -10,7 +10,7 @@ Each test corresponds to a specific manifestation of the encoding mismatch:
 from __future__ import annotations
 
 import pytest
-from app.models import BoardType
+from app.models import AI_BOARDS, BoardType
 from app.training.board_encoding_contract import (
     BoardEncodingContract,
     get_encoding_contract,
@@ -23,13 +23,13 @@ from app.training.board_encoding_contract import (
 class TestContractCompleteness:
     """Every board type must have at least a v2 contract."""
 
-    @pytest.mark.parametrize("board_type", list(BoardType))
+    @pytest.mark.parametrize("board_type", AI_BOARDS)
     def test_all_board_types_have_v2_contract(self, board_type):
         contract = get_encoding_contract(board_type, "v2")
         assert contract.expected_in_channels > 0
 
     def test_all_12_configs_have_contracts(self):
-        for bt in BoardType:
+        for bt in AI_BOARDS:
             contract = get_encoding_contract(bt, "v2")
             assert isinstance(contract, BoardEncodingContract)
 

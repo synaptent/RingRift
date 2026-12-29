@@ -35,6 +35,7 @@ jest.mock('../../src/server/utils/logger', () => ({
   },
 }));
 
+const mockGetMessages = jest.fn().mockResolvedValue([]);
 const mockAddToQueue = jest.fn().mockResolvedValue(undefined);
 const mockRemoveFromQueue = jest.fn().mockResolvedValue(undefined);
 
@@ -56,7 +57,7 @@ jest.mock('../../src/server/websocket/rateLimits', () => ({
 
 jest.mock('../../src/server/services/ChatPersistenceService', () => ({
   getChatPersistenceService: () => ({
-    getMessagesForGame: jest.fn().mockResolvedValue([]),
+    getMessagesForGame: mockGetMessages,
     saveMessage: jest.fn(),
   }),
 }));
@@ -99,8 +100,7 @@ function createMockSocket(id: string, userId?: string): MockSocket {
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
   const socket: MockSocket = {
     id,
-    userId,
-    username: userId ? `name-${userId}` : undefined,
+    ...(userId ? { userId, username: `name-${userId}` } : {}),
     connected: true,
     disconnected: false,
     emit: jest.fn(),
@@ -204,24 +204,26 @@ describe('WebSocketServer safety and multi-tab regressions', () => {
     clearTimeoutSpy.mockRestore();
   });
 
-  it('leaves the previous game room cleanly when a socket joins a different game', async () => {
+  function switchingPlayer() {
+    mockGetSession.mockReset();
+    const ai = jest.fn().mockResolvedValue(undefined);
     const socket = createMockSocket('sock-switch', 'user-1');
     socket.gameId = 'game-A';
     mockSockets.set(socket.id, socket);
     wsServer.getGameRooms().set('game-A', new Set(['sock-switch']));
 
-    mockGameFindUnique.mockResolvedValueOnce({
-      id: 'game-B',
+    mockGameFindUnique.mockImplementation(async ({ where }) => ({
+      id: where.id,
       allowSpectators: true,
       status: 'active',
       player1Id: 'user-1',
       player2Id: 'user-2',
       player3Id: null,
       player4Id: null,
-    });
-    mockGetOrCreateSession.mockResolvedValueOnce({
+    }));
+    const load = async (id: string) => ({
       getGameState: () => ({
-        id: 'game-B',
+        id,
         gameStatus: 'active',
         currentPhase: 'ring_placement',
         currentPlayer: 1,
@@ -239,20 +241,239 @@ describe('WebSocketServer safety and multi-tab regressions', () => {
         },
       }),
       getValidMoves: () => [],
-      maybePerformAITurn: jest.fn().mockResolvedValue(undefined),
+      maybePerformAITurn: ai,
     });
+    mockGetOrCreateSession.mockImplementation(load);
 
-    await (
-      wsServer as unknown as {
-        handleJoinGame: (s: MockSocket, id: string) => Promise<void>;
-      }
-    ).handleJoinGame(socket, 'game-B');
+    const server = wsServer as unknown as {
+      handleJoinGame: (s: MockSocket, id: string) => Promise<void>;
+      leaveGame: (s: MockSocket, id: string) => Promise<void>;
+    };
+    socket.rooms.add('game-A');
+    socket.join.mockImplementation(async (id: string) => {
+      socket.rooms.add(id);
+    });
+    socket.leave.mockImplementation(async (id: string) => {
+      socket.rooms.delete(id);
+    });
+    return {
+      socket,
+      ai,
+      load,
+      join: (id = 'game-B') => server.handleJoinGame(socket, id),
+      leave: () => server.leaveGame(socket, 'game-B'),
+    };
+  }
 
+  const message = {
+    id: 'synthetic-message',
+    gameId: 'game-B',
+    userId: 'user-1',
+    username: 'u1',
+    message: 'Hello',
+    createdAt: new Date('2026-12-29T00:00:00Z'),
+  };
+
+  it('leaves the previous room and sends history to the current join', async () => {
+    const { socket, join } = switchingPlayer();
+    mockGetMessages.mockResolvedValueOnce([message]);
+    await join();
     expect(socket.leave).toHaveBeenCalledWith('game-A');
     expect(wsServer.getGameRooms().has('game-A')).toBe(false);
     expect(wsServer.getGameRooms().get('game-B')?.has('sock-switch')).toBe(true);
     expect(socket.gameId).toBe('game-B');
+    expect(socket.rooms).toEqual(new Set(['game-B']));
+    expect(socket.emit).toHaveBeenCalledWith('chat_history', {
+      gameId: 'game-B',
+      messages: [{ ...message, createdAt: message.createdAt.toISOString() }],
+    });
   });
+
+  it.each(['cancel', 'disconnect', 'failure', 'switch again'])(
+    'does not keep a provisional subscription after %s during departure',
+    async (mode) => {
+      const { socket, join, leave, ai } = switchingPlayer();
+      socket.leave.mockImplementationOnce(async () => {
+        if (mode === 'failure') throw new Error('adapter unavailable');
+        if (mode === 'cancel') await leave();
+        if (mode === 'disconnect') socket.disconnect();
+        if (mode === 'switch again') await join('game-C');
+        socket.rooms.delete('game-A');
+      });
+      if (mode === 'failure') await expect(join()).rejects.toThrow('adapter unavailable');
+      else await join();
+
+      const remaining =
+        mode === 'failure' ? 'game-A' : mode === 'switch again' ? 'game-C' : undefined;
+      expect(socket.gameId).toBe(remaining);
+      expect(socket.rooms).toEqual(new Set(remaining ? [remaining] : []));
+      expect(wsServer.getGameRooms().has('game-B')).toBe(false);
+      expect(mockGetMessages).not.toHaveBeenCalledWith('game-B');
+      if (remaining) expect(wsServer.getGameRooms().get(remaining)?.has(socket.id)).toBe(true);
+      if (mode !== 'switch again') {
+        expect(ai).not.toHaveBeenCalled();
+        expect(socket.emit).not.toHaveBeenCalled();
+      }
+    }
+  );
+
+  function gate() {
+    let entered!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const completion = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return {
+      started,
+      release,
+      wait() {
+        entered();
+        return completion;
+      },
+    };
+  }
+
+  it.each([
+    ['game-B', false],
+    ['game-C', false],
+    ['game-B', true],
+    ['game-C', true],
+  ] as const)(
+    'keeps the latest valid room when %s finishes first and B repeated is %s',
+    async (first, repeat) => {
+      const { socket, join, load } = switchingPlayer();
+      const b = gate();
+      const c = gate();
+      mockGetOrCreateSession.mockImplementation(async (id: string) => {
+        await (id === 'game-B' ? b : c).wait();
+        return load(id);
+      });
+      const earlier = join();
+      const later = join('game-C');
+      await Promise.all([b.started, c.started]);
+      if (repeat) await join();
+      (first === 'game-B' ? b : c).release();
+      await (first === 'game-B' ? earlier : later);
+      (first === 'game-B' ? c : b).release();
+      await Promise.all([earlier, later]);
+      expect(mockGetOrCreateSession).toHaveBeenCalledTimes(2);
+      const winner = repeat ? 'game-B' : 'game-C';
+      expect(socket.gameId).toBe(winner);
+      expect(socket.rooms).toEqual(new Set([winner]));
+      expect(wsServer.getGameRooms().get(winner)?.has(socket.id)).toBe(true);
+      expect(wsServer.getGameRooms().has(repeat ? 'game-C' : 'game-B')).toBe(false);
+    }
+  );
+
+  it('stays in the original room when it is requested again before the switch completes', async () => {
+    const { socket, join, load } = switchingPlayer();
+    const b = gate();
+    const a = gate();
+    mockGetOrCreateSession.mockImplementation(async (id: string) => {
+      await (id === 'game-B' ? b : a).wait();
+      return load(id);
+    });
+    const switching = join();
+    await b.started;
+    const staying = join('game-A');
+    await a.started;
+    b.release();
+    await switching;
+    a.release();
+    await staying;
+    expect(socket.gameId).toBe('game-A');
+    expect(socket.rooms).toEqual(new Set(['game-A']));
+  });
+
+  it('keeps an already registered room when its join is repeated during chat loading', async () => {
+    const { socket, join, load } = switchingPlayer();
+    const history = gate();
+    const c = gate();
+    mockGetMessages.mockImplementationOnce(async () => {
+      await history.wait();
+      return [message];
+    });
+    const active = join();
+    await history.started;
+    mockGetOrCreateSession.mockImplementationOnce(async (id: string) => {
+      await c.wait();
+      return load(id);
+    });
+    const later = join('game-C');
+    await c.started;
+    await join();
+    c.release();
+    await later;
+    history.release();
+    await active;
+    expect(socket.gameId).toBe('game-B');
+    expect(socket.rooms).toEqual(new Set(['game-B']));
+    expect(socket.emit).toHaveBeenCalledWith('chat_history', expect.anything());
+  });
+
+  it('also leaves a room that finished joining during departure from a different one', async () => {
+    const { socket, join, load } = switchingPlayer();
+    const b = gate();
+    const leaving = gate();
+    mockGetOrCreateSession.mockImplementationOnce(async (id: string) => {
+      await b.wait();
+      return load(id);
+    });
+    socket.leave.mockImplementationOnce(async (id: string) => {
+      await leaving.wait();
+      socket.rooms.delete(id);
+    });
+    const earlier = join();
+    await b.started;
+    const later = join('game-C');
+    await leaving.started;
+    b.release();
+    await earlier;
+    leaving.release();
+    await later;
+    expect(socket.gameId).toBe('game-C');
+    expect(socket.rooms).toEqual(new Set(['game-C']));
+    expect(wsServer.getGameRooms().has('game-B')).toBe(false);
+  });
+
+  it('preserves a valid pending join if the later request is refused', async () => {
+    const { socket, join, load } = switchingPlayer();
+    mockGetOrCreateSession.mockImplementationOnce(async (id: string) => {
+      mockGameFindUnique.mockResolvedValueOnce(null);
+      await expect(join('game-C')).rejects.toThrow('Game not found');
+      return load(id);
+    });
+    await join();
+    expect(socket.gameId).toBe('game-B');
+    expect(socket.rooms).toEqual(new Set(['game-B']));
+  });
+
+  it('does not fetch history for a player who left during the AI turn', async () => {
+    const { join, ai, leave } = switchingPlayer();
+    ai.mockImplementationOnce(leave);
+    await join();
+    expect(mockGetMessages).not.toHaveBeenCalled();
+  });
+
+  it.each(['leave', 'rejoin', 'disconnect'])(
+    'drops an obsolete history response after %s',
+    async (mode) => {
+      const { socket, join, leave } = switchingPlayer();
+      mockGetMessages.mockImplementationOnce(async () => {
+        if (mode === 'disconnect') socket.disconnect();
+        else await leave();
+        if (mode === 'rejoin') await join();
+        return [message];
+      });
+      await join();
+      expect(mockGetMessages).toHaveBeenCalledWith('game-B');
+      expect(socket.emit).not.toHaveBeenCalledWith('chat_history', expect.anything());
+      if (mode === 'rejoin') expect(socket.rooms.has('game-B')).toBe(true);
+    }
+  );
 
   it('disconnects ALL live tabs/sockets of a terminated user and cleans all room memberships', () => {
     const tab1 = createMockSocket('sock-tab-1', 'banned-user');

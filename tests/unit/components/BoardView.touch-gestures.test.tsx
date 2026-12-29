@@ -153,9 +153,10 @@ describe('BoardView Touch Gestures', () => {
     });
   });
 
-  describe.each(['square8', 'hex8'] as const)('%s long press with a native menu', (boardType) => {
+  describe.each(['square8', 'hex8'] as const)('%s touch gestures', (boardType) => {
     function setup() {
       const press = jest.fn();
+      const doubleClick = jest.fn();
       const menu = jest.fn();
       const click = jest.fn();
       const { container } = render(
@@ -167,14 +168,75 @@ describe('BoardView Touch Gestures', () => {
             size: boardType === 'hex8' ? 9 : 8,
           }}
           onCellLongPress={press}
+          onCellDoubleClick={doubleClick}
           onCellContextMenu={menu}
           onCellClick={click}
         />
       );
       const [cell, other] = Array.from(container.querySelectorAll('button[data-x]'));
       fireEvent(cell, createTouchEvent('touchstart', cell));
-      return { cell, other, press, menu, click };
+      return { cell, other, press, menu, click, doubleClick };
     }
+
+    it.each<[string, (cell: Element, other: Element) => void]>([
+      ['touch cancellation', (cell) => fireEvent.touchCancel(cell)],
+      [
+        'scrolling',
+        (cell) => {
+          fireEvent(cell, createTouchEvent('touchmove', cell, { clientY: 180 }));
+          fireEvent.touchEnd(cell);
+        },
+      ],
+      [
+        'a pinch',
+        (cell, other) => {
+          const fingers = [createTouch(cell), createTouch(other, { identifier: 1 })];
+          fireEvent.touchStart(other, { touches: fingers });
+          fireEvent.touchEnd(other, { touches: [fingers[0]] });
+          fireEvent.touchEnd(cell);
+        },
+      ],
+      [
+        'an off-board contact',
+        (cell) => {
+          // A second finger can start outside the board and only show up at release.
+          fireEvent.touchEnd(cell, { touches: [createTouch(document.body, { identifier: 1 })] });
+        },
+      ],
+      [
+        'window blur',
+        (cell) => {
+          fireEvent.blur(window);
+          fireEvent.focus(window);
+          fireEvent.touchEnd(cell);
+        },
+      ],
+    ])('does not join taps across %s', (_, interrupt) => {
+      const { cell, other, doubleClick } = setup();
+      const start = () => fireEvent(cell, createTouchEvent('touchstart', cell));
+      const end = () => fireEvent(cell, createTouchEvent('touchend', cell));
+      end();
+      fireEvent.click(cell, { detail: 1 });
+      start();
+      interrupt(cell, other);
+      expect(doubleClick).not.toHaveBeenCalled();
+
+      start();
+      end();
+      expect(doubleClick).not.toHaveBeenCalled();
+      start();
+      end();
+      expect(doubleClick).toHaveBeenCalledTimes(1);
+    });
+
+    it('cancels a held finger when the window loses focus', () => {
+      const { press } = setup();
+      fireEvent.blur(window);
+      act(() => {
+        jest.advanceTimersByTime(LONG_PRESS_DELAY_MS);
+      });
+      expect(press).not.toHaveBeenCalled();
+    });
 
     it.each([400, 600])('handles the gesture once with contextmenu at %i ms', (elapsed) => {
       const { cell, press, menu } = setup();

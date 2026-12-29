@@ -30,7 +30,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from app.models import AIConfig, BoardType
+from app.models import AIConfig, BoardType, require_ai_board
 from app.game_engine import GameEngine
 from app.ai.base import BaseAI
 from app.ai.canonical_move_encoding import encode_move_for_board
@@ -215,6 +215,7 @@ class GNNAI(BaseAI):
         - board_to_graph_hex() for hex boards (6-connectivity)
         """
         board_type = getattr(state.board, 'type', BoardType.HEX8)
+        require_ai_board(board_type)
 
         # Square boards use 4-connectivity
         if board_type in (BoardType.SQUARE8, BoardType.SQUARE19):

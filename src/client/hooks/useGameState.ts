@@ -17,7 +17,13 @@ import { scoreEnding } from '../utils/scoreEnding';
 import { useMemo } from 'react';
 import { useGame } from '../contexts/GameContext';
 import { useAccessibility } from '../contexts/AccessibilityContext';
-import type { GameState, GameResult, Player, Move } from '../../shared/types/game';
+import {
+  isSquareBoard,
+  type GameState,
+  type GameResult,
+  type Player,
+  type Move,
+} from '../../shared/types/game';
 import type {
   AIFallbackMeta,
   DecisionAutoResolvedMeta,
@@ -258,8 +264,7 @@ export function useEventLogViewModel(options: UseEventLogViewModelOptions = {}):
   // Default to gameState.boardType if not explicitly provided
   const effectiveBoardType = boardType ?? gameState?.boardType ?? 'square8';
   // Default squareRankFromBottom based on board type if not explicitly provided
-  const effectiveSquareRankFromBottom =
-    squareRankFromBottom ?? (effectiveBoardType === 'square8' || effectiveBoardType === 'square19');
+  const effectiveSquareRankFromBottom = squareRankFromBottom ?? isSquareBoard(effectiveBoardType);
 
   const finalScoring = scoreEnding(victoryState, gameState);
   return useMemo(() => {
