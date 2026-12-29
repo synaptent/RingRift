@@ -45,6 +45,7 @@ jest.mock('../../../src/client/hooks/useSandboxEvaluation', () => ({
   }),
 }));
 jest.mock('../../../src/client/hooks/useSandboxPersistence', () => ({
+  ...jest.requireActual('../../../src/client/hooks/useSandboxPersistence'),
   useSandboxPersistence: () => ({ initialGameStateRef: { current: null }, syncState: {} }),
 }));
 jest.mock('../../../src/client/sandbox/sandboxRulesUxTelemetry', () => ({
@@ -275,6 +276,7 @@ function heldReplay() {
 
 describe('sandbox choice lifetime across game boundaries', () => {
   afterEach(() => {
+    jest.useRealTimers();
     jest.restoreAllMocks();
     mockSignedIn = false;
   });
@@ -1420,6 +1422,7 @@ describe('sandbox choice lifetime across game boundaries', () => {
 
   it('finishes a saved blocked turn with the requested cap and an explicit history', async () => {
     const game = setup(2, true);
+    jest.useFakeTimers();
     const state = game.engine().getGameState();
     state.players[0].ringsInHand = 0;
     state.players[1].eliminatedRings = 15;
@@ -1452,9 +1455,15 @@ describe('sandbox choice lifetime across game boundaries', () => {
         ...engine.getGameState().moveHistory.map((m) => m.type),
       ];
       expect(engine.getValidMoves(1).map((m) => m.type)).toEqual(['no_placement_action']);
-      await act(async () => {
-        fireEvent.click(getSquareCell(0, 0));
-      });
+      if (reset) {
+        // Commit each step before the next timer can run.
+        await waitForLanding();
+        await waitForLanding();
+      } else {
+        await act(async () => {
+          fireEvent.click(getSquareCell(0, 0));
+        });
+      }
       expect(snapshot()).toEqual([
         'territory_processing',
         'region_order',
@@ -1671,6 +1680,7 @@ describe('sandbox choice lifetime across game boundaries', () => {
 
   it('waits for the visible region decision on a blocked turn before accepting a claim', async () => {
     const game = setup(2, true);
+    jest.useFakeTimers();
     const state = game.engine().getGameState();
     state.players[0].ringsInHand = 0;
     state.players[1].eliminatedRings = 15;

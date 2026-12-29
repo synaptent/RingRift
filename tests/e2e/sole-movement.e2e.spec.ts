@@ -39,9 +39,14 @@ test('a single landing plays once and Undo gives it back to the guest', async ({
   const board = page.getByTestId('board-view');
   const cell = (x: number) => board.locator(`[data-x="${x}"][data-y="0"]`);
   const ring = /Stack height 1, cap 1, player 1/;
-  await expect(cell(1)).toHaveAttribute('aria-label', ring);
   const log = page.getByTestId('move-history');
-  await expect(log.getByTitle('Move 3: P1: No territory action')).toBeVisible();
+  const expectDecision = async () => {
+    await expect(cell(1)).toHaveAttribute('aria-label', ring);
+    await expect(log.getByRole('listitem')).toHaveCount(2);
+    await expect(log.getByTitle('Move 2: P1: No line action')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Leave it for now' })).toBeVisible();
+  };
+  await expectDecision();
   await info.attach('automatic-turn', { body: await log.screenshot(), contentType: 'image/png' });
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(cell(0)).toHaveAttribute('aria-label', ring);
@@ -49,7 +54,8 @@ test('a single landing plays once and Undo gives it back to the guest', async ({
   await cell(0).click();
   await expect(cell(1)).toHaveAttribute('aria-label', /Valid move target/);
   await cell(1).click();
-  await expect(cell(1)).toHaveAttribute('aria-label', ring);
-  await expect(log.getByTitle('Move 3: P1: No territory action')).toBeVisible();
+  await expectDecision();
+  await page.getByRole('button', { name: 'Leave it for now' }).click();
+  await expect(log.getByTitle('Move 3: P1: Skip Territory')).toBeVisible();
   expect(errors).toEqual([]);
 });
