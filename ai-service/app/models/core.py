@@ -802,7 +802,7 @@ class AIConfig(BaseModel):
     race_scoring: bool = Field(
         False,
         alias="raceScoring",
-        description="MinimaxAI and DescentAI, two players on square8 and hex8. "
+        description="HeuristicAI and the searches built on it, two players on square8 and hex8. "
         "True: load no value network and value positions by points_value "
         "(app/ai/points_value.py) in games with points, else by the ring race "
         "(static_value in app/ai/turn_race.py). Positions neither covers get "

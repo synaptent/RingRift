@@ -40,7 +40,8 @@ def build(output: Path = LIBRARY) -> Path:
     partial = output.with_name(f"{output.name}.{os.getpid()}.tmp")
     subprocess.run(
         [compiler, "-std=c++11", "-O3", "-fPIC", "-shared", "-fvisibility=default",
-         f'-DTURN_SEARCH_SOURCE="{source_hash()}"', str(SOURCE), "-o", str(partial)],
+         f'-DTURN_SEARCH_SOURCE="{source_hash()}"', str(SOURCE), "-o", str(partial),
+         *(["-framework", "Accelerate"] if sys.platform == "darwin" else [])],
         check=True,
     )
     os.replace(partial, output)

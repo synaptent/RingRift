@@ -5,23 +5,34 @@ so it sees the ring race late: how many rings each side can remove per turn.
 This one lists the positions a whole turn can end in and searches over those,
 in the compiled core (``native/turn_search.cpp``, ``Player``).
 
+``style`` (a search option) chooses among five searches of that list: "best_first"
+(as before), "monte_carlo", "descent", "alpha_beta" and "gumbel" (``Player::Style``).
+``net`` is the file of a small network that judges the most promising turns
+instead of the static value, on square8 in games with points; or a mapping from
+board type to such a file.
+
 ``select_move`` thinks once per turn, for ``AIConfig.think_time`` ms, and plays
 the turn it chose for as long as the game follows it. Before a turn is played
 it is replayed through GameEngine; a difference switches the core off.
 
 Not connected to AIFactory. The service lets it play the levels listed in
-``_WHOLE_TURN_TIERS`` (config/ladder_config.py). There are none now.
+``_WHOLE_TURN_TIERS`` (config/ladder_config.py), each with its search and network. There are none now.
 """
 
 from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Mapping
 
 from ..models import AIConfig, BoardType, GameState, GameStatus, Move
+from ..rules.multiplier_scoring import uses_multiplier_scoring
 from . import fast_turn_search as fts
 from .base import BaseAI
-from .points_value import points_value
+from .points_value import (
+    WEIGHTS as POINTS_WEIGHTS,
+    points_value,
+)
 from .turn_budget import active_deadline, cancel_flag, check_search_cancelled
 from .turn_tactics import _moves_for
 
@@ -29,7 +40,8 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_THINK_MS = 1000
 
-# Weights of the terms of ``terms`` in turn_search.cpp, in log-odds of winning.
+# Weights of the first terms of ``terms`` in turn_search.cpp, in log-odds of winning.
+# For the ring race only: games with points use the weights of points_value.py.
 # Fitted by logistic regression to who won about 560 games of this player
 # against itself on each board (openings 1000 to 1149 of the match script).
 # Territory, landings on markers and possible captures were tried as terms too:
@@ -38,6 +50,15 @@ WEIGHTS = {
     BoardType.SQUARE8: (0.317, 0.078, 0.217, 0.111, -0.154, 0.105, 0.060, 0.386),
     BoardType.HEX8: (0.310, 0.143, 0.230, 0.143, 0.161, 0.066, -0.015, 0.926),
 }
+
+
+def _weights_for(state: GameState, weights: dict) -> tuple:
+    """``weights`` of this board; with points, ``WEIGHTS`` gives way to the judgement of points_value.py."""
+    board = state.board.type
+    if weights is WEIGHTS and uses_multiplier_scoring(state):
+        *terms, waiting = POINTS_WEIGHTS[board]
+        return (-waiting, *(0.0,) * 7, *terms)
+    return weights[board]
 
 
 def static_value(state: GameState, player: int, weights: dict | None = None) -> float | None:
@@ -51,12 +72,12 @@ def static_value(state: GameState, player: int, weights: dict | None = None) -> 
         terms = core.terms(_encode(state))
     except fts.Unsupported:
         return None
-    value = sum(w * t for w, t in zip((weights or WEIGHTS)[state.board.type], terms, strict=True))
+    value = sum(w * t for w, t in zip(_weights_for(state, weights or WEIGHTS), terms, strict=False))
     return value if state.current_player == player else -value
 
 
 def scored_value(ai: BaseAI, state: GameState) -> float | None:
-    """The value for ``AIConfig.race_scoring``: ``points_value`` in games with points, else ``static_value``.
+    """The value for a player with ``AIConfig.race_scoring``: ``points_value`` in games with points, else ``static_value``.
 
     Logs once per player when neither applies.
     """
@@ -128,32 +149,46 @@ class TurnRaceAI(BaseAI):
             move = self._find(state, moves, key) if before == here else None
             if move is not None:
                 return move
-        core = fts.get_core()
-        if core is None:
+        if fts.get_core() is None:
             raise fts.Unsupported
-        if len(moves) == 1:
+        if len(moves) == 1 and not self._needs_whole_turn(state, encoded):
             return moves[0]
+        self.plan = self._new_plan(state, encoded)
+        move = self._find(state, moves, self.plan.pop(0)[1])
+        if move is None:
+            raise fts.Unsupported
+        return move
+
+    def _needs_whole_turn(self, state: GameState, encoded: fts.RtState) -> bool:
+        """Whether even a forced step needs a plan. Not here: the search can start at any step."""
+        return False
+
+    def _new_plan(self, state: GameState, encoded: fts.RtState) -> list[tuple[tuple, tuple]]:
+        """Think about this turn: its steps, each with the position before it."""
+        core = fts.get_core()
         seconds = (self.config.think_time or DEFAULT_THINK_MS) / 1000
         deadline = active_deadline()  # of a budget around this decision, if any
         if deadline is not None:
             seconds = min(seconds, max(0.001, deadline - time.monotonic()))
         try:
-            line, found, after = core.think(encoded, seconds, self.weights[state.board.type],
+            options = dict(self.search_options)
+            nets = options.pop("net", None)
+            if not isinstance(nets, Mapping):
+                nets = {BoardType.SQUARE8: nets}
+            if encoded.points_target:  # it knows no other games; `thoughts` shows it stayed out
+                options["net"] = nets.get(state.board.type)
+            line, found, after = core.think(encoded, seconds, _weights_for(state, self.weights),
                                             seed=self.rng.getrandbits(32), cancelled=cancel_flag(),
-                                            **self.search_options)
+                                            **options)
         finally:
             check_search_cancelled()  # as in the other players: nobody waits for the answer
         self.thoughts.append({
             "value": round(found.value, 2), "exact": bool(found.exact), "expansions": found.expansions,
             "plan_turns": found.plan_turns, "deepest": found.deepest, "root_turns": found.root_turns,
             "all_listed": bool(found.root_complete), "nodes": found.nodes, "steps": len(line),
-            "judged": found.judged, "safe": found.safe, "bytes": found.bytes,
+            "judged": found.judged, "safe": found.safe, "bytes": found.bytes, "rated": found.rated,
         })
-        self.plan = self._confirm(state, line, after)
-        move = self._find(state, moves, self.plan.pop(0)[1])
-        if move is None:
-            raise fts.Unsupported
-        return move
+        return self._confirm(state, line, after)
 
     @staticmethod
     def _find(state: GameState, moves: list[Move], key: tuple) -> Move | None:

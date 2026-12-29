@@ -1,0 +1,54 @@
+"""Parts of the ladder health check: its query, and the rows of the new ladder."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import Any
+
+from fastapi import HTTPException
+
+from .config.ladder_config import LadderTierConfig
+from .models import BoardType
+
+
+def checked_board(board_type: str | None, num_players: int | None, difficulty: int | None) -> str | None:
+    """The board asked for, in lower case. A query no ladder can answer is a 400."""
+    board = board_type.strip().lower() if board_type else None
+    allowed = {known.value for known in BoardType}
+    if board and board not in allowed:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported board_type={board_type!r}; expected one of {sorted(allowed)}",
+        )
+    if num_players is not None and num_players not in (2, 3, 4):
+        raise HTTPException(status_code=400, detail="num_players must be 2, 3, or 4")
+    if difficulty is not None and (difficulty < 1 or difficulty > 10):
+        raise HTTPException(status_code=400, detail="difficulty must be between 1 and 10")
+    return board
+
+
+def new_ladder_row(tier: LadderTierConfig, fields: dict, whole_turn: str) -> dict[str, Any]:
+    """A level of the new ladder, with all its parts, as it plays the rules that ladder covers.
+
+    ``whole_turn`` is the name of the whole-turn player in replies.
+    """
+    tier, net = replace(tier, **fields), fields.get("whole_turn_net")
+    kind = whole_turn if tier.whole_turn_ms else tier.ai_type.value
+    return {
+        "difficulty": tier.difficulty,
+        "board_type": tier.board_type.value,
+        "num_players": tier.num_players,
+        "ai_type": kind,
+        "use_neural_net": net is not None,
+        "randomness": 0.0,
+        # The time of a bot program is a limit it seldom comes near: not reported as thinking time.
+        "think_time_ms": None if tier.whole_turn_bot else tier.whole_turn_ms or tier.think_time_ms,
+        "model_id": net,
+        "heuristic_profile_id": None,
+        "availability": "available",
+        "overridden": False,
+        "artifacts": {"new_ladder": {
+            "player": tier.whole_turn_bot or (tier.whole_turn_style if tier.whole_turn_ms else kind),
+            "missing": [],
+        }},
+    }

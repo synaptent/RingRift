@@ -1,19 +1,27 @@
 """A level that the whole-turn player plays (LadderTierConfig.whole_turn_ms). No level does now."""
 
+import resource
+import struct
 from dataclasses import replace
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
 from app import main
-from app.ai import fast_turn_search as fts
-from app.ai.native import build
+from app.ai import (
+    bot_program,
+    fast_turn_search as fts,
+    points_judgement,
+)
+from app.ai.native import build, build_bots
+from app.ai.points_judgement import NEW_LADDER, points_level
 from app.ai.turn_clock import TurnClock
 from app.ai.turn_race import TurnRaceAI
 from app.ai.turn_tactics import _moves_for
 from app.config.ladder_config import get_ladder_tier_config, list_ladder_tiers
 from app.game_engine import GameEngine
-from app.models import AIType, BoardType, GamePhase, GameStatus, Move
+from app.models import AIConfig, AIType, BoardType, GamePhase, GameStatus, Move
 from app.training.initial_state import create_initial_state
 
 BOARDS = (BoardType.SQUARE8, BoardType.HEX8)
@@ -136,6 +144,111 @@ def test_games_at_the_same_position_keep_their_own_plans(service, searches):
     assert len(searches) == 2
 
 
+def with_points(state, target=48):
+    for seat in state.players:
+        seat.rings_in_hand = 24
+    state.rules_options = {"swapRuleEnabled": False, "ringsPerPlayer": 24, "scoring": "multiplier",
+                           "pointsTarget": target, "territoryClaim": "keep-a-stack"}
+    return state
+
+
+@pytest.fixture
+def network(tmp_path, monkeypatch):
+    """A tiny network with random weights in the models folder."""
+    monkeypatch.setattr(bot_program, "MODELS_DIR", tmp_path)
+    c, layers, h, rng = 4, 1, 3, np.random.default_rng(1)
+    count = 108 * c + c + 18 * c + layers * (9 * c * c + c) + (2 * c + 18) * h + h + h + 1
+    (tmp_path / "tiny.bin").write_bytes(struct.pack("<3i", c, layers, h) + rng.normal(0, 0.3, count).astype(np.float32).tobytes())
+    return "tiny.bin"
+
+
+@pytest.mark.parametrize("board", BOARDS)
+@pytest.mark.parametrize("style", ["best_first", "monte_carlo", "descent", "alpha_beta", "gumbel"])
+def test_a_level_has_its_own_search_and_network(service, core, monkeypatch, network, board, style):
+    used, think = [], fts.Core.think
+
+    def watched(self, state, *args, **kwargs):
+        used.append((kwargs["style"], kwargs["net"] and kwargs["net"].name))
+        return think(self, state, *args, **kwargs)
+
+    monkeypatch.setattr(fts.Core, "think", watched)
+    service.changes |= {"whole_turn_style": style, "whole_turn_net": network}
+    reply = service(with_points(start(board)))
+    assert used == [(style, network)]
+    assert (reply["ai_type"], reply["use_neural_net"], reply["model_id"]) == ("whole_turn", True, network)
+
+
+def test_a_game_without_points_does_not_use_the_network(service, core, network):
+    service.changes |= {"whole_turn_style": "gumbel", "whole_turn_net": network}
+    reply = service(start(BoardType.SQUARE8))
+    assert (reply["ai_type"], reply["use_neural_net"], reply["model_id"]) == ("whole_turn", False, None)
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_without_its_network_the_level_plays_as_before(service, core, network, tmp_path, broken):
+    if broken:
+        (tmp_path / "other.bin").write_bytes(b"not a network")
+    service.changes |= {"whole_turn_net": "other.bin"}
+    state = with_points(start(BoardType.SQUARE8))
+    assert same(service(state), own_move(service, state))
+
+
+@pytest.fixture(scope="module")
+def programs(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("bots")
+    build_bots.build_bots(folder)
+    (folder / "weights").symlink_to(build_bots.SOURCES / "weights")
+    return folder
+
+
+@pytest.mark.parametrize("bot", bot_program.BOTS)
+@pytest.mark.parametrize("board, target", [(BoardType.SQUARE8, 48), (BoardType.HEX8, 60)])
+def test_a_level_can_be_a_bot_program(service, core, monkeypatch, programs, bot, board, target):
+    monkeypatch.setattr(bot_program, "_BOTS", programs)
+    service.changes |= {"whole_turn_bot": bot, "whole_turn_ms": 30000}
+    state = with_points(start(board), target)
+    while state.current_player == 1:
+        reply = service(state)
+        assert (reply["ai_type"], reply["use_neural_net"], reply["model_id"]) == ("whole_turn", False, None)
+        state = after(state, reply)
+    (ai,) = [entry.ai for entry in main.ai_instances.values()]
+    assert isinstance(ai, bot_program.BotProgramAI) and len(ai.thoughts) == 1
+
+
+@pytest.mark.parametrize("bot", ["tree", "styles"])
+def test_a_bot_program_answers_with_what_it_has_when_its_time_on_the_clock_is_gone(core, monkeypatch, programs, bot):
+    """As on a busy computer, where it gets little done in that time. Before, the older player took such turns."""
+    monkeypatch.setattr(bot_program, "_BOTS", programs)
+    state, used = with_points(start(BoardType.SQUARE8)), []
+    command = bot_program.bot_player(bot, 1, AIConfig(difficulty=6, think_time=60_000), state).command(5)
+    for clock in ("60", "0.05"):
+        before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
+        ai = bot_program.BotProgramAI(1, AIConfig(difficulty=6, think_time=60_000), cwd=str(programs), rules={},
+                                      command=lambda _, clock=clock: [*command[:-1], clock])
+        assert ai.covered_move(state) is not None
+        used.append(resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - before)
+    assert used[1] < used[0] / 2
+
+
+@pytest.mark.parametrize("target", [None, 36, 48])
+def test_without_its_program_or_settings_a_bot_level_plays_as_before(service, core, monkeypatch, tmp_path, target):
+    monkeypatch.setattr(bot_program, "_BOTS", tmp_path)  # nothing is built there
+    service.changes["whole_turn_bot"] = "tree"
+    state = start(BoardType.SQUARE8)
+    if target:
+        with_points(state, target)
+    assert same(service(state), own_move(service, state))
+
+
+def test_a_game_keeps_its_style_and_all_styles_are_drawn():
+    def style(name):
+        ai = bot_program.bot_player("styles", 1, AIConfig(difficulty=6), start(BoardType.HEX8, name=name))
+        return ai.command(1)[3]
+
+    assert len({style("game") for _ in range(5)}) == 1
+    assert {style(f"game {i}") for i in range(60)} == set(map(str, bot_program.STYLES))
+
+
 def own_move(service, state):
     """The level's own answer, as if the whole-turn player did not exist."""
     was, service.changes["whole_turn_ms"] = service.changes["whole_turn_ms"], None
@@ -234,3 +347,102 @@ def test_a_finished_game_has_no_turn_to_limit():
     state.current_phase = GamePhase.GAME_OVER
     assert TurnClock().allowance(state, 1, 8000, 1.5) == 8000
     assert get_ladder_tier_config(5, BoardType.SQUARE8, 2).turn_limit == 1.5
+
+
+@pytest.fixture
+def new_ladder(core, monkeypatch, network, programs, tmp_path):
+    """The service with the new ladder switched on: asks a level for the next step."""
+    (tmp_path / network).rename(tmp_path / NEW_LADDER[10]["whole_turn_net"])
+    monkeypatch.setattr(bot_program, "_BOTS", programs)
+    monkeypatch.setattr(main, "ai_instances", {})
+    monkeypatch.setenv("RINGRIFT_NEW_LADDER", "1")
+    client = TestClient(main.app)
+
+    def ask(state, level):
+        reply = client.post("/ai/move", json={"game_state": as_the_site_sends(state.model_dump(mode="json", by_alias=True)),
+                                              "player_number": state.current_player, "difficulty": level, "seed": 5})
+        assert reply.status_code == 200, reply.text
+        return reply.json()
+
+    return ask
+
+
+NEW_PLAYERS = {1: "random", 2: "heuristic", 4: "brs", 5: "minimax"}
+
+
+@pytest.mark.parametrize("level", range(1, 11))
+def test_every_level_of_the_new_ladder_plays_a_turn(new_ladder, level):
+    state = first = with_points(start(BoardType.SQUARE8))
+    for _ in range(12):
+        reply = new_ladder(state, level)
+        assert reply["ai_type"] == NEW_PLAYERS.get(level, "whole_turn")
+        assert reply["fallback_reason"] is None
+        assert (reply["model_id"] == NEW_LADDER[10]["whole_turn_net"]) == (level == 10)
+        state = GameEngine.apply_move(state, Move.model_validate(reply["move"]))
+        if state.current_player != first.current_player:
+            break
+    else:
+        pytest.fail("the turn did not end")
+
+
+def test_the_service_names_the_missing_parts_at_its_start(new_ladder, monkeypatch, tmp_path, caplog):
+    monkeypatch.setattr(points_judgement, "MODELS_DIR", tmp_path)
+    assert points_judgement.new_ladder_missing() == []
+    monkeypatch.setattr(bot_program, "_BOTS", tmp_path / "none")
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other" / NEW_LADDER[10]["whole_turn_net"]).write_bytes(b"not a network")
+    monkeypatch.setattr(points_judgement, "MODELS_DIR", tmp_path / "other")
+    assert [part.split(":")[0] for part in points_judgement.new_ladder_missing()] == [f"level {d}" for d in (3, 6, 9, 10)]
+    with TestClient(main.app):
+        pass
+    assert caplog.text.count("[New ladder] Missing") == 4
+    monkeypatch.delenv("RINGRIFT_NEW_LADDER")
+    caplog.clear()
+    with TestClient(main.app):
+        pass
+    assert "[New ladder]" not in caplog.text
+
+
+def levels_reported(**query):
+    reply = TestClient(main.app).get("/internal/ladder/health", params={"board_type": "square8", "num_players": 2, **query})
+    assert reply.status_code == 200, reply.text
+    return {row["difficulty"]: row for row in reply.json()["tiers"]}, reply.json()["summary"]["missing_new_ladder_parts"]
+
+
+def test_the_level_check_reports_the_new_players_and_what_they_lack(new_ladder, monkeypatch, tmp_path):
+    monkeypatch.setattr(points_judgement, "MODELS_DIR", tmp_path)
+    rows, missing = levels_reported()
+    assert missing == 0
+    assert all(rows[d]["availability"] == "available" for d in range(1, 11))  # no network of today's levels is asked for
+    assert [rows[d]["ai_type"] for d in (3, 4, 5, 9, 10)] == ["whole_turn", "brs", "minimax", "whole_turn", "whole_turn"]
+    assert [d for d in rows if rows[d]["use_neural_net"]] == [10]
+    assert levels_reported(difficulty=10)[0][10] == rows[10]
+
+    monkeypatch.setattr(bot_program, "_BOTS", tmp_path / "none")
+    monkeypatch.setattr(points_judgement, "MODELS_DIR", tmp_path / "none")
+    lacking, missing = levels_reported()
+    assert missing == 4
+    assert [d for d in lacking if lacking[d]["artifacts"].get("new_ladder", {}).get("missing")] == [3, 6, 9, 10]
+    monkeypatch.delenv("RINGRIFT_NEW_LADDER")
+    off, missing = levels_reported()
+    assert missing == 0
+    for d in (3, 6, 9, 10):  # as without the new ladder, but for the missing part
+        assert lacking[d]["artifacts"].pop("new_ladder")["player"] is None
+        assert lacking[d] == off[d]
+
+
+def tiers(state):
+    return [points_level(get_ladder_tier_config(d, state.board.type, len(state.players)), state) for d in range(1, 11)]
+
+
+def test_the_new_ladder_is_off_and_only_for_the_settings_it_was_measured_with(monkeypatch):
+    games = [with_points(start(BoardType.SQUARE8)), with_points(start(BoardType.SQUARE8), 36),
+             with_points(start(BoardType.HEX8), 60), start(BoardType.SQUARE8)]
+    before = [tiers(g) for g in games]
+    assert not any(t.whole_turn_ms for game in before for t in game)
+    monkeypatch.setenv("RINGRIFT_NEW_LADDER", "1")
+    new, *others = [tiers(g) for g in games]
+    assert others == before[1:]
+    assert new[:2] == before[0][:2]
+    assert len({(t.ai_type if not t.whole_turn_ms else None, t.whole_turn_ms and (t.whole_turn_bot or t.whole_turn_style))
+                for t in new}) == 10
