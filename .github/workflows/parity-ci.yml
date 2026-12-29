@@ -65,6 +65,7 @@ jobs:
         with:
           python-version: '3.11'
           extra-index-url: ''
+          cpu-torch: 'true'
 
       - name: Check full turn transitions, ordered state fingerprints and allowed moves
         working-directory: ai-service
@@ -139,6 +140,7 @@ jobs:
         with:
           python-version: '3.11'
           extra-index-url: ''
+          cpu-torch: 'true'
 
       # Generate canonical 3P DB on-the-fly
       - name: Generate canonical 3P games
@@ -199,6 +201,7 @@ jobs:
         with:
           python-version: '3.11'
           extra-index-url: ''
+          cpu-torch: 'true'
 
       # Generate canonical 4P DB on-the-fly
       - name: Generate canonical 4P games
