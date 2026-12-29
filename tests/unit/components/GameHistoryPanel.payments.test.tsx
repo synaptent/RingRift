@@ -115,3 +115,25 @@ it('does not infer a payment when malformed details are still available to inspe
   fireEvent.click(wrongCount);
   expect(screen.getByText(/"eliminatedRings"/)).toHaveTextContent('"count": "4"');
 });
+
+it('distinguishes the selected line cells from the representative in raw room history', async () => {
+  const positions = [0, 1, 2, 3, 4].map((x) => ({ x, y: 2, z: null }));
+  const step = {
+    type: 'choose_line_option',
+    to: positions[0],
+    formedLines: [{ player: 2, length: 5, positions, direction: { x: 1, y: 0 } }],
+  };
+  const [full, end, missing, malformed] = await history('square8', [
+    { ...step, collapsedMarkers: positions },
+    { ...step, collapsedMarkers: positions.slice(1) },
+    step,
+    { ...step, collapsedMarkers: [null] },
+  ]);
+  expect(full).toHaveAccessibleName(/a6–e6/);
+  expect(end).toHaveAccessibleName(/b6–e6/);
+  expect(end).not.toHaveTextContent('a6');
+  for (const row of [missing, malformed]) {
+    expect(row).toHaveTextContent(/Line/);
+    expect(row).not.toHaveTextContent(/a6|b6|e6/);
+  }
+});
