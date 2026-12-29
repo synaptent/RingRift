@@ -111,10 +111,11 @@ def bot_player(name: str, player_number: int, config: AIConfig, state: GameState
         def command(seed: int) -> list[str]:
             return [str(_BOTS / "_tree"), "turn", board, "2", "24", str(target), "3", "w30000,0.3,2,8,4", str(seed)]
     elif name == "styles":  # one style for the whole game, drawn by its name
+        seconds = (config.think_time or DEFAULT_THINK_MS) / 2000  # half of its time: the rest of a turn is not limited
         style = STYLES[zlib.crc32(str(state.id).encode()) % len(STYLES)]
 
         def command(seed: int) -> list[str]:
-            return [str(_BOTS / "_style_turn"), board, str(target), str(style), "5", str(seed)]
+            return [str(_BOTS / "_style_turn"), board, str(target), str(style), "5", str(seed), str(seconds)]
     else:
         raise ValueError(f"no bot program {name!r}")
     rules = {"scoring": "multiplier", "pointsTarget": target, "ringsPerPlayer": 24, "territoryClaim": "keep-a-stack"}
