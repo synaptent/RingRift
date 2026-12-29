@@ -560,3 +560,52 @@ it('keeps the picker closed on repeated Enter and lets a new press reopen it', a
   await user.keyboard('{Enter}');
   expect(await screen.findByRole('dialog')).toBeVisible();
 });
+
+async function checkingFork() {
+  localStorage.setItem('ringrift_sandbox_mode', 'debug');
+  const recording = await openRecording();
+  let answer!: () => void;
+  const check = jest.mocked(checkOpponents).mockClear();
+  check.mockReturnValueOnce(
+    new Promise((resolve) => {
+      answer = () => resolve('local_heuristic');
+    })
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Fork' }));
+  const signal = check.mock.calls[0]?.[4];
+  if (!signal || signal.aborted) throw new Error('Expected a pending fork');
+  return { ...recording, signal, finish: () => act(async () => answer()) };
+}
+
+it('keeps a save draft on the replay frame when an older fork finishes', async () => {
+  const { pending, slider, signal, finish } = await checkingFork();
+  fireEvent.click(screen.getByRole('button', { name: 'Save this position' }));
+  const input = screen.getByPlaceholderText('My saved game');
+  fireEvent.change(input, { target: { value: 'Hex replay decision' } });
+  await finish();
+  expect(input).toHaveValue('Hex replay decision');
+  expect(signal.aborted).toBe(true);
+  expect(slider).toBeInTheDocument();
+  expect(pending.engine()).toBe(pending.original);
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  expect(loadCustomScenarios()).toMatchObject([{ name: 'Hex replay decision', boardType: 'hex8' }]);
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Fork' }));
+  });
+  expect(slider).not.toBeInTheDocument();
+  expect(pending.engine().getGameState().boardType).toBe('hex8');
+});
+
+it('starts a new position check while the cancelled fork is still settling', async () => {
+  const { pending, signal, finish, board } = await checkingFork();
+  fireEvent.click(screen.getByRole('button', { name: 'Load a position' }));
+  const next = await pending.load();
+  await finish();
+  expect(signal.aborted).toBe(true);
+  expect(next.signal.aborted).toBe(false);
+  expect(pending.engine()).toBe(pending.original);
+  expect(board()).toHaveAccessibleName(/^Hex 8/);
+  await next.finish();
+  expect(board()).toHaveAccessibleName(/^8x8/);
+  expect(pending.engine()).not.toBe(pending.original);
+});

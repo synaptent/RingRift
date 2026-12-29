@@ -721,7 +721,6 @@ export const SandboxGameHost: React.FC = () => {
     }
   }, [launch, isInReplayMode, replayState]);
 
-  // AI evaluation state - using extracted evaluation hook
   const {
     evaluationHistory: sandboxEvaluationHistory,
     evaluationError: sandboxEvaluationError,
@@ -736,7 +735,8 @@ export const SandboxGameHost: React.FC = () => {
   });
 
   const openPositionDialog = (action: 'load' | 'save') => {
-    stopLoad();
+    if (pendingFork.current?.signal.aborted === false) launch.cancel();
+    else stopLoad();
     if (action === 'load') setShowScenarioPicker(true);
     else diagnosticsActions.setShowSaveStateDialog(true);
   };
