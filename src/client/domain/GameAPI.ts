@@ -73,7 +73,7 @@ export interface GameConnection {
   readonly gameId: string | null;
   /** Current connection status. */
   readonly status: ConnectionStatus;
-  /** Allow a same-room retry when only the final board arrived. */
+  /** Allow a same-room retry when either the result or the final board is missing. */
   readonly canRetryResult?: boolean;
 
   /** The app passes its displayed account, or null for a signed-out viewer.

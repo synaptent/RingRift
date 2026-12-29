@@ -373,8 +373,74 @@ it('shows a draw before the first board without offering an ineffective Retry', 
   expect(screen.getByTestId('board-view')).toBeInTheDocument();
 });
 
-it.each(['late reply', 'manual retry'])(
-  'recovers the missing final board after the room times out (%s)',
+it('lets a player request the missing final board without losing the last position', async () => {
+  const { gameId, socket, snapshot } = openReturningGame();
+  snapshot(socket);
+  act(() => {
+    socket.emit('game_over', {
+      type: 'game_over',
+      data: { gameId, gameResult: { reason: 'timeout', winner: 2 } },
+      timestamp: new Date().toISOString(),
+    });
+  });
+  const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 });
+  fireEvent.click(within(dialog).getByText('See the board'));
+  const title = screen.getByRole('heading', { name: 'Last known position' });
+  const retry = () => screen.queryByRole('button', { name: 'Retry final board' });
+  act(() => {
+    jest.advanceTimersByTime(1999);
+  });
+  expect(retry()).toBeNull();
+  act(() => {
+    jest.advanceTimersByTime(10000);
+  });
+  expect(io).toHaveBeenCalledTimes(1);
+
+  const replacement = nextSocket();
+  const button = screen.getByRole('button', { name: 'Retry final board' });
+  button.focus();
+  fireEvent.click(button);
+  act(() => {
+    jest.runAllTicks();
+    replacement.socket.emit('connect');
+  });
+  expect(replacement.join.mock.calls).toEqual([[{ gameId }]]);
+  expect(retry()).toBeNull();
+  expect(screen.getByTestId('board-view')).toBeVisible();
+  snapshot(replacement.socket, 'active');
+  expect(title).toHaveTextContent('Last known position');
+  expect(retryButton()).toBeDisabled();
+  snapshot(replacement.socket, 'completed');
+  expect(title).toHaveTextContent('Final board');
+  expect(title).toHaveFocus();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  act(() => {
+    jest.advanceTimersByTime(10000);
+  });
+  expect(retry()).toBeNull();
+  expect(io).toHaveBeenCalledTimes(2);
+});
+
+it('cancels the final board offer on a late snapshot without disturbing the player', async () => {
+  const { position, outcome } = reviewRoom();
+  position('paused');
+  outcome(2);
+  const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 });
+  fireEvent.click(within(dialog).getByText('See the board'));
+  act(() => {
+    jest.advanceTimersByTime(1999);
+  });
+  position('finished', 2);
+  act(() => {
+    jest.advanceTimersByTime(10000);
+  });
+  expect(screen.queryByRole('button', { name: 'Retry final board' })).toBeNull();
+  expect(screen.getByRole('heading', { name: 'Final board' })).toHaveFocus();
+  expect(io).toHaveBeenCalledTimes(1);
+});
+
+it.each(['late reply', 'manual retry', 'connected retry'])(
+  'recovers the missing final board before the first position (%s)',
   (recovery) => {
     const game = createTestGameState({ numPlayers: 2, currentPlayer: 1 });
     const gameId = game.id;
@@ -399,27 +465,37 @@ it.each(['late reply', 'manual retry'])(
         timestamp,
       });
     });
-    expect(retry()).toBeNull();
-    act(() => {
-      socket.connected = false;
-      socket.emit('disconnect', 'transport close');
-      socket.io.emit('reconnect_attempt', 1);
-      socket.connected = true;
-      socket.emit('connect');
-      jest.advanceTimersByTime(9999);
-    });
-    expect(retry()).toBeNull();
-    act(() => {
-      jest.advanceTimersByTime(1);
-    });
-    expect(screen.getByRole('heading', { name: 'Draw' })).toBeVisible();
-    expect(join).toHaveBeenCalledTimes(2);
-    expect(retry()).toBeEnabled();
-
+    const connected = recovery === 'connected retry';
+    if (connected) {
+      act(() => {
+        jest.advanceTimersByTime(2000);
+      });
+      expect(screen.getByRole('button', { name: 'Retry final board' })).toBeEnabled();
+      expect(join).toHaveBeenCalledTimes(1);
+    } else {
+      expect(retry()).toBeNull();
+      act(() => {
+        socket.connected = false;
+        socket.emit('disconnect', 'transport close');
+        socket.io.emit('reconnect_attempt', 1);
+        socket.connected = true;
+        socket.emit('connect');
+        jest.advanceTimersByTime(9999);
+      });
+      expect(retry()).toBeNull();
+      act(() => {
+        jest.advanceTimersByTime(1);
+      });
+      expect(screen.getByRole('heading', { name: 'Draw' })).toBeVisible();
+      expect(join).toHaveBeenCalledTimes(2);
+      expect(retry()).toBeEnabled();
+    }
     let current = socket;
-    if (recovery === 'manual retry') {
+    if (recovery !== 'late reply') {
       const replacement = nextSocket();
-      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      fireEvent.click(
+        screen.getByRole('button', { name: connected ? 'Retry final board' : 'Retry' })
+      );
       current = replacement.socket;
       act(() => {
         current.emit('connect');
@@ -442,7 +518,7 @@ it.each(['late reply', 'manual retry'])(
     expect(screen.getByTestId('board-view')).toBeVisible();
     expect(screen.getByRole('dialog')).toHaveTextContent('Draw');
     expect(retry()).toBeNull();
-    expect(io).toHaveBeenCalledTimes(recovery === 'manual retry' ? 2 : 1);
+    expect(io).toHaveBeenCalledTimes(recovery === 'late reply' ? 1 : 2);
   }
 );
 

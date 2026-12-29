@@ -890,6 +890,42 @@ it.each(['result only', 'final board', 'terminal snapshot'])(
   }
 );
 
+it.each(['board first', 'result first', 'together'])(
+  'rejoins only for an incomplete ending (%s)',
+  (order) => {
+    const { socket, result } = session();
+    const final = { ...snapshot, data: { gameId, gameState: ended } };
+    const finish = (withBoard = false) => ({
+      type: 'game_over',
+      data: { gameId, gameResult: timeout, ...(withBoard && { gameState: ended }) },
+      timestamp,
+    });
+    act(() => {
+      if (order === 'board first') socket.emit('game_state', final);
+      socket.emit('game_over', finish(order === 'together'));
+    });
+    if (order === 'result first') {
+      const next = transport();
+      act(() => {
+        result.current.shell.reconnect();
+        result.current.shell.reconnect();
+        next.socket.emit('connect');
+      });
+      expect(next.join.mock.calls).toEqual([[{ gameId }]]);
+      act(() => {
+        next.socket.emit('game_over', finish());
+        next.socket.emit('game_state', final);
+        next.socket.emit('game_over', finish());
+      });
+    }
+    expect(result.current.room.gameState?.gameStatus).toBe('completed');
+    act(() => {
+      result.current.shell.reconnect();
+    });
+    expect(mockOpen).toHaveBeenCalledTimes(order === 'result first' ? 2 : 1);
+  }
+);
+
 it('keeps the board type through a result-only ending and accepts the matching final position', () => {
   const { socket, result, board } = session();
   act(() => {

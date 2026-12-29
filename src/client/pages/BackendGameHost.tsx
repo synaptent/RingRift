@@ -768,8 +768,24 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     submitMove({ type: 'skip_territory_processing', to: { x: 0, y: 0 } } as PartialMove);
   }, [submitMove]);
 
-  // A result can arrive without a board. A connected room ignores another
-  // join, but a failed reconnect can still recover the missing board.
+  // A result can arrive before the first board or leave an older position visible.
+  const retryFinalBoard = gameId === routeGameId &&
+    isConnectionActive &&
+    victoryState &&
+    (!gameState || !isFinalBoard(gameState)) && (
+      <DelayedEndingAction key={`retry-board-${gameId}`}>
+        <Button
+          type="button"
+          ref={trackRematch}
+          variant="secondary"
+          size="sm"
+          className="justify-self-start"
+          onClick={connection.reconnect}
+        >
+          Retry final board
+        </Button>
+      </DelayedEndingAction>
+    );
   const canRetryJoin =
     !victoryState || (gameId === routeGameId && connectionStatus === 'disconnected');
   const problemPage = (title: string, text?: string) => (
@@ -777,6 +793,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       <h1 className="text-3xl">{title}</h1>
       {text && <p className="mt-2 text-soft">{text}</p>}
       <div className="mt-5 flex flex-wrap gap-2">
+        {retryFinalBoard}
         {!isConnecting && routeGameId && canRetryJoin && (
           <Button type="button" onClick={connection.reconnect}>
             Retry
@@ -1142,6 +1159,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
             {showingLastPosition ? 'Last known position' : 'Final board'}
           </h2>
         )}
+        {isVictoryModalDismissed && !playback.ending && retryFinalBoard}
         {victoryState &&
           isVictoryModalDismissed &&
           showRematchActions &&
@@ -1487,24 +1505,29 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   );
 };
 
-function MissingResultNotice({ onRetry }: { onRetry: () => void }) {
+function DelayedEndingAction({ children }: { children: React.ReactNode }) {
   const [visible, setVisible] = useState(false);
   useEffect(() => {
-    // The server normally sends game_over just after the final board.
+    // Normally both messages arrive together. Never retry automatically.
     const timer = window.setTimeout(() => setVisible(true), 2000);
     return () => window.clearTimeout(timer);
   }, []);
-  if (!visible) return null;
+  return visible ? children : null;
+}
+
+function MissingResultNotice({ onRetry }: { onRetry: () => void }) {
   return (
-    <StatusBanner
-      variant="warning"
-      actions={
-        <Button type="button" variant="secondary" size="sm" onClick={onRetry}>
-          Retry result
-        </Button>
-      }
-    >
-      The game has ended, but the result hasn’t arrived.
-    </StatusBanner>
+    <DelayedEndingAction>
+      <StatusBanner
+        variant="warning"
+        actions={
+          <Button type="button" variant="secondary" size="sm" onClick={onRetry}>
+            Retry result
+          </Button>
+        }
+      >
+        The game has ended, but the result hasn’t arrived.
+      </StatusBanner>
+    </DelayedEndingAction>
   );
 }
