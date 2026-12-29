@@ -357,7 +357,7 @@ def safe_load_checkpoint(
             resolved = str(path.resolve())
             if resolved not in _WARNED_NO_CHECKSUM:
                 _WARNED_NO_CHECKSUM.add(resolved)
-                logger.warning("[ModelIntegrity] No checksum file for %s; loading it unchecked", path)
+                logger.warning("[ModelIntegrity] No checksum file for %s, skipping sidecar verification", path)
         for checksum_file, error in checksum_files:
             valid, _ = verify_model_checksum(
                 path, checksum_file=checksum_file, strict=strict_checksum,

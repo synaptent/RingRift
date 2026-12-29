@@ -43,8 +43,8 @@ from __future__ import annotations
 
 import logging
 import math
-import pickle
 import re
+import sqlite3
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -53,9 +53,11 @@ from pathlib import Path
 from typing import Any
 
 from app.utils.torch_utils import (
+    HAS_TORCH,
     InvalidCheckpointFormatError,
     ModelCorruptionError,
     safe_load_checkpoint,
+    verify_model_checksum,
 )
 
 logger = logging.getLogger(__name__)
@@ -183,7 +185,6 @@ class UnifiedModelStore:
         """
         self.registry_dir = registry_dir
         self._registry = None
-        self._loader = None
 
         # Statistics
         self._models_registered = 0
@@ -206,16 +207,6 @@ class UnifiedModelStore:
             except ImportError:
                 logger.debug("ModelRegistry not available")
         return self._registry
-
-    def _get_loader(self):
-        """Lazy-load the model loader."""
-        if self._loader is None:
-            try:
-                from app.models.loader import ModelLoader
-                self._loader = ModelLoader.get_instance()
-            except ImportError:
-                logger.debug("ModelLoader not available")
-        return self._loader
 
     def register(
         self,
@@ -473,58 +464,50 @@ class UnifiedModelStore:
         model_id: str,
         version: int | None = None,
         device: str = "cpu",
-    ) -> Any | None:
-        """Load a model for inference.
+    ) -> dict[str, Any] | None:
+        """Read the registered checkpoint, or None if unavailable or invalid.
 
-        Args:
-            model_id: Model identifier
-            version: Specific version (latest if None)
-            device: Device to load on ("cpu", "cuda", etc.)
-
-        Returns:
-            Loaded model or None
+        With no version, use the latest registration regardless of stage. Return
+        weights and metadata as saved, without constructing an inference network.
         """
-        loader = self._get_loader()
-        if loader is None:
-            # Fallback: try direct loading from registry
-            model_info = self.get(model_id, version)
-            if model_info and model_info.model_path:
-                try:
-                    loaded = safe_load_checkpoint(
-                        model_info.model_path,
-                        map_location=device,
-                        warn_on_unsafe=False,
-                    )
-                    self._models_loaded += 1
-                    return loaded
-                except (
-                    OSError,
-                    RuntimeError,
-                    ValueError,
-                    TypeError,
-                    EOFError,
-                    pickle.PickleError,
-                    InvalidCheckpointFormatError,
-                    ModelCorruptionError,
-                ) as e:
-                    logger.error(f"[UnifiedModelStore] Direct load failed: {e}")
+        # SQLite treats True as version 1 and cannot bind oversized integers.
+        if version is not None and (type(version) is not int or not 1 <= version < 2**63):
             return None
-
         try:
-            model = loader.load(model_id, version, device=device)
-            self._models_loaded += 1
-            return model
+            registry = self._get_registry()
+            if registry is None:
+                return None
+            record = registry.get_model(model_id, version)
+            if record is None or not record.file_path or not record.file_hash:
+                return None
+
+            # Registry copies are named by version and normally have no sidecar.
+            # Check the recorded digest and let the reader also check any sidecar.
+            verify_model_checksum(record.file_path, expected_checksum=record.file_hash, strict=True)
+            checkpoint = safe_load_checkpoint(
+                record.file_path,
+                map_location=device,
+                allow_unsafe=False,
+            )
         except (
+            ImportError,
             OSError,
             RuntimeError,
             ValueError,
             TypeError,
             KeyError,
             AttributeError,
-            pickle.PickleError,
+            sqlite3.Error,
+            InvalidCheckpointFormatError,
+            ModelCorruptionError,
         ) as e:
             logger.error(f"[UnifiedModelStore] Load failed: {e}")
             return None
+
+        if not isinstance(checkpoint, dict):
+            return None
+        self._models_loaded += 1
+        return checkpoint
 
     @staticmethod
     def _to_registry_stage(stage: ModelStoreStage, model_stage_cls: Any) -> Any:
@@ -733,7 +716,7 @@ class UnifiedModelStore:
             "models_promoted": self._models_promoted,
             "models_loaded": self._models_loaded,
             "registry_available": self._registry is not None,
-            "loader_available": self._loader is not None,
+            "loader_available": HAS_TORCH,
         }
 
 

@@ -147,6 +147,67 @@ class TestUnifiedModelStoreParityFixes:
         with pytest.raises(ValueError, match="win_rate"):
             store.register(name="sq8_2p_nan_wr", model_path=f_zero, win_rate=float("nan"))
 
+    @staticmethod
+    def _register_copy(store: UnifiedModelStore, source: Path) -> tuple[str, int]:
+        with patch.object(store, "_emit_model_event"), patch.object(store, "_register_composite_participant"):
+            return store.register("synthetic", source)
+
+    def test_load_registered_version_or_latest_from_storage(self, tmp_path: Path) -> None:
+        store = UnifiedModelStore(tmp_path / "registry")
+        source = tmp_path / "weights.pt"
+        for value in (1, 2):
+            torch.save({"w": torch.tensor([value])}, source)
+            mid, version = self._register_copy(store, source)
+            assert version == value
+
+        # The registry owns copies. Neither selection should consult the original.
+        torch.save({"w": torch.tensor([3])}, source)
+        reader = UnifiedModelStore(tmp_path / "registry")
+        first = reader.load_model(mid, version=1)
+        latest = reader.load_model(mid, device="cpu")
+        assert first is not None and latest is not None
+        assert first["w"].item() == 1
+        assert latest["w"].item() == 2
+        assert latest["w"].device.type == "cpu"
+        assert reader.load_model(mid, version=3) is None
+        assert reader.load_model("missing") is None
+        assert reader.load_model(mid, version=1, device="not-a-device") is None
+        assert reader.get_stats()["models_loaded"] == 2
+        assert reader.get_stats()["loader_available"] is True
+        assert store.get_stats()["models_loaded"] == 0
+
+    @pytest.mark.parametrize("version", [True, 2**63])
+    def test_load_rejects_invalid_version(self, tmp_path: Path, version: int) -> None:
+        store = UnifiedModelStore(tmp_path / "registry")
+        source = tmp_path / "weights.pt"
+        torch.save({"w": torch.ones(1)}, source)
+        mid, _ = self._register_copy(store, source)
+        assert store.load_model(mid, version) is None
+        assert store.get_stats()["models_loaded"] == 0
+
+    @pytest.mark.parametrize("problem", ["replaced", "missing", "sidecar", "pickled", "null"])
+    def test_bad_registered_copy_is_not_counted(self, tmp_path: Path, problem: str) -> None:
+        store = UnifiedModelStore(tmp_path / "registry")
+        source = tmp_path / "weights.pth"
+        if problem == "pickled":
+            torch.save({"model": torch.nn.Linear(1, 1)}, source)
+        else:
+            torch.save(None if problem == "null" else {"w": torch.ones(1)}, source)
+        mid, version = self._register_copy(store, source)
+
+        info = store.get(mid, version)
+        assert info is not None
+        stored = Path(info.model_path)
+        if problem == "replaced":
+            torch.save({"w": torch.zeros(1)}, stored)
+        elif problem == "missing":
+            stored.rename(stored.with_suffix(".moved"))
+        elif problem == "sidecar":
+            Path(f"{stored}.sha256").write_text("0" * 64)
+
+        assert store.load_model(mid, version) is None
+        assert store.get_stats()["models_loaded"] == 0
+
     def test_load_model_does_not_increment_counter_on_failed_direct_load(
         self, tmp_path: Path
     ) -> None:
@@ -158,8 +219,7 @@ class TestUnifiedModelStoreParityFixes:
         with patch.object(store, "_register_composite_participant"):
             mid, ver = store.register(name="sq8_2p_bad", model_path=bad_file)
 
-        with patch.object(store, "_get_loader", return_value=None):
-            loaded = store.load_model(mid, ver)
+        loaded = store.load_model(mid, ver)
 
         assert loaded is None
         assert store.get_stats()["models_loaded"] == 0
