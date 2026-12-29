@@ -847,9 +847,9 @@ function AccountReplayPanel({
   }, [record, currentMoveIndex, jumpToMove]);
 
   const goToStart = useCallback(() => {
-    if (!record) return;
+    if (!record || currentMoveIndex <= 0) return;
     jumpToMove(0);
-  }, [record, jumpToMove]);
+  }, [record, currentMoveIndex, jumpToMove]);
 
   const goToEnd = useCallback(() => {
     if (!record || currentMoveIndex >= record.moves.length) return;

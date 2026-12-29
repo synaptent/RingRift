@@ -464,3 +464,28 @@ it('keeps a move made before the host rerenders during a recording download', as
   expect(read.mock.calls[0][1]?.aborted).toBe(true);
   expect(pending.engine()).toBe(pending.original);
 });
+
+it.each(['history', 'recording'])(
+  'Home cancels a load only when it can move the %s timeline',
+  async (source) => {
+    const opening = source === 'history' ? await loadFromHistory() : await openRecording();
+    const { pending, slider } = opening;
+    const first = 'next' in opening ? opening.next : await pending.load();
+    expect(slider).toHaveValue('1');
+    fireEvent.keyDown(window, { key: 'Home' });
+    expect(slider).toHaveValue('0');
+    expect(first.signal.aborted).toBe(true);
+    await first.finish();
+    expect(pending.engine()).toBe(pending.original);
+
+    expect(screen.getByLabelText('Jump to start')).toBeDisabled();
+    const next = await pending.load();
+    fireEvent.keyDown(window, { key: 'ArrowLeft' });
+    expect(next.signal.aborted).toBe(false);
+    fireEvent.keyDown(window, { key: 'Home' });
+    expect(next.signal.aborted).toBe(false);
+    await next.finish();
+    expect(pending.engine()).not.toBe(pending.original);
+    expect(pending.engine().getGameState().players[1].type).toBe('ai');
+  }
+);

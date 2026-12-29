@@ -220,13 +220,15 @@ export function HistoryPlaybackPanel({
     onMoveIndexChange,
   ]);
 
+  const atStart = currentMoveIndex === 0 && isViewingHistory;
   const handleJumpToStart = useCallback(() => {
+    if (atStart) return;
     if (!isViewingHistory) {
       onEnterHistoryView();
     }
     onMoveIndexChange(0);
     setIsPlaying(false);
-  }, [isViewingHistory, onEnterHistoryView, onMoveIndexChange]);
+  }, [atStart, isViewingHistory, onEnterHistoryView, onMoveIndexChange]);
 
   const handleJumpToEnd = useCallback(() => {
     // As with stepping and scrubbing, the host owns the transition back to live play.
@@ -312,7 +314,6 @@ export function HistoryPlaybackPanel({
     return null;
   }
 
-  const atStart = currentMoveIndex === 0 && isViewingHistory;
   const atEnd = currentMoveIndex >= totalMoves;
   const shownMove = isViewingHistory ? currentMoveIndex : totalMoves;
 
