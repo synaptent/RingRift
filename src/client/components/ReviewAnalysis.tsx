@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import type { GameReview } from '../services/gameReview';
-import { canReadAnalysis, readAnalysis } from '../services/reviewAnalysis';
+import { analysisRequest, canReadAnalysis, readAnalysis } from '../services/reviewAnalysis';
 
 export function ReviewAnalysis({
   review,
@@ -16,9 +16,29 @@ export function ReviewAnalysis({
     trace?: ReturnType<typeof readAnalysis>;
   }>();
   const read = useRef(0);
+  const [downloadError, setDownloadError] = useState<GameReview>();
   if (!canReadAnalysis(review)) return null;
   const current = result?.review === review ? result : undefined;
   const trace = current?.trace;
+
+  function downloadRequest() {
+    try {
+      const request = analysisRequest(review);
+      const blob = new Blob([JSON.stringify(request)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      try {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `ringrift-${request.board}-review-request.json`;
+        link.click();
+        setDownloadError(undefined);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    } catch {
+      setDownloadError(review);
+    }
+  }
 
   async function open(file: File) {
     const id = ++read.current;
@@ -36,8 +56,20 @@ export function ReviewAnalysis({
   return (
     <details className="rounded-xl bg-raised p-3 text-sm">
       <summary className="cursor-pointer font-semibold">Import analysis</summary>
+      <p className="mt-2 text-soft">
+        Need a review? Save the moves without names or times for a RingRift AI service operator.
+        Nothing is uploaded.
+      </p>
+      <button
+        type="button"
+        className="min-h-11 font-medium underline underline-offset-4"
+        onClick={downloadRequest}
+      >
+        Download analysis request
+      </button>
+      {downloadError === review && <p role="alert">Could not save this request.</p>}
       <p className="my-2 text-soft">
-        Choose a review JSON file for this game (up to 1 MiB). It stays on this device.
+        Choose the reply JSON, not the request (up to 1 MiB). It stays on this device.
         The file’s source is not verified.
       </p>
       <input

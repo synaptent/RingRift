@@ -415,7 +415,7 @@ export function GameReviewDialog({
           </Button>
         </div>
       </div>
-      <div className="grid gap-3 px-3 pb-4">
+      <div className="grid grid-cols-1 gap-3 px-3 pb-4">
         {issue ? (
           <div className="space-y-4 p-3">
             <p role="alert">{issue}</p>

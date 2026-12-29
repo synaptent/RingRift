@@ -3,7 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { getValidMoves } from '../../../src/shared/engine/orchestration/turnOrchestrator';
 import { ReviewAnalysis } from '../../../src/client/components/ReviewAnalysis';
 import type { GameReview } from '../../../src/client/services/gameReview';
-import { readAnalysis } from '../../../src/client/services/reviewAnalysis';
+import { analysisRequest, readAnalysis } from '../../../src/client/services/reviewAnalysis';
 import { createTestGameState } from '../../utils/fixtures';
 
 function fixture() {
@@ -59,6 +59,40 @@ it('rejects a wrong game, unsupported rules, invalid values or misleading altern
   ]) {
     expect(() => readAnalysis(review, JSON.stringify({ ...file, ...patch }))).toThrow();
   }
+});
+
+it('exports only action data with synthetic IDs, including nested positions', () => {
+  const { review, played } = fixture();
+  const move = {
+    ...played,
+    id: 'private-id',
+    rrn: 'private-comment',
+    thinkTime: 1440,
+    to: { ...played.to, note: 'private-note' },
+  };
+  const request = analysisRequest({ ...review, moves: [move] });
+  expect(request).toEqual({
+    board: 'square8',
+    rules: 'classic-2p-no-swap',
+    moves: [{
+      id: 'review-1',
+      player: 1,
+      type: 'place_ring',
+      to: played.to,
+      placementCount: played.placementCount,
+    }],
+  });
+  expect(() => analysisRequest({
+    ...review, moves: [{ ...move, extractionStacks: ['private-tag'] }],
+  })).toThrow();
+});
+
+it('does not export departures or offer analysis for a non-board ending', () => {
+  const { review, played } = fixture();
+  for (const type of ['timeout', 'resign', 'swap_sides'] as const) {
+    expect(() => analysisRequest({ ...review, moves: [{ ...played, type }] })).toThrow();
+  }
+  expect(() => analysisRequest({ ...review, resignationWinner: 2 })).toThrow();
 });
 
 it('does not offer an import for a points game', () => {

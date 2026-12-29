@@ -3,6 +3,8 @@ import type { Move } from '../../shared/types/game';
 import { isStandardOpening, serializeMoveToken } from '../../shared/engine/gameNotation';
 import { getValidMoves } from '../../shared/engine/orchestration/turnOrchestrator';
 import { moveMatchKey } from '../../shared/engine/serviceMove';
+import { ZodMoveSchema } from '../../shared/engine/contracts/validators';
+import { isDeparture } from '../../shared/engine/departures';
 import { readStoredMove } from '../../shared/replay/storedMove';
 import type { GameReview } from './gameReview';
 
@@ -36,8 +38,50 @@ export function canReadAnalysis(review: GameReview) {
     [first, last].every((s) =>
       Object.entries(s.rulesOptions ?? {}).every(([k, v]) => k === 'swapRuleEnabled' && v === false)
     ) &&
-    !review.moves.some((m) => m.type === 'swap_sides')
+    !first.board.edges && !last.board.edges &&
+    !review.moves.some((m) => m.type === 'swap_sides' || isDeparture(m.type))
   );
+}
+
+// Allow-list action fields, including nested coordinates. Never copy the
+// recording, source headers, real move IDs, clock data or player objects.
+const action = ZodMoveSchema.pick({
+  type: true,
+  player: true,
+  from: true,
+  captureTarget: true,
+  recoveryOption: true,
+  recoveryMode: true,
+  collapsePositions: true,
+  eliminationContext: true,
+  formedLines: true,
+  collapsedMarkers: true,
+  disconnectedRegions: true,
+  eliminatedRings: true,
+}).extend({
+  to: ZodMoveSchema.shape.to.optional(),
+  placementCount: z.number().int().min(0).max(3).optional(),
+  extractionStacks: z.array(z.string().regex(/^-?\d+,-?\d+(,-?\d+)?$/)).optional(),
+});
+
+export function analysisRequest(review: GameReview) {
+  const board = review.stateAt?.(0)?.boardType;
+  if (!board || !canReadAnalysis(review)) throw new Error('Unsupported recording');
+  return {
+    board,
+    rules: 'classic-2p-no-swap',
+    moves: review.moves.map((move, index) => {
+      const id = `review-${index + 1}`;
+      const parsed = action.parse(move);
+      // The service represents a forced removal with placement sentinels,
+      // not the host's derived payment. It computes the cost on replay.
+      if (parsed.type === 'forced_elimination') {
+        const { type, player, to } = parsed;
+        return { id, type, player, to, placementCount: 0, placedOnStack: false };
+      }
+      return { id, ...parsed };
+    }),
+  };
 }
 
 // Decode with the same schema as stored games. Only use the result for
