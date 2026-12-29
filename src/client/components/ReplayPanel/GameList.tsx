@@ -2,7 +2,8 @@
  * GameList - Paginated table of games from the replay database.
  */
 
-import type { Ref } from 'react';
+import { useLayoutEffect, useRef, type Ref } from 'react';
+import { captureFocusReturn } from '../ui/Dialog';
 import type { ReplayGameMetadata } from '../../types/replay';
 import { countIdPrefixes, historyDate, SCORE_ENDING_LABEL } from '../../utils/completedGames';
 
@@ -89,17 +90,55 @@ export function GameList({
   const currentPage = Math.floor(safeOffset / safeLimit) + 1;
   const totalPages = Math.ceil(safeTotal / safeLimit);
 
+  const pageRef = useRef<HTMLDivElement>(null);
+  const pagingButton = useRef<HTMLButtonElement | null>(null);
+  const pageTarget = {
+    ref: pageRef,
+    role: 'group',
+    'aria-label': 'Replay games',
+    'aria-busy': isLoading,
+    tabIndex: -1,
+  };
+
+  function changePage(button: HTMLButtonElement, next: number) {
+    pagingButton.current = document.activeElement === button ? button : null;
+    onPageChange(next);
+  }
+
+  useLayoutEffect(() => {
+    const button = pagingButton.current;
+    pagingButton.current = null;
+    // Keep the pager focused for repeated steps. At an end or during a remote
+    // load, move to the stable container so Tab reaches the first new game.
+    const target = pageRef.current;
+    if (!button || !target || (button.isConnected && !button.disabled)) return;
+    if (document.activeElement === button || document.activeElement === document.body) {
+      target.focus();
+    } else {
+      // A dialog opened from the pager may still own focus during the update.
+      captureFocusReturn(button)?.(target);
+    }
+  }, [offset]);
+
   if (error) {
-    return <div className={`text-xs text-red-400 p-2 ${className}`}>Error: {error}</div>;
+    return (
+      <div {...pageTarget} className={`text-xs text-red-400 p-2 ${className}`}>
+        Error: {error}
+      </div>
+    );
   }
 
   if (isLoading && games.length === 0) {
-    return <div className={`text-xs text-slate-400 p-2 ${className}`}>Loading games...</div>;
+    return (
+      <div {...pageTarget} className={`text-xs text-slate-400 p-2 ${className}`}>
+        Loading games...
+      </div>
+    );
   }
 
   if (games.length === 0) {
     return (
-      <div className={`text-xs text-slate-400 p-2 ${className}`}>
+      <div {...pageTarget} className={`text-xs text-slate-400 p-2 ${className}`}>
         No games found. Try adjusting your filters or run some self-play games.
       </div>
     );
@@ -108,9 +147,9 @@ export function GameList({
   const prefixCounts = idPrefixCounts ?? countIdPrefixes(games.map((game) => game.gameId));
 
   return (
-    <div className={`space-y-2 ${className}`}>
+    <div {...pageTarget} className={`space-y-2 ${className}`}>
       {/* Game list */}
-      <div className="max-h-48 overflow-y-auto space-y-1">
+      <div key={offset} className="max-h-48 overflow-y-auto space-y-1">
         {games.map((game) => {
           const isSelected = game.gameId === selectedGameId;
           const prefix = game.gameId.slice(0, 8);
@@ -174,7 +213,7 @@ export function GameList({
 
       {/* Pagination */}
       <div className="flex items-center justify-between text-[10px] text-slate-400 pt-1 border-t border-slate-700">
-        <span>
+        <span aria-live="polite">
           {safeTotal > 0
             ? `${Math.min(safeOffset + 1, safeTotal)}–${Math.min(safeOffset + games.length, safeTotal)} of ${safeTotal}`
             : '0 games'}
@@ -182,7 +221,9 @@ export function GameList({
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={() => onPageChange(Math.max(0, safeOffset - safeLimit))}
+            onClick={(event) =>
+              changePage(event.currentTarget, Math.max(0, safeOffset - safeLimit))
+            }
             disabled={safeOffset === 0}
             className="px-2 py-0.5 rounded border border-slate-600 disabled:opacity-40 disabled:cursor-not-allowed hover:border-slate-400"
             aria-label="Previous page"
@@ -194,7 +235,7 @@ export function GameList({
           </span>
           <button
             type="button"
-            onClick={() => onPageChange(safeOffset + safeLimit)}
+            onClick={(event) => changePage(event.currentTarget, safeOffset + safeLimit)}
             disabled={!hasMore}
             className="px-2 py-0.5 rounded border border-slate-600 disabled:opacity-40 disabled:cursor-not-allowed hover:border-slate-400"
             aria-label="Next page"
