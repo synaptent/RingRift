@@ -46,6 +46,7 @@ import {
   type InvalidMoveReason,
 } from './useInvalidMoveFeedback';
 import type { TerritoryRegionOption } from '../components/TerritoryRegionChoiceDialog';
+import { territoryChoicesAt } from '../utils/territoryChoiceSpaces';
 import { useOnlineRecovery } from './useOnlineRecovery';
 import { usePendingMovement } from './usePendingMovement';
 
@@ -730,103 +731,19 @@ export function useBackendBoardHandlers(
       if (currentPendingChoice && currentRespondToChoice) {
         // Handle region_order choice (territory region selection)
         if (currentPendingChoice.type === 'region_order') {
-          const options = (currentPendingChoice.options ?? []) as TerritoryRegionOption[];
-          if (options.length === 0) {
-            // No options - let other handlers try
-          } else {
-            // Find which options contain the clicked position using spaces
-            const optionsWithSpaces = options.filter(
-              (opt): opt is TerritoryRegionOption & { spaces: Position[] } =>
-                opt.spaces != null && opt.spaces.length > 0
-            );
-            if (optionsWithSpaces.length > 0) {
-              const matchingBySpaces = optionsWithSpaces.filter((opt) =>
-                opt.spaces.some((space) => positionsEqual(space, pos))
-              );
-
-              if (matchingBySpaces.length === 1) {
-                // Single match - respond directly
-                currentRespondToChoice(currentPendingChoice, matchingBySpaces[0]);
-                return;
-              } else if (matchingBySpaces.length > 1) {
-                // Multiple regions overlap - show disambiguation dialog
-                setTerritoryRegionPrompt({
-                  choice: currentPendingChoice,
-                  options: matchingBySpaces,
-                  clickedPosition: pos,
-                });
-                return;
-              }
-            }
-
-            // 2nd tier fallback: Look up from territories map (may have stale regionIds)
-            // This mirrors the sandbox's more robust territory matching pattern
-            const territories = board.territories;
-            if (territories && territories.size > 0) {
-              // Identify which territory region(s) contain the clicked cell
-              const clickedRegionIds: string[] = [];
-              territories.forEach((territory, regionId) => {
-                const spaces = territory.spaces ?? [];
-                if (spaces.some((space) => positionsEqual(space, pos))) {
-                  clickedRegionIds.push(regionId);
-                }
-              });
-
-              // Find all options whose regions contain the clicked cell
-              const matchingByRegion = options.filter((opt) =>
-                clickedRegionIds.includes(opt.regionId)
-              );
-
-              if (matchingByRegion.length === 1) {
-                currentRespondToChoice(currentPendingChoice, matchingByRegion[0]);
-                return;
-              } else if (matchingByRegion.length > 1) {
-                // Multiple regions overlap at this cell - show disambiguation dialog
-                setTerritoryRegionPrompt({
-                  choice: currentPendingChoice,
-                  options: matchingByRegion,
-                  clickedPosition: pos,
-                });
-                return;
-              }
-
-              // 3rd tier: Representative position heuristic from territories
-              let matchedOption: TerritoryRegionOption | undefined;
-              territories.forEach((territory, regionId) => {
-                if (matchedOption) return;
-                const spaces = territory.spaces ?? [];
-                const containsClick = spaces.some((space) => positionsEqual(space, pos));
-                if (!containsClick) return;
-
-                const hasRepresentative = spaces.some((space) =>
-                  options.some((opt) => positionsEqual(opt.representativePosition, space))
-                );
-                if (hasRepresentative) {
-                  matchedOption = options.find((opt) =>
-                    spaces.some((space) => positionsEqual(space, opt.representativePosition))
-                  );
-                } else {
-                  matchedOption = options.find((opt) => opt.regionId === regionId);
-                }
-              });
-
-              if (matchedOption) {
-                currentRespondToChoice(currentPendingChoice, matchedOption);
-                return;
-              }
-            }
-
-            // Final fallback: check direct representative position match
-            const matchingByRepresentative = options.find((opt) =>
-              positionsEqual(opt.representativePosition, pos)
-            );
-            if (matchingByRepresentative) {
-              currentRespondToChoice(currentPendingChoice, matchingByRepresentative);
-              return;
-            }
-
-            // Click was not on any region - don't block other handlers
+          const matches = territoryChoicesAt(currentPendingChoice, pos, board.territories);
+          if (matches.length === 1) {
+            currentRespondToChoice(currentPendingChoice, matches[0]);
+          } else if (matches.length > 1) {
+            setTerritoryRegionPrompt({
+              choice: currentPendingChoice,
+              options: matches,
+              clickedPosition: pos,
+            });
           }
+          // Only an offered region answers this prompt. A miss must not
+          // submit a regular move while the server awaits the choice.
+          return;
         }
 
         // Handle ring_elimination choice

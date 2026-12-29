@@ -34,7 +34,8 @@ import type {
   PlayerChoiceType,
   RegionOrderChoice,
 } from '../../shared/types/game';
-import { BOARD_CONFIGS, positionToString, positionsEqual } from '../../shared/types/game';
+import { territoryChoiceSpaces } from '../utils/territoryChoiceSpaces';
+import { BOARD_CONFIGS, positionToString } from '../../shared/types/game';
 import {
   computeRingEliminationVictoryThreshold,
   computeTerritoryVictoryMinimum,
@@ -1351,71 +1352,14 @@ export function deriveBoardDecisionHighlights(
       break;
     }
     case 'region_order': {
-      // Territory decisions expose a representativePosition for each region.
-      // Prefer to highlight the full region geometry when the board's
-      // territories map is populated; otherwise fall back to the
-      // representative positions so the decision surface remains visible.
-      const territories = gameState.board.territories;
       const regionIdsInDisplayOrder: string[] = [];
-
       for (const option of pendingChoice.options) {
-        // Skip options represent the meta-move "skip_territory_processing"
-        // and do not correspond to a concrete region on the board. Avoid
-        // highlighting their representative sentinel position.
-        if (option.regionId === 'skip' || option.size <= 0) {
-          continue;
-        }
-
+        const spaces = territoryChoiceSpaces(option, gameState.board.territories);
+        if (!spaces.length) continue;
         if (!regionIdsInDisplayOrder.includes(option.regionId)) {
           regionIdsInDisplayOrder.push(option.regionId);
         }
-
-        const rep = option.representativePosition;
-        if (!rep) continue;
-
-        let highlighted = false;
-
-        // RR-FIX-2026-01-12: Prefer option.spaces when available. This ensures
-        // highlighting works for successive territories even if React state
-        // (gameState.board.territories) is stale from an earlier snapshot.
-        if (option.spaces && option.spaces.length > 0) {
-          for (const pos of option.spaces) {
-            pushPosition(pos, 'primary', option.regionId);
-          }
-          highlighted = true;
-        } else if (territories && territories.size > 0) {
-          // Primary mapping: look up the concrete Territory by regionId
-          // when available so geometry/choice stay in lockstep even if
-          // representativePosition drifts.
-          const territoryById = territories.get(option.regionId);
-          if (territoryById) {
-            for (const pos of territoryById.spaces) {
-              pushPosition(pos, 'primary', option.regionId);
-            }
-            highlighted = true;
-          } else {
-            // Fallback: scan for the territory whose spaces contain the
-            // representative position, mirroring earlier behaviour.
-            territories.forEach((territory) => {
-              if (highlighted) return;
-              const spaces = territory.spaces ?? [];
-              const containsRep = spaces.some((pos) => positionsEqual(pos, rep));
-              if (!containsRep) return;
-
-              for (const pos of spaces) {
-                pushPosition(pos, 'primary', option.regionId);
-              }
-              highlighted = true;
-            });
-          }
-        }
-
-        // Fallback: if we could not map the representative position to
-        // a concrete territory region, still highlight the representative
-        // cell so players and spectators see where the choice lives.
-        if (!highlighted) {
-          pushPosition(rep, 'primary', option.regionId);
-        }
+        for (const position of spaces) pushPosition(position, 'primary', option.regionId);
       }
 
       if (highlights.length === 0) {
