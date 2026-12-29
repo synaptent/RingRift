@@ -63,7 +63,7 @@ class CanonicalConfigReport:
     issues: list[CanonicalConfigIssue]
 
 
-def noncanonical_rules_options(rules_options: Any, board_type: BoardType | str) -> list[tuple[str, Any, Any]]:
+def noncanonical_rules_options(rules_options: object, board_type: BoardType | str) -> list[tuple[str, object, object]]:
     """The rulesOptions that differ from the games that networks are trained on.
 
     Each with its name, its value and the expected value. An unknown board has no expected number of rings.
