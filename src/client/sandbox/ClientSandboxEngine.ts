@@ -119,7 +119,12 @@ import {
   restoreOpening,
   matchesSavedPosition,
 } from './sandboxHistoryManager';
-import { getSerializedState, reopenFinishedGame, startReopenedTurn } from './sandboxStateManager';
+import {
+  getLpsTrackingStateForUI,
+  getSerializedState,
+  reopenFinishedGame,
+  startReopenedTurn,
+} from './sandboxStateManager';
 import { humanSeat, type RecordedPlayback } from './recordedPlayback';
 // Shared action-availability predicates (canonical implementations)
 import {
@@ -1008,12 +1013,7 @@ export class ClientSandboxEngine {
     consecutiveExclusivePlayer: number | null;
     exclusivePlayerForCompletedRound: number | null;
   } {
-    return {
-      roundIndex: this._lpsState.roundIndex,
-      consecutiveExclusiveRounds: this._lpsState.consecutiveExclusiveRounds,
-      consecutiveExclusivePlayer: this._lpsState.consecutiveExclusivePlayer,
-      exclusivePlayerForCompletedRound: this._lpsState.exclusivePlayerForCompletedRound,
-    };
+    return getLpsTrackingStateForUI(this._lpsState, this.gameState.realMoves);
   }
 
   /**

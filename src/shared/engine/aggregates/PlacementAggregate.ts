@@ -65,6 +65,8 @@ export interface PlacementContext {
    * provided, the validator trusts this value and avoids recomputing it.
    */
   maxAvailableGlobal?: number;
+  /** A single ring on an empty cell must have a move on which it is not lost to a marker. */
+  keepsRing?: boolean;
 }
 
 /**
@@ -298,7 +300,8 @@ export function validatePlacementOnBoard(
     ctx.boardType,
     to,
     ctx.player,
-    movementView
+    movementView,
+    { sparesMarkers: !!ctx.keepsRing && hypotheticalStack.stackHeight === 1 }
   );
 
   if (!hasLegalMove) {
@@ -486,8 +489,15 @@ export function enumeratePlacementOptions(state: GameState, player: number): Pla
  * True when `enumeratePlacementOptions(state, player)` would return at least
  * one option. Uses the same setup, iteration order and per-cell validity test
  * as the enumerator but stops at the first valid (cell, count).
+ *
+ * `keepsRing`: leave out a single ring on an empty cell that could only move onto a marker and be
+ * lost there (RR-CANON-R174).
  */
-export function hasAnyPlacementOption(state: GameState, player: number): boolean {
+export function hasAnyPlacementOption(
+  state: GameState,
+  player: number,
+  { keepsRing = false }: { keepsRing?: boolean } = {}
+): boolean {
   const playerObj = state.players.find((p) => p.playerNumber === player);
   if (!playerObj) return false;
 
@@ -504,6 +514,7 @@ export function hasAnyPlacementOption(state: GameState, player: number): boolean
     ringsInHand: playerObj.ringsInHand,
     ringsPerPlayerCap,
     ringsOnBoard: computeRingsOnBoardForPlayer(board, player),
+    keepsRing,
   };
 
   const remainingByCap = ctx.ringsPerPlayerCap - (ctx.ringsOnBoard ?? 0);

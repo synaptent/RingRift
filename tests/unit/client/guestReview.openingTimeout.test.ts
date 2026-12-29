@@ -169,6 +169,7 @@ describe('zero actions do not excuse an inconsistent result', () => {
     { scoring: 'multiplier' as const },
     { territoryClaim: 'keep-a-stack' as const },
     { territoryRules: 'land-target' as const },
+    { realMoves: 'played' as const },
     { boardEdges: 'joined' as const },
     { territoryJoins: 'corners' as const },
   ])('rejects different closing rules %j', async (change) => {

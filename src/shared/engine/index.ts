@@ -790,6 +790,8 @@ export {
   scoreOfTurn,
 } from './multiplierScoring';
 
+export { countsRealMoves, endedWithoutRealMove, hasRealMove } from './realMoves';
+
 export type { ActionAvailabilityDelegates } from './playerStateHelpers';
 
 export {

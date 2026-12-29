@@ -43,6 +43,7 @@ import {
 } from './weirdStateReasons';
 import { checkScoreThreshold } from './aggregates/VictoryAggregate';
 import { winningRingCount } from './multiplierScoring';
+import { endedWithoutRealMove } from './realMoves';
 import type { VictoryResult as AggregateVictoryResult } from './aggregates/VictoryAggregate';
 import type { PlayerScore, VictoryState } from './orchestration/types';
 
@@ -464,7 +465,9 @@ export function buildGameEndExplanationForVictory(
   let teaching: GameEndTeachingLink | undefined;
 
   const primaryRingWinner = players.find((p) => p.eliminatedRings >= winningRingCount(state));
-  const noStacksLeft = state.board.stacks.size === 0;
+  // The ladder of RR-CANON-R173 decides on a bare board, and after a full round
+  // without a real move (R174), when stacks may be left.
+  const noStacksLeft = state.board.stacks.size === 0 || endedWithoutRealMove(state);
 
   const aggReason = aggregate.reason;
   if (!aggReason) {
