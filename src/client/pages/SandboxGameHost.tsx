@@ -810,13 +810,12 @@ export const SandboxGameHost: React.FC = () => {
    */
   const handleResetScenario = useCallback(() => {
     const scenario = originalScenarioRef.current;
-    if (!scenario) return;
-
-    // Use handleLoadScenario to ensure self-play replay happens again
-    handleLoadScenario(scenario);
+    // Repeat the full load so recordings replay from the start.
+    if (scenario) handleLoadScenario(scenario);
   }, [handleLoadScenario, originalScenarioRef]);
 
   const onlyComputers = !!sandboxGameState?.players.every((p) => p.type === 'ai');
+  const watchLoading = onlyComputers && !!launchStage;
   const [watchPaused, setWatchPaused] = useState(false);
   const [watchSpeed, setWatchSpeed] = useState<WatchSpeed>('Normal');
   const [stepping, setStepping] = useState(false);
@@ -950,7 +949,7 @@ export const SandboxGameHost: React.FC = () => {
     validTargets,
     setValidTargets,
     choiceResolverRef: sandboxChoiceResolverRef,
-    aiPaused: isPaused || isInReplayMode || isViewingHistory,
+    aiPaused: isPaused || watchLoading || isInReplayMode || isViewingHistory,
     aiMinMoveMs: onlyComputers ? WATCH_SPEEDS[watchSpeed] : 0,
     whenShown: playback.whenShown,
   });
@@ -2431,6 +2430,7 @@ export const SandboxGameHost: React.FC = () => {
       );
     }
 
+    if (watchLoading) return null;
     if (shownComputer && isPersonsTurn) {
       return (
         <TurnGuidePanel
