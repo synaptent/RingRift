@@ -471,12 +471,17 @@ export function describeLastTurn(
   const placed = turn
     .filter((move) => move.type === 'place_ring')
     .reduce((sum, move) => sum + (move.placementCount ?? 1), 0);
+  const recovery = turn.find((move) => move.type === 'recovery_slide');
   const jumps = count('overtaking_capture', 'continue_capture_segment');
   const lines = count('process_line', 'choose_line_option') > 0;
   const did = [
     placed > 0 && `placed ${placed} ${plural(placed, 'ring', 'rings')}`,
     has('move_stack') && 'moved a stack',
-    has('recovery_slide') && 'slid a marker',
+    recovery &&
+      (recovery.recoveryMode === 'stack_strike'
+        ? 'sacrificed a marker and a buried ring to remove a top ring'
+        : 'slid a marker'),
+    has('skip_recovery') && 'declined recovery',
     jumps > 0 && `jumped ${jumps} ${plural(jumps, 'stack', 'stacks')}`,
     lines && 'made a line',
     has('choose_territory_option') && 'claimed an area',
