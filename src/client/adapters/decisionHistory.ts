@@ -44,22 +44,22 @@ function historyCell(pos: Position | undefined, options?: MoveNotationOptions): 
 
 // A recovery can offer the same path with several ways to pay. Use only
 // the one stack actually recorded, never a default or a list of alternatives.
-function recoveryPayment(move: Move, options?: MoveNotationOptions): string {
+function recoveryPayer(move: Move, options?: MoveNotationOptions): string {
   const stacks = move.extractionStacks;
   if (move.recoveryOption === 2 || !Array.isArray(stacks) || stacks.length !== 1) return '';
   const key = stacks[0];
   if (typeof key !== 'string') return '';
   const position = stringToPosition(key);
   if (positionToString(position) !== key) return '';
-  const cell = historyCell(position, options);
-  return cell ? ` and gave up 1 buried ring from ${cell}` : '';
+  return historyCell(position, options);
 }
 
-// Both the game log and the review caption need the same recorded cost.
+// Resolve costs once for the compact move list, game log and review.
 // The caller supplies the player's name or seat at that step.
 export function describeRecordedPayment(
   move: Move,
-  notationOptions?: MoveNotationOptions
+  notationOptions?: MoveNotationOptions,
+  format: 'sentence' | 'compact' = 'sentence'
 ): string | null {
   switch (move.type) {
     case 'eliminate_rings_from_stack':
@@ -68,9 +68,14 @@ export function describeRecordedPayment(
       const count = ringCost(move, context === 'forced' || context === 'territory');
       const target = historyCell(move.to, notationOptions);
       const where = target ? ` from ${target}` : '';
+      const rings = count ? `${count} ring${count === 1 ? '' : 's'}` : '';
+      if (format === 'compact') {
+        const stack = target || '?';
+        if (context !== 'forced') return `${stack} · Remove ${rings || 'rings'}`;
+        return rings ? `${stack} · Forced loss of ${rings}` : `${stack} · Forced cap loss`;
+      }
       if (context === 'forced') {
-        const cap = count ? `${count} ring${count === 1 ? '' : 's'}` : 'a cap';
-        return `was blocked and had to remove ${cap}${where}`;
+        return `was blocked and had to remove ${rings || 'a cap'}${where}`;
       }
       const reason =
         context === 'line'
@@ -85,12 +90,21 @@ export function describeRecordedPayment(
     case 'recovery_slide': {
       const from = historyCell(move.from, notationOptions);
       const to = historyCell(move.to, notationOptions);
+      const strike = move.recoveryMode === 'stack_strike';
+      const payer = recoveryPayer(move, notationOptions);
+      if (format === 'compact') {
+        const route = from ? `${from}→${to || '?'}` : to || '?';
+        const action = strike ? `Strike ${route}` : `↻${route}`;
+        if (move.recoveryOption === 2 && (move.recoveryMode ?? 'line') === 'line') {
+          return `${action} · Free segment`;
+        }
+        return payer ? `${action} · Pay 1 from ${payer}` : action;
+      }
       if (!from || !to) return 'used recovery';
-      const action =
-        move.recoveryMode === 'stack_strike'
-          ? `sacrificed the marker on ${from} to strike the stack on ${to}`
-          : `slid a marker from ${from} to ${to} for recovery`;
-      return action + recoveryPayment(move, notationOptions);
+      const action = strike
+        ? `sacrificed the marker on ${from} to strike the stack on ${to}`
+        : `slid a marker from ${from} to ${to} for recovery`;
+      return payer ? `${action} and gave up 1 buried ring from ${payer}` : action;
     }
     default:
       return null;
