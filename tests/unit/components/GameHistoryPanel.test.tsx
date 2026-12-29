@@ -1574,6 +1574,75 @@ describe('GameHistoryPanel', () => {
           return view;
         }
 
+        describe('recorded player count', () => {
+          // A hosted game with bots may list only the two human accounts in details.
+          const forSeats = (count: number) => {
+            const players = createTestGameState({ numPlayers: count }).players.map((player, i) =>
+              i < 2 ? player : { ...player, type: 'ai' as const }
+            );
+            return { ...room(), players, maxPlayers: count };
+          };
+          const detailsFor = (count: number) =>
+            createGameDetails({ moveCount: 1, maxPlayers: count });
+          const retry = () => click(screen.getByRole('button', { name: 'Retry replay' }));
+
+          it.each([
+            [2, 3],
+            [3, 2],
+            [4, 3],
+          ])(
+            'refuses %i live seats with %i recorded and retries only details',
+            async (seats, stale) => {
+              mockGetGameDetails
+                .mockResolvedValueOnce(detailsFor(stale))
+                .mockResolvedValueOnce(detailsFor(seats));
+              await showHistory(forSeats(seats));
+              await play();
+              expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+              expect(screen.getByText(/recorded player count differs/i)).toBeVisible();
+              expect(screen.queryByText('Won by player 1')).toBeNull();
+              await retry();
+              expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
+              expect(screen.getByText('Won by player 1')).toBeVisible();
+              expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+              expect(mockGetGameDetails).toHaveBeenCalledTimes(2);
+            }
+          );
+
+          it('rechecks a corrected seat count even after playback succeeded', async () => {
+            mockGetGameDetails
+              .mockResolvedValueOnce(detailsFor(3))
+              .mockResolvedValueOnce(detailsFor(3))
+              .mockResolvedValueOnce(detailsFor(2));
+            const view = await showHistory(forSeats(3));
+            await playAfterLoad();
+            mockGetGameHistory.mockResolvedValueOnce(timeline());
+            await act(async () => view.rerender(panel(forSeats(2))));
+            expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+            await play();
+            expect(screen.getByText(/recorded player count differs/i)).toBeVisible();
+            await retry();
+            expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
+          });
+
+          it('ignores the earlier details request when the room gains a bot seat', async () => {
+            const pending = deferred<GameDetailsResponse>();
+            mockGetGameDetails
+              .mockReturnValueOnce(pending.promise)
+              .mockResolvedValueOnce(detailsFor(3));
+            const view = await showHistory(forSeats(2));
+            await play();
+            const signal = mockGetGameDetails.mock.calls[0][1];
+            mockGetGameHistory.mockResolvedValueOnce(timeline());
+            await act(async () => view.rerender(panel(forSeats(3))));
+            expect(signal?.aborted).toBe(true);
+            await playAfterLoad();
+            await act(async () => pending.resolve(detailsFor(2)));
+            expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
+            expect(screen.queryByText(/recorded player count differs/i)).toBeNull();
+          });
+        });
+
         describe('recorded opening rules', () => {
           it.each([
             { swapRuleEnabled: true },

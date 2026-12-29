@@ -59,7 +59,7 @@ export interface GameHistoryPanelProps {
   /** A rejoined final board can have neither an announcement nor a winner. */
   roomStatus?: GameStatus;
   /** Omitted for a standalone history without a live room to compare. */
-  roomRules?: Pick<GameState, 'boardType' | 'rulesOptions' | 'lpsRoundsRequired'>;
+  roomRules?: Pick<GameState, 'boardType' | 'players' | 'rulesOptions' | 'lpsRoundsRequired'>;
   /** Final snapshots may omit the timeline. When supplied, its actions must agree. */
   roomMoves?: readonly Move[];
   /** An announcement may correct the last board without replacing it. */
@@ -400,6 +400,7 @@ export function GameHistoryPanel({
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const [loading, setLoading] = useState(false);
   const roomBoard = roomRules?.boardType;
+  const roomPlayerCount = roomRules?.players.length;
   const roomRounds = roomRules && reviewRounds(roomRules);
   const opening = roomRules && reviewOpening(roomRules.boardType, roomRules.rulesOptions);
   const terminalRoom = roomStatus !== undefined && isTerminalReplayStatus(roomStatus);
@@ -416,12 +417,23 @@ export function GameHistoryPanel({
       roomStatus,
       roomRounds,
       roomBoard,
+      roomPlayerCount,
       opening,
       actions,
       roomReason,
       roomWinner,
     }),
-    [revision, roomStatus, roomRounds, roomBoard, opening, actions, roomReason, roomWinner]
+    [
+      revision,
+      roomStatus,
+      roomRounds,
+      roomBoard,
+      roomPlayerCount,
+      opening,
+      actions,
+      roomReason,
+      roomWinner,
+    ]
   );
   // A new turn or room renders before the previous request's effects are
   // cleaned up. Neither its recording nor its error belongs to that render.
@@ -714,6 +726,11 @@ export function GameHistoryPanel({
         throw new Error('Game details do not confirm that the game ended. Please retry.');
       }
       const { record, movesForDisplay } = adaptHistoryToGameRecord(history, details);
+      // As in loadOnlineReview, count all seats. The accounts in details
+      // can omit bots, and a short game may never reach their turns.
+      if (roomPlayerCount !== undefined && record.numPlayers !== roomPlayerCount) {
+        throw new Error('The recorded player count differs from this game.');
+      }
       // A legacy recording can omit the winner. Only the adapter knows
       // which seat the winning account owned after a swap.
       if (roomWinner !== undefined && (record.winner ?? null) !== roomWinner) {
