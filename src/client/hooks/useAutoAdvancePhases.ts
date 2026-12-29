@@ -42,6 +42,11 @@ function soleMovement(state: GameState, move: Move): boolean {
   ) {
     return false;
   }
+  // The enumerator reads the origin from each stack, not its map key.
+  // A partial board cannot establish that this is the only legal landing.
+  for (const stack of state.board.stacks.values()) {
+    if (!stack.position) return false;
+  }
   const legal = getValidMoves(state);
   return legal.length === 1 && moveMatchKey(legal[0]) === moveMatchKey(move);
 }
