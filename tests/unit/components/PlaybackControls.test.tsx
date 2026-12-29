@@ -103,6 +103,25 @@ describe('PlaybackControls', () => {
       expect(onTogglePlay).toHaveBeenCalledTimes(1);
     });
 
+    it('ignores held Enter on Play and Pause but lets single-step controls repeat', async () => {
+      const user = userEvent.setup();
+      const { rerender } = render(<PlaybackControls {...defaultProps} />);
+      const play = screen.getByRole('button', { name: 'Play' });
+      play.focus();
+      await user.keyboard('{Enter}');
+      rerender(<PlaybackControls {...defaultProps} isPlaying />);
+      const repeat = { key: 'Enter', repeat: true };
+      const pause = screen.getByRole('button', { name: 'Pause' });
+      expect(pause).toHaveFocus();
+      expect(fireEvent.keyDown(pause, repeat)).toBe(false);
+      expect(defaultProps.onTogglePlay).toHaveBeenCalledTimes(1);
+      await user.keyboard('[Space]');
+      expect(defaultProps.onTogglePlay).toHaveBeenCalledTimes(2);
+      rerender(<PlaybackControls {...defaultProps} />);
+      expect(fireEvent.keyDown(play, repeat)).toBe(false);
+      expect(fireEvent.keyDown(screen.getByLabelText('Step forward'), repeat)).toBe(true);
+    });
+
     it('calls onStepForward when step forward button is clicked', async () => {
       const onStepForward = jest.fn();
       const user = userEvent.setup();

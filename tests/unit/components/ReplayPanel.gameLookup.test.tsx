@@ -2157,6 +2157,40 @@ describe('completed game browser', () => {
       expect(header).toHaveFocus();
     });
 
+    it('does not restart a replay request on held Enter during selection or cancellation', async () => {
+      const user = userEvent.setup();
+      const { finish } = await beginRead();
+      const repeat = { key: 'Enter', repeat: true };
+      expect(fireEvent.keyDown(secondRow(), repeat)).toBe(false);
+      const cancel = screen.getByRole('button', { name: 'Cancel loading replay' });
+      cancel.focus();
+      await user.keyboard('{Enter}');
+      expect(secondRow()).toHaveFocus();
+      expect(fireEvent.keyDown(secondRow(), repeat)).toBe(false);
+      await act(async () => finish());
+      expect(gameApi.getGameHistory).toHaveBeenCalledTimes(1);
+      expect(gameApi.getGameDetails).toHaveBeenCalledTimes(1);
+      expect(props.onReplayModeChange).not.toHaveBeenCalledWith(true);
+
+      jest.mocked(gameApi.getGameHistory).mockRejectedValueOnce(new Error('Recording unavailable'));
+      await user.keyboard('{Enter}');
+      expect(await screen.findByRole('alert')).toHaveTextContent('Recording unavailable');
+      expect(gameApi.getGameHistory).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps a single header toggle when Enter repeats after collapse', async () => {
+      const user = userEvent.setup();
+      render(panel());
+      await screen.findByText('second');
+      const header = screen.getByRole('button', { name: /Game Replay/ });
+      header.focus();
+      await user.keyboard('{Enter}');
+      expect(header).toHaveAttribute('aria-expanded', 'false');
+      expect(fireEvent.keyDown(header, { key: 'Enter', repeat: true })).toBe(false);
+      await user.keyboard('[Space]');
+      expect(header).toHaveAttribute('aria-expanded', 'true');
+    });
+
     it('returns to the same game when the Cancel button disappears', async () => {
       const { finish } = await beginRead();
       const cancel = screen.getByRole('button', { name: 'Cancel loading replay' });
@@ -2192,6 +2226,22 @@ describe('completed game browser', () => {
         reconstruct.mockRestore();
         log.mockRestore();
       }
+    });
+
+    it('keeps the replay open when Escape repeats after closing board controls', async () => {
+      const { finish } = await beginRead();
+      await act(async () => finish());
+      const details = screen.getByRole('group', { name: 'Replay details' });
+      const close = jest.fn();
+      const help = render(<BoardControlsOverlay mode="sandbox" onClose={close} />);
+      fireEvent.keyDown(screen.getByLabelText('Close board controls'), { key: 'Escape' });
+      expect(close).toHaveBeenCalledTimes(1);
+      help.unmount();
+      expect(details).toHaveFocus();
+      fireEvent.keyDown(details, { key: 'Escape', repeat: true });
+      expect(details).toHaveFocus();
+      fireEvent.keyDown(details, { key: 'Escape' });
+      expect(secondRow()).toHaveFocus();
     });
 
     it.each(['Escape', 'Exit Replay'])('restores the selected row on %s', async (action) => {

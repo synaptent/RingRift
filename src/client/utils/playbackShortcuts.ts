@@ -1,3 +1,10 @@
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
+
+/** A held Enter can retry a cancelled read or reverse a toggle as focus moves. */
+export function preventHeldEnter(event: ReactKeyboardEvent<HTMLButtonElement>) {
+  if (event.key === 'Enter' && event.repeat) event.preventDefault();
+}
+
 const PLAYBACK_KEYS = new Set(['ArrowLeft', 'ArrowRight', ' ', 'Home', 'End', 'Escape']);
 const CONTROL_SELECTOR = [
   'input',
@@ -42,8 +49,9 @@ export function shouldHandlePlaybackKey(
     // Preserve native Space activation, including when the target is an icon.
     if (event.key === ' ' && target.closest('button, summary, [role="button"]')) return false;
   }
-  // A held Space still belongs to the timeline, but only the first press toggles play.
-  if (event.key === ' ' && event.repeat) {
+  // A held Escape may have just closed a dialog above this timeline.
+  // Only a fresh press may exit or toggle playback. Arrow steps still repeat.
+  if (event.repeat && (event.key === ' ' || event.key === 'Escape')) {
     event.preventDefault();
     return false;
   }

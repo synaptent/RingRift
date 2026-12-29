@@ -11,7 +11,11 @@ import {
 import { countIdPrefixes, isReplayPage, recordedReason } from '../utils/completedGames';
 import { isTerminalReplayStatus, readWithDeadline, replayReadMessage } from '../utils/replayRead';
 import { replayScoreLabel } from '../utils/scoreEnding';
-import { isSidebarPlaybackBlocked, shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
+import {
+  isSidebarPlaybackBlocked,
+  preventHeldEnter,
+  shouldHandlePlaybackKey,
+} from '../utils/playbackShortcuts';
 import { schedulePlaybackStep } from '../utils/playbackTimer';
 import type { GameState, Move, BoardType } from '../../shared/types/game';
 import type { MoveAnimationData } from './BoardView';
@@ -1097,6 +1101,7 @@ function AccountReplayPanel({
     >
       {/* Header - always visible */}
       <button
+        onKeyDown={preventHeldEnter}
         ref={headerRef}
         type="button"
         aria-expanded={!isCollapsed}
@@ -1152,6 +1157,7 @@ function AccountReplayPanel({
                   (selectedGameRef.current ?? headerRef.current)?.focus();
                   cancelReplayLoad();
                 }}
+                onKeyDown={preventHeldEnter}
                 aria-label="Cancel loading replay"
               >
                 Cancel
@@ -1223,6 +1229,7 @@ function AccountReplayPanel({
                       type="button"
                       size="sm"
                       variant="secondary"
+                      onKeyDown={preventHeldEnter}
                       ref={listActionRef}
                       onClick={(event) => {
                         prepareListAction(event.currentTarget);
@@ -1254,6 +1261,7 @@ function AccountReplayPanel({
                         variant="secondary"
                         disabled={requestedBatch !== null}
                         aria-busy={requestedBatch !== null}
+                        onKeyDown={preventHeldEnter}
                         ref={listActionRef}
                         onClick={(event) => {
                           prepareListAction(event.currentTarget, !listChanged);
@@ -1339,6 +1347,7 @@ function AccountReplayPanel({
                   <div className="flex gap-2">
                     <Button
                       type="button"
+                      onKeyDown={preventHeldEnter}
                       onClick={handleFork}
                       disabled={
                         currentState?.gameStatus !== 'active' ||
@@ -1363,6 +1372,7 @@ function AccountReplayPanel({
                     </Button>
                     <Button
                       type="button"
+                      onKeyDown={preventHeldEnter}
                       onClick={returnToGames}
                       variant="secondary"
                       size="sm"

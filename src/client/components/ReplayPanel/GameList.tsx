@@ -4,6 +4,7 @@
 
 import { useLayoutEffect, useRef, type Ref } from 'react';
 import { captureFocusReturn } from '../ui/Dialog';
+import { preventHeldEnter } from '../../utils/playbackShortcuts';
 import type { ReplayGameMetadata } from '../../types/replay';
 import { countIdPrefixes, historyDate, SCORE_ENDING_LABEL } from '../../utils/completedGames';
 
@@ -159,6 +160,7 @@ export function GameList({
               key={game.gameId}
               ref={isSelected ? selectedGameRef : undefined}
               type="button"
+              onKeyDown={preventHeldEnter}
               onClick={() => onSelectGame(game.gameId)}
               className={`w-full text-left px-2 py-1.5 rounded-lg text-xs transition ${
                 isSelected

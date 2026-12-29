@@ -995,6 +995,12 @@ describe('HistoryPlaybackPanel', () => {
       expect(defaultProps.onMoveIndexChange).toHaveBeenCalledWith(10);
     });
 
+    it('keeps history open on an Escape repeat from another control', () => {
+      render(<HistoryPlaybackPanel {...defaultProps} />);
+      fireEvent.keyDown(window, { key: 'Escape', repeat: true });
+      expect(defaultProps.onExitHistoryView).not.toHaveBeenCalled();
+    });
+
     it('Escape exits history view', () => {
       render(<HistoryPlaybackPanel {...defaultProps} />);
 
