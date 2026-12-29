@@ -77,9 +77,9 @@ app/training/
     └── adversarial_positions.py    # Hard position mining
 ```
 
-Historical `TrainingOrchestrator` compatibility lives in
-`archive/deprecated_training/orchestrated_training.py` and is re-exported from
-`app.training` only for migration compatibility.
+For migrations, `app.training` and
+`archive/deprecated_training/orchestrated_training.py` expose the same
+`TrainingOrchestrator` from `app/_legacy_training_orchestrator.py`.
 
 ## Quick Start
 

@@ -11,13 +11,13 @@ classes described below.
 
 ## Current Architecture (5 Orchestrators)
 
-| Class                         | File                                                         | Lines | Role                              |
-| ----------------------------- | ------------------------------------------------------------ | ----- | --------------------------------- |
-| `UnifiedTrainingOrchestrator` | unified_orchestrator.py                                      | 2,216 | **PRIMARY** - Step-level training |
-| `TrainingCoordinator`         | `../coordination/training_coordinator.py`                    | 1,862 | Cluster-wide job coordination     |
-| `TrainingLifecycleManager`    | lifecycle_integration.py                                     | 548   | Service lifecycle management      |
-| `TrainingOrchestrator`        | `../../archive/deprecated_training/orchestrated_training.py` | 386   | _ARCHIVED_ compatibility surface  |
-| `IntegratedTrainingManager`   | integrated_enhancements.py                                   | 1,350 | _DEPRECATED_ - Enhancements       |
+| Class                         | File                                      | Lines | Role                              |
+| ----------------------------- | ----------------------------------------- | ----- | --------------------------------- |
+| `UnifiedTrainingOrchestrator` | unified_orchestrator.py                   | 2,216 | **PRIMARY** - Step-level training |
+| `TrainingCoordinator`         | `../coordination/training_coordinator.py` | 1,862 | Cluster-wide job coordination     |
+| `TrainingLifecycleManager`    | lifecycle_integration.py                  | 548   | Service lifecycle management      |
+| `TrainingOrchestrator`        | `../_legacy_training_orchestrator.py`     | —     | _ARCHIVED_ compatibility surface  |
+| `IntegratedTrainingManager`   | integrated_enhancements.py                | 1,350 | _DEPRECATED_ - Enhancements       |
 
 ## Target Architecture (3 Orchestrators)
 
@@ -67,9 +67,11 @@ classes described below.
 
 ### For `TrainingOrchestrator` users (archived compatibility layer)
 
-`TrainingOrchestrator` now comes from the archived compatibility module
-`archive.deprecated_training.orchestrated_training` and is re-exported from
-`app.training` for migrations.
+`app.training` and `archive.deprecated_training.orchestrated_training` share
+one manager and configuration. The first call to `get_training_orchestrator`
+sets the configuration for both paths. When using the legacy session, pass
+the actual board and player count to `training_context` so the coordinator
+can reserve and release the correct job.
 
 Replace with:
 
@@ -143,7 +145,7 @@ loss = orchestrator.train_step(batch)
 
 ## Archived Compatibility Surface
 
-- `archive/deprecated_training/orchestrated_training.py` contains the archived
-  `TrainingOrchestrator` compatibility layer.
+- `archive/deprecated_training/orchestrated_training.py` re-exports the
+  lightweight implementation in `app/_legacy_training_orchestrator.py`.
 - `app/training/integrated_enhancements.py` remains present for legacy imports,
   but new code should migrate to `UnifiedTrainingOrchestrator`.
