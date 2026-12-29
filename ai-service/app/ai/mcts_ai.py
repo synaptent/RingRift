@@ -78,12 +78,6 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
-# Heuristic scores -> [-1, 1] via tanh(score / scale); same scale as
-# gumbel_mcts_ai._HEURISTIC_NORMALIZATION_SCALE. Env override for A/B runs.
-_HEURISTIC_VALUE_SCALE = float(
-    os.environ.get("RINGRIFT_MCTS_HEURISTIC_VALUE_SCALE", "1000") or "1000"
-)
-
 # GPU acceleration environment variable controls
 _GPU_MCTS_DISABLE = os.environ.get("RINGRIFT_GPU_MCTS_DISABLE", "").lower() in (
     "1", "true", "yes", "on"
@@ -1117,7 +1111,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         if MCTSAI._session_key(a) != MCTSAI._session_key(b):
             return False
         if (
-            (a.rules_options, a.turn_points) != (b.rules_options, b.turn_points)
+            (a.rules_options, a.turn_points, a.real_moves) != (b.rules_options, b.turn_points, b.real_moves)
             or a.pending_line_reward_elimination != b.pending_line_reward_elimination
             or a.lps_rounds_required != b.lps_rounds_required
             or a.victory_threshold != b.victory_threshold
@@ -2091,9 +2085,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
 
         # Squash into [-1, 1] like the network value: the raw evaluation
         # (hundreds, +-100000 at game end) swamped the exploration term.
-        return math.tanh(
-            self.evaluate_position(rollout_state) / _HEURISTIC_VALUE_SCALE
-        )
+        return self._squashed(self.evaluate_position(rollout_state))
 
     def _compute_move_weights(
         self, moves: list[Move], state: GameState
@@ -2724,7 +2716,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
             mutable_state.unmake_move(undo)
 
         # Same [-1, 1] scale as _heuristic_rollout_legacy.
-        return math.tanh(result / _HEURISTIC_VALUE_SCALE)
+        return self._squashed(result)
 
     def _compute_move_weights_mutable(
         self, moves: list[Move], state: MutableGameState

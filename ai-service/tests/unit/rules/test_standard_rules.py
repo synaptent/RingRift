@@ -43,6 +43,11 @@ def test_the_rules_are_written_as_typescript_writes_them():
             **rules_for_new_game(BoardType.HEX8, players), **land
         }
         assert rules_for_new_game(board, players, "classic", land_target=True) == more
+    for players in (2, 3, 4):
+        assert rules_for_new_game(board, players, real_moves=True) == {
+            **rules_for_new_game(board, players), "realMoves": "played"
+        }
+    assert rules_for_new_game(board, 2, "classic", real_moves=True) == two
     with pytest.raises(ValueError, match="rules must be"):
         rules_for_new_game(board, 2, "new")
 

@@ -490,11 +490,11 @@ Status legend:
 - **Supporting / tests**
   - FAQ-style stalemate tests and invariants under `tests/scenarios/**` and `ai-service/tests/invariants/**`.
 
-**R174 Round without a real move (decided 29 December 2026, not implemented)**
+**R174 Round without a real move (decided 29 December 2026, off by default)**
 
-- **Primary implementation:** none yet, neither in TypeScript nor in Python. The engines still apply R172 by real actions that are available (`lpsTracking.ts`) and R173 only when nobody can act (`VictoryAggregate.ts`).
-- **What an implementation needs:** whether each turn was a real move, a lost single ring or a forced elimination; for a lost single ring, whether a real move was available at the start of the turn; the count of turns in a row without a real move; and a rules option, so that classic games and existing recordings keep R172 and R173 as they are.
-- **Supporting / tests:** none in this repository. The rule was played only in a separate offline test engine.
+- **Switch:** `rulesOptions.realMoves = 'played'`. Games without it keep R172 and R173. `rulesForNewGame(..., { realMoves: true })` in `standardRules.ts` writes it; nothing does so by default.
+- **Primary implementation:** `realMoves.ts`, called by the turn orchestrator at the end of each turn, with the count in `GameState.realMoves`. The ladder is `stalemateLadder` in `VictoryAggregate.ts`, and `lpsTracking.ts` stands aside. In Python: `app/rules/real_moves.py`, for the engine and for the search state in `mutable_state.py`.
+- **Supporting / tests:** `tests/unit/realMoves.test.ts`, `ai-service/tests/unit/rules/test_real_moves.py`, and whole games of both engines with `ai-service/scripts/check_optional_rules_parity.py --real-moves`.
 
 **R064 Land target and R147 At most one player's stacks in a claimed region (decided 29 December 2026, off by default)**
 

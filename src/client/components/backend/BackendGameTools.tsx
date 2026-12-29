@@ -1,5 +1,6 @@
 import { isSquareBoard, type GameResult, type GameState } from '../../../shared/types/game';
 import { usesLandTarget } from '../../../shared/engine/core';
+import { countsRealMoves } from '../../../shared/engine/realMoves';
 import type { PositionEvaluationPayload } from '../../../shared/types/websocket';
 import type { EventLogViewModel } from '../../adapters/gameViewModels';
 import { liveHistoryRevision } from '../../utils/replayRead';
@@ -53,6 +54,7 @@ export function BackendGameTools({
           pointsGoal={pointsGoal}
           territoryGoal={territoryGoal}
           territoryAlone={usesLandTarget(gameState)}
+          realMovesOnly={countsRealMoves(gameState)}
         />
       </MoreSection>
 

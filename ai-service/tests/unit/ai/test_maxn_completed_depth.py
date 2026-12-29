@@ -1,7 +1,8 @@
 """Tests for MaxN iterative deepening: completed-depth flag and the MoveType import fix.
 
-- RINGRIFT_MAXN_COMPLETED_DEPTH off (default): behaviour as before, a depth iteration
-  cut off by the time limit still replaces the previous depth's move.
+- RINGRIFT_MAXN_COMPLETED_DEPTH off (default): a depth iteration cut off by the time
+  limit replaces the previous depth's move, but it starts with that move, so it can only
+  prefer another one that it searched as deep.
 - on: a depth's move is adopted only if every root move was searched at that depth, and
   root moves at depth d are tried in order of the depth d-1 scores (stable).
 - MaxN / BRS with max_branching_factor set must not crash (import of MoveType).
@@ -85,20 +86,23 @@ class TestCompletedDepth:
         d2 = list(depth2_first) + [0.0] * (n - len(depth2_first))
         return {0: d1, 1: d2}
 
-    def test_flag_off_adopts_partial_depth(self, monkeypatch):
+    @pytest.mark.parametrize("depth2, chosen", [([1, 2, 3, 4], 3), ([4, 1, 2, 3], 0)])
+    def test_flag_off_adopts_a_partial_depth_searched_best_first(self, monkeypatch, depth2, chosen):
         state, _ = _start_state()
         n = _n_root(state)
         assert n > 8
-        # limit = n + 3 calls -> depth 2 gets 4 of n root moves; best of those is index 3
-        ai, state = _make_ai(monkeypatch, False, 5, n + 3, self._scripts(n, [1, 2, 3, 4]))
+        # limit = n + 3 calls -> depth 2 gets 4 of n root moves, the best of depth 1 first.
+        # A placement leaves the turn with its player, so it keeps the depth (keys 1 and 2).
+        d1, d2 = self._scripts(n, depth2).values()
+        ai, state = _make_ai(monkeypatch, False, 5, n + 3, {1: d1, 2: d2})
         moves = ai.get_valid_moves(state)
         move = ai.select_move(state)
-        assert move == moves[3]
-        st = getattr(ai, "last_search_stats", None)
-        if st:  # diagnostics added with the flag; absent on older code
-            assert st["deepest_complete"] == 1
-            assert st["last_started_depth"] == 2
-            assert st["root_searched_at_last_depth"] == 4
+        depth2_order = [idx for (d, idx, *_rest) in ai._root_trace if d == 2]
+        assert move == moves[depth2_order[chosen]]
+        st = ai.last_search_stats
+        assert st["deepest_complete"] == 1
+        assert st["last_started_depth"] == 2
+        assert st["root_searched_at_last_depth"] == 4
 
     def test_flag_on_keeps_last_completed_depth_move(self, monkeypatch):
         state, _ = _start_state()
@@ -123,15 +127,17 @@ class TestCompletedDepth:
         d2_order = [idx for (d, idx, *_rest) in ai._root_trace if d == 2]
         assert d2_order[:6] == [7, 2, 4, 0, 1, 3]
 
-    def test_flag_off_keeps_original_order(self, monkeypatch):
+    def test_flag_off_starts_a_depth_with_the_best_of_the_last_one(self, monkeypatch):
         state, _ = _start_state()
         n = _n_root(state)
         d1 = [0.0] * n
         d1[7] = 10.0
-        ai, state = _make_ai(monkeypatch, False, 5, n + 5, {0: d1, 1: [0.0] * n})
+        ai, state = _make_ai(monkeypatch, False, 5, n + 5, {1: d1, 2: [0.0] * n})
         ai.select_move(state)
+        d1_order = [idx for (d, idx, *_rest) in ai._root_trace if d == 1]
         d2_order = [idx for (d, idx, *_rest) in ai._root_trace if d == 2]
-        assert d2_order[:5] == [0, 1, 2, 3, 4]
+        assert d2_order[0] == d1_order[7]
+        assert len(d2_order) == 6
 
     def test_flag_on_adopts_completed_depth(self, monkeypatch):
         state, _ = _start_state()

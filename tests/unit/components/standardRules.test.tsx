@@ -172,6 +172,12 @@ describe('practice games with the standard rules', () => {
       expect(screen.getByText(/27 points win/)).toBeInTheDocument();
       fireEvent.click(box()!);
       expect(onChange).toHaveBeenLastCalledWith({ landTarget: undefined });
+      rerender(picker(2));
+      fireEvent.click(screen.getByLabelText('A lost single ring is no real move'));
+      expect(onChange).toHaveBeenLastCalledWith({ realMoves: true });
+      rerender(picker(2, { realMoves: true }));
+      expect(screen.getByText(/A full round without a real move ends/)).toBeInTheDocument();
+      expect(rulesName('square8', 2, { realMoves: true })).toBe('real moves only');
     } finally {
       delete getClientEnv().VITE_TRIAL_RULES;
     }
@@ -209,6 +215,7 @@ describe('joined edges stay on the practice board', () => {
     expect(localOnly(rulesForNewGame('square8', 2, { edges: 'corners' }))).toBe(true);
     expect(localOnly({ boardEdges: 'joined' })).toBe(true);
     expect(localOnly({ territoryRules: 'land-target' })).toBe(true);
+    expect(localOnly({ realMoves: 'played' })).toBe(true);
     expect(localOnly(undefined)).toBe(false);
   });
 

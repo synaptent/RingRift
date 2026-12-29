@@ -555,6 +555,8 @@ export function hasAnyLegalMoveOrCaptureFromOnBoard(
     maxNonCaptureDistance?: number;
     /** Optional cap on how far beyond the target to search for capture landings. */
     maxCaptureLandingDistance?: number;
+    /** Do not count moves that end on a marker. */
+    sparesMarkers?: boolean;
     /** Enable detailed debug logging for this check */
     debug?: boolean;
   }
@@ -603,7 +605,7 @@ export function hasAnyLegalMoveOrCaptureFromOnBoard(
   const maxNonCapture = Math.max(0, defaultMaxNonCapture);
   if (maxNonCapture >= stack.stackHeight) {
     for (const dir of directions) {
-      for (let step = 1; step <= stack.stackHeight; step++) {
+      for (let step = 1; step <= stack.stackHeight || options?.sparesMarkers; step++) {
         const target: Position =
           dir.z !== undefined
             ? { x: from.x + dir.x * step, y: from.y + dir.y * step, z: fromZ + dir.z * step }
@@ -623,7 +625,8 @@ export function hasAnyLegalMoveOrCaptureFromOnBoard(
           break;
         }
 
-        if (step === stack.stackHeight) {
+        if (step >= stack.stackHeight) {
+          if (options?.sparesMarkers && board.getMarkerOwner?.(target) !== undefined) continue;
           // Empty space or marker at minimum legal distance (RR-CANON-R091/R092).
           if (debug) {
             debugLog(
@@ -864,6 +867,10 @@ export function legacyFingerprintGameState(state: GameState): string {
   if (state.rulesOptions?.scoring && state.turnPoints) {
     const { points, ringsAtTurnStart } = state.turnPoints;
     meta += `:${state.rulesOptions.scoring}:${points.join(',')}:${ringsAtTurnStart}`;
+  }
+  if (state.realMoves) {
+    const { idle, solo, soloTurns, turn } = state.realMoves;
+    meta += `:real:${idle.join(',')}:${solo}:${soloTurns}:${turn ?? ''}`;
   }
 
   if (state.board.edges) meta += `:edges-${state.board.territoryJoins ?? 'sides'}`;

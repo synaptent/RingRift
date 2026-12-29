@@ -111,6 +111,7 @@ import {
   getTerritoryCount,
 } from '../aggregates/VictoryAggregate';
 import { pointsWinner, usesMultiplierScoring, withTurnPoints } from '../multiplierScoring';
+import { countsRealMoves, realMovesVictory, withRealMoves } from '../realMoves';
 import { startsNextTurn } from '../turnStartLps';
 import { claimLimits } from '../claimLimits';
 
@@ -1548,8 +1549,8 @@ export function processTurn(
     }
   }
 
+  const turnIsOver = finalState.gameStatus !== 'active' || startsNextTurn(finalState, move);
   if (usesMultiplierScoring(state)) {
-    const turnIsOver = finalState.gameStatus !== 'active' || startsNextTurn(finalState, move);
     finalState = withTurnPoints(state, move, finalState, turnIsOver);
     const winner = pointsWinner(finalState);
     // Territory wins during the turn. Points win at its end, before the tie-break
@@ -1562,6 +1563,20 @@ export function processTurn(
         reason: 'ring_elimination',
         handCountsAsEliminated: false,
       });
+      finalPendingDecision = undefined;
+      finalFsmDecisionSurface = undefined;
+    }
+  }
+
+  if (countsRealMoves(state)) {
+    finalState = withRealMoves(state, move, finalState, turnIsOver);
+    const result =
+      turnIsOver && finalState.gameStatus === 'active'
+        ? realMovesVictory(withUnrecordedMoves(finalState, [move]))
+        : undefined;
+    if (result) {
+      finalState = { ...finalState, gameStatus: 'completed', winner: result.winner };
+      finalVictory = describeVictory(finalState, result);
       finalPendingDecision = undefined;
       finalFsmDecisionSurface = undefined;
     }

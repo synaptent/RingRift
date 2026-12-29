@@ -1,7 +1,7 @@
 """Compatibility shim for deprecated EBMO AI.
 
 Historically, EBMO_AI lived at `app.ai.ebmo_ai`. During the December 2025
-consolidation, the implementation moved under `archive.deprecated_ai`.
+consolidation, the implementation moved. It now lives in `app.ai._deprecated_ebmo_ai`.
 
 This module provides a stable import surface for code that depends on EBMO.
 Prefer using `app.ai.neural_net` for new code.
@@ -24,8 +24,9 @@ try:
     from app.ai._deprecated_ebmo_ai import (
         EBMO_AI,
         EBMOConfig,
+        create_ebmo_ai,
     )
-    __all__ = ["EBMO_AI", "EBMOConfig"]
+    __all__ = ["EBMO_AI", "EBMOConfig", "create_ebmo_ai"]
 except ImportError as e:
     raise ImportError(
         f"Failed to import deprecated EBMO implementation: {e}. "

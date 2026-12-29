@@ -94,7 +94,10 @@ def _hand_rings_count_as_eliminated(state: GameState) -> bool:
     from app.game_engine import GameEngine
     from app.rules.core import get_state_territory_victory_minimum, uses_land_target
     from app.rules.multiplier_scoring import winning_ring_count
+    from app.rules.real_moves import ended_without_real_move
 
+    if ended_without_real_move(state):  # RR-CANON-R174
+        return True
     holders = [p.player_number for p in state.players if p.rings_in_hand > 0]
     if state.board.stacks or not holders:
         return False

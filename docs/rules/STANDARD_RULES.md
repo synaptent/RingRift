@@ -34,15 +34,16 @@ A game stores its rules in `rulesOptions`. Without `scoring` it is a classic gam
 training record from before this change is read as before. Clients name a choice (`rulesChoice: { classic, claim }`) and
 the server writes the options; single options from a client are refused.
 
-| `rulesOptions`                   | Meaning                                                                                           | Without it                  |
-| -------------------------------- | ------------------------------------------------------------------------------------------------- | --------------------------- |
-| `scoring: 'multiplier'`          | Points for rings × stacks win, not the number of eliminated rings                                 | Eliminated rings win        |
-| `pointsTarget: 48`               | Points that win                                                                                   | 36                          |
-| `territoryClaim: 'keep-a-stack'` | A claim must leave you a stack after paying                                                       | One stack outside is enough |
-| `ringsPerPlayer: 24`             | Rings at the start                                                                                | The classic number          |
-| `territoryRules: 'land-target'`  | [Land target and claims](#decided-not-yet-in-the-game-three-and-four-players) for 3 and 4 players | The rules of today          |
-| `boardEdges: 'joined'`           | Left joins right and top joins bottom                                                             | Edges end the board         |
-| `territoryJoins: 'corners'`      | With joined edges: territory also connects over corners                                           | Over the 4 sides only       |
+| `rulesOptions`                   | Meaning                                                                                                                      | Without it                            |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| `scoring: 'multiplier'`          | Points for rings × stacks win, not the number of eliminated rings                                                            | Eliminated rings win                  |
+| `pointsTarget: 48`               | Points that win                                                                                                              | 36                                    |
+| `territoryClaim: 'keep-a-stack'` | A claim must leave you a stack after paying                                                                                  | One stack outside is enough           |
+| `ringsPerPlayer: 24`             | Rings at the start                                                                                                           | The classic number                    |
+| `territoryRules: 'land-target'`  | [Land target and claims](#decided-not-yet-in-the-game-three-and-four-players) for 3 and 4 players                            | The rules of today                    |
+| `realMoves: 'played'`            | [A lost single ring](#decided-not-yet-in-the-game-a-lost-single-ring) is no real move, and a round without one ends the game | Rounds count the moves you could make |
+| `boardEdges: 'joined'`           | Left joins right and top joins bottom                                                                                        | Edges end the board                   |
+| `territoryJoins: 'corners'`      | With joined edges: territory also connects over corners                                                                      | Over the 4 sides only                 |
 
 ## Where the rules work
 
@@ -56,8 +57,8 @@ the server writes the options; single options from a client are refused.
 | Other self-play, published levels    | classic only                    | no           |
 | Training of networks                 | classic only                    | no           |
 
-The two decided rules for three and four players work in the shared engine, the text notation, the Python rules and the
-hand-written judgement of the computer players. The practice board of a local copy offers them when it is started with
+The two decided rules for three and four players, and the one for a lost single ring, work in the shared engine, the text
+notation, the Python rules and the hand-written judgement of the computer players. The practice board of a local copy offers them when it is started with
 `VITE_TRIAL_RULES=1`. Online games refuse them.
 
 The strength levels of the computer opponents were measured with the classic rules, and their networks were trained on them.
@@ -175,8 +176,9 @@ A claim in a recovery turn is not limited: it is paid with a buried ring, by a p
 
 ## Decided, not yet in the game: a lost single ring
 
-The project owner decided this on 29 December 2026 (RR-CANON-R174). Today's games, online and on the practice board, do
-not apply it yet. It is meant for every board and 2, 3 or 4 players. "Classic" keeps the earlier rules.
+The project owner decided this on 29 December 2026 (RR-CANON-R174). Both engines know it as an option,
+`rulesOptions.realMoves: 'played'`, which no new game gets yet. It is meant for every board and 2, 3 or 4 players.
+"Classic" keeps the earlier rules.
 
 You may place one ring on an empty space and move it onto a marker. The ring is lost, and it still scores. **But that turn is not a real move**,
 unless it also forms a line or claims a region.

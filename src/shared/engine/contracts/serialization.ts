@@ -109,6 +109,7 @@ export interface SerializedGameState {
   rulesOptions?: GameState['rulesOptions'];
   turnEvidence?: GameState['turnEvidence'];
   turnPoints?: GameState['turnPoints'];
+  realMoves?: GameState['realMoves'];
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -392,6 +393,7 @@ export function serializeGameState(state: GameState): SerializedGameState {
     serialized.turnEvidence = state.turnEvidence.map((row) => [...row]);
   }
   if (state.turnPoints) serialized.turnPoints = structuredClone(state.turnPoints);
+  if (state.realMoves) serialized.realMoves = structuredClone(state.realMoves);
   if (state.lpsRoundsRequired !== undefined) {
     serialized.lpsRoundsRequired = state.lpsRoundsRequired;
   }
@@ -520,6 +522,7 @@ export function deserializeGameState(data: SerializedGameState): GameState {
         }
       : {}),
     ...(data.turnPoints && { turnPoints: structuredClone(data.turnPoints) }),
+    ...(data.realMoves && { realMoves: structuredClone(data.realMoves) }),
   };
 }
 

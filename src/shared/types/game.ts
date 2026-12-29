@@ -270,6 +270,11 @@ export interface RulesOptions {
    * board wins alone, and only a region with at most one player's stacks can be claimed.
    */
   territoryRules?: 'land-target';
+  /**
+   * 'played' (RR-CANON-R174, off by default): rounds are counted by the real moves players made,
+   * and placing one ring and losing it on a marker is none. See engine/realMoves.ts.
+   */
+  realMoves?: 'played';
   /** 'joined': left joins right and top joins bottom. Square8 only; also off by default. */
   boardEdges?: 'joined';
   /** With joined edges: territory also connects over corners, not only over sides. */
@@ -870,11 +875,24 @@ export type TurnEvidence = [
   following: number,
 ];
 
+/** Real moves made so far (RR-CANON-R174). */
+export interface RealMoveCount {
+  /** Seats whose last turns, one after another, were no real move. */
+  idle: number[];
+  /** The only player who made real moves lately, 0 for none, and on how many own turns in a row. */
+  solo: number;
+  soloTurns: number;
+  /** What the open turn is so far. A ring is lost by choice if there was a real move. */
+  turn?: 'real' | 'recovery' | 'forced' | 'lost' | 'lost-by-choice';
+}
+
 export interface GameState {
   /** Bounded R172 turn evidence for explicit-v2. Omitted on v1 records. */
   turnEvidence?: TurnEvidence[];
   /** Points, under multiplier scoring only. Seat one first. */
   turnPoints?: { points: number[]; ringsAtTurnStart: number };
+  /** Under `rulesOptions.realMoves` only. */
+  realMoves?: RealMoveCount;
   id: string;
   boardType: BoardType;
   /** Per-game RNG seed for deterministic replay and testing */

@@ -19,6 +19,11 @@ export interface RulesChoice {
    * (RR-CANON-R064, R147), with their own points targets. Not offered to players yet.
    */
   landTarget?: boolean | undefined;
+  /**
+   * Rounds counted by the real moves players made, where placing one ring and losing it on a marker
+   * is none (RR-CANON-R174). Not offered to players yet.
+   */
+  realMoves?: boolean | undefined;
 }
 
 interface Standard {
@@ -55,7 +60,7 @@ export const canJoinEdges = (boardType: BoardType, numPlayers: number): boolean 
 export function rulesForNewGame(
   boardType: BoardType,
   numPlayers: number,
-  { classic, edges, claim, landTarget }: RulesChoice = {}
+  { classic, edges, claim, landTarget, realMoves }: RulesChoice = {}
 ): RulesOptions {
   const base: RulesOptions =
     numPlayers === 2 ? { swapRuleEnabled: false } : { ...departureRulesForNewGame(numPlayers) };
@@ -73,6 +78,7 @@ export function rulesForNewGame(
     pointsTarget: joined ? JOINED_TARGET[joined] : target,
     ...(claim !== 'last-stack' && { territoryClaim: 'keep-a-stack' }),
     ...(land && { territoryRules: 'land-target' }),
+    ...(realMoves && { realMoves: 'played' }),
     ...(joined && { boardEdges: 'joined' }),
     ...(joined === 'corners' && { territoryJoins: 'corners' }),
   };
@@ -82,9 +88,9 @@ export function rulesForNewGame(
 export const hasJoinedEdges = (rules: RulesOptions | undefined): boolean =>
   Boolean(rules?.boardEdges || rules?.territoryJoins);
 
-/** Rules that are decided but not yet in use (`landTarget`). Only the practice board offers them. */
+/** Rules that are decided but not yet in use (`landTarget`, `realMoves`). Only the practice board offers them. */
 export const hasTrialRules = (rules: RulesOptions | undefined): boolean =>
-  Boolean(rules?.territoryRules);
+  Boolean(rules?.territoryRules || rules?.realMoves);
 
 /** Boards for the practice board only: the database, online games and the AI service lack them. */
 export const isPracticeOnlyBoard = (boardType: BoardType | undefined): boolean =>

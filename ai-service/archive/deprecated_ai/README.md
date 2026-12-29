@@ -96,11 +96,20 @@ from app.ai.neural_net import NeuralNetAI, encode_move_for_board
 
 ---
 
+### Compatibility imports for EBMO and GMO
+
+The five files below keep historical Python imports and saved class names working.
+Their implementations live in `app/ai/_deprecated_*.py`. The public `app.ai` modules
+export the main classes and functions. Additional historical names remain available
+at their old archive paths. Patch module globals on the implementation when running
+old experiments. The archive wrappers delegate reads only. Git retains the earlier
+copies at `3f374088e`.
+
 ### Energy-Based Move Optimization (EBMO)
 
 **Files:**
 
-- `ebmo_ai.py` - EBMO AI agent implementation
+- `ebmo_ai.py` - EBMO AI agent
 - `ebmo_network.py` - EBMO neural network architecture
 
 **What it was:**

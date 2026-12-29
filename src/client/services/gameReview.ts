@@ -528,7 +528,13 @@ async function readHostedRecording(id: string, parent?: AbortSignal) {
 // Even identical stacks and scores can allow different claims. The practice
 // board also carries the actual edge connections used for each saved frame.
 function sameTerritoryRules(a: GameState, b: GameState): boolean {
-  const keys = ['territoryClaim', 'territoryRules', 'boardEdges', 'territoryJoins'] as const;
+  const keys = [
+    'territoryClaim',
+    'territoryRules',
+    'realMoves',
+    'boardEdges',
+    'territoryJoins',
+  ] as const;
   return (
     keys.every((key) => (a.rulesOptions?.[key] ?? null) === (b.rulesOptions?.[key] ?? null)) &&
     (a.board.edges ?? null) === (b.board.edges ?? null) &&

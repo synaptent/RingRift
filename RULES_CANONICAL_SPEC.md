@@ -1059,7 +1059,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - **Empty/temporarily inactive seats still take turns:** All non-permanently-eliminated seats, including those with no stacks and no rings in hand, must still traverse every phase of their turn and record the canonical no-action/FE moves required by RR-CANON-R075. Permanently eliminated players are removed from turn rotation (RR‑CANON‑R201) and do not participate in the full-round count.
   - Temporarily inactive players prevent an LPS victory until they have been continuously in this "no real actions" state on each of their turns throughout all three qualifying rounds above. A temporarily inactive player can return to full activity if they regain a real action, most commonly by gaining control of a multicolour stack whose top ring becomes their colour or by reduction of the height of a stack they control so that it can move again. If any such player regains a real action before all three rounds have been completed, the last-player-standing condition is not met and must be re-established from that point.
   - **Optional explicit-v2 rule set (not the default):** recordings and studies that set `turnProtocol: "explicit-v2"` follow the earlier wording of this rule. The win is declared at the end of the third round, before the next round's first seat acts, and real actions must actually be **taken** (the winner places, moves or captures in every round; a blocked seat must not act). The default rule above differs on both counts: it checks at the start of P's next turn, and counts real actions that are available. explicit-v2 also skips one forced-elimination shortcut at the end of line processing. No game mode, server default, AI or training configuration enables it by default; it is opted into per recording or study (for example `qualify_search.py --explicit-turns`).
-  - **Decided change, not yet in the engines:** RR-CANON-R174 counts real moves that are played, and a single ring placed and lost on a marker is not one.
+  - **Decided change, an option that is off by default:** RR-CANON-R174 counts real moves that are played, and a single ring placed and lost on a marker is not one.
   - References: [`docs/rules/HUMAN_RULES.md`](docs/rules/HUMAN_RULES.md) §5.3; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §13.3.
 
 - **[RR-CANON-R173] Global stalemate and tiebreaks.**
@@ -1072,17 +1072,18 @@ The canonical rules here are binding whenever the two source documents diverge. 
       3. If still tied, most markers on the board.
       4. If still tied, the tied player who most recently completed a turn action (RR-CANON-R074, including `recovery_slide`; bookkeeping no-action moves and skips do not count).
     - Highest rank wins.
-  - **Decided change, not yet in the engines:** under RR-CANON-R174 a full round without a real move also ends the game, by this same ladder.
+  - **Decided change, an option that is off by default:** under RR-CANON-R174 a full round without a real move also ends the game, by this same ladder.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §7.4; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§13.4, 15.4 Q11.
 
-- **[RR-CANON-R174] Round without a real move (decided, not yet in the engines).**
-  - **Status:** decided by the project owner on 29 December 2026. No engine applies it yet. Until one does, games follow RR-CANON-R172 and R173 as written above, and no recording may claim this rule.
+- **[RR-CANON-R174] Round without a real move (decided, off by default).**
+  - **Status:** decided by the project owner on 29 December 2026. A game follows it only with `rulesOptions.realMoves: 'played'`, which no new game gets by default. Every other game follows RR-CANON-R172 and R173 as written above.
   - It is part of the standard rules, for every board and 2, 3 or 4 players. Classic games keep RR-CANON-R172 and R173 as they are.
   - **Real move.** A turn is a **real move** if the player places, moves or captures in it, or if a blocked player claims a region in it (RR-CANON-R072), with one exception, the **lost single ring**: the player places exactly **one** ring on an empty space, moves it onto a marker, and it is eliminated there (RR-CANON-R091, R092), and the turn forms no line and claims no region. Such a turn stays legal and its ring still scores, but it is not a real move. Placing two or three rings, or placing on a stack, is a real move, also when the stack lands on a marker. Recovery, forced elimination and turns without an action are not real moves.
   - **A round without a real move ends the game.** Count the turns in a row that were not real moves. When every player still in turn rotation has had such a turn in a row, the game ends and the ladder of RR-CANON-R173 names the winner, with rings in hand counted as eliminated. The count starts again after:
     - a real move,
     - a forced elimination, or
     - a lost single ring, if the player had a real move available at the start of that turn. **So a lost single ring counts toward ending the game only if the player had no real move.**
+  - **When a player leaves** (RR-CANON-R185), both counts of this rule start again, as the rounds of RR-CANON-R172 do.
   - **Available** means: some placement, movement or capture would be a real move, judged without looking at lines and claims.
   - **Last player standing is counted by real moves played.** Where this rule applies, it replaces "available, not taken" in RR-CANON-R172. At the start of P's turn, P wins if P made a real move on each of P's last three turns, no other player has made one since the first of those three, and P has a real move available. A lost single ring is never a real move here, whether or not the player had another choice.
   - **Why.** At the end of many games players only placed single rings and lost them on markers, which changed nothing. The condition "only if the player had no real move" is needed because otherwise one player could lose a ring, the next could copy it, and the leader would win on a nearly open board.

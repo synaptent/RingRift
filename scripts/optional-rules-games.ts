@@ -7,11 +7,13 @@
  * Reads the games to play as JSON lines from stdin:
  * {"board":"square8","players":2,"seed":1,"rules":{...},"maxMoves":600,"leave":0}
  * `rules` can be "standard": those of a new game (standardRules.ts).
+ * `loseRing` is how often a player places a single ring, or loses it on a marker, if possible.
  * `leave` is the chance per move that somebody leaves (needs departureProtocol play-on-v1).
  */
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import type { BoardType, GameState, Move, Player, RulesOptions } from '../src/shared/types/game';
+import { positionToString } from '../src/shared/types/game';
 import { fingerprintGameState } from '../src/shared/engine/core';
 import { createInitialGameState } from '../src/shared/engine/initialState';
 import { pointsOf } from '../src/shared/engine/multiplierScoring';
@@ -29,6 +31,7 @@ interface Plan {
   extra?: RulesOptions;
   maxMoves: number;
   leave: number;
+  loseRing?: number;
 }
 
 const NOTHING_TO_CHOOSE: Partial<Record<string, Move['type']>> = {
@@ -116,6 +119,14 @@ async function play(plan: Plan, listMoves: boolean) {
       );
       if (sample.length)
         move = sample.map((m) => [gain(m), m] as const).sort((a, b) => b[0] - a[0])[0][1];
+    }
+    if (plan.loseRing && random() < plan.loseRing) {
+      const losing = moves.filter(
+        (m) =>
+          (m.type === 'place_ring' && (m.placementCount ?? 1) === 1) ||
+          (m.type === 'move_stack' && state.board.markers.has(positionToString(m.to)))
+      );
+      if (losing.length) move = pick(losing);
     }
     move = { ...move, to: move.to ?? { x: 0, y: 0 }, moveNumber: state.moveHistory.length + 1 };
     if (random() < plan.leave) {

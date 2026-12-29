@@ -57,7 +57,7 @@ This document describes the experimental AI algorithms available in RingRift bey
 **Files:**
 
 - `app/ai/gmo_ai.py`
-- `archive/deprecated_ai/gmo_ai.py` - Archived implementation behind `app/ai/gmo_ai.py`
+- `app/ai/_deprecated_gmo_ai.py` - Implementation shared with the old `archive/deprecated_ai/gmo_ai.py` import path
 
 ## IG-GMO (Information-Gain GMO)
 
@@ -104,7 +104,7 @@ This override is wired in `app/ai/factory.py` and affects difficulty-based AI se
 
 **Files:**
 
-- `app/ai/ig_gmo.py` - Main implementation (676 lines)
+- `app/ai/ig_gmo.py` - Public imports for `app/ai/_deprecated_ig_gmo.py`
 
 ## CAGE (Constraint-Aware Graph EBMO)
 

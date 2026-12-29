@@ -672,7 +672,7 @@ class GMOv2AI(BaseAI):
             value, _ = self.value_net(state_embed.unsqueeze(0), null_move.unsqueeze(0))
             return value.item()
 
-    def load_checkpoint(self, checkpoint_path: str) -> None:
+    def load_checkpoint(self, checkpoint_path: str, *, require_complete: bool = False) -> None:
         """Load trained model from checkpoint.
 
         Handles both the standard gmo_v2.py architecture and the simpler
@@ -683,6 +683,9 @@ class GMOv2AI(BaseAI):
             map_location=self.device,
             warn_on_unsafe=False,
         )
+
+        if require_complete and not {"state_encoder", "move_encoder", "value_net"}.issubset(checkpoint):
+            raise ValueError("Incomplete GMO v2 checkpoint for evaluation")
 
         if "state_encoder" in checkpoint:
             self.state_encoder.load_state_dict(checkpoint["state_encoder"])

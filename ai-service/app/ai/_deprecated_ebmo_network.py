@@ -1148,6 +1148,8 @@ def load_ebmo_model(
     path: str,
     device: torch.device | None = None,
     config: EBMOConfig | None = None,
+    *,
+    require_complete: bool = False,
 ) -> tuple[EBMONetwork, dict[str, Any]]:
     """Load EBMO model from checkpoint.
 
@@ -1155,6 +1157,7 @@ def load_ebmo_model(
         path: Path to checkpoint
         device: Target device
         config: Override config (uses saved config if None)
+        require_complete: Require every weight used by action selection.
 
     Returns:
         (model, checkpoint_info) tuple
@@ -1164,10 +1167,14 @@ def load_ebmo_model(
 
     # Use saved config unless overridden
     model_config = config or checkpoint.get("config", EBMOConfig())
+    if isinstance(model_config, dict):
+        model_config = EBMOConfig(**model_config)
     model = EBMONetwork(model_config)
     # Use strict=False for backward compatibility with older models
     # (e.g., models without value_head)
-    model.load_state_dict(checkpoint["model_state_dict"], strict=False)
+    missing = model.load_state_dict(checkpoint["model_state_dict"], strict=False).missing_keys
+    if require_complete and any(not key.startswith("value_head.") for key in missing):
+        raise ValueError("Incomplete EBMO checkpoint for move selection")
 
     if device is not None:
         model = model.to(device)

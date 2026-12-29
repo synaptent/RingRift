@@ -352,6 +352,7 @@ export const ZodSerializedGameStateSchema = z
         pointsTarget: z.number().int().min(1).max(1000).optional(),
         territoryClaim: z.enum(['keep-a-stack']).optional(),
         territoryRules: z.enum(['land-target']).optional(),
+        realMoves: z.enum(['played']).optional(),
         boardEdges: z.enum(['joined']).optional(),
         territoryJoins: z.enum(['corners']).optional(),
         departureProtocol: z.enum(['r185-v1', 'play-on-v1']).optional(),
@@ -370,6 +371,14 @@ export const ZodSerializedGameStateSchema = z
       .object({
         points: z.array(z.number().int().nonnegative()),
         ringsAtTurnStart: z.number().int().nonnegative(),
+      })
+      .optional(),
+    realMoves: z
+      .object({
+        idle: z.array(z.number().int().min(1).max(4)),
+        solo: z.number().int().min(0).max(4),
+        soloTurns: z.number().int().nonnegative(),
+        turn: z.enum(['real', 'recovery', 'forced', 'lost', 'lost-by-choice']).optional(),
       })
       .optional(),
     victoryThreshold: z.number().int().min(1).optional(),

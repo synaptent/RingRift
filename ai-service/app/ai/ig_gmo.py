@@ -13,10 +13,11 @@ from __future__ import annotations
 import warnings
 
 from app.ai._deprecated_ig_gmo import (
-    GNNStateEncoder as GNNStateEncoder,
     IGGMO as IGGMO,
+    GNNStateEncoder as GNNStateEncoder,
     IGGMOConfig as IGGMOConfig,
     SoftLegalityPredictor as SoftLegalityPredictor,
+    create_ig_gmo as create_ig_gmo,
 )
 
 warnings.warn(
@@ -29,8 +30,9 @@ warnings.warn(
 )
 
 __all__ = [
-    "GNNStateEncoder",
     "IGGMO",
+    "GNNStateEncoder",
     "IGGMOConfig",
     "SoftLegalityPredictor",
+    "create_ig_gmo",
 ]

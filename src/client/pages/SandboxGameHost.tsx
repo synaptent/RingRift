@@ -359,7 +359,6 @@ export const SandboxGameHost: React.FC = () => {
   );
 
   // Sandbox diagnostics: save state dialog, export handlers, debug utilities
-  // Extracted via useSandboxDiagnostics hook for cleaner component structure
   const { state: diagnosticsState, actions: diagnosticsActions } = useSandboxDiagnostics(
     sandboxGameState,
     getSavedOpening
@@ -714,7 +713,7 @@ export const SandboxGameHost: React.FC = () => {
     if (session.generation > 0) launch.cancel();
   }, [launch, session.generation]);
 
-  // A fork is tied to one snapshot, even when another move has the same game id.
+  // A seek cancels a fork only if it leaves its snapshot. Play cancels before its first tick.
   useEffect(() => {
     const fork = pendingFork.current;
     if (fork && !fork.signal.aborted && (!isInReplayMode || replayState !== fork.position)) {
@@ -722,7 +721,6 @@ export const SandboxGameHost: React.FC = () => {
     }
   }, [launch, isInReplayMode, replayState]);
 
-  // AI evaluation state - using extracted evaluation hook
   const {
     evaluationHistory: sandboxEvaluationHistory,
     evaluationError: sandboxEvaluationError,
@@ -736,51 +734,51 @@ export const SandboxGameHost: React.FC = () => {
     isViewingHistory,
   });
 
-  const openPositionDialog = (action: 'load' | 'save') => {
-    stopLoad();
+  const handleReviewRequest = (action?: 'load' | 'save' | 'play') => {
+    if (action && pendingFork.current?.signal.aborted === false) launch.cancel();
+    else stopLoad();
     if (action === 'load') setShowScenarioPicker(true);
-    else diagnosticsActions.setShowSaveStateDialog(true);
+    if (action === 'save') diagnosticsActions.setShowSaveStateDialog(true);
   };
 
   const handleLoadScenario = useCallback(
-    async (scenario: LoadableScenario) => {
+    async (scenario: LoadableScenario, archiveSignal?: AbortSignal) => {
       try {
-        // Device cards only need display metadata to appear in the picker.
-        // Validate the actual position before checking seats or replacing a
-        // live game. Recorded timelines have their own full replay check.
-        if (!scenario.selfPlayMeta?.moves) {
-          const problem = scenarioPositionError(
-            scenario.state,
-            scenario.boardType,
-            scenario.playerCount
-          );
+        const { boardType, playerCount, state, selfPlayMeta } = scenario;
+        // Validate device cards before checking seats. Recordings get a full replay check.
+        if (!selfPlayMeta?.moves) {
+          const problem = scenarioPositionError(state, boardType, playerCount);
           if (problem) {
+            if (archiveSignal) return { error: problem };
             toast.error(problem);
-            return;
+            return undefined;
           }
         }
-        const mode = await checkScenario(scenario.boardType, scenario.playerCount, {
-          playback: Boolean(scenario.selfPlayMeta),
+        const mode = await checkScenario(boardType, playerCount, {
+          playback: Boolean(selfPlayMeta),
           keepSeats: scenario.keepSeats ?? false,
-          rules: scenario.state.rulesOptions,
+          rules: state.rulesOptions,
         });
-        if (!mode) return;
+        // A different filter or recording may own the browser by the time the check returns.
+        if (archiveSignal?.aborted) return undefined;
+        if (!mode) return archiveSignal && { error: 'Could not start playback.' };
         const engine = hookHandleLoadScenario(scenario);
-        if (!engine) return;
+        if (!engine) return archiveSignal && { error: 'Could not load this recording.' };
         engine.configureOpponents(mode === 'local_heuristic');
         restorePlacedStack(engine);
-        // useSandboxAITracking schedules each live turn. A second timer here
-        // would race the same request or open another consent prompt.
+        // Only useSandboxAITracking schedules live turns, avoiding duplicate consent prompts.
 
         toast.success(`Loaded scenario: ${scenario.name}`);
       } catch (err) {
-        if (err instanceof RecordingError) {
-          toast.error(err.message);
-          return;
+        if (archiveSignal?.aborted) return undefined;
+        const message = err instanceof RecordingError ? err.message : 'Failed to load scenario';
+        if (!(err instanceof RecordingError)) {
+          console.error('[SandboxGameHost] Error loading scenario:', err);
         }
-        console.error('[SandboxGameHost] Error loading scenario:', err);
-        toast.error('Failed to load scenario');
+        if (archiveSignal) return { error: message };
+        toast.error(message);
       }
+      return undefined;
     },
     [checkScenario, hookHandleLoadScenario, restorePlacedStack]
   );
@@ -814,8 +812,8 @@ export const SandboxGameHost: React.FC = () => {
   const [watchPaused, setWatchPaused] = useState(false);
   const [watchSpeed, setWatchSpeed] = useState<WatchSpeed>('Normal');
   const [stepping, setStepping] = useState(false);
-  const isPaused =
-    onlyComputers && (watchPaused || showScenarioPicker || diagnosticsState.showSaveStateDialog);
+  const positionDialogOpen = showScenarioPicker || diagnosticsState.showSaveStateDialog;
+  const isPaused = onlyComputers && (watchPaused || positionDialogOpen);
   useEffect(() => {
     setWatchPaused(false);
     // A new game has its own timeline. Leave the previous board's read-only review.
@@ -2673,7 +2671,7 @@ export const SandboxGameHost: React.FC = () => {
               onResetPlayerTimes={resetSandboxPlayerTimes}
               onStartGame={handleStartLocalGame}
               onQuickStartPreset={applyQuickStartPreset}
-              onShowScenarioPicker={() => openPositionDialog('load')}
+              onShowScenarioPicker={() => handleReviewRequest('load')}
               onShowSelfPlayBrowser={() => setShowSelfPlayBrowser(true)}
               onImportScenario={handleLoadScenario}
               onShowIntro={() => setShowIntro(true)}
@@ -2698,6 +2696,7 @@ export const SandboxGameHost: React.FC = () => {
 
         {developerToolsEnabled && (
           <SelfPlayBrowser
+            key={`archive-${session.generation}`}
             isOpen={showSelfPlayBrowser}
             onClose={() => setShowSelfPlayBrowser(false)}
             onSelectGame={handleLoadScenario}
@@ -2943,7 +2942,8 @@ export const SandboxGameHost: React.FC = () => {
                   isEvaluating={isSandboxAnalysisRunning}
                   eventLogViewModel={sandboxEventLogViewModel}
                   sandboxEngine={sandboxEngine}
-                  onReviewRequest={stopLoad}
+                  onReviewRequest={handleReviewRequest}
+                  positionDialogOpen={positionDialogOpen}
                   onReplayStateChange={setReplayState}
                   onReplayModeChange={setIsInReplayMode}
                   onReplayAnimationChange={setReplayAnimation}
@@ -2971,8 +2971,8 @@ export const SandboxGameHost: React.FC = () => {
                   onExportScenario={diagnosticsActions.exportScenarioJson}
                   onCopyTestFixture={diagnosticsActions.copyTestFixture}
                   onRequestEvaluation={requestSandboxEvaluation}
-                  onSaveState={() => openPositionDialog('save')}
-                  onLoadScenario={() => openPositionDialog('load')}
+                  onSaveState={() => handleReviewRequest('save')}
+                  onLoadScenario={() => handleReviewRequest('load')}
                   onDeveloperMode={(on) => setSandboxMode(on ? 'debug' : 'beginner')}
                 />
               </>

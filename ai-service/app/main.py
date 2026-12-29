@@ -86,7 +86,8 @@ from .board_manager import BoardManager
 from .errors import NetworkRequiredError
 from .game_engine import GameEngine
 from .ai.line_reward import line_reward_prefers_elimination
-from .ai.points_judgement import hand_judgement_is_better, points_level
+from .ai.points_judgement import hand_judgement_is_better, log_missing_parts, missing_parts, new_ladder_level, points_level
+from .ladder_health import checked_board, new_ladder_row
 from .models import (
     AIConfig,
     AIType,
@@ -208,6 +209,7 @@ async def lifespan(app: FastAPI):
     del app
     # Startup
     run_daemons = _should_run_coordination_daemons()
+    log_missing_parts()
 
     # Validate all configuration files before proceeding (December 2025)
     # Catches misconfigurations early before expensive operations begin
@@ -1651,15 +1653,16 @@ async def _prepare_vote(
 
 
 async def _whole_turn_move(
-    request: MoveRequest, response: Response, slot: MoveSlot, think_ms: int, seed: int,
+    request: MoveRequest, response: Response, slot: MoveSlot, tier: LadderTierConfig, seed: int,
 ) -> MoveResponse | None:
     """The whole-turn player's next step, or None: then the level plays as it does without that player.
 
     It thinks once a turn and keeps its plan for the later steps in the AI cache.
     """
-    from .ai.turn_race import TurnRaceAI
+    from .ai.bot_program import level_player
 
     state, player, level = request.game_state, request.player_number, request.difficulty
+    think_ms, net = tier.whole_turn_ms, tier.whole_turn_net
     if state.game_status != GameStatus.ACTIVE or state.current_player != player:
         return None
     started = time.time()
@@ -1667,7 +1670,9 @@ async def _whole_turn_move(
     key = f"{state.id}|{state.board_type.value}|{player}|{level}|whole_turn|{think_ms}"
     ai = _get_cached_ai(key) if AI_INSTANCE_CACHE_ENABLED and state.id else None
     if ai is None:
-        ai = TurnRaceAI(player, AIConfig(difficulty=level, think_time=think_ms, randomness=0.0, num_players=2))
+        ai = level_player(tier, player, state)
+        if ai is None:
+            return None
         if AI_INSTANCE_CACHE_ENABLED and state.id:
             _put_cached_ai(key, ai, (state.id, player))
     slot.cache_keys.add(key)
@@ -1688,11 +1693,13 @@ async def _whole_turn_move(
     seconds = time.time() - started
     AI_MOVE_REQUESTS.labels(WHOLE_TURN, str(level), "success").inc()
     AI_MOVE_LATENCY.labels(WHOLE_TURN, str(level)).observe(seconds)
-    response.headers["X-RingRift-Model-Version"] = "none"
-    logger.info("AI move: type=%s, difficulty=%d, time=%dms, eval=%s", WHOLE_TURN, level, seconds * 1000, evaluation)
+    judged = bool(ai.thoughts and ai.thoughts[-1].get("rated"))  # by the network, in this turn's search
+    response.headers["X-RingRift-Model-Version"] = net if judged else "none"
+    logger.info("AI move: type=%s, search=%s, net=%s, difficulty=%d, time=%dms, eval=%s", WHOLE_TURN,
+                tier.whole_turn_bot or tier.whole_turn_style, net if judged else None, level, seconds * 1000, evaluation)
     return MoveResponse(
         move=move, evaluation=evaluation, thinking_time_ms=int(seconds * 1000), ai_type=WHOLE_TURN,
-        difficulty=level, use_neural_net=False,
+        difficulty=level, use_neural_net=judged, model_id=net if judged else None,
     )
 
 
@@ -1779,7 +1786,7 @@ async def _get_ai_move(
 
     try:
         if ladder_config is not None and ladder_config.whole_turn_ms and request.ai_type is None:
-            reply = await _whole_turn_move(request, response, slot, ladder_config.whole_turn_ms, game_seed)
+            reply = await _whole_turn_move(request, response, slot, ladder_config, game_seed)
             if reply is not None:
                 return reply
 
@@ -3246,32 +3253,16 @@ async def ladder_health(
     This endpoint is designed for validating training→promotion→deployment
     wiring. Only a request for a specific board, seat count and level
     runs a short search. Inventory and container probes stay lightweight.
+
+    With the new ladder on (RINGRIFT_NEW_LADDER) its levels are reported as they play
+    the rules it covers. A level that lacks a part is reported as without the new
+    ladder, and names the part under ``artifacts``.
     """
     from pathlib import Path
 
     base_tiers = list_ladder_tiers()
 
-    requested_board = board_type.strip().lower() if board_type else None
-    if requested_board:
-        allowed = {board.value for board in AI_BOARDS}
-        if requested_board not in allowed:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Unsupported board_type={board_type!r}; expected one of {sorted(allowed)}",
-            )
-
-    if num_players is not None and num_players not in (2, 3, 4):
-        raise HTTPException(
-            status_code=400,
-            detail="num_players must be 2, 3, or 4",
-        )
-
-    if difficulty is not None and (difficulty < 1 or difficulty > 10):
-        raise HTTPException(
-            status_code=400,
-            detail="difficulty must be between 1 and 10",
-        )
-
+    requested_board = checked_board(board_type, num_players, difficulty)
     models_dir = Path(__file__).resolve().parent.parent / "models"
     nnue_dir = models_dir / "nnue"
 
@@ -3280,6 +3271,7 @@ async def ladder_health(
     missing_profiles = 0
     missing_nnue = 0
     missing_nn = 0
+    missing_new_ladder = 0
 
     combos = [(board, count) for board in AI_BOARDS for count in (2, 3, 4)]
 
@@ -3318,6 +3310,12 @@ async def ladder_health(
             continue
 
         effective = get_effective_ladder_config(base.difficulty, base.board_type, base.num_players)
+        new_level = new_ladder_level(base.board_type, base.num_players, base.difficulty)
+        missing = await asyncio.to_thread(missing_parts, new_level) if new_level else []
+        missing_new_ladder += len(missing)
+        if new_level and not missing:
+            tiers.append(new_ladder_row(effective, new_level, WHOLE_TURN))
+            continue
         overridden = (
             effective.model_id != base.model_id
             or effective.heuristic_profile_id != base.heuristic_profile_id
@@ -3325,7 +3323,7 @@ async def ladder_health(
         if overridden:
             overrides_count += 1
 
-        artifacts: dict[str, Any] = {}
+        artifacts: dict[str, Any] = {"new_ladder": {"player": None, "missing": missing}} if missing else {}
 
         heuristic_profile_id = effective.heuristic_profile_id
         if heuristic_profile_id:
@@ -3398,6 +3396,7 @@ async def ladder_health(
             "missing_heuristic_profiles": missing_profiles,
             "missing_nnue_checkpoints": missing_nnue,
             "missing_neural_checkpoints": missing_nn,
+            "missing_new_ladder_parts": missing_new_ladder,
         },
         "tiers": tiers,
     }

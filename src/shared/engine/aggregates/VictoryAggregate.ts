@@ -516,34 +516,31 @@ export function evaluateVictory(state: GameState): VictoryResult {
   }
 
   const anyRingsInHand = players.some((p) => p.ringsInHand > 0);
-  let treatHandAsEliminated = false;
-  let handCountsAsEliminated = false;
 
-  if (anyRingsInHand) {
-    // Check whether any player with rings in hand still has at least one
-    // legal placement under the full no-dead-placement rule. If so, the
-    // game is not yet structurally terminal: they may be able to re-enter
-    // play once phases advance.
-    const anyLegalPlacementForAnyPlayer = players.some(
-      (p) => p.ringsInHand > 0 && hasAnyLegalPlacementOnBareBoard(state, p.playerNumber)
-    );
-
-    if (anyLegalPlacementForAnyPlayer) {
-      return { isGameOver: false };
-    }
-
-    // Global stalemate on a bare board: some players hold rings in hand but
-    // none of them has a legal placement. For tie-break purposes we
-    // conceptually treat those rings as eliminated (hand → E) without
-    // mutating the underlying GameState; hosts that care about persistent
-    // elimination totals can mirror this via a separate helper.
-    treatHandAsEliminated = true;
-    handCountsAsEliminated = true;
+  // Check whether any player with rings in hand still has at least one
+  // legal placement under the full no-dead-placement rule. If so, the
+  // game is not yet structurally terminal: they may be able to re-enter
+  // play once phases advance.
+  if (
+    players.some((p) => p.ringsInHand > 0 && hasAnyLegalPlacementOnBareBoard(state, p.playerNumber))
+  ) {
+    return { isGameOver: false };
   }
 
   // At this point the board has no stacks and either nobody holds rings in
-  // hand or no legal placements exist for any player. Apply the stalemate
-  // ladder.
+  // hand or no legal placements exist for any player.
+  return stalemateLadder(state, anyRingsInHand);
+}
+
+/**
+ * The stalemate ladder (RR-CANON-R173) among the players who have not left.
+ *
+ * `handCountsAsEliminated`: rings still in hand count as eliminated in the
+ * second step. The GameState is not changed; hosts that care about persistent
+ * elimination totals can mirror this via a separate helper.
+ */
+export function stalemateLadder(state: GameState, handCountsAsEliminated: boolean): VictoryResult {
+  const players = eligiblePlayers(state);
 
   // First tie-breaker: territory spaces.
   const stalemateTerritoryCounts = countTerritoryByPlayer(state);
@@ -568,10 +565,9 @@ export function evaluateVictory(state: GameState): VictoryResult {
   // to rank all players at every step, so a player who lost the territory
   // comparison could still win on eliminated rings, markers or as last actor.
 
-  // Second tie-breaker: eliminated rings, including rings remaining in hand
-  // when we are in a global-stalemate case.
+  // Second tie-breaker: eliminated rings, including rings remaining in hand.
   const eliminationScore = (p: (typeof players)[number]) =>
-    p.eliminatedRings + (treatHandAsEliminated ? p.ringsInHand : 0);
+    p.eliminatedRings + (handCountsAsEliminated ? p.ringsInHand : 0);
   const maxEliminated = Math.max(...territoryLeaders.map(eliminationScore));
   const eliminationLeaders = territoryLeaders.filter((p) => eliminationScore(p) === maxEliminated);
 

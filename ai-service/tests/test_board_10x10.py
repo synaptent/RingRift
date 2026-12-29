@@ -103,5 +103,11 @@ def test_the_service_refuses_the_board(path, extra):
     assert REFUSED in answer.text
 
 
+def test_the_ladder_does_not_list_the_board():
+    client = TestClient(app)
+    assert client.get("/internal/ladder/health", params={"board_type": BOARD.value}).status_code == 400
+    assert BOARD.value not in {row["board_type"] for row in client.get("/internal/ladder/health").json()["tiers"]}
+
+
 def test_the_state_can_be_written_down():
     assert serialize_game_state(create_initial_state(BOARD, 2))["board"]["type"] == "square10"
