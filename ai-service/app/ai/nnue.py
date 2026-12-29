@@ -32,7 +32,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from ..models import BoardType, GameState, Position
+from ..models import BoardType, GameState, Position, require_ai_board
 from ..rules.mutable_state import MutableGameState
 from ..utils.torch_utils import force_cpu_inference, safe_load_checkpoint
 from .inference_evidence import record_nnue_forward
@@ -163,6 +163,7 @@ def get_feature_dim_for_version(board_type: BoardType, feature_version: int) -> 
         Feature dimension for the given version
     """
     if feature_version >= NNUE_FEATURE_V3:
+        require_ai_board(board_type)
         return FEATURE_DIMS.get(board_type, FEATURE_DIMS[BoardType.SQUARE8])
     elif feature_version >= NNUE_FEATURE_V2:
         return FEATURE_DIMS_V2.get(board_type, FEATURE_DIMS_V2[BoardType.SQUARE8])
@@ -202,11 +203,13 @@ def detect_feature_version_from_accumulator(
 
 def get_feature_dim(board_type: BoardType) -> int:
     """Get the input feature dimension for a board type."""
+    require_ai_board(board_type)
     return FEATURE_DIMS.get(board_type, FEATURE_DIMS[BoardType.SQUARE8])
 
 
 def get_board_size(board_type: BoardType) -> int:
     """Get the spatial size for a board type."""
+    require_ai_board(board_type)
     return BOARD_SIZES.get(board_type, 8)
 
 

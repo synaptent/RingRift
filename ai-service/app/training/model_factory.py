@@ -31,7 +31,7 @@ from app.ai.neural_net import (
     RingRiftCNN_v3,
     RingRiftCNN_v3_Flat,
 )
-from app.models import BoardType
+from app.models import BoardType, require_ai_board
 from app.training.checkpoint_unified import load_checkpoint
 from app.training.checkpointing import RNG_STATE_KEY
 from app.training.schedulers import create_lr_scheduler
@@ -240,6 +240,7 @@ def create_model(config: ModelConfig, device: torch.device | None = None) -> nn.
 
 def get_board_size(board_type: BoardType) -> int:
     """Get the canonical board size for a board type."""
+    require_ai_board(board_type)
     if board_type == BoardType.SQUARE19:
         return 19
     elif board_type == BoardType.HEXAGONAL:

@@ -16,7 +16,7 @@ April 2026: Created to eliminate the last known channel-inference bug family.
 from __future__ import annotations
 
 import pytest
-from app.models import BoardType
+from app.models import AI_BOARDS, BoardType
 from app.training.board_encoding_contract import (
     _CONTRACTS,
     get_expected_channels as contract_get_channels,
@@ -215,7 +215,7 @@ class TestDetectModelVersionAmbiguity:
 class TestContractCompleteness:
     """The contract must cover all board types and common model versions."""
 
-    @pytest.mark.parametrize("board_type", list(BoardType))
+    @pytest.mark.parametrize("board_type", AI_BOARDS)
     def test_every_board_type_has_v2_entry(self, board_type: BoardType) -> None:
         channels = contract_get_channels(board_type, "v2")
         assert channels > 0

@@ -71,6 +71,7 @@ export interface AIQuickPlayOption {
 /** Board display names for UI */
 export const BOARD_DISPLAY_NAMES: Record<BoardType, string> = {
   square8: 'Square 8×8',
+  square10: 'Square 10×10',
   square19: 'Square 19×19',
   hex8: 'Hex (Small)',
   hexagonal: 'Hexagonal',

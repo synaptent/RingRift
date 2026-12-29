@@ -1,8 +1,9 @@
-import type {
-  GameHistoryEntry,
-  GameResult,
-  BoardType,
-  RulesOptions,
+import {
+  isSquareBoard,
+  type GameHistoryEntry,
+  type GameResult,
+  type BoardType,
+  type RulesOptions,
 } from '../../shared/types/game';
 import { toEventLogViewModel, type EventLogViewModel } from '../adapters/gameViewModels';
 
@@ -76,8 +77,7 @@ function toLegacyViewModel(props: GameEventLogLegacyProps): EventLogViewModel {
 
   // Default squareRankFromBottom based on board type if not explicitly provided
   const effectiveBoardType = boardType ?? 'square8';
-  const effectiveSquareRankFromBottom =
-    squareRankFromBottom ?? (effectiveBoardType === 'square8' || effectiveBoardType === 'square19');
+  const effectiveSquareRankFromBottom = squareRankFromBottom ?? isSquareBoard(effectiveBoardType);
 
   return toEventLogViewModel(history, systemEvents, victoryState ?? null, {
     maxEntries: maxEntries ?? DEFAULT_MAX_ENTRIES,

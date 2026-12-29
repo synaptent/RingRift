@@ -110,7 +110,7 @@ from .models import (
     RingEliminationChoiceRequest,
     RingEliminationChoiceResponse,
 )
-from .models.core import WireGameState
+from .models.core import AI_BOARDS, AIGameState, UncheckedAIGameState, WireGameState
 from .routes import include_all_routes
 from .rules.default_engine import DefaultRulesEngine
 from .utils.torch_utils import LinkedModelCorruptionError, ModelCorruptionError
@@ -564,7 +564,7 @@ def _put_cached_ai(key: str, ai: Any, seat: tuple[str, int] | None = None) -> No
 
 class MoveRequest(BaseModel):
     """Request model for AI move selection"""
-    game_state: WireGameState
+    game_state: AIGameState
     player_number: int = Field(ge=1, description="Player number (1-indexed)")
     difficulty: int = Field(ge=1, le=10, default=5)
     ai_type: AIType | None = None
@@ -886,7 +886,7 @@ def _infer_ai_device(ai: Any) -> str | None:
 
 class BatchMoveRequest(BaseModel):
     """Request model for batch AI move selection (multiple games at once)"""
-    game_states: list[GameState] = Field(
+    game_states: list[UncheckedAIGameState] = Field(
         ...,
         description="List of game states to get moves for (1-64 games)"
     )
@@ -957,7 +957,7 @@ class BatchMoveResponse(BaseModel):
 
 class EvaluationRequest(BaseModel):
     """Request model for position evaluation"""
-    game_state: WireGameState
+    game_state: AIGameState
     player_number: int = Field(ge=1, description="Player number (1-indexed)")
 
     @model_validator(mode="after")
@@ -991,7 +991,7 @@ class PositionEvaluationByPlayer(BaseModel):
 class PositionEvaluationRequest(BaseModel):
     """Request model for multi-player position evaluation."""
 
-    game_state: WireGameState
+    game_state: AIGameState
     # Kept for old clients. The response always identifies the evaluator that ran.
     engine_profile: str | None = None
     # Optional explicit RNG seed for deterministic evaluations.
@@ -3253,7 +3253,7 @@ async def ladder_health(
 
     requested_board = board_type.strip().lower() if board_type else None
     if requested_board:
-        allowed = {board.value for board in BoardType}
+        allowed = {board.value for board in AI_BOARDS}
         if requested_board not in allowed:
             raise HTTPException(
                 status_code=400,
@@ -3281,7 +3281,7 @@ async def ladder_health(
     missing_nnue = 0
     missing_nn = 0
 
-    combos = [(board, count) for board in BoardType for count in (2, 3, 4)]
+    combos = [(board, count) for board in AI_BOARDS for count in (2, 3, 4)]
 
     def _board_matches(tier_board_value: str) -> bool:
         return requested_board is None or tier_board_value.lower() == requested_board

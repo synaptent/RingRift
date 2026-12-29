@@ -353,6 +353,7 @@ def game_to_pgn(
 
     board_name = {
         BoardType.SQUARE8: "square8",
+        BoardType.SQUARE10: "square10",
         BoardType.SQUARE19: "square19",
         BoardType.HEXAGONAL: "hexagonal",
     }.get(board_type, "unknown")

@@ -11,9 +11,9 @@ import { Button } from '../ui/Button';
 import { GameSyncService } from '../../services/GameSyncService';
 import { getReplayService } from '../../services/ReplayService';
 import { usesLandTarget } from '../../../shared/engine/core';
-import { hasJoinedEdges } from '../../../shared/engine/standardRules';
+import { isKeptOutOfSaves } from '../../../shared/engine/standardRules';
 import type { MoveNotationOptions } from '../../../shared/engine/notation';
-import type { GameState } from '../../../shared/types/game';
+import { isSquareBoard, type GameState } from '../../../shared/types/game';
 import type { EventLogViewModel } from '../../adapters/gameViewModels';
 import type { LocalConfig } from '../../contexts/SandboxContext';
 import type { ClientSandboxEngine } from '../../sandbox/ClientSandboxEngine';
@@ -241,7 +241,8 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
     gameState.players.length === 2 &&
     humanSeatCount > 0;
   // Match useSandboxPersistence without turning off saving for the next game.
-  const savingUnavailable = !isInReplayMode && hasJoinedEdges(gameState?.rulesOptions);
+  const savingUnavailable =
+    !isInReplayMode && isKeptOutOfSaves(gameState?.boardType, gameState?.rulesOptions);
   const sandboxModeNotes = isInReplayMode
     ? ['This is a replay. Use the playback controls to step through it.']
     : [
@@ -294,7 +295,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
   // Derive move history notation options
   const notationOptions = ((): MoveNotationOptions | undefined => {
     if (!gameState) return undefined;
-    if (gameState.boardType === 'square8' || gameState.boardType === 'square19') {
+    if (isSquareBoard(gameState.boardType)) {
       const size = boardState?.size ?? 0;
       return {
         boardType: gameState.boardType,

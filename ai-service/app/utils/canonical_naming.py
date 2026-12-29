@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import re
 
-from app.models import BoardType
+from app.models import AI_BOARDS, BoardType, require_ai_board
 
 __all__ = [
     # Canonical board type string constants (December 2025)
@@ -121,6 +121,7 @@ def normalize_board_type(board_type: str | BoardType) -> str:
         'hex8'
     """
     if isinstance(board_type, BoardType):
+        require_ai_board(board_type)
         return board_type.value
 
     # Normalize to lowercase and strip whitespace
@@ -130,15 +131,9 @@ def normalize_board_type(board_type: str | BoardType) -> str:
     if normalized in _BOARD_TYPE_ALIASES:
         return _BOARD_TYPE_ALIASES[normalized]
 
-    # Check if it's already a valid BoardType value
-    try:
-        return BoardType(normalized).value
-    except ValueError:
-        pass
-
-    # Try to match BoardType enum names (e.g., "SQUARE8" -> "square8")
-    for bt in BoardType:
-        if normalized == bt.name.lower():
+    # Try to match BoardType values and names (e.g., "SQUARE8" -> "square8")
+    for bt in AI_BOARDS:
+        if normalized in (bt.value, bt.name.lower()):
             return bt.value
 
     raise ValueError(
@@ -250,7 +245,7 @@ def get_all_config_keys() -> list[str]:
         List of all config keys: ["hex8_2p", "hex8_3p", ..., "square19_4p"]
     """
     keys = []
-    for bt in BoardType:
+    for bt in AI_BOARDS:
         for num_players in [2, 3, 4]:
             keys.append(make_config_key(bt, num_players))
     return sorted(keys)

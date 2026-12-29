@@ -128,7 +128,8 @@ function normalizeRecordedMove(rawMove: Move): Move {
   } as Move;
 }
 
-const BOARD_FILTER_LABELS: Record<BoardType, string> = {
+// No recorded games are on the 10x10 board: only the practice board has it.
+const BOARD_FILTER_LABELS: Record<Exclude<BoardType, 'square10'>, string> = {
   square8: 'Square 8x8',
   square19: 'Square 19x19',
   hex8: 'Hex 8 (small)',

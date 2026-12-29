@@ -17,7 +17,7 @@
 import { scoreEnding } from '../utils/scoreEnding';
 import { useMemo } from 'react';
 import type { Position } from '../../shared/types/game';
-import { positionToString } from '../../shared/types/game';
+import { isSquareBoard, positionToString } from '../../shared/types/game';
 import type { GameFacade } from './GameFacade';
 import { useAccessibility } from '../contexts/AccessibilityContext';
 import {
@@ -310,8 +310,7 @@ export function useGamePlayViewModels(
 
   // Event log view model
   const eventLogBoardType = facade?.gameState?.boardType ?? 'square8';
-  const eventLogSquareRankFromBottom =
-    eventLogBoardType === 'square8' || eventLogBoardType === 'square19';
+  const eventLogSquareRankFromBottom = isSquareBoard(eventLogBoardType);
   const finalScoring = scoreEnding(facade?.victoryState, facade?.gameState);
   const eventLogViewModel = useMemo<EventLogViewModel>(() => {
     return toEventLogViewModel(

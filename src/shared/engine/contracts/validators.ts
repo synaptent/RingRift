@@ -267,7 +267,7 @@ export function parsePlayerState(data: unknown): ZodPlayerState {
 // Board State Schema & Validators
 // ═══════════════════════════════════════════════════════════════════════════
 
-export const ZodBoardTypeSchema = z.enum(['square8', 'square19', 'hexagonal', 'hex8']);
+export const ZodBoardTypeSchema = z.enum(['square8', 'square10', 'square19', 'hexagonal', 'hex8']);
 
 export const ZodSerializedBoardStateSchema = z.object({
   type: ZodBoardTypeSchema,

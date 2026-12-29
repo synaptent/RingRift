@@ -253,8 +253,9 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
         const levels = seats.flatMap((type, i) =>
           type === 'ai' ? [snapshot.aiDifficulties[i] ?? 4] : []
         );
-        // Online games and the computer players there do not know every rule.
+        // Online games and the computer players there do not know every board or rule.
         const onDevice = staysOnDevice(
+          snapshot.boardType,
           rulesForNewGame(snapshot.boardType, snapshot.numPlayers, snapshot.rules)
         );
         const mode = onDevice
@@ -399,7 +400,10 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
       const levels = config.playerTypes
         .slice(0, config.numPlayers)
         .flatMap((type, i) => (type === 'ai' ? [config.aiDifficulties[i] ?? 4] : []));
-      const mode = staysOnDevice(rulesForNewGame(config.boardType, config.numPlayers, config.rules))
+      const mode = staysOnDevice(
+        config.boardType,
+        rulesForNewGame(config.boardType, config.numPlayers, config.rules)
+      )
         ? 'local_heuristic'
         : await checkOpponents(config.boardType, config.numPlayers, levels, false, signal);
       if (!mode || signal.aborted) return;

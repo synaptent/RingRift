@@ -150,6 +150,8 @@ class BoardManager:
         """
         if board_type == BoardType.SQUARE8:
             return 0 <= position.x < 8 and 0 <= position.y < 8
+        elif board_type == BoardType.SQUARE10:
+            return 0 <= position.x < 10 and 0 <= position.y < 10
         elif board_type == BoardType.SQUARE19:
             return 0 <= position.x < 19 and 0 <= position.y < 19
         elif board_type in (BoardType.HEXAGONAL, BoardType.HEX8):
@@ -212,7 +214,7 @@ class BoardManager:
         Line length thresholds per RR-CANON-R120:
         - square8 2-player: 4
         - square8 3-4 player: 3
-        - square19 / hexagonal: 4 (all player counts)
+        - square10 / square19 / hexagonal: 4 (all player counts)
 
         Mirrors src/shared/engine/lineDetection.findAllLines and the server
         BoardManager.findAllLines implementation:
@@ -375,6 +377,8 @@ class BoardManager:
             for x in range(8):
                 for y in range(8):
                     positions.append(Position(x=x, y=y))
+        elif board.type == BoardType.SQUARE10:
+            positions = [Position(x=x, y=y) for x in range(10) for y in range(10)]
         elif board.type == BoardType.SQUARE19:
             for x in range(19):
                 for y in range(19):

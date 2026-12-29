@@ -52,6 +52,17 @@ function createMinimalActiveState(
 }
 
 describe('POST /api/games/sandbox/ai/move (contract)', () => {
+  it('refuses the 10x10 board with a message, without asking the AI service', async () => {
+    const getAIMove = jest.fn();
+    (getAIServiceClient as jest.Mock).mockReturnValue({ getAIMove });
+    const answer = await request(createTestApp())
+      .post('/api/games/sandbox/ai/move')
+      .send({ state: serializeGameState(createMinimalActiveState('square10', 2)), difficulty: 4 });
+    expect(answer.status).toBe(400);
+    expect(JSON.stringify(answer.body)).toContain('does not play this board');
+    expect(getAIMove).not.toHaveBeenCalled();
+  });
+
   it('threads difficulty + playerNumber into AI service and returns metadata fields', async () => {
     const app = createTestApp();
     const state = createMinimalActiveState('square8', 2);

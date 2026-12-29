@@ -587,11 +587,12 @@ class BatchGameState:
         ):
             raise ValueError("The GPU engine does not know rulesOptions.scoring, territoryClaim and territoryRules")
 
-        from app.models import BoardType
+        from app.models import BoardType, require_ai_board
         from app.rules.core import get_rings_per_player
 
         batch_size = len(game_states)
         first_game = game_states[0]
+        require_ai_board(first_game.board.type)
         board_size = first_game.board.size
         # Get num_players from max_players attribute or count active players
         num_players = first_game.max_players if hasattr(first_game, 'max_players') else len(first_game.players)

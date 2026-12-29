@@ -142,7 +142,13 @@ export class NotationParseError extends Error {
   }
 }
 
-const VALID_BOARD_TYPES = new Set<BoardType>(['square8', 'square19', 'hex8', 'hexagonal']);
+const VALID_BOARD_TYPES = new Set<BoardType>([
+  'square8',
+  'square10',
+  'square19',
+  'hex8',
+  'hexagonal',
+]);
 
 /** Recorded actions that the engine accepts but does not offer as a choice. */
 const UNLISTED_TYPES = new Set<MoveType>([
@@ -845,7 +851,7 @@ export function parseGameNotation(text: string): ParsedGameNotation {
   const boardEntry = headerMap.get('Board');
   if (!boardEntry || !VALID_BOARD_TYPES.has(boardEntry.value as BoardType)) {
     throw new NotationParseError(
-      `Missing or invalid [Board "..."] header (expected hex8, hexagonal, square8, or square19)`,
+      `Missing or invalid [Board "..."] header (expected hex8, hexagonal, square8, square10, or square19)`,
       boardEntry?.line ?? 1
     );
   }
