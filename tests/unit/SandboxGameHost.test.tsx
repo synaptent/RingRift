@@ -19,6 +19,7 @@ import { recordSandboxAiDiagnostics } from '../../src/client/sandbox/sandboxAiDi
 import type { StoreGameResponse } from '../../src/client/types/replay';
 import { createTestGameState, createTestMove, createTestPlayer } from '../utils/fixtures';
 import { SandboxGameHost } from '../../src/client/pages/SandboxGameHost';
+import { ClientSandboxEngine } from '../../src/client/sandbox/ClientSandboxEngine';
 import { useSandbox } from '../../src/client/contexts/SandboxContext';
 import { useAuth } from '../../src/client/contexts/AuthContext';
 import { useSandboxInteractions } from '../../src/client/hooks/useSandboxInteractions';
@@ -292,6 +293,39 @@ describe('SandboxGameHost', () => {
           ending.isWinner ?? false
         )
       ).toBe(expected);
+    });
+
+    it('retires a stale practice review when the recorded placement changes under the same result', async () => {
+      const { refresh } = finishGame(['human', 'ai'], 1, 2, 'timeout');
+      const engine = sandboxValue.sandboxEngine;
+      const id = engine.getGameState().id;
+      const restore = async (x: number) => {
+        const recording = new ClientSandboxEngine({
+          config: { boardType: 'square8', numPlayers: 2, playerKinds: ['human', 'ai'] },
+          interactionHandler: { requestChoice: jest.fn() },
+        });
+        expect(await recording.tryPlaceRings({ x, y: 3 }, 1)).toBe(true);
+        expect(recording.forfeitOnTime(1)).toBe(true);
+        engine.getGameState.mockReturnValue({ ...recording.getGameState(), id });
+        engine.getVictoryResult.mockReturnValue(recording.getVictoryResult());
+        engine.getStateAtMoveIndex = (step: number) => {
+          const frame = recording.getStateAtMoveIndex(step);
+          return frame && { ...frame, id };
+        };
+        sandboxValue.sandboxStateVersion++;
+        refresh();
+      };
+      await restore(3);
+      fireEvent.click(screen.getByRole('button', { name: 'Review game' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Step forward' }));
+      expect(screen.getByTestId('review-step')).toHaveTextContent('d5');
+      await restore(3);
+      expect(screen.getByTestId('review-step')).toHaveTextContent('d5');
+      await restore(4);
+      expect(screen.queryByTestId('review-step')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Step forward' }));
+      expect(screen.getByTestId('review-step')).toHaveTextContent('e5');
     });
 
     it('reopens the finished board result and review without a rematch', async () => {

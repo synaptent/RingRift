@@ -2431,6 +2431,11 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     render(<BackendGameHost gameId="game-123" />);
 
+    // The skip option carries a placeholder at the origin. Only the button may decline.
+    fireEvent.click(getSquareCell(0, 0));
+    expect(mockRespondToChoice).not.toHaveBeenCalled();
+    expect(mockSubmitMove).not.toHaveBeenCalled();
+
     expect(guide()).toHaveTextContent('You can claim an area');
     fireEvent.click(screen.getByRole('button', { name: 'Leave it for now' }));
 

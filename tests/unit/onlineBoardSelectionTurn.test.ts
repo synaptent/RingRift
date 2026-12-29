@@ -111,7 +111,10 @@ it('keeps a deliberate two-click shortcut over a refresh of the same decision', 
   );
   press(empty);
   expect(submitMove).toHaveBeenCalledTimes(1);
-  expect(submitMove).toHaveBeenCalledWith(expect.objectContaining({ type: 'skip_placement' }));
+  expect(submitMove).toHaveBeenCalledWith(
+    expect.objectContaining({ type: 'skip_placement' }),
+    expect.any(Function)
+  );
 });
 
 it('clears old movement targets and allows a new forced selection', () => {
@@ -228,7 +231,10 @@ it.each([offRay, landing])('uses the refreshed target list for a real stack drop
       expect(submitMove).not.toHaveBeenCalled();
       expect(onMiss).toHaveBeenCalledWith(offRay);
     } else {
-      expect(submitMove).toHaveBeenCalledWith(expect.objectContaining({ type: 'skip_placement' }));
+      expect(submitMove).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'skip_placement' }),
+        expect.any(Function)
+      );
       expect(onMiss).not.toHaveBeenCalled();
     }
   } finally {

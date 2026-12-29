@@ -98,6 +98,35 @@ function reviewHandError(game: GameState, final: GameState): string | undefined 
   return undefined;
 }
 
+function checkSandboxResult(game: GameState, frame: GameState, result?: GameResult | null) {
+  // A snapshot can precede the host's decision. Once it declares a result,
+  // its winner is also the one used by the notation exporter.
+  if (
+    ((frame.winner !== undefined || isTerminalReplayStatus(frame.gameStatus)) &&
+      frame.winner !== game.winner) ||
+    (result && result.winner !== game.winner) ||
+    (result?.reason === 'draw' && game.winner !== undefined)
+  ) {
+    throw new Error('The recorded winner differs from the practice game.');
+  }
+
+  const score = announcedReviewScore(result?.finalScore, game.players.length);
+  if (!score) return;
+  const expected = scorePosition(game);
+  if (matchesFinalScore(score, expected)) return;
+
+  // The sandbox also reports stack heights by controller, whereas a replay
+  // counts each ring by colour and includes the hand. Match one whole score.
+  const ringsRemaining: Record<number, number> = {};
+  for (const seat of game.players) ringsRemaining[seat.playerNumber] = 0;
+  for (const stack of game.board.stacks.values()) {
+    ringsRemaining[stack.controllingPlayer] += stack.stackHeight;
+  }
+  if (!matchesFinalScore(score, { ...expected, ringsRemaining })) {
+    throw new Error('The recorded score differs from the practice game.');
+  }
+}
+
 export async function loadSandboxReview(
   game: GameState,
   snapshot: (step: number) => GameState | null,
@@ -180,6 +209,7 @@ export async function loadSandboxReview(
       }
       const handError = reviewHandError(game, state);
       if (handError) throw new Error(handError);
+      checkSandboxResult(game, state, result);
     }
     boards.push(state.board);
     states.push(state);

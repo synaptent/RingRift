@@ -252,8 +252,10 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   const [showBoardControls, setShowBoardControls] = useState(false);
 
   const { recoveryChoices, requestRecoveryChoice, resolveRecoveryChoice } = useRecoveryChoice(
-    routeGameId,
+    boardSession,
     [
+      routeGameId,
+      user?.id,
       connectionStatus,
       gameState?.gameStatus,
       gameState?.currentPlayer,
@@ -727,7 +729,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   }, [pendingRingPlacement, confirmPendingRingPlacement, clearPendingRingPlacement]);
 
   // Auto-advance through no-action phases (matching sandbox behavior)
-  useAutoAdvancePhases(
+  const retryPass = useAutoAdvancePhases(
     gameState,
     validMoves,
     isMyTurn,
@@ -1389,6 +1391,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
               isMyTurn={isMyTurn}
               isConnected={isConnectionActive}
               isSendingMove={isSendingMove}
+              onRetryPass={retryPass}
               result={turnStatus}
               validMoves={Array.isArray(validMoves) ? validMoves : []}
               pendingChoice={pendingChoice}

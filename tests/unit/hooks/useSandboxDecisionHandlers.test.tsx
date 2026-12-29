@@ -101,6 +101,42 @@ describe('sandbox decision handoff', () => {
     jest.useRealTimers();
   });
 
+  it('ignores a skip placeholder in an old map and accepts exactly the marked region', () => {
+    const { requestChoice, resolver, result } = setup();
+    const engine = result.current.sandbox.sandboxEngine;
+    if (!engine) throw new Error('Expected a configured sandbox');
+    const state = engine.getGameState();
+    const origin = { x: 0, y: 0 };
+    const old = { x: 0, y: 1 };
+    state.board.territories.set('former', {
+      spaces: [origin, old],
+      controllingPlayer: 1,
+      isDisconnected: true,
+    });
+    const read = jest.spyOn(engine, 'getGameState').mockReturnValue(state);
+    const skip = { regionId: 'skip', size: 0, moveId: 'decline', representativePosition: origin };
+    const claim = {
+      regionId: 'area',
+      size: 1,
+      moveId: 'take',
+      representativePosition: cell,
+      spaces: [cell],
+    };
+    act(() => {
+      void requestChoice({ ...common, type: 'region_order', options: [skip, claim] });
+    });
+    const reply = resolver.current;
+    act(() => {
+      expect(result.current.handlers.handleDecisionClick(old)).toBe(true);
+    });
+    expect(reply).not.toHaveBeenCalled();
+    act(() => {
+      result.current.handlers.handleDecisionClick(cell);
+    });
+    expect(reply).toHaveBeenCalledWith(expect.objectContaining({ selectedOption: claim }));
+    read.mockRestore();
+  });
+
   it('also accepts a valid choice from the territory map fallback', () => {
     const { requestChoice, resolver, result } = setup();
     const engine = result.current.sandbox.sandboxEngine;

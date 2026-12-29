@@ -40,12 +40,14 @@ import {
   type MovementBoardView,
   type CaptureBoardAdapters,
 } from '../../shared/engine';
-import type { PartialMove } from './useGameActions';
+import type { PartialMove, SubmitMove } from './useGameActions';
 import {
   analyzeInvalidMove as analyzeInvalid,
   type InvalidMoveReason,
 } from './useInvalidMoveFeedback';
 import type { TerritoryRegionOption } from '../components/TerritoryRegionChoiceDialog';
+import { territoryChoicesAt } from '../utils/territoryChoiceSpaces';
+import { useOnlineRecovery } from './useOnlineRecovery';
 import { usePendingMovement } from './usePendingMovement';
 
 /**
@@ -303,7 +305,7 @@ export interface UseBackendBoardHandlersDeps {
   /** Function to set valid targets */
   setValidTargets: (targets: Position[]) => void;
   /** Function to submit a move to the backend */
-  submitMove: (move: PartialMove) => void;
+  submitMove: SubmitMove;
   /** Function to submit an authoritative move from validMoves by id */
   submitMoveById: (moveId: string) => void;
   /** Whether the current user is a player (not spectator) */
@@ -395,10 +397,11 @@ export function useBackendBoardHandlers(
     isConnectionActive,
     isMyTurn,
     triggerInvalidMove,
-    requestRecoveryChoice,
     pendingChoice,
     onRespondToChoice,
   } = deps;
+
+  const chooseRecovery = useOnlineRecovery(deps);
 
   // Ring placement count prompt state
   const [ringPlacementCountPrompt, setRingPlacementCountPrompt] =
@@ -443,16 +446,6 @@ export function useBackendBoardHandlers(
     null
   );
   const openPendingPlacement = useRef(pendingRingPlacement);
-  const isMountedRef = useRef(true);
-  const recoveryRequestIdRef = useRef(0);
-
-  useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-      recoveryRequestIdRef.current += 1;
-    };
-  }, []);
 
   // Pending movement handler for skip_placement + movement shortcut
   // When user clicks a valid landing during placement phase, we submit skip_placement
@@ -516,61 +509,31 @@ export function useBackendBoardHandlers(
     setValidTargets,
   });
 
+  const submitWithLanding = useCallback(
+    (move: PartialMove, placement: Move, from: Position, to: Position) => {
+      if (!movementOwner) return;
+      const landing = { owner: movementOwner, placement, from, to, timestamp: Date.now() };
+      // A suppressed second press must leave the first destination intact.
+      // A later refusal must forget only the shortcut that actually went out.
+      let cancelled = false;
+      submitMove(move, () => {
+        cancelled = true;
+        if (pendingMovementRef.current === landing) pendingMovementRef.current = null;
+      });
+      if (!cancelled) pendingMovementRef.current = landing;
+    },
+    [movementOwner, pendingMovementRef, submitMove]
+  );
+
   // Refs for pendingChoice and onRespondToChoice to avoid stale closure issues
   // The handleCellClick callback can capture stale values; refs always have current values
   // Use useLayoutEffect to ensure refs are updated synchronously before any user interaction
   const pendingChoiceRef = useRef(pendingChoice);
   const onRespondToChoiceRef = useRef(onRespondToChoice);
-  const liveTurnRef = useRef({
-    gameId: gameState?.id,
-    currentPlayer: gameState?.currentPlayer,
-    currentPhase: gameState?.currentPhase,
-    historyLength: gameState?.moveHistory.length ?? 0,
-    gameStatus: gameState?.gameStatus,
-    isPlayer,
-    isMyTurn,
-    isConnectionActive,
-  });
   useLayoutEffect(() => {
     pendingChoiceRef.current = pendingChoice;
     onRespondToChoiceRef.current = onRespondToChoice;
   }, [pendingChoice, onRespondToChoice]);
-
-  useLayoutEffect(() => {
-    const prev = liveTurnRef.current;
-    const next = {
-      gameId: gameState?.id,
-      currentPlayer: gameState?.currentPlayer,
-      currentPhase: gameState?.currentPhase,
-      historyLength: gameState?.moveHistory.length ?? 0,
-      gameStatus: gameState?.gameStatus,
-      isPlayer,
-      isMyTurn,
-      isConnectionActive,
-    };
-    if (
-      prev.gameId !== next.gameId ||
-      prev.currentPlayer !== next.currentPlayer ||
-      prev.currentPhase !== next.currentPhase ||
-      prev.historyLength !== next.historyLength ||
-      prev.gameStatus !== next.gameStatus ||
-      prev.isPlayer !== next.isPlayer ||
-      prev.isMyTurn !== next.isMyTurn ||
-      prev.isConnectionActive !== next.isConnectionActive
-    ) {
-      recoveryRequestIdRef.current += 1;
-    }
-    liveTurnRef.current = next;
-  }, [
-    gameState?.id,
-    gameState?.currentPlayer,
-    gameState?.currentPhase,
-    gameState?.moveHistory.length,
-    gameState?.gameStatus,
-    isPlayer,
-    isMyTurn,
-    isConnectionActive,
-  ]);
 
   // A reload or another tab can return directly to placement on a later
   // turn. Never apply a preview built from a different set of choices.
@@ -768,103 +731,19 @@ export function useBackendBoardHandlers(
       if (currentPendingChoice && currentRespondToChoice) {
         // Handle region_order choice (territory region selection)
         if (currentPendingChoice.type === 'region_order') {
-          const options = (currentPendingChoice.options ?? []) as TerritoryRegionOption[];
-          if (options.length === 0) {
-            // No options - let other handlers try
-          } else {
-            // Find which options contain the clicked position using spaces
-            const optionsWithSpaces = options.filter(
-              (opt): opt is TerritoryRegionOption & { spaces: Position[] } =>
-                opt.spaces != null && opt.spaces.length > 0
-            );
-            if (optionsWithSpaces.length > 0) {
-              const matchingBySpaces = optionsWithSpaces.filter((opt) =>
-                opt.spaces.some((space) => positionsEqual(space, pos))
-              );
-
-              if (matchingBySpaces.length === 1) {
-                // Single match - respond directly
-                currentRespondToChoice(currentPendingChoice, matchingBySpaces[0]);
-                return;
-              } else if (matchingBySpaces.length > 1) {
-                // Multiple regions overlap - show disambiguation dialog
-                setTerritoryRegionPrompt({
-                  choice: currentPendingChoice,
-                  options: matchingBySpaces,
-                  clickedPosition: pos,
-                });
-                return;
-              }
-            }
-
-            // 2nd tier fallback: Look up from territories map (may have stale regionIds)
-            // This mirrors the sandbox's more robust territory matching pattern
-            const territories = board.territories;
-            if (territories && territories.size > 0) {
-              // Identify which territory region(s) contain the clicked cell
-              const clickedRegionIds: string[] = [];
-              territories.forEach((territory, regionId) => {
-                const spaces = territory.spaces ?? [];
-                if (spaces.some((space) => positionsEqual(space, pos))) {
-                  clickedRegionIds.push(regionId);
-                }
-              });
-
-              // Find all options whose regions contain the clicked cell
-              const matchingByRegion = options.filter((opt) =>
-                clickedRegionIds.includes(opt.regionId)
-              );
-
-              if (matchingByRegion.length === 1) {
-                currentRespondToChoice(currentPendingChoice, matchingByRegion[0]);
-                return;
-              } else if (matchingByRegion.length > 1) {
-                // Multiple regions overlap at this cell - show disambiguation dialog
-                setTerritoryRegionPrompt({
-                  choice: currentPendingChoice,
-                  options: matchingByRegion,
-                  clickedPosition: pos,
-                });
-                return;
-              }
-
-              // 3rd tier: Representative position heuristic from territories
-              let matchedOption: TerritoryRegionOption | undefined;
-              territories.forEach((territory, regionId) => {
-                if (matchedOption) return;
-                const spaces = territory.spaces ?? [];
-                const containsClick = spaces.some((space) => positionsEqual(space, pos));
-                if (!containsClick) return;
-
-                const hasRepresentative = spaces.some((space) =>
-                  options.some((opt) => positionsEqual(opt.representativePosition, space))
-                );
-                if (hasRepresentative) {
-                  matchedOption = options.find((opt) =>
-                    spaces.some((space) => positionsEqual(space, opt.representativePosition))
-                  );
-                } else {
-                  matchedOption = options.find((opt) => opt.regionId === regionId);
-                }
-              });
-
-              if (matchedOption) {
-                currentRespondToChoice(currentPendingChoice, matchedOption);
-                return;
-              }
-            }
-
-            // Final fallback: check direct representative position match
-            const matchingByRepresentative = options.find((opt) =>
-              positionsEqual(opt.representativePosition, pos)
-            );
-            if (matchingByRepresentative) {
-              currentRespondToChoice(currentPendingChoice, matchingByRepresentative);
-              return;
-            }
-
-            // Click was not on any region - don't block other handlers
+          const matches = territoryChoicesAt(currentPendingChoice, pos, board.territories);
+          if (matches.length === 1) {
+            currentRespondToChoice(currentPendingChoice, matches[0]);
+          } else if (matches.length > 1) {
+            setTerritoryRegionPrompt({
+              choice: currentPendingChoice,
+              options: matches,
+              clickedPosition: pos,
+            });
           }
+          // Only an offered region answers this prompt. A miss must not
+          // submit a regular move while the server awaits the choice.
+          return;
         }
 
         // Handle ring_elimination choice
@@ -935,19 +814,12 @@ export function useBackendBoardHandlers(
             const isValidLanding = landings.some((landing) => positionsEqual(landing, pos));
 
             if (placementSkipMove && isValidLanding && movementOwner) {
-              // Store the pending movement and submit the appropriate skip move
-              pendingMovementRef.current = {
-                owner: movementOwner,
-                placement: placementSkipMove,
-                from: selected,
-                to: pos,
-                timestamp: Date.now(),
-              };
-
-              submitMove({
-                type: placementSkipMove.type,
-                to: { x: 0, y: 0 }, // skip moves don't use 'to' meaningfully
-              } as PartialMove);
+              submitWithLanding(
+                { type: placementSkipMove.type, to: { x: 0, y: 0 } } as PartialMove,
+                placementSkipMove,
+                selected,
+                pos
+              );
 
               // Keep selection for the movement phase
               return;
@@ -993,21 +865,18 @@ export function useBackendBoardHandlers(
             const isValidLanding = validLandings.some((landing) => positionsEqual(landing, pos));
 
             if (isValidLanding && movementOwner) {
-              // Submit placement, store pending movement for after phase transition
-              pendingMovementRef.current = {
-                owner: movementOwner,
-                placement: pendingPlaceMove,
-                from: pendingRingPlacement.position,
-                to: pos,
-                timestamp: Date.now(),
-              };
               openPendingPlacement.current = null;
-              submitMove({
-                type: 'place_ring',
-                to: pendingPlaceMove.to,
-                placementCount: pendingRingPlacement.currentCount,
-                placedOnStack: pendingPlaceMove.placedOnStack,
-              } as PartialMove);
+              submitWithLanding(
+                {
+                  type: 'place_ring',
+                  to: pendingPlaceMove.to,
+                  placementCount: pendingRingPlacement.currentCount,
+                  placedOnStack: pendingPlaceMove.placedOnStack,
+                } as PartialMove,
+                pendingPlaceMove,
+                pendingRingPlacement.position,
+                pos
+              );
               setPendingRingPlacement(null);
               setSelected(undefined);
               setValidTargets([]);
@@ -1387,41 +1256,7 @@ export function useBackendBoardHandlers(
         );
 
         if (recoveryMoves.length > 0) {
-          const submit = (move: Move | null) => {
-            if (!move) return;
-            submitMove(move);
-            setSelected(undefined);
-            setValidTargets([]);
-          };
-          if (recoveryMoves.length === 1) {
-            submit(recoveryMoves[0]);
-          } else if (requestRecoveryChoice) {
-            const reqId = ++recoveryRequestIdRef.current;
-            const snap = { ...liveTurnRef.current };
-            void Promise.resolve(requestRecoveryChoice(recoveryMoves))
-              .then((move) => {
-                if (!isMountedRef.current || recoveryRequestIdRef.current !== reqId) {
-                  return;
-                }
-                const cur = liveTurnRef.current;
-                if (
-                  !cur.isPlayer ||
-                  !cur.isMyTurn ||
-                  !cur.isConnectionActive ||
-                  cur.gameStatus !== 'active' ||
-                  cur.gameId !== snap.gameId ||
-                  cur.currentPlayer !== snap.currentPlayer ||
-                  cur.currentPhase !== snap.currentPhase ||
-                  cur.historyLength !== snap.historyLength
-                ) {
-                  return;
-                }
-                submit(move);
-              })
-              .catch(() => {
-                // Swallow rejected recovery modal promises to avoid unhandled rejections
-              });
-          }
+          chooseRecovery(recoveryMoves);
           return;
         }
       }
@@ -1477,8 +1312,9 @@ export function useBackendBoardHandlers(
       isConnectionActive,
       isMyTurn,
       triggerInvalidMove,
-      requestRecoveryChoice,
+      chooseRecovery,
       movementOwner,
+      submitWithLanding,
       pendingChoice,
       onRespondToChoice,
       pendingRingPlacement,
