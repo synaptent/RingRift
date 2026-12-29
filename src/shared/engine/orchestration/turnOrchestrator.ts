@@ -10,6 +10,7 @@
 
 import type { GameState, GamePhase, Move, Territory, Position, MoveType } from '../../types/game';
 import { positionToString } from '../../types/game';
+import { storedKey } from '../positionKeys';
 import { buildGameEndExplanationForVictory } from '../victoryExplanation';
 import { playsOnAfterDeparture } from '../departures';
 import { recordedDeparture, applyRecordedDeparture } from '../recordedDeparture';
@@ -3215,7 +3216,9 @@ export function getValidMoves(state: GameState): Move[] {
             player,
             to: pos,
             placementCount,
-            placedOnStack: state.board.stacks.has(positionToString(pos)),
+            placedOnStack: state.board.stacks.has(
+              storedKey(state.board.stacks, pos, state.board.type)
+            ),
             timestamp: new Date(),
             thinkTime: 0,
             moveNumber,
