@@ -42,6 +42,7 @@ interface BoardRoom {
   pendingWinner?: number | undefined;
   ended: boolean;
   resultReceived: boolean;
+  finalBoardReceived: boolean;
 }
 
 function isRosterSeat(seat: number, seatCount: number): boolean {
@@ -198,7 +199,7 @@ export class SocketGameConnection implements GameConnection {
     return (
       this.status === 'connected' &&
       this.boardRoom?.ended === true &&
-      !this.boardRoom.resultReceived
+      (!this.boardRoom.resultReceived || !this.boardRoom.finalBoardReceived)
     );
   }
 
@@ -255,7 +256,7 @@ export class SocketGameConnection implements GameConnection {
       );
     }
     if (this.viewerId !== null && !this.keepViewer(viewerId)) return;
-    // A new join also requests a finished room's missing result.
+    // A new join can fill in either half of a finished room's ending.
     if (
       this._gameId === targetGameId &&
       this.socket &&
@@ -379,6 +380,7 @@ export class SocketGameConnection implements GameConnection {
         startedSeats: waiting ? undefined : gameState.players.length,
         ended,
         resultReceived: this.boardRoom?.resultReceived ?? false,
+        finalBoardReceived: ended,
       };
       this.handlers.onGameState(payload);
       this.setStatus('connected');
@@ -395,6 +397,8 @@ export class SocketGameConnection implements GameConnection {
         pendingWinner: payload.data.gameResult.winner,
         ended: true,
         resultReceived: true,
+        // A repeated result can omit a board we already received.
+        finalBoardReceived: !!payload.data.gameState || !!this.boardRoom?.finalBoardReceived,
       };
       if (needsSnapshot) {
         cancelWait();
