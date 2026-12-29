@@ -140,12 +140,22 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     gameId,
     gameState,
     validMoves,
-    victoryState,
+    victoryState: announcedResult,
     decisionAutoResolved,
     aiFallback,
     decisionPhaseTimeoutWarning,
     evaluationHistory,
   } = useGameState();
+  // TurnEngineAdapter reports a stalemate tiebreak as a draw with a winner.
+  // GameConnection verifies the seat against the same final board. Show
+  // the stalemate here but keep the original reason for recording checks.
+  const victoryState = useMemo<GameResult | null>(
+    () =>
+      announcedResult?.reason === 'draw' && announcedResult.winner !== undefined
+        ? { ...announcedResult, reason: 'game_completed' }
+        : announcedResult,
+    [announcedResult]
+  );
   const { submitMove, submitMoveById } = useGameActions();
   const { messages: backendChatMessages, sendMessage: sendChatMessage } = useChatMessages();
 
@@ -194,7 +204,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   } = boardSelection;
 
   // ================== Extracted Hook: Telemetry ==================
-  const telemetry = useBackendTelemetry(gameState, victoryState, routeGameId);
+  const telemetry = useBackendTelemetry(gameState, announcedResult, routeGameId);
 
   // ================== Extracted Hook: Game Status ==================
   const gameStatus = useBackendGameStatus({
@@ -202,7 +212,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     gameId,
     viewerId: user?.id,
     gameState,
-    victoryState,
+    victoryState: announcedResult,
     routeGameId,
     weirdStateType: telemetry.weirdStateType,
     weirdStateFirstSeenAt: telemetry.weirdStateFirstSeenAt,
@@ -1180,7 +1190,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
 
       <VictoryModal
         isOpen={!!victoryState && !playback.ending && !isVictoryModalDismissed}
-        gameResult={victoryState}
+        gameResult={announcedResult}
         viewModel={victoryViewModel}
         gameEndExplanation={gameEndExplanation}
         key={routeGameId}
@@ -1200,7 +1210,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
                     winner: victoryState.winner,
                   },
                   signal,
-                  victoryState.reason
+                  announcedResult?.reason
                 )
             : undefined
         }
