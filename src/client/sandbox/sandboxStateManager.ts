@@ -340,3 +340,17 @@ export function reopenFinishedGame(state: GameState): GameState {
     chainCapturePosition: undefined,
   };
 }
+
+/**
+ * After verifying the original history, start a fresh placement at this seat's
+ * own count. A timeout can leave the previous mover's count in the result.
+ * A turn resumed mid-move keeps its credits (RR-CANON-R063).
+ */
+export function startReopenedTurn(state: GameState): GameState {
+  const { currentPlayer, currentPhase, rulesOptions, turnPoints } = state;
+  if (currentPhase !== 'ring_placement' || rulesOptions?.scoring !== 'multiplier' || !turnPoints)
+    return state;
+  const player = state.players.find((p) => p.playerNumber === currentPlayer);
+  if (!player || player.eliminatedRings === turnPoints.ringsAtTurnStart) return state;
+  return { ...state, turnPoints: { ...turnPoints, ringsAtTurnStart: player.eliminatedRings } };
+}

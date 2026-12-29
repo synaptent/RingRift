@@ -110,14 +110,16 @@ import {
 // Phase 1 decomposition: History and State managers
 import {
   type HistoryManagerHooks,
+  type HistoryLoadMode,
   cloneGameState,
   appendHistoryEntry as appendHistoryEntryFromManager,
   recordHistorySnapshotsOnly as recordHistorySnapshotsOnlyFromManager,
   getStateAtMoveIndex as getStateAtMoveIndexFromManager,
   rebuildSnapshotsFromMoveHistory as rebuildSnapshotsFromMoveHistoryFromManager,
   restoreOpening,
+  matchesSavedPosition,
 } from './sandboxHistoryManager';
-import { getSerializedState, reopenFinishedGame } from './sandboxStateManager';
+import { getSerializedState, reopenFinishedGame, startReopenedTurn } from './sandboxStateManager';
 import { humanSeat, type RecordedPlayback } from './recordedPlayback';
 // Shared action-availability predicates (canonical implementations)
 import {
@@ -1162,19 +1164,19 @@ export class ClientSandboxEngine {
     );
   }
 
-  /**
-   * Rebuild state snapshots from a game's move history.
-   *
-   * When loading a fixture/saved state that has move history, this method
-   * reconstructs the intermediate game states by replaying all moves from
-   * a fresh initial state. This enables history playback for loaded games.
-   *
-   * @param finalState - The final game state (after all moves)
-   * @param opening - The position before the first move, if it was saved
-   */
-  private rebuildSnapshotsFromMoveHistory(finalState: GameState, opening?: GameState): void {
-    // Delegate to the extracted history manager
-    rebuildSnapshotsFromMoveHistoryFromManager(this.getHistoryManagerHooks(), finalState, opening);
+  /** Replay from the saved opening or from an ordinary empty board. */
+  private rebuildSnapshotsFromMoveHistory(
+    finalState: GameState,
+    opening?: GameState,
+    mode: HistoryLoadMode = 'review'
+  ) {
+    return rebuildSnapshotsFromMoveHistoryFromManager(
+      this.getHistoryManagerHooks(),
+      finalState,
+      opening,
+      null,
+      mode
+    );
   }
 
   /**
@@ -1183,26 +1185,16 @@ export class ClientSandboxEngine {
    */
   private rebuildVerifiedHistory(
     saved: GameState,
-    reopened: boolean,
+    mode: HistoryLoadMode,
     opening?: GameState
   ): boolean {
     this._initialStateSnapshot = null;
     this._stateSnapshots = [];
-    this.rebuildSnapshotsFromMoveHistory(saved, opening);
+    const practice = this.rebuildSnapshotsFromMoveHistory(saved, opening, mode);
     const rebuilt = this._stateSnapshots[saved.moveHistory.length - 1];
-    if (!rebuilt) return false;
-    // A host timeout may end a game without a final board action. And a finished game
-    // that was saved is opened again as a live one. The pieces must agree either way.
-    const hostDecides =
-      reopened || (rebuilt.gameStatus === 'active') !== (saved.gameStatus === 'active');
-    const { gameStatus, currentPhase, currentPlayer, winner } = saved;
-    const end = hostDecides
-      ? { ...rebuilt, gameStatus, currentPhase, currentPlayer, winner }
-      : rebuilt;
-    return (
-      end.totalRingsEliminated === saved.totalRingsEliminated &&
-      hashGameState(end) === hashGameState(saved)
-    );
+    if (!rebuilt || !matchesSavedPosition(rebuilt, saved, mode === 'reopen')) return false;
+    this._reopened = practice;
+    return true;
   }
 
   /**
@@ -1288,9 +1280,8 @@ export class ClientSandboxEngine {
     // 5. Reset LPS tracking state using shared helper
     this._lpsState = createLpsTrackingState();
 
-    // 5b. Rebuild state snapshots from move history for playback support.
-    // When loading a fixture with move history, we reconstruct snapshots by
-    // replaying all moves from the initial state.
+    // 5b. Rebuild playback snapshots from the recorded moves.
+    this._reopened = null;
     this._stateSnapshots = playback?.snapshots ?? [];
     this._initialStateSnapshot = playback?.initial ?? null;
     this._unverifiedOpening = false;
@@ -1298,9 +1289,14 @@ export class ClientSandboxEngine {
       // A scenario may start with pieces already in play. Without the saved opening its
       // history cannot be rebuilt, and the actual save stays authoritative.
       const start = opening && restoreOpening(opening, gameState);
+      const mode = reopened
+        ? 'reopen'
+        : reopen && gameState.gameStatus === 'active'
+          ? 'practice'
+          : 'review';
       if (
-        !(start && this.rebuildVerifiedHistory(gameState, reopened, start)) &&
-        !this.rebuildVerifiedHistory(gameState, reopened)
+        !(start && this.rebuildVerifiedHistory(gameState, mode, start)) &&
+        !this.rebuildVerifiedHistory(gameState, mode)
       ) {
         this._unverifiedOpening = true;
         this._initialStateSnapshot = null;
@@ -1320,6 +1316,8 @@ export class ClientSandboxEngine {
         };
       }
     }
+
+    if (reopened) gameState = startReopenedTurn(gameState);
 
     // 5c. Reset internal per-turn state flags
     // RR-FIX-2026-01-11: Sync _mustMoveFromStackKey from loaded state instead of
@@ -1352,7 +1350,6 @@ export class ClientSandboxEngine {
     // 8a. A finished game can be opened as a live one. Undo must come back to the live
     // position, not to the replay's own ending, and its turn counts in the rounds below.
     const lastSnapshot = this._stateSnapshots[this._stateSnapshots.length - 1];
-    this._reopened = null;
     if (!playback && lastSnapshot && lastSnapshot.gameStatus !== gameState.gameStatus) {
       this._reopened = cloneGameState(gameState);
       this._stateSnapshots = [...this._stateSnapshots.slice(0, -1), this._reopened];
