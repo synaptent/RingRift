@@ -42,6 +42,92 @@ def assert_clean(source):
         assert (source.parent / ("imported.db" + suffix)).read_bytes() == b"keep"
 
 
+def write_opening(source):
+    from app.training.initial_state import create_initial_state
+
+    initial = create_initial_state()
+    initial.current_player = 2
+    source.write_text(
+        json.dumps(
+            {
+                "id": "test",
+                "boardType": "square8",
+                "state": initial.model_dump(mode="json", by_alias=True),
+            }
+        )
+    )
+    return parity.StateSummary(0, 2, "ring_placement", "active", parity._compute_state_hash(initial), is_anm=False)
+
+
+@pytest.mark.parametrize("reply", ["match", "wrong", "missing", "extra"])
+def test_strict_opening_trace_uses_saved_board(scenario, monkeypatch, capsys, reply):
+    opening = write_opening(scenario)
+    if reply == "wrong":
+        opening.state_hash = "different"
+    states = {1: opening} if reply == "missing" else {0: opening}
+    if reply == "extra":
+        states[1] = opening
+    monkeypatch.setattr(parity, "run_ts_replay", lambda *a, **k: (len(states) - 1, states, {}))
+    # A diagnostic trace prints disagreements. Only a missing or impossible
+    # sequence prevents the trace itself from running.
+    completed = reply in {"match", "wrong"}
+    assert run(monkeypatch, scenario, "--trace-game", "test") == (0 if completed else 1)
+    output = capsys.readouterr()
+    if completed:
+        assert "k=0 " in output.out and "py_player=2 " in output.out and "k=1 " not in output.out
+        assert ("dims=state_hash" in output.out) == (reply == "wrong")
+    else:
+        assert "[trace]" in output.err
+    assert_clean(scenario)
+
+
+@pytest.mark.parametrize("damage", ["missing", "invalid", "missing move", "extra move"])
+def test_trace_rejects_bad_opening_or_move_count_before_ts(scenario, monkeypatch, capsys, damage):
+    if damage != "missing":
+        write_opening(scenario)
+    original = parity._write_json_game
+
+    def damaged(conn, data, path):
+        game = original(conn, data, path)
+        if damage == "invalid":
+            conn.execute("UPDATE game_initial_state SET initial_state_json = '{}'")
+        elif damage == "missing move":
+            conn.execute("UPDATE games SET total_moves = 1")
+        elif damage == "extra move":
+            conn.execute(
+                "INSERT INTO game_moves (game_id, move_number, turn_number, player, phase, move_type, move_json) "
+                "VALUES ('test', 0, 1, 1, 'ring_placement', 'place_ring', '{}')"
+            )
+        conn.commit()
+        return game
+
+    monkeypatch.setattr(parity, "_write_json_game", damaged)
+    monkeypatch.setattr(parity, "run_ts_replay", lambda *a, **k: pytest.fail("unverified opening"))
+    assert run(monkeypatch, scenario, "--trace-game", "test") == 1
+    assert "[trace]" in capsys.readouterr().err
+    assert_clean(scenario)
+
+
+def test_legacy_trace_can_still_generate_a_missing_opening(scenario, monkeypatch, capsys):
+    initial = parity.StateSummary(0, 1, "ring_placement", "active", "legacy")
+    monkeypatch.setattr(parity, "run_ts_replay", lambda *a, **k: (0, {0: initial}, {}))
+    assert run(monkeypatch, scenario, "--mode", "legacy", "--trace-game", "test") == 0
+    output = capsys.readouterr().out
+    assert "k=0 " in output and "structure=opening_only" not in output
+    assert_clean(scenario)
+
+
+def test_trace_does_not_qualify_an_opening_for_the_strict_gate(scenario, monkeypatch):
+    write_opening(scenario)
+    summary = scenario.with_name("report.json")
+    monkeypatch.setattr(parity, "run_ts_replay", lambda *a, **k: pytest.fail("no actions to check"))
+    assert run(monkeypatch, scenario, "--compact", "--summary-json", summary) == 1
+    report = json.loads(summary.read_text())
+    assert not report["passed_canonical_parity_gate"]
+    assert report["games_with_structural_issues"] == 1
+    assert_clean(scenario)
+
+
 @pytest.mark.parametrize("outcome", ["success", "failed", "missing", "exception"])
 def test_trace_cleans_only_its_import(scenario, monkeypatch, outcome):
     paths = []

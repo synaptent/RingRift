@@ -1398,8 +1398,22 @@ def trace_game(
         print(f"[trace] game {game_id} not found in {db_path}", file=sys.stderr)
         return False
 
-    structure, structure_reason = classify_game_structure(db, game_id)
-    total_moves_py = int(meta.get("total_moves", 0))
+    # Only a diagnostic trace may stop at the opening. Move index 0 is the
+    # first action. Index -1 validates the stored board without inventing one.
+    opening_only = enforce_canonical_history and meta.get("total_moves") == 0
+    try:
+        total_moves_py = int(meta.get("total_moves", 0))
+        if opening_only:
+            if db._get_game_move_count(game_id):
+                raise ValueError("move rows contradict the empty recording")
+            py_initial = summarize_python_state(db, game_id, -1)
+            structure, structure_reason = "opening_only", None
+        else:
+            structure, structure_reason = classify_game_structure(db, game_id)
+            py_initial = summarize_python_initial_state(db, game_id)
+    except (ValueError, TypeError, RuntimeError, sqlite3.Error) as exc:
+        print(f"[trace] Python opening failed for db={db_path} game={game_id}: {exc}", file=sys.stderr)
+        return False
 
     try:
         total_moves_ts, ts_summaries, _ = run_ts_replay(
@@ -1410,6 +1424,9 @@ def trace_game(
         return False
     if not ts_summaries:
         print(f"[trace] TS replay returned no states for db={db_path} game={game_id}", file=sys.stderr)
+        return False
+    if opening_only and (total_moves_ts != 0 or set(ts_summaries) != {0}):
+        print(f"[trace] Expected only the TS opening for db={db_path} game={game_id}", file=sys.stderr)
         return False
 
     print(
@@ -1423,7 +1440,6 @@ def trace_game(
     )
 
     # Initial state (TS k=0 vs Python initial_state)
-    py_initial = summarize_python_initial_state(db, game_id)
     ts_initial = ts_summaries.get(0)
     init_dims: list[str] = []
     if ts_initial is None:
@@ -1458,6 +1474,9 @@ def trace_game(
         f"ts_hash={(ts_initial.state_hash if ts_initial is not None else 'None')} "
         f"dims={','.join(init_dims)}"
     )
+
+    if opening_only:
+        return True
 
     # Per-move states: TS k ↔ Python get_state_at_move(k-1)
     move_records = db.get_move_records(game_id)
