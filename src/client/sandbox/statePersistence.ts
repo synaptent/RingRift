@@ -130,8 +130,17 @@ export function buildScenario(gameState: GameState, metadata: SavedGameMetadata)
   const serializedState = getSerializedState(gameState);
   const id = generateScenarioId();
 
-  const turnNumber = (gameState.moveHistory?.length ?? 0) + 1;
-  const defaultDescription = `Saved at turn ${turnNumber}, ${gameState.currentPhase} phase`;
+  // Match the history scrubber. One turn can record several moves, including automatic steps.
+  const index = gameState.moveHistory?.length ?? 0;
+  const { currentPlayer, currentPhase, gameStatus } = gameState;
+  const over =
+    currentPhase === 'game_over' ||
+    gameStatus === 'completed' ||
+    gameStatus === 'finished' ||
+    gameStatus === 'abandoned';
+  const phase = currentPhase.charAt(0).toUpperCase() + currentPhase.slice(1).replace(/_/g, ' ');
+  const position = over ? 'Game over' : `Player ${currentPlayer} · ${phase}`;
+  const defaultDescription = `Move ${index} · ${position}`;
 
   // Both local saves and downloads should respect the setup chosen on reload.
   const keepSeats =

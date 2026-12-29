@@ -90,6 +90,7 @@ it('recovers a mid-turn position in place when browser storage becomes available
   warn.mockRestore();
   expect(screen.queryByText(/no saved scenarios yet/i)).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Retry device saves' }));
+  expect(screen.getByText('Move 1 · Player 1 · Movement')).toBeVisible();
   await choose();
   expect(engine()).not.toBe(original);
   expect(engine().getGameState().currentPhase).toBe('movement');
