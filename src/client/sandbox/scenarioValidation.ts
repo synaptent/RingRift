@@ -38,7 +38,7 @@ export function scenarioPositionError(
     return 'Player numbers do not match the scenario.';
   // Scoring indexes totals by seat. A missing total becomes NaN and an
   // extra total can award victory to a player who does not exist.
-  const { turnPoints } = parsed.data;
+  const { turnPoints, rulesOptions } = parsed.data;
   if (turnPoints && turnPoints.points.length !== playerCount)
     return 'Saved points must include one total per player.';
   const keys = new Set<string>();
@@ -71,6 +71,15 @@ export function scenarioPositionError(
   // chain origin can still be inferred from the previous landing.
   if (parsed.data.gameStatus === 'active') {
     const { currentPhase, mustMoveFromStackKey, chainCapturePosition } = parsed.data;
+    // At placement the turn has earned nothing yet. Later payments can
+    // increase the count. A terminal position may name a different winner.
+    if (rulesOptions?.scoring === 'multiplier' && turnPoints) {
+      const start = turnPoints.ringsAtTurnStart;
+      const now = players[currentPlayer - 1].eliminatedRings;
+      if (start > now || (currentPhase === 'ring_placement' && start !== now)) {
+        return "The saved elimination count does not match the current player's turn.";
+      }
+    }
     let origin: string | undefined;
     if (currentPhase === 'movement') origin = mustMoveFromStackKey;
     if (currentPhase === 'chain_capture' && chainCapturePosition) {
