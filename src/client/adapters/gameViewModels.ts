@@ -36,6 +36,7 @@ import type {
 } from '../../shared/types/game';
 import { territoryChoiceSpaces } from '../utils/territoryChoiceSpaces';
 import { BOARD_CONFIGS, positionToString } from '../../shared/types/game';
+import { describeRecordedDecision } from './decisionHistory';
 import {
   computeRingEliminationVictoryThreshold,
   computeTerritoryVictoryMinimum,
@@ -1414,8 +1415,6 @@ function mapMoveTypeToChoiceType(actionType: Move['type']): PlayerChoiceType | u
     case 'process_territory_region':
     case 'skip_territory_processing':
       return 'region_order';
-    case 'eliminate_rings_from_stack':
-      return 'ring_elimination';
     default:
       return undefined;
   }
@@ -1445,6 +1444,9 @@ function describeHistoryEntry(
     return `${moveLabel} — Move details unavailable`;
 
   const playerLabel = `P${action.player}`;
+
+  const decision = describeRecordedDecision(action, notationOptions);
+  if (decision) return `${moveLabel} — ${playerLabel} ${decision}`;
 
   switch (action.type) {
     case 'swap_sides': {
@@ -1481,8 +1483,7 @@ function describeHistoryEntry(
       }
       return `${moveLabel} — ${decisionTag}Line processing by ${playerLabel}`;
     }
-    case 'process_territory_region':
-    case 'eliminate_rings_from_stack': {
+    case 'process_territory_region': {
       const decisionTag = getDecisionTagForMove(action) ?? '';
       const regionCount =
         action.claimedTerritory?.length ?? action.disconnectedRegions?.length ?? 0;
