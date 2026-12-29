@@ -1,13 +1,14 @@
 import { useCallback, useRef } from 'react';
 import { positionsEqual, type Position } from '../../shared/types/game';
-import type { PartialMove } from './useGameActions';
+import type { SubmitMove } from './useGameActions';
 
 /** A browser double click fires click, click, dblclick before the server may reply. */
-export function usePlacementGesture(submitMove: (move: PartialMove) => void) {
+export function usePlacementGesture(submitMove: SubmitMove) {
   const placementActions = useRef(0);
   const consumed = useRef<Position | null>(null);
   const submit = useCallback(
-    (move: PartialMove) => {
+    (...args: Parameters<SubmitMove>) => {
+      const [move] = args;
       // Choosing a landing for an existing stack also consumes the placement
       // phase. A repeat must not send another skip or place rings at that landing.
       if (
@@ -17,7 +18,7 @@ export function usePlacementGesture(submitMove: (move: PartialMove) => void) {
       ) {
         placementActions.current++;
       }
-      submitMove(move);
+      submitMove(...args);
     },
     [submitMove]
   );

@@ -46,6 +46,7 @@ export interface BackendTurnGuideProps {
   isConnected: boolean;
   /** The player's move has left, and the server has yet to answer. */
   isSendingMove: boolean;
+  onRetryPass?: (() => void) | null;
   /** Set once the game has ended. */
   result: { title: string; text: string; onShow: (() => void) | undefined } | null;
   validMoves: readonly Move[];
@@ -119,6 +120,7 @@ export function BackendTurnGuide({
   isMyTurn,
   isConnected,
   isSendingMove,
+  onRetryPass,
   result,
   validMoves,
   pendingChoice,
@@ -146,6 +148,7 @@ export function BackendTurnGuide({
   const revision = useChoiceRevision(choice);
   const canAct = isPlaying && isConnected && !result && (isMyTurn || !!choice);
 
+  const retryPass = canAct && !choice && onRetryPass;
   const only = validMoves.length === 1 ? validMoves[0] : undefined;
   const passTitle =
     canAct &&
@@ -166,6 +169,13 @@ export function BackendTurnGuide({
       return {
         title: isPlaying ? 'Moves are paused' : 'The picture is paused',
         text: 'The game carries on when the connection is back.',
+        topic: null,
+      };
+    }
+    if (retryPass) {
+      return {
+        title: passTitle ?? 'Pass',
+        text: 'The pass was not confirmed. Try again to continue.',
         topic: null,
       };
     }
@@ -239,6 +249,8 @@ export function BackendTurnGuide({
         actions={
           result?.onShow ? (
             <Button onClick={result.onShow}>See the result</Button>
+          ) : retryPass ? (
+            <Button onClick={retryPass}>Retry pass</Button>
           ) : canAct && placement ? (
             <Button variant="outline" onClick={onCancelPlacement}>
               Take it back

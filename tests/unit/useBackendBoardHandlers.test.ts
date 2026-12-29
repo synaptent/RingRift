@@ -224,7 +224,10 @@ describe('useBackendBoardHandlers', () => {
         if (placing) act(() => view.result.current.handleCellClick(from, board));
         act(() => view.result.current.handleCellClick(to, board));
         expect(deps.submitMove).toHaveBeenCalledTimes(1);
-        expect(deps.submitMove).toHaveBeenCalledWith(expect.objectContaining({ type: requested }));
+        expect(deps.submitMove).toHaveBeenCalledWith(
+          expect.objectContaining({ type: requested }),
+          expect.any(Function)
+        );
 
         // Another tab may have won the race. The same landing can still be legal.
         const recorded =
@@ -275,7 +278,10 @@ describe('useBackendBoardHandlers', () => {
           const view = renderHook(useBackendBoardHandlers, { initialProps: deps });
           if (!skip) act(() => view.result.current.handleCellClick(from, board));
           act(() => view.result.current.handleCellClick(to, board));
-          expect(deps.submitMove).toHaveBeenCalledWith(expect.objectContaining({ type }));
+          expect(deps.submitMove).toHaveBeenCalledWith(
+            expect.objectContaining({ type }),
+            expect.any(Function)
+          );
           const landing = createMove('move_stack', 1, to, from);
           view.rerender({
             ...deps,
@@ -539,6 +545,89 @@ describe('useBackendBoardHandlers', () => {
       const click = (where = cell) => act(() => view.result.current.handleCellClick(where, board));
       return { ...view, click, respond, deps, choice, options };
     }
+
+    it.each(['square8', 'hex8'] as const)(
+      'never interprets an unrelated cell as skip on %s',
+      (boardType) => {
+        const origin = boardType === 'square8' ? { x: 0, y: 0 } : { x: 0, y: 0, z: 0 };
+        const target = boardType === 'square8' ? cell : { x: 2, y: 0, z: -2 };
+        const board = createBoardState();
+        board.type = boardType;
+        const gameState = createGameState({
+          currentPhase: 'territory_processing',
+          board,
+          boardType,
+        });
+        const skip = {
+          regionId: 'skip',
+          size: 0,
+          moveId: 'decline',
+          representativePosition: { x: 0, y: 0 },
+        };
+        const claim = {
+          regionId: 'area',
+          size: 1,
+          moveId: 'take',
+          representativePosition: target,
+          spaces: [target],
+        };
+        const choice = {
+          id: 'choose',
+          gameId: gameState.id,
+          playerNumber: 1,
+          type: 'region_order' as const,
+          prompt: 'Claim?',
+          options: [skip, claim],
+        };
+        const respond = jest.fn();
+        const deps = createDeps({
+          gameState,
+          pendingChoice: choice,
+          onRespondToChoice: respond,
+          validMoves: [createMove('eliminate_rings_from_stack', 1, origin)],
+        });
+        const { result } = renderHook(() => useBackendBoardHandlers(deps));
+        act(() => result.current.handleCellClick(origin, board));
+        expect(respond).not.toHaveBeenCalled();
+        expect(deps.submitMoveById).not.toHaveBeenCalled();
+        expect(deps.submitMove).not.toHaveBeenCalled();
+        act(() => result.current.handleCellClick(target, board));
+        expect(respond.mock.calls).toEqual([[choice, claim]]);
+      }
+    );
+
+    it('still claims the origin when it belongs to a real area sharing the skip placeholder', () => {
+      const h = setupDialog();
+      const origin = { x: 0, y: 0 };
+      const claim = { ...h.options[2], representativePosition: origin, spaces: [origin] };
+      const skip = { ...claim, regionId: 'skip', moveId: 'decline', size: 0, spaces: [] };
+      const choice = { ...h.choice, options: [skip, claim] };
+      h.rerender({ ...h.deps, pendingChoice: choice });
+      h.click(origin);
+      expect(h.respond.mock.calls).toEqual([[choice, claim]]);
+    });
+
+    it('uses current region geometry even if the previous area reused its ID', () => {
+      const h = setupDialog();
+      const stale = { x: 0, y: 1 };
+      const old = h.deps.gameState?.board.territories.get('away');
+      if (!old) throw new Error('Missing prior region');
+      old.spaces.push(stale);
+      h.click(stale);
+      expect(h.respond).not.toHaveBeenCalled();
+      h.click(other);
+      expect(h.respond.mock.calls).toEqual([[h.choice, h.options[2]]]);
+    });
+
+    it('asks about both painted regions when only one includes explicit spaces', () => {
+      const h = setupDialog();
+      const right = { ...h.options[1], spaces: [] };
+      const replacement = { ...h.choice, options: [h.options[0], right] };
+      h.rerender({ ...h.deps, pendingChoice: replacement });
+      h.click();
+      expect(h.respond).not.toHaveBeenCalled();
+      expect(h.result.current.territoryRegionPrompt?.options).toEqual(replacement.options);
+    });
 
     it.each([false, true])(
       'retires a replaced prompt and ignores delayed clicks (map only %s)',

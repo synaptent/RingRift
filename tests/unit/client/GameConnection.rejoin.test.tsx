@@ -1306,6 +1306,131 @@ it('ignores play prompts and warnings sent after a result in the same batch', ()
   expect(result.current.room.decisionPhaseTimeoutWarning).toBeNull();
 });
 
+describe('moves awaiting a server reply', () => {
+  function playing() {
+    const { result, socket, loseAndReturn } = session();
+    const sent = jest.fn();
+    socket.on('player_move', sent);
+    socket.on('player_move_by_id', sent);
+    const board = (x: number) => {
+      const state = createTestGameState({
+        id: gameId,
+        numPlayers: 3,
+        currentPlayer: 1,
+        currentPhase: 'chain_capture',
+      });
+      for (const [col, player] of [
+        [x, 1],
+        [x + 1, 2],
+      ] as const) {
+        state.board.stacks.set(col + ',3', {
+          position: { x: col, y: 3 },
+          rings: [player],
+          stackHeight: 1,
+          capHeight: 1,
+          controllingPlayer: player,
+        });
+      }
+      socket.emit('game_state', {
+        ...snapshot,
+        data: { gameId, gameState: { ...state, board: serializeBoardState(state.board) } },
+      });
+    };
+    act(() => board(0));
+    const jump = (x: number, to: number) =>
+      result.current.room.submitMove({
+        type: 'continue_capture_segment',
+        player: 1,
+        from: { x, y: 3 },
+        to: { x: to, y: 3 },
+        captureTarget: { x: x + 1, y: 3 },
+      });
+    const byId = () => result.current.room.submitMoveById('jump');
+    return { jump, byId, sent, socket, board, loseAndReturn, result };
+  }
+
+  it('sends one jump until the next board even if the landing changes', () => {
+    const { jump, byId, sent, socket, board } = playing();
+    act(() => {
+      jump(0, 2);
+      jump(0, 2);
+    });
+    act(() => {
+      socket.emit('chat_message', { sender: 'two', text: 'hello', timestamp });
+      socket.emit('error', {
+        type: 'error',
+        code: 'INVALID_PAYLOAD',
+        event: 'chat_message',
+        message: 'No chat',
+      });
+    });
+    act(() => {
+      jump(0, 3);
+      byId();
+    });
+    expect(sent).toHaveBeenCalledTimes(1);
+    act(() => board(2));
+    expect(sent).toHaveBeenCalledTimes(1);
+    act(() => jump(2, 4));
+    expect(sent).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['player_move', 'player_move_by_id', 'save failure'] as const)(
+    'allows a fresh press after a refusal (%s) without replaying the old one',
+    (event) => {
+      const { jump, byId, sent, socket } = playing();
+      const play = event === 'player_move_by_id' ? byId : () => jump(0, 2);
+      act(play);
+      act(play);
+      expect(sent).toHaveBeenCalledTimes(1);
+      act(() => {
+        socket.emit('error', {
+          type: 'error',
+          code: 'MOVE_REJECTED',
+          message: 'Try again',
+          ...(event !== 'save failure' && { event }),
+        });
+      });
+      expect(sent).toHaveBeenCalledTimes(1);
+      act(play);
+      expect(sent).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it('keeps the board usable when a legacy refusal arrives during the send', () => {
+    const { jump, sent, socket, result } = playing();
+    socket.once('player_move', () => {
+      socket.emit('error', { code: 'INVALID_MOVE', event: 'player_move', message: 'Try again' });
+    });
+    act(() => jump(0, 2));
+    expect(result.current.room.isSendingMove).toBe(false);
+    act(() => jump(0, 3));
+    expect(result.current.room.isSendingMove).toBe(true);
+    expect(sent).toHaveBeenCalledTimes(2);
+  });
+
+  it('allows an explicit retry if the transport throws while sending', () => {
+    const { jump, sent, socket } = playing();
+    socket.once('player_move', () => {
+      throw new Error('Write failed');
+    });
+    expect(() => act(() => jump(0, 2))).toThrow('Write failed');
+    act(() => jump(0, 2));
+    expect(sent).toHaveBeenCalledTimes(2);
+  });
+
+  it('retires a pending jump on reconnect and waits for a fresh board', () => {
+    const { jump, sent, board, loseAndReturn } = playing();
+    act(() => jump(0, 2));
+    loseAndReturn();
+    act(() => jump(0, 3));
+    act(() => board(0));
+    expect(sent).toHaveBeenCalledTimes(1);
+    act(() => jump(0, 2));
+    expect(sent).toHaveBeenCalledTimes(2);
+  });
+});
+
 function wakingTransport(socket: EventEmitter) {
   const { socket: outgoing, packet, expired, pendingJoin } = createWakingSocket(gameId);
   Object.assign(socket, {
@@ -2207,7 +2332,9 @@ it('ignores a late missing-game refusal only for a confirmed room', () => {
   act(() => {
     socket.emit('error', { ...missing, event: 'player_move' });
   });
-  expect(toast.error).toHaveBeenCalledWith(missing.message);
+  expect(toast.error).toHaveBeenCalledWith(missing.message, {
+    id: `game-error:${missing.message}`,
+  });
   expect(result.current.room.boardSession?.aborted).toBe(false);
 });
 
@@ -2485,7 +2612,9 @@ describe('explicit denial of room access', () => {
       socket.emit('error', { ...denied, event: 'chat_message' });
     });
     expect(result.current.room.gameState).toBe(board);
-    expect(toast.error).toHaveBeenCalledWith(denied.message);
+    expect(toast.error).toHaveBeenCalledWith(denied.message, {
+      id: `game-error:${denied.message}`,
+    });
     jest.mocked(toast.error).mockClear();
     act(() => {
       socket.emit('game_state', snapshot);

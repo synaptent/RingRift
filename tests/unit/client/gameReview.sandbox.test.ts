@@ -1,6 +1,7 @@
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
 import { loadSandboxReview } from '../../../src/client/services/gameReview';
 import { legacyFingerprintGameState, summarizeBoard } from '../../../src/shared/engine/core';
+import { scorePosition } from '../../../src/shared/engine/finalScore';
 import { reconstructStateAtMoveWithOptions } from '../../../src/shared/engine/replayHelpers';
 import { moveToMoveRecord } from '../../../src/shared/types/gameRecord';
 import { games, toRecord } from '../../utils/differentialRecords';
@@ -120,6 +121,27 @@ describe('completed sandbox review', () => {
       await expect(review(reversed)).resolves.toBeDefined();
     }
   );
+
+  it('does not mix the sandbox and replay ring counts in one final score', async () => {
+    const engine = new ClientSandboxEngine({
+      config: { boardType: 'square8', numPlayers: 2, playerKinds: ['human', 'human'] },
+      interactionHandler: { requestChoice: jest.fn() },
+    });
+    expect(await engine.tryPlaceRings({ x: 3, y: 3 }, 1)).toBe(true);
+    expect(engine.forfeitOnTime(1)).toBe(true);
+    const game = engine.getGameState();
+    const result = engine.getVictoryResult();
+    if (!result) throw new Error('Missing clock result');
+    const frame = (step: number) => engine.getStateAtMoveIndex(step);
+    const finalScore = scorePosition(game);
+    expect(result.finalScore.ringsRemaining).toEqual({ 1: 1, 2: 0 });
+    await expect(loadSandboxReview(game, frame, result)).resolves.toBeDefined();
+    await expect(loadSandboxReview(game, frame, { ...result, finalScore })).resolves.toBeDefined();
+    finalScore.ringsRemaining[1] = result.finalScore.ringsRemaining[1];
+    await expect(loadSandboxReview(game, frame, { ...result, finalScore })).rejects.toThrow(
+      /score/
+    );
+  });
 
   it('rejects an unsupported or inconsistent opening clock ending', async () => {
     const engine = new ClientSandboxEngine({
@@ -283,6 +305,57 @@ describe('completed sandbox review', () => {
         );
       }
     );
+
+    it('checks the final snapshot winner before opening the review', async () => {
+      const game = engine.getGameState();
+      const result = engine.getVictoryResult();
+      const last = game.moveHistory.length;
+      const end = frameAt(last);
+      if (!result || !game.winner) throw new Error('Expected a decisive ending');
+      const other = game.winner === 1 ? 2 : 1;
+      const read = (frame: typeof end) =>
+        loadSandboxReview(game, (step) => (step === last ? frame : frameAt(step)), result);
+      await expect(read(end)).resolves.toBeDefined();
+      await expect(read({ ...end, winner: other })).rejects.toThrow(/winner/);
+      await expect(read({ ...end, winner: undefined })).rejects.toThrow(/winner/);
+      // The board can be captured before the host announces the result.
+      await expect(
+        read({ ...end, gameStatus: 'active', winner: undefined })
+      ).resolves.toBeDefined();
+    });
+
+    it('rejects a different winner or a draw in the practice result', async () => {
+      const game = engine.getGameState();
+      const result = engine.getVictoryResult();
+      if (!result || !game.winner) throw new Error('Expected a decisive ending');
+      const winner = game.winner === 1 ? 2 : 1;
+      await expect(loadSandboxReview(game, frameAt, { ...result, winner })).rejects.toThrow(
+        /winner/
+      );
+      await expect(loadSandboxReview(game, frameAt, { ...result, reason: 'draw' })).rejects.toThrow(
+        /winner/
+      );
+    });
+
+    it('checks the complete practice score and accepts legacy unknown scores', async () => {
+      const game = engine.getGameState();
+      const result = engine.getVictoryResult();
+      if (!result) throw new Error('Missing game result');
+      const read = (finalScore: typeof result.finalScore) =>
+        loadSandboxReview(game, frameAt, { ...result, finalScore });
+      await expect(read(result.finalScore)).resolves.toBeDefined();
+      const score = scorePosition(game);
+      await expect(read(score)).resolves.toBeDefined();
+      await expect(
+        read({ ringsEliminated: {}, ringsRemaining: {}, territorySpaces: {} })
+      ).resolves.toBeDefined();
+      const wrong = scorePosition(game);
+      wrong.ringsRemaining[1]++;
+      await expect(read(wrong)).rejects.toThrow(/score/);
+      const altered = scorePosition(game);
+      altered.ringsEliminated[1]++;
+      await expect(read(altered)).rejects.toThrow(/score/);
+    });
 
     it('accepts a complete review with legacy fingerprints and board summaries', async () => {
       const game = engine.getGameState();

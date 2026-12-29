@@ -2814,6 +2814,7 @@ export const SandboxGameHost: React.FC = () => {
           isOpen={resultOpen}
           key={sandboxGameState.id}
           viewModel={sandboxVictoryViewModel}
+          reviewPosition={sandboxGameState}
           onReview={
             sandboxEngine && canOfferReview(sandboxGameState, sandboxVictoryResult)
               ? () =>
@@ -2833,7 +2834,6 @@ export const SandboxGameHost: React.FC = () => {
           onCancelRematchCheck={launchStage === 'checking' ? launch.cancel : undefined}
           onReturnToLobby={lifecycleActions.resetToSetup}
           onRematch={lifecycleActions.rematch}
-          // Replay sharing
           onSubmitForTraining={handleSubmitForTraining}
           trainingSubmission={trainingSubmissionState}
         />

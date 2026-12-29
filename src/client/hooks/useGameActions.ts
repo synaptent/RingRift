@@ -37,6 +37,8 @@ function isUserPlayer(gameState: GameState | null, userId: string | undefined): 
  */
 export type PartialMove = Omit<Move, 'id' | 'timestamp' | 'thinkTime' | 'moveNumber'>;
 
+export type SubmitMove = ReturnType<typeof useGame>['submitMove'];
+
 /**
  * Simplified placement action
  */
@@ -163,22 +165,25 @@ export function useGameActions() {
   // submit backend moves; this guard enforces read-only semantics even if
   // callers bypass the exported capabilities flags.
   const submitMove = useCallback(
-    (partialMove: PartialMove) => {
+    (...args: Parameters<SubmitMove>) => {
+      const [, onDiscard] = args;
       if (!gameId || !gameState) {
         // Preserve defensive behaviour when no active game is connected.
         // GameContext.submitMove will also warn, but we short-circuit here.
         // This keeps the hook safe to call even during transient reconnects.
 
         console.warn('submitMove called without active game');
+        onDiscard?.('superseded');
         return;
       }
 
       if (!isUserPlayer(gameState, user?.id)) {
         console.warn('submitMove called by spectator – ignoring');
+        onDiscard?.('superseded');
         return;
       }
 
-      contextSubmitMove(partialMove);
+      contextSubmitMove(...args);
     },
     [contextSubmitMove, gameId, gameState, user]
   );

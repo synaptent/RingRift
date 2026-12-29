@@ -1,4 +1,4 @@
-import { cleanup, renderHook } from '@testing-library/react';
+import { act, cleanup, renderHook } from '@testing-library/react';
 import defaultExport, { useAutoAdvancePhases } from '../../src/client/hooks/useAutoAdvancePhases';
 import type { PartialMove } from '../../src/client/hooks/useGameActions';
 import type { GamePhase, GameState, GameStatus, Move, MoveType } from '../../src/shared/types/game';
@@ -98,6 +98,44 @@ describe('useAutoAdvancePhases', () => {
     expect(leakedTimers).toBe(0);
   });
 
+  it.each(NO_ACTION_CASES)(
+    'retries %s only on request and ignores late refusals',
+    (type, phase) => {
+      const send = jest.fn<void, [PartialMove, ((reason: 'failed' | 'superseded') => void)?]>();
+      const state = makeState(phase, 3);
+      const options = [makeMove(type)];
+      const { result, rerender } = renderHook(
+        (blocked: boolean) => useAutoAdvancePhases(state, options, true, send, blocked),
+        { initialProps: false }
+      );
+      act(() => {
+        jest.advanceTimersByTime(150);
+      });
+      const refuse = send.mock.calls[0][1];
+      expect(refuse).toEqual(expect.any(Function));
+      act(() => refuse?.('failed'));
+      const retry = result.current;
+      expect(retry).toEqual(expect.any(Function));
+      rerender(true);
+      expect(result.current).toBeNull();
+      rerender(false);
+      act(() => {
+        jest.advanceTimersByTime(500);
+      });
+      expect(send).toHaveBeenCalledTimes(1);
+      act(() => {
+        result.current?.();
+        result.current?.();
+      });
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(send.mock.calls[1][0]).toEqual(send.mock.calls[0][0]);
+      act(() => refuse?.('failed'));
+      expect(result.current).toBeNull();
+      act(() => retry?.());
+      expect(send).toHaveBeenCalledTimes(2);
+    }
+  );
+
   describe('submitting the single no-action move', () => {
     it.each(NO_ACTION_CASES)(
       'submits %s once in %s, exactly 150 ms after render',
@@ -112,7 +150,7 @@ describe('useAutoAdvancePhases', () => {
 
         jest.advanceTimersByTime(1);
         expect(submitMove.mock.calls).toStrictEqual([
-          [{ type, player: 1, to: { x: 2, y: 3 }, from: undefined }],
+          [{ type, player: 1, to: { x: 2, y: 3 }, from: undefined }, expect.any(Function)],
         ]);
       }
     );
@@ -136,7 +174,10 @@ describe('useAutoAdvancePhases', () => {
       jest.advanceTimersByTime(150);
 
       expect(submitMove.mock.calls).toStrictEqual([
-        [{ type: 'skip_capture', player: 2, to: { x: 5, y: 6 }, from: { x: 1, y: 1 } }],
+        [
+          { type: 'skip_capture', player: 2, to: { x: 5, y: 6 }, from: { x: 1, y: 1 } },
+          expect.any(Function),
+        ],
       ]);
     });
 
@@ -273,7 +314,10 @@ describe('useAutoAdvancePhases', () => {
       expect(submitMove).not.toHaveBeenCalled();
       jest.advanceTimersByTime(1);
       expect(submitMove.mock.calls).toStrictEqual([
-        [{ type: 'skip_capture', player: 1, to: { x: 2, y: 3 }, from: undefined }],
+        [
+          { type: 'skip_capture', player: 1, to: { x: 2, y: 3 }, from: undefined },
+          expect.any(Function),
+        ],
       ]);
     });
 
@@ -333,7 +377,8 @@ describe('useAutoAdvancePhases', () => {
         jest.advanceTimersByTime(150);
         expect(submitMove).toHaveBeenCalledTimes(2);
         expect(submitMove).toHaveBeenLastCalledWith(
-          expect.objectContaining({ player: currentPlayer })
+          expect.objectContaining({ player: currentPlayer }),
+          expect.any(Function)
         );
       }
     );
@@ -347,13 +392,19 @@ describe('useAutoAdvancePhases', () => {
       rerender({ ...initialProps, validMoves: [makeMove('no_movement_action')] });
       jest.advanceTimersByTime(150);
       expect(submitMove).toHaveBeenCalledTimes(1);
-      expect(submitMove).toHaveBeenCalledWith(expect.objectContaining({ player: 1 }));
+      expect(submitMove).toHaveBeenCalledWith(
+        expect.objectContaining({ player: 1 }),
+        expect.any(Function)
+      );
     });
   });
 
   describe('double submission', () => {
     const submittedOnce = [
-      [{ type: 'no_movement_action', player: 1, to: { x: 2, y: 3 }, from: undefined }],
+      [
+        { type: 'no_movement_action', player: 1, to: { x: 2, y: 3 }, from: undefined },
+        expect.any(Function),
+      ],
     ];
 
     it('does not submit again for a new gameState object with the same phase, history length and move type', () => {
@@ -383,7 +434,10 @@ describe('useAutoAdvancePhases', () => {
 
       expect(submitMove.mock.calls).toStrictEqual([
         submittedOnce[0],
-        [{ type: 'skip_capture', player: 1, to: { x: 2, y: 3 }, from: undefined }],
+        [
+          { type: 'skip_capture', player: 1, to: { x: 2, y: 3 }, from: undefined },
+          expect.any(Function),
+        ],
       ]);
     });
 
@@ -406,7 +460,10 @@ describe('useAutoAdvancePhases', () => {
 
       expect(submitMove.mock.calls).toStrictEqual([
         submittedOnce[0],
-        [{ type: 'skip_recovery', player: 1, to: { x: 2, y: 3 }, from: undefined }],
+        [
+          { type: 'skip_recovery', player: 1, to: { x: 2, y: 3 }, from: undefined },
+          expect.any(Function),
+        ],
       ]);
     });
   });
@@ -440,7 +497,10 @@ describe('useAutoAdvancePhases', () => {
         jest.advanceTimersByTime(150);
 
         const move = { type: 'no_movement_action', player: 1, to: { x: 2, y: 3 }, from: undefined };
-        expect(submitMove.mock.calls).toStrictEqual([[move], [move]]);
+        expect(submitMove.mock.calls).toStrictEqual([
+          [move, expect.any(Function)],
+          [move, expect.any(Function)],
+        ]);
       }
     );
   });
@@ -474,7 +534,10 @@ describe('useAutoAdvancePhases', () => {
 
       expect(first.mock.calls).toStrictEqual([]);
       expect(second.mock.calls).toStrictEqual([
-        [{ type: 'skip_recovery', player: 2, to: { x: 7, y: 8 }, from: undefined }],
+        [
+          { type: 'skip_recovery', player: 2, to: { x: 7, y: 8 }, from: undefined },
+          expect.any(Function),
+        ],
       ]);
     });
 

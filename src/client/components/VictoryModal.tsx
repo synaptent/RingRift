@@ -111,7 +111,7 @@ interface VictoryModalProps {
   onClose: () => void;
   onReturnToLobby: () => void;
   onReview?: GameReviewLoader | undefined;
-  /** Hosted snapshot used to verify the recording, independent of the result summary. */
+  /** Final position used to verify the recording, independent of the result summary. */
   reviewPosition?: GameState | undefined;
   /** Called when user requests a rematch (for local/sandbox games) */
   onRematch?: () => void;
