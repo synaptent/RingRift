@@ -275,9 +275,20 @@ export function reviewStepHighlights(
       selected = areaSelection(move, options)?.spaces;
       break;
     default: {
-      if (move.from && historyCell(move.from, options))
-        highlights.push({ positionKey: positionToString(move.from), intensity: 'secondary' });
+      const from = historyCell(move.from, options);
       const to = historyCell(move.to, options);
+      if (move.from && from)
+        highlights.push({ positionKey: positionToString(move.from), intensity: 'secondary' });
+      // A jump can remove the last ring. Use its recorded target even
+      // when the post-move board has no stack left there.
+      if (move.type === 'overtaking_capture' || move.type === 'continue_capture_segment') {
+        const target = historyCell(move.captureTarget, options);
+        if (move.captureTarget && from && to && target && target !== from && target !== to)
+          highlights.push({
+            positionKey: positionToString(move.captureTarget),
+            intensity: 'secondary',
+          });
+      }
       if (move.type === 'recovery_slide') selected = recoveryLine(move, to, options)?.cells;
       if (!selected && to) selected = [move.to];
     }
