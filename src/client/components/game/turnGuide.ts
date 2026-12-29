@@ -485,7 +485,7 @@ export function describeLastTurn(
     jumps > 0 && `jumped ${jumps} ${plural(jumps, 'stack', 'stacks')}`,
     lines && 'made a line',
     has('choose_territory_option') && 'claimed an area',
-    has('forced_elimination') && 'was stuck and lost rings',
+    has('forced_elimination') && 'got stuck and lost rings',
   ].filter((part): part is string => !!part);
 
   if (did.length === 0) return say(`${nameOf(player)} could not move.`);
