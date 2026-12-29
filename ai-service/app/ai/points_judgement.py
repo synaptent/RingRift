@@ -34,20 +34,34 @@ def new_ladder_enabled() -> bool:
     return os.getenv("RINGRIFT_NEW_LADDER", "0").strip().lower() in {"1", "true", "yes", "on"}
 
 
-def new_ladder_missing() -> list[str]:
-    """What the levels of the new ladder need and this server lacks. Those levels play as without it."""
+def new_ladder_level(board: BoardType, num_players: int, level: int) -> dict | None:
+    """The fields of this level in the new ladder, or None: it is off or leaves the level as it is."""
+    if board != BoardType.SQUARE8 or num_players != 2 or not new_ladder_enabled():
+        return None
+    return NEW_LADDER.get(level)
+
+
+def missing_parts(fields: dict) -> list[str]:
+    """What a level with these ``fields`` needs and this server lacks. It then plays as without the new ladder."""
+    if not fields.get("whole_turn_ms"):
+        return []
     core = fast_turn_search.get_core()
-    missing = [] if core else ["the compiled turn search (app/ai/native/build.py)"]
-    for level, fields in NEW_LADDER.items():
-        bot, net = fields.get("whole_turn_bot"), fields.get("whole_turn_net")
-        if bot and not program_of(bot).is_file():
-            missing.append(f"level {level}: {program_of(bot)} (app/ai/native/build_bots.py)")
-        if net and core:
-            try:
-                core.net(MODELS_DIR / net)
-            except ValueError as error:
-                missing.append(f"level {level}: {error}")
-    return missing
+    if core is None:
+        return ["the compiled turn search (app/ai/native/build.py)"]
+    bot, net = fields.get("whole_turn_bot"), fields.get("whole_turn_net")
+    if bot and not os.access(program_of(bot), os.X_OK):
+        return [f"{program_of(bot).name} (app/ai/native/build_bots.py)"]
+    if net:
+        try:
+            core.net(MODELS_DIR / net)
+        except ValueError:
+            return [f"models/{net}"]
+    return []
+
+
+def new_ladder_missing() -> list[str]:
+    """The missing parts of every level of the new ladder, for the log at the start."""
+    return [f"level {level}: {part}" for level, fields in NEW_LADDER.items() for part in missing_parts(fields)]
 
 
 def _new_ladder_covers(state: GameState) -> bool:

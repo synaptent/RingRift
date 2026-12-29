@@ -387,6 +387,34 @@ def test_the_service_names_the_missing_parts_at_its_start(new_ladder, monkeypatc
     assert "[New ladder]" not in caplog.text
 
 
+def levels_reported(**query):
+    reply = TestClient(main.app).get("/internal/ladder/health", params={"board_type": "square8", "num_players": 2, **query})
+    assert reply.status_code == 200, reply.text
+    return {row["difficulty"]: row for row in reply.json()["tiers"]}, reply.json()["summary"]["missing_new_ladder_parts"]
+
+
+def test_the_level_check_reports_the_new_players_and_what_they_lack(new_ladder, monkeypatch, tmp_path):
+    monkeypatch.setattr(points_judgement, "MODELS_DIR", tmp_path)
+    rows, missing = levels_reported()
+    assert missing == 0
+    assert all(rows[d]["availability"] == "available" for d in range(1, 11))  # no network of today's levels is asked for
+    assert [rows[d]["ai_type"] for d in (3, 4, 5, 9, 10)] == ["whole_turn", "brs", "minimax", "whole_turn", "whole_turn"]
+    assert [d for d in rows if rows[d]["use_neural_net"]] == [10]
+    assert levels_reported(difficulty=10)[0][10] == rows[10]
+
+    monkeypatch.setattr(bot_program, "_BOTS", tmp_path / "none")
+    monkeypatch.setattr(points_judgement, "MODELS_DIR", tmp_path / "none")
+    lacking, missing = levels_reported()
+    assert missing == 4
+    assert [d for d in lacking if lacking[d]["artifacts"].get("new_ladder", {}).get("missing")] == [3, 6, 9, 10]
+    monkeypatch.delenv("RINGRIFT_NEW_LADDER")
+    off, missing = levels_reported()
+    assert missing == 0
+    for d in (3, 6, 9, 10):  # as without the new ladder, but for the missing part
+        assert lacking[d]["artifacts"].pop("new_ladder")["player"] is None
+        assert lacking[d] == off[d]
+
+
 def tiers(state):
     return [points_level(get_ladder_tier_config(d, state.board.type, len(state.players)), state) for d in range(1, 11)]
 

@@ -17,7 +17,7 @@ import threading
 import time
 from functools import partial
 from contextlib import asynccontextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from numbers import Real
 from pathlib import Path
@@ -86,7 +86,14 @@ from .board_manager import BoardManager
 from .errors import NetworkRequiredError
 from .game_engine import GameEngine
 from .ai.line_reward import line_reward_prefers_elimination
-from .ai.points_judgement import hand_judgement_is_better, new_ladder_enabled, new_ladder_missing, points_level
+from .ai.points_judgement import (
+    hand_judgement_is_better,
+    missing_parts,
+    new_ladder_enabled,
+    new_ladder_level,
+    new_ladder_missing,
+    points_level,
+)
 from .models import (
     AIConfig,
     AIType,
@@ -3264,6 +3271,10 @@ async def ladder_health(
     This endpoint is designed for validating training→promotion→deployment
     wiring. Only a request for a specific board, seat count and level
     runs a short search. Inventory and container probes stay lightweight.
+
+    With the new ladder on (RINGRIFT_NEW_LADDER) its levels are reported as they play
+    the rules it covers. A level that lacks a part is reported as without the new
+    ladder, and names the part under ``artifacts``.
     """
     from pathlib import Path
 
@@ -3298,6 +3309,7 @@ async def ladder_health(
     missing_profiles = 0
     missing_nnue = 0
     missing_nn = 0
+    missing_new_ladder = 0
 
     combos = [(board, count) for board in BoardType for count in (2, 3, 4)]
 
@@ -3336,6 +3348,24 @@ async def ladder_health(
             continue
 
         effective = get_effective_ladder_config(base.difficulty, base.board_type, base.num_players)
+        new_level = new_ladder_level(base.board_type, base.num_players, base.difficulty)
+        missing = await asyncio.to_thread(missing_parts, new_level) if new_level else []
+        missing_new_ladder += len(missing)
+        if new_level and not missing:
+            net = new_level.get("whole_turn_net")
+            effective = replace(effective, use_neural_net=False, model_id=net, heuristic_profile_id=None, **new_level)
+            tiers.append({
+                "difficulty": effective.difficulty, "board_type": effective.board_type.value,
+                "num_players": effective.num_players,
+                "ai_type": WHOLE_TURN if effective.whole_turn_ms else effective.ai_type.value,
+                "use_neural_net": net is not None, "randomness": 0.0,
+                # The time of a bot program is a limit it seldom comes near: not reported as thinking time.
+                "think_time_ms": None if effective.whole_turn_bot else effective.whole_turn_ms or effective.think_time_ms,
+                "model_id": net, "heuristic_profile_id": None, "availability": "available", "overridden": False,
+                "artifacts": {"new_ladder": {"player": effective.whole_turn_bot or (
+                    effective.whole_turn_style if effective.whole_turn_ms else effective.ai_type.value), "missing": []}},
+            })
+            continue
         overridden = (
             effective.model_id != base.model_id
             or effective.heuristic_profile_id != base.heuristic_profile_id
@@ -3343,7 +3373,7 @@ async def ladder_health(
         if overridden:
             overrides_count += 1
 
-        artifacts: dict[str, Any] = {}
+        artifacts: dict[str, Any] = {"new_ladder": {"player": None, "missing": missing}} if missing else {}
 
         heuristic_profile_id = effective.heuristic_profile_id
         if heuristic_profile_id:
@@ -3416,6 +3446,7 @@ async def ladder_health(
             "missing_heuristic_profiles": missing_profiles,
             "missing_nnue_checkpoints": missing_nnue,
             "missing_neural_checkpoints": missing_nn,
+            "missing_new_ladder_parts": missing_new_ladder,
         },
         "tiers": tiers,
     }
