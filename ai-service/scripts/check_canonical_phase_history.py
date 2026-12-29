@@ -85,10 +85,13 @@ def check_db(db_path: str, game_ids: list[str] | None = None) -> int:
     return 0 if violations == 0 else 1
 
 
-def _has_replay_schema(path: Path) -> bool:
+def _has_replay_schema(path: Path, *, for_migration: bool = False) -> bool:
     """Recognize a replay file before opening it for creation or migration."""
-    # Use SQLite's normal read-only mode so committed WAL changes are visible.
-    with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)) as conn:
+    # On some SQLite builds, a checkpointed WAL file needs fresh sidecars.
+    # A migration can allow those, but neither mode may create the database.
+    mode = "rw" if for_migration else "ro"
+    with closing(sqlite3.connect(path.absolute().as_uri() + f"?mode={mode}", uri=True)) as conn:
+        conn.execute("PRAGMA query_only=ON")
         tables = {
             row[0]
             for row in conn.execute(
