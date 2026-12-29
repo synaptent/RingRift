@@ -33,7 +33,7 @@
 
 - `TrainingOrchestrator` from the archived `archive/deprecated_training/orchestrated_training.py` implementation was a manager lifecycle coordinator
 - Its functionality (checkpoint management, rollback, promotion, curriculum) has been integrated into `UnifiedTrainingOrchestrator`
-- The archived implementation now lives at `archive/deprecated_training/orchestrated_training.py`
+- The old archive path and `app.training` now share `app/_legacy_training_orchestrator.py`.
 - The direct `app.training.orchestrated_training` module path has been removed from the active package tree
 - Consolidation reduces maintenance burden and provides a single entry point for training
 
@@ -66,9 +66,9 @@ config = TrainingOrchestratorConfig(
 orchestrator = TrainingOrchestrator(config)
 await orchestrator.initialize()
 
-async with orchestrator.training_context():
+async with orchestrator.training_context(board_type="square8", num_players=2):
     # Training loop
-    for batch in dataloader:
+    for step, batch in enumerate(dataloader, start=1):
         loss = train_step(batch)
         orchestrator.record_step(step)
 
@@ -77,6 +77,11 @@ async with orchestrator.training_context():
 
 await orchestrator.shutdown()
 ```
+
+Use the actual board and player count when entering the session. The old
+argumentless example could neither request nor release a training slot.
+If the coordinator refuses the request, the context raises before the loop
+starts. Save the model state explicitly before shutdown.
 
 Use that root-package compatibility import only for short-lived migrations. New
 code should move directly to `UnifiedTrainingOrchestrator`.
@@ -113,14 +118,14 @@ with orchestrator:
 
 #### Feature Mapping
 
-| Old (TrainingOrchestrator)         | New (UnifiedTrainingOrchestrator)      |
-| ---------------------------------- | -------------------------------------- |
-| `orchestrator.initialize()`        | `with orchestrator:` (context manager) |
-| `orchestrator.record_step(step)`   | Automatic in `train_step()`            |
-| `orchestrator.should_checkpoint()` | Automatic in `train_step()`            |
-| `orchestrator.save_checkpoint()`   | Automatic via `checkpoint_interval`    |
-| `orchestrator.training_context()`  | `with orchestrator:`                   |
-| `orchestrator.shutdown()`          | Automatic on context exit              |
+| Old (TrainingOrchestrator)                                       | New (UnifiedTrainingOrchestrator)      |
+| ---------------------------------------------------------------- | -------------------------------------- |
+| `orchestrator.initialize()`                                      | `with orchestrator:` (context manager) |
+| `orchestrator.record_step(step)`                                 | Automatic in `train_step()`            |
+| `orchestrator.should_checkpoint()`                               | Automatic in `train_step()`            |
+| `orchestrator.save_checkpoint(model_state=model.state_dict())`   | Automatic via `checkpoint_interval`    |
+| `orchestrator.training_context(board_type=..., num_players=...)` | `with orchestrator:`                   |
+| `orchestrator.shutdown()`                                        | Automatic on context exit              |
 
 ---
 

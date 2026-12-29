@@ -5,12 +5,11 @@ This directory contains training modules that have been superseded by consolidat
 ## orchestrated_training.py
 
 **Archived**: December 26, 2025
-**Last Updated**: April 2026
+**Last Updated**: December 2026
 
 **Reason**: Functionality consolidated into `app/training/unified_orchestrator.py`,
-with the archived compatibility layer now living at
-`archive/deprecated_training/orchestrated_training.py` and re-exported from
-`app.training`.
+with the legacy manager still re-exported from
+`app.training`. The archive and public import paths now share a singleton.
 
 **Superseded By**:
 
@@ -66,13 +65,13 @@ See `app/training/ORCHESTRATOR_GUIDE.md` for complete migration instructions.
 
 **Verification**:
 
-The archived implementation lives in
-`archive/deprecated_training/orchestrated_training.py`, and the supported
-compatibility import is `from app.training import TrainingOrchestrator`.
+`archive/deprecated_training/orchestrated_training.py` forwards to
+`app/_legacy_training_orchestrator.py`. The supported compatibility import
+is `from app.training import TrainingOrchestrator`.
 New training code should use `UnifiedTrainingOrchestrator` directly.
 
 **Deprecation Timeline**:
 
 - December 2025: Deprecation warning added to module
 - December 26, 2025: Module archived to `archive/deprecated_training/`
-- Q2 2026: Planned removal (if no usage detected)
+- December 2026: Both import paths share the same implementation and state.

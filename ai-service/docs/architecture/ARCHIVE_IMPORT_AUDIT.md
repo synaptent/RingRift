@@ -61,14 +61,12 @@ This note records the active `archive.*` imports that still exist under
   - Used by evaluation paths that still expose `AIType.IG_GMO`
 - Removal readiness: not ready; script callers still exist
 
-### `app/training/__init__.py`
+### `app/training/__init__.py` (updated December 2026)
 
-- Archive target: `archive.deprecated_training.orchestrated_training`
-- Status: deprecated re-export kept for backwards compatibility
-- Why still active:
-  - Exposes `TrainingOrchestrator*` symbols for older imports from `app.training`
-  - The module suppresses deprecation warnings specifically to preserve those imports
-- Removal readiness: not ready until the legacy import surface is removed
+`app.training` and `archive.deprecated_training.orchestrated_training` both
+re-export `app._legacy_training_orchestrator`. The public package still
+suppresses the deprecation warning. The archive path remains importable
+without loading the training stack. Both names resolve the same stored state.
 
 ## Lambda Archive Audit
 
