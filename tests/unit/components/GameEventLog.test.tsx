@@ -10,7 +10,10 @@ import {
   GameStatus,
   ProgressSnapshot,
 } from '../../../src/shared/types/game';
-import type { EventLogViewModel } from '../../../src/client/adapters/gameViewModels';
+import {
+  toEventLogViewModel,
+  type EventLogViewModel,
+} from '../../../src/client/adapters/gameViewModels';
 
 const mockUseGame = jest.fn();
 jest.mock('../../../src/client/contexts/GameContext', () => ({ useGame: () => mockUseGame() }));
@@ -371,6 +374,142 @@ describe('GameEventLog', () => {
       // With squareRankFromBottom: d5 = (3,3), e4 = (4,4)
       render(<GameEventLog history={history} />);
       expect(screen.getByText(/P1 continued capture over d5 to e4 x1/)).toBeInTheDocument();
+    });
+
+    describe('recorded decisions', () => {
+      it('shows the blocked player, chosen stack and cap cost in board notation', () => {
+        const to = { x: 0, y: 0 };
+        const action = createMove({
+          type: 'forced_elimination',
+          to,
+          player: 3,
+          eliminatedRings: [{ player: 3, count: 2 }],
+          eliminationFromStack: { position: to, capHeight: 2, totalHeight: 5 },
+        });
+        const history = [
+          createHistoryEntry({
+            moveNumber: 9,
+            actor: 3,
+            phaseBefore: 'forced_elimination',
+            action,
+          }),
+        ];
+        render(<GameEventLog history={history} />);
+        expect(screen.getByRole('listitem')).toHaveTextContent(
+          '#9 — P3 was blocked and had to remove 2 rings from a8'
+        );
+      });
+
+      it('uses the recorded cap alone on Hex8 and honors an updated payment', () => {
+        const to = { x: -2, y: 1, z: 1 };
+        const forced = createMove({ type: 'forced_elimination', to });
+        const log = (action: Move) =>
+          toEventLogViewModel(
+            [createHistoryEntry({ action, phaseBefore: 'forced_elimination' })],
+            [],
+            null,
+            { boardType: 'hex8' }
+          );
+        const { rerender } = render(
+          <GameEventLog
+            viewModel={log({
+              ...forced,
+              eliminationFromStack: { position: to, capHeight: 1, totalHeight: 3 },
+            })}
+          />
+        );
+        expect(screen.getByRole('listitem')).toHaveTextContent(
+          'P1 was blocked and had to remove 1 ring from f7'
+        );
+        rerender(
+          <GameEventLog
+            viewModel={log({ ...forced, eliminatedRings: [{ player: 1, count: 3 }] })}
+          />
+        );
+        expect(screen.getByRole('listitem')).toHaveTextContent(
+          'P1 was blocked and had to remove 3 rings from f7'
+        );
+      });
+
+      it.each<Partial<Move>>([
+        {},
+        { eliminatedRings: [{ player: 2, count: 3 }] },
+        { eliminatedRings: [{ player: 1, count: 0 }] },
+        {
+          eliminatedRings: [{ player: 1, count: 1 }],
+          eliminationFromStack: { position: { x: 3, y: 3 }, capHeight: 2, totalHeight: 3 },
+        },
+        { eliminationFromStack: { position: { x: 2, y: 3 }, capHeight: 2, totalHeight: 3 } },
+      ])('does not invent a count for an incomplete or inconsistent record %#', (details) => {
+        const action = createMove({ type: 'forced_elimination', ...details });
+        render(<GameEventLog history={[createHistoryEntry({ action })]} />);
+        expect(screen.getByRole('listitem')).toHaveTextContent(
+          'P1 was blocked and had to remove a cap from d5'
+        );
+      });
+
+      it('omits an invalid target instead of inventing a cell', () => {
+        const action = createMove({ type: 'forced_elimination', to: { x: 8, y: 0 } });
+        render(<GameEventLog history={[createHistoryEntry({ action })]} />);
+        expect(screen.getByRole('listitem').textContent).toBe(
+          '#1 — P1 was blocked and had to remove a cap'
+        );
+      });
+
+      it.each([
+        ['line', 1, 'gave up 1 ring from d5 to score a line'],
+        ['territory', 3, 'gave up 3 rings from d5 to claim territory'],
+        ['recovery', 1, 'gave up 1 buried ring from d5 to claim territory'],
+      ] as const)(
+        'shows a %s payment separately from a forced cap',
+        (eliminationContext, count, text) => {
+          const action = createMove({
+            type: 'eliminate_rings_from_stack',
+            eliminationContext,
+            eliminatedRings: [{ player: 1, count }],
+            eliminationFromStack: { position: { x: 3, y: 3 }, capHeight: 3, totalHeight: 5 },
+          });
+          render(<GameEventLog history={[createHistoryEntry({ action })]} />);
+          expect(screen.getByRole('listitem').textContent).toBe('#1 — P1 ' + text);
+        }
+      );
+
+      it('avoids inventing either end of a partial recovery', () => {
+        const action = createMove({ type: 'recovery_slide', recoveryMode: 'fallback' });
+        render(<GameEventLog history={[createHistoryEntry({ action })]} />);
+        expect(screen.getByRole('listitem').textContent).toBe('#1 — P1 used recovery');
+      });
+
+      it.each([
+        ['no_placement_action', 'had no legal placement'],
+        ['no_movement_action', 'could neither move nor capture'],
+        ['no_line_action', 'had no line to score'],
+        ['no_territory_action', 'had no region to claim'],
+        ['skip_capture', 'declined a capture'],
+        ['skip_recovery', 'declined recovery'],
+        ['choose_line_option', 'chose how to score a line'],
+        ['choose_territory_option', 'chose a region to claim'],
+      ] as const)(
+        'distinguishes %s without showing placeholder coordinates',
+        (type, description) => {
+          const action = createMove({ type, to: { x: 0, y: 0 } });
+          render(<GameEventLog history={[createHistoryEntry({ action })]} />);
+          expect(screen.getByRole('listitem').textContent).toBe('#1 — P1 ' + description);
+        }
+      );
+
+      it.each([
+        ['line', 'slid a marker from c6 to d5 for recovery'],
+        ['fallback', 'slid a marker from c6 to d5 for recovery'],
+        ['stack_strike', 'sacrificed the marker on c6 to strike the stack on d5'],
+      ] as const)(
+        'describes %s recovery without confusing a strike with a landing',
+        (recoveryMode, text) => {
+          const action = createMove({ type: 'recovery_slide', recoveryMode, from: { x: 2, y: 2 } });
+          render(<GameEventLog history={[createHistoryEntry({ action })]} />);
+          expect(screen.getByRole('listitem')).toHaveTextContent('P1 ' + text);
+        }
+      );
     });
 
     it('formats skip_placement moves correctly', () => {

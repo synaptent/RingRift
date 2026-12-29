@@ -28,7 +28,7 @@ export function RecoveryLineChoiceDialog({
   const ordered = [...choices].sort(
     (a, b) => Number(b.recoveryOption === 2) - Number(a.recoveryOption === 2)
   );
-  const { from, to } = ordered[0];
+  const { from, to, recoveryMode } = ordered[0];
   // A paid choice names its line only when the slide completes several (R112).
   const severalLines = ordered.some((c) => c.recoveryOption === 1 && c.collapsePositions?.length);
   const all = eachSpaceOnce(ordered.map((c) => c.collapsePositions));
@@ -49,7 +49,10 @@ export function RecoveryLineChoiceDialog({
           How do you want to pay?
         </h2>
         <p id="recovery-choice-description" className="text-soft">
-          {from ? `You are sliding your marker from ${coord(from)} to ${coord(to)}. ` : ''}
+          {from &&
+            (recoveryMode === 'stack_strike'
+              ? `Sacrifice your marker on ${coord(from)} to remove the top ring at ${coord(to)}. `
+              : `You are sliding your marker from ${coord(from)} to ${coord(to)}. `)}
           {severalLines ? 'This slide makes more than one line. Pick one to claim. ' : ''}
           {ordered[0].recoveryOption === 2
             ? severalLines

@@ -24,6 +24,7 @@
 
 import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { toast } from 'react-hot-toast';
+import { canEliminateInPhase, isMoveValidInPhase } from '../../shared/engine/phaseValidation';
 import type {
   Position,
   GameState,
@@ -372,6 +373,8 @@ export interface TerritoryRegionPromptState {
  * Return type for useBackendBoardHandlers hook.
  */
 export interface UseBackendBoardHandlersReturn {
+  /** Server moves shared by board highlights and direct elimination clicks. */
+  eliminationMoves: readonly Move[];
   /** Current ring placement count prompt state */
   ringPlacementCountPrompt: RingPlacementPrompt | null;
   /** Current territory region prompt state (for disambiguation) */
@@ -419,7 +422,7 @@ export function useBackendBoardHandlers(
 ): UseBackendBoardHandlersReturn {
   const {
     gameState,
-    validMoves,
+    validMoves: offeredMoves,
     selected,
     mustMoveFrom,
     setSelected,
@@ -434,7 +437,30 @@ export function useBackendBoardHandlers(
     onRespondToChoice,
   } = deps;
 
+  // The turn and the move list may arrive separately on reconnect.
+  // Keep the original move objects for ID lookup and recovery choices.
+  const actor = gameState?.currentPlayer;
+  const validMoves = useMemo(
+    () => offeredMoves?.filter((move) => move.player === actor) ?? null,
+    [offeredMoves, actor]
+  );
   const chooseRecovery = useOnlineRecovery(deps);
+
+  // On reconnect, game_state can arrive without a separate ring_elimination
+  // question. A forced cap and a line or territory payment use different IDs.
+  const currentPhase = gameState?.currentPhase;
+  const eliminationMoves = useMemo(() => {
+    if (pendingChoice || !validMoves || !currentPhase || !canEliminateInPhase(currentPhase)) {
+      return [];
+    }
+    return validMoves.filter(
+      (move) =>
+        (move.type === 'forced_elimination' || move.type === 'eliminate_rings_from_stack') &&
+        isMoveValidInPhase(move.type, currentPhase) &&
+        move.to &&
+        move.id
+    );
+  }, [currentPhase, pendingChoice, validMoves]);
 
   // Ring placement count prompt state
   const [ringPlacementCountPrompt, setRingPlacementCountPrompt] =
@@ -801,6 +827,10 @@ export function useBackendBoardHandlers(
         }
       }
 
+      // Server questions above have their own recipient. Regular moves
+      // belong only to the active player, even for a single legal placement.
+      if (!isMyTurn || gameState.gameStatus !== 'active') return;
+
       // Ring placement phase: attempt canonical 1-ring placement on empties
       if (gameState.currentPhase === 'ring_placement') {
         // A delayed tap must not revive an old preview or use its landings.
@@ -972,76 +1002,42 @@ export function useBackendBoardHandlers(
           return;
         }
 
-        // Case 4: Clicking on existing stack
-        // - First click on own stack: SELECT it (show valid landings for movement)
-        // - Second click on same selected stack: PLACE ring (if rings in hand)
-        // - Click on opponent stack: PLACE ring immediately (take control)
-        const clickedStack = board.stacks.get(posKey);
-        const isOwnStack =
-          clickedStack && clickedStack.controllingPlayer === gameState.currentPlayer;
-
-        if (isOwnStack) {
-          const isAlreadySelected = selected && positionsEqual(selected, pos);
-
-          if (!isAlreadySelected) {
-            // First click on own stack: SELECT it and show valid landings for movement
-            setSelected(pos);
-            const landings = computeValidLandingsForExistingStack(
-              board,
-              pos,
-              gameState.currentPlayer
-            );
-            setValidTargets(landings);
-            setPendingRingPlacement(null);
-            return;
-          }
-
-          // Second click on same stack (already selected): attempt placement if possible
-          const stackPlaceMoves = validMoves.filter(
-            (m) => m.type === 'place_ring' && positionsEqual(m.to, pos)
+        // First tap selects a controlled stack for movement. A second tap
+        // can add a ring. An opponent's stack can only be a placement target.
+        const ownStack = board.stacks.get(posKey)?.controllingPlayer === gameState.currentPlayer;
+        if (ownStack && (!selected || !positionsEqual(selected, pos))) {
+          setSelected(pos);
+          setValidTargets(
+            computeValidLandingsForExistingStack(board, pos, gameState.currentPlayer)
           );
-          if (stackPlaceMoves.length > 0) {
-            const chosen =
-              stackPlaceMoves.find((m) => (m.placementCount ?? 1) === 1) || stackPlaceMoves[0];
-            submitMove({
-              type: 'place_ring',
-              to: chosen.to,
-              placementCount: chosen.placementCount,
-              placedOnStack: chosen.placedOnStack,
-            } as PartialMove);
-            setSelected(undefined);
-            setValidTargets([]);
-            setPendingRingPlacement(null);
-            return;
-          }
-
-          // No placement possible (0 rings in hand) - keep selected
-          return;
-        }
-
-        // Opponent stack: place ring immediately (taking control)
-        const stackPlaceMoves = validMoves.filter(
-          (m) => m.type === 'place_ring' && positionsEqual(m.to, pos)
-        );
-        if (stackPlaceMoves.length > 0) {
-          const chosen =
-            stackPlaceMoves.find((m) => (m.placementCount ?? 1) === 1) || stackPlaceMoves[0];
-          submitMove({
-            type: 'place_ring',
-            to: chosen.to,
-            placementCount: chosen.placementCount,
-            placedOnStack: chosen.placedOnStack,
-          } as PartialMove);
-          setSelected(undefined);
-          setValidTargets([]);
           setPendingRingPlacement(null);
           return;
         }
 
-        // No placement moves available - select for potential skip_placement + move
-        setSelected(pos);
-        const landings = computeValidLandingsForExistingStack(board, pos, gameState.currentPlayer);
-        setValidTargets(landings);
+        const chosen = placeMovesAtPos[0];
+        if (!chosen) {
+          // Leave an existing selection intact when there are no rings to add.
+          if (!ownStack) {
+            const reason = analyzeInvalid(gameState, pos, {
+              isPlayer,
+              isMyTurn,
+              isConnected: isConnectionActive,
+              selectedPosition: selected,
+              validMoves,
+              mustMoveFrom,
+            });
+            triggerInvalidMove(pos, reason);
+          }
+          return;
+        }
+        submitMove({
+          type: 'place_ring',
+          to: chosen.to,
+          placementCount: chosen.placementCount,
+          placedOnStack: chosen.placedOnStack,
+        } as PartialMove);
+        setSelected(undefined);
+        setValidTargets([]);
         setPendingRingPlacement(null);
         return;
       }
@@ -1177,23 +1173,11 @@ export function useBackendBoardHandlers(
         }
       }
 
-      // Elimination phases: clicking valid elimination targets submits the elimination
-      if (
-        gameState.currentPhase === 'forced_elimination' ||
-        gameState.currentPhase === 'line_processing' ||
-        gameState.currentPhase === 'territory_processing'
-      ) {
-        if (!Array.isArray(validMoves) || validMoves.length === 0) {
-          return;
-        }
+      if (canEliminateInPhase(gameState.currentPhase)) {
+        if (!validMoves?.length || currentPendingChoice) return;
 
-        // Check for eliminate_rings_from_stack moves targeting this position
-        const elimMoves = validMoves.filter(
-          (m) => m.type === 'eliminate_rings_from_stack' && m.to && positionsEqual(m.to, pos)
-        );
-
-        if (elimMoves.length > 0) {
-          const elimMove = elimMoves[0];
+        const elimMove = eliminationMoves.find((move) => positionsEqual(move.to, pos));
+        if (elimMove) {
           submitMoveById(elimMove.id);
           setSelected(undefined);
           setValidTargets([]);
@@ -1329,6 +1313,7 @@ export function useBackendBoardHandlers(
       isMyTurn,
       triggerInvalidMove,
       chooseRecovery,
+      eliminationMoves,
       movementOwner,
       submitWithLanding,
       pendingChoice,
@@ -1503,6 +1488,7 @@ export function useBackendBoardHandlers(
   );
 
   return {
+    eliminationMoves,
     ringPlacementCountPrompt,
     territoryRegionPrompt,
     pendingRingPlacement,

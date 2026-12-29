@@ -1333,6 +1333,7 @@ function AccountReplayPanel({
                   <div className="p-2 rounded-lg bg-slate-800/60 border border-slate-700">
                     <MoveInfo
                       move={currentReplayMove}
+                      recordedMove={movesForHistory[currentMoveIndex - 1]}
                       moveNumber={currentMoveIndex}
                       notationOptions={notationOptions}
                     />

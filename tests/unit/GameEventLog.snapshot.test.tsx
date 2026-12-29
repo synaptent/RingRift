@@ -1,4 +1,3 @@
-import React from 'react';
 import { renderToString } from 'react-dom/server.node';
 import { GameEventLog } from '../../src/client/components/GameEventLog';
 import {
@@ -19,11 +18,10 @@ function createHistoryEntry(
   overrides: Partial<GameHistoryEntry> & { action: Move }
 ): GameHistoryEntry {
   const progress: ProgressSnapshot = { markers: 0, collapsed: 0, eliminated: 0, S: 0 };
-  const now = new Date();
 
   return {
+    ...overrides,
     moveNumber: overrides.moveNumber ?? overrides.action.moveNumber ?? 1,
-    action: overrides.action,
     actor: overrides.action.player,
     phaseBefore: (overrides.phaseBefore as GamePhase) ?? 'movement',
     phaseAfter: (overrides.phaseAfter as GamePhase) ?? 'movement',
@@ -33,8 +31,6 @@ function createHistoryEntry(
     progressAfter: overrides.progressAfter ?? progress,
     stateHashBefore: overrides.stateHashBefore ?? 'before-hash',
     stateHashAfter: overrides.stateHashAfter ?? 'after-hash',
-    boardBeforeSummary: overrides.boardBeforeSummary,
-    boardAfterSummary: overrides.boardAfterSummary,
   };
 }
 
@@ -96,7 +92,8 @@ describe('GameEventLog snapshot', () => {
     expect(html).toContain('Game log');
     expect(html).toContain('Recent moves');
     expect(html).toContain('#3');
-    expect(html).toContain('choose_territory_option');
+    expect(html).toContain('#3 — P1 chose a region to claim');
+    expect(html).not.toContain('choose_territory_option');
     expect(html).toContain('#2');
     // With squareRankFromBottom (default for square8): d5 = (3,3), d4 = (3,4), d3 = (3,5)
     expect(html).toContain('capture from d5 over d4 to d3 x2');

@@ -241,6 +241,33 @@ describe('describeLastTurn', () => {
     expect(describeLastTurn(moves, 1, nameOf)).toBe('Computer moved a stack.');
   });
 
+  it('explains a sacrificed marker even after the next player has passed a step', () => {
+    const turn = [
+      move(2, 'no_placement_action'),
+      move(2, 'recovery_slide', { recoveryMode: 'stack_strike' }),
+      move(2, 'no_line_action'),
+      move(2, 'skip_territory_processing'),
+      move(1, 'no_placement_action'),
+    ];
+    expect(describeLastTurn(turn, 1, nameOf)).toBe(
+      'Computer sacrificed a marker and a buried ring to remove a top ring.'
+    );
+  });
+
+  it('distinguishes a declined recovery from a forced pass', () => {
+    const turn = [
+      move(2, 'skip_recovery'),
+      move(2, 'no_line_action'),
+      move(2, 'no_territory_action'),
+    ];
+    expect(describeLastTurn(turn, 1, nameOf)).toBe('Computer declined recovery.');
+  });
+
+  it.each(['line', 'fallback'] as const)('keeps the marker slide for %s', (recoveryMode) => {
+    const turn = [move(2, 'recovery_slide', { recoveryMode })];
+    expect(describeLastTurn(turn, 1, nameOf)).toBe('Computer slid a marker.');
+  });
+
   it('reports a turn without any action', () => {
     expect(describeLastTurn([move(2, 'no_movement_action')], 1, nameOf)).toBe(
       'Computer could not move.'
