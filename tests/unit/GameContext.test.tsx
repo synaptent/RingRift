@@ -3723,9 +3723,14 @@ describe('GameContext - Reconnection toast behavior', () => {
       await result.current.connectToGame('game-123');
     });
 
-    // Simulate initial connection
+    // The first join is confirmed by the room, after the socket connects.
     act(() => {
       capturedHandlers?.onConnectionStatusChange?.('connected');
+      capturedHandlers?.onGameState({
+        type: 'game_update',
+        data: { gameId: 'game-123', gameState: createMockGameState(), validMoves: [] },
+        timestamp: new Date().toISOString(),
+      });
     });
 
     // Simulate disconnect then reconnecting

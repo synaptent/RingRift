@@ -138,6 +138,21 @@ describe('useBackendConnectionShell', () => {
         jest.advanceTimersByTime(ms);
       });
 
+    it('rearms each manual Retry even if the observed room and transport stay the same', () => {
+      const { result } = mount('a');
+      tick(10_000);
+      for (let retry = 1; retry <= 2; retry++) {
+        expect(result.current.isConnecting).toBe(false);
+        act(() => result.current.reconnect());
+        tick(9_999);
+        expect(result.current.isConnecting).toBe(true);
+        tick(1);
+        expect(result.current.isConnecting).toBe(false);
+        expect(connectToGame).toHaveBeenCalledTimes(1 + retry);
+        expect(jest.getTimerCount()).toBe(0);
+      }
+    });
+
     it('cancels the wait on the first board and never auto-retries', () => {
       const { result, rerender } = mount('a');
       expect(result.current.isConnecting).toBe(true);

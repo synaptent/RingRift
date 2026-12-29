@@ -59,6 +59,7 @@ export interface ConnectionActions {
 export interface GameConnectionState extends ConnectionHealth, ConnectionActions {
   /** Current game ID (null if not connected) */
   gameId: string | null;
+  firstBoardAttempt: number;
   /** Error message from last connection attempt */
   error: string | null;
   /** Timestamp of last heartbeat */
@@ -178,6 +179,7 @@ function useConnectionHealth(): ConnectionHealth {
 export function useGameConnection(): GameConnectionState {
   const {
     gameId,
+    firstBoardAttempt,
     lastHeartbeatAt,
     error,
     isConnecting: _isConnecting,
@@ -203,6 +205,7 @@ export function useGameConnection(): GameConnectionState {
 
   return {
     gameId,
+    firstBoardAttempt,
     ...connectionHealth,
     connectToGame: stableConnectToGame,
     disconnect: stableDisconnect,

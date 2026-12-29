@@ -76,6 +76,138 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
+it.each(['before', 'after'])(
+  'treats a socket retry with the first board %s connect as an initial join',
+  (arrival) => {
+    const { socket, join } = transport();
+    const { result } = renderHook(() => useBackendConnectionShell(gameId), {
+      wrapper: GameProvider,
+    });
+    act(() => {
+      socket.emit('connect');
+      socket.connected = false;
+      socket.emit('disconnect', 'transport close');
+      socket.io.emit('reconnect_attempt', 1);
+    });
+    expect(result.current.gameId).toBeNull();
+    expect(result.current.isConnecting).toBe(true);
+    act(() => {
+      socket.connected = true;
+      // Socket.IO can flush buffered messages before dispatching connect.
+      if (arrival === 'before') socket.emit('game_state', snapshot);
+      socket.emit('connect');
+    });
+    expect(join).toHaveBeenCalledTimes(2);
+    expect(toast.success).not.toHaveBeenCalled();
+    if (arrival === 'after') {
+      expect(result.current.isConnecting).toBe(true);
+      act(() => {
+        socket.emit('game_state', snapshot);
+      });
+    }
+    expect(result.current.gameId).toBe(gameId);
+    expect(result.current.isConnecting).toBe(false);
+    expect(toast.success).not.toHaveBeenCalled();
+  }
+);
+
+it('does not count another room as a previous connection when the first join retries', () => {
+  const first = transport();
+  const { result, rerender } = renderHook(
+    ({ room }: { room: string }) => useBackendConnectionShell(room),
+    {
+      initialProps: { room: 'previous-room' },
+      wrapper: GameProvider,
+    }
+  );
+  act(() => {
+    first.socket.emit('connect');
+    first.socket.emit('game_state', {
+      ...snapshot,
+      data: { gameId: 'previous-room', gameState: { ...gameState, id: 'previous-room' } },
+    });
+  });
+  expect(result.current.gameId).toBe('previous-room');
+  const { socket, join } = transport();
+  rerender({ room: gameId });
+  expect(result.current.gameId).toBeNull();
+  act(() => {
+    socket.connected = false;
+    socket.io.emit('reconnect_attempt', 1);
+  });
+  expect(result.current.connectionStatus).toBe('reconnecting');
+  act(() => {
+    socket.connected = true;
+    socket.emit('connect');
+  });
+  expect(join).toHaveBeenCalledTimes(1);
+  expect(join).toHaveBeenCalledWith({ gameId });
+  expect(result.current.gameId).toBeNull();
+  expect(result.current.isConnecting).toBe(true);
+  expect(toast.success).not.toHaveBeenCalled();
+  tick(10000);
+  expect(result.current.isConnecting).toBe(false);
+  expect(join).toHaveBeenCalledTimes(1);
+
+  // A late board can still arrive. A real return to this room should still notify once.
+  act(() => {
+    socket.emit('game_state', snapshot);
+  });
+  expect(result.current.gameId).toBe(gameId);
+  expect(toast.success).not.toHaveBeenCalled();
+  act(() => {
+    socket.connected = false;
+    socket.emit('disconnect', 'transport close');
+    socket.io.emit('reconnect_attempt', 1);
+    socket.connected = true;
+    socket.emit('connect');
+  });
+  expect(join).toHaveBeenCalledTimes(2);
+  expect(toast.success).not.toHaveBeenCalled();
+  act(() => {
+    socket.emit('game_state', snapshot);
+  });
+  expect(toast.success).toHaveBeenCalledTimes(1);
+  expect(toast.success).toHaveBeenCalledWith('Reconnected!', { id: 'reconnecting' });
+});
+
+it.each([9999, 10000])(
+  'gives a batched transport return a fresh first-board wait after %i ms',
+  (elapsed) => {
+    const { socket, join } = transport();
+    const { result } = renderHook(() => useBackendConnectionShell(gameId), {
+      wrapper: GameProvider,
+    });
+    act(() => {
+      socket.emit('connect');
+    });
+    tick(elapsed);
+    expect(result.current.isConnecting).toBe(elapsed < 10000);
+
+    // React may observe only the final connected status for the same route.
+    act(() => {
+      socket.connected = false;
+      socket.emit('disconnect', 'transport close');
+      socket.io.emit('reconnect_attempt', 1);
+      socket.connected = true;
+      socket.emit('connect');
+    });
+    expect(result.current.connectionStatus).toBe('connected');
+    expect(result.current.isConnecting).toBe(true);
+    tick(9999);
+    expect(result.current.isConnecting).toBe(true);
+    tick(1);
+    expect(result.current.isConnecting).toBe(false);
+    expect(join).toHaveBeenCalledTimes(2);
+    act(() => {
+      socket.emit('game_state', snapshot);
+    });
+    expect(result.current.gameId).toBe(gameId);
+    expect(result.current.isConnecting).toBe(false);
+    expect(toast.success).not.toHaveBeenCalled();
+  }
+);
+
 it('waits for the room before reporting a successful reconnection', () => {
   const { socket, result } = session();
   expect(result.current.shell.connectionStatus).toBe('reconnecting');
@@ -1888,6 +2020,51 @@ describe('explicit denial of room access', () => {
       expect(result.current.room.chatMessages).toEqual([]);
       expect(result.current.shell.error).toBeNull();
       expect(retry.join).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each(['initial', 'return'])(
+    'retires a missing room on %s join before a queued roster can revive it',
+    (stage) => {
+      const { socket } = transport();
+      const { result } = renderHook(
+        () => ({ shell: useBackendConnectionShell(gameId), room: useGame() }),
+        { wrapper: GameProvider }
+      );
+      const roster = {
+        ...snapshot,
+        data: {
+          gameId,
+          gameState: { ...gameState, gameStatus: 'waiting', players: game.players.slice(0, 1) },
+        },
+      };
+      const late = socket.listeners('game_state')[0];
+      act(() => {
+        socket.emit('connect');
+        if (stage === 'return') {
+          socket.emit('game_state', roster);
+          socket.emit('disconnect', 'transport close');
+          socket.io.emit('reconnect_attempt', 1);
+          socket.emit('connect');
+        }
+        socket.emit('error', { ...denied, code: 'GAME_NOT_FOUND', message: 'Game not found' });
+        late(roster);
+      });
+      expect(result.current.room.gameState).toBeNull();
+      expect(result.current.room.gameId).toBeNull();
+      expect(result.current.shell.error).toBe('Game not found');
+      expect(result.current.shell.connectionStatus).toBe('disconnected');
+      expect(socket.disconnect).toHaveBeenCalledTimes(1);
+
+      const retry = transport();
+      act(() => {
+        result.current.shell.reconnect();
+        retry.socket.emit('connect');
+        retry.socket.emit('game_state', snapshot);
+      });
+      expect(retry.join.mock.calls).toEqual([[{ gameId }]]);
+      expect(result.current.room.gameState?.gameStatus).toBe('active');
+      expect(result.current.shell.error).toBeNull();
     }
   );
 
