@@ -13,7 +13,7 @@ import { isStandardOpening, serializeGameNotation } from '../../shared/engine/ga
 import { applySwapSidesIdentitySwap } from '../../shared/engine/swapSidesHelpers';
 import { hasJoinedEdges } from '../../shared/engine/standardRules';
 import { formatMoveTypeLabel, positionlessMoveLabel } from '../utils/moveTypeLabels';
-import { Dialog } from './ui/Dialog';
+import { Dialog, isInTopDialog } from './ui/Dialog';
 import { Button } from './ui/Button';
 import { ReviewAnalysis } from './ReviewAnalysis';
 import { BoardView } from './BoardView';
@@ -170,6 +170,13 @@ export function GameReviewDialog({
   } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [step, setStep] = useState(0);
+  const pausePlayback = useRef<(() => void) | null>(null);
+  function seekFromReview(index: number) {
+    // A preferred move can point to the position already on screen.
+    pausePlayback.current?.();
+    setStep(index);
+  }
+
   const [showExport, setShowExport] = useState(false);
   const [copyFeedback, setCopyFeedback] = useState('');
   const copyAttempt = useRef(0);
@@ -248,6 +255,21 @@ export function GameReviewDialog({
   const issue = !load
     ? 'The game result changed. Try again to review the updated game.'
     : error || (review && !board ? 'There is no picture of the board for this move.' : '');
+
+  // A refresh can remove the focused control, as can pressing Try again.
+  // Keep a surviving control or a newer dialog in charge of the keyboard.
+  useEffect(() => {
+    const title = header.current;
+    if (
+      (!review || issue) &&
+      title &&
+      document.activeElement === document.body &&
+      isInTopDialog(title)
+    ) {
+      title.focus();
+    }
+  }, [issue, review]);
+
   const joinedEdges = hasJoinedEdges(
     (review?.stateAt?.(review.moves.length) ?? review?.stateAt?.(0))?.rulesOptions
   );
@@ -417,6 +439,7 @@ export function GameReviewDialog({
               {ending ? `${last ? ' ' : ''}${ending}` : !last && 'The board before the first move.'}
             </p>
             <HistoryPlaybackPanel
+              pauseRef={pausePlayback}
               reviewOnly
               isViewingHistory
               totalMoves={review.moves.length}
@@ -425,7 +448,7 @@ export function GameReviewDialog({
               onEnterHistoryView={() => {}}
               onExitHistoryView={onBack}
             />
-            <ReviewScoreChart review={review} step={step} onSeek={setStep} />
+            <ReviewScoreChart review={review} step={step} onSeek={seekFromReview} />
             {showExport && !exportedNotation && (
               <p role="status" className="rounded-xl bg-raised p-3">
                 {joinedEdges
@@ -433,7 +456,7 @@ export function GameReviewDialog({
                   : 'This game started from a set-up position, so it cannot be written as notation.'}
               </p>
             )}
-            <ReviewAnalysis review={review} step={step} onSeek={setStep} />
+            <ReviewAnalysis review={review} step={step} onSeek={seekFromReview} />
             {showExport && exportedNotation && (
               <section
                 aria-label="Export game notation"

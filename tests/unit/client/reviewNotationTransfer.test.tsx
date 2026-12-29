@@ -130,6 +130,33 @@ describe('taking notation out of game review', () => {
     expect(screen.queryByText('Copied RGN')).toBeNull();
   });
 
+  it('retires the export and pending copy across a failed read and explicit retry', async () => {
+    const { pending, finish } = pendingCopy();
+    restore.push(replaceProperty(navigator, 'clipboard', { writeText: () => pending }));
+    const view = await openReview();
+    const copy = screen.getByRole('button', { name: 'Copy RGN' });
+    copy.focus();
+    fireEvent.click(copy);
+    const load = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('read failed'))
+      .mockImplementation(recording('Blue'));
+    view.rerender(<GameReviewDialog load={load} onBack={jest.fn()} />);
+    const again = await screen.findByRole('button', { name: 'Try again' });
+    expect(screen.queryByTestId('review-notation-text')).toBeNull();
+    const focusAfterFailure = document.activeElement;
+    again.focus();
+    fireEvent.click(again);
+    fireEvent.click(await screen.findByRole('button', { name: 'Export notation' }));
+    await act(async () => finish());
+    const text = (screen.getByTestId('review-notation-text') as HTMLTextAreaElement).value;
+    expect(text).toContain('Blue');
+    expect(text).not.toContain('Gold');
+    expect(screen.queryByText('Copied RGN')).toBeNull();
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(focusAfterFailure).toBe(screen.getByRole('heading', { name: 'Game review' }));
+  });
+
   it('keeps the exact notation available and revokes a failed download before retry', async () => {
     const revoke = jest.fn();
     restore.push(
