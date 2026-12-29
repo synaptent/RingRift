@@ -47,6 +47,43 @@ describe('taking notation out of game review', () => {
     jest.restoreAllMocks();
   });
 
+  it('requires a fresh Enter for notation actions and leaves the text area alone', async () => {
+    await openReview();
+    const repeat = { key: 'Enter', repeat: true };
+    for (const name of ['Hide notation', 'Copy RGN', 'Download .rgn']) {
+      const button = screen.getByRole('button', { name });
+      expect(fireEvent.keyDown(button, repeat)).toBe(false);
+      expect(fireEvent.keyDown(button, { key: 'Enter' })).toBe(true);
+      expect(fireEvent.keyDown(button, { key: ' ', repeat: true })).toBe(true);
+    }
+    expect(fireEvent.keyDown(screen.getByTestId('review-notation-text'), repeat)).toBe(true);
+  });
+
+  it('keeps the score and analysis sections open on held Enter', async () => {
+    const load = recording();
+    const sample = await load();
+    const end = {
+      ...sample.stateAt(sample.moves.length),
+      gameStatus: 'completed' as const,
+      winner: 1,
+    };
+    render(
+      <GameReviewDialog
+        onBack={jest.fn()}
+        load={async () => ({
+          ...sample,
+          stateAt: (step) => (step === sample.moves.length ? end : sample.stateAt(step)),
+        })}
+      />
+    );
+    const score = await screen.findByText(/over time$/);
+    for (const summary of [score, screen.getByText('Import analysis')]) {
+      expect(fireEvent.keyDown(summary, { key: 'Enter' })).toBe(true);
+      expect(fireEvent.keyDown(summary, { key: 'Enter', repeat: true })).toBe(false);
+      expect(fireEvent.keyDown(summary, { key: ' ', repeat: true })).toBe(true);
+    }
+  });
+
   it('keeps the manual fallback after a late success from the previous attempt', async () => {
     const { pending, finish } = pendingCopy();
     const writeText = jest.fn().mockReturnValueOnce(pending).mockRejectedValueOnce(new Error());
