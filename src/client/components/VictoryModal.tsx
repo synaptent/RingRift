@@ -485,8 +485,11 @@ function RematchSection({
     );
   }
 
-  // No rematch functionality available
-  if (!onRequestRematch) {
+  // A room can still have a live invitation even if it cannot create a new one.
+  if (
+    !onRequestRematch &&
+    !(rematchStatus?.isPending && rematchStatus.requestId && countdown > 0)
+  ) {
     return null;
   }
 
@@ -1101,7 +1104,9 @@ export function VictoryModal({
                 {rematchStatus?.isPending ? 'Open previous rematch' : 'Open rematch'}
               </Button>
             )}
-            {(onRematch || onRequestRematch) && (
+            {(onRematch ||
+              onRequestRematch ||
+              (rematchStatus?.isPending && onAcceptRematch && onDeclineRematch)) && (
               <RematchSection
                 trackRematch={trackRematch}
                 rematchStatus={rematchStatus}

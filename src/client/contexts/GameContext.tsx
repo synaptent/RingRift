@@ -436,6 +436,7 @@ export function GameProvider({
   const [rematch, setRematch] = useState<ActiveRematch | null>(null);
   const pendingRematchRequest = rematch?.offer ?? null;
   const activeRematch = useRef<ActiveRematch | null>(null);
+  const abandonedRoom = useRef(false);
   const updateRematch = useCallback((next: ActiveRematch | null) => {
     activeRematch.current = next;
     setRematch(next);
@@ -472,6 +473,7 @@ export function GameProvider({
       connectionRef.current.disconnect();
     }
     setGameId(null);
+    abandonedRoom.current = false;
     setGameState(null);
     setIsConnecting(false);
     setError(null);
@@ -509,6 +511,14 @@ export function GameProvider({
       isCurrentGame(data?.gameId) &&
       (data.gameState?.id === undefined || data.gameState.id === data.gameId);
 
+    // RematchService checks the stored room status. A completed game may
+    // also end by abandonment. Keep the latest board across result-only events.
+    const receiveBoard = (board: GameState) => {
+      abandonedRoom.current = board.gameStatus === 'abandoned';
+      if (abandonedRoom.current) finishRematchRequest();
+      setGameState(board);
+    };
+
     const handlers: GameEventHandlers = {
       onGameState: (payload: GameStateUpdateMessage) => {
         const { data } = payload || ({} as GameStateUpdateMessage);
@@ -528,7 +538,7 @@ export function GameProvider({
         if (activeBoard.current) presence.reconcile(activeBoard.current);
         else if (['completed', 'finished', 'abandoned'].includes(board.gameStatus))
           presence.clear();
-        setGameState(board);
+        receiveBoard(board);
         setValidMoves(
           activeBoard.current && Array.isArray(data.validMoves) ? data.validMoves : null
         );
@@ -558,7 +568,7 @@ export function GameProvider({
         setGameId(data.gameId);
         if (data.gameState) {
           startedSeats.current = data.gameState.players?.length ?? startedSeats.current;
-          setGameState(hydrateGameState(data.gameState));
+          receiveBoard(hydrateGameState(data.gameState));
         } else if (data.gameResult) {
           // A waiting room is neither a playable board nor a final roster.
           // Show the result alone until the terminal snapshot arrives.
@@ -1083,6 +1093,7 @@ export function GameProvider({
     const offer = activeRematch.current?.offer;
     if (
       requestedGame.current?.gameId !== gameId ||
+      abandonedRoom.current ||
       rematchWait.current !== null ||
       (offer && Date.now() < Date.parse(offer.expiresAt))
     )

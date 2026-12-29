@@ -1306,7 +1306,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         onReturnToLobby={() => navigate('/lobby')}
         {...(availableRematch && { availableRematch })}
         {...(showRematchActions && {
-          onRequestRematch: requestRematch,
+          ...(gameState.gameStatus !== 'abandoned' && { onRequestRematch: requestRematch }),
           onAcceptRematch: acceptRematch,
           onDeclineRematch: declineRematch,
         })}

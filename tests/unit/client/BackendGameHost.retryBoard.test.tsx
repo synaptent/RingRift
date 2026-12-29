@@ -285,7 +285,10 @@ it('waits for a corrected final board when the ending omits a move on rejoin', (
   expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
 });
 
-function openRematchDialog() {
+function openRematchDialog(
+  gameStatus: 'completed' | 'finished' | 'abandoned' = 'completed',
+  reason: 'timeout' | 'abandonment' = 'timeout'
+) {
   const { gameId, game, socket } = openReturningGame();
   const request = {
     id: 'rematch-123',
@@ -299,10 +302,10 @@ function openRematchDialog() {
       type: 'game_over',
       data: {
         gameId,
-        gameResult: { winner: 2, reason: 'timeout' },
+        gameResult: { winner: 2, reason },
         gameState: {
           ...game,
-          gameStatus: 'completed',
+          gameStatus,
           winner: 2,
           board: serializeBoardState(game.board),
         },
@@ -315,6 +318,49 @@ function openRematchDialog() {
 
 const askForRematch = (dialog: HTMLElement) =>
   within(dialog).getByRole('button', { name: 'Ask for a rematch' });
+
+it.each(['completed', 'finished'] as const)(
+  'keeps rematches for an abandonment result in a %s room',
+  (gameStatus) => {
+    const { socket, request, dialog } = openRematchDialog(gameStatus, 'abandonment');
+    const sent = jest.fn();
+    socket.on('rematch_request', sent);
+    fireEvent.click(askForRematch(dialog));
+    expect(sent.mock.calls).toEqual([[{ gameId: request.gameId }]]);
+  }
+);
+
+it('shows the abandoned room result without offering a new rematch', () => {
+  const { socket, request, dialog } = openRematchDialog('abandoned', 'abandonment');
+  const ask = () => within(dialog).queryByRole('button', { name: 'Ask for a rematch' });
+  expect(dialog).toBeVisible();
+  expect(ask()).toBeNull();
+
+  // A broadcast invitation can still be answered. Its expiry cannot
+  // make this room eligible to create another one.
+  act(() => {
+    socket.emit('rematch_requested', request);
+  });
+  expect(within(dialog).getByRole('button', { name: 'Accept' })).toBeEnabled();
+  act(() => {
+    jest.advanceTimersByTime(60000);
+  });
+  expect(within(dialog).queryByRole('button', { name: 'Accept' })).toBeNull();
+  expect(ask()).toBeNull();
+});
+
+it('keeps an accepted rematch accessible from an abandoned room', () => {
+  const { socket, request, dialog } = openRematchDialog('abandoned', 'abandonment');
+  act(() => {
+    socket.emit('rematch_response', {
+      gameId: request.gameId,
+      requestId: request.id,
+      status: 'accepted',
+      newGameId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+    });
+  });
+  expect(within(dialog).getByRole('button', { name: 'Open rematch' })).toBeEnabled();
+});
 
 it('waits for a new rematch request to be confirmed before showing the offer', () => {
   const { socket, request, player, dialog } = openRematchDialog();

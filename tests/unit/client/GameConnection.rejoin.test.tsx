@@ -1739,6 +1739,50 @@ describe('rematches on a retained result', () => {
     expect(result.current.room.rematchGameId).toBe(newGameId);
   });
 
+  it.each(['game_state', 'game_over'])(
+    'rejects stale clicks on an abandoned board received via %s',
+    (event) => {
+      const { socket, result, requested } = finishedRoom();
+      const ask = result.current.room.requestRematch;
+      const gameResult = { winner: 2, reason: 'abandonment' };
+      act(() => {
+        socket.emit(event, {
+          type: event === 'game_over' ? 'game_over' : 'game_update',
+          data: {
+            gameId,
+            gameState: { ...ended, gameStatus: 'abandoned' },
+            ...(event === 'game_over' && { gameResult }),
+          },
+          timestamp,
+        });
+        ask();
+        socket.emit('game_over', { type: 'game_over', data: { gameId, gameResult }, timestamp });
+        ask();
+      });
+      expect(result.current.room.gameState?.gameStatus).toBe('abandoned');
+      expect(requested).not.toHaveBeenCalled();
+      act(() => {
+        socket.emit('game_state', final);
+      });
+      act(() => result.current.room.requestRematch());
+      expect(requested.mock.calls).toEqual([[{ gameId }]]);
+    }
+  );
+
+  it('clears a pending request when an abandoned board replaces the result', () => {
+    const { socket, result, requested } = finishedRoom();
+    act(() => result.current.room.requestRematch());
+    act(() => {
+      socket.emit('game_state', {
+        ...final,
+        data: { gameId, gameState: { ...ended, gameStatus: 'abandoned' } },
+      });
+    });
+    tick(30000);
+    expect(result.current.room.rematchRequestStatus).toBeNull();
+    expect(requested).toHaveBeenCalledTimes(1);
+  });
+
   it('blocks another new rematch request in the same render and during a live offer', () => {
     const { socket, result, requested } = finishedRoom();
     const ask = result.current.room.requestRematch;
