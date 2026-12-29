@@ -14,6 +14,18 @@ import React from 'react';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
+import { enumerateChooseLineOptionsForLine } from '../../../src/shared/engine/aggregates/LineAggregate';
+import { addMarker, createTestGameState } from '../../utils/fixtures';
+import {
+  getValidMoves,
+  processTurn,
+} from '../../../src/shared/engine/orchestration/turnOrchestrator';
+import {
+  reconstructStateAtMove,
+  reconstructStateAtMoveWithOptions,
+} from '../../../src/shared/engine/replayHelpers';
+import type { GameRecord } from '../../../src/shared/types/gameRecord';
+import hosted from '../../fixtures/hosted-recovery-712.json';
 import type { BoardState, GameResult, GameState, Position } from '../../../src/shared/types/game';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -626,6 +638,133 @@ describe('SandboxGameHost - Replay & Autosave', () => {
       expect(first()).toHaveTextContent('17 rings to place');
       expect(first()).not.toHaveAttribute('aria-current');
     });
+  });
+
+  function recordedAt(n: number) {
+    return reconstructStateAtMove(hosted as unknown as GameRecord, n);
+  }
+
+  function openRecordedBoard() {
+    const sandboxState = createSandboxGameState({
+      currentPhase: 'movement',
+      gameStatus: 'active',
+    });
+    const engine = {
+      getGameState: jest.fn(() => sandboxState),
+      getVictoryResult: jest.fn(() => null as GameResult | null),
+      getGameEndExplanation: jest.fn(() => null),
+    };
+
+    mockSandboxValue = createMockSandboxContext({
+      isConfigured: true,
+      sandboxEngine: engine,
+    });
+
+    render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
+
+    expect(replayPanelProps).not.toBeNull();
+
+    const show = (state: GameState) => {
+      act(() => {
+        replayPanelProps.onStateChange(state);
+        replayPanelProps.onReplayModeChange(true);
+      });
+      expect(lastBoardViewProps.validTargets).toEqual([]);
+      expect(lastBoardViewProps.onCellClick).toBeUndefined();
+      return lastBoardViewProps.decisionHighlights;
+    };
+    return { sandboxState, show };
+  }
+
+  it('keeps the captured cell visible through a return jump and clears it on the no-line step', () => {
+    const { show } = openRecordedBoard();
+    const back = recordedAt(17);
+    expect(back.board.stacks.has('1,4')).toBe(false);
+    const marks = (from: string, to: string) => ({
+      choiceKind: 'other',
+      highlights: [
+        { positionKey: from, intensity: 'secondary' },
+        { positionKey: '1,4', intensity: 'secondary' },
+        { positionKey: to, intensity: 'primary' },
+      ],
+    });
+    expect(show(recordedAt(16))).toEqual(marks('0,3', '4,7'));
+    expect(show(back)).toEqual(marks('4,7', '0,3'));
+    expect(show(recordedAt(18))).toBeUndefined();
+    expect(show(recordedAt(2))).toBeUndefined(); // Ordinary travel already has a trace.
+  });
+
+  it('replaces the payment mark when seeking between a recovery strike and a forced loss', () => {
+    const { show } = openRecordedBoard();
+    expect(show(recordedAt(153))).toEqual({
+      choiceKind: 'other',
+      highlights: [
+        { positionKey: '0,6', intensity: 'secondary' },
+        { positionKey: '3,0', intensity: 'secondary' },
+        { positionKey: '0,7', intensity: 'primary' },
+      ],
+    });
+    expect(show(recordedAt(131))).toEqual({
+      choiceKind: 'other',
+      highlights: [{ positionKey: '1,1', intensity: 'primary' }],
+    });
+    expect(show(recordedAt(5))).toBeUndefined(); // The swap has a placeholder coordinate.
+  });
+
+  it('marks only the recorded line or region in the sandbox replay, then clears it on seek', () => {
+    const { sandboxState, show } = openRecordedBoard();
+    const cells = [0, 1, 2, 3, 4].map((x) => ({ x, y: 2 }));
+    const options = enumerateChooseLineOptionsForLine(
+      sandboxState,
+      1,
+      {
+        positions: cells,
+        player: 1,
+        length: 5,
+        direction: { x: 1, y: 0 },
+      },
+      0
+    );
+    const chosen = options.find((m) => m.collapsedMarkers?.[0]?.x === 1);
+    if (!chosen) throw new Error('Missing right segment');
+    expect(chosen.to).toEqual(cells[0]);
+    const marks = (spaces: Position[]) => ({
+      choiceKind: 'other',
+      highlights: spaces.map(({ x, y }) => ({ positionKey: x + ',' + y, intensity: 'primary' })),
+    });
+    expect(show({ ...sandboxState, moveHistory: [chosen] })).toEqual(marks(cells.slice(1)));
+    expect(
+      show({ ...sandboxState, moveHistory: [{ ...chosen, collapsedMarkers: [] }] })
+    ).toBeUndefined();
+    const line = createTestGameState({
+      boardType: 'square8',
+      currentPhase: 'line_processing',
+      currentPlayer: 1,
+      numPlayers: 2,
+    });
+    const exact = cells.slice(0, 4);
+    for (const position of exact) addMarker(line.board, position, 1);
+    const score = getValidMoves(line).find((m) => m.type === 'process_line');
+    if (!score) throw new Error('Missing exact line');
+    expect(show({ ...processTurn(line, score).nextState, moveHistory: [score] })).toEqual(
+      marks(exact)
+    );
+
+    // Take the six-space option in the synthetic game instead of declining.
+    const before = reconstructStateAtMoveWithOptions(hosted as unknown as GameRecord, 104, {});
+    const area = getValidMoves(before).find(
+      (m) => m.type === 'choose_territory_option' && m.disconnectedRegions?.[0].spaces.length === 6
+    );
+    if (!area?.disconnectedRegions) throw new Error('Missing region');
+    const after = processTurn(before, area).nextState;
+    expect(show({ ...after, moveHistory: [...before.moveHistory, area] })).toEqual(
+      marks(area.disconnectedRegions[0].spaces)
+    );
+    expect(show({ ...sandboxState, moveHistory: [] })).toBeUndefined();
   });
 
   it('uses the replay state board type when in replay mode', () => {

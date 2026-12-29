@@ -1445,9 +1445,7 @@ export const SandboxGameHost: React.FC = () => {
   // hasHistorySnapshots=false so the UI can disable the slider with a hint
   // instead of appearing to scrub while showing a static board.
   useEffect(() => {
-    if (!isViewingHistory || !sandboxEngine) {
-      return;
-    }
+    if (!isViewingHistory || !sandboxEngine) return;
     const stateAtIndex = sandboxEngine.getStateAtMoveIndex(historyViewIndex);
     if (!stateAtIndex && sandboxEngine.getGameState().moveHistory.length > 0) {
       setHasHistorySnapshots(false);
@@ -1460,6 +1458,7 @@ export const SandboxGameHost: React.FC = () => {
     (isInReplayMode && replayState) || (isViewingHistory && historyState) || null;
   const displayGameState = reviewPosition ?? playback.shown;
   const sandboxBoardState: BoardState | null = displayGameState?.board ?? null;
+  const replayMoves = isInReplayMode ? replayState?.moveHistory : undefined;
 
   const boardTypeValue = sandboxBoardState?.type ?? config.boardType;
   const boardChoice = BOARD_CHOICES.find(({ value }) => value === boardTypeValue);
@@ -2885,6 +2884,7 @@ export const SandboxGameHost: React.FC = () => {
                   claim={playback.claim}
                   leaving={playback.leaving}
                   replayAnimation={replayAnimation}
+                  replayMove={replayMoves?.[replayMoves.length - 1]}
                   chainCapturePath={playback.playing ? undefined : chainCapturePath}
                   shakingCellKey={sandboxShakingCellKey}
                   overlays={{
