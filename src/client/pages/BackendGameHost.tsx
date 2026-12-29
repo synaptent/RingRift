@@ -89,7 +89,7 @@ import { useBackendChat } from '../hooks/useBackendChat';
 import { useBackendTelemetry } from '../hooks/useBackendTelemetry';
 import { useBackendConnectionShell } from '../hooks/useBackendConnectionShell';
 import { useBackendDiagnosticsLog } from '../hooks/useBackendDiagnosticsLog';
-import { useAutoAdvancePhases } from '../hooks/useAutoAdvancePhases';
+import { usePassControls } from '../hooks/useAutoAdvancePhases';
 
 /** How long the board may take to catch up once a player's clock is running. */
 const TURN_LIMIT_MS = 2000;
@@ -645,7 +645,20 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     };
 
   // ================== Extracted Hook: Board Handlers ==================
-  const placementGesture = usePlacementGesture(submitMove);
+  // Auto-advance through no-action phases (matching sandbox behavior)
+  const { retryPass, submitBoardMove } = usePassControls(
+    gameState,
+    validMoves,
+    isMyTurn,
+    submitMove,
+    !isConnectionActive ||
+      !!pendingChoice ||
+      choiceUnavailable ||
+      !!aiFallback?.offerId ||
+      isSendingMove
+  );
+
+  const placementGesture = usePlacementGesture(submitBoardMove);
   const boardHandlers = useBackendBoardHandlers({
     gameState,
     validMoves,
@@ -742,19 +755,6 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       window.removeEventListener('keydown', handleRingPlacementKeyDown);
     };
   }, [pendingRingPlacement, confirmPendingRingPlacement, clearPendingRingPlacement]);
-
-  // Auto-advance through no-action phases (matching sandbox behavior)
-  const retryPass = useAutoAdvancePhases(
-    gameState,
-    validMoves,
-    isMyTurn,
-    submitMove,
-    !isConnectionActive ||
-      !!pendingChoice ||
-      choiceUnavailable ||
-      !!aiFallback?.offerId ||
-      isSendingMove
-  );
 
   // ================== Skip Action Memos (must be before early returns) ==================
   // Extract currentPhase to avoid optional chaining in dependency arrays

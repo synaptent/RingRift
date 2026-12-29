@@ -69,6 +69,7 @@ function table(
         ...selection,
         gameState: room.gameState,
         validMoves: room.validMoves,
+        pendingChoice: room.pendingChoice,
         isPlayer: true,
         isMyTurn: true,
         isConnectionActive: room.connectionStatus === 'connected',
@@ -131,7 +132,26 @@ function table(
   choose(1);
   expect(moves()).toEqual([type]);
   const refresh = () => act(() => publish(state));
-  return { choose, refuse, confirm, reconnect, refresh, moves, landings, socket };
+  const ask = () =>
+    socket.emit('player_choice_required', {
+      gameId: state.id,
+      id: 'lines',
+      type: 'line_order',
+      prompt: 'Choose a line',
+      playerNumber: 1,
+      options: ['row', 'column'].map((lineId) => ({
+        lineId,
+        moveId: 'line-' + lineId,
+        markerPositions: [1, 2, 3, 4].map((i) =>
+          lineId === 'row'
+            ? point(i)
+            : boardType === 'square8'
+              ? { x: 2, y: i }
+              : { x: 0, y: i, z: -i }
+        ),
+      })),
+    });
+  return { choose, refuse, confirm, reconnect, refresh, moves, landings, socket, ask };
 }
 
 describe.each(['square8', 'hex8'] as const)('%s online shortcut', (boardType) => {
@@ -169,6 +189,18 @@ describe.each(['square8', 'hex8'] as const)('%s online shortcut', (boardType) =>
     game.reconnect();
     expect(game.moves()).toEqual(['skip_placement']);
   });
+
+  it.each(['place_ring', 'skip_placement', 'no_placement_action'] as const)(
+    'retires the queued %s landing even if a question and next board arrive together',
+    (type) => {
+      const game = table(boardType, type);
+      act(() => {
+        game.ask();
+        game.confirm();
+      });
+      expect(game.moves()).toEqual([type]);
+    }
+  );
 
   it('forgets a shortcut refused during an explicit retry', () => {
     const game = table(boardType, 'skip_placement');

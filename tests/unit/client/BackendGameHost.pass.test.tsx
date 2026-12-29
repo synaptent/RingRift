@@ -8,8 +8,12 @@ import { useAuth } from '../../../src/client/contexts/AuthContext';
 import { GameProvider } from '../../../src/client/contexts/GameContext';
 import { BackendGameHost } from '../../../src/client/pages/BackendGameHost';
 import { serializeBoardState } from '../../../src/shared/engine/contracts/serialization';
-import type { Move } from '../../../src/shared/types/game';
-import { createTestGameState } from '../../utils/fixtures';
+import type { GameState, Move } from '../../../src/shared/types/game';
+import {
+  getValidMoves,
+  processTurn,
+} from '../../../src/shared/engine/orchestration/turnOrchestrator';
+import { addStack, createTestGameState } from '../../utils/fixtures';
 
 jest.mock('socket.io-client', () => ({ io: jest.fn() }));
 jest.mock('../../../src/client/contexts/AuthContext', () => ({ useAuth: jest.fn() }));
@@ -25,12 +29,14 @@ const tick = () => advance(500);
 const retry = () => screen.queryByRole('button', { name: 'Retry pass' });
 const press = () => fireEvent.click(screen.getByRole('button', { name: 'Retry pass' }));
 
-function open(boardType: 'square8' | 'hex8') {
-  const game = createTestGameState({
-    boardType,
-    currentPlayer: 1,
-    currentPhase: 'line_processing',
-  });
+function open(boardType: 'square8' | 'hex8', initial?: GameState) {
+  const game =
+    initial ??
+    createTestGameState({
+      boardType,
+      currentPlayer: 1,
+      currentPhase: 'line_processing',
+    });
   jest
     .mocked(useAuth)
     .mockReturnValue({ user: game.players[0] } as unknown as ReturnType<typeof useAuth>);
@@ -42,7 +48,7 @@ function open(boardType: 'square8' | 'hex8') {
   jest.mocked(io).mockReturnValueOnce(socket as unknown as ReturnType<typeof io>);
   const sent = jest.fn();
   socket.on('player_move', sent);
-  render(
+  const { container } = render(
     <MemoryRouter>
       <GameProvider>
         <BackendGameHost gameId={game.id} />
@@ -99,8 +105,9 @@ function open(boardType: 'square8' | 'hex8') {
         timeoutMs: 30_000,
       });
     });
-  publish();
-  return { socket, sent, publish, refuse, ask };
+  if (initial) publish(1, 'initial', [], initial.currentPhase, getValidMoves(initial));
+  else publish();
+  return { socket, sent, publish, refuse, ask, container };
 }
 
 beforeEach(() => {
@@ -112,6 +119,80 @@ afterEach(() => {
 });
 
 describe.each(['square8', 'hex8'] as const)('%s automatic pass', (boardType) => {
+  function quickLanding() {
+    const game = createTestGameState({
+      boardType,
+      currentPlayer: 1,
+      currentPhase: 'ring_placement',
+    });
+    const point = (x: number) => (boardType === 'square8' ? { x, y: 3 } : { x, y: 0, z: -x });
+    game.players[0].ringsInHand = 0;
+    addStack(game.board, point(0), 1);
+    addStack(game.board, point(boardType === 'square8' ? 7 : -4), 1, 17);
+    const [pass] = getValidMoves(game);
+    expect(pass.type).toBe('no_placement_action');
+    const { sent, container, refuse, publish } = open(boardType, game);
+    const click = (x: number) => {
+      const cell = container.querySelector<HTMLElement>(
+        '[data-x="' + x + '"][data-y="' + point(x).y + '"]'
+      );
+      if (!cell) throw new Error('Missing landing cell');
+      fireEvent.click(cell);
+    };
+    click(0);
+    click(1);
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(sent.mock.calls[0][0].move.moveType).toBe('no_placement_action');
+    const confirm = () => {
+      const state = processTurn(game, pass).nextState;
+      expect(state.currentPhase).toBe('movement');
+      publish(1, 'confirmed', [pass], state.currentPhase, getValidMoves(state));
+    };
+    return { sent, refuse, confirm, click };
+  }
+
+  it('waits for a quick empty-hand shortcut without offering an early retry', () => {
+    const { sent, confirm } = quickLanding();
+    tick();
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(retry()).toBeNull();
+    confirm();
+    expect(sent.mock.calls.map(([payload]) => payload.move.moveType)).toEqual([
+      'no_placement_action',
+      'move_stack',
+    ]);
+  });
+
+  it('drops a timed-out landing and waits for a deliberate new one', () => {
+    const { sent, click, confirm } = quickLanding();
+    advance(9_999);
+    expect(retry()).toBeNull();
+    advance(1);
+    expect(retry()).toBeEnabled();
+    expect(sent).toHaveBeenCalledTimes(1);
+    click(2);
+    expect(retry()).toBeNull();
+    tick();
+    expect(sent).toHaveBeenCalledTimes(2);
+    confirm();
+    expect(sent).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(sent.mock.calls[2][0].move.position).to.x).toBe(2);
+  });
+
+  it('never silently repeats an empty-hand pass refused before the timer', () => {
+    const { sent, refuse, confirm } = quickLanding();
+    refuse();
+    tick();
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(retry()).toBeEnabled();
+    press();
+    confirm();
+    expect(sent.mock.calls.map(([payload]) => payload.move.moveType)).toEqual([
+      'no_placement_action',
+      'no_placement_action',
+    ]);
+  });
+
   it('offers an explicit retry when the server refused the only move', () => {
     const { sent, publish, refuse } = open(boardType);
     tick();

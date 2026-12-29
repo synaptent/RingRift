@@ -75,21 +75,48 @@ export function useAutoAdvancePhases(
   submitMove: SubmitMove,
   blocked = false
 ): (() => void) | null {
+  return usePassControls(gameState, validMoves, isMyTurn, submitMove, blocked).retryPass;
+}
+
+/** The board and the automatic timer can both start the same empty-hand pass. */
+export function usePassControls(
+  gameState: GameState | null,
+  validMoves: Move[] | null,
+  isMyTurn: boolean,
+  submitMove: SubmitMove,
+  blocked = false
+) {
   const submitted = useRef<{ key: string } | null>(null);
   const [failed, setFailed] = useState<{ key: string } | null>(null);
   const active = gameState?.gameStatus === 'active' && isMyTurn;
   const { pass, key } = automaticPass(isMyTurn ? gameState : null, validMoves);
 
+  const submitBoardMove = useCallback<SubmitMove>(
+    (...args) => {
+      const [move, onDiscard] = args;
+      if (!key || move.type !== pass?.type) return submitMove(...args);
+
+      // A landing may beat the 150 ms timer. Only a deliberate new action
+      // after a refusal can replace that attempt or its destination.
+      if (blocked || (submitted.current?.key === key && submitted.current !== failed)) {
+        onDiscard?.('superseded');
+        return;
+      }
+      const attempt = { key };
+      submitted.current = attempt;
+      setFailed(null);
+      submitMove(move, (reason) => {
+        onDiscard?.(reason);
+        if (submitted.current === attempt) setFailed(attempt);
+      });
+    },
+    [blocked, failed, key, pass, submitMove]
+  );
+
   const send = useCallback(() => {
     if (!key || !pass || blocked) return;
-    const attempt = { key };
-    submitted.current = attempt;
-    submitMove({ type: pass.type, player: pass.player, to: pass.to, from: pass.from }, () => {
-      // A snapshot or question can supersede this send before React paints.
-      // Offer a retry only if this exact decision is still ours below.
-      if (submitted.current === attempt) setFailed(attempt);
-    });
-  }, [blocked, key, pass, submitMove]);
+    submitBoardMove({ type: pass.type, player: pass.player, to: pass.to, from: pass.from });
+  }, [blocked, key, pass, submitBoardMove]);
 
   useEffect(() => {
     if (!active || (!blocked && !pass)) {
@@ -105,12 +132,13 @@ export function useAutoAdvancePhases(
 
   // A refusal never schedules another pass. Require a fresh press, still
   // on this player's sole legal move, and consume that press only once.
-  if (blocked || !failed || failed.key !== key) return null;
-  return () => {
-    if (submitted.current !== failed) return;
-    setFailed(null);
-    send();
-  };
+  const retryPass =
+    !blocked && failed && failed.key === key
+      ? () => {
+          if (submitted.current === failed) send();
+        }
+      : null;
+  return { retryPass, submitBoardMove };
 }
 
 export default useAutoAdvancePhases;
