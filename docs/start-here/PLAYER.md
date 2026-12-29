@@ -27,8 +27,10 @@ Turn off Beginner view to adjust the markings again.
 
 In sandbox setup, choose **Import notation (.rgn)**. Try **Load sample Hex8 game**
 or **Upload .rgn file**. If you paste moves, choose **Validate & Preview**.
-Open **Review game** to step through the moves. To continue an unfinished game,
-choose **Back to import** and **Load into Sandbox**. Finished games are review-only.
+**Review game** stops at the last recorded move. To continue an unfinished game,
+choose **Back to import** and **Load into Sandbox**. If a phase has nothing for
+you to do, the game advances automatically and records the step under **More**.
+Finished games are review-only.
 
 For a finished game, expand **Points over time** (or **Rings eliminated over time**
 for older rules). Select a gain to jump to that step. The lines follow board colours

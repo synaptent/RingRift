@@ -772,6 +772,12 @@ export const SandboxGameHost: React.FC = () => {
         // useSandboxAITracking schedules each live turn. A second timer here
         // would race the same request or open another consent prompt.
 
+        // A file can end between two recorded passes. As when forking a
+        // replay, record the rest in the live game, never in the preview.
+        if (scenario.resumeFromNotation) {
+          await engine.takeEmptySteps();
+          handleStateVersionChange();
+        }
         toast.success(`Loaded scenario: ${scenario.name}`);
       } catch (err) {
         if (err instanceof RecordingError) {
@@ -782,7 +788,7 @@ export const SandboxGameHost: React.FC = () => {
         toast.error('Failed to load scenario');
       }
     },
-    [checkScenario, hookHandleLoadScenario, restorePlacedStack]
+    [checkScenario, hookHandleLoadScenario, restorePlacedStack, handleStateVersionChange]
   );
 
   /**

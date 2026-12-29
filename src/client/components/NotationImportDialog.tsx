@@ -145,6 +145,7 @@ export function NotationImportButton({ onImportScenario }: NotationImportButtonP
       createdAt: new Date().toISOString(),
       source: 'custom',
       keepSeats: true,
+      resumeFromNotation: true,
       state: serializeGameState(replayed.finalState),
     };
     setOpen(false);
