@@ -99,8 +99,13 @@ for (const width of [375, 1280]) {
     await expect(page.getByRole('slider', { name: 'Move scrubber' })).toHaveValue('0');
     await expect(page.getByTestId('review-step')).toContainText('before the first move');
     await expect(page.getByText('Player 1: 0.50', { exact: true })).toBeVisible();
+    const panel = page.locator('details').filter({ has: chart });
+    await panel.evaluate((el) => el.scrollIntoView({ block: 'end' }));
+    const dialog = page.getByRole('dialog', { name: 'Game review', exact: true });
+    expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await expect(chart).toBeInViewport({ ratio: 1 });
     await testInfo.attach(`analysis-${width}`, {
-      body: await page.locator('details').filter({ has: chart }).screenshot(),
+      body: await panel.screenshot(),
       contentType: 'image/png',
     });
     await input.setInputFiles({
