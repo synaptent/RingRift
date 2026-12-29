@@ -5,8 +5,6 @@ rules from before 28 December 2026. Joined edges exist only in TypeScript.
 """
 from __future__ import annotations
 
-from typing import Any
-
 from app.models import BoardType
 
 #: ``classic``: eliminated rings win. ``standard``: points win, and a claim leaves a stack.
@@ -23,11 +21,11 @@ _STANDARD: dict[BoardType, tuple[int, tuple[int, int, int]]] = {
 }
 
 
-def rules_for_new_game(board_type: BoardType, num_players: int, rules: str = "standard") -> dict[str, Any]:
+def rules_for_new_game(board_type: BoardType, num_players: int, rules: str = "standard") -> dict[str, bool | int | str]:
     """The ``rulesOptions`` of a new game, as the TypeScript ``rulesForNewGame`` writes them."""
     if rules not in RULES_CHOICES:
         raise ValueError(f"rules must be one of {', '.join(RULES_CHOICES)}, got {rules!r}")
-    options: dict[str, Any] = (
+    options: dict[str, bool | int | str] = (
         {"swapRuleEnabled": False} if num_players == 2 else {"departureProtocol": "play-on-v1"}
     )
     if rules == "classic":
