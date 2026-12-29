@@ -17,10 +17,11 @@ jest.mock('../../../src/client/utils/errorReporting', () => ({
   isErrorReportingEnabled: () => false,
 }));
 
-const tick = () =>
+const advance = (ms: number) =>
   act(() => {
-    jest.advanceTimersByTime(500);
+    jest.advanceTimersByTime(ms);
   });
+const tick = () => advance(500);
 const retry = () => screen.queryByRole('button', { name: 'Retry pass' });
 const press = () => fireEvent.click(screen.getByRole('button', { name: 'Retry pass' }));
 
@@ -51,15 +52,27 @@ function open(boardType: 'square8' | 'hex8') {
   act(() => {
     socket.emit('connect');
   });
-  const publish = (player = 1) =>
+  const publish = (
+    player = 1,
+    id = 'pass',
+    moveHistory: Move[] = [],
+    currentPhase = game.currentPhase,
+    moves?: Move[]
+  ) =>
     act(() => {
-      const pass = { id: 'pass', type: 'no_line_action', player, to: { x: 0, y: 0 } } as Move;
+      const pass = { id, type: 'no_line_action', player, to: { x: 0, y: 0 } } as Move;
       socket.emit('game_state', {
         type: 'game_update',
         data: {
           gameId: game.id,
-          gameState: { ...game, currentPlayer: player, board: serializeBoardState(game.board) },
-          validMoves: [pass],
+          gameState: {
+            ...game,
+            currentPlayer: player,
+            currentPhase,
+            moveHistory,
+            board: serializeBoardState(game.board),
+          },
+          validMoves: moves ?? [pass],
         },
         timestamp: new Date(0).toISOString(),
       });
@@ -68,8 +81,26 @@ function open(boardType: 'square8' | 'hex8') {
     act(() => {
       socket.emit('error', { type: 'error', code: 'MOVE_REJECTED', event, message: 'Try again' });
     });
+  const ask = () =>
+    act(() => {
+      socket.emit('player_choice_required', {
+        gameId: game.id,
+        id: 'lines',
+        type: 'line_order',
+        prompt: 'Choose a line',
+        playerNumber: 1,
+        options: ['row', 'column'].map((lineId) => ({
+          lineId,
+          moveId: 'line-' + lineId,
+          markerPositions: [1, 2, 3, 4].map((i) =>
+            lineId === 'row' ? { x: i, y: 2 } : { x: 2, y: i }
+          ),
+        })),
+        timeoutMs: 30_000,
+      });
+    });
   publish();
-  return { socket, sent, publish, refuse };
+  return { socket, sent, publish, refuse, ask };
 }
 
 beforeEach(() => {
@@ -142,6 +173,128 @@ describe.each(['square8', 'hex8'] as const)('%s automatic pass', (boardType) => 
     expect(sent).toHaveBeenCalledTimes(2);
   });
 
+  it.each([false, true])('requires a press after ten silent seconds (refresh %s)', (refresh) => {
+    const { sent, publish } = open(boardType);
+    advance(150);
+    expect(sent).toHaveBeenCalledTimes(1);
+    advance(5_000);
+    if (refresh) publish(1, 'replacement');
+    advance(4_999);
+    expect(retry()).toBeNull();
+    advance(1);
+    expect(retry()).toBeEnabled();
+    advance(30_000);
+    expect(sent).toHaveBeenCalledTimes(1);
+    press();
+    expect(sent).toHaveBeenCalledTimes(2);
+    expect(retry()).toBeNull();
+    advance(10_000);
+    expect(retry()).toBeEnabled();
+    publish(2);
+    expect(retry()).toBeNull();
+    expect(sent).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not expire a later pass at the previous deadline', () => {
+    const { sent, publish } = open(boardType);
+    advance(8_000);
+    publish(1, 'next', [{ type: 'no_line_action', player: 1 } as Move]);
+    advance(3_000);
+    expect(sent).toHaveBeenCalledTimes(2);
+    expect(retry()).toBeNull();
+    advance(10_000);
+    expect(retry()).toBeEnabled();
+    expect(sent).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['timer', 'retry'] as const)(
+    'recovers a %s overtaken by a same-position refresh',
+    (source) => {
+      const { sent, publish, refuse } = open(boardType);
+      const previous = source === 'retry' ? 1 : 0;
+      if (previous) {
+        tick();
+        refuse();
+      }
+      act(() => {
+        publish(1, 'replacement');
+        if (source === 'retry') press();
+        else jest.advanceTimersByTime(150);
+      });
+      advance(15_000);
+      expect(sent).toHaveBeenCalledTimes(previous);
+      expect(retry()).toBeEnabled();
+      press();
+      tick();
+      expect(sent).toHaveBeenCalledTimes(previous + 1);
+      expect(retry()).toBeNull();
+    }
+  );
+
+  it('does not offer an overtaken pass after the turn advances', () => {
+    const { sent, publish } = open(boardType);
+    act(() => {
+      publish(2);
+      jest.advanceTimersByTime(150);
+    });
+    advance(15_000);
+    expect(sent).not.toHaveBeenCalled();
+    expect(retry()).toBeNull();
+    publish(1, 'next', [{ type: 'no_line_action', player: 1 } as Move]);
+    tick();
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(retry()).toBeNull();
+  });
+
+  it('does not send through a question arriving as the timer fires', () => {
+    const { sent, socket, ask } = open(boardType);
+    act(() => {
+      ask();
+      jest.advanceTimersByTime(150);
+    });
+    expect(sent).not.toHaveBeenCalled();
+    expect(retry()).toBeNull();
+    act(() => {
+      socket.emit('player_choice_canceled', 'lines');
+    });
+    tick();
+    expect(sent).not.toHaveBeenCalled();
+    expect(retry()).toBeEnabled();
+    press();
+    expect(sent).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['movement', 'territory_processing'] as const)(
+    'allows a retry after a stale %s phase hid the same pass',
+    (phase) => {
+      const { sent, publish } = open(boardType);
+      tick();
+      publish(1, 'stale', [], phase);
+      tick();
+      expect(retry()).toBeNull();
+      publish();
+      advance(15_000);
+      expect(sent).toHaveBeenCalledTimes(1);
+      expect(retry()).toBeEnabled();
+      press();
+      expect(sent).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it('waits for a server question to close before counting the timeout', () => {
+    const { socket, sent, ask } = open(boardType);
+    tick();
+    ask();
+    advance(12_000);
+    act(() => {
+      socket.emit('player_choice_canceled', 'lines');
+    });
+    expect(retry()).toBeNull();
+    advance(10_000);
+    expect(retry()).toBeEnabled();
+    expect(sent).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps waiting for an unacknowledged pass', () => {
     const { sent, publish } = open(boardType);
     tick();
@@ -150,4 +303,47 @@ describe.each(['square8', 'hex8'] as const)('%s automatic pass', (boardType) => 
     expect(sent).toHaveBeenCalledTimes(1);
     expect(retry()).toBeNull();
   });
+});
+
+describe('optional passes during an online decision', () => {
+  it.each([
+    ['capture', 'capture', 'skip_capture', 'overtaking_capture'],
+    ['recovery', 'movement', 'skip_recovery', 'recovery_slide'],
+    ['territory', 'territory_processing', 'skip_territory_processing', 'choose_territory_option'],
+  ] as const)(
+    'retires the %s button as soon as a server prompt arrives',
+    (step, phase, skip, action) => {
+      const { sent, publish, socket, ask } = open('square8');
+      const button = () => screen.queryByTestId('backend-skip-' + step + '-button');
+      const moves = [
+        { id: 'leave', type: skip, player: 1, to: { x: 0, y: 0 } },
+        {
+          id: 'play',
+          type: action,
+          player: 1,
+          from: { x: 2, y: 2 },
+          to: { x: 2, y: 5 },
+          captureTarget: { x: 2, y: 3 },
+        },
+      ] as Move[];
+      publish(1, 'optional', [], phase, moves);
+      const prior = button();
+      if (!prior) throw new Error('Missing ' + step + ' button');
+      expect(prior).toBeEnabled();
+      act(() => {
+        ask();
+        fireEvent.click(prior);
+      });
+      expect(sent).not.toHaveBeenCalled();
+      expect(button()).toBeNull();
+      act(() => {
+        socket.emit('player_choice_canceled', 'lines');
+      });
+      const restored = button();
+      if (!restored) throw new Error('Missing ' + step + ' after cancellation');
+      fireEvent.click(restored);
+      expect(sent).toHaveBeenCalledTimes(1);
+      expect(sent.mock.calls[0][0].move.moveType).toBe(skip);
+    }
+  );
 });

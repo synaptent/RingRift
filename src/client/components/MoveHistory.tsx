@@ -1,5 +1,5 @@
 import { useRef, useEffect } from 'react';
-import { describeRecordedPayment } from '../adapters/decisionHistory';
+import { describeRecordedChoice } from '../adapters/decisionHistory';
 import { positionlessMoveLabel } from '../utils/moveTypeLabels';
 import {
   formatMove,
@@ -187,11 +187,11 @@ function MoveItem({
     boardType: explicitOptions?.boardType ?? boardType,
   };
   const action = positionlessMoveLabel(move.type);
-  const payment = describeRecordedPayment(move, notationOptions, 'compact');
+  const choice = describeRecordedChoice(move, notationOptions, 'compact');
   const notation = action
     ? `${getMoveTypeSymbol(move)} ${action}`
-    : (payment ?? formatMoveCompact(move, notationOptions));
-  const label = payment ?? action;
+    : (choice ?? formatMoveCompact(move, notationOptions));
+  const label = choice ?? action;
   const description = label
     ? `P${move.player}: ${label}`
     : (() => {
@@ -241,7 +241,7 @@ function MoveItem({
       />
 
       {/* Move notation */}
-      <span className={payment ? 'min-w-0 whitespace-normal break-words text-left' : 'truncate'}>
+      <span className={choice ? 'min-w-0 whitespace-normal break-words text-left' : 'truncate'}>
         {notation}
       </span>
     </button>

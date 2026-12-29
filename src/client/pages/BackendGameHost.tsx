@@ -2,7 +2,7 @@ import { scoreEnding } from '../utils/scoreEnding';
 import { WaitingRoom } from '../components/backend/WaitingRoom';
 import { canOfferReview, loadOnlineReview } from '../services/gameReview';
 import { isFinalBoard } from '../services/GameConnection';
-import React, { useEffect, useMemo, useState, useCallback } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
 import { isInTopDialog } from '../components/ui/Dialog';
@@ -179,9 +179,10 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   });
 
   // Invalid move feedback - shake animation, and the reason in the turn guide
-  const { shakingCellKey, triggerInvalidMove, invalidMoveMessage } = useInvalidMoveFeedback({
-    showToast: false,
-  });
+  const { shakingCellKey, triggerInvalidMove, invalidMoveMessage, clearInvalidMoveMessage } =
+    useInvalidMoveFeedback({
+      showToast: false,
+    });
 
   // DiagnosticsPanel: phase/player/choice + connection status logs
   const { eventLog, showSystemEventsInLog, setShowSystemEventsInLog } = useBackendDiagnosticsLog(
@@ -350,6 +351,18 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   });
   const sound = useSoundOptional();
   const isConnectionActive = connectionStatus === 'connected';
+
+  // A press belongs to one decision. Clear its hint before painting the next one.
+  useLayoutEffect(clearInvalidMoveMessage, [
+    clearInvalidMoveMessage,
+    gameState?.id,
+    gameState?.currentPlayer,
+    gameState?.currentPhase,
+    gameState?.moveHistory.length,
+    pendingChoice?.id,
+    isMyTurn,
+    isConnectionActive,
+  ]);
 
   useGlobalGameShortcuts({
     onShowHelp: () => {
@@ -1060,7 +1073,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       : undefined;
   const optionalStep: OptionalStep | null = territorySkip
     ? 'territory'
-    : !isPlayer || !isMyTurn
+    : pendingChoice || choiceUnavailable || !isPlayer || !isMyTurn
       ? null
       : canSkipCapture
         ? 'capture'

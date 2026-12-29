@@ -8,9 +8,24 @@ import {
   type Position,
 } from '../../shared/types/game';
 
+// The room history can describe a payment without constructing a replay move.
+export type PaymentMove = Pick<
+  Move,
+  | 'type'
+  | 'player'
+  | 'from'
+  | 'to'
+  | 'eliminatedRings'
+  | 'eliminationFromStack'
+  | 'eliminationContext'
+  | 'extractionStacks'
+  | 'recoveryMode'
+  | 'recoveryOption'
+>;
+
 // Only a full-cap payment can use the old cap height when a history
 // omits the cost. A line or recovery can cost one ring from a taller stack.
-function ringCost(move: Move, fullCap: boolean): number | undefined {
+function ringCost(move: PaymentMove, fullCap: boolean): number | undefined {
   const cost = move.eliminatedRings;
   const source = move.eliminationFromStack;
   if (
@@ -37,14 +52,15 @@ function ringCost(move: Move, fullCap: boolean): number | undefined {
 
 function historyCell(pos: Position | undefined, options?: MoveNotationOptions): string {
   const board = options?.boardType ?? 'square8';
-  return hasBoardCoordinates(pos, board) && isValidPosition(pos, board, BOARD_CONFIGS[board].size)
+  const size = options?.boardSizeOverride ?? BOARD_CONFIGS[board]?.size;
+  return size && hasBoardCoordinates(pos, board) && isValidPosition(pos, board, size)
     ? formatPosition(pos, options)
     : '';
 }
 
 // A recovery can offer the same path with several ways to pay. Use only
 // the one stack actually recorded, never a default or a list of alternatives.
-function recoveryPayer(move: Move, options?: MoveNotationOptions): string {
+function recoveryPayer(move: PaymentMove, options?: MoveNotationOptions): string {
   const stacks = move.extractionStacks;
   if (move.recoveryOption === 2 || !Array.isArray(stacks) || stacks.length !== 1) return '';
   const key = stacks[0];
@@ -57,7 +73,7 @@ function recoveryPayer(move: Move, options?: MoveNotationOptions): string {
 // Resolve costs once for the compact move list, game log and review.
 // The caller supplies the player's name or seat at that step.
 export function describeRecordedPayment(
-  move: Move,
+  move: PaymentMove,
   notationOptions?: MoveNotationOptions,
   format: 'sentence' | 'compact' = 'sentence'
 ): string | null {
@@ -111,6 +127,61 @@ export function describeRecordedPayment(
   }
 }
 
+// All options use the same representative square in move.to. Only the
+// recorded collapse distinguishes the chosen cells, even after a swap.
+export function recordedLineCells(
+  move: Pick<Move, 'player' | 'formedLines' | 'collapsedMarkers'>,
+  options?: MoveNotationOptions
+): string | null {
+  const cells = move.collapsedMarkers;
+  if (!Array.isArray(cells) || !cells.length) return null;
+  const names = cells.map((cell) => historyCell(cell, options));
+  if (names.includes('') || new Set(names).size !== names.length) return null;
+
+  const lines = move.formedLines;
+  if (lines != null) {
+    const line = lines[0];
+    if (
+      !Array.isArray(lines) ||
+      lines.length !== 1 ||
+      line?.player !== move.player ||
+      !Array.isArray(line.positions) ||
+      line.length !== line.positions.length
+    )
+      return null;
+    const members = new Set(line.positions.map((cell) => historyCell(cell, options)));
+    if (members.has('') || members.size !== line.length || names.some((name) => !members.has(name)))
+      return null;
+  }
+
+  // Replay compares sets of cells. Compress only consecutive cells on a
+  // straight line. For example, g6, h6, a6, b6 crosses a joined edge.
+  if (cells.length === 1) return names[0];
+  const ordered = [...cells].sort((a, b) => a.x - b.x || a.y - b.y);
+  const [start, next] = ordered;
+  const dx = next.x - start.x;
+  const dy = next.y - start.y;
+  const dz = (next.z ?? 0) - (start.z ?? 0);
+  if (
+    Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz)) === 1 &&
+    ordered.every((cell, i) => cell.x === start.x + i * dx && cell.y === start.y + i * dy)
+  ) {
+    return historyCell(start, options) + '–' + historyCell(ordered[ordered.length - 1], options);
+  }
+  return names.join(', ');
+}
+
+export function describeRecordedChoice(
+  move: Move,
+  options?: MoveNotationOptions,
+  format: 'sentence' | 'compact' = 'sentence'
+): string | null {
+  if (move.type !== 'choose_line_option') return describeRecordedPayment(move, options, format);
+  const cells = recordedLineCells(move, options);
+  if (format === 'compact') return cells ? '━ Line ' + cells : '━ Line';
+  return cells ? 'chose ' + cells + ' for the line' : null;
+}
+
 // A verb phrase for the recorded action. Never give forced no-ops
 // a destination or describe a mandatory payment as a voluntary pass.
 export function describeRecordedDecision(
@@ -131,7 +202,7 @@ export function describeRecordedDecision(
     case 'skip_recovery':
       return 'declined recovery';
     case 'choose_line_option':
-      return 'chose how to score a line';
+      return describeRecordedChoice(move, notationOptions) ?? 'chose how to score a line';
     case 'choose_territory_option':
       return 'chose a region to claim';
     default:

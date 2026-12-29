@@ -302,7 +302,9 @@ function buildReplayMoveRecords(
       player: rec.player ?? 0,
       phase,
       moveType: rec.type,
-      move: hist.moveData,
+      // Older histories store JSON text. Use the validated record, not the
+      // display move, which supplies a placeholder destination for skips.
+      move: typeof hist.moveData === 'string' ? { ...rec } : hist.moveData,
       timestamp: hist.timestamp ?? null,
       thinkTimeMs,
     });

@@ -2,7 +2,7 @@
  * MoveInfo - Display details about the current move in replay.
  */
 
-import { describeRecordedPayment } from '../../adapters/decisionHistory';
+import { describeRecordedChoice } from '../../adapters/decisionHistory';
 import type { ReplayMoveRecord } from '../../types/replay';
 import {
   formatPosition as formatBoardPosition,
@@ -83,17 +83,19 @@ export function MoveInfo({
     return <div className={`text-xs text-slate-400 ${className}`}>No move data available</div>;
   }
 
-  // The raw payload may be JSON text. Read the payment from the same
+  // The raw payload may be JSON text. Read the choice from the same
   // decoded move as the list, without losing the replay's engine data.
-  const payment =
+  const choice =
     notationOptions &&
     recordedMove?.moveNumber === moveNumber &&
     move.moveNumber === moveNumber &&
     recordedMove.player === move.player &&
     recordedMove.type === move.moveType
-      ? describeRecordedPayment(recordedMove, notationOptions)
+      ? describeRecordedChoice(recordedMove, notationOptions)
       : null;
   const action = positionlessMoveLabel(move.moveType as MoveType);
+  // A line's representative can be outside the selected segment.
+  const showPath = !choice && !action && move.moveType !== 'choose_line_option';
   const fromPos = move.move?.from as Position | undefined;
   const toPos = move.move?.to as Position | undefined;
   const target = fromPos && toPos && jumpTarget(move, notationOptions);
@@ -107,8 +109,8 @@ export function MoveInfo({
             Move {moveNumber}
           </span>
           <span className="text-xs text-slate-200">
-            {payment
-              ? `P${move.player} ${payment}.`
+            {choice
+              ? `P${move.player} ${choice}.`
               : `P${move.player}: ${action ?? formatMoveType(move)}`}
           </span>
         </div>
@@ -120,7 +122,7 @@ export function MoveInfo({
       </div>
 
       {/* Position info */}
-      {!payment && !action && (fromPos || toPos) && (
+      {showPath && (fromPos || toPos) && (
         <div className="text-[10px] text-slate-400">
           {fromPos && <span>{formatPosition(fromPos, notationOptions)}</span>}
           {target && <span> over {formatPosition(target, notationOptions)}</span>}

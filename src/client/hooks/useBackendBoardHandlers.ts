@@ -829,7 +829,11 @@ export function useBackendBoardHandlers(
 
       // Server questions above have their own recipient. Regular moves
       // belong only to the active player, even for a single legal placement.
-      if (!isMyTurn || gameState.gameStatus !== 'active') return;
+      if (gameState.gameStatus !== 'active') return;
+      if (!isMyTurn) {
+        triggerInvalidMove(pos, 'not_your_turn');
+        return;
+      }
 
       // Ring placement phase: attempt canonical 1-ring placement on empties
       if (gameState.currentPhase === 'ring_placement') {

@@ -187,6 +187,13 @@ describe('describeLastTurn', () => {
     ({ player, type, ...extra }) as Move;
   const nameOf = (player: number) => (player === 2 ? 'Computer' : 'You');
 
+  it.each([
+    [1, 2, 'You got stuck and lost rings.'],
+    [2, 1, 'Computer got stuck and lost rings.'],
+  ] as const)('explains forced elimination for seat %i', (player, acting, expected) => {
+    expect(describeLastTurn([move(player, 'forced_elimination')], acting, nameOf)).toBe(expected);
+  });
+
   it('says nothing before anybody has moved', () => {
     expect(describeLastTurn([], 1, nameOf)).toBeNull();
     expect(describeLastTurn([move(1, 'place_ring')], 1, nameOf)).toBeNull();

@@ -15,7 +15,7 @@ jest.mock('../../../src/client/services/api', () => ({
   gameApi: { getUserGames: jest.fn(), getGameHistory: jest.fn(), getGameDetails: jest.fn() },
 }));
 
-it('follows actual payments back and forth across the hosted replay with a swap', async () => {
+it.each(['object', 'json'])('shows payments across a swap (%s)', async (encoding) => {
   if (hosted.boardType !== 'square8') throw new Error('Expected the Square8 replay');
   const game = {
     id: hosted.id,
@@ -62,7 +62,10 @@ it('follows actual payments back and forth across the hosted replay with a swap'
         timestamp: hosted.startedAt,
         moveNumber: moveData.moveNumber,
         moveType: moveData.type,
-        moveData,
+        moveData:
+          encoding === 'json'
+            ? (JSON.stringify(moveData) as unknown as Record<string, unknown>)
+            : moveData,
       };
     }),
   });

@@ -23,12 +23,18 @@ import { replayScoreLabel } from '../utils/scoreEnding';
 import { gameApi, type GameHistoryResponse, type GameHistoryMove } from '../services/api';
 import { Badge } from './ui/Badge';
 import { captureFocusReturn } from './ui/Dialog';
+import { readStoredMove } from '../../shared/replay/storedMove';
+import {
+  describeRecordedPayment,
+  recordedLineCells,
+  type PaymentMove,
+} from '../adapters/decisionHistory';
 import { formatVictoryReason } from '../adapters/gameViewModels';
 import { BoardView } from './BoardView';
 import { MoveHistory } from './MoveHistory';
 import { HistoryPlaybackPanel } from './HistoryPlaybackPanel';
 import { recordsDepartures } from '../../shared/engine/departures';
-import { ZodMoveTypeSchema } from '../../shared/engine/contracts/validators';
+import { ZodMoveSchema, ZodMoveTypeSchema } from '../../shared/engine/contracts/validators';
 import {
   reviewBoardError,
   reviewPlayerError,
@@ -272,6 +278,64 @@ function Chevron({ open }: { open: boolean }) {
   );
 }
 
+// The list can open before strict replay. Check only the payment fields
+// here and keep the original payload intact for details and playback.
+const paymentFields = ZodMoveSchema.pick({
+  type: true,
+  from: true,
+  to: true,
+  recoveryMode: true,
+  recoveryOption: true,
+  extractionStacks: true,
+  eliminatedRings: true,
+  eliminationFromStack: true,
+}).extend({ player: z.number().int().min(1).max(4) });
+
+function roomChoice(type: string, move: GameHistoryMove, boardType?: GameState['boardType']) {
+  if (type === 'choose_line_option') {
+    // A history list can open without room details. Use the stored move
+    // decoder for nested cells and never present the line anchor as a choice.
+    const label = formatMoveType(type);
+    if (!boardType) return label;
+    try {
+      const record = readStoredMove(move, move.moveNumber, 4);
+      const cells = recordedLineCells(record, { boardType, squareRankFromBottom: true });
+      return cells ? 'Line ' + cells : label;
+    } catch {
+      return label;
+    }
+  }
+  const data = move.moveData;
+  if (!boardType || (type !== 'forced_elimination' && type !== 'recovery_slide')) return null;
+  // Python records can have null optional fields and z: null on square boards.
+  const fields = Object.fromEntries(Object.entries(data).filter(([, value]) => value != null));
+  const source = fields.eliminationFromStack;
+  if (source && typeof source === 'object' && 'position' in source) {
+    fields.eliminationFromStack = { ...source, position: paymentCell(source.position) };
+  }
+  const parsed = paymentFields.safeParse({
+    ...fields,
+    type,
+    from: paymentCell(fields.from),
+    to: paymentCell(fields.to),
+  });
+  if (!parsed.success) return null;
+  // The schema allows explicit undefined on optional fields, unlike Move.
+  return describeRecordedPayment(
+    parsed.data as PaymentMove,
+    { boardType, squareRankFromBottom: true },
+    'compact'
+  );
+}
+
+function paymentCell(pos: unknown) {
+  if (pos && typeof pos === 'object' && 'z' in pos && pos.z === null) {
+    const { z: _z, ...xy } = pos;
+    return xy;
+  }
+  return pos;
+}
+
 interface MoveItemProps {
   move: GameHistoryMove;
   playerName: string;
@@ -290,7 +354,9 @@ function MoveItem({ playerName, move, boardType }: MoveItemProps) {
       ? stored
       : move.moveType;
   const action = positionlessMoveLabel(moveType as Move['type']);
-  const positionDesc = action ? '' : getPositionDescription(move.moveData, moveType, boardType);
+  const choice = roomChoice(moveType, move, boardType);
+  const positionDesc =
+    action || choice ? '' : getPositionDescription(move.moveData, moveType, boardType);
   const hasDetails =
     Object.keys(move.moveData).length > 0 &&
     Object.keys(move.moveData).some((k) => !['id', 'type', 'player', 'from', 'to'].includes(k));
@@ -350,7 +416,9 @@ function MoveItem({ playerName, move, boardType }: MoveItemProps) {
 
         {/* Move Type + Auto-resolve badge (if present) */}
         <div className="flex min-w-0 flex-auto flex-wrap items-center gap-2">
-          <span className="truncate">{action ?? describeAction(moveType, move.moveData)}</span>
+          <span className={choice ? 'min-w-0 whitespace-normal break-words' : 'truncate'}>
+            {choice ?? action ?? describeAction(moveType, move.moveData)}
+          </span>
           {autoResolvedText && (
             <Badge
               variant="warning"

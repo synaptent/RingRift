@@ -225,12 +225,14 @@ export function BackendTurnGuide({
 
   const { topic } = guide;
   const showSwap = canAct && onSwapColours;
+  const showHint =
+    isPlaying && isConnected && !result && gameState.gameStatus === 'active' && !passTitle;
   return (
     <>
       <TimedTurnGuide
         phase={phase}
         guide={guide}
-        warning={canAct && !passTitle ? warning : null}
+        warning={showHint ? warning : null}
         lastTurn={
           !result && isConnected && !selected && !placement
             ? describeLastTurn(moveHistory, currentPlayer, nameOf)

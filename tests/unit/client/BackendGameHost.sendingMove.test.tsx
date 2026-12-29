@@ -99,6 +99,24 @@ afterEach(() => {
 });
 
 describe('the turn guide while a move is on its way to the server', () => {
+  it('explains an out-of-turn tap without carrying the hint into later turns', () => {
+    const move = slide(from, landing);
+    const { sent, snapshot } = open({ currentPlayer: 2 }, []);
+    press(from);
+    press(landing);
+    expect(sent).not.toHaveBeenCalled();
+    expect(guide()).toHaveTextContent('It is not your turn yet.');
+
+    snapshot({ currentPlayer: 1, mustMoveFromStackKey: '2,2' }, [move]);
+    expect(guide()).not.toHaveTextContent('not your turn');
+    expect(guide()).toHaveTextContent('Now move 2 or more spaces');
+    press(landing);
+    expect(sent).toHaveBeenCalledTimes(1);
+    snapshot({ currentPlayer: 2, moveHistory: [move] }, []);
+    expect(guide()).toHaveTextContent('Waiting for');
+    expect(guide()).not.toHaveTextContent('not your turn');
+  });
+
   it('says the move is being sent, not that the stack cannot move', () => {
     const { game, sent, snapshot } = mustMove();
     expect(guide()).toHaveTextContent('Now move 2 or more spaces');

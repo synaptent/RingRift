@@ -8,7 +8,7 @@ import {
   type Position,
 } from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
-import { describeRecordedPayment } from '../adapters/decisionHistory';
+import { describeRecordedChoice } from '../adapters/decisionHistory';
 import { getValidMoves } from '../../shared/engine/orchestration/turnOrchestrator';
 import { isStandardOpening, serializeGameNotation } from '../../shared/engine/gameNotation';
 import { applySwapSidesIdentitySwap } from '../../shared/engine/swapSidesHelpers';
@@ -27,8 +27,8 @@ const REVIEW_TIMEOUT_MS = 30_000;
 /** One recorded step as a sentence, such as "Ada moved a stack from c4 to e4." */
 function describeStep(move: Move, boardType: BoardType, nameOf: (player: number) => string) {
   const notation = { boardType, squareRankFromBottom: true };
-  const payment = describeRecordedPayment(move, notation);
-  if (payment) return `${nameOf(move.player)} ${payment}.`;
+  const choice = describeRecordedChoice(move, notation);
+  if (choice) return `${nameOf(move.player)} ${choice}.`;
 
   const at = (position: Position) => formatPosition(position, notation);
   const to = move.to ? at(move.to) : '';
