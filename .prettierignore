@@ -19,3 +19,6 @@ prisma/migrations/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Recorded games, one per line
+tests/fixtures/*-games.json
