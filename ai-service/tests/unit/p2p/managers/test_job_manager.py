@@ -7,6 +7,8 @@ Tests core job lifecycle functionality without requiring actual job execution.
 from __future__ import annotations
 
 import asyncio
+import os
+import signal
 import threading
 from dataclasses import dataclass
 from typing import Any
@@ -36,6 +38,50 @@ class MockNodeInfo:
     def is_healthy(self) -> bool:
         """Check if node is healthy."""
         return self._healthy and self.is_alive
+
+
+class Signals:
+    """Notes signals instead of sending them.
+
+    The process numbers in this file are invented. One of them may belong to a
+    real process, even to the test run itself.
+    """
+
+    def __init__(self):
+        self.sent = []
+        self.groups_exist = True
+
+    @staticmethod
+    def group_of(pid):
+        """The invented group of a process. It differs from the process number, so a mix-up shows."""
+        return pid + 1_000_000
+
+    def getpgid(self, pid):
+        if not self.groups_exist:
+            raise ProcessLookupError(pid)
+        return self.group_of(pid)
+
+    def killpg(self, group, number):
+        self.sent.append(("group", group, number))
+
+    def kill(self, pid, number):
+        self.sent.append(("process", pid, number))
+
+    def expect_killed_groups_of(self, *pids):
+        """Exactly these processes were meant, each with its whole group."""
+        expected = [("group", self.group_of(pid), signal.SIGKILL) for pid in pids]
+        assert self.sent == expected
+        self.sent.clear()
+
+
+@pytest.fixture(autouse=True)
+def signals(monkeypatch):
+    """No test here sends a real signal, and one that nobody expected fails the test."""
+    signals = Signals()
+    for name in ("getpgid", "killpg", "kill"):
+        monkeypatch.setattr(os, name, getattr(signals, name))
+    yield signals
+    assert signals.sent == [], "the test did not expect these signals"
 
 
 @pytest.fixture
@@ -698,7 +744,7 @@ class TestSelfplayJobLifecycle:
             assert pick_cpu_engine.called is not has_gpu
 
     @pytest.mark.asyncio
-    async def test_job_timeout_handling(self, job_manager):
+    async def test_job_timeout_handling(self, job_manager, signals):
         """Verify timeout kills process and updates status."""
         mock_proc = MagicMock()
         mock_proc.pid = 12345
@@ -724,7 +770,8 @@ class TestSelfplayJobLifecycle:
             )
 
             # Verify process was killed
-            mock_proc.kill.assert_called_once()
+            signals.expect_killed_groups_of(12345)
+            mock_proc.wait.assert_awaited_once()
 
             # Verify TASK_FAILED event was emitted with timeout error
             mock_emit.assert_called()
@@ -892,7 +939,7 @@ class TestTrainingJobLifecycle:
             assert len(failed_calls) >= 1
 
     @pytest.mark.asyncio
-    async def test_training_timeout_recovery(self, job_manager):
+    async def test_training_timeout_recovery(self, job_manager, signals):
         """Verify training job recovers from timeout."""
         mock_proc = MagicMock()
         mock_proc.pid = 12345
@@ -916,7 +963,8 @@ class TestTrainingJobLifecycle:
             await job_manager.run_local_training(config)
 
             # Process should be killed
-            mock_proc.kill.assert_called_once()
+            signals.expect_killed_groups_of(12345)
+            mock_proc.wait.assert_awaited_once()
 
             # TASK_FAILED with timeout should be emitted
             failed_calls = [c for c in mock_emit.call_args_list if c[0][0] == "TASK_FAILED"]
@@ -955,7 +1003,7 @@ class TestErrorHandling:
         assert job_manager.active_jobs["selfplay"]["job-success-2"]["status"] == "running"
 
     @pytest.mark.asyncio
-    async def test_process_cleanup_on_error(self, job_manager):
+    async def test_process_cleanup_on_error(self, job_manager, signals):
         """Verify no zombie processes after subprocess error."""
         mock_proc = MagicMock()
         mock_proc.pid = 12345
@@ -978,11 +1026,12 @@ class TestErrorHandling:
                 engine_mode="heuristic-only",
             )
 
-            # Verify kill was called to prevent zombie
-            mock_proc.kill.assert_called_once()
+            # Verify the process was killed and waited for to prevent a zombie
+            signals.expect_killed_groups_of(12345)
+            mock_proc.wait.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_cleanup_active_processes_on_shutdown(self, job_manager):
+    async def test_cleanup_active_processes_on_shutdown(self, job_manager, signals):
         """Verify shutdown waits for and unregisters all active processes."""
         # Register some mock processes
         mock_proc_1 = MagicMock()
@@ -1004,6 +1053,7 @@ class TestErrorHandling:
         killed = await job_manager.cleanup_active_processes()
 
         assert killed == 2
+        signals.expect_killed_groups_of(1001, 1002)
         mock_proc_1.wait.assert_awaited()
         mock_proc_2.wait.assert_awaited()
         assert "job-1" not in job_manager._active_processes
@@ -1019,6 +1069,7 @@ class TestErrorHandling:
 
         # Should not raise
         await job_manager._kill_process("test-job", mock_proc)
+        mock_proc.kill.assert_not_called()
 
     def test_register_unregister_process(self, job_manager):
         """Verify process registration and unregistration."""
@@ -1114,8 +1165,8 @@ class TestProcessLifecycleManagement:
         assert len(job_manager._active_processes) == 10
 
     @pytest.mark.asyncio
-    async def test_kill_process_with_sigkill(self, job_manager):
-        """Verify SIGKILL is tried first for immediate termination."""
+    async def test_kill_process_with_sigkill(self, job_manager, signals):
+        """Verify SIGKILL is tried first, for the whole group of the process."""
         mock_proc = MagicMock()
         mock_proc.pid = 12345
         mock_proc.returncode = None
@@ -1126,11 +1177,25 @@ class TestProcessLifecycleManagement:
 
         await job_manager._kill_process("kill-test")
 
-        # kill() should be called (SIGKILL)
-        mock_proc.kill.assert_called_once()
+        signals.expect_killed_groups_of(12345)
+        mock_proc.kill.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_kill_process_sigterm_fallback(self, job_manager):
+    async def test_kill_process_without_a_group(self, job_manager, signals):
+        """Verify the process itself is killed when its group is not found."""
+        signals.groups_exist = False
+        mock_proc = MagicMock()
+        mock_proc.pid = 12345
+        mock_proc.returncode = None
+        mock_proc.wait = AsyncMock()
+
+        await job_manager._kill_process("kill-test", mock_proc)
+
+        mock_proc.kill.assert_called_once()
+        mock_proc.wait.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_kill_process_sigterm_fallback(self, job_manager, signals):
         """Verify SIGTERM fallback when SIGKILL fails."""
         mock_proc = MagicMock()
         mock_proc.pid = 12345
@@ -1145,5 +1210,5 @@ class TestProcessLifecycleManagement:
         await job_manager._kill_process("term-test")
 
         # Both kill and terminate should be attempted
-        mock_proc.kill.assert_called_once()
+        signals.expect_killed_groups_of(12345)
         mock_proc.terminate.assert_called_once()
