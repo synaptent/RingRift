@@ -417,8 +417,19 @@ function RematchSection({
     return null;
   }
 
+  // The offer stays actionable until the server replies. Keep deliberate retries available.
+  function preventHeldEnter(event: React.KeyboardEvent<HTMLButtonElement>) {
+    if (event.key === 'Enter' && event.repeat) event.preventDefault();
+  }
+
   const ask = (
-    <Button type="button" size="lg" fullWidth onClick={onRequestRematch}>
+    <Button
+      type="button"
+      size="lg"
+      fullWidth
+      onKeyDown={preventHeldEnter}
+      onClick={onRequestRematch}
+    >
       Ask for a rematch
     </Button>
   );
@@ -451,6 +462,7 @@ function RematchSection({
           <Button
             type="button"
             size="lg"
+            onKeyDown={preventHeldEnter}
             onClick={() => {
               if (Date.now() < deadline) onAcceptRematch?.(requestId);
             }}
@@ -461,6 +473,7 @@ function RematchSection({
             type="button"
             size="lg"
             variant="secondary"
+            onKeyDown={preventHeldEnter}
             onClick={() => {
               if (Date.now() < deadline) onDeclineRematch?.(requestId);
             }}
