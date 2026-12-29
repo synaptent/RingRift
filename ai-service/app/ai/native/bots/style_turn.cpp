@@ -27,6 +27,7 @@ int main(int ac, char** av) {
         n.pt[0] = a;
         n.pt[1] = b;
         if (any) memcpy(n.ct, s.ct, sizeof(n.ct));
+        readReal(n, l.c_str() + k);
         s = n;
         any = true;
         lpsStart(s);

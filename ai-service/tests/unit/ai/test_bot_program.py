@@ -164,8 +164,7 @@ def test_a_slow_program_is_ended_in_time():
     assert time.monotonic() - began < 3
 
 
-@pytest.mark.parametrize("rules", [{"pointsTarget": 60}, {"ringsPerPlayer": 18}, {"territoryClaim": None},
-                                   {"realMoves": "played"}])
+@pytest.mark.parametrize("rules", [{"pointsTarget": 60}, {"ringsPerPlayer": 18}, {"territoryClaim": None}])
 def test_other_rules_than_its_own_are_not_played(monkeypatch, rules):
     monkeypatch.setattr(bot_program.subprocess, "Popen", lambda *_, **__: pytest.fail("started"))
     assert player(["cat"]).covered_move(start(**rules)) is None

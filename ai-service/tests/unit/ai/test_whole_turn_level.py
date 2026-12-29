@@ -3,7 +3,9 @@
 import resource
 import shutil
 import struct
+import subprocess
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -22,7 +24,7 @@ from app.ai.turn_race import TurnRaceAI
 from app.ai.turn_tactics import _moves_for
 from app.config.ladder_config import get_ladder_tier_config, list_ladder_tiers
 from app.game_engine import GameEngine
-from app.models import AIConfig, AIType, BoardType, GamePhase, GameStatus, Move
+from app.models import AIConfig, AIType, BoardType, GamePhase, GameStatus, Move, RealMoveCount
 from app.training.initial_state import create_initial_state
 
 BOARDS = (BoardType.SQUARE8, BoardType.HEX8)
@@ -214,6 +216,26 @@ def test_a_level_can_be_a_bot_program(service, core, monkeypatch, programs, bot,
         state = after(state, reply)
     (ai,) = [entry.ai for entry in main.ai_instances.values()]
     assert isinstance(ai, bot_program.BotProgramAI) and len(ai.thoughts) == 1
+
+
+@pytest.mark.parametrize("bot", bot_program.BOTS)
+def test_a_bot_program_ends_a_game_counted_by_real_moves_as_the_rules_do(programs, bot):
+    """RR-CANON-R174. Player 1 is in the third turn alone with real moves; without that, the other player's turn follows."""
+    from app.ai.bot_program import position_line
+
+    state = with_points(start(BoardType.SQUARE8))
+    state.rules_options = {**state.rules_options, "realMoves": "played"}
+    assert position_line(state).endswith("| 0,0 | real 0 0 0")
+    state.real_moves = RealMoveCount(idle=(2,), solo=1, soloTurns=2)
+    line = position_line(state)
+    assert line.endswith("| 0,0 | real 2 1 2")
+    ai = bot_program.bot_player(bot, 1, AIConfig(difficulty=6, think_time=20_000), state)
+    program = ai.command(5)
+    program[0] = str(programs / Path(program[0]).name)
+    for solo_turns, over in ((2, False), (3, True)):
+        text = line[:-1] + str(solo_turns) + "\n"
+        answer = subprocess.run(program, input=text, capture_output=True, text=True, cwd=programs, check=True).stdout
+        assert (answer == "OVER\n") is over
 
 
 @pytest.mark.parametrize("bot", ["tree", "styles"])
