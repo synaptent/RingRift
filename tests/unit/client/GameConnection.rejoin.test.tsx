@@ -13,7 +13,7 @@ const mockOpen = jest.fn();
 jest.mock('socket.io-client', () => ({ io: () => mockOpen() }));
 jest.mock('../../../src/client/services/api', () => ({ refreshAccessToken: jest.fn() }));
 jest.mock('react-hot-toast', () => ({
-  toast: Object.assign(jest.fn(), { success: jest.fn(), error: jest.fn() }),
+  toast: Object.assign(jest.fn(), { success: jest.fn(), error: jest.fn(), dismiss: jest.fn() }),
 }));
 
 const game = createTestGameState({ numPlayers: 3, currentPlayer: 1 });
@@ -947,6 +947,157 @@ it.each(['retry', 'local'] as const)(
     expect(packet).toHaveBeenCalledTimes(1);
   }
 );
+
+it.each([
+  ['missing menu', { options: null }],
+  ['absent menu', { options: undefined }],
+  ['non-array menu', { options: { length: 1 } }],
+  ['missing entry', { options: [null] }],
+  ['missing marker', { options: [{ markerPositions: [null] }] }],
+  ['missing payment', { type: 'ring_elimination', options: [{}] }],
+  ['missing landing', { type: 'capture_direction', options: [{ targetPosition: { x: 1, y: 2 } }] }],
+  [
+    'missing region',
+    { type: 'region_order', options: [{ size: 1, representativePosition: null }] },
+  ],
+  [
+    'missing region cell',
+    { type: 'region_order', options: [{ representativePosition: { x: 0, y: 1 }, spaces: [null] }] },
+  ],
+  [
+    'missing segment',
+    {
+      type: 'line_reward_option',
+      options: ['option_2_min_collapse_no_elimination'],
+      segments: [null],
+    },
+  ],
+] as const)(
+  'retires the previous prompt on a partial resend (%s) and accepts a correction',
+  (_, partial) => {
+    const { socket, result } = session();
+    const sent = jest.fn();
+    socket.on('player_choice_response', sent);
+    const first = { lineId: 'one', moveId: 'm1', markerPositions: [{ x: 2, y: 2 }] };
+    const choice = {
+      id: 'order',
+      gameId,
+      playerNumber: 1,
+      type: 'line_order' as const,
+      prompt: 'Which line first?',
+      options: [first],
+      timeoutMs: 6000,
+    };
+    act(() => {
+      socket.emit('game_state', snapshot);
+      socket.emit('player_choice_required', choice);
+      socket.emit('decision_phase_timeout_warning', {
+        type: 'decision_phase_timeout_warning',
+        data: {
+          gameId,
+          playerNumber: 1,
+          choiceId: choice.id,
+          phase: 'line_processing',
+          remainingMs: 3000,
+        },
+        timestamp,
+      });
+      socket.emit('player_choice_required', { ...choice, ...partial, gameId: 'another' });
+      socket.emit('player_choice_required', { ...choice, ...partial, playerNumber: 2 });
+    });
+    expect(result.current.room.pendingChoice).toBe(choice);
+    expect(result.current.room.decisionPhaseTimeoutWarning).not.toBeNull();
+    expect(toast.error).not.toHaveBeenCalled();
+    const reply = result.current.room.respondToChoice;
+    act(() => {
+      socket.emit('player_choice_required', { ...choice, ...partial });
+      reply(choice, first);
+    });
+    expect(sent).not.toHaveBeenCalled();
+    expect(result.current.room.pendingChoice).toBeNull();
+    expect(result.current.room.choiceDeadline).toBeNull();
+    expect(result.current.room.decisionPhaseTimeoutWarning).toBeNull();
+    expect(result.current.shell.connectionStatus).toBe('connected');
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Reload'), {
+      id: 'incomplete-choice',
+    });
+    const next = { ...choice, timeoutMs: 1200 };
+    act(() => {
+      socket.emit('player_choice_required', next);
+      reply(choice, first);
+    });
+    expect(result.current.room.pendingChoice).toBe(next);
+    expect(toast.dismiss).toHaveBeenCalledWith('incomplete-choice');
+    expect(result.current.room.choiceDeadline).toBe(Date.now() + 1200);
+    act(() => reply(next, first));
+    expect(sent).toHaveBeenCalledTimes(1);
+  }
+);
+
+it.each(['snapshot', 'cancel', 'leave'] as const)('clears an unusable prompt on %s', (end) => {
+  const { socket, result } = session();
+  act(() => {
+    socket.emit('game_state', snapshot);
+    socket.emit('player_choice_required', {
+      gameId,
+      playerNumber: 1,
+      id: 'broken',
+      type: 'line_order',
+      options: [null],
+    });
+    socket.emit('player_choice_canceled', 'older');
+  });
+  expect(result.current.room.choiceUnavailable).toBe(true);
+  expect(toast.dismiss).not.toHaveBeenCalled();
+  act(() => {
+    if (end === 'snapshot') socket.emit('game_state', snapshot);
+    if (end === 'cancel') socket.emit('player_choice_canceled', 'broken');
+    if (end === 'leave') result.current.room.disconnect();
+  });
+  expect(result.current.room.choiceUnavailable).toBe(false);
+  expect(toast.dismiss).toHaveBeenCalledWith('incomplete-choice');
+});
+
+it('keeps complete Hex8 offers intact, including skip, segment and payment options', () => {
+  const { socket, result } = session(hexState);
+  const cell = { x: -1, y: 1, z: 0 };
+  const offers = [
+    {
+      type: 'ring_elimination',
+      options: [
+        { stackPosition: cell, moveId: 'pay', capHeight: 1, totalHeight: 2, ringsToEliminate: 1 },
+      ],
+    },
+    {
+      type: 'capture_direction',
+      options: [
+        { targetPosition: cell, landingPosition: { x: -2, y: 2, z: 0 }, capturedCapHeight: 1 },
+      ],
+    },
+    {
+      type: 'region_order',
+      options: [
+        { regionId: 'skip', moveId: 'leave', size: 0, representativePosition: { x: 0, y: 0 } },
+      ],
+    },
+    {
+      type: 'line_reward_option',
+      options: ['option_2_min_collapse_no_elimination'],
+      segments: [{ optionId: 'part', positions: [cell], isCollapseAll: false }],
+      linePositions: [cell],
+    },
+  ];
+  act(() => {
+    socket.emit('game_state', { ...snapshot, data: { gameId, gameState: hexState } });
+  });
+  for (const offer of offers) {
+    const choice = { ...offer, id: offer.type, gameId, playerNumber: 1, prompt: 'Choose' };
+    act(() => {
+      socket.emit('player_choice_required', choice);
+    });
+    expect(result.current.room.pendingChoice).toBe(choice);
+  }
+});
 
 it('drops only the expired reply and rejects the old button after a same-ID reissue', () => {
   const { socket, result } = session();

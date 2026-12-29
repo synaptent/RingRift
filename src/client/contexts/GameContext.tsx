@@ -28,6 +28,7 @@ import {
   GameState,
   Move,
   PlayerChoice,
+  Position,
   GameResult,
   RingStack,
   MarkerInfo,
@@ -92,6 +93,8 @@ interface GameContextType {
 
   // Choice handling
   pendingChoice: PlayerChoice | null;
+  /** The server still expects a decision but its options could not be displayed. */
+  choiceUnavailable: boolean;
   /**
    * Deadline timestamp (ms since epoch) when the current choice will time out,
    * or null if no explicit timeout was provided by the server.
@@ -179,6 +182,42 @@ function mergeEvaluation(
 // Validate socket rows before reserving an ID. A later history or live event may repair it.
 function isNonBlankId(id: unknown): id is string {
   return typeof id === 'string' && id.trim().length > 0;
+}
+
+// The board highlights and dialog must use the same complete offer. Filtering
+// out a broken alternative could make a different move look compulsory.
+function hasChoiceGeometry(choice: PlayerChoice): boolean {
+  const point = (p: Position) =>
+    Number.isInteger(p?.x) && Number.isInteger(p.y) && (p.z === undefined || Number.isInteger(p.z));
+  const points = (list: Position[]) => Array.isArray(list) && list.every(point);
+  if (!Array.isArray(choice.options) || choice.options.some((option) => option == null))
+    return false;
+  switch (choice.type) {
+    case 'line_order':
+      return choice.options.every((option) => points(option.markerPositions));
+    case 'line_reward_option':
+      return (
+        choice.options.every((option) => typeof option === 'string') &&
+        (choice.linePositions === undefined || points(choice.linePositions)) &&
+        (choice.segments === undefined ||
+          (Array.isArray(choice.segments) &&
+            choice.segments.every((segment) => points(segment?.positions))))
+      );
+    case 'region_order':
+      return choice.options.every(
+        (option) =>
+          point(option.representativePosition) &&
+          (option.spaces === undefined || points(option.spaces))
+      );
+    case 'ring_elimination':
+      return choice.options.every((option) => point(option.stackPosition));
+    case 'capture_direction':
+      return choice.options.every(
+        (option) => point(option.targetPosition) && point(option.landingPosition)
+      );
+    default:
+      return true;
+  }
 }
 
 function isReadableChat(row: ChatMessagePersisted) {
@@ -284,13 +323,26 @@ export function GameProvider({
   const { disconnectedOpponents, presence } = useOpponentPresence();
   const [isConnecting, setIsConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [pendingChoice, setPendingChoice] = useState<PlayerChoice | null>(null);
+  const [pendingChoice, setPendingChoice] = useState<PlayerChoice | 'unavailable' | null>(null);
+  const choiceUnavailable = pendingChoice === 'unavailable';
+  useEffect(() => {
+    if (!choiceUnavailable) return;
+    const id = 'incomplete-choice';
+    toast.error('The choices did not load. Reload the page if they do not return.', { id });
+    return () => {
+      toast.dismiss(id);
+    };
+  }, [choiceUnavailable]);
   const [choiceDeadline, setChoiceDeadline] = useState<number | null>(null);
   const [decisionPhaseTimeoutWarning, setDecisionPhaseTimeoutWarning] =
     useState<DecisionPhaseTimeoutWarningPayload | null>(null);
   // Events and clicks can arrive before the next render. A reissued prompt
   // has its own object even when the server reuses its choice ID.
-  const liveChoice = useRef<{ choice: PlayerChoice; sending: boolean } | null>(null);
+  const liveChoice = useRef<{
+    choice: PlayerChoice;
+    sending: boolean;
+    unavailable: boolean;
+  } | null>(null);
   const updateChoice = useCallback((choice: PlayerChoice | null) => {
     const previous = liveChoice.current?.choice;
     if (previous && previous !== choice) {
@@ -303,9 +355,12 @@ export function GameProvider({
           : warning;
       });
     }
-    liveChoice.current = choice ? { choice, sending: false } : null;
-    setPendingChoice(choice);
-    setChoiceDeadline(choice?.timeoutMs ? Date.now() + choice.timeoutMs : null);
+    // Keep the identity for cancellation, but immediately retire every old
+    // answer, even if the resend reused its ID in this same render batch.
+    const unavailable = !!choice && !hasChoiceGeometry(choice);
+    liveChoice.current = choice ? { choice, sending: false, unavailable } : null;
+    setPendingChoice(unavailable ? 'unavailable' : choice);
+    setChoiceDeadline(!unavailable && choice?.timeoutMs ? Date.now() + choice.timeoutMs : null);
   }, []);
   const [victoryState, setVictoryState] = useState<GameResult | null>(null);
   const receivedChat = useRef(new Set<string>());
@@ -470,6 +525,10 @@ export function GameProvider({
       },
       onChoiceRequired: (choice: PlayerChoice) => {
         if (!isCurrentGame(choice?.gameId)) return;
+        const recipient =
+          liveChoice.current?.choice.playerNumber ??
+          activeBoard.current?.players.find((player) => player.id === viewerId)?.playerNumber;
+        if (recipient !== undefined && choice.playerNumber !== recipient) return;
         updateChoice(choice);
       },
       onChoiceCanceled: (choiceId: string) => {
@@ -742,7 +801,15 @@ export function GameProvider({
     const connection = new SocketGameConnection(handlers);
     connectionRef.current = connection;
     return connection;
-  }, [disconnect, presence, updateChoice, updateFallback, retireLiveBoard, retireSession]);
+  }, [
+    disconnect,
+    presence,
+    updateChoice,
+    updateFallback,
+    retireLiveBoard,
+    retireSession,
+    viewerId,
+  ]);
 
   const connectToGame = useCallback(
     async (targetGameId: string) => {
@@ -821,6 +888,7 @@ export function GameProvider({
       if (
         !current ||
         current.choice !== choice ||
+        current.unavailable ||
         current.sending ||
         choice.gameId !== gameId ||
         requestedGame.current?.gameId !== gameId
@@ -983,7 +1051,8 @@ export function GameProvider({
     victoryState,
     connectToGame,
     disconnect,
-    pendingChoice,
+    pendingChoice: choiceUnavailable ? null : pendingChoice,
+    choiceUnavailable,
     choiceDeadline,
     respondToChoice,
     submitMove,

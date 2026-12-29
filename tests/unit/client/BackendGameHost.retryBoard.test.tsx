@@ -217,6 +217,23 @@ it('answers a refreshed line prompt only on the replacement socket after Retry',
     } satisfies LineOrderChoice);
   }
 
+  // A partial resend must not crash the board or leave just one answer.
+  act(() => {
+    resume(6000);
+    replacement.socket.emit('player_choice_required', {
+      gameId,
+      id: 'lines',
+      type: 'line_order',
+      prompt: 'Choose a line',
+      playerNumber: 1,
+      options: [options[0], { ...options[1], markerPositions: null }],
+      timeoutMs: 5500,
+    });
+  });
+  expect(screen.queryByRole('option')).not.toBeInTheDocument();
+  expect(screen.getByTestId('resign-button')).toBeInTheDocument();
+  expect(reply).not.toHaveBeenCalled();
+
   act(() => resume(5000));
   const [oldButton] = screen.getAllByRole('option');
   act(() => {

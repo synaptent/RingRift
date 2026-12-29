@@ -221,6 +221,38 @@ describe('the turn guide while a move is on its way to the server', () => {
     }
   });
 
+  it('keeps the automatic pass paused while a broken choice awaits correction', () => {
+    jest.useFakeTimers();
+    try {
+      const { sent, socket, game } = open({ currentPhase: 'line_processing' }, [
+        { id: 'pass', type: 'no_line_action', player: 1, to: from } as Move,
+      ]);
+      act(() => {
+        socket.emit('player_choice_required', {
+          gameId: game.id,
+          id: 'lines',
+          type: 'line_order',
+          playerNumber: 1,
+          prompt: 'Choose a line',
+          options: [{ markerPositions: null }],
+        });
+      });
+      act(() => {
+        jest.advanceTimersByTime(300);
+      });
+      expect(sent).not.toHaveBeenCalled();
+      act(() => {
+        socket.emit('player_choice_canceled', 'lines');
+      });
+      act(() => {
+        jest.advanceTimersByTime(200);
+      });
+      expect(sent).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('stays quiet about a step the rules pass over', () => {
     jest.useFakeTimers();
     try {
