@@ -63,7 +63,11 @@ interface SelfPlayGameDetail extends SelfPlayGameSummary {
 export interface SelfPlayBrowserProps {
   isOpen: boolean;
   onClose: () => void;
-  onSelectGame: (scenario: LoadableScenario) => void;
+  /** The sandbox can reject a downloaded timeline before replacing the current game. */
+  onSelectGame: (
+    scenario: LoadableScenario,
+    signal: AbortSignal
+  ) => void | Promise<void | { error: string }>;
 }
 
 /**
@@ -259,7 +263,8 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
   const [sourceFilter, setSourceFilter] = useState<string | 'all'>('all');
   const [hasWinnerFilter, setHasWinnerFilter] = useState<boolean | 'all'>('all');
 
-  const databaseSelectRef = useRef<HTMLSelectElement | null>(null);
+  const fieldId = React.useId();
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
 
   // Load available databases
   useEffect(() => {
@@ -523,7 +528,12 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
           },
         };
 
-        onSelectGame(scenario);
+        const result = await onSelectGame(scenario, signal);
+        if (signal.aborted) return;
+        if (result) {
+          setError({ message: result.error, retry: game });
+          return;
+        }
         onClose();
       } catch (err) {
         if (signal.aborted) return;
@@ -561,13 +571,18 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
     <Dialog
       isOpen={isOpen}
       onClose={onClose}
-      labelledBy="selfplay-browser-title"
-      initialFocusRef={databaseSelectRef}
+      labelledBy={`${fieldId}-title`}
+      initialFocusRef={titleRef}
       className="bg-slate-900 rounded-2xl border border-slate-700 w-full max-w-4xl max-h-[85vh] flex flex-col shadow-2xl"
     >
       {/* Header */}
       <div className="p-4 border-b border-slate-700 flex justify-between items-center">
-        <h2 id="selfplay-browser-title" className="text-xl font-bold text-ink">
+        <h2
+          ref={titleRef}
+          tabIndex={-1}
+          id={`${fieldId}-title`}
+          className="text-xl font-bold text-ink"
+        >
           Self-Play Game Browser
         </h2>
         <button
@@ -589,9 +604,11 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
 
       {/* Database Selector */}
       <div className="p-3 border-b border-slate-700">
-        <label className="block text-sm text-slate-400 mb-1">Database</label>
+        <label htmlFor={`${fieldId}-database`} className="block text-sm text-slate-400 mb-1">
+          Database
+        </label>
         <select
-          ref={databaseSelectRef}
+          id={`${fieldId}-database`}
           value={selectedDb || ''}
           onChange={(e) => {
             setOffset(0);
@@ -621,8 +638,11 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
       {/* Filters */}
       <div className="p-3 border-b border-slate-700 flex gap-3 flex-wrap">
         <div>
-          <label className="block text-xs text-slate-400 mb-1">Board Type</label>
+          <label htmlFor={`${fieldId}-board`} className="block text-xs text-slate-400 mb-1">
+            Board Type
+          </label>
           <select
+            id={`${fieldId}-board`}
             value={boardTypeFilter}
             onChange={(e) => {
               setOffset(0);
@@ -639,8 +659,11 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
           </select>
         </div>
         <div>
-          <label className="block text-xs text-slate-400 mb-1">Players</label>
+          <label htmlFor={`${fieldId}-players`} className="block text-xs text-slate-400 mb-1">
+            Players
+          </label>
           <select
+            id={`${fieldId}-players`}
             value={playerCountFilter}
             onChange={(e) => {
               setOffset(0);
@@ -655,8 +678,11 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
           </select>
         </div>
         <div>
-          <label className="block text-xs text-slate-400 mb-1">Source</label>
+          <label htmlFor={`${fieldId}-source`} className="block text-xs text-slate-400 mb-1">
+            Source
+          </label>
           <select
+            id={`${fieldId}-source`}
             value={sourceFilter}
             onChange={(e) => {
               setOffset(0);
@@ -673,8 +699,11 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
           </select>
         </div>
         <div>
-          <label className="block text-xs text-slate-400 mb-1">Outcome</label>
+          <label htmlFor={`${fieldId}-outcome`} className="block text-xs text-slate-400 mb-1">
+            Outcome
+          </label>
           <select
+            id={`${fieldId}-outcome`}
             value={String(hasWinnerFilter)}
             onChange={(e) => {
               setOffset(0);

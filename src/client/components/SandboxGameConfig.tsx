@@ -6,6 +6,7 @@ import { DIFFICULTY_DESCRIPTORS, getDifficultyDescriptor } from '../utils/diffic
 import { AILevelAvailability } from './AILevelAvailability';
 import { BOARD_CHOICES, BoardPicker } from './BoardPicker';
 import { RulesPicker, rulesName } from './RulesPicker';
+import { preventHeldEnter } from '../utils/playbackShortcuts';
 import { GuestReplays } from './GuestReplays';
 import { NotationImportButton } from './NotationImportDialog';
 import type { LoadableScenario } from '../sandbox/scenarioTypes';
@@ -371,7 +372,13 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
 
             <section className="space-y-3">
               <h2 className="text-xl font-bold">Study a position</h2>
-              <Button type="button" size="sm" variant="secondary" onClick={onShowScenarioPicker}>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={onShowScenarioPicker}
+                onKeyDown={preventHeldEnter}
+              >
                 Browse saved positions
               </Button>
               <label className="flex min-h-11 cursor-pointer items-center gap-3">
@@ -384,7 +391,13 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
                 Show analysis tools during the game
               </label>
               {!isBeginnerMode && developerToolsEnabled && (
-                <Button type="button" size="sm" variant="secondary" onClick={onShowSelfPlayBrowser}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={onShowSelfPlayBrowser}
+                  onKeyDown={preventHeldEnter}
+                >
                   Browse self-play games
                 </Button>
               )}
