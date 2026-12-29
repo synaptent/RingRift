@@ -783,7 +783,7 @@ class AIConfig(BaseModel):
         "True: load no value network and value positions by points_value "
         "(app/ai/points_value.py) in games with points, else by the ring race "
         "(static_value in app/ai/turn_race.py). Positions neither covers get "
-        "the hand evaluation. On for square8 levels 4 to 10 in two-player "
+        "the hand evaluation. On for square8 and hex8 levels 4 to 10 in two-player "
         "games with points (app/ai/points_judgement.py).",
     )
     network_history: Optional[Literal["blank", "copies", "real"]] = Field(
