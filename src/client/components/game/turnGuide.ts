@@ -206,6 +206,8 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
   }
   if (input.owesRingsFor) return forPayment(input.owesRingsFor);
 
+  if (input.isSending) return { title: 'Sending your move', text: '', topic: null };
+
   if (phase === 'chain_capture') {
     return {
       title: 'Keep jumping',
@@ -243,8 +245,6 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
       topic: 'forced_elimination',
     };
   }
-
-  if (input.isSending) return { title: 'Sending your move', text: '', topic: null };
 
   if (mustSlide) {
     return picked

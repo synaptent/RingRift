@@ -619,6 +619,15 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     return undefined;
   }, [pendingRematchRequest, rematchReply, rematchRequestStatus, rematchLastStatus, user?.id]);
 
+  // One move at a time. A new board, a refusal or a lost connection ends the wait,
+  // and a decision the server asks for meanwhile can still be answered.
+  const holdsPresses = isSendingMove && !pendingChoice;
+  const unlessHeld =
+    <T extends unknown[]>(act: (...args: T) => void) =>
+    (...args: T) => {
+      if (!holdsPresses) act(...args);
+    };
+
   // ================== Extracted Hook: Board Handlers ==================
   const placementGesture = usePlacementGesture(submitMove);
   const boardHandlers = useBackendBoardHandlers({
@@ -987,6 +996,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     isPlayer &&
     isMyTurn &&
     isConnectionActive &&
+    !holdsPresses &&
     gameState.gameStatus === 'active' &&
     canPickStacks(gameState.currentPhase) &&
     !pendingChoice
@@ -1013,7 +1023,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     ? { selected: undefined, targets: [], highlights: undefined }
     : {
         selected: selected || backendMustMoveFrom,
-        targets: boardTargets,
+        targets: holdsPresses ? [] : boardTargets,
         highlights: decisionHighlights,
       };
   const boardViewModel = toBoardViewModel(shownBoard, {
@@ -1342,11 +1352,11 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
                 selectedPosition={boardMarks.selected}
                 validTargets={showValidTargets ? boardMarks.targets : []}
                 dispatchCellClick={placementGesture.dispatchCellClick}
-                onCellClick={lastStack.press}
+                onCellClick={unlessHeld(lastStack.press)}
                 stackDrag={stackDrag}
-                onCellDoubleClick={(pos) => handleBackendCellDoubleClick(pos, board)}
-                onCellContextMenu={(pos) => handleBackendCellContextMenu(pos, board)}
-                onCellLongPress={(pos) => handleBackendCellContextMenu(pos, board)}
+                onCellDoubleClick={unlessHeld((pos) => handleBackendCellDoubleClick(pos, board))}
+                onCellContextMenu={unlessHeld((pos) => handleBackendCellContextMenu(pos, board))}
+                onCellLongPress={unlessHeld((pos) => handleBackendCellContextMenu(pos, board))}
                 onClearSelection={canUnpick ? clearPendingRingPlacement : undefined}
                 onShowKeyboardHelp={() => setShowBoardControls(true)}
                 isSpectator={!isPlayer}
@@ -1390,13 +1400,15 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
               onCancelPlacement={clearPendingRingPlacement}
               mustPay={!pendingChoice && decisionHighlights?.choiceKind === 'ring_elimination'}
               optionalStep={optionalStep}
-              onDecline={declineOptionalStep}
+              onDecline={unlessHeld(declineOptionalStep)}
               onSwapColours={
                 canSwapColours
-                  ? () => submitMove({ type: 'swap_sides', to: { x: 0, y: 0 } } as PartialMove)
+                  ? unlessHeld(() =>
+                      submitMove({ type: 'swap_sides', to: { x: 0, y: 0 } } as PartialMove)
+                    )
                   : undefined
               }
-              warning={invalidMoveMessage}
+              warning={holdsPresses ? null : invalidMoveMessage}
               isTimeNearlyUp={isTimeNearlyUp}
               autoResolved={decisionAutoResolved}
               thinkingAI={thinkingAI}
