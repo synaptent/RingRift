@@ -170,6 +170,7 @@ describe('zero actions do not excuse an inconsistent result', () => {
     { territoryClaim: 'keep-a-stack' as const },
     { territoryRules: 'land-target' as const },
     { realMoves: 'played' as const },
+    { leaveRing: 'either' as const },
     { boardEdges: 'joined' as const },
     { territoryJoins: 'corners' as const },
   ])('rejects different closing rules %j', async (change) => {

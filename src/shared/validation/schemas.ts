@@ -374,6 +374,7 @@ const createGameFields = z.object({
       territoryClaim: z.enum(['keep-a-stack']).optional(),
       territoryRules: z.enum(['land-target']).optional(),
       realMoves: z.enum(['played']).optional(),
+      leaveRing: z.enum(['either']).optional(),
       boardEdges: z.enum(['joined']).optional(),
       territoryJoins: z.enum(['corners']).optional(),
     })

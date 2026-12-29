@@ -202,6 +202,9 @@ def move_to_algebraic(move: Move, board_type: BoardType) -> str:
             marker_str = position_to_algebraic(move.marker_left, board_type)
             parts.append(f"@{marker_str}")
 
+        if move.leaves:
+            parts.append(f"[{move.leaves}]")
+
     elif move.type in (MoveType.OVERTAKING_CAPTURE, MoveType.CONTINUE_CAPTURE_SEGMENT,
                        MoveType.CHAIN_CAPTURE):
         # Capture: C <from>-<to> x<captured>
@@ -215,6 +218,9 @@ def move_to_algebraic(move: Move, board_type: BoardType) -> str:
         if move.capture_target:
             cap_str = position_to_algebraic(move.capture_target, board_type)
             parts.append(f"x{cap_str}")
+
+        if move.leaves:
+            parts.append(f"[{move.leaves}]")
 
     elif move.type in (MoveType.PROCESS_LINE, MoveType.LINE_FORMATION):
         # Line: L <index> (index derived from context, use 1 as default)
@@ -270,10 +276,13 @@ def algebraic_to_move(
     to_pos: Position | None = None
     capture_target: Position | None = None
     marker_left: Position | None = None
+    leaves: str | None = None
 
     # Parse remaining parts based on move type
     for _i, part in enumerate(parts[1:], 1):
-        if part.startswith('x'):
+        if part in ('[top]', '[bottom]'):
+            leaves = part[1:-1]
+        elif part.startswith('x'):
             # Capture target
             capture_target = algebraic_to_position(part[1:], board_type)
         elif part.startswith('@'):
@@ -303,6 +312,7 @@ def algebraic_to_move(
         to=to_pos,
         capture_target=capture_target,
         marker_left=marker_left,
+        leaves=leaves,
         timestamp=datetime.now(),
         think_time=0,
         move_number=move_number,

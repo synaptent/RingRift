@@ -204,6 +204,7 @@ jest.mock('../../../src/client/hooks/useSandboxInteractions', () => ({
       options.choiceResolverRef.current = (response: any) => mockChoiceResolve(response);
     }
     return {
+      ringToLeave: { shown: undefined, canChoose: false, now: () => ({}), next: () => {} },
       handleCellClick: (pos: Position) => {
         options.setSelected(pos);
         options.setValidTargets([{ x: pos.x, y: pos.y + 1 }]);

@@ -3,7 +3,12 @@ import { BOARD_CONFIGS, type BoardType } from '../../shared/types/game';
 import { computeTerritoryVictoryMinimum } from '../../shared/engine/core';
 import { getEffectiveRingsPerPlayer } from '../../shared/engine/rulesConfig';
 import { getClientEnv } from '../utils/clientEnv';
-import { canJoinEdges, rulesForNewGame, type RulesChoice } from '../../shared/engine/standardRules';
+import {
+  canJoinEdges,
+  canLeaveRings,
+  rulesForNewGame,
+  type RulesChoice,
+} from '../../shared/engine/standardRules';
 
 /**
  * Rules that are decided but not yet in use are offered only on the practice board of a local copy
@@ -29,6 +34,7 @@ export function rulesName(
     id !== 'classic' && choice.edges && canJoinEdges(boardType, numPlayers) ? 'joined edges' : null,
     rulesForNewGame(boardType, numPlayers, choice).territoryRules ? 'new land rules' : null,
     id !== 'classic' && choice.realMoves ? 'real moves only' : null,
+    rulesForNewGame(boardType, numPlayers, choice).leaveRing ? 'stacks may leave a ring' : null,
   ].filter(Boolean);
   return names.length ? names.join(', ') : null;
 }
@@ -90,6 +96,9 @@ export function RulesPicker({
   const trials = [
     ...(numPlayers > 2 ? ([['landTarget', 'Land target and stricter claims']] as const) : []),
     ['realMoves', 'A lost single ring is no real move'],
+    ...(canLeaveRings(boardType, numPlayers, edges)
+      ? ([['leaveRing', 'A stack may leave a ring behind']] as const)
+      : []),
   ] as const;
   return (
     <div className="space-y-6">
@@ -113,6 +122,7 @@ export function RulesPicker({
                   edges,
                   landTarget: value.landTarget,
                   realMoves: value.realMoves,
+                  leaveRing: value.leaveRing,
                   ...(next === 'sudden-death' && { claim: 'last-stack' }),
                 }
           )
@@ -185,6 +195,24 @@ export function RulesPicker({
               ring counts for this only if its player had no real move.
             </li>
             <li>If only you make real moves for 3 rounds, you win.</li>
+          </>
+        )}
+        {rules.leaveRing && (
+          <>
+            <li>
+              When a stack of two or more rings moves or jumps, it may leave its top or its bottom
+              ring on the space instead of a marker. That ring is a stack of its own, for the player
+              of its colour.
+            </li>
+            <li>
+              If your stack then has another player&apos;s ring on top, it is theirs, and you cannot
+              jump on.
+            </li>
+            <li>
+              To choose, press your stack again before you press where it goes. If that adds a ring,
+              hold down on the stack instead. Or hold Shift for the top ring, Option or Alt for the
+              bottom ring.
+            </li>
           </>
         )}
         {rules.boardEdges && (

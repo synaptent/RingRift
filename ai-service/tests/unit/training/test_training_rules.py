@@ -75,6 +75,7 @@ def database(tmp_path, games):
     ({"territoryClaim": "keep-a-stack"}, ["territoryClaim"]),
     ({"territoryRules": "land-target"}, ["territoryRules"]),
     ({"realMoves": "played"}, ["realMoves"]),
+    ({"leaveRing": "either"}, ["leaveRing"]),
     ({"ringsPerPlayer": 24}, ["ringsPerPlayer"]),
     ({"lpsRoundsRequired": 2}, ["lpsRoundsRequired"]),
 ])

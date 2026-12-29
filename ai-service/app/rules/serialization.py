@@ -246,7 +246,7 @@ def deserialize_player(data: SerializedDict, index: int) -> Player:
 _DECISION_FIELDS = {
     "line_index", "formed_lines", "collapsed_markers", "claimed_territory", "disconnected_regions",
     "eliminated_rings", "elimination_context", "recovery_mode", "recovery_option", "extraction_stacks",
-    "collapse_positions", "capture_chain", "overtaken_rings", "phase",
+    "collapse_positions", "capture_chain", "overtaken_rings", "phase", "leaves",
 }
 _DECISION_ALIASES = {Move.model_fields[key].alias or key for key in _DECISION_FIELDS}
 

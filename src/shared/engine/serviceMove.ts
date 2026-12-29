@@ -73,6 +73,7 @@ export function moveMatchKey(move: Move): string {
     square(move.captureTarget),
     move.buildAmount ?? null,
     ...way,
+    ...(move.leaves ? [move.leaves] : []),
   ]);
 }
 

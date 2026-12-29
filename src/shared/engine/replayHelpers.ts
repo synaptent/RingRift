@@ -233,6 +233,7 @@ function applyRecordedMoves(
       ...(rec.from !== undefined ? { from: rec.from } : {}),
       ...(rec.to !== undefined ? { to: rec.to } : {}),
       ...(rec.captureTarget !== undefined ? { captureTarget: rec.captureTarget } : {}),
+      ...(rec.leaves ? { leaves: rec.leaves } : {}),
       // Placement metadata
       ...(rec.placementCount !== undefined ? { placementCount: rec.placementCount } : {}),
       ...(rec.placedOnStack !== undefined ? { placedOnStack: rec.placedOnStack } : {}),

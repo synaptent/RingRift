@@ -76,6 +76,7 @@ export interface MoveStackAction extends BaseAction {
   from: Position;
   to: Position;
   direction?: Position | undefined;
+  leaves?: Move['leaves'];
 }
 
 export interface OvertakingCaptureAction extends BaseAction {
@@ -84,6 +85,7 @@ export interface OvertakingCaptureAction extends BaseAction {
   to: Position;
   captureTarget: Position;
   direction?: Position | undefined;
+  leaves?: Move['leaves'];
 }
 
 export interface ContinueChainAction extends BaseAction {
@@ -92,6 +94,7 @@ export interface ContinueChainAction extends BaseAction {
   to: Position;
   captureTarget: Position;
   direction?: Position | undefined;
+  leaves?: Move['leaves'];
 }
 
 export interface ProcessLineAction extends BaseAction {

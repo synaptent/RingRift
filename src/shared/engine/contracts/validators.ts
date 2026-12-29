@@ -171,6 +171,7 @@ export const ZodMoveSchema = z.object({
   placementCount: z.number().int().min(1).optional(),
 
   // Movement specific
+  leaves: z.enum(['top', 'bottom']).optional(),
   stackMoved: ZodRingStackSchema.optional(),
   minimumDistance: z.number().int().min(0).optional(),
   actualDistance: z.number().int().min(0).optional(),
@@ -353,6 +354,7 @@ export const ZodSerializedGameStateSchema = z
         territoryClaim: z.enum(['keep-a-stack']).optional(),
         territoryRules: z.enum(['land-target']).optional(),
         realMoves: z.enum(['played']).optional(),
+        leaveRing: z.enum(['either']).optional(),
         boardEdges: z.enum(['joined']).optional(),
         territoryJoins: z.enum(['corners']).optional(),
         departureProtocol: z.enum(['r185-v1', 'play-on-v1']).optional(),

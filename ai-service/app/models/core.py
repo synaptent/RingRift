@@ -367,6 +367,9 @@ class Move(BaseModel):
     actual_distance: Optional[int] = Field(None, alias="actualDistance")
     marker_left: Optional[Position] = Field(None, alias="markerLeft")
 
+    # With rulesOptions.leaveRing: the ring that stays behind instead of a marker, "top" or "bottom"
+    leaves: Optional[Literal["top", "bottom"]] = None
+
     # Line / territory metadata for decision phases
     line_index: Optional[int] = Field(None, alias="lineIndex")
     formed_lines: Optional[tuple[LineInfo, ...]] = Field(
@@ -522,6 +525,7 @@ class GameState(BaseModel):
             ("territoryClaim", "keep-a-stack"),
             ("territoryRules", "land-target"),
             ("realMoves", "played"),
+            ("leaveRing", "either"),
         ):
             if options.get(name) not in (None, known):
                 raise ValueError(f"Unknown rulesOptions.{name}: {options[name]!r}")

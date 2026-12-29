@@ -27,12 +27,14 @@ import {
   MarkerArt,
   SelectedArt,
   SpaceNote,
+  LeftBehind,
   StackArt,
   TargetArt,
   pieceColors,
 } from './board/pieces';
 import { useStackDrag, type StackDrag } from './board/useStackDrag';
 import type { BoardClaim, BoardDeparture } from '../utils/boardPlayback';
+import type { RingToLeave } from '../hooks/useRingToLeave';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Touch Gesture Support
@@ -111,6 +113,8 @@ export interface BoardViewProps {
   dispatchCellClick?:
     | ((pos: Position, detail: number, handle: ((to: Position) => void) | undefined) => void)
     | undefined;
+  /** What the chosen stack will leave on its space, when it has a choice. */
+  ringToLeave?: RingToLeave | undefined;
   isSpectator?: boolean;
   /**
    * Optional double-click handler, primarily used by the local sandbox
@@ -287,6 +291,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
   decisionHighlights: decisionHighlightsProp,
   pendingRingPlacement,
   stackDrag,
+  ringToLeave,
 }) => {
   const { colorVisionMode, effectiveReducedMotion } = useAccessibility();
   // Animation state tracking
@@ -1066,6 +1071,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
       !!stackDrag &&
       (stack?.controllingPlayer === stackDrag.player || (!!pendingRings && isSelected));
     const isFocused = !!focusedPosition && positionsEqual(focusedPosition, pos);
+    const leaving = ringToLeave && positionsEqual(ringToLeave.position, pos) ? ringToLeave : null;
 
     const contents = stack
       ? `Stack height ${stack.stackHeight}, cap ${stack.capHeight}, player ${stack.controllingPlayer}`
@@ -1096,6 +1102,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
       );
     }
     if (isValid && notes.length === 0) notes.push('Valid move target');
+    if (leaving) notes.push(`Leaves ${leaving.leaves ? `its ${leaving.leaves} ring` : 'a marker'}`);
     const label = [`Cell ${formatPosition(pos, notationOptions)}`, contents, ...notes].join('. ');
 
     const className = [
@@ -1236,7 +1243,16 @@ export const BoardView: React.FC<BoardViewProps> = ({
                       : undefined
                 }
               >
-                <StackArt rings={rings} mode={colorVisionMode} />
+                <StackArt rings={leaving?.goes.rings ?? rings} mode={colorVisionMode} />
+              </g>
+            )}
+            {leaving && (
+              <g data-piece="leaving" data-leaves={leaving.leaves ?? 'marker'}>
+                <LeftBehind
+                  {...leaving}
+                  player={leaving.goes.controllingPlayer}
+                  mode={colorVisionMode}
+                />
               </g>
             )}
             {pendingRings && (
