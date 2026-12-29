@@ -850,12 +850,8 @@ python -m app.training.distillation \
 
 ### Population-Based Training
 
-```bash
-python -m app.training.pbt \
-  --board-type square8 --num-players 2 \
-  --population-size 8 \
-  --generations 10
-```
+`pbt.py` is only the controller: it ranks the workers, copies the best over the worst and varies their settings.
+It trains nothing itself, and no program here uses it yet. `python -m app.training.pbt` shows it with made-up results.
 
 ### Online Learning (EBMO)
 
