@@ -1964,6 +1964,43 @@ describe('GameHistoryPanel', () => {
           });
         });
 
+        it.each(['active', 'abandoned', 'missing announcement'] as const)(
+          'requires room confirmation of an opening resignation (%s)',
+          async (scenario) => {
+            const game = createTestGameState({
+              id: 'game-1',
+              gameStatus: scenario === 'missing announcement' ? 'completed' : scenario,
+              winner: 1,
+              moveHistory: [],
+            });
+            mockGetGameHistory.mockResolvedValue({
+              gameId: game.id,
+              totalMoves: 0,
+              moves: [],
+              result: ending,
+            });
+            mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 0 }));
+            const disputed = panel(game, scenario === 'missing announcement' ? null : ending);
+            const view = render(disputed);
+            await toggle();
+            expect(screen.queryByText('Won by player 1')).toBeNull();
+            expect(screen.queryByTestId('open-replay-button')).toBeNull();
+            expect(screen.getByText(/room has not confirmed a resignation/i)).toBeVisible();
+            expect(mockGetGameDetails).not.toHaveBeenCalled();
+
+            const gameStatus = scenario === 'active' ? 'finished' : 'completed';
+            await act(async () => view.rerender(panel({ ...game, gameStatus }, ending)));
+            await play();
+            expect(screen.getByText('Won by player 1')).toBeVisible();
+            expect(screen.getByText('The game ended before the first move.')).toBeVisible();
+            expect(screen.queryByRole('slider')).toBeNull();
+            await act(async () => view.rerender(disputed));
+            expect(screen.queryByText('The game ended before the first move.')).toBeNull();
+            expect(screen.queryByTestId('open-replay-button')).toBeNull();
+            expect(mockGetGameDetails).toHaveBeenCalledTimes(1);
+          }
+        );
+
         describe('recorded player count', () => {
           // A hosted game with bots may list only the two human accounts in details.
           const forSeats = (count: number) => {
@@ -2395,7 +2432,8 @@ describe('GameHistoryPanel', () => {
             });
           const game = room();
           game.moveHistory = [];
-          render(panel(game, null));
+          // The room has announced the resignation. Only the saved result is delayed.
+          render(panel(game, ending));
           await toggle();
           await click(screen.getByRole('button', { name: 'Reload history' }));
           expect(screen.getByText(/Offline/)).toBeVisible();

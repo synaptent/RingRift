@@ -618,6 +618,16 @@ export function GameHistoryPanel({
         ) {
           throw new Error('The recorded ending does not match this game.');
         }
+        // As in loadOnlineReview, no move identifies who resigned before
+        // play began. Wait for the room to confirm both the ending and its reason.
+        if (
+          data.totalMoves === 0 &&
+          saved?.reason === 'resignation' &&
+          roomStatus !== undefined &&
+          (roomReason !== 'resignation' || !['completed', 'finished'].includes(roomStatus))
+        ) {
+          throw new Error('The room has not confirmed a resignation before the first move.');
+        }
         if (
           roomWinner !== undefined &&
           saved?.winner !== undefined &&
@@ -661,6 +671,7 @@ export function GameHistoryPanel({
     historyRevision,
     reloadVersion,
     finalMoveCount,
+    roomStatus,
     roomRounds,
     roomBoard,
     opening,
