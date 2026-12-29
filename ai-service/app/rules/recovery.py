@@ -915,6 +915,14 @@ def validate_recovery_slide(
             valid=False,
             reason="Recovery slide requires to position",
         )
+    # Square adjacency ignores z, but map keys include it. Never charge a
+    # recovery payment for a cell outside the board. Hex can use axial or cube.
+    if board.type not in (BoardType.HEX8, BoardType.HEXAGONAL) and any(
+        pos.z is not None or not BoardManager.is_valid_position(pos, board.type, board.size)
+        for pos in (move.from_pos, move.to)
+    ):
+        return RecoveryValidationResult(valid=False, reason="Invalid recovery coordinates")
+
     recovery_mode = getattr(move, "recovery_mode", None)
     # Stack-strike recovery is enabled by default (v1 rules)
     # Set RINGRIFT_RECOVERY_STACK_STRIKE_V1=0 to disable
