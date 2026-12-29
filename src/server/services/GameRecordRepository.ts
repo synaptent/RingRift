@@ -60,19 +60,19 @@ export interface GameRecordSummary {
   source: RecordSource;
 }
 
-// Type for Prisma query result with includes - uses Prisma's actual types
-type GameWithRelations = Prisma.GameGetPayload<{
-  include: {
-    moves: {
-      include: { player: { select: { username: true } } };
-    };
-    player1: { select: { username: true; rating: true } };
-    player2: { select: { username: true; rating: true } };
-    player3: { select: { username: true; rating: true } };
-    player4: { select: { username: true; rating: true } };
-    winner: { select: { username: true } };
-  };
-}>;
+const recordInclude = {
+  moves: {
+    orderBy: { moveNumber: 'asc' },
+    include: { player: { select: { username: true } } },
+  },
+  player1: { select: { username: true, rating: true } },
+  player2: { select: { username: true, rating: true } },
+  player3: { select: { username: true, rating: true } },
+  player4: { select: { username: true, rating: true } },
+  winner: { select: { username: true } },
+} satisfies Prisma.GameInclude;
+
+type GameWithRelations = Prisma.GameGetPayload<{ include: typeof recordInclude }>;
 
 /**
  * JSON-copy a value, writing Maps as plain objects keyed by their keys.
@@ -184,17 +184,7 @@ export class GameRecordRepository {
 
     const game = await db.game.findUnique({
       where: { id: gameId },
-      include: {
-        moves: {
-          orderBy: { moveNumber: 'asc' },
-          include: { player: { select: { username: true } } },
-        },
-        player1: { select: { username: true, rating: true } },
-        player2: { select: { username: true, rating: true } },
-        player3: { select: { username: true, rating: true } },
-        player4: { select: { username: true, rating: true } },
-        winner: { select: { username: true } },
-      },
+      include: recordInclude,
     });
 
     // Use type guard to verify the game has complete record data
@@ -204,7 +194,7 @@ export class GameRecordRepository {
 
     // At this point, TypeScript knows game has the required fields
     await verifyHostedHistory(game, game.moves);
-    return this.gameToGameRecord(game as GameWithRelations);
+    return this.gameToGameRecord(game);
   }
 
   private validatePagination(limit?: number, offset?: number): void {
@@ -262,17 +252,7 @@ export class GameRecordRepository {
 
       const games = await db.game.findMany({
         where,
-        include: {
-          moves: {
-            orderBy: { moveNumber: 'asc' },
-            include: { player: { select: { username: true } } },
-          },
-          player1: { select: { username: true, rating: true } },
-          player2: { select: { username: true, rating: true } },
-          player3: { select: { username: true, rating: true } },
-          player4: { select: { username: true, rating: true } },
-          winner: { select: { username: true } },
-        },
+        include: recordInclude,
         orderBy: [{ endedAt: 'desc' }, { id: 'asc' }],
         take,
         skip: offset,
@@ -284,7 +264,7 @@ export class GameRecordRepository {
         // Use type guard to verify complete record data
         if (isCompletedGameRecord(game)) {
           await verifyHostedHistory(game, game.moves);
-          const record = this.gameToGameRecord(game as GameWithRelations);
+          const record = this.gameToGameRecord(game);
           yield gameRecordToJsonlLine(record);
 
           if (hasLimit) {
@@ -564,17 +544,7 @@ export class GameRecordRepository {
       orderBy: [{ endedAt: 'asc' }, { id: 'asc' }],
       skip: filter.offset ?? 0,
       take: limit,
-      include: {
-        moves: {
-          orderBy: { moveNumber: 'asc' },
-          include: { player: { select: { username: true } } },
-        },
-        player1: { select: { username: true, rating: true } },
-        player2: { select: { username: true, rating: true } },
-        player3: { select: { username: true, rating: true } },
-        player4: { select: { username: true, rating: true } },
-        winner: { select: { username: true } },
-      },
+      include: recordInclude,
     });
 
     for (const game of games) {
@@ -584,7 +554,7 @@ export class GameRecordRepository {
 
       try {
         await verifyHostedHistory(game, game.moves);
-        const record = this.gameToGameRecord(game as GameWithRelations);
+        const record = this.gameToGameRecord(game);
         // This feed is for evaluation. Do not send account details or
         // arbitrary metadata from the original save to the review tool.
         const { recordVersion, createdAt } = record.metadata;
