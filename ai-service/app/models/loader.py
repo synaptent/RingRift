@@ -30,12 +30,15 @@ import contextlib
 import gc
 import logging
 import os
+import re
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import torch
 import torch.nn as nn
+
+from app.models import BoardType
 
 # Import sidecar reading from unified discovery API
 try:
@@ -106,12 +109,6 @@ class ModelCache:
         self._value_cache: dict[str, tuple[nn.Module, ModelInfo]] = {}
         self._cache_lock = threading.RLock()
 
-    def _make_key(self, board_type: str, num_players: int, model_id: str | None = None) -> str:
-        """Create a cache key."""
-        if model_id:
-            return f"{board_type}_{num_players}p_{model_id}"
-        return f"{board_type}_{num_players}p_default"
-
     def get_nnue(self, key: str) -> tuple[nn.Module, ModelInfo] | None:
         """Get a cached NNUE model."""
         with self._cache_lock:
@@ -155,10 +152,8 @@ class ModelCache:
     def _evict_model(self, cache: dict, key: str) -> None:
         """Evict a model from cache and free memory."""
         if key in cache:
-            model, _ = cache.pop(key)
-            with contextlib.suppress(RuntimeError, AttributeError):
-                model.cpu()
-            del model
+            # A caller may still be using the module on its original device.
+            del cache[key]
             gc.collect()
             logger.debug(f"Evicted model from cache: {key}")
 
@@ -269,84 +264,149 @@ class ModelLoader:
         model_id: str | None = None,
         stage: str = "production",
     ) -> tuple[nn.Module, ModelInfo]:
-        """Load a NNUE model.
+        """Load the selected NNUE file, including historical .pth names.
 
-        Args:
-            board_type: Board type (square8, square19, hexagonal)
-            num_players: Number of players
-            model_id: Specific model ID (uses latest if None)
-            stage: Model stage to use if model_id is None
-
-        Returns:
-            Tuple of (model, info)
-
-        Raises:
-            FileNotFoundError: If no model is found
+        Missing files raise FileNotFoundError. An existing checkpoint can
+        raise a validation or decoding error if its weights cannot be used.
         """
-        cache_key = self._cache._make_key(board_type, num_players, model_id) if self._cache else None
+        board = BoardType(board_type)
+        path = self._find_nnue_path(board.value, num_players, model_id, stage)
+        return self._load_selected(path, board, num_players, model_id, "nnue")
 
-        # Check cache
-        if self._cache and cache_key:
-            cached = self._cache.get_nnue(cache_key)
+    def load_policy(
+        self,
+        board_type: str,
+        num_players: int,
+        model_id: str | None = None,
+    ) -> tuple[nn.Module, ModelInfo]:
+        """Load a policy checkpoint from either the old or the trainer's directory."""
+        board = BoardType(board_type)
+        policy = self._base_path / self.DEFAULT_POLICY_DIR
+        nnue = self._base_path / self.DEFAULT_NNUE_DIR
+        name = f"{board.value}_{num_players}p"
+        if model_id:
+            path = self._named_checkpoint(model_id, policy, nnue)
+        else:
+            options = (
+                policy / f"policy_{name}.pth",
+                policy / f"{name}_policy.pth",
+                nnue / f"nnue_policy_{name}.pt",
+            )
+            path = next((candidate for candidate in options if candidate.is_file()), None)
+        if path is None:
+            raise FileNotFoundError(f"No policy model found for {model_id or name}")
+        return self._load_selected(path, board, num_players, model_id, "policy")
+
+    @staticmethod
+    def _named_checkpoint(model_id: str, *directories: Path) -> Path | None:
+        """A named request must never fall through to unrelated default weights."""
+        if Path(model_id).name != model_id or model_id in (".", ".."):
+            raise ValueError("Expected a model ID, not a path")
+        names = (model_id,) if model_id.endswith((".pth", ".pt")) else (model_id + ".pth", model_id + ".pt")
+        for directory in directories:
+            for name in names:
+                candidate = directory / name
+                if candidate.is_file():
+                    return candidate
+        return None
+
+    def _load_selected(
+        self,
+        path: Path,
+        board: BoardType,
+        num_players: int,
+        model_id: str | None,
+        kind: str,
+    ) -> tuple[nn.Module, ModelInfo]:
+        from app.ai.nnue import _read_verified_nnue
+        from app.ai.serving_checkpoint import checkpoint_digest, checkpoint_permitted
+        from app.utils.torch_utils import force_cpu_inference
+
+        if type(num_players) is not int or num_players not in (2, 3, 4):
+            raise ValueError("Expected 2, 3 or 4 players")
+        # The policy trainer writes the seat count in the name, but older
+        # checkpoints do not always carry it in their metadata.
+        named = re.fullmatch(
+            r"(?:(?:nnue_policy|policy|nnue|canonical)_)?"
+            r"(square8|square19|hex8|hexagonal)_(\d+)p(?:[-_.]([\w.-]+))?",
+            path.stem,
+        )
+        if named and (named[1] != board.value or int(named[2]) != num_players):
+            raise ValueError("Checkpoint filename does not match requested board or player count")
+        if path.name == f"nnue_{board.value}.pt" and num_players != 2:
+            raise ValueError("Legacy NNUE filename requires a player count of two")
+        suffix = named[3] if named else None
+        stage = suffix if suffix in {"production", "staging", "development", "archived", "rejected"} else None
+        device = "cpu" if force_cpu_inference() else self._device
+        digest = checkpoint_digest(path)
+        if not digest or not checkpoint_permitted(path, digest):
+            raise ValueError(f"Checkpoint unavailable, blocked or checksum mismatch: {path}")
+        # Resolve the file before consulting the process-wide cache. Two roots,
+        # stages or devices may contain different models under the same ID.
+        selected_id = model_id or path.stem
+        key = repr((str(path.absolute()), digest, board.value, num_players, device, selected_id))
+        policy = kind == "policy"
+        cache = self._cache
+        if cache:
+            cached = cache.get_policy(key) if policy else cache.get_nnue(key)
             if cached:
                 model, info = cached
-                info.loaded_from_cache = True
-                logger.debug(f"NNUE model loaded from cache: {cache_key}")
-                return model, info
+                return model, self._with_sidecar(replace(info, loaded_from_cache=True))
 
-        # Find model path
-        path = self._find_nnue_path(board_type, num_players, model_id, stage)
-
-        # Load model using the proper loader function which handles version migration
-        from app.ai.nnue import BoardType, load_nnue_model
-
-        # Convert string board_type to enum
-        board_type_enum = BoardType(board_type) if isinstance(board_type, str) else board_type
-
-        # Use the unified loader which handles version compatibility
-        model = load_nnue_model(
-            board_type=board_type_enum,
-            num_players=num_players,
-            model_id=model_id,
-            device=self._device,
-            allow_fresh=False,  # Don't create fresh model if checkpoint missing
-        )
-
-        if model is None:
-            raise FileNotFoundError(
-                f"NNUE model not found or failed to load for {board_type}_{num_players}p"
-            )
-
-        model.to(self._device)
-        model.eval()
-
-        # Build ModelInfo with optional sidecar metadata
+        if policy:
+            model = self._read_policy(path, board, num_players)
+            if checkpoint_digest(path) != digest or not checkpoint_permitted(path, digest):
+                raise ValueError("Policy checkpoint changed during load")
+        else:
+            model = _read_verified_nnue(path, board, num_players, digest)
+        model.to(device).eval()
         info = ModelInfo(
-            model_id=model_id or f"nnue_{board_type}_{num_players}p",
-            model_type="nnue",
-            board_type=board_type,
+            model_id=selected_id,
+            model_type=kind,
+            board_type=board.value,
             num_players=num_players,
             path=str(path),
+            stage=stage,
         )
+        if cache:
+            put = cache.put_policy if policy else cache.put_nnue
+            put(key, model, replace(info))
+        return model, self._with_sidecar(info)
 
-        # Augment with sidecar metadata if available
+    @staticmethod
+    def _with_sidecar(info: ModelInfo) -> ModelInfo:
+        # Version and rating can change independently of the cached weights.
         if HAS_SIDECAR_SUPPORT and read_model_sidecar is not None:
             try:
-                sidecar = read_model_sidecar(path)
+                sidecar = read_model_sidecar(Path(info.path))
                 if sidecar:
-                    info.elo = sidecar.get("elo", info.elo)
-                    info.architecture = sidecar.get("architecture_version", info.architecture)
-                    info.version = sidecar.get("version", info.version)
-                    logger.debug(f"Loaded sidecar metadata for {path.name}")
-            except (FileNotFoundError, OSError, ValueError, KeyError) as e:
-                logger.debug(f"Could not read sidecar for {path.name}: {e}")
+                    info.elo = sidecar.get("elo")
+                    info.architecture = sidecar.get("architecture_version")
+                    info.version = sidecar.get("version")
+            except (OSError, ValueError, KeyError) as exc:
+                logger.debug("Could not read sidecar for %s: %s", info.path, exc)
+        return info
 
-        # Cache model
-        if self._cache and cache_key:
-            self._cache.put_nnue(cache_key, model, info)
+    @staticmethod
+    def _read_policy(path: Path, board: BoardType, num_players: int) -> nn.Module:
+        from app.ai.nnue_policy import RingRiftNNUEWithPolicy, prepare_policy_checkpoint
 
-        logger.info(f"Loaded NNUE model: {path}")
-        return model, info
+        checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+        if not isinstance(checkpoint, dict):
+            raise ValueError("Expected a policy checkpoint")
+        metadata = checkpoint.get("_versioning_metadata", {})
+        if not isinstance(metadata, dict) or not isinstance(metadata.get("config", {}), dict):
+            raise ValueError("Invalid policy checkpoint metadata")
+        for source in (checkpoint, metadata, metadata.get("config", {})):
+            seats = source.get("num_players", num_players)
+            if source.get("board_type", board.value) != board.value or type(seats) is not int or seats != num_players:
+                raise ValueError("Policy checkpoint does not match requested board or player count")
+        weights, width, layers = prepare_policy_checkpoint(checkpoint, board)
+        model = RingRiftNNUEWithPolicy(board, hidden_dim=width, num_hidden_layers=layers)
+        model.load_state_dict(weights, strict=True)
+        if not all(torch.isfinite(param).all().item() for param in model.parameters()):
+            raise ValueError("Non-finite policy parameters")
+        return model
 
     def _find_nnue_path(
         self,
@@ -356,115 +416,47 @@ class ModelLoader:
         stage: str,
     ) -> Path:
         """Find the path to a NNUE model."""
+        from app.ai.nnue import get_nnue_model_path
+
         nnue_dir = self._base_path / self.DEFAULT_NNUE_DIR
-
-        # Try model_id specific path
         if model_id:
-            path = nnue_dir / f"{model_id}.pth"
-            if path.exists():
-                return path
+            selected = self._named_checkpoint(model_id, nnue_dir)
+            if selected:
+                return selected
+            if model_id != f"canonical_{board_type}_{num_players}p":
+                raise FileNotFoundError(f"No NNUE model found for {model_id}")
 
-        # Try standard naming convention
-        patterns = [
-            f"nnue_{board_type}_{num_players}p_{stage}.pth",
-            f"nnue_{board_type}_{num_players}p.pth",
-            f"{board_type}_{num_players}p_nnue.pth",
-            f"{board_type}_{num_players}p.pth",
-        ]
-
-        for pattern in patterns:
-            path = nnue_dir / pattern
-            if path.exists():
-                return path
+        name = f"{board_type}_{num_players}p"
+        for candidate in (
+            nnue_dir / f"nnue_{name}_{stage}.pth",
+            nnue_dir / f"nnue_{name}_{stage}.pt",
+            nnue_dir / f"nnue_{name}.pth",
+            nnue_dir / f"{name}_nnue.pth",
+            nnue_dir / f"{name}.pth",
+            get_nnue_model_path(BoardType(board_type), num_players, models_root=nnue_dir.parent),
+        ):
+            if candidate.is_file():
+                return candidate
 
         # Try to find from registry
         if self.registry:
             try:
                 from app.training.model_registry import ModelStage
+
                 stage_enum = getattr(ModelStage, stage.upper(), ModelStage.PRODUCTION)
                 records = self.registry.get_models_by_stage(stage_enum)
                 for record in records:
-                    if (record.board_type == board_type and record.num_players == num_players
-                            and record.checkpoint_path and Path(record.checkpoint_path).exists()):
+                    if (
+                        record.board_type == board_type
+                        and record.num_players == num_players
+                        and record.checkpoint_path
+                        and Path(record.checkpoint_path).exists()
+                    ):
                         return Path(record.checkpoint_path)
             except (RuntimeError, ValueError, AttributeError, OSError) as e:
                 logger.debug(f"Registry lookup failed: {e}")
 
-        raise FileNotFoundError(
-            f"No NNUE model found for {board_type}_{num_players}p (stage={stage})"
-        )
-
-    def load_policy(
-        self,
-        board_type: str,
-        num_players: int,
-        model_id: str | None = None,
-    ) -> tuple[nn.Module, ModelInfo]:
-        """Load a policy model.
-
-        Args:
-            board_type: Board type
-            num_players: Number of players
-            model_id: Specific model ID
-
-        Returns:
-            Tuple of (model, info)
-        """
-        cache_key = self._cache._make_key(board_type, num_players, model_id) if self._cache else None
-
-        if self._cache and cache_key:
-            cached = self._cache.get_policy(cache_key)
-            if cached:
-                model, info = cached
-                info.loaded_from_cache = True
-                return model, info
-
-        # Find and load policy model
-        policy_dir = self._base_path / self.DEFAULT_POLICY_DIR
-        patterns = [
-            f"policy_{board_type}_{num_players}p.pth",
-            f"{board_type}_{num_players}p_policy.pth",
-        ]
-
-        path = None
-        for pattern in patterns:
-            candidate = policy_dir / pattern
-            if candidate.exists():
-                path = candidate
-                break
-
-        if not path:
-            raise FileNotFoundError(
-                f"No policy model found for {board_type}_{num_players}p"
-            )
-
-        # Load the model
-        from app.ai.nnue_policy import PolicyNetwork
-
-        model = PolicyNetwork(board_type, num_players)
-        state_dict = torch.load(path, map_location=self._device, weights_only=True)
-
-        if "model_state_dict" in state_dict:
-            model.load_state_dict(state_dict["model_state_dict"])
-        else:
-            model.load_state_dict(state_dict)
-
-        model.to(self._device)
-        model.eval()
-
-        info = ModelInfo(
-            model_id=model_id or f"policy_{board_type}_{num_players}p",
-            model_type="policy",
-            board_type=board_type,
-            num_players=num_players,
-            path=str(path),
-        )
-
-        if self._cache and cache_key:
-            self._cache.put_policy(cache_key, model, info)
-
-        logger.info(f"Loaded policy model: {path}")
-        return model, info
+        raise FileNotFoundError(f"No NNUE model found for {board_type}_{num_players}p (stage={stage})")
 
     def get_available_models(
         self,
@@ -482,29 +474,24 @@ class ModelLoader:
         """
         result: dict[str, list] = {"nnue": [], "policy": [], "value": []}
 
-        # Scan model directories
-        for mtype, mdir in [
+        for kind, directory in (
             ("nnue", self.DEFAULT_NNUE_DIR),
             ("policy", self.DEFAULT_POLICY_DIR),
             ("value", self.DEFAULT_VALUE_DIR),
-        ]:
-            if model_type and mtype != model_type:
-                continue
-
-            dir_path = self._base_path / mdir
-            if not dir_path.exists():
-                continue
-
-            for f in dir_path.glob("*.pth"):
-                name = f.stem
-                # Extract board type if possible
-                if board_type and board_type not in name:
+        ):
+            for f in (self._base_path / directory).glob("*.pt*"):
+                if f.suffix not in {".pth", ".pt"} or not f.is_file():
                     continue
-                result[mtype].append({
-                    "name": name,
-                    "path": str(f),
-                    "size_mb": f.stat().st_size / (1024 * 1024),
-                })
+                actual = "policy" if kind == "nnue" and f.stem.startswith("nnue_policy_") else kind
+                if (model_type and model_type != actual) or (board_type and board_type not in f.stem):
+                    continue
+                result[actual].append(
+                    {
+                        "name": f.stem,
+                        "path": str(f),
+                        "size_mb": f.stat().st_size / (1024 * 1024),
+                    }
+                )
 
         return result
 

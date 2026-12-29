@@ -515,7 +515,22 @@ class ModelInfo:
 
 ## Model Loading
 
-Production model loading with caching:
+The filesystem loader returns the model and the path it actually read. It
+checks the requested NNUE stage first. If that file is missing, it can
+return an unqualified default with `info.stage` set to `None`. Policy
+selection uses the board and player count. Use a specific model ID to
+select a particular policy checkpoint.
+
+Historical `.pth` files take priority over equivalent trainer `.pt` files.
+This can change the weights you get when both exist. Earlier versions
+could report the `.pth` path while loading a different `.pt` file. To pick
+one explicitly, include the extension in the ID. For example, use
+`nnue_square8_2p.pt` for the value network or `nnue_policy_hex8_2p.pt` for
+the policy network. Pass a filename or stem, without directory components.
+
+Missing models raise `FileNotFoundError`. A present but unusable file
+can raise a validation or decoding error. For checkpoints without seat
+metadata, keep the board and player count in the trainer filename.
 
 ```python
 from app.models.loader import (
