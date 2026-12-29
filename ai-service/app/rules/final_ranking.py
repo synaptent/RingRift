@@ -97,9 +97,11 @@ def _hand_rings_count_as_eliminated(state: GameState) -> bool:
     from app.rules.quiet_turns import ended_by_quiet_round
 
     holders = [p.player_number for p in state.players if p.rings_in_hand > 0]
+    if not holders:
+        return False
     if ended_by_quiet_round(state):
         return True
-    if state.board.stacks or not holders:
+    if state.board.stacks:
         return False
     if any(p.eliminated_rings >= winning_ring_count(state) for p in state.players):
         return False
