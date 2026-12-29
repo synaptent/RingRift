@@ -1188,6 +1188,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
               <g
                 data-piece="marker"
                 data-player={marker}
+                opacity={travellingKey === key && pendingAnimation?.asMarker ? 0 : undefined}
                 {...(claimDelays?.has(key) && {
                   className: 'claimed-marker',
                   style: { animationDelay: `${claimDelays.get(key)}ms` },
@@ -1206,7 +1207,13 @@ export const BoardView: React.FC<BoardViewProps> = ({
                 className={`${getAnimationClass(key) ?? ''} ${
                   isEliminationTarget ? 'decision-elimination-stack-pulse' : ''
                 }`.trim()}
-                opacity={travellingKey === key ? 0 : draggedKey === key ? 0.3 : undefined}
+                opacity={
+                  travellingKey === key && !pendingAnimation?.asMarker
+                    ? 0
+                    : draggedKey === key
+                      ? 0.3
+                      : undefined
+                }
               >
                 <StackArt rings={rings} mode={colorVisionMode} />
               </g>

@@ -710,6 +710,7 @@ function AccountReplayPanel({
 
         onAnimationChange({
           type: getAnimationTypeFromMove(move),
+          ...(move.type === 'recovery_slide' && { asMarker: true }),
           ...(move.from ? { from: move.from } : {}),
           to: move.to,
           playerNumber: move.player,
