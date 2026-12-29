@@ -1714,6 +1714,25 @@ describe('GameHistoryPanel', () => {
             });
             mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 1 }));
           };
+          it.each(['missing', 'superseded'] as const)(
+            'opens a confirmed timeout with a %s winner on the last board',
+            async (previous) => {
+              save();
+              const game = { ...room(), currentPlayer: 1 };
+              if (previous === 'missing') delete game.winner;
+              const view = render(panel(game, result));
+              await toggle();
+              await playAfterLoad();
+              expect(screen.getByText('Won by player 2')).toBeVisible();
+
+              // The announcement changes the result, never whose clock was running.
+              view.rerender(panel({ ...game, currentPlayer: 2 }, result));
+              expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+              expect(screen.queryByText('Won by player 2')).toBeNull();
+              expect(screen.getByText(/Replay unavailable.*timeout/i)).toBeVisible();
+            }
+          );
+
           it('withdraws a timeout when the corrected expired seat won, even on an earlier frame', async () => {
             save();
             const game = timeoutRoom();

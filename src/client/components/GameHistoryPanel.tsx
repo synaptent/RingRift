@@ -82,10 +82,18 @@ function preventHeldEnter(event: KeyboardEvent<HTMLButtonElement>) {
 
 // The clock can be corrected without changing a single move. Check the
 // room against the final frame even while the user is viewing an earlier one.
-function matchesRoomClock(room: GameState, final: GameState): boolean {
+function matchesRoomClock(
+  room: GameState,
+  final: GameState,
+  announcedWinner?: number | null
+): boolean {
   if (room.gameStatus !== 'completed' && room.gameStatus !== 'finished') return false;
   try {
-    reviewClock(room, final.winner, final.currentPlayer);
+    // As in BackendGameHost's review, the announcement can correct the
+    // winner without replacing the final board or shifting the clock.
+    if (announcedWinner === null) return false;
+    const game = announcedWinner === undefined ? room : { ...room, winner: announcedWinner };
+    reviewClock(game, final.winner, final.currentPlayer);
     return true;
   } catch {
     return false;
@@ -649,7 +657,11 @@ export function GameHistoryPanel({
     replayRecord?.outcome === 'timeout' &&
     roomState &&
     finalPosition?.state &&
-    !matchesRoomClock(roomState, finalPosition.state);
+    !matchesRoomClock(
+      roomState,
+      finalPosition.state,
+      roomReason === 'timeout' ? roomWinner : undefined
+    );
   // An announcement can precede the last board. Once it arrives, compare
   // the room with the cached final frame, never the selected earlier move.
   const boardError =
