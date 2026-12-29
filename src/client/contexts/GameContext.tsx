@@ -113,6 +113,7 @@ interface GameContextType {
   sendChatMessage: (text: string) => boolean;
   chatMessages: { sender: string; text: string }[];
   connectionStatus: ConnectionStatus;
+  firstBoardAttempt: number;
   /** Timestamp of the most recent game_state heartbeat (ms since epoch). */
   lastHeartbeatAt: number | null;
   /** Summary of the most recently auto-resolved decision, if any, for the latest update. */
@@ -374,6 +375,7 @@ export function GameProvider({
     [chatEntries]
   );
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('disconnected');
+  const [firstBoardAttempt, setFirstBoardAttempt] = useState(0);
   const [lastHeartbeatAt, setLastHeartbeatAt] = useState<number | null>(null);
   const [decisionAutoResolved, setDecisionAutoResolved] = useState<DecisionAutoResolvedMeta | null>(
     null
@@ -433,8 +435,7 @@ export function GameProvider({
   const [evaluations, setEvaluations] = useState<PositionEvaluationPayload[]>([]);
   const evaluationHistory = useMemo(() => evaluations.map((sample) => sample.data), [evaluations]);
   const connectionRef = useRef<GameConnection | null>(null);
-  const lastStatusRef = useRef<ConnectionStatus | null>(null);
-  const hasEverConnectedRef = useRef(false);
+  const retryRef = useRef<'join' | 'rejoin' | null>(null);
   const joinedRoom = useRef<'waiting' | 'started' | null>(null);
   const startedSeats = useRef<number | undefined>(undefined);
   // A join starts before the server supplies the first board. Track the
@@ -445,6 +446,7 @@ export function GameProvider({
     retireLiveBoard();
     requestedGame.current = null;
     joinedRoom.current = null;
+    retryRef.current = null;
     startedSeats.current = undefined;
     if (connectionRef.current) {
       connectionRef.current.disconnect();
@@ -595,7 +597,7 @@ export function GameProvider({
           if (
             err.event === 'join_game' &&
             (err.code === 'ACCESS_DENIED' ||
-              (err.code === 'GAME_NOT_FOUND' && joinedRoom.current === 'waiting')) &&
+              (err.code === 'GAME_NOT_FOUND' && joinedRoom.current !== 'started')) &&
             (!joinedRoom.current || connectionRef.current?.status === 'disconnected')
           ) {
             // Retire the socket too. A buffered roster must not restore an
@@ -662,8 +664,10 @@ export function GameProvider({
       // A board has to arrive first: until then the page is still joining.
       onHeartbeat: () => setLastHeartbeatAt((prior) => (prior === null ? prior : Date.now())),
       onConnectionStatusChange: (status: ConnectionStatus) => {
-        const previous = lastStatusRef.current;
-        lastStatusRef.current = status;
+        // Remember whether we had a room before Socket.IO flushes buffered events.
+        const retry = retryRef.current;
+        retryRef.current =
+          status === 'reconnecting' ? (joinedRoom.current ? 'rejoin' : 'join') : null;
         if (status !== 'connected') retireLiveBoard();
 
         setConnectionStatus(status);
@@ -671,17 +675,18 @@ export function GameProvider({
 
         // The game page's own banner says when the connection is lost.
         if (status === 'connected') {
+          // A batched disconnect and return can render as connected throughout.
+          if (!joinedRoom.current) setFirstBoardAttempt((attempt) => attempt + 1);
           // Clear any connection-related error when we successfully reconnect.
           // While onGameState will also clear the error, this provides more
           // immediate feedback and handles edge cases where game_state may
           // be delayed after reconnection.
-          if (previous === 'reconnecting') {
+          if (retry) {
             setError(null);
           }
-          if (hasEverConnectedRef.current && previous === 'reconnecting') {
+          if (retry === 'rejoin') {
             toast.success('Reconnected!', { id: 'reconnecting' });
           }
-          hasEverConnectedRef.current = true;
         }
       },
       onDecisionPhaseTimeoutWarning: (payload) => {
@@ -1113,6 +1118,7 @@ export function GameProvider({
     sendChatMessage,
     chatMessages,
     connectionStatus,
+    firstBoardAttempt,
     lastHeartbeatAt,
     decisionAutoResolved,
     aiFallback,
