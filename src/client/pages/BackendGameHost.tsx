@@ -5,6 +5,8 @@ import { isFinalBoard } from '../services/GameConnection';
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
+import { isInTopDialog } from '../components/ui/Dialog';
+import { useRematchFocus } from '../hooks/useRematchFocus';
 import { RematchNotice, VictoryModal, type RematchStatus } from '../components/VictoryModal';
 import { BoardControlsOverlay } from '../components/BoardControlsOverlay';
 import { RingPlacementCountDialog } from '../components/RingPlacementCountDialog';
@@ -387,6 +389,21 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       // no-op cleanup; placeholder for future wiring
     };
   }, [routeGameId, setFatalGameError]);
+
+  const { titleRef: boardTitleRef, trackRematch } = useRematchFocus();
+  useEffect(() => {
+    // Dialog restores a surviving opener first. The result can also open
+    // automatically or replace the very button that opened it.
+    const title = boardTitleRef.current;
+    if (
+      isVictoryModalDismissed &&
+      title &&
+      document.activeElement === document.body &&
+      isInTopDialog(title)
+    ) {
+      title.focus();
+    }
+  }, [isVictoryModalDismissed, boardTitleRef]);
 
   // Rematch events go to the whole room, including spectators. Only a
   // seated player still viewing the original game should follow the offer.
@@ -1071,6 +1088,16 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         <DecisionAnnouncements {...announcements} />
 
         {reconnectionBanner}
+        {victoryState && isVictoryModalDismissed && gameId === routeGameId && !playback.ending && (
+          <h2
+            key={`board-${gameId}`}
+            ref={boardTitleRef}
+            tabIndex={-1}
+            className="sr-only focus:not-sr-only"
+          >
+            Final board
+          </h2>
+        )}
         {victoryState &&
           isVictoryModalDismissed &&
           showRematchActions &&
@@ -1078,8 +1105,9 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
           pendingRematchRequest &&
           pendingRematchRequest.requesterId !== user?.id && (
             <RematchNotice
-              key={pendingRematchRequest.id}
+              key={`offer-${pendingRematchRequest.id}`}
               offer={pendingRematchRequest}
+              buttonRef={trackRematch}
               onReview={showVictoryModal}
             />
           )}
@@ -1143,6 +1171,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
             actions={
               <Button
                 key={availableRematch.gameId}
+                ref={trackRematch}
                 type="button"
                 size="sm"
                 className="min-h-11"

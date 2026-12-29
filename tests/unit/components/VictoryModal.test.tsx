@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import type { GameReviewLoader } from '../../../src/client/services/gameReview';
 import { VictoryModal } from '../../../src/client/components/VictoryModal';
+import { Dialog } from '../../../src/client/components/ui/Dialog';
 import type { GameResult, Player, GameState } from '../../../src/shared/types/game';
 import type { GameEndExplanation } from '../../../src/shared/engine/gameEndExplanation';
 import { toVictoryViewModel } from '../../../src/client/adapters/gameViewModels';
@@ -965,6 +966,99 @@ describe('VictoryModal rematch deadline', () => {
     expect(screen.getByText(/^1 s left/)).toBeInTheDocument();
     view.rerender(offer(''));
     expect(screen.getByText('The rematch offer ran out.')).toBeInTheDocument();
+  });
+
+  const resultTitle = () => screen.getByRole('heading', { level: 1 });
+
+  it('returns focus to the result when the focused rematch reply expires', () => {
+    render(offer(at(500)));
+    screen.getByRole('button', { name: 'Decline' }).focus();
+    act(() => jest.advanceTimersByTime(500));
+    act(() => jest.runAllTicks());
+    expect(resultTitle()).toHaveFocus();
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it('keeps focus on the same rematch offer but never transfers a press to its replacement', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    const { rerender } = render(offer(at(10000)));
+    const accept = () => screen.getByRole('button', { name: 'Accept' });
+    accept().focus();
+    rerender(offer(at(15000)));
+    act(() => jest.runAllTicks());
+    expect(accept()).toHaveFocus();
+
+    await user.keyboard('[Space>]');
+    rerender(offer(at(15000), false, 'next'));
+    act(() => jest.runAllTicks());
+    await user.keyboard('[/Space]');
+    expect(respond).not.toHaveBeenCalled();
+    expect(resultTitle()).toHaveFocus();
+    await user.click(accept());
+    expect(respond).toHaveBeenCalledWith('next');
+  });
+
+  it('returns focus to the result when the rematch request button disappears', () => {
+    const { rerender } = render(offer(at(0)));
+    screen.getByRole('button', { name: 'Ask for a rematch' }).focus();
+    rerender(offer(at(10000)));
+    act(() => jest.runAllTicks());
+    expect(resultTitle()).toHaveFocus();
+  });
+
+  it('leaves another control focused when a rematch offer changes', () => {
+    const { rerender } = render(offer(at(10000)));
+    const other = screen.getByRole('button', { name: 'Back to lobby' });
+    other.focus();
+    rerender(offer(at(20000), false, 'next'));
+    act(() => jest.runAllTicks());
+    expect(other).toHaveFocus();
+  });
+
+  it('keeps a covering dialog focused and repairs its return when a rematch expires', () => {
+    render(offer(at(500)));
+    screen.getByRole('button', { name: 'Accept' }).focus();
+    const help = render(
+      <Dialog isOpen ariaLabel="Controls" onClose={jest.fn()}>
+        <button>Close controls</button>
+      </Dialog>
+    );
+    const close = screen.getByRole('button', { name: 'Close controls' });
+    expect(close).toHaveFocus();
+    act(() => jest.advanceTimersByTime(500));
+    act(() => jest.runAllTicks());
+    expect(close).toHaveFocus();
+    help.unmount();
+    expect(resultTitle()).toHaveFocus();
+  });
+
+  it('returns focus to the result when the destination of an open rematch changes', () => {
+    const players = createPlayers();
+    const open = jest.fn();
+    const result = (gameId: string) => (
+      <VictoryModal
+        isOpen
+        players={players}
+        gameState={createGameState(players)}
+        gameResult={createGameResult(1, 'ring_elimination')}
+        onClose={jest.fn()}
+        onReturnToLobby={jest.fn()}
+        availableRematch={{ gameId, open }}
+      />
+    );
+    const { rerender } = render(result('previous'));
+    screen.getByRole('button', { name: 'Open rematch' }).focus();
+    rerender(result('replacement'));
+    act(() => jest.runAllTicks());
+    expect(resultTitle()).toHaveFocus();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('does not schedule a focus return into a closed result', () => {
+    const view = render(offer(at(5000)));
+    screen.getByRole('button', { name: 'Decline' }).focus();
+    view.unmount();
+    expect(jest.getTimerCount()).toBe(0);
   });
 
   it('uses the replacement deadline on its first render and clears the timer on unmount', () => {

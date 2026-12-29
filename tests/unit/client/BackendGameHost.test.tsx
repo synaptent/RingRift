@@ -1115,9 +1115,9 @@ describe('BackendGameHost (React host behaviour)', () => {
         finalScore: { ringsEliminated: {}, territorySpaces: {}, ringsRemaining: {} },
       };
     }
-    function offer(requesterId = 'user-2') {
+    function offer(requesterId = 'user-2', id = 'offer') {
       mockRematchOffer = {
-        id: 'offer',
+        id,
         requesterId,
         requesterUsername: requesterId === 'user-1' ? 'Alice' : 'Opponent',
         gameId: 'game-123',
@@ -1171,6 +1171,159 @@ describe('BackendGameHost (React host behaviour)', () => {
       expect(mockAcceptRematch).not.toHaveBeenCalled();
       expect(mockDeclineRematch).not.toHaveBeenCalled();
       expect(mockNavigate).not.toHaveBeenCalled();
+    });
+
+    it('focuses the final board when the result had no opener', async () => {
+      const user = userEvent.setup();
+      finished(true);
+      render(<BackendGameHost gameId="game-123" />);
+      await user.keyboard('{Escape}');
+      expect(screen.getByRole('heading', { name: 'Final board' })).toHaveFocus();
+      expect(mockNavigate).not.toHaveBeenCalled();
+    });
+
+    it('lets the result restore a surviving opener instead of focusing the board', async () => {
+      const user = userEvent.setup();
+      render(<button type="button">Game list</button>);
+      const opener = screen.getByRole('button', { name: 'Game list' });
+      opener.focus();
+      finished(true);
+      render(<BackendGameHost gameId="game-123" />);
+      expect(opener).not.toHaveFocus();
+      await user.keyboard('{Escape}');
+      expect(opener).toHaveFocus();
+    });
+
+    it.each(['button', 'Escape'] as const)(
+      'returns from a rematch review to the board using %s without sending a reply',
+      async (method) => {
+        const user = userEvent.setup();
+        finished(true, 3);
+        offer();
+        const view = render(<BackendGameHost gameId="game-123" />);
+        fireEvent.click(screen.getByText('See the board'));
+        const review = screen.getByRole('button', { name: 'Review rematch' });
+        act(() => review.focus());
+        await user.keyboard('{Enter}');
+        expect(review).not.toBeInTheDocument();
+        if (method === 'Escape') {
+          screen.getByRole('button', { name: 'Accept' }).focus();
+          mockRematchOffer = null;
+          mockRematchLastStatus = 'declined';
+          view.rerender(<BackendGameHost gameId="game-123" />);
+          await user.keyboard('{Escape}');
+        } else {
+          screen.getByText('See the board').focus();
+          await user.keyboard('{Enter}');
+        }
+        expect(screen.getByRole('heading', { name: 'Final board' })).toHaveFocus();
+        await user.keyboard('{Enter}');
+        expect(screen.queryByRole('dialog')).toBeNull();
+        if (method === 'button') {
+          await user.tab();
+          expect(screen.getByRole('button', { name: 'Review rematch' })).toHaveFocus();
+        }
+        expect(mockRequestRematch).not.toHaveBeenCalled();
+        expect(mockAcceptRematch).not.toHaveBeenCalled();
+        expect(mockDeclineRematch).not.toHaveBeenCalled();
+        expect(mockNavigate).not.toHaveBeenCalled();
+      }
+    );
+
+    it('returns from the turn guide result to the board without reopening it', async () => {
+      const user = userEvent.setup();
+      finished(true);
+      render(<BackendGameHost gameId="game-123" />);
+      fireEvent.click(screen.getByText('See the board'));
+      const result = screen.getByRole('button', { name: 'See the result' });
+      result.focus();
+      await user.keyboard('{Enter}');
+      expect(result).not.toBeInTheDocument();
+      await user.keyboard('{Escape}');
+      expect(screen.getByRole('heading', { name: 'Final board' })).toHaveFocus();
+      await user.keyboard('{Enter}');
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(mockNavigate).not.toHaveBeenCalled();
+    });
+
+    it.each(['decline', 'new offer', 'accept', 'disconnect'] as const)(
+      'keeps keyboard focus on the final board after a rematch change: %s',
+      async (change) => {
+        const user = userEvent.setup();
+        finished(true, 3);
+        offer();
+        const view = render(<BackendGameHost gameId="game-123" />);
+        fireEvent.click(screen.getByText('See the board'));
+        const review = screen.getByRole('button', { name: 'Review rematch' });
+        act(() => review.focus());
+        await user.keyboard('[Space>]');
+        if (change === 'new offer') {
+          offer('user-2', 'game-123');
+        } else if (change === 'disconnect') {
+          mockConnectionStatus = 'reconnecting';
+        } else {
+          mockRematchOffer = null;
+          mockRematchLastStatus = change === 'accept' ? 'accepted' : 'declined';
+          if (change === 'accept') mockRematchGameId = 'new-game';
+        }
+        view.rerender(<BackendGameHost gameId="game-123" />);
+        await user.keyboard('[/Space]{Enter}');
+        expect(review).not.toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Final board' })).toHaveFocus();
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(mockNavigate).not.toHaveBeenCalled();
+        expect(mockAcceptRematch).not.toHaveBeenCalled();
+        expect(mockDeclineRematch).not.toHaveBeenCalled();
+        if (change === 'new offer') {
+          await user.tab();
+          expect(screen.getByRole('button', { name: 'Review rematch' })).toHaveFocus();
+        }
+      }
+    );
+
+    it('keeps focus off a replacement board destination until a deliberate activation', async () => {
+      const user = userEvent.setup();
+      finished(true, 3);
+      mockRematchGameId = 'first-game';
+      const view = render(<BackendGameHost gameId="game-123" />);
+      fireEvent.click(screen.getByText('See the board'));
+      const open = screen.getByRole('button', { name: 'Open rematch' });
+      open.focus();
+      offer();
+      view.rerender(<BackendGameHost gameId="game-123" />);
+      expect(open).toHaveAccessibleName('Open previous rematch');
+      expect(open).toHaveFocus();
+      mockRematchOffer = null;
+      mockRematchGameId = 'next-game';
+      view.rerender(<BackendGameHost gameId="game-123" />);
+      await act(async () => {});
+      expect(screen.getByRole('heading', { name: 'Final board' })).toHaveFocus();
+      await user.keyboard('{Enter}');
+      expect(mockNavigate).not.toHaveBeenCalled();
+      await user.tab();
+      expect(screen.getByRole('button', { name: 'Open rematch' })).toHaveFocus();
+      await user.keyboard('{Enter}');
+      expect(mockNavigate.mock.calls).toEqual([['/game/next-game']]);
+    });
+
+    it('preserves focus elsewhere when a board rematch changes', async () => {
+      finished(true, 3);
+      offer();
+      mockRematchGameId = 'first-game';
+      const view = render(<BackendGameHost gameId="game-123" />);
+      fireEvent.click(screen.getByText('See the board'));
+      const previous = screen.getByRole('button', { name: 'Open previous rematch' });
+      previous.focus();
+      mockRematchOffer = null;
+      view.rerender(<BackendGameHost gameId="game-123" />);
+      await act(async () => {});
+      expect(previous).toHaveFocus();
+      mockRematchGameId = 'next-game';
+      view.rerender(<BackendGameHost gameId="game-123" />);
+      const next = screen.getByRole('button', { name: 'Open rematch' });
+      next.focus();
+      await act(async () => {});
+      expect(next).toHaveFocus();
     });
 
     it('removes a board invitation when another player answers', () => {
