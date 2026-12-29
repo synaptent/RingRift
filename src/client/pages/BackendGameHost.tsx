@@ -252,8 +252,10 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   const [showBoardControls, setShowBoardControls] = useState(false);
 
   const { recoveryChoices, requestRecoveryChoice, resolveRecoveryChoice } = useRecoveryChoice(
-    routeGameId,
+    boardSession,
     [
+      routeGameId,
+      user?.id,
       connectionStatus,
       gameState?.gameStatus,
       gameState?.currentPlayer,

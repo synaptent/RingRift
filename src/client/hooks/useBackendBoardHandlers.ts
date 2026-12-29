@@ -46,6 +46,7 @@ import {
   type InvalidMoveReason,
 } from './useInvalidMoveFeedback';
 import type { TerritoryRegionOption } from '../components/TerritoryRegionChoiceDialog';
+import { useOnlineRecovery } from './useOnlineRecovery';
 import { usePendingMovement } from './usePendingMovement';
 
 /**
@@ -395,10 +396,11 @@ export function useBackendBoardHandlers(
     isConnectionActive,
     isMyTurn,
     triggerInvalidMove,
-    requestRecoveryChoice,
     pendingChoice,
     onRespondToChoice,
   } = deps;
+
+  const chooseRecovery = useOnlineRecovery(deps);
 
   // Ring placement count prompt state
   const [ringPlacementCountPrompt, setRingPlacementCountPrompt] =
@@ -443,16 +445,6 @@ export function useBackendBoardHandlers(
     null
   );
   const openPendingPlacement = useRef(pendingRingPlacement);
-  const isMountedRef = useRef(true);
-  const recoveryRequestIdRef = useRef(0);
-
-  useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-      recoveryRequestIdRef.current += 1;
-    };
-  }, []);
 
   // Pending movement handler for skip_placement + movement shortcut
   // When user clicks a valid landing during placement phase, we submit skip_placement
@@ -537,56 +529,10 @@ export function useBackendBoardHandlers(
   // Use useLayoutEffect to ensure refs are updated synchronously before any user interaction
   const pendingChoiceRef = useRef(pendingChoice);
   const onRespondToChoiceRef = useRef(onRespondToChoice);
-  const liveTurnRef = useRef({
-    gameId: gameState?.id,
-    currentPlayer: gameState?.currentPlayer,
-    currentPhase: gameState?.currentPhase,
-    historyLength: gameState?.moveHistory.length ?? 0,
-    gameStatus: gameState?.gameStatus,
-    isPlayer,
-    isMyTurn,
-    isConnectionActive,
-  });
   useLayoutEffect(() => {
     pendingChoiceRef.current = pendingChoice;
     onRespondToChoiceRef.current = onRespondToChoice;
   }, [pendingChoice, onRespondToChoice]);
-
-  useLayoutEffect(() => {
-    const prev = liveTurnRef.current;
-    const next = {
-      gameId: gameState?.id,
-      currentPlayer: gameState?.currentPlayer,
-      currentPhase: gameState?.currentPhase,
-      historyLength: gameState?.moveHistory.length ?? 0,
-      gameStatus: gameState?.gameStatus,
-      isPlayer,
-      isMyTurn,
-      isConnectionActive,
-    };
-    if (
-      prev.gameId !== next.gameId ||
-      prev.currentPlayer !== next.currentPlayer ||
-      prev.currentPhase !== next.currentPhase ||
-      prev.historyLength !== next.historyLength ||
-      prev.gameStatus !== next.gameStatus ||
-      prev.isPlayer !== next.isPlayer ||
-      prev.isMyTurn !== next.isMyTurn ||
-      prev.isConnectionActive !== next.isConnectionActive
-    ) {
-      recoveryRequestIdRef.current += 1;
-    }
-    liveTurnRef.current = next;
-  }, [
-    gameState?.id,
-    gameState?.currentPlayer,
-    gameState?.currentPhase,
-    gameState?.moveHistory.length,
-    gameState?.gameStatus,
-    isPlayer,
-    isMyTurn,
-    isConnectionActive,
-  ]);
 
   // A reload or another tab can return directly to placement on a later
   // turn. Never apply a preview built from a different set of choices.
@@ -1393,41 +1339,7 @@ export function useBackendBoardHandlers(
         );
 
         if (recoveryMoves.length > 0) {
-          const submit = (move: Move | null) => {
-            if (!move) return;
-            submitMove(move);
-            setSelected(undefined);
-            setValidTargets([]);
-          };
-          if (recoveryMoves.length === 1) {
-            submit(recoveryMoves[0]);
-          } else if (requestRecoveryChoice) {
-            const reqId = ++recoveryRequestIdRef.current;
-            const snap = { ...liveTurnRef.current };
-            void Promise.resolve(requestRecoveryChoice(recoveryMoves))
-              .then((move) => {
-                if (!isMountedRef.current || recoveryRequestIdRef.current !== reqId) {
-                  return;
-                }
-                const cur = liveTurnRef.current;
-                if (
-                  !cur.isPlayer ||
-                  !cur.isMyTurn ||
-                  !cur.isConnectionActive ||
-                  cur.gameStatus !== 'active' ||
-                  cur.gameId !== snap.gameId ||
-                  cur.currentPlayer !== snap.currentPlayer ||
-                  cur.currentPhase !== snap.currentPhase ||
-                  cur.historyLength !== snap.historyLength
-                ) {
-                  return;
-                }
-                submit(move);
-              })
-              .catch(() => {
-                // Swallow rejected recovery modal promises to avoid unhandled rejections
-              });
-          }
+          chooseRecovery(recoveryMoves);
           return;
         }
       }
@@ -1483,7 +1395,7 @@ export function useBackendBoardHandlers(
       isConnectionActive,
       isMyTurn,
       triggerInvalidMove,
-      requestRecoveryChoice,
+      chooseRecovery,
       movementOwner,
       submitWithLanding,
       pendingChoice,
