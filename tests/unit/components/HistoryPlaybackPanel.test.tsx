@@ -630,6 +630,43 @@ describe('HistoryPlaybackPanel', () => {
       expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[6], [7]]);
     });
 
+    it.each(['Home', 'ArrowLeft', 'ArrowDown', 'PageDown'])(
+      'holds the opening on the focused scrubber with %s even without a change event',
+      (key) => {
+        startPlayback(0);
+        tick(99);
+        const slider = screen.getByLabelText('Move scrubber');
+        slider.focus();
+        expect(fireEvent.keyDown(slider, { key })).toBe(true);
+        tick(400);
+        expect(slider).toHaveValue('0');
+        expect(slider).toHaveFocus();
+        expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+        play();
+        tick(200);
+        expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[1]]);
+      }
+    );
+
+    it('ignores modified, composing, cancelled and unrelated scrubber keys during playback', () => {
+      startPlayback(0);
+      const slider = screen.getByLabelText('Move scrubber');
+      slider.focus();
+      for (const modifier of ['metaKey', 'altKey', 'ctrlKey', 'shiftKey', 'isComposing']) {
+        expect(fireEvent.keyDown(slider, { key: 'Home', [modifier]: true })).toBe(true);
+      }
+      const cancelled = new KeyboardEvent('keydown', {
+        key: 'Home',
+        bubbles: true,
+        cancelable: true,
+      });
+      cancelled.preventDefault();
+      fireEvent(slider, cancelled);
+      fireEvent.keyDown(slider, { key: 'Tab' });
+      tick(100);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[1]]);
+    });
+
     it('pauses on grabbing the scrubber before a final tick can return to live play', () => {
       startPlayback(9);
       tick(99);
