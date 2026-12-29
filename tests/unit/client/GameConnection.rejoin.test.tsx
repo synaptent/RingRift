@@ -455,6 +455,63 @@ it('gives a second network interruption its own full wait and cleans up on unmou
 const ended = { ...gameState, gameStatus: 'completed' };
 const timeout = { reason: 'timeout', winner: 2 };
 
+it('accepts the missing third seat when both announcements omit the board', () => {
+  const { socket, result } = session();
+  const partial = { 1: 2, 2: 4 };
+  const complete = { ...partial, 3: 3 };
+  for (const row of [partial, complete, partial]) {
+    const finalScore = { ringsEliminated: row, territorySpaces: row, ringsRemaining: row };
+    act(() => {
+      socket.emit('game_over', {
+        type: 'game_over',
+        data: { gameId, gameResult: { ...timeout, finalScore } },
+        timestamp,
+      });
+    });
+  }
+  expect(result.current.room.victoryState?.finalScore.territorySpaces).toEqual(complete);
+});
+
+it.each([
+  undefined,
+  { ringsEliminated: { 2: 4 } },
+  { ringsEliminated: {}, territorySpaces: {}, ringsRemaining: {} },
+  { ringsEliminated: { 2: 4 }, territorySpaces: { 2: 10 }, ringsRemaining: { 2: 3 } },
+])(
+  'keeps complete scores across a partial resend (%j) while accepting the late board',
+  (finalScore) => {
+    const { socket, result } = session();
+    const full = {
+      ringsEliminated: { 1: 2, 2: 4, 3: 3 },
+      territorySpaces: { 1: 0, 2: 12, 3: 1 },
+      ringsRemaining: { 1: 10, 2: 9, 3: 10 },
+    };
+    act(() => {
+      socket.emit('game_over', {
+        type: 'game_over',
+        data: { gameId, gameResult: { ...timeout, finalScore: full } },
+        timestamp,
+      });
+      socket.emit('game_over', {
+        type: 'game_over',
+        data: { gameId, gameState: ended, gameResult: { ...timeout, finalScore } },
+        timestamp,
+      });
+    });
+    expect(result.current.room.gameState?.gameStatus).toBe('completed');
+    expect(result.current.room.victoryState?.finalScore).toEqual(full);
+    expect(result.current.room.boardSession).toBeNull();
+    act(() => {
+      socket.emit('game_over', {
+        type: 'game_over',
+        data: { gameId, gameResult: { reason: 'draw' } },
+        timestamp,
+      });
+    });
+    expect(result.current.room.victoryState).toEqual({ reason: 'draw' });
+  }
+);
+
 it.each([
   ['missing result', { gameState: ended }],
   ['empty result', { gameResult: {} }],

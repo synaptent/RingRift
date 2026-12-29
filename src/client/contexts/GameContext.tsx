@@ -14,6 +14,7 @@ import {
   isErrorReportingEnabled,
   extractErrorMessage,
 } from '../utils/errorReporting';
+import { roomResult } from '../utils/roomResult';
 import { SocketGameConnection } from '../services/GameConnection';
 import { matchesChoiceWarning } from '../hooks/useDecisionCountdown';
 import { useOpponentPresence, type DisconnectedPlayer } from '../hooks/useOpponentPresence';
@@ -424,6 +425,7 @@ export function GameProvider({
   const lastStatusRef = useRef<ConnectionStatus | null>(null);
   const hasEverConnectedRef = useRef(false);
   const joinedRoom = useRef<'waiting' | 'started' | null>(null);
+  const startedSeats = useRef<number | undefined>(undefined);
   // A join starts before the server supplies the first board. Track the
   // request separately from the displayed game, including same-room retries.
   const requestedGame = useRef<{ gameId: string; failed: boolean } | null>(null);
@@ -432,6 +434,7 @@ export function GameProvider({
     retireLiveBoard();
     requestedGame.current = null;
     joinedRoom.current = null;
+    startedSeats.current = undefined;
     if (connectionRef.current) {
       connectionRef.current.disconnect();
     }
@@ -476,6 +479,7 @@ export function GameProvider({
         setGameId(data.gameId);
         const board = hydrateGameState(data.gameState);
         joinedRoom.current = board.gameStatus === 'waiting' ? 'waiting' : 'started';
+        startedSeats.current = board.gameStatus === 'waiting' ? undefined : board.players?.length;
         activeBoard.current = board.gameStatus === 'active' ? board : null;
         if (!activeBoard.current) {
           retireSession();
@@ -513,10 +517,12 @@ export function GameProvider({
         joinedRoom.current = 'started';
         setGameId(data.gameId);
         if (data.gameState) {
+          startedSeats.current = data.gameState.players?.length ?? startedSeats.current;
           setGameState(hydrateGameState(data.gameState));
         }
         if (data.gameResult) {
-          setVictoryState(data.gameResult as GameResult);
+          const seats = startedSeats.current;
+          setVictoryState((previous) => roomResult(previous, data.gameResult, seats));
         }
         setIsConnecting(false);
         setError(null);
