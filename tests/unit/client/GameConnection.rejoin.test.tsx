@@ -2207,7 +2207,9 @@ it('ignores a late missing-game refusal only for a confirmed room', () => {
   act(() => {
     socket.emit('error', { ...missing, event: 'player_move' });
   });
-  expect(toast.error).toHaveBeenCalledWith(missing.message);
+  expect(toast.error).toHaveBeenCalledWith(missing.message, {
+    id: `game-error:${missing.message}`,
+  });
   expect(result.current.room.boardSession?.aborted).toBe(false);
 });
 
@@ -2485,7 +2487,9 @@ describe('explicit denial of room access', () => {
       socket.emit('error', { ...denied, event: 'chat_message' });
     });
     expect(result.current.room.gameState).toBe(board);
-    expect(toast.error).toHaveBeenCalledWith(denied.message);
+    expect(toast.error).toHaveBeenCalledWith(denied.message, {
+      id: `game-error:${denied.message}`,
+    });
     jest.mocked(toast.error).mockClear();
     act(() => {
       socket.emit('game_state', snapshot);
