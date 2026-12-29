@@ -1876,6 +1876,7 @@ struct Player {
   }
 
   bool full() const { return tree.size() >= MOST_NODES || packed.data.size() >= MOST_PACKED; }
+  float held() const { return std::max((float)tree.size() / MOST_NODES, (float)packed.data.size() / MOST_PACKED); }
 
   int64_t bytes() const {
     int64_t n = tree.size() * sizeof(Node) + packed.data.size() * 8 + ranked.capacity() * 8;
@@ -2056,7 +2057,7 @@ struct Player {
     return best;
   }
 
-  // GUMBEL, at the root: the least visited of the turns in the running, or -1. `done`: the share of the time used.
+  // GUMBEL, at the root: the least visited of the turns in the running, or -1. `done`: the share used of the time, or of the memory: the search ends with either.
   int select_in_field(float done) {
     const Node& n = tree[0];
     if (exact(n.value) && n.value > 0) return -1;
@@ -2228,7 +2229,7 @@ struct Player {
       int i;
       if (opt.style == GUMBEL && !(narrow() && safe)) {
         float time = std::chrono::duration<float>(clock_now() - begun) / std::chrono::duration<float>(stop - begun);
-        i = select_in_field(std::max(time, (float)expansions / max_expansions));
+        i = select_in_field(std::max(std::max(time, held()), (float)expansions / max_expansions));
       } else {
         i = select(tree[0]);
       }
