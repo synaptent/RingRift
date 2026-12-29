@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Orchestrate diverse tournaments across all board/player combinations.
 
-This script schedules and runs diverse selfplay tournaments for Elo calibration
-across all supported configurations:
-- Board types: square8, square19, hexagonal
+This script schedules and runs games between randomly mixed kinds of player, as training
+data, across all supported configurations. It pairs nobody off and keeps no ratings, but
+every sample names the players of its game.
+- Board types: square8, square19, hex8, hexagonal
 - Player counts: 2, 3, 4
 
 Supports both local and distributed (parallel) execution across cluster hosts.
@@ -21,6 +22,9 @@ Usage:
     # Specific configurations only
     python scripts/run_diverse_tournaments.py --board-types square8 --player-counts 2 3
 
+    # With the rules that new games have had since 28 December 2026
+    python scripts/run_diverse_tournaments.py --rules standard
+
     # Dry run to see what would be scheduled
     python scripts/run_diverse_tournaments.py --distributed --dry-run
 """
@@ -31,6 +35,7 @@ import argparse
 import asyncio
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -43,6 +48,8 @@ from typing import Optional
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+from app.rules.standard_rules import RULES_CHOICES, RULES_HELP
 
 # Import resilience utilities
 from scripts.lib.resilience import (
@@ -63,8 +70,11 @@ logger = setup_script_logging("run_diverse_tournaments")
 # Data Classes
 # ---------------------------------------------------------------------------
 
-# Minimum memory requirement for task assignment
+# Cluster hosts known to have less memory are left out, unless --min-memory-gb says otherwise
 MIN_MEMORY_GB_FOR_TASKS = 64
+
+# The seed counts up from game to game, so the rounds are kept this far apart
+SEEDS_PER_ROUND = 1_000_000
 
 @dataclass
 class ClusterHost:
@@ -99,6 +109,21 @@ class TournamentConfig:
     num_games: int
     output_path: str
     seed: int | None = None
+    rules: str = "classic"
+
+    def program_args(self) -> list[str]:
+        """The options of run_distributed_selfplay.py for these games, without the output."""
+        args = [
+            "--board-type", self.board_type,
+            "--num-players", str(self.num_players),
+            "--num-games", str(self.num_games),
+            "--distributed-engine-mode", "diverse",
+        ]
+        if self.seed is not None:
+            args += ["--seed", str(self.seed)]
+        if self.rules != "classic":
+            args += ["--rules", self.rules]
+        return args
 
 
 @dataclass
@@ -117,10 +142,10 @@ class TournamentResult:
 # Configuration
 # ---------------------------------------------------------------------------
 
-ALL_BOARD_TYPES = ["square8", "square19", "hexagonal"]
+ALL_BOARD_TYPES = ["square8", "square19", "hex8", "hexagonal"]
 ALL_PLAYER_COUNTS = [2, 3, 4]
 
-# Recommended games per config for meaningful Elo estimates
+# Games per config: fewer on the large boards, where a game takes longer
 DEFAULT_GAMES_PER_CONFIG = {
     ("square8", 2): 200,
     ("square8", 3): 100,
@@ -128,6 +153,9 @@ DEFAULT_GAMES_PER_CONFIG = {
     ("square19", 2): 50,
     ("square19", 3): 30,
     ("square19", 4): 30,
+    ("hex8", 2): 200,
+    ("hex8", 3): 100,
+    ("hex8", 4): 100,
     ("hexagonal", 2): 100,
     ("hexagonal", 3): 50,
     ("hexagonal", 4): 50,
@@ -138,7 +166,9 @@ DEFAULT_GAMES_PER_CONFIG = {
 # Host Management
 # ---------------------------------------------------------------------------
 
-def load_cluster_hosts(config_path: str | None = None) -> list[ClusterHost]:
+def load_cluster_hosts(
+    config_path: str | None = None, min_memory_gb: int = MIN_MEMORY_GB_FOR_TASKS
+) -> list[ClusterHost]:
     """Load cluster hosts from distributed_hosts.yaml."""
     try:
         import yaml
@@ -172,8 +202,8 @@ def load_cluster_hosts(config_path: str | None = None) -> list[ClusterHost]:
 
         memory_gb = int(cfg.get("memory_gb", 0) or 0)
         # Skip low-memory hosts
-        if memory_gb > 0 and memory_gb < MIN_MEMORY_GB_FOR_TASKS:
-            logger.info(f"Skipping {name}: {memory_gb}GB RAM < {MIN_MEMORY_GB_FOR_TASKS}GB minimum")
+        if memory_gb > 0 and memory_gb < min_memory_gb:
+            logger.info(f"Skipping {name}: {memory_gb}GB RAM < {min_memory_gb}GB minimum")
             continue
 
         host = ClusterHost(
@@ -247,10 +277,11 @@ async def filter_available_hosts(hosts: list[ClusterHost]) -> list[ClusterHost]:
 # Tournament Execution
 # ---------------------------------------------------------------------------
 
-def get_output_path(base_dir: str, board_type: str, num_players: int) -> str:
+def get_output_path(base_dir: str, board_type: str, num_players: int, rules: str = "classic") -> str:
     """Generate output path for a tournament."""
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    filename = f"diverse_{board_type}_{num_players}p_{timestamp}.jsonl"
+    named_rules = "" if rules == "classic" else f"_{rules}"
+    filename = f"diverse_{board_type}_{num_players}p{named_rules}_{timestamp}.jsonl"
     return os.path.join(base_dir, filename)
 
 
@@ -263,15 +294,9 @@ def run_tournament_local(config: TournamentConfig) -> TournamentResult:
     cmd = [
         sys.executable,
         str(ROOT / "scripts" / "run_distributed_selfplay.py"),
-        "--board-type", config.board_type,
-        "--num-players", str(config.num_players),
-        "--num-games", str(config.num_games),
-        "--engine-mode", "diverse",
+        *config.program_args(),
         "--output", f"file://{config.output_path}",
     ]
-
-    if config.seed is not None:
-        cmd.extend(["--seed", str(config.seed)])
 
     env = os.environ.copy()
     env["PYTHONPATH"] = str(ROOT)
@@ -370,16 +395,11 @@ async def run_tournament_remote(
         venv_cmd = f"{host.venv_activate} && "
 
     # Build the selfplay command as a single line
-    seed_arg = f" --seed {config.seed}" if config.seed is not None else ""
     selfplay_cmd = (
         f"PYTHONPATH=. RINGRIFT_SKIP_SHADOW_CONTRACTS=true "
         f"python3 scripts/run_distributed_selfplay.py "
-        f"--board-type {config.board_type} "
-        f"--num-players {config.num_players} "
-        f"--num-games {config.num_games} "
-        f"--engine-mode diverse "
-        f"--output 'file://{remote_output}'"
-        f"{seed_arg}"
+        f"{shlex.join(config.program_args())} "
+        f'--output "file://{remote_output}"'  # Double quotes, so that $HOME is filled in
     )
 
     remote_cmd = f"cd {ai_service_path} && {venv_cmd}mkdir -p data/tournaments && {selfplay_cmd}"
@@ -641,6 +661,7 @@ def build_tournament_configs(
     games_per_config: int | None,
     output_base: str,
     seed: int | None = None,
+    rules: str = "classic",
 ) -> list[TournamentConfig]:
     """Build list of tournament configurations."""
     configs = []
@@ -658,8 +679,9 @@ def build_tournament_configs(
                 board_type=board_type,
                 num_players=num_players,
                 num_games=num_games,
-                output_path=get_output_path(output_base, board_type, num_players),
+                output_path=get_output_path(output_base, board_type, num_players, rules),
                 seed=seed,
+                rules=rules,
             )
             configs.append(config)
 
@@ -714,14 +736,18 @@ def print_summary(results: list[TournamentResult]) -> None:
 async def main_async(args: argparse.Namespace) -> int:
     """Async main entry point."""
 
-    # Build configurations
-    configs = build_tournament_configs(
-        board_types=args.board_types,
-        player_counts=args.player_counts,
-        games_per_config=args.games_per_config,
-        output_base=args.output_dir,
-        seed=args.seed,
-    )
+    def build_configs(round_num: int) -> list[TournamentConfig]:
+        # Every round has its own files and other games
+        return build_tournament_configs(
+            board_types=args.board_types,
+            player_counts=args.player_counts,
+            games_per_config=args.games_per_config,
+            output_base=args.output_dir,
+            seed=None if args.seed is None else args.seed + (round_num - 1) * SEEDS_PER_ROUND,
+            rules=args.rules,
+        )
+
+    configs = build_configs(1)
 
     logger.info(f"Tournament configurations: {len(configs)}")
     for cfg in configs:
@@ -729,7 +755,7 @@ async def main_async(args: argparse.Namespace) -> int:
 
     if args.dry_run:
         if args.distributed:
-            hosts = load_cluster_hosts()
+            hosts = load_cluster_hosts(min_memory_gb=args.min_memory_gb)
             available = await filter_available_hosts(hosts)
             logger.info(f"Would distribute across {len(available)} hosts")
         logger.info("Dry run - not executing")
@@ -738,7 +764,7 @@ async def main_async(args: argparse.Namespace) -> int:
     # Load hosts for distributed mode
     hosts = []
     if args.distributed:
-        hosts = load_cluster_hosts()
+        hosts = load_cluster_hosts(min_memory_gb=args.min_memory_gb)
         if not hosts:
             logger.error("No cluster hosts configured. Add hosts to config/distributed_hosts.yaml")
             return 1
@@ -747,6 +773,8 @@ async def main_async(args: argparse.Namespace) -> int:
     round_num = 0
     while True:
         round_num += 1
+        if round_num > 1:
+            configs = build_configs(round_num)
         logger.info(f"\n{'='*60}")
         logger.info(f"TOURNAMENT ROUND {round_num}")
         logger.info(f"{'='*60}\n")
@@ -773,7 +801,7 @@ async def main_async(args: argparse.Namespace) -> int:
         logger.info(f"Results saved to: {results_path}")
 
         if args.interval_hours is None:
-            break
+            return 0 if results and all(r.success for r in results) else 1
 
         # Wait for next round
         elapsed = time.time() - start_time
@@ -781,8 +809,6 @@ async def main_async(args: argparse.Namespace) -> int:
         if wait_sec > 0:
             logger.info(f"Waiting {wait_sec/3600:.1f} hours until next round...")
             await asyncio.sleep(wait_sec)
-
-    return 0
 
 
 def main() -> int:
@@ -807,6 +833,13 @@ def main() -> int:
         choices=ALL_PLAYER_COUNTS,
         default=ALL_PLAYER_COUNTS,
         help="Player counts to include (default: all)",
+    )
+    parser.add_argument("--rules", choices=RULES_CHOICES, default="classic", help=RULES_HELP)
+    parser.add_argument(
+        "--min-memory-gb",
+        type=int,
+        default=MIN_MEMORY_GB_FOR_TASKS,
+        help="Leave out cluster hosts known to have less memory (default: %(default)s)",
     )
     parser.add_argument(
         "--games-per-config",

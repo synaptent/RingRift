@@ -52,6 +52,7 @@ AI_SERVICE_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(AI_SERVICE_ROOT))
 
 from app.config.unified_config import get_config
+from app.rules.standard_rules import RULES_CHOICES, RULES_HELP
 from app.tournament.config import TournamentConfig
 
 logger = logging.getLogger(__name__)
@@ -137,7 +138,8 @@ def create_parser() -> argparse.ArgumentParser:
     # Diverse mode (from run_diverse_tournaments.py)
     diverse = subparsers.add_parser("diverse", help="All board/player configurations")
     diverse.add_argument("--orchestrator", type=str, choices=["local", "distributed"], default="local")
-    diverse.add_argument("--games", type=int, default=50, help="Games per matchup")
+    diverse.add_argument("--games", type=int, default=50, help="Games per configuration")
+    diverse.add_argument("--rules", choices=RULES_CHOICES, default="classic", help=RULES_HELP)
     diverse.add_argument("--continuous", action="store_true", help="Run continuously")
     diverse.add_argument("--interval", type=int, default=3600, help="Interval between runs (seconds)")
 
@@ -442,12 +444,13 @@ def run_diverse_tournament(args: argparse.Namespace, config: Any) -> int:
 
     sys_argv = [
         "run_diverse_tournaments.py",
-        f"--{args.orchestrator}",
-        "--games-per-matchup", str(args.games),
+        "--games-per-config", str(args.games),
+        "--rules", args.rules,
     ]
+    if args.orchestrator == "distributed":
+        sys_argv.append("--distributed")
     if args.continuous:
-        sys_argv.append("--continuous")
-        sys_argv.extend(["--interval-hours", str(args.interval // 3600)])
+        sys_argv.extend(["--interval-hours", str(args.interval / 3600)])
 
     sys.argv = sys_argv
     return diverse_main()
