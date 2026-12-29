@@ -1440,10 +1440,7 @@ export const SandboxGameHost: React.FC = () => {
   const historyState: GameState | null =
     isViewingHistory && sandboxEngine ? sandboxEngine.getStateAtMoveIndex(historyViewIndex) : null;
 
-  // If history playback is enabled but the engine reports no snapshot for
-  // the requested index (e.g. for imported self-play snapshots), mark
-  // hasHistorySnapshots=false so the UI can disable the slider with a hint
-  // instead of appearing to scrub while showing a static board.
+  // An imported move list may lack earlier boards. Disable seeking if a frame is missing.
   useEffect(() => {
     if (!isViewingHistory || !sandboxEngine) return;
     const stateAtIndex = sandboxEngine.getStateAtMoveIndex(historyViewIndex);
@@ -1452,13 +1449,15 @@ export const SandboxGameHost: React.FC = () => {
     }
   }, [isViewingHistory, historyViewIndex, sandboxEngine]);
 
-  // When in replay mode, show the replay state instead of the sandbox state
-  // When viewing history (for fixtures), show the historical state
+  // Keep the board and player panels on the same position.
   const reviewPosition =
     (isInReplayMode && replayState) || (isViewingHistory && historyState) || null;
   const displayGameState = reviewPosition ?? playback.shown;
   const sandboxBoardState: BoardState | null = displayGameState?.board ?? null;
-  const replayMoves = isInReplayMode ? replayState?.moveHistory : undefined;
+  // A snapshot can precede the history append. Use the same move list as the scrubber.
+  const reviewMoves = isInReplayMode ? replayState?.moveHistory : sandboxGameState?.moveHistory;
+  const reviewStep = isInReplayMode ? reviewMoves?.length : historyViewIndex;
+  const reviewMove = reviewPosition && reviewStep ? reviewMoves?.[reviewStep - 1] : undefined;
 
   const boardTypeValue = sandboxBoardState?.type ?? config.boardType;
   const boardChoice = BOARD_CHOICES.find(({ value }) => value === boardTypeValue);
@@ -2884,7 +2883,7 @@ export const SandboxGameHost: React.FC = () => {
                   claim={playback.claim}
                   leaving={playback.leaving}
                   replayAnimation={replayAnimation}
-                  replayMove={replayMoves?.[replayMoves.length - 1]}
+                  replayMove={reviewMove}
                   chainCapturePath={playback.playing ? undefined : chainCapturePath}
                   shakingCellKey={sandboxShakingCellKey}
                   overlays={{

@@ -680,6 +680,69 @@ describe('SandboxGameHost - Replay & Autosave', () => {
     return { sandboxState, show };
   }
 
+  it('marks the selected sandbox move even when its board was saved before the move list updated', () => {
+    const live = recordedAt(153); // A recovery, different from the selected steps.
+    const back = recordedAt(17);
+    const frames = new Map([
+      [0, recordedAt(0)],
+      [1, recordedAt(1)],
+      [2, recordedAt(2)],
+      [17, { ...back, moveHistory: back.moveHistory.slice(0, -1) }],
+      [18, recordedAt(18)],
+      [131, recordedAt(131)],
+      [153, live],
+    ]);
+    mockSandboxValue = createMockSandboxContext({
+      isConfigured: true,
+      sandboxEngine: {
+        getGameState: () => live,
+        getStateAtMoveIndex: (index: number) => frames.get(index) ?? null,
+        canCurrentPlayerSwapSides: () => false,
+        getVictoryResult: () => null,
+        getGameEndExplanation: () => null,
+      },
+    });
+    render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
+
+    const seek = (step: number) => {
+      fireEvent.change(screen.getByLabelText('Move scrubber'), { target: { value: String(step) } });
+      return lastBoardViewProps.decisionHighlights;
+    };
+    expect(seek(17)?.highlights).toEqual([
+      { positionKey: '4,7', intensity: 'secondary', reviewLabel: 'Move started here' },
+      { positionKey: '1,4', intensity: 'secondary', reviewLabel: 'Jumped over this cell' },
+      { positionKey: '0,3', intensity: 'primary', reviewLabel: 'Move ended here' },
+    ]);
+    expect(lastBoardViewProps.board).toBe(back.board);
+    expect(lastBoardViewProps.pendingAnimation).toBeUndefined();
+    expect(lastBoardViewProps.onCellClick).toBeUndefined();
+    expect(seek(18)).toBeUndefined();
+    fireEvent.click(screen.getByTitle(/^Move 131:/));
+    expect(lastBoardViewProps.decisionHighlights?.highlights).toEqual([
+      { positionKey: '1,1', intensity: 'primary', reviewLabel: 'Forced ring removal' },
+    ]);
+    expect(seek(2)?.highlights).toEqual([
+      { positionKey: '5,5', intensity: 'secondary', reviewLabel: 'Move started here' },
+      { positionKey: '7,7', intensity: 'primary', reviewLabel: 'Move ended here' },
+    ]);
+    expect(seek(1)?.highlights).toEqual([
+      { positionKey: '5,5', intensity: 'primary', reviewLabel: 'Ring placement' },
+    ]);
+    expect(seek(0)).toBeUndefined();
+    seek(17);
+    seek(153);
+    expect(lastBoardViewProps.board).toBe(live.board);
+    expect(lastBoardViewProps.onCellClick).toBeDefined();
+    expect(lastBoardViewProps.decisionHighlights).toBeUndefined();
+    seek(131);
+    expect(seek(16)).toBeUndefined(); // The selected board is missing.
+    expect(screen.getByLabelText('Move scrubber')).toBeDisabled();
+  });
+
   it('keeps the captured cell visible through a return jump and clears it on the no-line step', () => {
     const { show } = openRecordedBoard();
     const back = recordedAt(17);

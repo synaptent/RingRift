@@ -85,8 +85,11 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
   // The movement trace alone doesn't show a jumped cell, the stack that
   // paid for recovery, or which part of a line was scored.
   const recorded =
-    mode === 'replay' &&
-    (replayMove?.type === 'process_line' ||
+    !live &&
+    // History has no animated trace, even on an ordinary move.
+    ((isViewingHistory &&
+      (replayMove?.type === 'move_stack' || replayMove?.type === 'place_ring')) ||
+      replayMove?.type === 'process_line' ||
       replayMove?.type === 'choose_line_option' ||
       replayMove?.type === 'choose_territory_option' ||
       replayMove?.type === 'overtaking_capture' ||
