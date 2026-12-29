@@ -14,7 +14,7 @@ import {
   exportScenarioToFile,
   exportDamagedScenarioList,
 } from '../sandbox/statePersistence';
-import { Dialog } from './ui/Dialog';
+import { captureFocusReturn, Dialog } from './ui/Dialog';
 import { StatusBanner } from './ui/StatusBanner';
 import { Button } from './ui/Button';
 
@@ -68,6 +68,15 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<ScenarioCategory | 'all'>('all');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const returnToSearch = useRef<ReturnType<typeof captureFocusReturn>>(null);
+
+  // A retry can fail again and Dismiss can reveal a second error. Only return
+  // to search when the focused action actually disappears.
+  React.useLayoutEffect(() => {
+    const restore = returnToSearch.current;
+    returnToSearch.current = null;
+    if (searchInputRef.current) restore?.(searchInputRef.current);
+  }, [scenarios, importError, error]);
 
   const readDeviceSaves = useCallback(() => {
     setDeleteConflict(null);
@@ -76,7 +85,8 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
     return loadCustomScenarios(setDeviceIssue);
   }, []);
 
-  const retryDeviceSaves = () => {
+  const retryDeviceSaves = (event: React.MouseEvent<HTMLButtonElement>) => {
+    returnToSearch.current = captureFocusReturn(event.currentTarget);
     const custom = readDeviceSaves();
     setScenarios((prev) => ({ ...prev, custom }));
   };
@@ -341,7 +351,11 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
                 type="button"
                 variant="secondary"
                 size="sm"
-                onClick={() => (importError ? setImportError(null) : setError(null))}
+                onClick={(event) => {
+                  returnToSearch.current = captureFocusReturn(event.currentTarget);
+                  if (importError) setImportError(null);
+                  else setError(null);
+                }}
               >
                 Dismiss
               </Button>
@@ -515,6 +529,7 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
   temporary = false,
 }) => {
   const [failedExport, setFailedExport] = useState<LoadableScenario | null>(null);
+  const exportButton = useRef<HTMLButtonElement>(null);
   const safeTags = Array.isArray(scenario.tags) ? scenario.tags : [];
   const rulesTags = developerToolsEnabled
     ? safeTags.filter((tag) => typeof tag === 'string' && tag.startsWith('Rules_'))
@@ -550,7 +565,10 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
                 variant="secondary"
                 size="sm"
                 aria-label="Dismiss export error"
-                onClick={() => setFailedExport(null)}
+                onClick={(event) => {
+                  if (event.currentTarget === document.activeElement) exportButton.current?.focus();
+                  setFailedExport(null);
+                }}
               >
                 Dismiss
               </Button>
@@ -605,6 +623,7 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
       <div className="flex gap-2 flex-shrink-0">
         {onExport && (
           <button
+            ref={exportButton}
             onClick={(e) => {
               e.stopPropagation();
               try {
