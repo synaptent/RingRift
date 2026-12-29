@@ -7,6 +7,7 @@ type Props = {
   gameState: GameState | null;
   validMoves: Move[] | null;
   isMyTurn: boolean;
+  blocked?: boolean;
   submitMove: jest.Mock<void, [PartialMove]>;
 };
 
@@ -73,7 +74,13 @@ function setup(overrides: Partial<Props> = {}) {
   };
   const hook = renderHook(
     (props: Props) =>
-      useAutoAdvancePhases(props.gameState, props.validMoves, props.isMyTurn, props.submitMove),
+      useAutoAdvancePhases(
+        props.gameState,
+        props.validMoves,
+        props.isMyTurn,
+        props.submitMove,
+        props.blocked
+      ),
     { initialProps }
   );
   return { submitMove: initialProps.submitMove, initialProps, ...hook };
@@ -218,6 +225,23 @@ describe('useAutoAdvancePhases', () => {
         expect(submitMove.mock.calls).toStrictEqual([]);
       }
     );
+  });
+
+  it('cancels a timer during a prompt without replaying a submitted pass', () => {
+    const { rerender, initialProps, submitMove } = setup();
+    jest.advanceTimersByTime(100);
+    rerender({ ...initialProps, blocked: true });
+    jest.advanceTimersByTime(500);
+    expect(submitMove).not.toHaveBeenCalled();
+    rerender(initialProps);
+    jest.advanceTimersByTime(149);
+    expect(submitMove).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(1);
+    expect(submitMove).toHaveBeenCalledTimes(1);
+    rerender({ ...initialProps, blocked: true });
+    rerender(initialProps);
+    jest.advanceTimersByTime(500);
+    expect(submitMove).toHaveBeenCalledTimes(1);
   });
 
   describe('stale phases', () => {

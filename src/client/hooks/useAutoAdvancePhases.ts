@@ -40,12 +40,14 @@ export const NO_ACTION_MOVE_TYPES = [
  * @param validMoves - Array of valid moves from backend (can be null during loading)
  * @param isMyTurn - Whether it's currently this player's turn
  * @param submitMove - Function to submit a move to the server
+ * @param blocked - A server decision or an outstanding submission owns the turn
  */
 export function useAutoAdvancePhases(
   gameState: GameState | null,
   validMoves: Move[] | null,
   isMyTurn: boolean,
-  submitMove: (move: PartialMove) => void
+  submitMove: (move: PartialMove) => void,
+  blocked = false
 ): void {
   // Track whether we've already submitted for this phase to prevent double-submission
   const submittedRef = useRef<string | null>(null);
@@ -62,6 +64,10 @@ export function useAutoAdvancePhases(
       submittedRef.current = null;
       return;
     }
+
+    // Cancel a pending timer, but a prompt is not a new phase: do not
+    // forget a pass already sent for this exact board.
+    if (blocked) return;
 
     // Guard: Need exactly one valid move
     if (!Array.isArray(validMoves) || validMoves.length !== 1) {
@@ -115,7 +121,7 @@ export function useAutoAdvancePhases(
     }, 150);
 
     return () => clearTimeout(timer);
-  }, [gameState, validMoves, isMyTurn, submitMove]);
+  }, [gameState, validMoves, isMyTurn, submitMove, blocked]);
 }
 
 export default useAutoAdvancePhases;
