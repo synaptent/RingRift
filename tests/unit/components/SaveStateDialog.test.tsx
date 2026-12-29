@@ -605,6 +605,55 @@ describe('SaveStateDialog', () => {
       });
     }
 
+    it('requires a fresh Enter to retry a failed export from the name field', async () => {
+      const user = userEvent.setup();
+      rejectExport();
+      render(<SaveStateDialog {...props} />);
+      await user.click(screen.getByRole('checkbox'));
+      await user.type(screen.getByLabelText(/Name/), 'Opening{Enter}');
+      const retry = screen.getByRole('button', { name: 'Retry export' });
+      expect(retry).toHaveFocus();
+      expect(fireEvent.keyDown(retry, { key: 'Enter', repeat: true })).toBe(false);
+      expect(mockExportScenarioToFile).toHaveBeenCalledTimes(1);
+      expect(mockOnClose).not.toHaveBeenCalled();
+      await user.keyboard('{Enter}');
+      expect(mockSaveCurrentGameState).toHaveBeenCalledTimes(1);
+      expect(mockOnSaved).toHaveBeenCalledTimes(1);
+      expect(mockExportScenarioToFile).toHaveBeenCalledTimes(2);
+      expect(mockOnClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('prevents held Enter from repeating saves or fallback downloads', async () => {
+      const user = userEvent.setup();
+      mockSaveCurrentGameState.mockImplementationOnce(() => {
+        throw new Error('Storage full');
+      });
+      render(<SaveStateDialog {...props} />);
+      const name = screen.getByLabelText(/Name/);
+      await user.type(name, 'Opening{Enter}');
+      const repeat = { key: 'Enter', repeat: true };
+      const save = screen.getByRole('button', { name: 'Save' });
+      const fallback = screen.getByRole('button', { name: 'Download JSON only' });
+      expect(fireEvent.keyDown(name, repeat)).toBe(false);
+      expect(fireEvent.keyDown(save, repeat)).toBe(false);
+      fallback.focus();
+      expect(fireEvent.keyDown(fallback, repeat)).toBe(false);
+      expect(mockExportScenarioToFile).not.toHaveBeenCalled();
+      await user.keyboard('{Enter}');
+      expect(mockExportScenarioToFile).toHaveBeenCalledTimes(1);
+      expect(mockSaveCurrentGameState).toHaveBeenCalledTimes(1);
+      expect(mockOnClose).not.toHaveBeenCalled();
+    });
+
+    it('leaves held Enter in notes, composition and other keys to the browser', () => {
+      render(<SaveStateDialog {...props} />);
+      const name = screen.getByLabelText(/Name/);
+      const repeat = { key: 'Enter', repeat: true };
+      expect(fireEvent.keyDown(screen.getByLabelText(/Description/), repeat)).toBe(true);
+      expect(fireEvent.keyDown(name, { ...repeat, isComposing: true })).toBe(true);
+      expect(fireEvent.keyDown(name, { ...repeat, key: 'Backspace' })).toBe(true);
+    });
+
     it('reports the local save immediately and offers only a file retry', () => {
       rejectExport();
       render(<SaveStateDialog {...props} />);
