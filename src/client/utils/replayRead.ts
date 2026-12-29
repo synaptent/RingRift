@@ -1,4 +1,7 @@
-import type { GameResult, GameState } from '../../shared/types/game';
+import { pointsTarget, usesMultiplierScoring } from '../../shared/engine/multiplierScoring';
+import { getEffectiveRingsPerPlayer } from '../../shared/engine/rulesConfig';
+import { LPS_DEFAULT_REQUIRED_ROUNDS } from '../../shared/engine/lpsTracking';
+import type { BoardType, GameResult, GameState, RulesOptions } from '../../shared/types/game';
 
 const REPLAY_READ_TIMEOUT_MS = 15_000;
 
@@ -43,10 +46,55 @@ export async function readWithDeadline<T>(
   }
 }
 
+// RR-CANON-R172. A legacy snapshot can carry the round target in either
+// field. Ignore a change in representation but reject contradictory values.
+export function reviewRounds(
+  state: Pick<GameState, 'lpsRoundsRequired' | 'rulesOptions'>
+): number | null {
+  const configured = state.rulesOptions?.lpsRoundsRequired;
+  const rounds = state.lpsRoundsRequired ?? configured ?? LPS_DEFAULT_REQUIRED_ROUNDS;
+  if (!Number.isSafeInteger(rounds) || rounds < 1) return null;
+  return configured == null || configured === rounds ? rounds : null;
+}
+
+// The same moves can end a three-round game and leave a five-round game active.
+export function checkReviewRounds(roomRounds: number | null, recordedRounds?: number): void {
+  if (roomRounds !== (recordedRounds ?? LPS_DEFAULT_REQUIRED_ROUNDS)) {
+    throw new Error('The recorded last-player-standing rules differ from this game.');
+  }
+}
+
+// A short game can end before the swap or a different starting supply
+// affects any move. Compare the effective rules, including historical defaults.
+export function reviewOpening(board: BoardType, options?: RulesOptions): string | null {
+  try {
+    const rings = getEffectiveRingsPerPlayer(board, options);
+    if (!Number.isSafeInteger(rings) || rings < 1) return null;
+    const rules = {
+      ...options,
+      // Round targets can also come from the room itself. Compare those separately.
+      lpsRoundsRequired: undefined,
+      swapRuleEnabled: options?.swapRuleEnabled ?? false,
+      ringsPerPlayer: rings,
+      pointsTarget: usesMultiplierScoring({ rulesOptions: options })
+        ? pointsTarget({ rulesOptions: options })
+        : undefined,
+    };
+    return JSON.stringify(
+      Object.entries(rules)
+        .filter(([, value]) => value != null)
+        .sort(([a], [b]) => a.localeCompare(b))
+    );
+  } catch {
+    // An invalid room override must not throw while rendering the sidebar.
+    return null;
+  }
+}
+
 // A rejoin can correct the result or seats without adding a move. Include the
 // replay inputs, but ignore ticking clocks, connection state and roster order.
 export function liveHistoryRevision(game: GameState, result: GameResult | null): string {
-  const { moveHistory, players, rulesOptions } = game;
+  const { moveHistory, players } = game;
   const seats = [...players].sort((a, b) => a.playerNumber - b.playerNumber);
   return JSON.stringify([
     moveHistory.length,
@@ -61,7 +109,6 @@ export function liveHistoryRevision(game: GameState, result: GameResult | null):
     game.winner,
     game.boardType,
     game.rngSeed,
-    Object.entries(rulesOptions ?? {}).sort(([a], [b]) => a.localeCompare(b)),
     seats.map((p) => [
       p.playerNumber,
       p.id,

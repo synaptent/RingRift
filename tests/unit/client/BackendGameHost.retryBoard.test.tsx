@@ -664,13 +664,14 @@ async function reviewOpening(reason: 'timeout' | 'resignation', winner: number) 
   expect(within(dialog).queryByRole('button', { name: 'Review game' })).toBeNull();
   function refresh(
     type: 'human' | 'ai',
-    status: 'completed' | 'finished' | 'abandoned' = 'completed'
+    status: 'completed' | 'finished' | 'abandoned' = 'completed',
+    firstId = game.players[0].id
   ) {
     act(() => {
       const gameState = {
         ...game,
         players: game.players.map((p) =>
-          p.playerNumber === 1 ? { ...p, type, timeRemaining: 0 } : p
+          p.playerNumber === 1 ? { ...p, id: firstId, type, timeRemaining: 0 } : p
         ),
         currentPlayer: 1,
         winner,
@@ -686,8 +687,59 @@ async function reviewOpening(reason: 'timeout' | 'resignation', winner: number) 
   fireEvent.click(within(dialog).getByRole('button', { name: 'Review game' }));
   const step = await screen.findByTestId('review-step');
   expect(history).toHaveBeenCalledTimes(1);
-  return { step, refresh, history };
+  const announce = (finalScore: unknown) =>
+    act(() => {
+      socket.emit('game_over', {
+        type: 'game_over',
+        data: { gameId, gameResult: { ...result, finalScore } },
+        timestamp,
+      });
+    });
+  return { step, refresh, history, announce };
 }
+
+it('withdraws a resignation review on a new human account and rejects stale details on retry', async () => {
+  const { step, refresh, history } = await reviewOpening('resignation', 2);
+  refresh('human', 'completed', 'another-user');
+  expect(step).not.toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent(/changed/i);
+  expect(history).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByText(/recorded players/i)).toBeVisible();
+  expect(screen.queryByTestId('review-step')).toBeNull();
+  refresh('human');
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByTestId('review-step')).toBeVisible();
+  expect(history).toHaveBeenCalledTimes(3);
+});
+
+it('rechecks a corrected score without changing the timeout winner or repeating the request automatically', async () => {
+  const { step, history, announce } = await reviewOpening('timeout', 2);
+  announce({ ringsRemaining: { 1: 8 } });
+  expect(step).toBeVisible();
+  const score = {
+    ringsEliminated: { 1: 0, 2: 0, 3: 0 },
+    territorySpaces: { 1: 0, 2: 0, 3: 0 },
+    ringsRemaining: { 1: 18, 2: 18, 3: 18 },
+  };
+  announce({ ...score, ringsRemaining: { 1: 18, 2: 17, 3: 18 } });
+  expect(screen.queryByTestId('review-step')).toBeNull();
+  expect(screen.getByRole('alert')).toHaveTextContent(/changed/i);
+  expect(history).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByText(/announced score/i)).toBeVisible();
+  expect(screen.queryByTestId('review-step')).toBeNull();
+  announce(score);
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  const verified = await screen.findByTestId('review-step');
+  announce({
+    ringsRemaining: score.ringsRemaining,
+    territorySpaces: score.territorySpaces,
+    ringsEliminated: score.ringsEliminated,
+  });
+  expect(verified).toBeVisible();
+  expect(history).toHaveBeenCalledTimes(3);
+});
 
 it('reviews a hosted opening timeout only after the final board and an explicit click', async () => {
   const { step } = await reviewOpening('timeout', 2);

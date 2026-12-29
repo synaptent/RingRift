@@ -1,3 +1,4 @@
+import type { GameRecord } from '../../shared/types/gameRecord';
 import {
   BOARD_CONFIGS,
   type BoardState,
@@ -16,23 +17,23 @@ import { sameBoardPoints, samePlaybackOwners } from '../utils/boardScores';
 import { isLegalForcedElimination } from '../../shared/engine/globalActions';
 import { moveMatchKey } from '../../shared/engine/serviceMove';
 import { getEffectiveRingsPerPlayer } from '../../shared/engine/rulesConfig';
-import { LPS_DEFAULT_REQUIRED_ROUNDS } from '../../shared/engine/lpsTracking';
 import {
   pointsOf,
   pointsTarget,
   usesMultiplierScoring,
 } from '../../shared/engine/multiplierScoring';
-import { scorePosition } from '../../shared/engine/finalScore';
+import { matchesFinalScore, readFinalScore, scorePosition } from '../../shared/engine/finalScore';
 import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
 import { playsOnAfterDeparture, recordsDepartures } from '../../shared/engine/departures';
 import type { NotationSource } from '../../shared/engine/gameNotation';
 import {
   replaySandboxActions,
+  reconstructStateAtMove,
   reconstructStateAtMoveWithOptions,
 } from '../../shared/engine/replayHelpers';
 import { gameApi } from './api';
 import { adaptHistoryToGameRecord } from './ReplayService';
-import { isTerminalReplayStatus } from '../utils/replayRead';
+import { checkReviewRounds, isTerminalReplayStatus, reviewRounds } from '../utils/replayRead';
 
 export interface GameReview {
   moves: readonly Move[];
@@ -71,12 +72,16 @@ function clockWinner(game: GameState): number | undefined {
 // the turn may have advanced. Otherwise the human to move ran out of time.
 export function reviewClock(
   game: GameState,
-  winner: number | undefined
+  winner: number | undefined,
+  replayedSeat = game.currentPlayer
 ): GameReview['clockEnding'] {
   if (recordsDepartures(game)) return undefined;
   const expiredSeat = game.currentPlayer;
   if (winner === undefined || winner !== game.winner || winner !== clockWinner(game)) {
     throw new Error('The recorded clock differs from the game result.');
+  }
+  if (expiredSeat !== replayedSeat) {
+    throw new Error('The recorded clock belongs to a different player.');
   }
   return { expiredSeat, winner };
 }
@@ -225,6 +230,71 @@ function sameBoard(a: BoardState, b: BoardState): boolean {
   return true;
 }
 
+// A game-over notice can precede the board and contain only some counters.
+// Only a complete seat-by-seat score can contradict a verified recording.
+export function announcedReviewScore(score: GameResult['finalScore'] | undefined, seats: number) {
+  try {
+    return readFinalScore(score, seats);
+  } catch {
+    return undefined;
+  }
+}
+
+export function reviewScoreError(
+  final: GameState,
+  announced?: GameResult['finalScore']
+): string | undefined {
+  const score = announcedReviewScore(announced, final.players.length);
+  // Never score a retained room board. Use the recording's actual last
+  // position, including all rings in hand and buried rings after swaps.
+  if (score && !matchesFinalScore(score, scorePosition(final))) {
+    return 'The recorded game does not match the announced score.';
+  }
+  return undefined;
+}
+
+// Compare the reconstructed final seats. Details list the original owners,
+// before swap_sides. Display names can change and older recordings may
+// synthesize ids for computer seats that have no account in details.
+export function reviewPlayerError(game: GameState, final: GameState): string | undefined {
+  for (const player of game.players) {
+    const recorded = final.players.find((p) => p.playerNumber === player.playerNumber);
+    if (
+      !recorded ||
+      recorded.type !== player.type ||
+      (player.type === 'human' && recorded.id !== player.id)
+    ) {
+      return 'The recorded players differ from this game.';
+    }
+  }
+  return undefined;
+}
+
+// Both hosted views must check the end of the recording, even when the
+// rejoined room omitted its move list or only corrected a player's score.
+export function reviewBoardError(game: GameState, final: GameState): string | undefined {
+  try {
+    if (!sameBoard(game.board, final.board)) {
+      return 'The recorded moves do not reproduce the final board.';
+    }
+    // Apply the same seat and marker checks on retry as on a room update.
+    // An unchanged stack layout alone cannot confirm the recorded score.
+    if (!samePlaybackOwners(final, game)) {
+      return 'The recorded ring credits or markers differ from the game.';
+    }
+    if (
+      usesMultiplierScoring(game) !== usesMultiplierScoring(final) ||
+      (usesMultiplierScoring(game) && pointsTarget(game) !== pointsTarget(final))
+    ) {
+      return 'The recorded scoring rules differ from the game.';
+    }
+    if (!sameBoardPoints(final, game)) return 'The recorded points differ from the game.';
+    return undefined;
+  } catch {
+    return 'Could not verify the final board.';
+  }
+}
+
 function sameAction(a: Move, b: Move): boolean {
   return (
     !!a &&
@@ -252,6 +322,40 @@ function forcedPaymentKey(move: Move): string {
   ]);
 }
 
+// A server correction can keep the same count and IDs. Compare the full
+// set of choices once per final snapshot, excluding clocks and transport data.
+export function reviewActionRevision(moves: readonly Move[]): string | null {
+  try {
+    return JSON.stringify(
+      moves.map((move) => [
+        move.moveNumber,
+        move.type,
+        moveMatchKey(move),
+        move.type === 'forced_elimination' ? forcedPaymentKey(move) : undefined,
+      ])
+    );
+  } catch {
+    // An incomplete correction invalidates the replay without breaking the room.
+    return null;
+  }
+}
+
+export function checkReviewActions(
+  roomMoves: readonly Move[],
+  movesForDisplay: readonly Move[]
+): void {
+  // A resignation can leave the same board after different actions. When
+  // the host supplied a timeline, check it as well as the final position.
+  if (roomMoves.length && roomMoves.length !== movesForDisplay.length)
+    throw new Error('The recorded history length differs from this game.');
+  for (const [index, live] of roomMoves.entries()) {
+    const saved = movesForDisplay[index];
+    if (!sameAction(live, saved)) {
+      throw new Error(`Cannot replay move ${index + 1}. The recorded actions disagree.`);
+    }
+  }
+}
+
 // A room refresh replaces objects even when only timestamps or server IDs
 // change. Preserve the scrubber unless the recording itself needs rechecking.
 export function sameReviewPosition(
@@ -266,6 +370,7 @@ export function sameReviewPosition(
       a.moveHistory.length !== b.moveHistory.length ||
       !sameReplayRules(a, b) ||
       !sameBoard(a.board, b.board) ||
+      reviewPlayerError(a, b) ||
       !samePlaybackOwners(a, b) ||
       !sameBoardPoints(a, b)
     )
@@ -315,6 +420,26 @@ function checkForcedPayment(
   }
 }
 
+// A legacy recording can omit a cap cost. Check the room's copy against
+// the pre-move board in the same pass that builds the final position.
+export function reconstructReviewPosition(
+  record: GameRecord,
+  index: number,
+  roomMoves?: readonly Move[]
+): GameState {
+  if (!roomMoves?.some((move) => move.type === 'forced_elimination'))
+    return reconstructStateAtMove(record, index);
+
+  return reconstructStateAtMoveWithOptions(record, index, {
+    skipAutoLineProcessing: true,
+    skipSingleTerritoryAutoProcess: true,
+    onBeforeMove: (state, i) => {
+      const live = roomMoves[i];
+      if (live?.type === 'forced_elimination') checkForcedPayment(state, i, live);
+    },
+  });
+}
+
 function checkRecordedAction(game: GameState, move: Move, index: number, prefix = 0): void {
   const entry = game.history[index - prefix];
   if (
@@ -358,15 +483,6 @@ async function readHostedRecording(id: string, parent?: AbortSignal) {
   }
 }
 
-// RR-CANON-R172. A legacy snapshot can carry the round target in either
-// field. Ignore a change in representation but reject contradictory values.
-function reviewRounds(state: GameState): number | null {
-  const configured = state.rulesOptions?.lpsRoundsRequired;
-  const rounds = state.lpsRoundsRequired ?? configured ?? LPS_DEFAULT_REQUIRED_ROUNDS;
-  if (!Number.isSafeInteger(rounds) || rounds < 1) return null;
-  return configured == null || configured === rounds ? rounds : null;
-}
-
 // Even identical stacks and scores can allow different claims. The practice
 // board also carries the actual edge connections used for each saved frame.
 function sameTerritoryRules(a: GameState, b: GameState): boolean {
@@ -392,7 +508,8 @@ function sameOpeningSetup(a: GameState, b: GameState): boolean {
 export async function loadOnlineReview(
   game: GameState,
   signal?: AbortSignal,
-  announcedReason?: GameResult['reason']
+  announcedReason?: GameResult['reason'],
+  announcedScore?: GameResult['finalScore']
 ): Promise<GameReview> {
   const [history, details] = await readHostedRecording(game.id, signal);
   if (
@@ -421,11 +538,7 @@ export async function loadOnlineReview(
   if (record.numPlayers !== game.players.length)
     throw new Error('The recorded player count differs from this game.');
 
-  // The same moves can win after three rounds and leave a five-round game active.
-  const recordedRounds = record.rulesOptions?.lpsRoundsRequired ?? LPS_DEFAULT_REQUIRED_ROUNDS;
-  if (reviewRounds(game) !== recordedRounds) {
-    throw new Error('The recorded last-player-standing rules differ from this game.');
-  }
+  checkReviewRounds(reviewRounds(game), record.rulesOptions?.lpsRoundsRequired);
 
   // A resignation and a timeout can leave identical moves, board and winner.
   // Match ReplayService's mapping of legacy game_completed records.
@@ -434,16 +547,7 @@ export async function loadOnlineReview(
     throw new Error('The recorded ending differs from the game result.');
   }
 
-  // A resignation can leave the same board after different actions. When
-  // the host supplied a timeline, check it as well as the final position.
-  if (game.moveHistory.length && game.moveHistory.length !== movesForDisplay.length)
-    throw new Error('The recorded history length differs from this game.');
-  for (const [index, live] of game.moveHistory.entries()) {
-    const saved = movesForDisplay[index];
-    if (!sameAction(live, saved)) {
-      throw new Error(`Cannot replay move ${index + 1}. The recorded actions disagree.`);
-    }
-  }
+  checkReviewActions(game.moveHistory, movesForDisplay);
 
   const boards: BoardState[] = [];
   const states: GameState[] = [];
@@ -468,21 +572,8 @@ export async function loadOnlineReview(
   if (!sameOpeningSetup(game, final)) {
     throw new Error('The recorded opening rules differ from this game.');
   }
-  if (!sameBoard(game.board, final.board)) {
-    throw new Error('The recorded moves do not reproduce the final board.');
-  }
-  // Apply the same seat and marker checks on retry as on a room update.
-  // An unchanged stack layout alone cannot confirm the recorded score.
-  if (!samePlaybackOwners(final, game)) {
-    throw new Error('The recorded ring credits or markers differ from the game.');
-  }
-  if (
-    usesMultiplierScoring(game) !== usesMultiplierScoring(final) ||
-    (usesMultiplierScoring(game) && pointsTarget(game) !== pointsTarget(final))
-  ) {
-    throw new Error('The recorded scoring rules differ from the game.');
-  }
-  if (!sameBoardPoints(final, game)) throw new Error('The recorded points differ from the game.');
+  const mismatch = reviewBoardError(game, final) ?? reviewScoreError(final, announcedScore);
+  if (mismatch) throw new Error(mismatch);
   let clockEnding: GameReview['clockEnding'];
   let resignationWinner: number | undefined;
   if (
@@ -492,13 +583,12 @@ export async function loadOnlineReview(
     throw new Error('The recorded clock or resignation rules differ from the game.');
   }
   if (record.outcome === 'timeout') {
-    clockEnding = reviewClock(game, final.winner);
-    if (clockEnding && clockEnding.expiredSeat !== final.currentPlayer) {
-      throw new Error('The recorded clock belongs to a different player.');
-    }
+    clockEnding = reviewClock(game, final.winner, final.currentPlayer);
   } else if (record.outcome === 'resignation' && !recordsDepartures(final)) {
     resignationWinner = final.winner;
   }
+  const playerError = reviewPlayerError(game, final);
+  if (playerError) throw new Error(playerError);
   boards.push(final.board);
   states.push(final);
   return {
