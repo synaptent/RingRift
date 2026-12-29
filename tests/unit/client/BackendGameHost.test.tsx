@@ -1124,6 +1124,109 @@ describe('BackendGameHost (React host behaviour)', () => {
         expiresAt: new Date(Date.now() + 60000).toISOString(),
       };
     }
+    it.each([2, 3])('surfaces an incoming rematch while inspecting the %i-seat board', (seats) => {
+      finished(true, seats);
+      const view = render(<BackendGameHost gameId="game-123" />);
+      fireEvent.click(screen.getByText('See the board'));
+      offer();
+      view.rerender(<BackendGameHost gameId="game-123" />);
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(screen.getByText('Opponent invited you to a rematch.')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Review rematch' }));
+      expect(screen.queryByText('Opponent invited you to a rematch.')).not.toBeInTheDocument();
+      expect(mockAcceptRematch).not.toHaveBeenCalled();
+      expect(mockDeclineRematch).not.toHaveBeenCalled();
+      expect(mockRequestRematch).not.toHaveBeenCalled();
+      expect(mockNavigate).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'Accept' }));
+      expect(mockAcceptRematch.mock.calls).toEqual([['offer']]);
+    });
+    it('announces a restored invitation without taking focus and lets Enter open the result', async () => {
+      const user = userEvent.setup();
+      finished(true, 3);
+      const view = render(<BackendGameHost gameId="game-123" />);
+      fireEvent.click(screen.getByText('See the board'));
+      const lobby = screen.getByRole('button', { name: 'Back to lobby' });
+      lobby.focus();
+      offer();
+      mockConnectionStatus = 'reconnecting';
+      view.rerender(<BackendGameHost gameId="game-123" />);
+      expect(screen.queryByRole('button', { name: 'Review rematch' })).toBeNull();
+      mockConnectionStatus = 'connected';
+      view.rerender(<BackendGameHost gameId="game-123" />);
+      const notification = screen
+        .getByText('Opponent invited you to a rematch.')
+        .closest('[role="status"]');
+      expect(notification).toHaveAttribute('aria-live', 'polite');
+      expect(lobby).toHaveFocus();
+      const review = screen.getByRole('button', { name: 'Review rematch' });
+      expect(review.querySelector('[aria-hidden="true"]')).toHaveTextContent(/\d+s/);
+      review.focus();
+      await user.keyboard('{Enter}');
+      expect(screen.getByRole('dialog')).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Decline' })).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Review rematch' })).toBeNull();
+      expect(mockAcceptRematch).not.toHaveBeenCalled();
+      expect(mockDeclineRematch).not.toHaveBeenCalled();
+      expect(mockNavigate).not.toHaveBeenCalled();
+    });
+
+    it('removes a board invitation when another player answers', () => {
+      finished(true, 4);
+      offer();
+      const view = render(<BackendGameHost gameId="game-123" />);
+      fireEvent.click(screen.getByText('See the board'));
+      expect(screen.getByRole('button', { name: 'Review rematch' })).toBeVisible();
+      mockRematchOffer = null;
+      mockRematchLastStatus = 'declined';
+      view.rerender(<BackendGameHost gameId="game-123" />);
+      expect(screen.queryByText(/invited you to a rematch/)).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Review rematch' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    it('retires the board invitation at its original deadline, even after another look', () => {
+      jest.useFakeTimers();
+      try {
+        finished(true);
+        offer();
+        const view = render(<BackendGameHost gameId="game-123" />);
+        const close = () => fireEvent.click(screen.getByText('See the board'));
+        const review = () => screen.queryByRole('button', { name: 'Review rematch' });
+        close();
+        expect(review()).toBeVisible();
+        act(() => {
+          jest.advanceTimersByTime(30000);
+        });
+        fireEvent.click(screen.getByRole('button', { name: 'Review rematch' }));
+        close();
+        act(() => {
+          jest.advanceTimersByTime(29999);
+        });
+        expect(review()).toBeVisible();
+        act(() => {
+          jest.advanceTimersByTime(1);
+        });
+        expect(review()).not.toBeInTheDocument();
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+        expect(mockAcceptRematch).not.toHaveBeenCalled();
+        view.unmount();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+    it.each(['spectator', 'requester', 'disconnected'] as const)(
+      'does not invite a %s viewer from the board',
+      (viewer) => {
+        finished(viewer !== 'spectator');
+        const view = render(<BackendGameHost gameId="game-123" />);
+        fireEvent.click(screen.getByText('See the board'));
+        offer(viewer === 'requester' ? 'user-1' : 'user-2');
+        if (viewer === 'disconnected') mockConnectionStatus = 'disconnected';
+        view.rerender(<BackendGameHost gameId="game-123" />);
+        expect(screen.queryByText(/invited you to a rematch/)).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Review rematch' })).not.toBeInTheDocument();
+      }
+    );
     it.each(['reconnecting', 'disconnected'] as const)(
       'keeps the result without rematch actions while %s',
       (status) => {
@@ -1190,6 +1293,84 @@ describe('BackendGameHost (React host behaviour)', () => {
       expect(mockAcceptRematch).not.toHaveBeenCalled();
       expect(mockRequestRematch).not.toHaveBeenCalled();
     });
+    it.each([3, 4])('shows an accepted rematch while reviewing the %i-seat board', (seats) => {
+      finished(true, seats);
+      const view = render(<BackendGameHost gameId="game-123" />);
+      fireEvent.click(screen.getByText('See the board'));
+      mockRematchLastStatus = 'accepted';
+      mockRematchGameId = 'new-game';
+      view.rerender(<BackendGameHost gameId="game-123" />);
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(mockNavigate).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'Open rematch' }));
+      expect(mockNavigate.mock.calls).toEqual([['/game/new-game']]);
+      expect(mockRequestRematch).not.toHaveBeenCalled();
+      expect(mockAcceptRematch).not.toHaveBeenCalled();
+    });
+    it('does not carry a held board click into a replacement rematch', async () => {
+      const user = userEvent.setup();
+      finished(true, 3);
+      mockRematchGameId = 'first-game';
+      const view = render(<BackendGameHost gameId="game-123" />);
+      fireEvent.click(screen.getByText('See the board'));
+      const open = () => screen.getByRole('button', { name: 'Open rematch' });
+      await user.pointer({ target: open(), keys: '[MouseLeft>]' });
+      mockRematchGameId = 'next-game';
+      view.rerender(<BackendGameHost gameId="game-123" />);
+      await user.pointer({ target: open(), keys: '[/MouseLeft]' });
+      expect(mockNavigate).not.toHaveBeenCalled();
+      await user.click(open());
+      expect(mockNavigate.mock.calls).toEqual([['/game/next-game']]);
+    });
+    it('keeps an accepted room distinct from a later offer on the board', () => {
+      finished(true, 3);
+      mockRematchGameId = 'first-game';
+      const view = render(<BackendGameHost gameId="game-123" />);
+      fireEvent.click(screen.getByText('See the board'));
+      offer();
+      view.rerender(<BackendGameHost gameId="game-123" />);
+      expect(screen.queryByRole('button', { name: 'Open rematch' })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Open previous rematch' }));
+      expect(mockNavigate.mock.calls).toEqual([['/game/first-game']]);
+      expect(mockAcceptRematch).not.toHaveBeenCalled();
+      expect(mockDeclineRematch).not.toHaveBeenCalled();
+    });
+    it('keeps the accepted room reachable after the next invitation expires', () => {
+      jest.useFakeTimers();
+      try {
+        finished(true, 4);
+        mockRematchGameId = 'first-game';
+        offer();
+        const view = render(<BackendGameHost gameId="game-123" />);
+        expect(screen.getByRole('button', { name: 'Accept' })).toBeVisible();
+        fireEvent.click(screen.getByText('See the board'));
+        act(() => {
+          jest.advanceTimersByTime(60000);
+        });
+        expect(screen.queryByRole('button', { name: 'Review rematch' })).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Open previous rematch' }));
+        expect(mockNavigate.mock.calls).toEqual([['/game/first-game']]);
+        expect(mockAcceptRematch).not.toHaveBeenCalled();
+        view.unmount();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+    it.each(['spectator', 'offline', 'same room'] as const)(
+      'hides the board rematch link for %s',
+      (condition) => {
+        finished(condition !== 'spectator', 3);
+        const view = render(<BackendGameHost gameId="game-123" />);
+        fireEvent.click(screen.getByText('See the board'));
+        mockRematchGameId = condition === 'same room' ? 'game-123' : 'new-game';
+        if (condition === 'offline') mockConnectionStatus = 'reconnecting';
+        view.rerender(<BackendGameHost gameId="game-123" />);
+        expect(
+          screen.queryByRole('button', { name: /Open (previous )?rematch/ })
+        ).not.toBeInTheDocument();
+        expect(mockNavigate).not.toHaveBeenCalled();
+      }
+    );
     it('keeps a multiplayer rematch optional when reconnecting with fewer seats', () => {
       finished(true, 4, 2);
       mockRematchGameId = 'new-game';

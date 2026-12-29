@@ -5,7 +5,7 @@ import { isFinalBoard } from '../services/GameConnection';
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
-import { VictoryModal, type RematchStatus } from '../components/VictoryModal';
+import { RematchNotice, VictoryModal, type RematchStatus } from '../components/VictoryModal';
 import { BoardControlsOverlay } from '../components/BoardControlsOverlay';
 import { RingPlacementCountDialog } from '../components/RingPlacementCountDialog';
 import { useDisplayPreference } from '../hooks/useDisplayPreference';
@@ -1058,6 +1058,18 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         <DecisionAnnouncements {...announcements} />
 
         {reconnectionBanner}
+        {victoryState &&
+          isVictoryModalDismissed &&
+          showRematchActions &&
+          !playback.ending &&
+          pendingRematchRequest &&
+          pendingRematchRequest.requesterId !== user?.id && (
+            <RematchNotice
+              key={pendingRematchRequest.id}
+              offer={pendingRematchRequest}
+              onReview={showVictoryModal}
+            />
+          )}
         {hudViewModel.isConnectionStale && playing && (
           <StatusBanner variant="warning">
             The game server has been quiet for a while, so this picture may be out of date.
@@ -1109,6 +1121,25 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
             }
           >
             A player lost their connection and did not come back in time.
+          </StatusBanner>
+        )}
+
+        {victoryState && isVictoryModalDismissed && !playback.ending && availableRematch && (
+          <StatusBanner
+            variant="success"
+            actions={
+              <Button
+                key={availableRematch.gameId}
+                type="button"
+                size="sm"
+                className="min-h-11"
+                onClick={availableRematch.open}
+              >
+                {pendingRematchRequest ? 'Open previous rematch' : 'Open rematch'}
+              </Button>
+            }
+          >
+            A rematch is ready.
           </StatusBanner>
         )}
 

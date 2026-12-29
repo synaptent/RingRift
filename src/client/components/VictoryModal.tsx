@@ -29,6 +29,8 @@ import { msToDisplaySeconds } from '../utils/countdown';
 import { GameReviewDialog } from './GameReviewDialog';
 import { Dialog } from './ui/Dialog';
 import { Button } from './ui/Button';
+import { StatusBanner } from './ui/StatusBanner';
+import type { RematchRequestPayload } from '../../shared/types/websocket';
 import { MarkerArt, RingArt, StackArt } from './board/pieces';
 import { BOARD_CHOICES } from './BoardPicker';
 import type { ColorVisionMode } from '../utils/playerTheme';
@@ -351,6 +353,43 @@ function useCountdown(deadline: number): number {
   }, [deadline, seconds, tick]);
 
   return seconds;
+}
+
+/** Leave the board visible until the player chooses to review the invitation. */
+export function RematchNotice({
+  offer,
+  onReview,
+}: {
+  offer: RematchRequestPayload;
+  onReview: () => void;
+}) {
+  const deadline = Date.parse(offer.expiresAt);
+  const seconds = useCountdown(deadline);
+  if (!seconds) return null;
+
+  return (
+    <StatusBanner
+      actions={
+        <Button
+          type="button"
+          size="sm"
+          className="min-h-11"
+          onClick={() => {
+            if (Date.now() < deadline) onReview();
+          }}
+        >
+          Review rematch
+          <span aria-hidden="true" className="ml-2 tabular-nums">
+            {seconds}s
+          </span>
+        </Button>
+      }
+    >
+      <span className="break-words">
+        {offer.requesterUsername || 'Your opponent'} invited you to a rematch.
+      </span>
+    </StatusBanner>
+  );
 }
 
 function RematchSection({
