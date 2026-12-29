@@ -130,7 +130,8 @@ function table(
   choose(0);
   choose(1);
   expect(moves()).toEqual([type]);
-  return { choose, refuse, confirm, reconnect, moves, landings, socket };
+  const refresh = () => act(() => publish(state));
+  return { choose, refuse, confirm, reconnect, refresh, moves, landings, socket };
 }
 
 describe.each(['square8', 'hex8'] as const)('%s online shortcut', (boardType) => {
@@ -144,6 +145,14 @@ describe.each(['square8', 'hex8'] as const)('%s online shortcut', (boardType) =>
       expect(game.landings()).toEqual([1]);
     }
   );
+
+  it('keeps an empty-hand landing across an unconfirmed placement refresh', () => {
+    const game = table(boardType, 'no_placement_action');
+    game.refresh();
+    game.confirm();
+    expect(game.moves()).toEqual(['no_placement_action', 'move_stack']);
+    expect(game.landings()).toEqual([1]);
+  });
 
   it.each(['place_ring', 'skip_placement', 'no_placement_action'] as const)(
     'forgets a rejected %s even if another tab then plays the same action',

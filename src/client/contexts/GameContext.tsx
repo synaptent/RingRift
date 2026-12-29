@@ -566,9 +566,15 @@ export function GameProvider({
         // the original deadline until the server advances the decision.
         const passKey = pendingSend.current?.passKey;
         if (!passKey || passKey !== automaticPass(board, data.validMoves).key) {
-          // Movement can complete a placement shortcut. The board hook
-          // checks the recorded placement and the legal destinations.
-          if (!passKey && activeBoard.current && board.currentPhase === 'movement') {
+          // With an empty hand, a chosen landing starts with the same
+          // no_placement_action as an automatic pass. Keep that destination
+          // until the board hook checks the recorded move and legal landings.
+          const fromPlacement = pendingSend.current?.board.currentPhase === 'ring_placement';
+          if (
+            (!passKey || fromPlacement) &&
+            activeBoard.current &&
+            board.currentPhase === 'movement'
+          ) {
             pendingSend.current = null;
             setAwaitingMove(null);
           } else cancelMove('superseded');
