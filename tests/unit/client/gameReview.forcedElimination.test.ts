@@ -114,6 +114,20 @@ const open = async () => {
   });
 };
 
+it('checks an announced score by final seat after a swap, including when the old recording omits its score', async () => {
+  jest.mocked(gameApi.getGameHistory).mockResolvedValue({
+    ...history,
+    result: { winner: source.winner, reason: 'last_player_standing' },
+  });
+  const finalScore = source.finalScore;
+  const read = (score: typeof finalScore) =>
+    loadOnlineReview(game, undefined, 'last_player_standing', score);
+  await expect(read(finalScore)).resolves.toMatchObject({ moves: expect.any(Array) });
+  await expect(read({ ...finalScore, ringsEliminated: { 1: 16, 2: 6 } })).rejects.toThrow(
+    /announced score/i
+  );
+});
+
 it('preserves reordered seats after a swap but refuses the same ring total credited to the wrong seat', async () => {
   const view = render(panel(game));
   await open();

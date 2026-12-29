@@ -24,7 +24,11 @@ import { logRulesUxEvent, newOverlaySessionId } from '../utils/rulesUxTelemetry'
 import type { GameEndExplanation } from '../../shared/engine/gameEndExplanation';
 import { useAccessibility } from '../contexts/AccessibilityContext';
 import { isFlatLook, useLook } from '../contexts/ThemeContext';
-import { sameReviewPosition, type GameReviewLoader } from '../services/gameReview';
+import {
+  announcedReviewScore,
+  sameReviewPosition,
+  type GameReviewLoader,
+} from '../services/gameReview';
 import { msToDisplaySeconds } from '../utils/countdown';
 import { GameReviewDialog } from './GameReviewDialog';
 import { Dialog } from './ui/Dialog';
@@ -691,12 +695,20 @@ export function VictoryModal({
         position: GameState | undefined;
         winner: number | undefined;
         reason: GameResult['reason'] | undefined;
+        score: string | undefined;
       }
     | 'changed'
     | null
   >(null);
   const reviewWinner = gameResult ? gameResult.winner : viewModel?.winner?.playerNumber;
   const reviewReason = effectiveGameResult?.reason;
+  // Hosted scores can change without a new board. Compare complete counters
+  // in seat order so that a duplicate announcement preserves the scrubber.
+  const reviewScore =
+    reviewPosition &&
+    JSON.stringify(
+      announcedReviewScore(effectiveGameResult?.finalScore, reviewPosition.players.length)
+    );
   const positionChanged = useMemo(
     () =>
       review &&
@@ -707,7 +719,10 @@ export function VictoryModal({
   if (
     review &&
     review !== 'changed' &&
-    (review.winner !== reviewWinner || review.reason !== reviewReason || positionChanged)
+    (review.winner !== reviewWinner ||
+      review.reason !== reviewReason ||
+      review.score !== reviewScore ||
+      positionChanged)
   ) {
     setReview('changed');
   }
@@ -718,6 +733,7 @@ export function VictoryModal({
         position: reviewPosition,
         winner: reviewWinner,
         reason: reviewReason,
+        score: reviewScore,
       });
   };
   const backToResult = useCallback(() => setReview(null), []);

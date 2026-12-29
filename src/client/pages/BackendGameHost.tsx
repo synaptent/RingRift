@@ -1239,7 +1239,8 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
                     winner: victoryState.winner,
                   },
                   signal,
-                  announcedResult?.reason
+                  announcedResult?.reason,
+                  announcedResult?.finalScore
                 )
             : undefined
         }

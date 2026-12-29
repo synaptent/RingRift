@@ -22,7 +22,7 @@ import {
   pointsTarget,
   usesMultiplierScoring,
 } from '../../shared/engine/multiplierScoring';
-import { scorePosition } from '../../shared/engine/finalScore';
+import { matchesFinalScore, readFinalScore, scorePosition } from '../../shared/engine/finalScore';
 import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
 import { playsOnAfterDeparture, recordsDepartures } from '../../shared/engine/departures';
 import type { NotationSource } from '../../shared/engine/gameNotation';
@@ -228,6 +228,29 @@ function sameBoard(a: BoardState, b: BoardState): boolean {
   for (const [key, owner] of a.collapsedSpaces)
     if (owner !== b.collapsedSpaces.get(key)) return false;
   return true;
+}
+
+// A game-over notice can precede the board and contain only some counters.
+// Only a complete seat-by-seat score can contradict a verified recording.
+export function announcedReviewScore(score: GameResult['finalScore'] | undefined, seats: number) {
+  try {
+    return readFinalScore(score, seats);
+  } catch {
+    return undefined;
+  }
+}
+
+export function reviewScoreError(
+  final: GameState,
+  announced?: GameResult['finalScore']
+): string | undefined {
+  const score = announcedReviewScore(announced, final.players.length);
+  // Never score a retained room board. Use the recording's actual last
+  // position, including all rings in hand and buried rings after swaps.
+  if (score && !matchesFinalScore(score, scorePosition(final))) {
+    return 'The recorded game does not match the announced score.';
+  }
+  return undefined;
 }
 
 // Both hosted views must check the end of the recording, even when the
@@ -467,7 +490,8 @@ function sameOpeningSetup(a: GameState, b: GameState): boolean {
 export async function loadOnlineReview(
   game: GameState,
   signal?: AbortSignal,
-  announcedReason?: GameResult['reason']
+  announcedReason?: GameResult['reason'],
+  announcedScore?: GameResult['finalScore']
 ): Promise<GameReview> {
   const [history, details] = await readHostedRecording(game.id, signal);
   if (
@@ -530,8 +554,8 @@ export async function loadOnlineReview(
   if (!sameOpeningSetup(game, final)) {
     throw new Error('The recorded opening rules differ from this game.');
   }
-  const boardError = reviewBoardError(game, final);
-  if (boardError) throw new Error(boardError);
+  const mismatch = reviewBoardError(game, final) ?? reviewScoreError(final, announcedScore);
+  if (mismatch) throw new Error(mismatch);
   let clockEnding: GameReview['clockEnding'];
   let resignationWinner: number | undefined;
   if (

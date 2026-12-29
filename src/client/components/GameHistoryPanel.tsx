@@ -28,6 +28,7 @@ import { HistoryPlaybackPanel } from './HistoryPlaybackPanel';
 import { ZodMoveTypeSchema } from '../../shared/engine/contracts/validators';
 import {
   reviewBoardError,
+  reviewScoreError,
   reviewClock,
   reviewActionRevision,
   checkReviewActions,
@@ -35,7 +36,13 @@ import {
 } from '../services/gameReview';
 import { adaptHistoryToGameRecord } from '../services/ReplayService';
 import type { GameRecord } from '../../shared/types/gameRecord';
-import { BOARD_CONFIGS, type BoardType, type GameState, type Move } from '../../shared/types/game';
+import {
+  BOARD_CONFIGS,
+  type BoardType,
+  type GameResult,
+  type GameState,
+  type Move,
+} from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
 import { hasBoardCoordinates, isValidPosition } from '../../shared/engine/validators/utils';
 import { formatMoveTypeLabel, positionlessMoveLabel } from '../utils/moveTypeLabels';
@@ -53,6 +60,7 @@ export interface GameHistoryPanelProps {
   historyRevision?: string;
   /** Compare hosted replays with the latest room, including the seat whose clock expired. */
   roomState?: GameState;
+  roomScore?: GameResult['finalScore'] | undefined;
   /** An announcement may correct the last board without replacing it. */
   roomReason?: NonNullable<GameHistoryResponse['result']>['reason'] | undefined;
   /** The final seat, null for a winnerless result, undefined when unknown. */
@@ -400,6 +408,7 @@ export function GameHistoryPanel({
   boardType,
   historyRevision: revision,
   roomState,
+  roomScore,
   roomReason,
   roomWinner,
   defaultCollapsed = false,
@@ -668,9 +677,10 @@ export function GameHistoryPanel({
     terminalRoom && roomState && finalPosition?.state
       ? reviewBoardError(roomState, finalPosition.state)
       : undefined;
+  const scoreError = finalPosition?.state && reviewScoreError(finalPosition.state, roomScore);
   const playbackError = wrongClock
     ? 'The recorded timeout does not match this game.'
-    : (boardError ?? position?.message);
+    : (boardError ?? scoreError ?? position?.message);
   const replayGameState = playbackError ? undefined : position?.state;
   const failure = wrongBoard
     ? { message: 'The replay board does not match this game.', disputed: true }

@@ -1587,6 +1587,56 @@ describe('GameHistoryPanel', () => {
           return view;
         }
 
+        describe('announced score', () => {
+          it.each(['ringsEliminated', 'territorySpaces', 'ringsRemaining'] as const)(
+            'refuses the old replay when only %s changed and accepts the corrected score',
+            async (field) => {
+              const game = room();
+              const finalScore = {
+                ...ending.finalScore,
+                [field]: { ...ending.finalScore[field], 1: ending.finalScore[field][1] + 1 },
+              };
+              mockGetGameHistory.mockResolvedValue({ ...timeline(), result: ending });
+              mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 1 }));
+              const view = render(panel(game, ending));
+              await toggle();
+              await playAfterLoad();
+              await act(async () => view.rerender(panel(game, { ...ending, finalScore })));
+              expect(mockGetGameHistory).toHaveBeenCalledTimes(2);
+              await play();
+              expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+              expect(screen.queryByText('Won by player 1')).toBeNull();
+              expect(screen.getByText(/Replay unavailable.*announced score/i)).toBeVisible();
+              expect(screen.getByRole('button', { name: 'Reload history' })).toBeEnabled();
+              await act(async () => view.rerender(panel(game, ending)));
+              await playAfterLoad();
+              expect(screen.getByText('Won by player 1')).toBeVisible();
+            }
+          );
+          it('checks an announcement even when the recording has no saved score or replacement board', async () => {
+            const game = room();
+            game.gameStatus = 'active';
+            delete game.winner;
+            const finalScore = { ...ending.finalScore, ringsEliminated: { 1: 2, 2: 0 } };
+            mockGetGameHistory.mockResolvedValue(timeline());
+            mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 1 }));
+            render(panel(game, { ...ending, finalScore }));
+            await toggle();
+            await play();
+            expect(screen.getByText(/Replay unavailable.*announced score/i)).toBeVisible();
+            expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+          });
+          it('does not treat missing seats as zeros or merge an incomplete announcement with the recording', async () => {
+            const game = room();
+            const finalScore = { ...ending.finalScore, ringsRemaining: { 1: 3 } };
+            mockGetGameHistory.mockResolvedValue({ ...timeline(), result: ending });
+            mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 1 }));
+            render(panel(game, { ...ending, finalScore }));
+            await toggle();
+            await playAfterLoad();
+          });
+        });
+
         describe('final room board', () => {
           const save = () => {
             mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 1 }));
