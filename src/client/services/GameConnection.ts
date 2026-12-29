@@ -458,11 +458,16 @@ export class SocketGameConnection implements GameConnection {
 
     on('error', (payload: WebSocketErrorPayload) => {
       if (payload?.event === 'join_game') {
-        const denied = payload.code === 'ACCESS_DENIED';
+        const missing = payload.code === 'GAME_NOT_FOUND';
+        const refused = missing || payload.code === 'ACCESS_DENIED';
         // A late refusal must not contradict a confirmed join. A new
         // refusal must retire even a board delivered before the request.
-        if (denied && !joinPending && this.boardRoom && this.status === 'connected') return;
-        if (needsSnapshot || (joinPending && this.boardRoom)) {
+        if (refused && !joinPending && this.boardRoom && this.status === 'connected') return;
+        if (missing && (joinPending || needsSnapshot)) {
+          // Keep a started board for review and Retry. Queued events on the
+          // rejected socket must not unlock moves or rematches on that board.
+          this.releaseSocket();
+        } else if (needsSnapshot || (joinPending && this.boardRoom)) {
           cancelWait();
           this.setStatus('disconnected');
         }

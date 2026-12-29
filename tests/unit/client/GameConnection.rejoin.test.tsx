@@ -1908,6 +1908,107 @@ it('accepts a matching game over instead of waiting for another active board', (
   expect(result.current.room.victoryState?.winner).toBe(2);
 });
 
+it.each(['active', 'expired', 'finished'])(
+  'keeps the %s board read-only after Game not found until a fresh join',
+  (stage) => {
+    const { result, socket, loseAndReturn } = session();
+    const finished = { ...snapshot, data: { gameId, gameState: ended } };
+    if (stage === 'finished') {
+      act(() => {
+        socket.emit('game_over', {
+          type: 'game_over',
+          data: { ...finished.data, gameResult: timeout },
+          timestamp,
+        });
+      });
+      loseAndReturn();
+    }
+    if (stage === 'expired') tick(10_000);
+    const board = result.current.room.gameState;
+    const late = socket.listeners('game_state')[0];
+    const sent = jest.fn();
+    socket.on('player_move_by_id', sent);
+    socket.on('rematch_request', sent);
+    act(() => {
+      socket.emit('error', {
+        type: 'error',
+        event: 'join_game',
+        code: 'GAME_NOT_FOUND',
+        message: 'Game not found',
+      });
+      late(stage === 'finished' ? finished : snapshot);
+    });
+    act(() => {
+      if (stage === 'finished') result.current.room.requestRematch();
+      else result.current.room.submitMoveById('stale');
+    });
+    expect(sent).not.toHaveBeenCalled();
+    expect(result.current.room.gameState).toBe(board);
+    expect(result.current.room.boardSession).toBeNull();
+    expect(result.current.room.chatMessages).toHaveLength(1);
+    expect(result.current.shell.error).toBe('Game not found');
+    expect(result.current.shell.connectionStatus).toBe('disconnected');
+    expect(socket.disconnect).toHaveBeenCalledTimes(1);
+
+    const retry = transport();
+    act(() => {
+      result.current.shell.reconnect();
+      retry.socket.emit('connect');
+      retry.socket.emit('game_state', { ...snapshot, data: { gameId, gameState: hexState } });
+    });
+    expect(result.current.shell.connectionStatus).toBe('reconnecting');
+    expect(result.current.room.gameState).toBe(board);
+    act(() => {
+      retry.socket.emit('game_state', stage === 'finished' ? finished : snapshot);
+    });
+    expect(result.current.shell.connectionStatus).toBe('connected');
+    expect(result.current.shell.error).toBeNull();
+    expect(result.current.room.chatMessages).toHaveLength(1);
+    expect(retry.join).toHaveBeenCalledTimes(1);
+  }
+);
+
+it('still accepts a late board after a transient join failure', () => {
+  const { socket, result } = session();
+  act(() => {
+    socket.emit('error', {
+      type: 'error',
+      event: 'join_game',
+      code: 'INTERNAL_ERROR',
+      message: 'Failed to join game',
+    });
+  });
+  expect(result.current.shell.connectionStatus).toBe('disconnected');
+  expect(result.current.shell.error).toBe('Failed to join game');
+  expect(socket.disconnect).not.toHaveBeenCalled();
+  act(() => {
+    socket.emit('game_state', snapshot);
+  });
+  expect(result.current.room.boardSession?.aborted).toBe(false);
+  expect(result.current.shell.error).toBeNull();
+});
+
+it('ignores a late missing-game refusal only for a confirmed room', () => {
+  const { socket, result } = session();
+  const missing = {
+    type: 'error',
+    code: 'GAME_NOT_FOUND',
+    event: 'join_game',
+    message: 'Game not found',
+  };
+  act(() => {
+    socket.emit('game_state', snapshot);
+    socket.emit('error', missing);
+  });
+  expect(result.current.shell.error).toBeNull();
+  expect(toast.error).not.toHaveBeenCalled();
+  act(() => {
+    socket.emit('error', { ...missing, event: 'player_move' });
+  });
+  expect(toast.error).toHaveBeenCalledWith(missing.message);
+  expect(result.current.room.boardSession?.aborted).toBe(false);
+});
+
 it('enables a manual retry immediately for a refused rejoin, without retrying an unrelated error', () => {
   const { socket, result, join } = session();
   const refusal = { type: 'error', code: 'GAME_NOT_FOUND', message: 'Game unavailable' };
