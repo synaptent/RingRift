@@ -71,6 +71,11 @@ function cancelFallbackWait(pending: LiveFallback | null) {
   pending.timer = null;
 }
 
+interface ActiveRematch {
+  offer: RematchRequestPayload;
+  reply: 'accept' | 'decline' | null;
+}
+
 interface GameContextType {
   gameId: string | null;
   gameState: GameState | null;
@@ -131,6 +136,7 @@ interface GameContextType {
   // Rematch
   /** Pending rematch request, if any. */
   pendingRematchRequest: RematchRequestPayload | null;
+  rematchReply: ActiveRematch['reply'];
   /** Request a rematch for the current completed game. */
   requestRematch: () => void;
   /** Accept a pending rematch request. */
@@ -421,12 +427,14 @@ export function GameProvider({
     updateChoice(null);
     setDecisionPhaseTimeoutWarning(null);
   }, [presence, retireSession, updateChoice]);
-  const [pendingRematchRequest, setPendingRematchRequest] = useState<RematchRequestPayload | null>(
-    null
-  );
-  // Room events can arrive in one render batch. Correlate them synchronously
-  // and remember superseded offers until leaving this game.
-  const activeRematch = useRef<{ offer: RematchRequestPayload; sending: boolean } | null>(null);
+  // A click and a room event can share a render. Use the same snapshot for both.
+  const [rematch, setRematch] = useState<ActiveRematch | null>(null);
+  const pendingRematchRequest = rematch?.offer ?? null;
+  const activeRematch = useRef<ActiveRematch | null>(null);
+  const updateRematch = useCallback((next: ActiveRematch | null) => {
+    activeRematch.current = next;
+    setRematch(next);
+  }, []);
   const retiredRematches = useRef(new Set<string>());
   const [rematchGameId, setRematchGameId] = useState<string | null>(null);
   const [rematchLastStatus, setRematchLastStatus] = useState<
@@ -463,13 +471,12 @@ export function GameProvider({
     setLastHeartbeatAt(null);
     setDecisionAutoResolved(null);
     updateFallback(null);
-    activeRematch.current = null;
+    updateRematch(null);
     retiredRematches.current.clear();
-    setPendingRematchRequest(null);
     setRematchGameId(null);
     setRematchLastStatus(null);
     setEvaluations([]);
-  }, [updateFallback, retireLiveBoard]);
+  }, [updateFallback, retireLiveBoard, updateRematch]);
 
   const getConnection = useCallback((): GameConnection => {
     if (connectionRef.current) {
@@ -608,8 +615,8 @@ export function GameProvider({
             // invitation after the room disappeared or access was denied.
             disconnect();
           }
-          if (err.event === 'rematch_respond' && activeRematch.current) {
-            activeRematch.current.sending = false;
+          if (err.event === 'rematch_respond' && activeRematch.current?.reply) {
+            updateRematch({ offer: activeRematch.current.offer, reply: null });
           }
           if (err.event === 'ai_fallback_response') {
             // No outstanding reply means this error belongs to a retired offer.
@@ -654,8 +661,7 @@ export function GameProvider({
         if (liveFallback.current) updateFallback(null);
         // We can miss an answer during a disconnect. The server restores
         // a still-pending offer on rejoin, potentially with the same ID.
-        activeRematch.current = null;
-        setPendingRematchRequest(null);
+        updateRematch(null);
         setLastHeartbeatAt(null);
         if (reason !== 'io client disconnect' && isErrorReportingEnabled()) {
           void reportClientError(new Error(`Socket disconnected: ${reason}`), {
@@ -771,8 +777,7 @@ export function GameProvider({
           Date.now() < Date.parse(offer.expiresAt)
         )
           return;
-        activeRematch.current = { offer, sending: false };
-        setPendingRematchRequest(offer);
+        updateRematch({ offer, reply: null });
         // Another offer does not revoke the last accepted room. Multiplayer
         // seats may still be reviewing the result before opening it.
         setRematchLastStatus(null);
@@ -807,8 +812,7 @@ export function GameProvider({
           setRematchLastStatus('expired');
           toast('The rematch request ran out of time');
         }
-        activeRematch.current = null;
-        setPendingRematchRequest(null);
+        updateRematch(null);
       },
       onPlayerJoined: (payload) => {
         // After grace expires the server announces an ordinary join. Clear
@@ -857,6 +861,7 @@ export function GameProvider({
     updateFallback,
     retireLiveBoard,
     retireSession,
+    updateRematch,
     viewerId,
   ]);
 
@@ -1077,18 +1082,22 @@ export function GameProvider({
         pendingRematchRequest.gameId !== requestedGame.current?.gameId ||
         pendingRematchRequest.id !== requestId ||
         active?.offer !== pendingRematchRequest ||
-        active.sending
+        active.reply
       )
         return;
 
-      // A duplicate offer is not an acknowledgement. Keep the first answer
-      // pending until a result, rejection, replacement or disconnect.
-      active.sending = true;
+      // A duplicate offer is not an acknowledgement. Only undo this send
+      // if it failed before any newer room event arrived.
+      const sending: ActiveRematch = {
+        offer: pendingRematchRequest,
+        reply: accept ? 'accept' : 'decline',
+      };
+      updateRematch(sending);
       let sent = false;
       try {
         sent = connection.respondToRematch(requestId, accept);
       } finally {
-        if (!sent) active.sending = false;
+        if (!sent && activeRematch.current === sending) updateRematch(active);
       }
       if (sent === false && activeRematch.current === active) {
         toast.error('Rematch reply not sent. Try again if the offer is still open.', {
@@ -1096,7 +1105,7 @@ export function GameProvider({
         });
       }
     },
-    [pendingRematchRequest]
+    [pendingRematchRequest, updateRematch]
   );
 
   const acceptRematch = useCallback(
@@ -1165,6 +1174,7 @@ export function GameProvider({
     },
     decisionPhaseTimeoutWarning,
     pendingRematchRequest,
+    rematchReply: rematch?.reply ?? null,
     requestRematch,
     acceptRematch,
     declineRematch,

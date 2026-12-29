@@ -40,12 +40,19 @@ import { MarkerArt, RingArt, StackArt } from './board/pieces';
 import { BOARD_CHOICES } from './BoardPicker';
 import type { ColorVisionMode } from '../utils/playerTheme';
 
+const replyText = {
+  accept: 'Accepting the rematch…',
+  decline: 'Declining the rematch…',
+};
+
 /**
  * Status of a pending rematch request.
  */
 export interface RematchStatus {
   /** Whether a rematch request is currently pending */
   isPending: boolean;
+  /** Local answer awaiting confirmation from the server. */
+  reply?: 'accept' | 'decline';
   /** ID of the pending rematch request */
   requestId?: string;
   /** Username of the player who requested the rematch */
@@ -364,10 +371,12 @@ function useCountdown(deadline: number): number {
 /** Leave the board visible until the player chooses to review the invitation. */
 export function RematchNotice({
   offer,
+  reply,
   onReview,
   buttonRef,
 }: {
   offer: RematchRequestPayload;
+  reply?: RematchStatus['reply'] | null;
   onReview: () => void;
   buttonRef?: React.RefCallback<HTMLButtonElement>;
 }) {
@@ -407,7 +416,9 @@ export function RematchNotice({
       }
     >
       <span className="break-words">
-        {offer.requesterUsername || 'Your opponent'} invited you to a rematch.
+        {reply && seconds
+          ? replyText[reply]
+          : `${offer.requesterUsername || 'Your opponent'} invited you to a rematch.`}
       </span>
     </StatusBanner>
   );
@@ -479,7 +490,6 @@ function RematchSection({
     return null;
   }
 
-  // The offer stays actionable until the server replies. Keep deliberate retries available.
   function preventHeldEnter(event: React.KeyboardEvent<HTMLButtonElement>) {
     if (event.key === 'Enter' && event.repeat) event.preventDefault();
   }
@@ -516,6 +526,9 @@ function RematchSection({
 
   // An offer from another player
   if (rematchStatus?.isPending && !rematchStatus.isRequester && rematchStatus.requestId) {
+    if (rematchStatus.reply) {
+      return <p role="status">{replyText[rematchStatus.reply]}</p>;
+    }
     const requestId = rematchStatus.requestId;
     return (
       <div className="space-y-2">

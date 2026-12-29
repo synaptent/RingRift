@@ -285,6 +285,123 @@ it('waits for a corrected final board when the ending omits a move on rejoin', (
   expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
 });
 
+function openRematchOffer() {
+  const { gameId, game, socket } = openReturningGame();
+  const sent = jest.fn();
+  socket.on('rematch_respond', sent);
+  const request = {
+    id: 'rematch-123',
+    gameId,
+    requesterId: 'two',
+    requesterUsername: 'Second',
+    expiresAt: new Date(Date.now() + 60000).toISOString(),
+  };
+  act(() => {
+    socket.emit('game_over', {
+      type: 'game_over',
+      data: {
+        gameId,
+        gameResult: { winner: 2, reason: 'timeout' },
+        gameState: {
+          ...game,
+          gameStatus: 'completed',
+          winner: 2,
+          board: serializeBoardState(game.board),
+        },
+      },
+      timestamp: new Date().toISOString(),
+    });
+    socket.emit('rematch_requested', request);
+  });
+  return { socket, sent, request };
+}
+
+it.each(['Accept', 'Decline'])(
+  'shows a pending rematch reply for %s and restores both choices on rejection',
+  async (answer) => {
+    const { socket, sent, request } = openRematchOffer();
+    const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 });
+    const button = (name: string) => within(dialog).getByRole('button', { name });
+    fireEvent.click(button(answer));
+    act(() => {
+      socket.emit('rematch_requested', { ...request });
+      socket.emit('error', {
+        type: 'error',
+        event: 'chat_message',
+        code: 'INTERNAL_ERROR',
+        message: 'Chat unavailable',
+      });
+    });
+    expect(sent.mock.calls).toEqual([[{ requestId: request.id, accept: answer === 'Accept' }]]);
+    expect(within(dialog).queryAllByRole('button', { name: /^(Accept|Decline)$/ })).toHaveLength(0);
+    expect(dialog).toHaveTextContent(
+      answer === 'Accept' ? 'Accepting the rematch…' : 'Declining the rematch…'
+    );
+    act(() => {
+      socket.emit('error', {
+        type: 'error',
+        event: 'rematch_respond',
+        code: 'INTERNAL_ERROR',
+        message: 'Please try again',
+      });
+    });
+    expect(button('Accept')).toBeEnabled();
+    expect(button('Decline')).toBeEnabled();
+    fireEvent.click(button(answer === 'Accept' ? 'Decline' : 'Accept'));
+    expect(sent).toHaveBeenLastCalledWith({ requestId: request.id, accept: answer !== 'Accept' });
+    expect(sent).toHaveBeenCalledTimes(2);
+  }
+);
+
+it('clears a pending rematch reply on replacement and ignores the old result', async () => {
+  const { socket, sent, request } = openRematchOffer();
+  const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Accept' }));
+  act(() => {
+    socket.emit('rematch_requested', { ...request, id: 'new-offer' });
+  });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Decline' }));
+  act(() => {
+    socket.emit('rematch_response', {
+      gameId: request.gameId,
+      requestId: request.id,
+      status: 'declined',
+    });
+  });
+  expect(dialog).toHaveTextContent('Declining the rematch…');
+  expect(sent.mock.calls).toEqual([
+    [{ requestId: request.id, accept: true }],
+    [{ requestId: 'new-offer', accept: false }],
+  ]);
+  act(() => {
+    socket.emit('rematch_response', {
+      gameId: request.gameId,
+      requestId: 'new-offer',
+      status: 'declined',
+    });
+  });
+  expect(dialog).toHaveTextContent(/rematch (was )?declined/i);
+});
+
+it('shows a pending rematch reply on the board and when reopened until expiry', () => {
+  const { sent } = openRematchOffer();
+  const dialog = screen.getByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Accept' }));
+  fireEvent.click(within(dialog).getByText('See the board'));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByText('Accepting the rematch…')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Review rematch' }));
+  const reopened = screen.getByRole('dialog');
+  expect(reopened).toHaveTextContent('Accepting the rematch…');
+  expect(within(reopened).queryAllByRole('button', { name: /^(Accept|Decline)$/ })).toHaveLength(0);
+  act(() => {
+    jest.advanceTimersByTime(60000);
+  });
+  expect(reopened).not.toHaveTextContent('Accepting the rematch…');
+  expect(reopened).toHaveTextContent(/rematch offer (expired|ran out)/i);
+  expect(sent).toHaveBeenCalledTimes(1);
+});
+
 it('keeps a dismissed result closed when the server resends the final board and scores', () => {
   const { gameId, game, socket, join } = openReturningGame();
   const finish = (territory: number) =>

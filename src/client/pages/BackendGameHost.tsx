@@ -123,6 +123,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     choiceUnavailable,
     respondToAIFallback,
     pendingRematchRequest,
+    rematchReply,
     requestRematch,
     acceptRematch,
     declineRematch,
@@ -596,6 +597,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       return {
         isPending: true,
         requestId: pendingRematchRequest.id,
+        ...(rematchReply && { reply: rematchReply }),
         requesterUsername: pendingRematchRequest.requesterUsername,
         isRequester,
         expiresAt: pendingRematchRequest.expiresAt,
@@ -611,7 +613,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     }
 
     return undefined;
-  }, [pendingRematchRequest, rematchLastStatus, user?.id]);
+  }, [pendingRematchRequest, rematchReply, rematchLastStatus, user?.id]);
 
   // ================== Extracted Hook: Board Handlers ==================
   const placementGesture = usePlacementGesture(submitMove);
@@ -1169,6 +1171,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
             <RematchNotice
               key={`offer-${pendingRematchRequest.id}`}
               offer={pendingRematchRequest}
+              reply={rematchReply}
               buttonRef={trackRematch}
               onReview={showVictoryModal}
             />
