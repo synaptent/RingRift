@@ -37,6 +37,7 @@ from app.game_engine import GameEngine
 from app.training.checked_games import VERSION, failing_games, file_problem
 from app.training.replay_filter import REPLAY_FILTER_VERSION
 from app.training.training_exclusions import TrainingExclusion
+from app.training.training_rules import other_rules_games
 from app.utils.numpy_utils import safe_load_npz
 
 from ..ai.nnue import (
@@ -545,8 +546,8 @@ def _training_games(
     """The finished games of a database that the configuration allows for training.
 
     Games from another source than self-play are left out, and so are those that don't pass the
-    replay check. Those that canonical doesn't have as checked are checked here, the first time
-    they are listed.
+    replay check or have other rules (training_rules.py). Those that canonical doesn't have as
+    checked are checked here, the first time they are listed.
     """
     _ensure_training_columns(conn)  # Migrate schema if needed
     optional_cols = _optional_source_columns_sql(conn)
@@ -581,6 +582,8 @@ def _training_games(
             reserved_ids=reserved_ids,
         )
     ]
+    other = other_rules_games(conn, [game[0] for game in games])
+    games = [game for game in games if game[0] not in other]
     if config.allow_unchecked_games:
         return games
     failing = failing_games(conn, [game[0] for game in games])
@@ -901,7 +904,8 @@ class NNUESQLiteDataset(Dataset):
                 # Table might not have proper joins, fallback
                 return None
 
-            eligible_cache: dict[str, bool] = {}
+            listed = {str(row[0]) for row in conn.execute("SELECT DISTINCT game_id FROM game_nnue_features")}
+            eligible_cache: dict[str, bool] = dict.fromkeys(other_rules_games(conn, sorted(listed)), False)
             count = 0
             for row in cursor:
                 try:

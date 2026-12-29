@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.db.game_replay import GameReplayDB
-from app.models import GameState
+from app.models import BoardType, GameState
 from app.rules.core import (
     BOARD_CONFIGS,
     get_territory_victory_threshold,
@@ -61,6 +61,30 @@ class CanonicalConfigReport:
     game_id: str
     is_canonical: bool
     issues: list[CanonicalConfigIssue]
+
+
+def noncanonical_rules_options(rules_options: Any, board_type: BoardType | str) -> list[tuple[str, Any, Any]]:
+    """The rulesOptions that differ from the games that networks are trained on.
+
+    Each with its name, its value and the expected value. An unknown board has no expected number of rings.
+    """
+    if not isinstance(rules_options, dict):
+        return []
+    try:
+        config = BOARD_CONFIGS.get(BoardType(board_type))
+    except ValueError:
+        config = None
+    expected = {
+        "ringsPerPlayer": config.rings_per_player if config else None,
+        "lpsRoundsRequired": 3,
+        "scoring": None,
+        "territoryClaim": None,
+    }
+    return [
+        (name, rules_options[name], value)
+        for name, value in expected.items()
+        if rules_options.get(name) is not None and rules_options[name] != value
+    ]
 
 
 def validate_canonical_config_for_game(
@@ -144,36 +168,15 @@ def validate_canonical_config_for_game(
                 )
             )
 
-    rules_options = state.rules_options
-    if isinstance(rules_options, dict):
-        rings_override = rules_options.get("ringsPerPlayer")
-        if rings_override is not None and rings_override != expected_rings:
-            issues.append(
-                CanonicalConfigIssue(
-                    game_id=game_id,
-                    reason="noncanonical_rules_options.ringsPerPlayer",
-                    observed=rings_override,
-                    expected=expected_rings,
-                )
-            )
-
-        lps_override = rules_options.get("lpsRoundsRequired")
-        if lps_override is not None and lps_override != expected_lps_rounds_required:
-            issues.append(
-                CanonicalConfigIssue(
-                    game_id=game_id,
-                    reason="noncanonical_rules_options.lpsRoundsRequired",
-                    observed=lps_override,
-                    expected=expected_lps_rounds_required,
-                )
-            )
-
-        # Other rules than the games that networks are trained on.
-        issues.extend(
-            CanonicalConfigIssue(game_id=game_id, reason=f"noncanonical_rules_options.{name}", observed=rules_options[name])
-            for name in ("scoring", "territoryClaim")
-            if rules_options.get(name) is not None
+    issues.extend(
+        CanonicalConfigIssue(
+            game_id=game_id,
+            reason=f"noncanonical_rules_options.{name}",
+            observed=observed,
+            expected=expected,
         )
+        for name, observed, expected in noncanonical_rules_options(state.rules_options, board_type)
+    )
 
     return CanonicalConfigReport(game_id=game_id, is_canonical=len(issues) == 0, issues=issues)
 

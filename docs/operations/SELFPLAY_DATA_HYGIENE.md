@@ -30,7 +30,8 @@ Treat a stream as non-canonical if the initial state indicates:
 
 Standard games since 28 December 2026 (`rulesOptions.scoring` is set, see [STANDARD_RULES.md](../rules/STANDARD_RULES.md))
 have other ring numbers on purpose. They are valid games, but not training data for models of the classic rules:
-keep them apart.
+keep them apart. The canonical gate, `scripts/jsonl_to_npz.py` and the NNUE loaders leave them out and count them as
+`other_rules` (`app/training/training_rules.py`).
 
 Otherwise this usually indicates:
 
