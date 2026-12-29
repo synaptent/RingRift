@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
-from app.models import BoardState, BoardType, GameState, Move, MoveType, Position
+from app.models import BoardState, BoardType, GameState, Move, MoveType, Position, require_ai_board
 from app.rules.legacy.move_type_aliases import convert_legacy_move_type
 
 from .constants import (
@@ -615,6 +615,7 @@ def get_action_encoder(board_type: BoardType) -> ActionEncoderSquare | None:
         ActionEncoderSquare instance for square boards, None for hex boards
         (use ActionEncoderHex from hex_encoding.py for hex boards)
     """
+    require_ai_board(board_type)
     if board_type == BoardType.SQUARE8:
         return ActionEncoderSquare8()
     elif board_type == BoardType.SQUARE19:

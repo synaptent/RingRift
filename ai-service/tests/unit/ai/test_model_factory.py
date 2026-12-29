@@ -16,7 +16,7 @@ from app.ai.neural_net.model_factory import (
     get_memory_tier,
     get_model_config_for_board,
 )
-from app.models import BoardType
+from app.models import AI_BOARDS, BoardType
 
 
 class TestGetMemoryTier:
@@ -59,7 +59,7 @@ class TestGetMemoryTier:
 class TestGetModelConfigForBoard:
     """Tests for get_model_config_for_board function."""
 
-    @pytest.mark.parametrize("board_type", list(BoardType))
+    @pytest.mark.parametrize("board_type", AI_BOARDS)
     def test_returns_valid_config_for_all_board_types(self, board_type):
         """Should return valid config for all board types."""
         config = get_model_config_for_board(board_type)

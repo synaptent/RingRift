@@ -39,6 +39,7 @@ interface Standard {
  */
 const STANDARD: Record<BoardType, Standard> = {
   square8: { rings: 24, targets: [48, 24, 24] },
+  square10: { rings: 36, targets: [60, 48, 42] }, // A tested option: isPracticeOnlyBoard
   square19: { rings: 72, targets: [120, 60, 48] },
   hex8: { rings: 24, targets: [60, 36, 30] },
   hexagonal: { rings: 96, targets: [336, 240, 168] },
@@ -91,6 +92,18 @@ export const hasJoinedEdges = (rules: RulesOptions | undefined): boolean =>
 export const hasTrialRules = (rules: RulesOptions | undefined): boolean =>
   Boolean(rules?.territoryRules || rules?.realMoves);
 
-/** Rules for games that stay on this device, against its own computer player. */
-export const staysOnDevice = (rules: RulesOptions | undefined): boolean =>
-  hasJoinedEdges(rules) || hasTrialRules(rules);
+/** Boards for the practice board only: the database, online games and the AI service lack them. */
+export const isPracticeOnlyBoard = (boardType: BoardType | undefined): boolean =>
+  boardType === 'square10';
+
+/** Games whose board or edges a saved game cannot hold. */
+export const isKeptOutOfSaves = (
+  boardType: BoardType | undefined,
+  rules: RulesOptions | undefined
+): boolean => isPracticeOnlyBoard(boardType) || hasJoinedEdges(rules);
+
+/** Games that stay on this device, against its own computer player. */
+export const staysOnDevice = (
+  boardType: BoardType | undefined,
+  rules: RulesOptions | undefined
+): boolean => isKeptOutOfSaves(boardType, rules) || hasTrialRules(rules);

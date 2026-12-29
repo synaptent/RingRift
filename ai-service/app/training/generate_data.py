@@ -35,7 +35,7 @@ from app.ai.neural_net.square_encoding import (
 )
 from app.db import GameReplayDB, get_or_create_db, record_completed_game
 from app.game_engine import GameEngine
-from app.models import AIConfig, BoardType, GameState, GameStatus, Move, MoveType
+from app.models import AIConfig, BoardType, GameState, GameStatus, Move, MoveType, require_ai_board
 from app.models.game_record import RecordSource
 from app.training.env import (
     TrainingEnvConfig,
@@ -2194,7 +2194,7 @@ def generate_dataset_gpu_parallel(
     # Use default weights if not provided
     weights = heuristic_weights or dict(BASE_V1_BALANCED_WEIGHTS)
 
-    # Board size mapping
+    require_ai_board(board_type)
     board_size_map = {
         BoardType.SQUARE8: 8,
         BoardType.SQUARE19: 19,

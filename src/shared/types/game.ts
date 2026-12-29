@@ -1,7 +1,7 @@
 import type { FinalRanking } from '../engine/rankPlayers';
 import type { RulesChoice } from '../engine/standardRules';
 
-export type BoardType = 'square8' | 'square19' | 'hex8' | 'hexagonal';
+export type BoardType = 'square8' | 'square10' | 'square19' | 'hex8' | 'hexagonal';
 /**
  * High-level game phases for the RingRift turn engine.
  *
@@ -1100,6 +1100,16 @@ export const BOARD_CONFIGS = {
     territoryAdjacency: 'von_neumann' as AdjacencyType, // 4-direction territory
     type: 'square' as const,
   },
+  square10: {
+    size: 10, // A tested option, not a default board (docs/rules/STANDARD_RULES.md)
+    totalSpaces: 100,
+    ringsPerPlayer: 36,
+    lineLength: 4, // With any number of players
+    movementAdjacency: 'moore' as AdjacencyType, // 8-direction movement
+    lineAdjacency: 'moore' as AdjacencyType, // 8-direction line formation
+    territoryAdjacency: 'von_neumann' as AdjacencyType, // 4-direction territory
+    type: 'square' as const,
+  },
   square19: {
     size: 19,
     totalSpaces: 361,
@@ -1133,6 +1143,10 @@ export const BOARD_CONFIGS = {
 } as const;
 
 export type BoardConfig = (typeof BOARD_CONFIGS)[keyof typeof BOARD_CONFIGS];
+
+/** Whether the board has square spaces, whatever its size. */
+export const isSquareBoard = (boardType: BoardType): boolean =>
+  BOARD_CONFIGS[boardType]?.type === 'square';
 
 // --- Player choice system types ---
 

@@ -11,7 +11,7 @@
   is not a real move, and a full round without a real move ends the game.
 - **Also decided that day, not yet in the game:** [a land target of its own and a stricter claim](#decided-not-yet-in-the-game-three-and-four-players)
   for three and four players. With two players they change nothing.
-- **A tested option, not yet in the game:** [a 10x10 board](#a-tested-option-the-10x10-board).
+- **A tested option, for the practice board only:** [a 10x10 board](#a-tested-option-the-10x10-board).
 - **"Classic"** is the whole set of earlier rules, with 18 rings on the small boards and without points.
 
 | Board, players                      | Rings | Points that win | State                            |
@@ -239,16 +239,24 @@ then come close to the limit of 20%. The large hexagon has too few games. All th
 
 ## A tested option: the 10x10 board
 
-The project owner agreed on 29 December 2026 to list it. The game does not have this board yet.
+The project owner agreed on 29 December 2026 to offer it as an option, with these numbers. The practice board has it (`square10`), marked as still being tested. It is no default anywhere.
 
 | Players | Rings | Spaces | Points | Endings     | State                                                                       |
 | ------- | ----: | -----: | -----: | ----------- | --------------------------------------------------------------------------- |
 | 2       |    36 |     51 |     60 | 46 / 50 / 4 | 290 games, several kinds of player. To 72: 64 / 27 / 9, to 84: 60 / 12 / 28 |
-| 3       |    36 |     41 |     42 | 38 / 57 / 5 | 264 games, several kinds of player, tested with 40 spaces                   |
-| 4       |    36 |     34 |     36 | 39 / 56 / 5 | 264 games, several kinds of player                                          |
+| 3       |    36 |     41 |     48 |             | To 42: 38 / 57 / 5 in 264 games, several kinds of player, with 40 spaces    |
+| 4       |    36 |     34 |     42 |             | To 36: 39 / 56 / 5 in 264 games, several kinds of player                    |
 
 100 spaces, moves in 8 directions, territory joined in 4. A line needs 4 markers with any number of players. A claim must
-leave you a stack, and the decided rules above apply.
+leave you a stack, and the test games were played with the decided rules above.
+
+**The targets for three and four players belong together with the [land target and claim rule](#decided-not-yet-in-the-game-three-and-four-players)
+and the [lost single ring](#decided-not-yet-in-the-game-a-lost-single-ring).** Those are still switched off here too. Until they are on, a game on this board needs 51 / 34 / 26
+spaces, with three or four players also more than all others together.
+
+**What does not know this board:** online games, matchmaking and saved games (the database would need a new board type), the AI service
+with its levels, every network (they need their own board encoding), the GPU engine and training. Each refuses it with a message. On the practice
+board only the simple computer in the browser plays it, and games are not saved. Text notation works.
 
 ## Joined edges
 

@@ -1,9 +1,11 @@
 import { lineSegmentColors } from '../utils/lineRewardDisplay';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
+  BOARD_CONFIGS,
   BoardType,
   BoardState,
   Position,
+  isSquareBoard,
   positionToString,
   positionsEqual,
 } from '../../shared/types/game';
@@ -504,14 +506,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
   }, [showTerritoryRegionOverlays, board]);
 
   const effectiveBoardType: BoardType = viewModel?.boardType ?? boardType;
-  const boardSize =
-    effectiveBoardType === 'square8'
-      ? 8
-      : effectiveBoardType === 'square19'
-        ? 19
-        : isHexBoardType(effectiveBoardType)
-          ? (viewModel?.size ?? board.size)
-          : 0;
+  const boardSize = isSquareBoard(effectiveBoardType)
+    ? BOARD_CONFIGS[effectiveBoardType].size
+    : isHexBoardType(effectiveBoardType)
+      ? (viewModel?.size ?? board.size)
+      : 0;
   const look = useLook();
   const layout = useMemo(
     () => createBoardLayout(effectiveBoardType, boardSize || 0, showCoordinateLabels),
@@ -1244,13 +1243,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
     .filter(Boolean)
     .join(', ');
   const boardAriaName =
-    effectiveBoardType === 'square8'
-      ? '8x8'
-      : effectiveBoardType === 'square19'
-        ? '19x19'
-        : effectiveBoardType === 'hex8'
-          ? 'Hex 8'
-          : 'Hexagonal';
+    effectiveBoardType === 'hex8'
+      ? 'Hex 8'
+      : effectiveBoardType === 'hexagonal'
+        ? 'Hexagonal'
+        : `${boardSize}x${boardSize}`;
 
   if (!boardSize || boardSize < 1) {
     console.error('[BoardView] The board has no size to draw:', {

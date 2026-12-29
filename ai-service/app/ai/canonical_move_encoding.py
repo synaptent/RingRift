@@ -22,7 +22,7 @@ the December 2025 encoding consolidation effort.
 
 from __future__ import annotations
 
-from app.models import BoardState, BoardType, GameState, Move
+from app.models import BoardState, BoardType, GameState, Move, require_ai_board
 
 from .neural_net.constants import (
     HEX8_BOARD_SIZE,
@@ -138,6 +138,7 @@ def get_encoder_for_board(board_type: BoardType):
     Returns:
         The action encoder instance for the board type
     """
+    require_ai_board(board_type)
     return _ENCODERS.get(board_type)
 
 

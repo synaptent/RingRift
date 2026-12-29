@@ -44,7 +44,7 @@ import {
   type OptionalStep,
 } from '../components/game/turnGuide';
 import { type GameStateAnnouncementOptions } from '../components/ScreenReaderAnnouncer';
-import { GameResult, Position, positionToString } from '../../shared/types/game';
+import { GameResult, isSquareBoard, Position, positionToString } from '../../shared/types/game';
 import {
   toBoardViewModel,
   toEventLogViewModel,
@@ -884,7 +884,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
 
   const { board, boardType } = gameState;
   const boardName = BOARD_CHOICES.find(({ value }) => value === boardType)?.name ?? boardType;
-  const isSquare = boardType === 'square8' || boardType === 'square19';
+  const isSquare = isSquareBoard(boardType);
 
   if (gameState.gameStatus === 'waiting') {
     return (

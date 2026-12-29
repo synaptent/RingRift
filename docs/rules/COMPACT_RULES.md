@@ -14,13 +14,14 @@
 
 ### 1.1 Supported board types
 
-`BoardType ∈ { square8, square19, hex8, hexagonal }`
+`BoardType ∈ { square8, square19, hex8, hexagonal }`, and `square10` as a tested option on the practice board ([STANDARD_RULES.md](STANDARD_RULES.md#a-tested-option-the-10x10-board))
 
 For each board type, define a static configuration:
 
 | BoardType | size | totalSpaces | ringsPerPlayer | lineLength       | movementAdjacency | lineAdjacency | territoryAdjacency  | boardGeometry   |
 | --------- | ---- | ----------- | -------------- | ---------------- | ----------------- | ------------- | ------------------- | --------------- |
 | square8   | 8    | 64          | 18             | 4 (2p), 3 (3–4p) | Moore (8-dir)     | Moore         | Von Neumann (4-dir) | orthogonal grid |
+| square10  | 10   | 100         | 36             | 4                | Moore             | Moore         | Von Neumann         | orthogonal grid |
 | square19  | 19   | 361         | 72             | 4                | Moore             | Moore         | Von Neumann         | orthogonal grid |
 | hex8      | 9    | 61          | 18             | 4 (2p), 3 (3–4p) | Hex (6-dir)       | Hex           | Hex                 | hex coordinates |
 | hexagonal | 25   | 469         | 96             | 4                | Hex (6-dir)       | Hex           | Hex                 | hex coordinates |
@@ -42,14 +43,14 @@ You must implement three adjacency notions, driven by config:
 
 - **Movement & capture directions**
   - `movementAdjacency`:
-    - Moore for square8/square19: 8 directions (orthogonal + diagonal).
+    - Moore for square8/square10/square19: 8 directions (orthogonal + diagonal).
     - Hex for hex8/hexagonal: 6 cube directions.
 
 - **Line adjacency**
   - Same as movement adjacency for each board type.
 
 - **Territory adjacency**
-  - square8/square19: Von Neumann (4 orthogonals).
+  - square8/square10/square19: Von Neumann (4 orthogonals).
   - hex8/hexagonal: same 6 hex directions as movement.
 
 You must also support **straight-line rays** along these directions for movement, capture, and line-detection.

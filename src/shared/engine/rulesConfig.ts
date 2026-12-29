@@ -9,7 +9,7 @@ import { BOARD_CONFIGS, BoardType, RulesOptions } from '../types/game';
  * - square8 3-4 player: line length = 3
  * - hex8 2-player: line length = 4
  * - hex8 3-4 player: line length = 3
- * - square19 and hexagonal: line length = 4 (all player counts)
+ * - square10, square19 and hexagonal: line length = 4 (all player counts)
  * - rulesOptions is reserved for future per-game overrides (for example,
  *   per-ruleset lineLength tweaks) and is currently unused.
  */
@@ -30,7 +30,7 @@ export function getEffectiveLineLengthThreshold(
   }
 
   // For all other configurations, use the base line_length from BOARD_CONFIGS:
-  // - square19: 4
+  // - square10 and square19: 4
   // - hexagonal: 4
   return config.lineLength;
 }

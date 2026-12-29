@@ -585,7 +585,7 @@ export const SandboxGameHost: React.FC = () => {
       }
     ) =>
       launch.run(async (signal) => {
-        if (staysOnDevice(rules)) return 'local_heuristic' as const;
+        if (staysOnDevice(board, rules)) return 'local_heuristic' as const;
         const levels = scenarioSeats(count, playback, keepSeats).flatMap((kind, i) =>
           kind === 'ai' ? [config.aiDifficulties[i] ?? 4] : []
         );
@@ -1319,7 +1319,7 @@ export const SandboxGameHost: React.FC = () => {
     reviewWinner !== undefined &&
     humanSeats?.some((player) => player.playerNumber === reviewWinner) &&
     sandboxGameState.players.some((player) => player.type === 'ai') &&
-    !staysOnDevice(sandboxGameState.rulesOptions) &&
+    !staysOnDevice(sandboxGameState.boardType, sandboxGameState.rulesOptions) &&
     sandboxGameState.moveHistory.length > 0;
 
   // Follow the retained board's request without letting a late completion
@@ -2170,7 +2170,7 @@ export const SandboxGameHost: React.FC = () => {
     boardType: boardTypeValue,
     rulesOptions,
     scoreEnding: finalScoring,
-    squareRankFromBottom: boardTypeValue === 'square8' || boardTypeValue === 'square19',
+    squareRankFromBottom: true, // Only square boards read this
   });
 
   // The optional step the player at the board may turn down right now. Never
