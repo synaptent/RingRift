@@ -34,10 +34,10 @@ from torch.utils.data import Dataset, IterableDataset, Sampler
 
 from app.db.replay_serialization import UnreadableMovesError, read_all_moves
 from app.game_engine import GameEngine
-from app.training.checked_games import VERSION, failing_games, file_problem
+from app.training.checked_games import VERSION, file_problem
 from app.training.replay_filter import REPLAY_FILTER_VERSION
 from app.training.training_exclusions import TrainingExclusion
-from app.training.training_rules import other_rules_games
+from app.training.training_rules import games_to_leave_out, other_rules_games
 from app.utils.numpy_utils import safe_load_npz
 
 from ..ai.nnue import (
@@ -582,11 +582,7 @@ def _training_games(
             reserved_ids=reserved_ids,
         )
     ]
-    other = other_rules_games(conn, [game[0] for game in games])
-    games = [game for game in games if game[0] not in other]
-    if config.allow_unchecked_games:
-        return games
-    failing = failing_games(conn, [game[0] for game in games])
+    failing = games_to_leave_out(conn, [game[0] for game in games], config.allow_unchecked_games)
     return [game for game in games if game[0] not in failing]
 
 

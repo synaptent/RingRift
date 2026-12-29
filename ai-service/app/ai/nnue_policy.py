@@ -1433,12 +1433,9 @@ def _process_game_batch(
     columns = {row['name'] for row in cursor.fetchall()}
     moves_col = 'total_moves' if 'total_moves' in columns else 'move_count'
 
-    from ..training.checked_games import failing_games
-    from ..training.training_rules import other_rules_games
+    from ..training.training_rules import games_to_leave_out
 
-    failing = other_rules_games(conn, game_ids)
-    if not config_dict['allow_unchecked_games']:
-        failing |= failing_games(conn, [game_id for game_id in game_ids if game_id not in failing])
+    failing = games_to_leave_out(conn, game_ids, config_dict['allow_unchecked_games'])
     unreadable_games.update(failing)
 
     for game_id in game_ids:
@@ -2432,8 +2429,8 @@ class NNUEPolicyDataset(Dataset):
         from ..game_engine import GameEngine
         from ..models import GameState
         from ..rules.default_engine import DefaultRulesEngine
-        from ..training.checked_games import game_problem, marked_games
-        from ..training.training_rules import other_rules_games
+        from ..training.checked_games import marked_games
+        from ..training.training_rules import training_problem
 
         def _advance_to_phase(state: GameState, target_phase_str: str, max_steps: int = 50) -> GameState:
             """Advance state through bookkeeping phases until target phase is reached.
@@ -2497,8 +2494,6 @@ class NNUEPolicyDataset(Dataset):
 
         engine = DefaultRulesEngine()
         marked = marked_games(conn)
-        other_rules = other_rules_games(conn, [game['game_id'] for game in games])
-        self.unreadable_games.update(other_rules)
 
         # Progress tracking
         import time as _time
@@ -2512,11 +2507,7 @@ class NNUEPolicyDataset(Dataset):
                 eta = (total_games - game_idx) / rate if rate > 0 else 0
                 logger.info(f"  Extraction progress: {game_idx}/{total_games} games ({rate:.1f}/s, ETA: {eta:.0f}s, {len(samples)} samples)")
             game_id = game_row['game_id']
-            if game_id in other_rules:
-                continue
-            if not self.config.allow_unchecked_games and game_id not in marked and (
-                problem := game_problem(conn, game_id)
-            ):
+            if problem := training_problem(conn, game_id, marked, self.config.allow_unchecked_games):
                 self.unreadable_games[game_id] = problem
                 continue
             winner = game_row['winner']
