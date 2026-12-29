@@ -16,7 +16,7 @@ RULES_HELP = "Rules of the games; new games have had 'standard' since 28 Decembe
 _STANDARD: dict[BoardType, tuple[int, tuple[int, int, int]]] = {
     BoardType.SQUARE8: (24, (48, 24, 24)),
     BoardType.SQUARE19: (72, (120, 60, 48)),
-    BoardType.HEX8: (24, (56, 36, 30)),
+    BoardType.HEX8: (24, (60, 36, 30)),
     BoardType.HEXAGONAL: (96, (336, 240, 168)),
 }
 
