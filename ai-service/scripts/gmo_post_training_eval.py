@@ -11,7 +11,6 @@ Usage:
 """
 
 import argparse
-import json
 import logging
 import sys
 from datetime import datetime
@@ -30,60 +29,19 @@ logger = logging.getLogger(__name__)
 
 def run_evaluation(checkpoint_path: str, output_path: str, device: str = "cuda"):
     """Run comprehensive GMO evaluation."""
-    # Import from scripts directory with proper path
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        "evaluate_nn_models",
-        Path(__file__).parent / "evaluate_nn_models.py"
-    )
-    evaluate_nn_models = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(evaluate_nn_models)
-
-    evaluate_model = evaluate_nn_models.evaluate_model
-    print_summary = evaluate_nn_models.print_summary
-    save_results = evaluate_nn_models.save_results
+    from scripts.evaluate_nn_models import evaluate_model, print_summary, save_results
 
     results = []
-
-    # Phase 1: GMO standalone vs baselines
-    logger.info("=" * 60)
-    logger.info("Phase 1: GMO Standalone Evaluation")
-    logger.info("=" * 60)
-
-    baselines = ["random", "heuristic", "mcts_d5"]
-    for baseline in baselines:
-        logger.info(f"Evaluating GMO vs {baseline}...")
-        result = evaluate_model(
-            model_type="gmo",
-            model_checkpoint=checkpoint_path,
-            opponent_type=baseline,
-            num_games=40,
-            device=device,
-        )
-        results.append(result)
-
-    # Phase 2: GMO-Gumbel vs baselines
-    logger.info("=" * 60)
-    logger.info("Phase 2: GMO-Gumbel Hybrid Evaluation")
-    logger.info("=" * 60)
-
-    for baseline in baselines:
-        logger.info(f"Evaluating GMO-Gumbel vs {baseline}...")
-        result = evaluate_model(
-            model_type="gmo_gumbel",
-            model_checkpoint=checkpoint_path,
-            opponent_type=baseline,
-            num_games=40,
-            device=device,
-        )
-        results.append(result)
-
-    # Phase 3: Head-to-head GMO vs GMO-Gumbel
-    logger.info("=" * 60)
-    logger.info("Phase 3: GMO vs GMO-Gumbel Head-to-Head")
-    logger.info("=" * 60)
-
-    # This requires a custom matchup - we'll skip for now and recommend manual testing
+    for model_type in ("gmo", "gmo_gumbel"):
+        for baseline in ("random", "heuristic", "mcts_d5"):
+            result = evaluate_model(
+                model_type=model_type,
+                model_checkpoint=checkpoint_path,
+                opponent_type=baseline,
+                num_games=40,
+                device=device,
+            )
+            results.append(result)
 
     # Print and save results
     print_summary(results)

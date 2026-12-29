@@ -68,8 +68,6 @@ scripts/bootstrap_multiplayer_elo.py app.training.game_gauntlet:GauntletConfig
 scripts/bootstrap_v5_heavy.py app.rules.board_config
 scripts/distributed_tournament.py scripts.run_massive_tournament:run_local_tournament
 scripts/dynamic_data_distribution.py app.coordination.event_router:emit
-scripts/evaluate_nn_models.py app.ai.ebmo_ai:create_ebmo_ai
-scripts/evaluate_nn_models.py app.ai.ig_gmo:create_ig_gmo
 scripts/model_promotion_manager.py app.coordination.event_router:emit_error
 scripts/p2p/gossip_protocol.py app.coordination.data_events
 scripts/p2p/gossip_protocol.py app.coordination.sync_planner
