@@ -38,6 +38,7 @@ import {
   enumerateAllCaptureMoves as enumerateAllCaptureMovesAggregate,
   // LPS helpers
   createLpsTrackingState,
+  lpsProgress,
   type LpsTrackingState,
   LPS_DEFAULT_REQUIRED_ROUNDS,
   // Type guards for move narrowing
@@ -187,15 +188,14 @@ export class GameEngine {
 
   /**
    * Returns a lightweight summary of LPS tracking state for client display.
-   * Per RR-CANON-R172, LPS victory requires 3 consecutive rounds where only
-   * one player has real actions available.
+   * It takes 3 consecutive rounds (RR-CANON-R172, R174).
    */
   public getLpsTrackingSummary(): GameState['lpsTracking'] {
-    return {
-      roundIndex: this._lpsState.roundIndex,
-      consecutiveExclusiveRounds: this._lpsState.consecutiveExclusiveRounds,
-      consecutiveExclusivePlayer: this._lpsState.consecutiveExclusivePlayer,
-    };
+    const { roundIndex, consecutiveExclusiveRounds, consecutiveExclusivePlayer } = lpsProgress(
+      this._lpsState,
+      this.gameState.realMoves
+    );
+    return { roundIndex, consecutiveExclusiveRounds, consecutiveExclusivePlayer };
   }
 
   /**

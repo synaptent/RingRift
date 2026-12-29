@@ -137,7 +137,40 @@ describe('practice games with the standard rules', () => {
     expect(screen.queryByText('Board edges')).toBeNull();
   });
 
-  it('offer the new land rules only in a local copy that asks for them', () => {
+  it('have a land target and count real moves with three or four players, also online', () => {
+    const picker = (players: number, boardType: GameState['boardType'], value?: RulesChoice) => (
+      <RulesPicker
+        boardType={boardType}
+        numPlayers={players}
+        value={value}
+        online
+        onChange={jest.fn()}
+      />
+    );
+    const { rerender } = render(picker(3, 'square8'));
+    const says = (text: string | RegExp) => expect(screen.getByText(text)).toBeInTheDocument();
+    says(/30 points win/);
+    says('26 spaces win, whatever the others hold.');
+    says('You may claim an area only if at most one player has stacks in it.');
+    says(/A full round without a real move ends/);
+    rerender(picker(4, 'square8'));
+    says(/27 points win/);
+    rerender(picker(4, 'hex8'));
+    says('Each player has 18 rings.');
+    says(/36 points win/);
+    says('21 spaces win, whatever the others hold.');
+    expect(rulesName('hex8', 4)).toBeNull();
+    for (const [players, value] of [
+      [2, undefined],
+      [3, { classic: true }],
+    ] as const) {
+      rerender(picker(players, 'square8', value));
+      expect(screen.queryByText(/whatever the others hold/)).toBeNull();
+      expect(screen.queryByText(/real move/)).toBeNull();
+    }
+  });
+
+  it('offer real moves for two players only in a local copy that asks for it', () => {
     const onChange = jest.fn();
     const picker = (players: number, value?: RulesChoice, online = false) => (
       <RulesPicker
@@ -148,30 +181,17 @@ describe('practice games with the standard rules', () => {
         online={online}
       />
     );
-    const box = () => screen.queryByLabelText('Land target and stricter claims');
-    const { rerender } = render(picker(3));
+    const box = () => screen.queryByLabelText('A lost single ring is no real move');
+    const { rerender } = render(picker(2));
     expect(box()).toBeNull();
     getClientEnv().VITE_TRIAL_RULES = '1';
     try {
-      rerender(picker(2));
-      expect(box()).toBeNull();
-      rerender(picker(3, undefined, true));
-      expect(box()).toBeNull();
-      rerender(picker(3, { classic: true }));
-      expect(box()).toBeNull();
       rerender(picker(3));
-      expect(box()).not.toBeChecked();
-      fireEvent.click(box()!);
-      expect(onChange).toHaveBeenLastCalledWith({ landTarget: true });
-      rerender(picker(3, { landTarget: true }));
-      expect(screen.getByText(/30 points win/)).toBeInTheDocument();
-      expect(screen.getByText('26 spaces win, whatever the others hold.')).toBeInTheDocument();
-      expect(rulesName('square8', 3, { landTarget: true })).toBe('new land rules');
-      expect(rulesName('square8', 2, { landTarget: true })).toBeNull();
-      rerender(picker(4, { landTarget: true }));
-      expect(screen.getByText(/27 points win/)).toBeInTheDocument();
-      fireEvent.click(box()!);
-      expect(onChange).toHaveBeenLastCalledWith({ landTarget: undefined });
+      expect(box()).toBeNull();
+      rerender(picker(2, undefined, true));
+      expect(box()).toBeNull();
+      rerender(picker(2, { classic: true }));
+      expect(box()).toBeNull();
       rerender(picker(2));
       fireEvent.click(screen.getByLabelText('A lost single ring is no real move'));
       expect(onChange).toHaveBeenLastCalledWith({ realMoves: true });
@@ -214,8 +234,8 @@ describe('joined edges stay on the practice board', () => {
     expect(localOnly(rulesForNewGame('square8', 2))).toBe(false);
     expect(localOnly(rulesForNewGame('square8', 2, { edges: 'corners' }))).toBe(true);
     expect(localOnly({ boardEdges: 'joined' })).toBe(true);
-    expect(localOnly({ territoryRules: 'land-target' })).toBe(true);
     expect(localOnly({ realMoves: 'played' })).toBe(true);
+    expect(localOnly({ territoryRules: 'land-target', realMoves: 'played' })).toBe(false);
     expect(localOnly(undefined)).toBe(false);
   });
 

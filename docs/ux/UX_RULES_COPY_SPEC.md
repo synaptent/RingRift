@@ -60,10 +60,10 @@ Semantics must always match:
 
 - _Real moves_ are placements, movements, and captures.
 - Forced elimination, recovery and automatic line/territory processing are **not** real moves for LPS.
-- Last‑Player‑Standing is determined only by availability of real moves across three consecutive full rounds.
-- **Decided on 29 December 2026, not yet in the game (RR-CANON-R174):** a single ring placed and lost on a marker is not a real move, and it counts toward ending the game only if the player had no real move. Do not show this in the game before the engines apply it. The copy to use then is in 3.3.
+- With two players, and in classic games, Last‑Player‑Standing is determined only by availability of real moves across three consecutive full rounds.
+- **With three or four players (RR-CANON-R174)** it counts the real moves that are played. A single ring placed and lost on a marker is not a real move, and it counts toward ending the game only if the player had no real move. The copy is in 3.3.
 
-- **Decided on 29 December 2026, not yet in the game (RR-CANON-R064 and R147):** with three and four players more than 2/5 or 1/3 of the board wins by territory, and a region can be claimed only if at most one player has stacks in it. Do not show this in the game before the engines apply it.
+- **With three or four players (RR-CANON-R064 and R147)** more than 2/5 or 1/3 of the board wins by territory, and a region can be claimed only if at most one player has stacks in it. Classic games keep both conditions above.
 
 **Elimination cost distinctions (RR-CANON-R022)**
 
@@ -122,18 +122,18 @@ Short description (used in [`TeachingOverlay.TEACHING_CONTENT.victory_eliminatio
 
 **HUD one‑liner**
 
-- `"Win by dominating territory – control more than your fair share AND more than all opponents combined."`
+- `"Win by owning enough of the board: more than 1/2 with two players, 2/5 with three, 1/3 with four."`
 
 **Tooltip (multi‑line)**
 
 - Line 1: `"Territory spaces are collapsed cells you permanently own."`
-- Line 2: `"Territory victory requires two conditions: (1) control at least floor(spaces ÷ players) + 1 spaces, AND (2) control more territory than all opponents combined."`
+- Line 2: `"You win with more than 2 / (players + 2) of the board, whatever the others hold. A classic game also needs more than all opponents combined."`
 - Line 3: `"Claiming a region requires eliminating the entire cap of a stack you control outside that region (mandatory self‑elimination cost)."`
 
 **TeachingOverlay victory topic – territory**
 Description (used in [`TeachingOverlay.TEACHING_CONTENT.victory_territory`](../../src/client/components/TeachingOverlay.tsx)):
 
-- `"Own enough of the board and you win. You need the target number of spaces, and more than all your rivals put together."`
+- `"Own enough of the board and you win. The number of spaces you need depends on the board and the number of players."`
 
 ### 3.3 Last Player Standing (LPS)
 
@@ -151,7 +151,7 @@ Description (used in [`TeachingOverlay.TEACHING_CONTENT.victory_territory`](../.
 - Line 2: `"Last Player Standing requires three consecutive full rounds in which you can take a real action and no other player can."`
 - Line 3: `"If any other player regains a real move before all three rounds complete, the LPS condition resets and victory is not declared."`
 
-**Copy for RR-CANON-R174 (use only once the engines apply the rule)**
+**Copy for RR-CANON-R174 (three or four players)**
 
 - LPS one‑liner: `"Win when you make a real move on three turns in a row and nobody else makes one."`
 - Lost single ring: `"Placing one ring and losing it on a marker is not a real move, unless the turn also forms a line or claims a region."`
@@ -160,7 +160,7 @@ Description (used in [`TeachingOverlay.TEACHING_CONTENT.victory_territory`](../.
 **TeachingOverlay victory topic – stalemate / LPS**
 Description (used in [`TeachingOverlay.TEACHING_CONTENT.victory_stalemate`](../../src/client/components/TeachingOverlay.tsx)):
 
-- `"If you are the only player who can place, move or jump for three full rounds in a row, you win."`
+- `"If you are the only player who can place, move or jump for three full rounds in a row, you win. With three or four players it goes by who really does."`
 
 ## 4. Movement semantics
 

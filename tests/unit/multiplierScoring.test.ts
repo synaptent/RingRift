@@ -354,18 +354,18 @@ describe('the rules of a new game', () => {
     expect(Object.fromEntries(boards.map((board, i) => [board, table[i]]))).toEqual({
       square8: [
         [24, 48],
-        [24, 24],
-        [24, 24],
+        [24, 30],
+        [24, 27],
       ],
       square19: [
         [72, 120],
-        [72, 60],
-        [72, 48],
+        [72, 120],
+        [72, 96],
       ],
       hex8: [
         [24, 60],
-        [24, 36],
-        [24, 30],
+        [18, 36],
+        [18, 36],
       ],
       hexagonal: [
         [96, 336],
@@ -383,7 +383,9 @@ describe('the rules of a new game', () => {
     expect(rulesForNewGame('square8', 4)).toMatchObject({
       departureProtocol: 'play-on-v1',
       ringsPerPlayer: 24,
-      pointsTarget: 24,
+      pointsTarget: 27,
+      territoryRules: 'land-target',
+      realMoves: 'played',
     });
   });
 

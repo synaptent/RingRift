@@ -15,38 +15,26 @@ export interface RulesChoice {
   /** What a claim may cost: `keep-a-stack` is the standard, `last-stack` is "sudden death". */
   claim?: 'keep-a-stack' | 'last-stack' | undefined;
   /**
-   * Three or four players: the land target and claim rule decided on 29 December 2026
-   * (RR-CANON-R064, R147), with their own points targets. Not offered to players yet.
-   */
-  landTarget?: boolean | undefined;
-  /**
-   * Rounds counted by the real moves players made, where placing one ring and losing it on a marker
-   * is none (RR-CANON-R174). Not offered to players yet.
+   * Two players: rounds counted by the real moves players made, where placing one ring and losing it
+   * on a marker is none (RR-CANON-R174). Not offered to players yet. Three and four players have it.
    */
   realMoves?: boolean | undefined;
 }
 
-interface Standard {
-  /** Rings at the start, for each player. */
-  rings: number;
-  /** Points that win with two, three and four players. */
-  targets: readonly [two: number, three: number, four: number];
-}
+/** The rings each player starts with, and the points that win. */
+type Numbers = readonly [rings: number, points: number];
 
 /**
- * Three or four players win by territory with fewer spaces, so their target must fall, not grow. All
- * targets were tested with several kinds of computer player (28 December 2026): STANDARD_RULES.md.
+ * Three or four players win by territory with fewer spaces, so they do not need more points than two.
+ * No simple formula gives these numbers. They come from test games with several kinds of
+ * computer player, for three and four players together with the rules of 29 December 2026
+ * (RR-CANON-R064, R147, R174). Hexagonal has no fitting numbers for them yet: STANDARD_RULES.md.
  */
-const STANDARD: Record<BoardType, Standard> = {
-  square8: { rings: 24, targets: [48, 24, 24] },
-  square19: { rings: 72, targets: [120, 60, 48] },
-  hex8: { rings: 24, targets: [60, 36, 30] },
-  hexagonal: { rings: 96, targets: [336, 240, 168] },
-};
-
-/** Points for three and four players with the land target. Boards without tested ones keep theirs. */
-const LAND_TARGETS: Partial<Record<BoardType, readonly [three: number, four: number]>> = {
-  square8: [30, 27],
+const STANDARD: Record<BoardType, Record<2 | 3 | 4, Numbers>> = {
+  square8: { 2: [24, 48], 3: [24, 30], 4: [24, 27] },
+  square19: { 2: [72, 120], 3: [72, 120], 4: [72, 96] },
+  hex8: { 2: [24, 60], 3: [18, 36], 4: [18, 36] },
+  hexagonal: { 2: [96, 336], 3: [96, 240], 4: [96, 168] },
 };
 
 const JOINED_TARGET = { sides: 36, corners: 60 } as const;
@@ -59,25 +47,22 @@ export const canJoinEdges = (boardType: BoardType, numPlayers: number): boolean 
 export function rulesForNewGame(
   boardType: BoardType,
   numPlayers: number,
-  { classic, edges, claim, landTarget, realMoves }: RulesChoice = {}
+  { classic, edges, claim, realMoves }: RulesChoice = {}
 ): RulesOptions {
   const base: RulesOptions =
     numPlayers === 2 ? { swapRuleEnabled: false } : { ...departureRulesForNewGame(numPlayers) };
   if (classic) return base;
-  const { rings, targets } = STANDARD[boardType];
-  const land = landTarget && numPlayers > 2;
-  const [two] = targets;
-  const [three, four] = (land && LAND_TARGETS[boardType]) || targets.slice(1);
-  const target = numPlayers === 2 ? two : numPlayers === 3 ? three : four;
+  const several = numPlayers > 2;
+  const [rings, points] = STANDARD[boardType][several ? (numPlayers === 3 ? 3 : 4) : 2];
   const joined = edges && canJoinEdges(boardType, numPlayers) ? edges : undefined;
   return {
     ...base,
     ringsPerPlayer: rings,
     scoring: 'multiplier',
-    pointsTarget: joined ? JOINED_TARGET[joined] : target,
+    pointsTarget: joined ? JOINED_TARGET[joined] : points,
     ...(claim !== 'last-stack' && { territoryClaim: 'keep-a-stack' }),
-    ...(land && { territoryRules: 'land-target' }),
-    ...(realMoves && { realMoves: 'played' }),
+    ...(several && { territoryRules: 'land-target' }),
+    ...((several || realMoves) && { realMoves: 'played' }),
     ...(joined && { boardEdges: 'joined' }),
     ...(joined === 'corners' && { territoryJoins: 'corners' }),
   };
@@ -87,9 +72,12 @@ export function rulesForNewGame(
 export const hasJoinedEdges = (rules: RulesOptions | undefined): boolean =>
   Boolean(rules?.boardEdges || rules?.territoryJoins);
 
-/** Rules that are decided but not yet in use (`landTarget`, `realMoves`). Only the practice board offers them. */
+/**
+ * Rules that are not in use yet, which only the practice board offers: `realMoves` for two players.
+ * Games of three or four have it together with the land target.
+ */
 export const hasTrialRules = (rules: RulesOptions | undefined): boolean =>
-  Boolean(rules?.territoryRules || rules?.realMoves);
+  Boolean(rules?.realMoves && !rules.territoryRules);
 
 /** Rules for games that stay on this device, against its own computer player. */
 export const staysOnDevice = (rules: RulesOptions | undefined): boolean =>

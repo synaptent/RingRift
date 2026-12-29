@@ -734,6 +734,7 @@ export type {
 
 export {
   createLpsTrackingState,
+  lpsProgress,
   resetLpsTrackingState,
   updateLpsTracking,
   finalizeCompletedLpsRound,

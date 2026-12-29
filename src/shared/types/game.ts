@@ -266,13 +266,13 @@ export interface RulesOptions {
    */
   territoryClaim?: 'keep-a-stack';
   /**
-   * 'land-target' (RR-CANON-R064 and R147, off by default): more than 2 / (players + 2) of the
-   * board wins alone, and only a region with at most one player's stacks can be claimed.
+   * 'land-target' (RR-CANON-R064 and R147, new games of three and four): more than
+   * 2 / (players + 2) of the board wins alone, and only a region with at most one player's stacks can be claimed.
    */
   territoryRules?: 'land-target';
   /**
-   * 'played' (RR-CANON-R174, off by default): rounds are counted by the real moves players made,
-   * and placing one ring and losing it on a marker is none. See engine/realMoves.ts.
+   * 'played' (RR-CANON-R174, new games of three and four): rounds are counted by the real moves
+   * players made, and placing one ring and losing it on a marker is none. See engine/realMoves.ts.
    */
   realMoves?: 'played';
   /** 'joined': left joins right and top joins bottom. Square8 only; also off by default. */

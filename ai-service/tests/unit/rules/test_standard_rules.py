@@ -19,30 +19,28 @@ BOARDS = [(board, players) for board in BoardType for players in (2, 3, 4)]
 
 
 def test_rings_and_targets_are_those_of_typescript():
-    rows = re.findall(r"(\w+): \{ rings: (\d+), targets: \[(\d+), (\d+), (\d+)\] \}", TYPESCRIPT.read_text())
-    assert {BoardType(board): (int(rings), tuple(map(int, targets))) for board, rings, *targets in rows} == _STANDARD
+    rows = re.findall(
+        r"(\w+): \{ 2: \[(\d+), (\d+)\], 3: \[(\d+), (\d+)\], 4: \[(\d+), (\d+)\] \}", TYPESCRIPT.read_text()
+    )
+    numbers = {BoardType(board): tuple(map(int, row)) for board, *row in rows}
+    assert {board: (row[:2], row[2:4], row[4:]) for board, row in numbers.items()} == _STANDARD
 
 
 def test_the_rules_are_written_as_typescript_writes_them():
     two = {"swapRuleEnabled": False}
     more = {"departureProtocol": "play-on-v1"}
     points = {"ringsPerPlayer": 24, "scoring": "multiplier"}
+    since = {"territoryRules": "land-target", "realMoves": "played"}
     keep = {"territoryClaim": "keep-a-stack"}
     board = BoardType.SQUARE8
     assert rules_for_new_game(board, 2) == {**two, **points, **keep, "pointsTarget": 48}
     assert rules_for_new_game(board, 2, "sudden-death") == {**two, **points, "pointsTarget": 48}
-    assert rules_for_new_game(board, 4) == {**more, **points, **keep, "pointsTarget": 24}
+    assert rules_for_new_game(board, 4) == {**more, **points, **keep, **since, "pointsTarget": 27}
+    assert rules_for_new_game(BoardType.HEX8, 3, "sudden-death") == {
+        **more, **points, **since, "ringsPerPlayer": 18, "pointsTarget": 36
+    }
     assert rules_for_new_game(board, 2, "classic") == two
-    land = {"territoryRules": "land-target"}
-    assert rules_for_new_game(board, 2, land_target=True) == rules_for_new_game(board, 2)
-    for players, target in ((3, 30), (4, 27)):
-        assert rules_for_new_game(board, players, land_target=True) == {
-            **more, **points, **keep, **land, "pointsTarget": target
-        }
-        assert rules_for_new_game(BoardType.HEX8, players, land_target=True) == {
-            **rules_for_new_game(BoardType.HEX8, players), **land
-        }
-        assert rules_for_new_game(board, players, "classic", land_target=True) == more
+    assert rules_for_new_game(board, 3, "classic") == more
     for players in (2, 3, 4):
         assert rules_for_new_game(board, players, real_moves=True) == {
             **rules_for_new_game(board, players), "realMoves": "played"

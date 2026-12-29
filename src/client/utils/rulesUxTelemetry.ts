@@ -412,7 +412,7 @@ export const ONBOARDING_COPY: OnboardingCopy = {
       id: 'onboarding.victory.elimination',
       title: 'Points',
       // UX_RULES_COPY_SPEC.md §3.1 – TeachingOverlay victory topic – elimination
-      body: 'Win by reaching the points target. A turn scores the rings you eliminated in it times the stacks you control when it ends. With three or four players the target is lower. Eliminated rings are permanently removed; captured rings you carry in stacks do not count.',
+      body: 'Win by reaching the points target. A turn scores the rings you eliminated in it times the stacks you control when it ends. With three or four players the target can be lower. Eliminated rings are permanently removed; captured rings you carry in stacks do not count.',
     },
     {
       id: 'onboarding.victory.territory',
@@ -483,11 +483,11 @@ export const TEACHING_TOPICS_COPY: Record<string, TeachingTopicCopy> = {
   victory_territory: {
     topicId: 'victory_territory',
     heading: 'Winning by territory',
-    body: 'Own enough of the board and you win. You need the target number of spaces, and more than all your rivals put together.',
+    body: 'Own enough of the board and you win. The number of spaces you need depends on the board and the number of players.',
   },
   victory_stalemate: {
     topicId: 'victory_stalemate',
     heading: 'Winning as the last one moving',
-    body: 'If you are the only player who can place, move or jump for three full rounds in a row, you win.',
+    body: 'If you are the only player who can place, move or jump for three full rounds in a row, you win. With three or four players it goes by who really does.',
   },
 };

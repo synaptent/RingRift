@@ -27,8 +27,7 @@ export function rulesName(
     id === 'classic' ? 'classic rules' : null,
     id === 'sudden-death' ? 'sudden death' : null,
     id !== 'classic' && choice.edges && canJoinEdges(boardType, numPlayers) ? 'joined edges' : null,
-    rulesForNewGame(boardType, numPlayers, choice).territoryRules ? 'new land rules' : null,
-    id !== 'classic' && choice.realMoves ? 'real moves only' : null,
+    id !== 'classic' && numPlayers === 2 && choice.realMoves ? 'real moves only' : null,
   ].filter(Boolean);
   return names.length ? names.join(', ') : null;
 }
@@ -87,10 +86,6 @@ export function RulesPicker({
   const rules = rulesForNewGame(boardType, numPlayers, value);
   const joinable = !online && canJoinEdges(boardType, numPlayers);
   const edges = joinable ? value.edges : undefined;
-  const trials = [
-    ...(numPlayers > 2 ? ([['landTarget', 'Land target and stricter claims']] as const) : []),
-    ['realMoves', 'A lost single ring is no real move'],
-  ] as const;
   return (
     <div className="space-y-6">
       <Choices<RulesId>
@@ -111,7 +106,6 @@ export function RulesPicker({
               ? { classic: true }
               : {
                   edges,
-                  landTarget: value.landTarget,
                   realMoves: value.realMoves,
                   ...(next === 'sudden-death' && { claim: 'last-stack' }),
                 }
@@ -134,20 +128,18 @@ export function RulesPicker({
           onChange={(next) => onChange({ ...value, edges: next === 'normal' ? undefined : next })}
         />
       )}
-      {!online && id !== 'classic' && offersTrialRules() && (
+      {!online && id !== 'classic' && numPlayers === 2 && offersTrialRules() && (
         <fieldset className="min-w-0">
           <legend className="mb-3 font-display text-xl font-bold">New rules to try</legend>
-          {trials.map(([key, name]) => (
-            <label key={key} className="flex min-h-11 cursor-pointer items-center gap-3">
-              <input
-                type="checkbox"
-                checked={!!value[key]}
-                onChange={(e) => onChange({ ...value, [key]: e.target.checked || undefined })}
-                className="h-5 w-5 shrink-0"
-              />
-              {name}
-            </label>
-          ))}
+          <label className="flex min-h-11 cursor-pointer items-center gap-3">
+            <input
+              type="checkbox"
+              checked={!!value.realMoves}
+              onChange={(e) => onChange({ ...value, realMoves: e.target.checked || undefined })}
+              className="h-5 w-5 shrink-0"
+            />
+            A lost single ring is no real move
+          </label>
         </fieldset>
       )}
       <ul className="list-disc space-y-1 pl-5" aria-live="polite">

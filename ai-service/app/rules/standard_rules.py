@@ -12,28 +12,25 @@ from app.models import BoardType
 RULES_CHOICES = ("classic", "standard", "sudden-death")
 RULES_HELP = "Rules of the games; new games have had 'standard' since 28 December 2026 (default: classic)"
 
-# Rings for each player, and the points that win with two, three and four players
-_STANDARD: dict[BoardType, tuple[int, tuple[int, int, int]]] = {
-    BoardType.SQUARE8: (24, (48, 24, 24)),
-    BoardType.SQUARE19: (72, (120, 60, 48)),
-    BoardType.HEX8: (24, (60, 36, 30)),
-    BoardType.HEXAGONAL: (96, (336, 240, 168)),
+# (rings for each player, points that win) with two, three and four players
+_STANDARD: dict[BoardType, tuple[tuple[int, int], tuple[int, int], tuple[int, int]]] = {
+    BoardType.SQUARE8: ((24, 48), (24, 30), (24, 27)),
+    BoardType.SQUARE19: ((72, 120), (72, 120), (72, 96)),
+    BoardType.HEX8: ((24, 60), (18, 36), (18, 36)),
+    BoardType.HEXAGONAL: ((96, 336), (96, 240), (96, 168)),
 }
-# Points for three and four players with the land target. Boards without tested ones keep theirs.
-_LAND_TARGETS: dict[BoardType, tuple[int, int]] = {BoardType.SQUARE8: (30, 27)}
 
 
 def rules_for_new_game(
     board_type: BoardType,
     num_players: int,
     rules: str = "standard",
-    land_target: bool = False,
     real_moves: bool = False,
 ) -> dict[str, bool | int | str]:
     """The ``rulesOptions`` of a new game, as the TypeScript ``rulesForNewGame`` writes them.
 
-    ``land_target``: with three or four players, the rules decided on 29 December 2026 (RR-CANON-R064, R147).
-    ``real_moves``: rounds counted by the real moves players made (RR-CANON-R174).
+    Three and four players have the rules of 29 December 2026 (RR-CANON-R064, R147, R174).
+    ``real_moves``: with two players too, rounds counted by the real moves players made (R174).
     """
     if rules not in RULES_CHOICES:
         raise ValueError(f"rules must be one of {', '.join(RULES_CHOICES)}, got {rules!r}")
@@ -42,15 +39,12 @@ def rules_for_new_game(
     )
     if rules == "classic":
         return options
-    rings, targets = _STANDARD[board_type]
-    land = land_target and num_players > 2
-    if land and board_type in _LAND_TARGETS:
-        targets = (targets[0], *_LAND_TARGETS[board_type])
-    options.update(ringsPerPlayer=rings, scoring="multiplier", pointsTarget=targets[num_players - 2])
+    rings, points = _STANDARD[board_type][num_players - 2]
+    options.update(ringsPerPlayer=rings, scoring="multiplier", pointsTarget=points)
     if rules == "standard":
         options["territoryClaim"] = "keep-a-stack"
-    if land:
+    if num_players > 2:
         options["territoryRules"] = "land-target"
-    if real_moves:
+    if real_moves or num_players > 2:
         options["realMoves"] = "played"
     return options

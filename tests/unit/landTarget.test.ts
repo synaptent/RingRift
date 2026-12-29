@@ -201,25 +201,24 @@ describe('claims with three or four players', () => {
 });
 
 describe('a new game', () => {
-  it('has these rules only when they are asked for, with their own targets on the 8x8 board', () => {
+  it('has these rules with three or four players, except in classic games', () => {
     for (const board of BOARDS) {
       for (const count of [2, 3, 4]) {
-        const usual = rulesForNewGame(board, count);
-        const land = rulesForNewGame(board, count, { landTarget: true });
-        expect(usual).not.toHaveProperty('territoryRules');
-        expect(hasTrialRules(usual)).toBe(false);
-        expect(hasTrialRules(land)).toBe(count > 2);
-        const target = board !== 'square8' ? usual.pointsTarget : { 2: 48, 3: 30, 4: 27 }[count];
-        expect(land).toEqual({ ...usual, ...(count > 2 && LAND), pointsTarget: target });
+        for (const claim of ['keep-a-stack', 'last-stack'] as const) {
+          const rules = rulesForNewGame(board, count, { claim });
+          expect(rules.territoryRules).toBe(count > 2 ? 'land-target' : undefined);
+          expect(rules.realMoves).toBe(count > 2 ? 'played' : undefined);
+          expect(hasTrialRules(rules)).toBe(false);
+        }
+        const classic = rulesForNewGame(board, count, { classic: true });
+        expect(classic).not.toHaveProperty('territoryRules');
+        expect(classic).not.toHaveProperty('realMoves');
       }
     }
-    expect(rulesForNewGame('square8', 3, { classic: true, landTarget: true })).toEqual(
-      rulesForNewGame('square8', 3, { classic: true })
-    );
   });
 
   it('keeps them in its notation and when it is saved', () => {
-    const rulesOptions = rulesForNewGame('square8', 4, { landTarget: true });
+    const rulesOptions = rulesForNewGame('square8', 4);
     const text = serializeGameNotation({
       boardType: 'square8',
       numPlayers: 4,
