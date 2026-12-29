@@ -1,6 +1,7 @@
 /** The sandbox page's Undo button, and its controls while only computers play. */
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
+import { checkOpponents } from '../../../src/client/utils/aiOpponent';
 import { MemoryRouter } from 'react-router-dom';
 import {
   SandboxProvider,
@@ -339,6 +340,43 @@ describe('sandbox undo', () => {
       expect(game.engine().getGameState().gameStatus).toBe('active');
       expect(game.engine().getGameState().id).not.toBe(first);
       expect(game.moves()).toEqual(['place_ring']);
+    }
+  );
+
+  it.each(['board', 'result'])(
+    'keeps the resumed position after Undo while checking a rematch from the %s',
+    async (from) => {
+      jest.spyOn(storage, 'storeGameLocally').mockResolvedValue({ success: true, id: 'x' });
+      const game = await open('You and a friend');
+      await game.press({ x: 3, y: 4 });
+      await game.press({ x: 3, y: 2 });
+      await act(async () => {
+        finish(game.engine(), 2);
+        game.state().setSandboxStateVersion((v) => v + 1);
+      });
+      for (let i = 0; i < 2; i++) {
+        fireEvent.keyDown(document.body, { key: ' ' });
+        fireEvent.keyUp(document.body, { key: ' ' });
+      }
+      if (from === 'board') fireEvent.click(screen.getByText('See the board'));
+      let complete!: () => void;
+      jest.mocked(checkOpponents).mockReturnValueOnce(
+        new Promise<'service'>((resolve) => {
+          complete = () => resolve('service');
+        })
+      );
+      const actions = from === 'board' ? screen : within(screen.getByTestId('victory-modal'));
+      fireEvent.click(actions.getByRole('button', { name: 'Play again' }));
+      const signal = jest.mocked(checkOpponents).mock.calls.at(-1)?.[4];
+      expect(signal?.aborted).toBe(false);
+      if (from === 'board') fireEvent.click(game.undoButton());
+      else fireEvent.keyDown(screen.getByTestId('victory-modal'), { key: 'z', ctrlKey: true });
+      const resumed = game.engine();
+      expect(game.moves()).toEqual(['place_ring']);
+      await act(async () => complete());
+      expect(game.moves()).toEqual(['place_ring']);
+      expect(game.engine()).toBe(resumed);
+      expect(signal?.aborted).toBe(true);
     }
   );
 
