@@ -703,9 +703,10 @@ class HybridSelfPlayRunner:
             Game record dictionary
         """
         # Create initial state
-        from ..models import BoardType
+        from ..models import BoardType, require_ai_board
         bt_raw = self.board_type.value if hasattr(self.board_type, "value") else str(self.board_type)
         bt_key = bt_raw.strip().lower()
+        require_ai_board(bt_key)
         board_type_enum = {
             "square8": BoardType.SQUARE8,
             "square19": BoardType.SQUARE19,
@@ -863,11 +864,12 @@ def create_hybrid_evaluator(
         Configured HybridGPUEvaluator
     """
     # Use BOARD_CONFIGS for canonical size (now includes correct bounding box for hex boards)
-    from app.models import BoardType
+    from app.models import BoardType, require_ai_board
     from app.rules.core import BOARD_CONFIGS
 
     bt_raw = board_type.value if hasattr(board_type, "value") else str(board_type)
     board_type_key = bt_raw.strip().lower()
+    require_ai_board(board_type_key)
     board_type_enum = {
         "square8": BoardType.SQUARE8,
         "square19": BoardType.SQUARE19,

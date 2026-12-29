@@ -52,6 +52,17 @@ function createMinimalActiveState(
 }
 
 describe('POST /api/games/sandbox/ai/move (contract)', () => {
+  it('refuses to evaluate the 10x10 board with a message, without asking the AI service', async () => {
+    const evaluatePositionMulti = jest.fn();
+    (getAIServiceClient as jest.Mock).mockReturnValue({ evaluatePositionMulti });
+    const answer = await request(createTestApp())
+      .post('/api/games/sandbox/evaluate')
+      .send({ state: serializeGameState(createMinimalActiveState('square10', 2)) });
+    expect(answer.status).toBe(400);
+    expect(JSON.stringify(answer.body)).toContain('does not know this board');
+    expect(evaluatePositionMulti).not.toHaveBeenCalled();
+  });
+
   it('refuses the 10x10 board with a message, without asking the AI service', async () => {
     const getAIMove = jest.fn();
     (getAIServiceClient as jest.Mock).mockReturnValue({ getAIMove });

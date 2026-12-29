@@ -162,8 +162,8 @@ def get_feature_dim_for_version(board_type: BoardType, feature_version: int) -> 
     Returns:
         Feature dimension for the given version
     """
+    require_ai_board(board_type)
     if feature_version >= NNUE_FEATURE_V3:
-        require_ai_board(board_type)
         return FEATURE_DIMS.get(board_type, FEATURE_DIMS[BoardType.SQUARE8])
     elif feature_version >= NNUE_FEATURE_V2:
         return FEATURE_DIMS_V2.get(board_type, FEATURE_DIMS_V2[BoardType.SQUARE8])
@@ -187,6 +187,7 @@ def detect_feature_version_from_accumulator(
     Raises:
         ValueError: No layout for the selected board has this width.
     """
+    require_ai_board(board_type)
     input_size = acc_weight_shape[1] if len(acc_weight_shape) >= 2 else 0
     spatial_v1 = SPATIAL_DIMS_V1.get(board_type, SPATIAL_DIMS_V1[BoardType.SQUARE8])
     v2_size = FEATURE_DIMS_V2.get(board_type, FEATURE_DIMS_V2[BoardType.SQUARE8])

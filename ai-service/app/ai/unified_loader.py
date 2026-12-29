@@ -807,7 +807,7 @@ class UnifiedModelLoader:
             from app.ai.nnue import (
                 _collapse_multiplayer_output,
                 _migrate_legacy_state_dict,
-                FEATURE_DIMS,
+                get_feature_dim,
             )
             if architecture is ModelArchitecture.NNUE_VALUE_ONLY:
                 # 3- and 4-player networks have one output per player. Fold them
@@ -820,7 +820,7 @@ class UnifiedModelLoader:
                 # Only the value network's layers were renamed in v1.3.0. Renaming
                 # them here too left the policy network with random hidden layers.
                 arch_version = "v1.3.0"
-            target_input_size = FEATURE_DIMS.get(config.board_type, FEATURE_DIMS[BoardType.SQUARE8])
+            target_input_size = get_feature_dim(config.board_type)
             state_dict, detected_version = _migrate_legacy_state_dict(
                 state_dict, arch_version, target_input_size, config.board_type
             )

@@ -12,8 +12,12 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from app.ai import nnue
 from app.ai.fast_geometry import FastGeometry
+from app.ai.gnn_ai import GNNAI
 from app.ai.gpu_batch_state import BatchGameState
+from app.ai.gumbel_mcts_gpu import GPUSimulationEngine
+from app.ai.hybrid_gpu import create_hybrid_evaluator
 from app.ai.neural_net.constants import get_policy_size_for_board, get_spatial_size_for_board
 from app.ai.neural_net.square_encoding import get_action_encoder
 from app.main import app
@@ -23,6 +27,7 @@ from app.rules.geometry import BoardGeometry
 from app.rules.serialization import serialize_game_state
 from app.rules.standard_rules import rules_for_new_game
 from app.training import model_factory
+from app.training.encoding import get_encoder_for_board_type
 from app.training.initial_state import create_initial_state
 from app.utils.canonical_naming import CANONICAL_CONFIG_KEYS, make_config_key
 from scripts.check_optional_rules_parity import replay
@@ -67,6 +72,14 @@ def test_every_player_count_is_among_the_games():
         lambda: model_factory.get_board_size(BOARD),
         lambda: FastGeometry.get_instance().get_los_directions(BOARD),
         lambda: BatchGameState.from_game_states([create_initial_state(BOARD, 2)]),
+        lambda: nnue.get_feature_dim_for_version(BOARD, 1),
+        lambda: nnue.get_feature_dim_for_version(BOARD, 2),
+        lambda: nnue.get_feature_dim_for_version(BOARD, 3),
+        lambda: nnue.detect_feature_version_from_accumulator((256, 1), BOARD),
+        lambda: get_encoder_for_board_type(BOARD),
+        lambda: GPUSimulationEngine(BOARD, 2),
+        lambda: create_hybrid_evaluator("square10"),
+        lambda: GNNAI._state_to_graph(None, create_initial_state(BOARD, 2)),
     ],
 )
 def test_networks_and_searches_refuse_the_board(ask):
