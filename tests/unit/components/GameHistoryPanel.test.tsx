@@ -1494,6 +1494,97 @@ describe('GameHistoryPanel', () => {
           expect(mockGetGameDetails).toHaveBeenCalledTimes(2);
         }
       );
+      describe('keyboard recovery', () => {
+        const retry = () => screen.getByRole('button', { name: 'Retry' });
+        const replay = () => screen.getByTestId('open-replay-button');
+        async function retryList() {
+          const next = deferred<GameHistoryResponse>();
+          mockGetGameHistory
+            .mockRejectedValueOnce(new Error('Offline'))
+            .mockReturnValueOnce(next.promise);
+          const view = render(<GameHistoryPanel gameId="game-1" />);
+          await screen.findByText(/Offline/);
+          retry().focus();
+          await click(retry());
+          return { next, view };
+        }
+
+        it('returns to Retry on another failure and Replay on success', async () => {
+          const { next } = await retryList();
+          await act(async () => next.reject(new Error('Still offline')));
+          expect(retry()).toHaveFocus();
+          mockGetGameHistory.mockResolvedValueOnce(timeline());
+          await click(retry());
+          expect(replay()).toHaveFocus();
+          expect(mockGetGameHistory).toHaveBeenCalledTimes(3);
+          expect(mockGetGameDetails).not.toHaveBeenCalled();
+        });
+
+        it('requires a fresh Enter on the restored action', async () => {
+          const { next } = await retryList();
+          await act(async () => next.reject(new Error('Still offline')));
+          const repeat = { key: 'Enter', repeat: true };
+          expect(fireEvent.keyDown(retry(), repeat)).toBe(false);
+          expect(fireEvent.keyDown(retry(), { key: 'Enter' })).toBe(true);
+          mockGetGameHistory.mockResolvedValueOnce(timeline());
+          await click(retry());
+          expect(fireEvent.keyDown(replay(), repeat)).toBe(false);
+          expect(fireEvent.keyDown(replay(), { key: 'Enter' })).toBe(true);
+        });
+
+        it('returns to the history heading when there is no recording', async () => {
+          const { next } = await retryList();
+          await act(async () => next.resolve(history()));
+          const heading = screen.getByRole('button', { name: /Every move, with times/i });
+          expect(heading).toHaveFocus();
+          expect(fireEvent.keyDown(heading, { key: 'Enter', repeat: true })).toBe(false);
+        });
+
+        it('keeps the replay action reachable after an interrupted read and a fresh list', async () => {
+          const details = deferred<GameDetailsResponse>();
+          mockGetGameHistory.mockResolvedValueOnce(timeline()).mockResolvedValueOnce(timeline(4));
+          mockGetGameDetails.mockReturnValueOnce(details.promise);
+          // JSDOM keeps a disabled button focused. Simulate the browser blur
+          // after the panel receives the click but before the disabled render.
+          render(
+            <div onClick={(event) => (event.target as HTMLElement).blur()}>
+              <GameHistoryPanel gameId="game-1" />
+            </div>
+          );
+          const open = await screen.findByTestId('open-replay-button');
+          open.focus();
+          await click(open);
+          expect(open).toBeDisabled();
+          expect(document.body).toHaveFocus();
+          await act(async () => details.reject(new Error('Replay offline')));
+          expect(screen.getByRole('button', { name: 'Retry replay' })).toHaveFocus();
+          const reload = screen.getByRole('button', { name: 'Reload history' });
+          reload.focus();
+          expect(fireEvent.keyDown(reload, { key: 'Enter', repeat: true })).toBe(false);
+          await click(reload);
+          expect(replay()).toHaveFocus();
+          expect(mockGetGameDetails).toHaveBeenCalledTimes(1);
+        });
+
+        it('leaves the player on another control during a late reply', async () => {
+          const { next } = await retryList();
+          const heading = screen.getByRole('button', { name: /Every move, with times/i });
+          heading.focus();
+          await act(async () => next.resolve(timeline()));
+          expect(replay()).toBeEnabled();
+          expect(heading).toHaveFocus();
+        });
+
+        it('never transfers a retry to a new turn', async () => {
+          const { next, view } = await retryList();
+          mockGetGameHistory.mockResolvedValueOnce(timeline());
+          view.rerender(<GameHistoryPanel gameId="game-1" historyRevision="next" />);
+          await screen.findByTestId('open-replay-button');
+          await act(async () => next.resolve(history()));
+          expect(replay()).not.toHaveFocus();
+        });
+      });
+
       it.each(['open', 'hidden'])(
         'retires the %s cached board when only the recorded destination changes',
         async (mode) => {
@@ -2075,6 +2166,40 @@ describe('GameHistoryPanel', () => {
     await waitFor(() => {
       expect(mockGetGameHistory).toHaveBeenCalledWith('lazy-game', expect.any(AbortSignal));
       expect(screen.getByText('Player One')).toBeInTheDocument();
+    });
+  });
+
+  describe('holding a key on a history row', () => {
+    it.each(['Enter', ' '])('expands once for %j and closes on a fresh press', async (key) => {
+      mockGetGameHistory.mockResolvedValueOnce({
+        gameId: 'keyboard',
+        totalMoves: 1,
+        moves: [createMove({ moveData: { type: 'place_ring', player: 1, placementCount: 2 } })],
+      });
+      render(<GameHistoryPanel gameId="keyboard" />);
+      const row = await screen.findByRole('button', { name: /Player One/ });
+      row.focus();
+      fireEvent.keyDown(row, { key });
+      expect(screen.getByText(/"placementCount": 2/)).toBeVisible();
+      expect(fireEvent.keyDown(row, { key, repeat: true })).toBe(false);
+      expect(screen.getByText(/"placementCount": 2/)).toBeVisible();
+      expect(row).toHaveAttribute('aria-expanded', 'true');
+      fireEvent.keyUp(row, { key });
+      fireEvent.keyDown(row, { key });
+      expect(screen.queryByText(/"placementCount": 2/)).toBeNull();
+      expect(row).toHaveAttribute('aria-expanded', 'false');
+      expect(row).toHaveFocus();
+    });
+
+    it('keeps a move with no details out of the button list', async () => {
+      mockGetGameHistory.mockResolvedValueOnce({
+        gameId: 'plain',
+        totalMoves: 1,
+        moves: [createMove()],
+      });
+      render(<GameHistoryPanel gameId="plain" />);
+      const player = await screen.findByText('Player One');
+      expect(player.closest('[aria-expanded], [role="button"], button')).toBeNull();
     });
   });
 

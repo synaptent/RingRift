@@ -1,9 +1,19 @@
-import { useState, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef } from 'react';
+import {
+  type KeyboardEvent,
+  type MouseEvent,
+  useState,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from 'react';
 import { z } from 'zod';
 import { isTerminalReplayStatus, readWithDeadline, replayReadMessage } from '../utils/replayRead';
 import { replayScoreLabel } from '../utils/scoreEnding';
 import { gameApi, type GameHistoryResponse, type GameHistoryMove } from '../services/api';
 import { Badge } from './ui/Badge';
+import { captureFocusReturn } from './ui/Dialog';
 import { formatVictoryReason } from '../adapters/gameViewModels';
 import { BoardView } from './BoardView';
 import { MoveHistory } from './MoveHistory';
@@ -40,6 +50,11 @@ export interface GameHistoryPanelProps {
 // ═══════════════════════════════════════════════════════════════════════════
 // Helper Functions
 // ═══════════════════════════════════════════════════════════════════════════
+
+// A held Enter must not start another read or toggle the replacement control.
+function preventHeldEnter(event: KeyboardEvent<HTMLButtonElement>) {
+  if (event.key === 'Enter' && event.repeat) event.preventDefault();
+}
 
 function readReplayPosition(replayRecord: GameRecord, index: number) {
   const finalTimeout = index === replayRecord.moves.length && replayRecord.outcome === 'timeout';
@@ -259,11 +274,12 @@ function MoveItem({ move, boardType }: MoveItemProps) {
         className={`flex min-h-11 flex-wrap items-center gap-x-3 px-3 py-1.5 ${hasDetails ? 'cursor-pointer hover:bg-raised' : ''}`}
         onClick={() => hasDetails && setExpanded((prev) => !prev)}
         role={hasDetails ? 'button' : undefined}
+        aria-expanded={hasDetails ? expanded : undefined}
         tabIndex={hasDetails ? 0 : undefined}
         onKeyDown={(e) => {
           if (hasDetails && (e.key === 'Enter' || e.key === ' ')) {
             e.preventDefault();
-            setExpanded((prev) => !prev);
+            if (!e.repeat) setExpanded((prev) => !prev);
           }
         }}
       >
@@ -376,6 +392,22 @@ export function GameHistoryPanel({
   const [currentMoveIndex, setCurrentMoveIndex] = useState(0);
   const pausePlayback = useRef<(() => void) | null>(null);
   const [isViewingHistory, setIsViewingHistory] = useState(false);
+
+  // A fresh read removes Retry or Reload history, and browsers can blur
+  // Replay while it is disabled. Only restore focus for the original read.
+  const historyToggle = useRef<HTMLButtonElement>(null);
+  const retryOrReplay = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef<ReturnType<typeof captureFocusReturn>>(null);
+  useLayoutEffect(() => {
+    restoreFocus.current = null;
+  }, [collapsed, gameId, historyRevision]);
+  useLayoutEffect(() => {
+    if (loading || replayLoading) return;
+    const restore = restoreFocus.current;
+    restoreFocus.current = null;
+    const target = retryOrReplay.current ?? historyToggle.current;
+    if (restore && target && !target.closest('details:not([open])')) restore(target);
+  }, [loading, replayLoading]);
 
   // A new parent error handler should receive pending failures without
   // invalidating the history request on every host render.
@@ -508,7 +540,8 @@ export function GameHistoryPanel({
       : result?.winner;
   // Fetch the moves again when the cached list itself could not be replayed.
   // Retrying metadata alone would keep rejecting the same recording.
-  const reloadHistory = () => {
+  const reloadHistory = (event: MouseEvent<HTMLButtonElement>) => {
+    restoreFocus.current = captureFocusReturn(event.currentTarget);
     // As on reopening the panel, keep the last response for comparison.
     // An identical list cannot clear a dispute, but new details might.
     setLoading(true);
@@ -546,6 +579,7 @@ export function GameHistoryPanel({
     replayRequest.current?.abort();
     replayRequest.current = request;
     setReplayOpen(false);
+    restoreFocus.current = captureFocusReturn(retryOrReplay.current);
     setReplayLoading(true);
     setReplayRecord(null);
     // Keep the disputed result unconfirmed until the retry succeeds.
@@ -631,6 +665,8 @@ export function GameHistoryPanel({
           if (collapsed && gameId) setLoading(true);
           setCollapsed(!collapsed);
         }}
+        ref={historyToggle}
+        onKeyDown={preventHeldEnter}
         aria-expanded={!collapsed}
         aria-controls="game-history-content"
       >
@@ -681,6 +717,8 @@ export function GameHistoryPanel({
                 <button
                   type="button"
                   className="min-h-11 rounded-xl bg-raised px-4 font-display font-bold hover:bg-line disabled:cursor-not-allowed disabled:opacity-55"
+                  ref={retryOrReplay}
+                  onKeyDown={preventHeldEnter}
                   onClick={handleToggleReplay}
                   disabled={replayLoading}
                   data-testid="open-replay-button"
@@ -703,6 +741,7 @@ export function GameHistoryPanel({
                       <button
                         type="button"
                         className="min-h-11 font-bold underline underline-offset-4"
+                        onKeyDown={preventHeldEnter}
                         onClick={reloadHistory}
                       >
                         Reload history
@@ -778,6 +817,8 @@ export function GameHistoryPanel({
               <p className="text-red-300">{error}</p>
               <button
                 className="min-h-11 font-bold underline underline-offset-4"
+                ref={retryOrReplay}
+                onKeyDown={preventHeldEnter}
                 onClick={reloadHistory}
               >
                 Retry
