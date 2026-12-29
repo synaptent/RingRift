@@ -99,6 +99,50 @@ const completeScore = {
   ringsRemaining: { 1: 10, 2: 9, 3: 10 },
 };
 
+it('stops the running clock after a result arrives without its final board', () => {
+  const { socket, gameId, game } = openReturningGame();
+  const board = serializeBoardState(game.board);
+  const sendBoard = (gameStatus: 'active' | 'completed', timeRemaining: number) => {
+    const players = game.players.map((p) => ({ ...p, timeRemaining }));
+    const gameState = { ...game, board, players, gameStatus };
+    act(() => {
+      socket.emit('game_state', {
+        type: 'game_update',
+        data: { gameId, gameState },
+        timestamp: new Date().toISOString(),
+      });
+    });
+  };
+  const advance = (ms: number) =>
+    act(() => {
+      jest.advanceTimersByTime(ms);
+    });
+  const clock = () => screen.getByTestId('player-clock-2').textContent;
+  sendBoard('active', 45_000);
+  expect(clock()).toBe('0:45');
+  advance(1000);
+  expect(clock()).toBe('0:44');
+
+  act(() => {
+    socket.emit('game_over', {
+      type: 'game_over',
+      data: { gameId, gameResult: { reason: 'resignation', winner: 1 } },
+      timestamp: new Date().toISOString(),
+    });
+  });
+  advance(2000);
+  expect(screen.getByRole('dialog')).toBeVisible();
+  const stopped = clock();
+  advance(4000);
+  expect(clock()).toBe(stopped);
+  expect(screen.getByTestId('player-panel-2')).not.toHaveAttribute('aria-current', 'true');
+
+  // A late authoritative reading can still correct the time.
+  sendBoard('completed', 39_000);
+  advance(2000);
+  expect(clock()).toBe('0:39');
+});
+
 it.each([
   ['no scores', undefined],
   ['empty historical counters', { ringsEliminated: {}, territorySpaces: {}, ringsRemaining: {} }],
