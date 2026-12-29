@@ -886,9 +886,8 @@ describe('BackendGameHost (React host behaviour)', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
 
-  it('submits one ring from the placement menu even when the largest offer arrives first', () => {
-    const to = { x: 3, y: 4 };
-    const validMoves = [3, 1].map((placementCount): Move => ({
+  const placementOffer = (to: Position, ...counts: number[]) =>
+    counts.map((placementCount): Move => ({
       type: 'place_ring',
       id: 'place-' + placementCount,
       player: 1,
@@ -898,6 +897,30 @@ describe('BackendGameHost (React host behaviour)', () => {
       timestamp: new Date(0),
       thinkTime: 0,
     }));
+
+  it('drops a withdrawn preview before Enter and allows a fresh selection on the same turn', () => {
+    const to = { x: 3, y: 4 };
+    setBackendHostState({ phase: 'ring_placement', validMoves: placementOffer(to, 1, 2, 3) });
+    const { rerender } = render(<BackendGameHost gameId="game-123" />);
+    const tap = () => fireEvent.click(getSquareCell(to.x, to.y));
+    tap();
+    tap();
+    mockValidMoves = placementOffer(to, 1, 3);
+    rerender(<BackendGameHost gameId="game-123" />);
+    fireEvent.keyDown(document.body, { key: 'Enter' });
+    expect(mockSubmitMove).not.toHaveBeenCalled();
+    tap();
+    tap();
+    fireEvent.keyDown(document.body, { key: 'Enter' });
+    expect(mockSubmitMove).toHaveBeenCalledTimes(1);
+    expect(mockSubmitMove).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'place_ring', to, placementCount: 3 })
+    );
+  });
+
+  it('submits one ring from the placement menu even when the largest offer arrives first', () => {
+    const to = { x: 3, y: 4 };
+    const validMoves = placementOffer(to, 3, 1);
     setBackendHostState({ phase: 'ring_placement', validMoves });
     render(<BackendGameHost gameId="game-123" />);
     fireEvent.contextMenu(getSquareCell(to.x, to.y));

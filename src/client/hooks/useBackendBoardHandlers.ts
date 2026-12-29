@@ -273,6 +273,25 @@ function placementsAt(moves: readonly Move[], pos: Position, player: number): Mo
   return [...byCount.values()].sort((a, b) => (a.placementCount ?? 1) - (b.placementCount ?? 1));
 }
 
+// The server may reorder or reissue moves without changing the choices.
+// Compare only this player's sorted, distinct placements on the chosen cell.
+function samePlacementOptions(
+  displayed: readonly Move[],
+  validMoves: readonly Move[] | null
+): boolean {
+  const first = displayed[0];
+  if (!first || !validMoves) return false;
+  const current = placementsAt(validMoves, first.to, first.player);
+  return (
+    current.length === displayed.length &&
+    current.every(
+      (move, i) =>
+        (move.placementCount ?? 1) === (displayed[i].placementCount ?? 1) &&
+        !!move.placedOnStack === !!displayed[i].placedOnStack
+    )
+  );
+}
+
 /**
  * Ring placement prompt state for the context-menu dialog.
  */
@@ -485,24 +504,13 @@ export function useBackendBoardHandlers(
   useLayoutEffect(() => {
     const prompt = ringPlacementCountPrompt;
     if (!prompt) return;
-    // A refresh can replace move IDs without changing the choices offered.
-    // Keep the dialog only while each displayed placement is still legal.
     if (
       !movementOwner ||
       gameState?.currentPhase !== 'ring_placement' ||
       gameState.id !== prompt.gameId ||
       gameState.currentPlayer !== prompt.playerNumber ||
       gameState.moveHistory.length !== prompt.historyLength ||
-      !prompt.placeMovesAtPos.every((option) =>
-        validMoves?.some(
-          (move) =>
-            move.type === 'place_ring' &&
-            move.player === prompt.playerNumber &&
-            positionsEqual(move.to, option.to) &&
-            (move.placementCount ?? 1) === (option.placementCount ?? 1) &&
-            !!move.placedOnStack === !!option.placedOnStack
-        )
-      )
+      !samePlacementOptions(prompt.placeMovesAtPos, validMoves)
     ) {
       setRingPlacementCountPrompt(null);
       return;
@@ -565,7 +573,8 @@ export function useBackendBoardHandlers(
       gameState.currentPhase !== 'ring_placement' ||
       gameState.id !== pendingRingPlacement.gameId ||
       gameState.currentPlayer !== pendingRingPlacement.playerNumber ||
-      gameState.moveHistory.length !== pendingRingPlacement.historyLength
+      gameState.moveHistory.length !== pendingRingPlacement.historyLength ||
+      !samePlacementOptions(pendingRingPlacement.placeMovesAtPos, validMoves)
     ) {
       openPendingPlacement.current = null;
       setPendingRingPlacement(null);
@@ -576,7 +585,15 @@ export function useBackendBoardHandlers(
     return () => {
       openPendingPlacement.current = null;
     };
-  }, [gameState, isPlayer, isConnectionActive, isMyTurn, pendingRingPlacement, setSelected]);
+  }, [
+    gameState,
+    isPlayer,
+    isConnectionActive,
+    isMyTurn,
+    pendingRingPlacement,
+    setSelected,
+    validMoves,
+  ]);
 
   // Effect to auto-select capture source when entering capture or chain_capture phase
   // Mirrors sandbox's direct landing click pattern - user only needs to click the target
@@ -679,6 +696,7 @@ export function useBackendBoardHandlers(
     (count: number) => {
       if (
         !gameState ||
+        openPendingPlacement.current !== pendingRingPlacement ||
         !pendingRingPlacement?.placeMovesAtPos.some((m) => (m.placementCount ?? 1) === count)
       )
         return;
@@ -785,6 +803,8 @@ export function useBackendBoardHandlers(
 
       // Ring placement phase: attempt canonical 1-ring placement on empties
       if (gameState.currentPhase === 'ring_placement') {
+        // A delayed tap must not revive an old preview or use its landings.
+        if (openPendingPlacement.current !== pendingRingPlacement) return;
         if (!Array.isArray(validMoves) || validMoves.length === 0) {
           return;
         }
@@ -1335,28 +1355,9 @@ export function useBackendBoardHandlers(
 
       const posKey = positionToString(pos);
 
-      // If there's a pending placement at this position, confirm it with accumulated count
-      if (
-        pendingRingPlacement &&
-        openPendingPlacement.current === pendingRingPlacement &&
-        positionsEqual(pendingRingPlacement.position, pos)
-      ) {
-        const chosen =
-          pendingRingPlacement.placeMovesAtPos.find(
-            (m) => (m.placementCount ?? 1) === pendingRingPlacement.currentCount
-          ) ?? pendingRingPlacement.placeMovesAtPos[0];
-        if (chosen) {
-          openPendingPlacement.current = null;
-          submitMove({
-            type: 'place_ring',
-            to: chosen.to,
-            placementCount: pendingRingPlacement.currentCount,
-            placedOnStack: chosen.placedOnStack,
-          } as PartialMove);
-          setPendingRingPlacement(null);
-          setSelected(undefined);
-          setValidTargets([]);
-        }
+      if (openPendingPlacement.current !== pendingRingPlacement) return;
+      if (pendingRingPlacement && positionsEqual(pendingRingPlacement.position, pos)) {
+        confirmPendingRingPlacement();
         return;
       }
 
@@ -1397,6 +1398,7 @@ export function useBackendBoardHandlers(
       submitMove,
       setSelected,
       setValidTargets,
+      confirmPendingRingPlacement,
       pendingRingPlacement,
       setPendingRingPlacement,
     ]

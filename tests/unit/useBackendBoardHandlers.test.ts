@@ -1199,3 +1199,65 @@ it.each(['new position', 'new game', 'disconnected', 'other player', 'finished']
     expect(deps.submitMove).not.toHaveBeenCalled();
   }
 );
+
+describe('same-turn placement refresh', () => {
+  const pos = { x: 3, y: 4 };
+  const offer = (...counts: number[]) =>
+    counts.map((placementCount) => createMove('place_ring', 1, pos, undefined, { placementCount }));
+  function preview() {
+    const gameState = createGameState({ currentPhase: 'ring_placement' });
+    const deps = createDeps({ gameState, validMoves: offer(1, 2, 3) });
+    const { result, rerender } = renderHook(useBackendBoardHandlers, { initialProps: deps });
+    const tap = () => act(() => result.current.handleCellClick(pos, gameState.board));
+    tap();
+    tap();
+    expect(result.current.pendingRingPlacement?.currentCount).toBe(2);
+    const refresh = (validMoves: Move[] | null) => rerender({ ...deps, validMoves });
+    return { result, refresh, board: gameState.board, submitMove: deps.submitMove };
+  }
+
+  it('keeps the selected count when only IDs, order or other cells change', () => {
+    const { result, refresh, submitMove } = preview();
+    refresh([
+      ...offer(3, 1, 2, 2).map((m, i) => ({ ...m, id: 'new-' + i })),
+      createMove('place_ring', 1, { x: 0, y: 0 }),
+    ]);
+    act(() => result.current.confirmPendingRingPlacement());
+    expect(submitMove).toHaveBeenCalledWith(
+      expect.objectContaining({ to: pos, placementCount: 2 })
+    );
+  });
+
+  it.each(['Enter', 'second click', 'landing', 'double click'])(
+    'ignores a retained %s handler after a count is withdrawn',
+    (action) => {
+      const { result, refresh, board, submitMove } = preview();
+      const old = result.current;
+      refresh([...offer(1, 3), createMove('place_ring', 2, pos, undefined, { placementCount: 2 })]);
+      act(() => {
+        if (action === 'Enter') old.confirmPendingRingPlacement();
+        if (action === 'landing') old.handleCellClick({ x: 5, y: 4 }, board);
+        if (action === 'second click') old.handleCellClick(pos, board);
+        if (action === 'double click') old.handleCellDoubleClick(pos, board);
+      });
+      expect(submitMove).not.toHaveBeenCalled();
+      expect(result.current.pendingRingPlacement).toBeNull();
+    }
+  );
+
+  it.each(['missing list', 'different stack', 'changed alternatives'])(
+    'clears the old count and dialog on %s',
+    (change) => {
+      const { result, refresh, board, submitMove } = preview();
+      act(() => result.current.handleCellContextMenu(pos, board));
+      expect(result.current.ringPlacementCountPrompt).not.toBeNull();
+      const changed = offer(1, 2, 3);
+      if (change === 'different stack') changed[1].placedOnStack = true;
+      if (change === 'changed alternatives') changed.pop();
+      refresh(change === 'missing list' ? null : changed);
+      expect(result.current.ringPlacementCountPrompt).toBeNull();
+      expect(result.current.pendingRingPlacement).toBeNull();
+      expect(submitMove).not.toHaveBeenCalled();
+    }
+  );
+});
