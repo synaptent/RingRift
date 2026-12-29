@@ -20,7 +20,7 @@
  */
 
 import type { BoardState, Position, RingStack } from '../../types/game';
-import { positionToString } from '../../types/game';
+import { positionKeys, storedKey } from '../positionKeys';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // TYPES
@@ -222,7 +222,9 @@ export function getRingsToEliminate(stack: RingStack, context: EliminationContex
  */
 export function eliminateFromStack(params: EliminationParams): EliminationResult {
   const { context, player, stackPosition, board, reason, buriedRingIndex } = params;
-  const posKey = positionToString(stackPosition);
+  // A replay can store the stack under an axial key but offer its cube position.
+  // Mutate the same entry we read, including when the last ring is removed.
+  const posKey = storedKey(board.stacks, stackPosition, board.type);
   const stack = board.stacks.get(posKey);
 
   // Validate stack exists
@@ -365,21 +367,23 @@ export function enumerateEligibleStacks(
   context: EliminationContext,
   excludePositions?: Set<string>
 ): RingStack[] {
-  const eligible: RingStack[] = [];
+  return [...eligibleStacks(board, player, context, excludePositions)];
+}
 
-  for (const [posKey, stack] of board.stacks.entries()) {
-    // Skip excluded positions (e.g., stacks inside territory region)
-    if (excludePositions?.has(posKey)) {
+function* eligibleStacks(
+  board: BoardState,
+  player: number,
+  context: EliminationContext,
+  excluded?: Set<string>
+): IterableIterator<RingStack> {
+  for (const [key, stack] of board.stacks) {
+    if (
+      excluded &&
+      (excluded.has(key) || positionKeys(stack.position, board.type).some((k) => excluded.has(k)))
+    )
       continue;
-    }
-
-    const eligibility = isStackEligibleForElimination(stack, context, player);
-    if (eligibility.eligible) {
-      eligible.push(stack);
-    }
+    if (isStackEligibleForElimination(stack, context, player).eligible) yield stack;
   }
-
-  return eligible;
 }
 
 /**
@@ -397,17 +401,7 @@ export function hasEligibleEliminationTarget(
   context: EliminationContext,
   excludePositions?: Set<string>
 ): boolean {
-  for (const [posKey, stack] of board.stacks.entries()) {
-    if (excludePositions?.has(posKey)) {
-      continue;
-    }
-
-    const eligibility = isStackEligibleForElimination(stack, context, player);
-    if (eligibility.eligible) {
-      return true;
-    }
-  }
-  return false;
+  return !eligibleStacks(board, player, context, excludePositions).next().done;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

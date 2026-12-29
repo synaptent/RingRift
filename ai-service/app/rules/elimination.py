@@ -116,6 +116,14 @@ def calculate_cap_height(rings: list[int]) -> int:
     return cap_height
 
 
+def bottom_buried_index(rings: list[int], player: int) -> int:
+    """R113–114. Python stores the bottom ring first. Exclude the top."""
+    try:
+        return rings.index(player, 0, len(rings) - 1)
+    except ValueError as exc:
+        raise ValueError(f"Cannot extract buried ring - no buried ring of player {player}") from exc
+
+
 def is_stack_eligible_for_elimination(
     rings: list[int],
     controlling_player: int,
@@ -241,10 +249,7 @@ def eliminate_from_stack(
         # Find the bottommost buried ring of player (not including top)
         extract_index = buried_ring_index
         if extract_index is None:
-            for i in range(len(rings) - 1):  # Exclude top ring
-                if rings[i] == player:
-                    extract_index = i
-                    break
+            extract_index = bottom_buried_index(rings, player)
 
         if (
             extract_index is None

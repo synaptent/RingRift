@@ -50,6 +50,7 @@ from app.models import (
     TimeControl,
     TurnPoints,
 )
+from app.rules import elimination, stack_payments
 from app.rules.core import get_effective_line_length, uses_land_target
 from app.rules.multiplier_scoring import points_target, uses_multiplier_scoring
 from app.rules.real_moves import (
@@ -328,7 +329,7 @@ class MoveUndo:
     _prev_rings_in_hand: dict[int, int] | None = field(default=None, init=False, repr=False)
     _prev_eliminated_rings: dict[int, int] | None = field(default=None, init=False, repr=False)
     _prev_territory_spaces: dict[int, int] | None = field(default=None, init=False, repr=False)
-    _prev_board_eliminated_rings: dict[str, int] | None = field(default=None, init=False, repr=False)
+    _prev_board_eliminated_rings: dict[str, int | None] | None = field(default=None, init=False, repr=False)
 
     @property
     def removed_stacks(self) -> _FirstTouchDict:
@@ -413,7 +414,7 @@ class MoveUndo:
         return self._prev_territory_spaces
 
     @property
-    def prev_board_eliminated_rings(self) -> dict[str, int]:
+    def prev_board_eliminated_rings(self) -> dict[str, int | None]:
         if self._prev_board_eliminated_rings is None:
             self._prev_board_eliminated_rings = {}
         return self._prev_board_eliminated_rings
@@ -1156,7 +1157,10 @@ class MutableGameState:
         # Restore board eliminated_rings dict
         if undo._prev_board_eliminated_rings:
             for key, count in undo._prev_board_eliminated_rings.items():
-                self._board_eliminated_rings[key] = count
+                if count is None:
+                    self._board_eliminated_rings.pop(key, None)
+                else:
+                    self._board_eliminated_rings[key] = count
 
         # Restore turn/phase state
         self._zobrist_hash = undo.prev_zobrist_hash
@@ -1384,11 +1388,20 @@ class MutableGameState:
                 new_hash = self._zobrist.get_marker_hash(pos_key, player)
                 self._zobrist_hash ^= new_hash
 
+    def _record_board_elimination(self, player: int, undo: MoveUndo) -> None:
+        key = str(player)
+        # Missing and explicitly zero counters serialize differently.
+        undo.prev_board_eliminated_rings.setdefault(key, self._board_eliminated_rings.get(key))
+        self._board_eliminated_rings[key] = self._board_eliminated_rings.get(key, 0) + 1
+
     def _make_eliminate_top_ring(
         self, position: Position, credited_player: int, undo: MoveUndo
     ) -> None:
-        """Eliminate top ring from stack at position."""
-        pos_key = position.to_key()
+        self._remove_stack_ring(position.to_key(), credited_player, undo)
+
+    def _remove_stack_ring(
+        self, pos_key: str, credited_player: int, undo: MoveUndo, index: int = -1
+    ) -> None:
         stack = self._stacks.get(pos_key)
         if not stack or stack.stack_height == 0:
             return
@@ -1405,27 +1418,17 @@ class MutableGameState:
             tuple(stack.rings)
         )
 
-        # Record board eliminated rings change
-        player_id_str = str(credited_player)
-        if player_id_str not in undo.prev_board_eliminated_rings:
-            undo.prev_board_eliminated_rings[player_id_str] = (
-                self._board_eliminated_rings.get(player_id_str, 0)
-            )
-
         # Record player eliminated rings change
         if credited_player not in undo.prev_eliminated_rings and credited_player in self._players:
             undo.prev_eliminated_rings[credited_player] = (
                 self._players[credited_player].eliminated_rings
             )
 
-        # Pop top ring
-        stack.rings.pop()
+        stack.rings.pop(index)
         stack.stack_height -= 1
 
         # Update eliminated counts
-        self._board_eliminated_rings[player_id_str] = (
-            self._board_eliminated_rings.get(player_id_str, 0) + 1
-        )
+        self._record_board_elimination(credited_player, undo)
         self._total_rings_eliminated += 1
 
         if credited_player in self._players:
@@ -2004,46 +2007,31 @@ class MutableGameState:
         if landed_on_marker:
             self._make_eliminate_top_ring(move.to, move.player, undo)
 
-    def _make_eliminate_rings_from_stack(
-        self, move: Move, undo: MoveUndo
-    ) -> None:
-        """Apply ELIMINATE_RINGS_FROM_STACK move.
-
-        Eliminates the **entire cap** (all consecutive top rings of the
-        controlling player's colour) from the stack at move.to position.
-        For mixed-colour stacks, this exposes buried rings of other colours;
-        for single-colour stacks with height > 1, this eliminates all rings
-        (removing the stack entirely).
-
-        Exception: Recovery actions use buried ring extraction (one ring)
-        instead - that is handled separately.
-        """
-        pos_key = move.to.to_key()
-        stack = self._stacks.get(pos_key)
+    def _make_eliminate_rings_from_stack(self, move: Move, undo: MoveUndo) -> None:
+        """Mirror R100, R114, R122 and R145, recording undo under the stored key."""
+        if move.to is None:
+            return
+        key = stack_payments.payment_key(move.to, self._board_type, self._stacks)
+        stack = self._stacks.get(key)
         if not stack or stack.cap_height <= 0:
             return
 
-        # A search started during a line payment must pay one ring
-        # even on a tall cap. Territory claims pay the full cap.
-        if move.elimination_context == "line":
-            self._make_eliminate_top_ring(move.to, move.player, undo)
+        if move.elimination_context == "recovery":
+            try:
+                index = elimination.bottom_buried_index(stack.rings, move.player)
+            except ValueError:
+                # make_move already removed the phase and player from the hash.
+                self.unmake_move(undo)
+                raise
+            self._remove_stack_ring(key, move.player, undo, index)
+        elif move.elimination_context == "line":
+            self._remove_stack_ring(key, move.player, undo)
             self._pending_line_reward_elimination = False
-            return
-
-        cap_height = stack.cap_height
-        for _ in range(cap_height):
-            self._make_eliminate_top_ring(move.to, move.player, undo)
+        else:
+            for _ in range(stack.cap_height):
+                self._remove_stack_ring(key, move.player, undo)
 
     def _make_forced_elimination(self, move: Move, undo: MoveUndo) -> None:
-        """Apply FORCED_ELIMINATION move (RR-CANON-R070).
-
-        Eliminates the **entire cap** from the stack at move.to position.
-
-        FORCED ELIMINATION and TERRITORY PROCESSING (RR-CANON-R022/R145):
-        Both contexts allow ANY controlled stack as eligible, including
-        height-1 standalone rings. They use the same underlying cap
-        elimination logic (eliminating the entire cap from the stack).
-        """
         self._make_eliminate_rings_from_stack(move, undo)
 
     def _make_recovery_slide(self, move: Move, undo: MoveUndo) -> None:
@@ -2488,15 +2476,7 @@ class MutableGameState:
                     ps.eliminated_rings += 1
                     self._total_rings_eliminated += 1
 
-                    # Update board eliminated rings
-                    player_id_str = str(player)
-                    if player_id_str not in undo.prev_board_eliminated_rings:
-                        undo.prev_board_eliminated_rings[player_id_str] = (
-                            self._board_eliminated_rings.get(player_id_str, 0)
-                        )
-                    self._board_eliminated_rings[player_id_str] = (
-                        self._board_eliminated_rings.get(player_id_str, 0) + 1
-                    )
+                    self._record_board_elimination(player, undo)
 
     def _get_border_marker_positions(
         self, region_spaces: list[Position]
