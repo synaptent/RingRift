@@ -446,6 +446,28 @@ function AccountReplayPanel({
   const canStepBack = currentMoveIndex > 0;
   const canStepForward = currentMoveIndex < totalMoves;
 
+  const listBusy = requestedBatch !== null || (isLoadingGames && userGames.length === 0);
+  const resultsRef = useRef<HTMLDivElement>(null);
+  const listActionRef = useRef<HTMLButtonElement>(null);
+  const loadingOlder = useRef(false);
+
+  function prepareListAction(button: HTMLButtonElement, older = false) {
+    // Retry disappears and the other buttons disable during the read. Keep
+    // a stable place to tab into results or return to after closing Help.
+    loadingOlder.current = older;
+    if (document.activeElement === button) resultsRef.current?.focus();
+  }
+
+  useLayoutEffect(() => {
+    if (listBusy) return;
+    // Allow repeated loads or retries without tabbing through every row.
+    // If focus moved elsewhere while waiting, leave it there.
+    if ((gamesError || loadingOlder.current) && document.activeElement === resultsRef.current) {
+      listActionRef.current?.focus();
+    }
+    loadingOlder.current = false;
+  }, [gamesError, listBusy]);
+
   // ═══════════════════════════════════════════════════════════════════════════
   // Data loading
   // ═══════════════════════════════════════════════════════════════════════════
@@ -1171,28 +1193,41 @@ function AccountReplayPanel({
                   />
 
                   {/* Game list */}
-                  <GameList
-                    games={refreshing ? [] : listGames}
-                    idPrefixCounts={idPrefixCounts}
-                    selectedGameId={selectedGameId}
-                    selectedGameRef={selectedGameRef}
-                    onSelectGame={handleSelectGame}
-                    isLoading={refreshing || (!hasGames && isLoadingGames)}
-                    error={hasGames || !gamesError ? null : gamesError.message}
-                    total={totalFiltered}
-                    offset={pageOffset}
-                    limit={pageLimit}
-                    hasMore={hasMore}
-                    onPageChange={(offset) =>
-                      browseGames({ ...filters, offset: Math.max(0, offset) })
-                    }
-                  />
+                  <div
+                    ref={resultsRef}
+                    role="region"
+                    aria-label="Replay results"
+                    aria-busy={listBusy}
+                    tabIndex={-1}
+                    className="rounded-lg focus-visible:ring-2 focus-visible:ring-emerald-400"
+                  >
+                    <GameList
+                      games={refreshing ? [] : listGames}
+                      idPrefixCounts={idPrefixCounts}
+                      selectedGameId={selectedGameId}
+                      selectedGameRef={selectedGameRef}
+                      onSelectGame={handleSelectGame}
+                      isLoading={refreshing || (!hasGames && isLoadingGames)}
+                      error={hasGames || !gamesError ? null : gamesError.message}
+                      total={totalFiltered}
+                      offset={pageOffset}
+                      limit={pageLimit}
+                      hasMore={hasMore}
+                      onPageChange={(offset) =>
+                        browseGames({ ...filters, offset: Math.max(0, offset) })
+                      }
+                    />
+                  </div>
                   {!hasGames && gamesError && (
                     <Button
                       type="button"
                       size="sm"
                       variant="secondary"
-                      onClick={() => setListRetry((n) => n + 1)}
+                      ref={listActionRef}
+                      onClick={(event) => {
+                        prepareListAction(event.currentTarget);
+                        setListRetry((n) => n + 1);
+                      }}
                     >
                       Retry
                     </Button>
@@ -1219,7 +1254,9 @@ function AccountReplayPanel({
                         variant="secondary"
                         disabled={requestedBatch !== null}
                         aria-busy={requestedBatch !== null}
-                        onClick={() => {
+                        ref={listActionRef}
+                        onClick={(event) => {
+                          prepareListAction(event.currentTarget, !listChanged);
                           if (listChanged) {
                             cancelReplayLoad();
                             setReplayError(null);

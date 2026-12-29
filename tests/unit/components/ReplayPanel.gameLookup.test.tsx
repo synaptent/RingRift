@@ -1,5 +1,6 @@
 import { useLayoutEffect } from 'react';
 import '@testing-library/jest-dom';
+import userEvent from '@testing-library/user-event';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { BoardControlsOverlay } from '../../../src/client/components/BoardControlsOverlay';
 import { ReplayPanel } from '../../../src/client/components/ReplayPanel';
@@ -942,6 +943,75 @@ describe('completed game browser', () => {
         return page;
       }
 
+      describe('list action focus', () => {
+        it('moves from Retry to the results, then tabs into the first game', async () => {
+          const user = userEvent.setup();
+          list.mockRejectedValueOnce(new Error('Offline'));
+          render(panel());
+          const retry = await screen.findByRole('button', { name: 'Retry' });
+          retry.focus();
+          await user.keyboard('{Enter}');
+          expect(await screen.findByText('first')).toBeVisible();
+          expect(document.activeElement).toHaveAccessibleName('Replay results');
+          await user.tab();
+          expect(screen.getByRole('button', { name: /^first / })).toHaveFocus();
+        });
+
+        it('keeps a return target behind Help when Refresh empties the list', async () => {
+          const user = userEvent.setup();
+          await shiftedList();
+          const finish = pending();
+          refresh().focus();
+          await user.keyboard('{Enter}');
+          const help = render(<BoardControlsOverlay mode="sandbox" onClose={jest.fn()} />);
+          await act(async () => finish(rows()));
+          expect(screen.getByLabelText('Close board controls')).toHaveFocus();
+          help.unmount();
+          expect(screen.getByText(/No games found/)).toBeVisible();
+          expect(document.activeElement).toHaveAccessibleName('Replay results');
+          await user.tab({ shift: true });
+          expect(screen.getByLabelText('Filter by source')).toHaveFocus();
+        });
+
+        it('returns to the action after a failed refresh and leaves a later focus choice alone', async () => {
+          const user = userEvent.setup();
+          await shiftedList();
+          list.mockRejectedValueOnce(new Error('Offline'));
+          refresh().focus();
+          await user.keyboard('{Enter}');
+          expect(await screen.findByRole('alert')).toHaveTextContent(/could not refresh/i);
+          expect(refresh()).toHaveFocus();
+          const finish = pending();
+          await user.keyboard('{Enter}');
+          const results = screen.getByRole('region', { name: 'Replay results' });
+          expect(results).toHaveFocus();
+          expect(results).toHaveAttribute('aria-busy', 'true');
+          const filter = screen.getByLabelText('Filter by board type');
+          filter.focus();
+          await act(async () => finish(rows('latest')));
+          expect(filter).toHaveFocus();
+          expect(results).toHaveAttribute('aria-busy', 'false');
+          expect(screen.getByText('latest')).toBeVisible();
+        });
+
+        it('can load successive pages from the keyboard through the last result', async () => {
+          const user = userEvent.setup();
+          list
+            .mockResolvedValueOnce(batch(0, 201))
+            .mockResolvedValueOnce(batch(100, 201))
+            .mockResolvedValueOnce(batch(200, 201));
+          render(panel());
+          await screen.findByText('g0');
+          older().focus();
+          await user.keyboard('{Enter}');
+          expect(older()).toHaveFocus();
+          await user.keyboard('{Enter}');
+          expect(screen.getByText('1–10 of 201')).toBeVisible();
+          expect(document.activeElement).toHaveAccessibleName('Replay results');
+          expect(list).toHaveBeenCalledTimes(3);
+        });
+      });
+
       it('allows an explicit refresh with an empty filter result and keeps that filter', async () => {
         await shiftedList();
         const board = screen.getByLabelText('Filter by board type');
@@ -1000,6 +1070,10 @@ describe('completed game browser', () => {
         if (reason === 'collapse') {
           expect(list).toHaveBeenCalledTimes(3);
           expect(screen.getByText('g0')).toBeVisible();
+          expect(screen.getByRole('region', { name: 'Replay results' })).toHaveAttribute(
+            'aria-busy',
+            'false'
+          );
           expect(refresh()).toBeEnabled();
         } else {
           expect(screen.getByText('first')).toBeVisible();
