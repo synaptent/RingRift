@@ -274,6 +274,7 @@ export function BackendTurnGuide({
       >
         {canAct && choice?.type === 'line_reward_option' && (
           <LineRewardChoices
+            boardType={gameState.boardType}
             choice={choice}
             // With segments, the id names a move that maps to one of the two rules options.
             onSelect={(id) => onChoose(choice, id as LineRewardOption)}

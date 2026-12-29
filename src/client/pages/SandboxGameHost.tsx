@@ -87,7 +87,7 @@ import {
   RingEliminationChoice,
 } from '../../shared/types/game';
 import { collapsesWholeLine } from '../../shared/engine/lineDecisionChoices';
-import { formatPosition } from '../../shared/engine/notation';
+import { lineRange } from '../utils/lineRewardDisplay';
 import { hasJoinedEdges } from '../../shared/engine/standardRules';
 import { enumerateTerritoryEliminationMoves } from '../../shared/engine';
 import { didCurrentTurnIncludeRecoverySlide } from '../../shared/engine/turnHistory';
@@ -2519,11 +2519,6 @@ export const SandboxGameHost: React.FC = () => {
         {lineMoves.map((move) => {
           const cells = move.collapsedMarkers ?? move.formedLines?.[0]?.positions;
           if (!cells?.length) return null;
-          const name = (p: Position) =>
-            formatPosition(p, {
-              boardType: sandboxGameState.boardType,
-              squareRankFromBottom: true,
-            });
           const pays = hasLineStack && collapsesWholeLine(move);
           return (
             <Button
@@ -2531,12 +2526,16 @@ export const SandboxGameHost: React.FC = () => {
               variant="outline"
               onClick={() => void takeLine(move)}
             >
-              {`Take ${name(cells[0])}–${name(cells[cells.length - 1])} ${pays ? 'for a ring' : 'for free'}`}
+              {`Take ${lineRange(cells, boardTypeValue)} ${pays ? 'for a ring' : 'for free'}`}
             </Button>
           );
         })}
         {humanToAct && sandboxPendingChoice?.type === 'line_reward_option' && (
-          <LineRewardChoices choice={sandboxPendingChoice} onSelect={answerLineReward} />
+          <LineRewardChoices
+            boardType={boardTypeValue}
+            choice={sandboxPendingChoice}
+            onSelect={answerLineReward}
+          />
         )}
         {canSwapColours && (
           <div className="flex flex-wrap items-center gap-3">

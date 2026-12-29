@@ -836,7 +836,7 @@ describe('sandbox choice lifetime across game boundaries', () => {
         .moveHistory.map((m) => m.type)
     ).toEqual(['place_ring', 'move_stack']);
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Take 4 spaces for free (part 2)' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Take 4 spaces for free (b6–e6)' }));
     });
     const after = game.engine().getGameState();
     expect(after.moveHistory.map((m) => m.type)).toEqual([

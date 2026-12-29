@@ -1,3 +1,4 @@
+import { lineSegmentColors } from '../utils/lineRewardDisplay';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   BoardType,
@@ -239,15 +240,6 @@ const generateRankLabels = (size: number, fromBottom = false): string[] =>
     ? Array.from({ length: size }, (_, idx) => (size - idx).toString()) // [size..1] - chess style
     : Array.from({ length: size }, (_, idx) => (idx + 1).toString()); // [1..size] - canonical style
 
-/** Classes that colour the segments offered when a line is longer than it needs to be. */
-const lineSegmentClass = (groupId: string, groupIds: string[]): string => {
-  if (groupId === 'collapse-all') return 'line-segment-collapse-all';
-  if (groupId === 'line-context') return 'line-segment-context';
-  if (!groupId.startsWith('segment-')) return '';
-  const index = groupIds.filter((g) => g.startsWith('segment-')).indexOf(groupId);
-  return `line-segment-min-${Math.min(index, 2) + 1}`;
-};
-
 const TERRITORY_REGION_CLASSES = [
   'territory-region-a',
   'territory-region-b',
@@ -436,6 +428,10 @@ export const BoardView: React.FC<BoardViewProps> = ({
   // are used to tailor board-level animations (line bursts, pulsing targets,
   // etc.) without leaking PlayerChoice details into the view.
   const decisionChoiceKind = effectiveDecisionHighlights?.choiceKind;
+  const segmentColors = useMemo(
+    () => lineSegmentColors(effectiveDecisionHighlights),
+    [effectiveDecisionHighlights]
+  );
   const isLineDecisionContext =
     decisionChoiceKind === 'line_order' || decisionChoiceKind === 'line_reward';
   const isCaptureDirectionDecisionContext = decisionChoiceKind === 'capture_direction';
@@ -1093,7 +1089,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
       isTerritoryOption ? 'decision-pulse-territory' : '',
       isTerritoryOption && groupIds.length > 1 ? 'territory-region-overlap' : '',
       regionIndex >= 0 ? TERRITORY_REGION_CLASSES[Math.min(regionIndex, 3)] : '',
-      ...(isLineDecisionContext ? groupIds.map((id) => lineSegmentClass(id, groupIds)) : []),
+      ...groupIds.map((id) => segmentColors.get(id)),
       isSelected ? 'selected-cell' : '',
       showTarget ? 'valid-move-cell' : '',
       isLanding && !intensity ? 'landing-space' : '',

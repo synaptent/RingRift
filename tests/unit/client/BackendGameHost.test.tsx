@@ -2414,7 +2414,7 @@ describe('BackendGameHost (React host behaviour)', () => {
       fireEvent.click(getSquareCell(2, 3));
       expect(mockRespondToChoice).not.toHaveBeenCalled();
       expect(mockSubmitMove).not.toHaveBeenCalled();
-      const name = reverse ? 'Take all 5 spaces for a ring' : 'Take 4 spaces for free (part 2)';
+      const name = reverse ? 'Take all 5 spaces for a ring' : 'Take 4 spaces for free (b5–e5)';
       fireEvent.click(screen.getByRole('button', { name }));
       expect(mockRespondToChoice).toHaveBeenCalledTimes(1);
       expect(mockRespondToChoice).toHaveBeenCalledWith(reverse ? 'whole' : 'right');
