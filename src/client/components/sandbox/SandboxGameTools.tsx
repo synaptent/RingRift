@@ -474,7 +474,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
           <Button variant="secondary" onClick={onSaveState} onKeyDown={preventHeldEnter}>
             Save this position
           </Button>
-          <Button variant="secondary" onClick={onLoadScenario}>
+          <Button variant="secondary" onClick={onLoadScenario} onKeyDown={preventHeldEnter}>
             Load a position
           </Button>
         </div>

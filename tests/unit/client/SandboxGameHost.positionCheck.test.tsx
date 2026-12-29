@@ -539,3 +539,24 @@ it('does not reopen Save on a held Enter when focus returns to its button', asyn
   expect(screen.getByPlaceholderText('My saved game')).toHaveValue('');
   expect(loadCustomScenarios()).toHaveLength(1);
 });
+
+it('keeps the picker closed on repeated Enter and lets a new press reopen it', async () => {
+  const user = userEvent.setup();
+  localStorage.setItem('ringrift_sandbox_mode', 'debug');
+  const pending = await pendingLoad();
+  await pending.finish();
+  jest.mocked(picker.ScenarioPickerModal).mockRestore();
+  await showHistory();
+  const opener = screen.getByRole('button', { name: 'Load a position' });
+  opener.focus();
+  await user.keyboard('{Enter}');
+  const dialog = await screen.findByRole('dialog');
+  const close = within(dialog).getByRole('button', { name: 'Close' });
+  close.focus();
+  await user.keyboard('{Enter}');
+  expect(dialog).not.toBeInTheDocument();
+  expect(opener).toHaveFocus();
+  expect(fireEvent.keyDown(opener, { key: 'Enter', repeat: true })).toBe(false);
+  await user.keyboard('{Enter}');
+  expect(await screen.findByRole('dialog')).toBeVisible();
+});
