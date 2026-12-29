@@ -12,7 +12,17 @@ import pytest
 
 from app.ai.tt_key import tt_key
 from app.game_engine import GameEngine
-from app.models import BoardType, GameState, GameStatus, MarkerInfo, MoveType, Position, RealMoveCount, RingStack
+from app.models import (
+    BoardType,
+    GamePhase,
+    GameState,
+    GameStatus,
+    MarkerInfo,
+    MoveType,
+    Position,
+    RealMoveCount,
+    RingStack,
+)
 from app.rules.core import hash_game_state
 from app.rules.default_engine import DefaultRulesEngine
 from app.rules.final_ranking import final_ranking
@@ -59,6 +69,8 @@ def _name(move) -> str:
     at = lambda p: f"{p.x},{p.y}" if p else ""  # noqa: E731
     if move.type == MoveType.PLACE_RING:
         return f"place {at(move.to)} x{move.placement_count or 1}"
+    if move.type == MoveType.SKIP_PLACEMENT:
+        return "place nothing"
     return f"{at(move.from_pos)}>{at(move.to)}"
 
 
@@ -76,7 +88,12 @@ def _turn(state: GameState, *wanted: str) -> GameState:
         light = MutableGameState.from_immutable(state)
         undo = light.make_move(move)
         state = GameEngine.apply_move(state, move)
-        over = state.game_status != GameStatus.ACTIVE or state.current_player != player
+        # The last player with rings has one turn after another.
+        over = (
+            state.game_status != GameStatus.ACTIVE
+            or state.current_player != player
+            or state.current_phase == GamePhase.RING_PLACEMENT
+        )
         if over:
             assert light.real_moves == state.real_moves
             assert (light.winner, light.is_game_over()) == (state.winner, state.game_status != GameStatus.ACTIVE)
@@ -87,6 +104,7 @@ def _turn(state: GameState, *wanted: str) -> GameState:
 
 PIT = {"opened": {(0, 0), (1, 0)}, "markers": [(1, 0, 2)]}
 LOSE = ("place 0,0 x1", "0,0>1,0")
+PLACE_NOTHING = "place nothing"
 
 
 def test_a_single_ring_lost_on_a_marker_is_no_real_move():
@@ -149,10 +167,55 @@ def test_rings_in_hand_count_as_eliminated_in_the_tiebreak():
     assert derive_victory_type(after) == ("stalemate", "eliminated_rings")
 
 
-def test_everyone_who_is_still_in_has_a_turn_first():
-    after = _turn(_position([1, 3], **PIT), *LOSE)
-    assert (after.game_status, after.current_player) == (GameStatus.ACTIVE, 2)
-    assert after.real_moves == _count([1])
+LOSE_BACK = ("place 1,0 x1", "1,0>0,0")
+
+
+def _with_stack_of(player: int) -> dict:
+    """Beside the pit a stack of two of ``player``, the only one with a real move. Too few stacks to claim."""
+    rules = {**PLAYED, "territoryClaim": "keep-a-stack"}
+    opened, markers = PIT["opened"] | {(7, 7), (6, 7), (5, 7)}, [*PIT["markers"], (6, 7, player)]
+    return {"opened": opened, "markers": markers, "stacks": [(7, 7, player, player)], "rules": rules}
+
+
+def test_the_other_player_has_a_full_turn_after_a_last_ring_is_lost():
+    state = _turn(_position([1, 3], **PIT), *LOSE)
+    assert (state.game_status, state.current_player) == (GameStatus.ACTIVE, 2)
+    assert state.real_moves == _count([1])
+    state = _turn(state, *LOSE_BACK)
+    assert (state.game_status, state.winner) == (GameStatus.COMPLETED, 2)
+    assert derive_victory_type(state) == ("stalemate", "eliminated_rings")
+
+
+def test_the_game_goes_on_when_that_turn_has_a_real_move():
+    state = _turn(_position([1, 3], **_with_stack_of(2)), *LOSE)
+    assert (state.game_status, state.current_player) == (GameStatus.ACTIVE, 2)
+    state = _turn(state, PLACE_NOTHING, "7,7>5,7")
+    assert state.game_status == GameStatus.ACTIVE
+    assert state.real_moves == _count([], 2, 1)
+
+
+def test_the_third_player_has_a_full_turn_when_the_second_drops_out():
+    state = _turn(_position([3, 1, 3], **PIT), *LOSE)
+    state = _turn(state, *LOSE_BACK)
+    # Two turns without a real move and two players still in, but one of these turns was
+    # the turn of the player who is out.
+    assert state.players[1].rings_in_hand == 0
+    assert (state.game_status, state.current_player) == (GameStatus.ACTIVE, 3)
+    assert state.real_moves == _count([1, 2])
+    state = _turn(state, *LOSE)
+    assert state.game_status == GameStatus.COMPLETED
+    assert derive_victory_type(state)[0] == "stalemate"
+
+
+def test_a_real_move_of_the_third_player_starts_the_round_again():
+    state = _turn(_position([3, 1, 3], **_with_stack_of(3)), *LOSE)
+    state = _turn(state, *LOSE_BACK)
+    state = _turn(state, PLACE_NOTHING, "7,7>5,7")
+    assert (state.game_status, state.current_player) == (GameStatus.ACTIVE, 1)
+    assert state.real_moves == _count([], 3, 1)
+    state = _turn(state, *LOSE)
+    assert (state.game_status, state.current_player) == (GameStatus.ACTIVE, 3)
+    assert state.real_moves == _count([1], 3, 1)
 
 
 def test_without_the_option_nothing_is_counted():
@@ -173,6 +236,15 @@ def test_the_last_player_with_real_moves_wins_although_the_other_could_move(roun
     assert after.real_moves == _count([], 1, rounds)
     if winner:
         assert derive_victory_type(after) == ("lps", None)
+
+
+def test_the_last_player_wins_as_such_also_without_a_stack_left():
+    opened = PIT["opened"] | {(7, 7), (6, 7)}
+    state = _position([0, 1], opened, PIT["markers"], [(0, 0, 2)], count=_count([1], 2, 2), player=2)
+    after = _turn(state, PLACE_NOTHING, "0,0>1,0")
+    assert not after.board.stacks
+    assert (after.game_status, after.winner) == (GameStatus.COMPLETED, 2)
+    assert derive_victory_type(after) == ("lps", None)
 
 
 def test_the_count_is_saved_and_tells_positions_apart():

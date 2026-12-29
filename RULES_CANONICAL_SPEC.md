@@ -1228,6 +1228,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - Two actions can leave S unchanged. A **placement** does, but it uses up rings in hand, which are never refilled, and it is always followed by a movement or capture in the same turn. A **free recovery line** (Option 2) turns markers into the same number of collapsed spaces without eliminating a ring; it still raises C, which never falls.
   - A **departure** (RR-CANON-R185) takes rings off without eliminating them, so it leaves S unchanged. It can happen at most once per player.
   - So `S + C` strictly increases on every board-changing action except a placement or a departure. It is bounded above by `2 * totalSpaces + totalRingsInPlay`, so only finitely many such actions are possible. Turns on which nobody can change the board lead to the global stalemate (RR-CANON-R173) or a last-player-standing win (RR-CANON-R172), so every legal game terminates in finite time.
+  - **Not covered: the option to leave a ring behind** (`rulesOptions.leaveRing`, off by default). A step that leaves a ring leaves no marker, so S stays the same. If it lands on a marker, E still rises. If it lands on an empty space, nothing in this proof rises. Whether every game with that option ends is not proven: [STANDARD_RULES](docs/rules/STANDARD_RULES.md#an-option-leaving-a-ring-behind).
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §9; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §13.5.
 
 ---

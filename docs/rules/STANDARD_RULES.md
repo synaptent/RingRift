@@ -282,6 +282,11 @@ Limits: the computer opponent on the practice board is the simple one that runs 
 and sometimes leaves a ring on a move or a first jump, but it looks no further than one step and was not tuned for this
 rule. The networks and the fast searches do not know the option.
 
+**Not proven: that every game ends.** The proof in RR-CANON-R191 needs a marker from every step, and a step that leaves a ring
+has none. A small search looked for positions that repeat within a chain of jumps, on boards from 4x4 to 8x8 with one stack
+of up to 10, 7, 4 or 3 rings (4x4, 5x5, 7x7, 8x8) and in smaller cases with two and three stacks. It found none. That is
+evidence, not a proof.
+
 ## Joined edges
 
 | Question                           | Answer                                                                                                     |

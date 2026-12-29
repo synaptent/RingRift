@@ -104,6 +104,8 @@ const PIT = {
   markers: [[1, 0, 2]] as [number, number, number][],
 };
 const LOSE = ['place_ring >0,0 1', 'move_stack 0,0>1,0'];
+/** This step names the space 0,0, which has no meaning. */
+const PLACE_NOTHING = 'skip_placement >0,0';
 
 describe('a turn', () => {
   it('is no real move when its only ring is placed on an empty space and lost on a marker', () => {
@@ -222,11 +224,60 @@ describe('a round without a real move', () => {
     expect(victoryResult?.reason).toBe('ring_elimination');
   });
 
-  it('needs a turn of everyone who is still in, also when a player has just dropped out', () => {
-    const state = position({ ...PIT, hands: [1, 3] });
-    const { nextState } = playTurn(state, ...LOSE);
-    expect(nextState).toMatchObject({ gameStatus: 'active', currentPlayer: 2 });
-    expect(nextState.realMoves?.idle).toEqual([1]);
+  const LOSE_BACK = ['place_ring >1,0 1', 'move_stack 1,0>0,0'];
+  /** Beside the pit a stack of two of `player`, the only one with a real move. Too few stacks to claim. */
+  const withStackOf = (player: number): Setup => ({
+    ...PIT,
+    open: [...PIT.open, [7, 7], [6, 7], [5, 7]],
+    markers: [...PIT.markers, [6, 7, player]],
+    stacks: [[7, 7, player, player]],
+    rules: { ...PLAYED, territoryClaim: 'keep-a-stack' },
+    hands: [],
+  });
+
+  it('gives the other player a full turn after the last ring of the first one is lost', () => {
+    let state: GameState = position({ ...PIT, hands: [1, 3] });
+    state = playTurn(state, ...LOSE).nextState;
+    expect(state).toMatchObject({ gameStatus: 'active', currentPlayer: 2 });
+    expect(state.realMoves).toEqual(count([1]));
+    const { nextState, victoryResult } = playTurn(state, ...LOSE_BACK);
+    expect(nextState).toMatchObject({ gameStatus: 'completed', winner: 2 });
+    expect(victoryResult?.gameEndExplanation?.outcomeType).toBe('structural_stalemate');
+  });
+
+  it('goes on when that turn has a real move', () => {
+    let state: GameState = position({ ...withStackOf(2), hands: [1, 3] });
+    state = playTurn(state, ...LOSE).nextState;
+    expect(state).toMatchObject({ gameStatus: 'active', currentPlayer: 2 });
+    state = playTurn(state, PLACE_NOTHING, 'move_stack 7,7>5,7').nextState;
+    expect(state).toMatchObject({ gameStatus: 'active', currentPlayer: 2 });
+    expect(state.realMoves).toEqual(count([], 2, 1));
+  });
+
+  it('gives the third player a full turn when the second drops out in the middle of it', () => {
+    let state: GameState = position({ ...PIT, hands: [3, 1, 3] });
+    state = playTurn(state, ...LOSE).nextState;
+    state = playTurn(state, ...LOSE_BACK).nextState;
+    // Two turns without a real move and two players still in, but one of these turns was the
+    // turn of the player who is out.
+    expect(state.players[1].ringsInHand).toBe(0);
+    expect(state).toMatchObject({ gameStatus: 'active', currentPlayer: 3 });
+    expect(state.realMoves).toEqual(count([1, 2]));
+    const { nextState, victoryResult } = playTurn(state, ...LOSE);
+    expect(nextState.gameStatus).toBe('completed');
+    expect(victoryResult?.gameEndExplanation?.outcomeType).toBe('structural_stalemate');
+  });
+
+  it('starts again with a real move of the third player', () => {
+    let state: GameState = position({ ...withStackOf(3), hands: [3, 1, 3] });
+    state = playTurn(state, ...LOSE).nextState;
+    state = playTurn(state, ...LOSE_BACK).nextState;
+    state = playTurn(state, PLACE_NOTHING, 'move_stack 7,7>5,7').nextState;
+    expect(state).toMatchObject({ gameStatus: 'active', currentPlayer: 1 });
+    expect(state.realMoves).toEqual(count([], 3, 1));
+    state = playTurn(state, ...LOSE).nextState;
+    expect(state).toMatchObject({ gameStatus: 'active', currentPlayer: 3 });
+    expect(state.realMoves).toEqual(count([1], 3, 1));
   });
 
   it('does not end a game without the option', () => {
@@ -263,6 +314,18 @@ describe('the last player with real moves', () => {
     const result = playTurn(third, ...lost);
     expect(result.nextState).toMatchObject({ gameStatus: 'completed', winner: 1 });
     expect(result.victoryResult?.reason).toBe('last_player_standing');
+  });
+
+  it('is named as the reason, also when the third real move leaves no stack on the board', () => {
+    const open: [number, number][] = [...PIT.open, [7, 7], [6, 7]];
+    const state: GameState = {
+      ...position({ ...PIT, open, stacks: [[0, 0, 2]], hands: [0, 1], count: count([1], 2, 2) }),
+      currentPlayer: 2,
+    };
+    const { nextState, victoryResult } = playTurn(state, PLACE_NOTHING, 'move_stack 0,0>1,0');
+    expect(nextState.board.stacks.size).toBe(0);
+    expect(nextState).toMatchObject({ gameStatus: 'completed', winner: 2 });
+    expect(victoryResult?.gameEndExplanation?.outcomeType).toBe('last_player_standing');
   });
 
   it('does not win when the other player makes a real move', () => {
