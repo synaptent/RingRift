@@ -38,7 +38,12 @@ it('retains a disconnected draft in the game and only resubmits on request', asy
       for (const fn of handlers.get(event) ?? []) fn(data);
     });
   }
-  const board = createTestGameState({ id: 'game-123', numPlayers: 2, gameStatus: 'active' });
+  const board = createTestGameState({
+    id: 'game-123',
+    numPlayers: 2,
+    gameStatus: 'active',
+    currentPlayer: 1,
+  });
   render(
     <MemoryRouter initialEntries={['/game/game-123']}>
       <AuthProvider>

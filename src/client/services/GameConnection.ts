@@ -1,4 +1,5 @@
 import { io, Socket } from 'socket.io-client';
+import { GamePhaseSchema } from '../../shared/engine/contracts/schemas';
 import { bindSocketSession, ServerUnreachableError } from './socketSession';
 import { recheckStoredAccount, storedAccount, tokenAccount } from '../utils/tokenAccount';
 import { getSocketBaseUrl } from '../utils/socketBaseUrl';
@@ -64,9 +65,10 @@ export function isFinalBoard(state: GameStateUpdateMessage['data']['gameState'])
 }
 
 function hasBoardSeats(
-  { players, gameStatus, maxPlayers }: GameStateUpdateMessage['data']['gameState'],
+  state: GameStateUpdateMessage['data']['gameState'],
   startedSeats?: number
 ): boolean {
+  const { players, gameStatus, maxPlayers } = state;
   // GameEngine numbers the roster from one, including eliminated seats.
   // Only a waiting room can still be short of players.
   if (players.length > 4) return false;
@@ -84,7 +86,15 @@ function hasBoardSeats(
   for (let seat = 1; seat <= players.length; seat++) {
     if (!seats.has(seat)) return false;
   }
-  return true;
+  // Only a live board needs a turn. Accepting an unusable one here would
+  // cancel the reconnect deadline and leave the room with no one able to act.
+  if (gameStatus === 'waiting' || isFinalBoard(state)) return true;
+  return (
+    (gameStatus === 'active' || gameStatus === 'paused') &&
+    seats.has(state.currentPlayer) &&
+    state.currentPhase !== 'game_over' &&
+    GamePhaseSchema.enum.includes(state.currentPhase)
+  );
 }
 
 const endingReasons = new Set<GameOverMessage['data']['gameResult']['reason']>([

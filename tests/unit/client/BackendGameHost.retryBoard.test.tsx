@@ -615,7 +615,7 @@ it('preserves a started board when the server refuses a rejoin', () => {
 });
 
 describe('waiting room reconnect', () => {
-  const game = createTestGameState({ numPlayers: 3 });
+  const game = createTestGameState({ numPlayers: 3, currentPlayer: 1 });
   const userId = game.players[0].id;
   const board = serializeBoardState(game.board);
 

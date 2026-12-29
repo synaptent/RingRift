@@ -468,12 +468,29 @@ describe('GameConnection - Reconnection', () => {
   });
 
   describe('State Recovery', () => {
+    it.each(['waiting', 'abandoned', 'completed', 'finished'])(
+      'does not require an active turn on a %s board',
+      async (gameStatus) => {
+        await connection.connect('game-1');
+        eventListeners.get('connect')?.(undefined);
+        const gameState = {
+          ...createTestGameState({ id: 'game-1' }),
+          gameStatus,
+          currentPlayer: undefined,
+          currentPhase: gameStatus === 'waiting' ? undefined : 'game_over',
+        };
+        const snapshot = { data: { gameId: 'game-1', gameState } };
+        eventListeners.get('game_state')?.(snapshot);
+        expect(handlers.onGameState).toHaveBeenCalledWith(snapshot);
+      }
+    );
+
     it.each(['square8', 'hex8', 'square19', 'hexagonal'] as const)(
       'waits for a full %s board before forwarding game state',
       async (boardType) => {
         await connection.connect('game-1');
         eventListeners.get('connect')?.(undefined);
-        const gameState = createTestGameState({ id: 'game-1', boardType });
+        const gameState = createTestGameState({ id: 'game-1', boardType, currentPlayer: 1 });
         const update: GameStateUpdateMessage = {
           type: 'game_update',
           data: { gameId: 'game-1', gameState, validMoves: [] },
@@ -507,7 +524,7 @@ describe('GameConnection - Reconnection', () => {
       async (gameStatus) => {
         await connection.connect('game-1');
         eventListeners.get('connect')?.(undefined);
-        const active = createTestGameState({ id: 'game-1' });
+        const active = createTestGameState({ id: 'game-1', currentPlayer: 1 });
         const deliver = eventListeners.get('game_state');
         deliver?.({ data: { gameId: 'game-1', gameState: { ...active, gameStatus } } });
         deliver?.({ data: { gameId: 'game-1', gameState: active } });
