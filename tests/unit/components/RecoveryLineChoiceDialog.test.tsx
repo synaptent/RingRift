@@ -202,6 +202,17 @@ describe('three-player Hex8 recovery costs', () => {
 
   it('shows whether both rings come from the struck stack', () => {
     const choices = show('stack_strike');
+    const prompt = screen.getByRole('dialog');
+    expect(prompt).toHaveAccessibleDescription(
+      /sacrifice your marker on e4.*top ring (?:at|on) f5.*one of your buried rings/i
+    );
+    expect(prompt).not.toHaveAccessibleDescription(/slid|free|line/i);
+    for (const { outcome } of choices) {
+      expect(outcome.extractionCount).toBe(1);
+      expect(outcome.nextState.board.markers.has(positionToString(from))).toBe(false);
+      expect(outcome.nextState.board.markers.has(positionToString(to))).toBe(false);
+    }
+
     const height = (i: number, key: string) =>
       choices[i].outcome.nextState.board.stacks.get(key)?.stackHeight ?? 0;
     const target = positionToString(to);
@@ -215,6 +226,8 @@ describe('three-player Hex8 recovery costs', () => {
 
   it('separates the free segment from any later territory costs', () => {
     const choices = show('line');
+    expect(screen.getByRole('dialog')).toHaveAccessibleDescription(/marker from e4 to f5/i);
+    expect(screen.getByRole('dialog')).not.toHaveAccessibleDescription(/sacrifice|top ring/i);
     for (const { button, outcome } of choices) {
       if (outcome.optionUsed === 2) {
         expect(outcome.extractionCount).toBe(0);
@@ -239,6 +252,8 @@ describe('three-player Hex8 recovery costs', () => {
       expect(button).toHaveTextContent(/your marker moves. no line is made/i);
       expect(button).not.toHaveTextContent(/uses up|free|top ring/i);
     }
+    expect(screen.getByRole('dialog')).toHaveAccessibleDescription(/marker from e4 to f5/i);
+    expect(screen.getByRole('dialog')).not.toHaveAccessibleDescription(/sacrifice|top ring/i);
     expect(screen.getByRole('dialog')).toHaveAccessibleDescription(
       /seals off an area.*buried ring from outside it/i
     );
