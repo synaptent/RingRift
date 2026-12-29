@@ -26,7 +26,8 @@ export function isSidebarPlaybackBlocked(): boolean {
 /** A dialog may own a review timeline. Any background timelines must yield to it. */
 export function shouldHandlePlaybackKey(
   event: KeyboardEvent,
-  surface: 'sidebar' | 'review'
+  surface: 'sidebar' | 'review',
+  scrubber?: HTMLInputElement | null
 ): boolean {
   if (
     !PLAYBACK_KEYS.has(event.key) ||
@@ -45,7 +46,9 @@ export function shouldHandlePlaybackKey(
     // Escape can remove an in-page opponent dialog before this reaches window.
     // Its button is still inside the detached panel. Leave review controls active.
     if (surface === 'sidebar' && target.closest('[role="dialog"]')) return false;
-    if (target.closest(CONTROL_SELECTOR)) return false;
+    // Leave navigation to the native range. Only its own timeline can take Escape.
+    const exitFromScrubber = surface === 'sidebar' && event.key === 'Escape' && target === scrubber;
+    if (!exitFromScrubber && target.closest(CONTROL_SELECTOR)) return false;
     // Preserve native Space activation, including when the target is an icon.
     if (event.key === ' ' && target.closest('button, summary, [role="button"]')) return false;
   }

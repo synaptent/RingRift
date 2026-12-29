@@ -464,6 +464,7 @@ function AccountReplayPanel({
   const headerRef = useRef<HTMLButtonElement>(null);
   const selectedGameRef = useRef<HTMLButtonElement>(null);
   const summaryRef = useRef<HTMLDivElement>(null);
+  const scrubber = useRef<HTMLInputElement>(null);
   const restoreFocus = useRef<ReturnType<typeof captureFocusReturn>>(null);
 
   // Only move focus if the control disappeared or became disabled.
@@ -916,7 +917,7 @@ function AccountReplayPanel({
         (!contentRef.current || contentRef.current.closest('details:not([open])'))
       )
         return;
-      if (!shouldHandlePlaybackKey(e, 'sidebar')) return;
+      if (!shouldHandlePlaybackKey(e, 'sidebar', scrubber.current)) return;
 
       switch (e.key) {
         case 'ArrowLeft':
@@ -1359,6 +1360,7 @@ function AccountReplayPanel({
               {record && !isLoadingReplay && !replayError && (
                 <>
                   <PlaybackControls
+                    scrubberRef={scrubber}
                     currentMove={currentMoveIndex}
                     totalMoves={totalMoves}
                     isPlaying={isPlaying}

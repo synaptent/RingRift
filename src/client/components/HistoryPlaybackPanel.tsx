@@ -247,7 +247,7 @@ export function HistoryPlaybackPanel({
       // Board controls can open over a finished review. The timeline keeps its keys
       // when a click beside the buttons has moved the focus to the page.
       if (shortcutScope === 'review' && !isInTopDialog(panelRef.current)) return;
-      if (!shouldHandlePlaybackKey(e, shortcutScope)) return;
+      if (!shouldHandlePlaybackKey(e, shortcutScope, scrubber.current)) return;
 
       switch (e.key) {
         case 'ArrowLeft':

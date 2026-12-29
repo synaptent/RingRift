@@ -9,6 +9,7 @@ import { preventHeldEnter } from '../../utils/playbackShortcuts';
 import type { PlaybackSpeed } from '../../types/replay';
 
 export interface PlaybackControlsProps {
+  scrubberRef?: React.Ref<HTMLInputElement>;
   currentMove: number;
   /** A service-backed seek can be redirected while its frame loads. */
   pendingMove?: number | null;
@@ -33,6 +34,7 @@ export interface PlaybackControlsProps {
 const SPEED_OPTIONS: PlaybackSpeed[] = [0.5, 1, 2, 4];
 
 export function PlaybackControls({
+  scrubberRef,
   currentMove,
   pendingMove = null,
   totalMoves,
@@ -159,6 +161,7 @@ export function PlaybackControls({
 
       <div className="space-y-1">
         <input
+          ref={scrubberRef}
           type="range"
           min={0}
           max={safeTotal}

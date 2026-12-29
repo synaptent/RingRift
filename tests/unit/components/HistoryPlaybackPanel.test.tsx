@@ -1001,6 +1001,27 @@ describe('HistoryPlaybackPanel', () => {
       expect(defaultProps.onExitHistoryView).not.toHaveBeenCalled();
     });
 
+    it('accepts a fresh Escape only from its own scrubber among focused ranges', () => {
+      render(
+        <>
+          <HistoryPlaybackPanel {...defaultProps} />
+          <input type="range" aria-label="Volume" />
+        </>
+      );
+      const volume = screen.getByLabelText('Volume');
+      volume.focus();
+      expect(fireEvent.keyDown(volume, { key: 'Escape' })).toBe(true);
+      const scrubber = screen.getByLabelText('Move scrubber');
+      scrubber.focus();
+      expect(fireEvent.keyDown(scrubber, { key: 'End' })).toBe(true);
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      expect(fireEvent.keyDown(scrubber, { key: 'Escape', altKey: true })).toBe(true);
+      fireEvent.keyDown(scrubber, { key: 'Escape', repeat: true });
+      expect(defaultProps.onExitHistoryView).not.toHaveBeenCalled();
+      expect(fireEvent.keyDown(scrubber, { key: 'Escape' })).toBe(false);
+      expect(defaultProps.onExitHistoryView).toHaveBeenCalledTimes(1);
+    });
+
     it('Escape exits history view', () => {
       render(<HistoryPlaybackPanel {...defaultProps} />);
 

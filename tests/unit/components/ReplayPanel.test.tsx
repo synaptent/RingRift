@@ -1293,6 +1293,18 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
         expect(position).toHaveFocus();
       });
 
+      it('accepts a fresh Escape from the focused replay scrubber without seeking', () => {
+        const position = screen.getByRole('slider', { name: 'Playback position' });
+        position.focus();
+        expect(position).toHaveFocus();
+        expect(fireEvent.keyDown(position, { key: 'ArrowRight' })).toBe(true);
+        fireEvent.keyDown(position, { key: 'Escape', repeat: true });
+        expect(position).toHaveFocus();
+        expect(fireEvent.keyDown(position, { key: 'Escape' })).toBe(false);
+        expect(screen.getByTestId('game-list')).toBeVisible();
+        expect(mockReconstructStateAtMove).not.toHaveBeenCalled();
+      });
+
       it('leaves Space on Exit Replay available for native activation', () => {
         const exit = screen.getByRole('button', { name: 'Exit Replay' });
         exit.focus();
