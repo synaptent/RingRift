@@ -2,6 +2,7 @@
 
 import { EventEmitter } from 'events';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import { io } from 'socket.io-client';
@@ -454,6 +455,70 @@ function openRematchOffer() {
   });
   return { socket, sent, request };
 }
+
+it.each([
+  { name: 'Accept', correction: { requesterId: 'three' } },
+  { name: 'Decline', correction: { requesterUsername: 'Third' } },
+])(
+  'requires a fresh $name after a corrected inviter on the same rematch',
+  async ({ name, correction }) => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    const { socket, sent, request } = openRematchOffer();
+    const button = () => screen.getByRole('button', { name });
+    await user.pointer({ target: button(), keys: '[MouseLeft>]' });
+    act(() => {
+      socket.emit('rematch_requested', { ...request, ...correction });
+    });
+    await user.pointer({ target: button(), keys: '[/MouseLeft]' });
+    expect(sent).not.toHaveBeenCalled();
+
+    await user.click(button());
+    expect(sent.mock.calls).toEqual([[{ requestId: request.id, accept: name === 'Accept' }]]);
+  }
+);
+
+it('returns keyboard focus to the result after a corrected inviter during a press', async () => {
+  const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+  const { socket, sent, request } = openRematchOffer();
+  screen.getByRole('button', { name: 'Accept' }).focus();
+  await user.keyboard('[Space>]');
+  act(() => {
+    socket.emit('rematch_requested', {
+      ...request,
+      requesterId: 'three',
+      requesterUsername: 'Third',
+    });
+  });
+  act(() => jest.runAllTicks());
+  await user.keyboard('[/Space]');
+  expect(sent).not.toHaveBeenCalled();
+  const dialog = screen.getByRole('dialog');
+  expect(dialog).toHaveTextContent('Third');
+  expect(within(dialog).getByRole('heading', { level: 1 })).toHaveFocus();
+});
+
+it('keeps a held answer valid through a repeat, a new deadline and a rematch countdown tick', async () => {
+  const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+  const { socket, sent, request } = openRematchOffer();
+  const button = () => screen.getByRole('button', { name: 'Accept' });
+  const original = button();
+  await user.pointer({ target: original, keys: '[MouseLeft>]' });
+  act(() => {
+    socket.emit('rematch_requested', { ...request });
+  });
+  act(() => {
+    socket.emit('rematch_requested', {
+      ...request,
+      expiresAt: new Date(Date.now() + 45000).toISOString(),
+    });
+  });
+  act(() => {
+    jest.advanceTimersByTime(1000);
+  });
+  expect(button()).toBe(original);
+  await user.pointer({ target: button(), keys: '[/MouseLeft]' });
+  expect(sent.mock.calls).toEqual([[{ requestId: request.id, accept: true }]]);
+});
 
 it.each(['Accept', 'Decline'])(
   'shows a pending rematch reply for %s and restores both choices on rejection',

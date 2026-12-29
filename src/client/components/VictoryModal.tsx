@@ -55,6 +55,8 @@ export interface RematchStatus {
   reply?: 'accept' | 'decline';
   /** ID of the pending rematch request */
   requestId?: string;
+  /** Identity of the player who made the offer. */
+  requesterId?: string;
   /** Username of the player who requested the rematch */
   requesterUsername?: string;
   /** Whether the current user initiated the request */
@@ -546,11 +548,17 @@ function RematchSection({
       return <p role="status">{replyText[rematchStatus.reply]}</p>;
     }
     const requestId = rematchStatus.requestId;
+    // A press must only answer the invitation it began on. Keep the same
+    // controls for countdown ticks and deadline updates from the same player.
+    const answerKey = JSON.stringify([
+      requestId,
+      rematchStatus.requesterId,
+      rematchStatus.requesterUsername,
+    ]);
     return (
       <div className="space-y-2">
         <p role="status">{rematchStatus.requesterUsername || 'Your opponent'} wants a rematch.</p>
-        {/* A press begun on the previous offer must not answer this one. */}
-        <div key={requestId} ref={trackRematch} className="grid grid-cols-2 gap-3">
+        <div key={answerKey} ref={trackRematch} className="grid grid-cols-2 gap-3">
           <Button
             type="button"
             size="lg"

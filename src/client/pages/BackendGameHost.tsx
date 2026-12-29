@@ -600,6 +600,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       return {
         isPending: true,
         requestId: pendingRematchRequest.id,
+        requesterId: pendingRematchRequest.requesterId,
         ...(rematchReply && { reply: rematchReply }),
         requesterUsername: pendingRematchRequest.requesterUsername,
         isRequester,
