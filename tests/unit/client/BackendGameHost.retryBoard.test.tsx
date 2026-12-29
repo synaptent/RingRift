@@ -1115,6 +1115,30 @@ it.each([
 });
 
 it.each([
+  ['active', 'completed'],
+  ['paused', 'abandoned'],
+  ['active', 'finished'],
+] as const)('labels the retained %s position until the %s board arrives', async (previous, end) => {
+  const { position, outcome, read } = reviewRoom();
+  position(previous);
+  outcome(2, end === 'abandoned' ? 'abandonment' : 'timeout');
+  const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 });
+  fireEvent.click(within(dialog).getByText('See the board'));
+
+  const title = screen.getByRole('heading', { name: 'Last known position' });
+  expect(title).toHaveFocus();
+  expect(title).not.toHaveClass('sr-only');
+  expect(screen.getByTestId('board-view')).toBeVisible();
+  expect(screen.queryByRole('heading', { name: 'Final board' })).toBeNull();
+
+  position(end, 2);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByRole('heading', { name: 'Final board' })).toBe(title);
+  expect(title).toHaveFocus();
+  expect(read).not.toHaveBeenCalled();
+});
+
+it.each([
   ['completed', 'draw', undefined],
   ['abandoned', 'abandonment', undefined],
   ['abandoned', 'abandonment', 3],
