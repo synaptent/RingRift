@@ -61,6 +61,7 @@ import {
 } from '../components/game/turnGuide';
 import { StatusBanner } from '../components/ui/StatusBanner';
 import { Button } from '../components/ui/Button';
+import { isInTopDialog } from '../components/ui/Dialog';
 import { OnboardingModal } from '../components/OnboardingModal';
 // Sandbox components for decomposed view
 import { SandboxBoardSection, SandboxGameTools } from '../components/sandbox';
@@ -2370,6 +2371,39 @@ export const SandboxGameHost: React.FC = () => {
   const nameOf = (player: number) =>
     sandboxHudVM?.players.find((p) => p.playerNumber === player)?.username ?? `Player ${player}`;
 
+  const resultButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    // Let Dialog restore a surviving opener first.
+    const button = resultButton.current;
+    if (
+      isSandboxVictoryModalDismissed &&
+      button &&
+      document.activeElement === document.body &&
+      isInTopDialog(button)
+    ) {
+      button.focus({ preventScroll: true });
+    }
+  }, [isSandboxVictoryModalDismissed]);
+
+  const reopenResult =
+    isSandboxVictoryModalDismissed &&
+    sandboxVictoryResult &&
+    !linkedPreset &&
+    !startingPreset &&
+    !launchStage ? (
+      <Button
+        ref={resultButton}
+        variant="secondary"
+        onKeyDown={(event) => {
+          // Holding Enter on See the board must not reopen the dialog.
+          if (event.key === 'Enter' && event.repeat) event.preventDefault();
+        }}
+        onClick={() => setIsSandboxVictoryModalDismissed(false)}
+      >
+        See the result
+      </Button>
+    ) : null;
+
   const renderGuide = () => {
     if (!sandboxGameState) return null;
     const phase = sandboxGameState.currentPhase;
@@ -2426,7 +2460,12 @@ export const SandboxGameHost: React.FC = () => {
             text: sandboxVictoryViewModel?.description ?? '',
             topic: null,
           }}
-          actions={<Button onClick={() => void lifecycleActions.rematch()}>Play again</Button>}
+          actions={
+            <>
+              {reopenResult}
+              <Button onClick={() => void lifecycleActions.rematch()}>Play again</Button>
+            </>
+          }
         />
       );
     }
