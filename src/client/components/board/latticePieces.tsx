@@ -1,5 +1,5 @@
 import type { ColorVisionMode } from '../../utils/playerTheme';
-import { pieceColors } from './pieceShapes';
+import { FOOT, pieceColors } from './pieceShapes';
 
 /**
  * Lattice: the game as points joined by lines, with nothing under them. Rings are circles
@@ -181,8 +181,26 @@ export function LatticeSpace({
 }
 
 /** Dotted circles say where to go: small for an empty point, wide round a marker or a stack. */
-export function LatticeTarget({ kind }: { kind: 'open' | 'free' | 'marker' | 'stack' }) {
+export function LatticeTarget({
+  kind,
+  solid,
+}: {
+  kind: 'open' | 'free' | 'marker' | 'stack';
+  solid: boolean;
+}) {
   if (kind === 'open') return <circle r={9} fill={INK} />;
+  if (kind === 'stack' && solid) {
+    return (
+      <ellipse
+        {...FOOT}
+        fill="none"
+        stroke={INK}
+        strokeWidth={4.5}
+        strokeLinecap="round"
+        strokeDasharray="0.1 10"
+      />
+    );
+  }
   const r = { free: 19, marker: 30, stack: 48 }[kind];
   return (
     <circle
@@ -196,6 +214,7 @@ export function LatticeTarget({ kind }: { kind: 'open' | 'free' | 'marker' | 'st
   );
 }
 
-export function LatticeSelected({ onStack }: { onStack: boolean }) {
+export function LatticeSelected({ onStack, solid }: { onStack: boolean; solid: boolean }) {
+  if (onStack && solid) return <ellipse {...FOOT} fill="none" stroke={INK} strokeWidth={5} />;
   return <circle r={onStack ? 49 : 38} fill="none" stroke={INK} strokeWidth={5} />;
 }

@@ -1,64 +1,26 @@
 import React from 'react';
-import { isFlatLook, useLook, type StandingLook } from '../../contexts/ThemeContext';
+import { isFlatLook, useLook, useStackView, type StackView } from '../../contexts/ThemeContext';
 import type { ColorVisionMode } from '../../utils/playerTheme';
 import { FlatMarker, FlatSelected, FlatSpace, FlatStack, FlatTarget } from './flatPieces';
 import { hexPoints, hexTone, pieceColors } from './pieceShapes';
-import { ToyMarker, ToySpace, ToyStack } from './toyPieces';
+import { StandingMarker, StandingStack } from './standingPieces';
+import { ToyMarker, ToySpace, ToyStack, ToyStackFromAbove } from './toyPieces';
 
 export { hexPoints, pieceColors } from './pieceShapes';
+export { RingArt } from './standingPieces';
 
 /**
  * The pieces, drawn in SVG. One unit is one hundredth of a space's width, so the
  * same drawing serves a board space, an illustration and a score panel.
  *
- * This file holds the drawings of Tabletop, seen from the front of a table. So is
- * Approachable, its toy version: toyPieces.tsx. The other looks see the board from above:
- * flatPieces.tsx.
+ * Each drawing here picks the version for the chosen look. Stacks and markers have two in
+ * every look: solid ones seen from the front (standingPieces.tsx) and flat ones seen from
+ * above (flatPieces.tsx). Approachable's are in toyPieces.tsx, and Tabletop's spaces here.
  */
 
-const RING_W = 33;
-
-/** How far apart two rings of a stack lie, and where the lowest one sits. */
-const STACKS: Record<StandingLook, { step: number; tallest: number; base: number }> = {
-  tabletop: { step: 15, tallest: 75, base: 9 },
-  approachable: { step: 17, tallest: 76, base: 4 },
-};
-
-/** One of Tabletop's rings. */
-export function RingArt({
-  x = 0,
-  y = 0,
-  player,
-  mode,
-}: {
-  x?: number;
-  y?: number;
-  player: number;
-  mode?: ColorVisionMode | undefined;
-}) {
-  const c = pieceColors(player, mode);
-  const w = RING_W;
-  const h = w * 0.5;
-  const t = 14;
-  return (
-    <g>
-      <path
-        d={`M${x - w} ${y}v${t}a${w} ${h} 0 0 0 ${2 * w} 0v${-t}z`}
-        fill={c.side}
-        stroke={c.hole}
-        strokeWidth={1}
-      />
-      <ellipse cx={x} cy={y} rx={w} ry={h} fill={c.face} />
-      <path
-        d={`M${x - w + 3} ${y - 1}a${w - 3} ${h - 2} 0 0 1 ${2 * w - 6} 0`}
-        fill="none"
-        stroke={c.shine}
-        strokeWidth={3}
-      />
-      <ellipse cx={x} cy={y + 1} rx={w * 0.46} ry={h * 0.46} fill={c.hole} />
-    </g>
-  );
-}
+/** How far apart two rings of a pile lie, and where the lowest one sits. */
+const PILE = { step: 15, tallest: 75, base: 9 };
+const TOY_PILE = { step: 17, tallest: 76, base: 4 };
 
 /** A stack, with `rings` listed from the top down. Two or more rings show the height. */
 export function StackArt({
@@ -67,33 +29,40 @@ export function StackArt({
   rings,
   mode,
   showHeight = true,
+  view,
 }: {
   x?: number;
   y?: number;
   rings: readonly number[];
   mode?: ColorVisionMode | undefined;
   showHeight?: boolean;
+  /** For showing the other view than the chosen one. */
+  view?: StackView;
 }) {
   const look = useLook();
-  if (isFlatLook(look)) {
-    return <FlatStack x={x} y={y} look={look} mode={mode} rings={rings} showHeight={showHeight} />;
+  const chosen = useStackView();
+  const toy = look === 'approachable';
+  if ((view ?? chosen) === 'above') {
+    return toy ? (
+      <g>
+        <ToyStackFromAbove x={x} y={y} mode={mode} rings={rings} />
+        {showHeight && rings.length > 1 && <HeightBadge x={x + 33} y={y - 33} n={rings.length} />}
+      </g>
+    ) : (
+      <FlatStack x={x} y={y} look={look} mode={mode} rings={rings} showHeight={showHeight} />
+    );
   }
-  const { step: apart, tallest, base: foot } = STACKS[look];
+  const { step: apart, tallest, base: foot } = toy ? TOY_PILE : PILE;
   const base = y + foot;
   // Tall stacks close up.
   const step = Math.min(apart, tallest / Math.max(1, rings.length - 1));
   const top = base - (rings.length - 1) * step;
   return (
     <g>
-      {look === 'approachable' ? (
+      {toy ? (
         <ToyStack x={x} y={y} mode={mode} rings={rings} base={base} step={step} />
       ) : (
-        <>
-          <ellipse cx={x + 5} cy={y + 22} rx={40} ry={21} fill="#4a230e" opacity={0.35} />
-          {[...rings].reverse().map((player, i) => (
-            <RingArt key={i} x={x} y={base - i * step} player={player} mode={mode} />
-          ))}
-        </>
+        <StandingStack x={x} y={y} mode={mode} look={look} rings={rings} base={base} step={step} />
       )}
       {showHeight && rings.length > 1 && <HeightBadge x={x + 32} y={top - 15} n={rings.length} />}
     </g>
@@ -101,9 +70,10 @@ export function StackArt({
 }
 
 export function HeightBadge({ x, y, n }: { x: number; y: number; n: number }) {
+  const lattice = useLook() === 'lattice';
   return (
     <g>
-      <circle cx={x} cy={y} r={15} fill="#33202f" />
+      <circle cx={x} cy={y} r={15} fill={lattice ? 'var(--color-ink)' : '#33202f'} />
       <text
         x={x}
         y={y + 7}
@@ -111,7 +81,7 @@ export function HeightBadge({ x, y, n }: { x: number; y: number; n: number }) {
         fontFamily="var(--font-display)"
         fontWeight={700}
         fontSize={n > 9 ? 17 : 21}
-        fill="#fff"
+        fill={lattice ? 'var(--color-ground)' : '#fff'}
       >
         {n}
       </text>
@@ -119,7 +89,7 @@ export function HeightBadge({ x, y, n }: { x: number; y: number; n: number }) {
   );
 }
 
-/** What a stack leaves behind: a small dome, never mistaken for a ring. */
+/** What a stack leaves behind: small and low, never mistaken for a ring. */
 export function MarkerArt({
   x = 0,
   y = 0,
@@ -132,13 +102,15 @@ export function MarkerArt({
   mode?: ColorVisionMode | undefined;
 }) {
   const look = useLook();
+  const solid = useStackView() === '3d';
+  if (look === 'approachable') {
+    return <ToyMarker x={x} y={y} mode={mode} player={player} solid={solid} />;
+  }
+  if (solid) return <StandingMarker x={x} y={y} look={look} mode={mode} player={player} />;
   if (isFlatLook(look)) {
     return <FlatMarker x={x} y={y} look={look} mode={mode} player={player} />;
   }
   const c = pieceColors(player, mode);
-  if (look === 'approachable') {
-    return <ToyMarker x={x} y={y} mode={mode} player={player} />;
-  }
   return (
     <g>
       <circle cx={x + 1.5} cy={y + 3} r={15} fill="#4a230e" opacity={0.4} />
@@ -269,9 +241,12 @@ export function SquareSpaceArt({ x, y, owner, mode, dark }: SpaceArtProps) {
  */
 export function TargetArt({ kind }: { kind: 'open' | 'free' | 'marker' | 'stack' }) {
   const look = useLook();
-  if (isFlatLook(look)) return <FlatTarget look={look} kind={kind} />;
+  const solid = useStackView() === '3d';
+  if (isFlatLook(look)) return <FlatTarget look={look} kind={kind} solid={solid} />;
   if (kind === 'stack') {
-    return (
+    return !solid ? (
+      <circle r={46} fill="none" stroke="var(--color-mark)" strokeWidth={6} />
+    ) : (
       <ellipse
         cx={0}
         cy={18}
@@ -322,7 +297,9 @@ export function SpaceNote({ text }: { text: string }) {
 /** The space or stack the player has picked. */
 export function SelectedArt({ onStack }: { onStack: boolean }) {
   const look = useLook();
-  if (isFlatLook(look)) return <FlatSelected look={look} onStack={onStack} />;
+  const solid = useStackView() === '3d';
+  if (isFlatLook(look)) return <FlatSelected look={look} onStack={onStack} solid={solid} />;
+  if (onStack && !solid) return <circle r={49} fill="var(--color-mark)" />;
   return onStack ? (
     <ellipse cx={0} cy={18} rx={47} ry={29} fill="var(--color-mark)" />
   ) : (

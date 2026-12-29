@@ -7,12 +7,12 @@ import {
   LatticeStack,
   LatticeTarget,
 } from './latticePieces';
-import { hexPoints, pieceColors, stripes } from './pieceShapes';
+import { FOOT, hexPoints, pieceColors, shore, stripes } from './pieceShapes';
 
 /**
- * The pieces seen from straight above, for the looks that show the board as a plan. A stack
- * is a set of nested bands with its top ring outermost, and the top ring's
- * colour fills the middle. Units are those of pieces.tsx.
+ * The pieces seen from straight above. The looks that show the board as a plan use them
+ * unless told otherwise, and Tabletop can. A stack is a set of nested bands with its top
+ * ring outermost, and the top ring's colour fills the middle. Units are those of pieces.tsx.
  */
 
 interface PieceProps {
@@ -27,32 +27,29 @@ const MAX_BANDS = 8;
 const OUTER = 42;
 const MIDDLE = 14;
 
-/** A circle drawn by hand: the shore of a small island. The same place always gets the same shore. */
-function shore(x: number, y: number, r: number): string {
-  const seed = x * 0.7 + y * 0.31;
-  return `M${Array.from({ length: 24 }, (_, i) => {
-    const a = (i / 24) * 2 * Math.PI;
-    const q = r * (1 + 0.035 * Math.sin(3 * a + seed) + 0.025 * Math.sin(5 * a + seed * 2));
-    return `${(x + q * Math.cos(a)).toFixed(1)} ${(y + q * Math.sin(a)).toFixed(1)}`;
-  }).join('L')}z`;
-}
-
 const FIRST_OUTER = 37;
 
-/** RingRift's first rings: bright bands with a pale edge around a dark centre. */
-function OriginalStack({
+/** RingRift's first rings: bright bands with a pale edge around a dark centre. Tabletop's too. */
+function BrightStack({
   x,
   y,
   mode,
   rings,
   showHeight,
-}: Omit<PieceProps, 'look'> & { rings: readonly number[]; showHeight: boolean }) {
+  middle,
+  shadow,
+}: Omit<PieceProps, 'look'> & {
+  rings: readonly number[];
+  showHeight: boolean;
+  middle: string;
+  shadow: string;
+}) {
   const bands = rings.slice(0, MAX_BANDS);
   const width = Math.min(18, (FIRST_OUTER - 14) / bands.length);
   return (
     <g>
-      <circle cx={x} cy={y + 2.5} r={FIRST_OUTER + 1} fill="#020617" opacity={0.35} />
-      <circle cx={x} cy={y} r={FIRST_OUTER} fill="#0f172a" />
+      <circle cx={x} cy={y + 2.5} r={FIRST_OUTER + 1} fill={shadow} opacity={0.35} />
+      <circle cx={x} cy={y} r={FIRST_OUTER} fill={middle} />
       {bands.map((player, i) => {
         const c = pieceColors(player, mode);
         const r = FIRST_OUTER - 1 - i * width - width / 2;
@@ -87,12 +84,27 @@ export function FlatStack({
   mode,
   rings,
   showHeight,
-}: PieceProps & { rings: readonly number[]; showHeight: boolean }) {
+}: Omit<PieceProps, 'look'> & {
+  look: FlatLook | 'tabletop';
+  rings: readonly number[];
+  showHeight: boolean;
+}) {
   if (look === 'lattice') {
     return <LatticeStack x={x} y={y} mode={mode} rings={rings} showHeight={showHeight} />;
   }
-  if (look === 'original') {
-    return <OriginalStack x={x} y={y} mode={mode} rings={rings} showHeight={showHeight} />;
+  if (look === 'original' || look === 'tabletop') {
+    const [middle, shadow] = look === 'original' ? ['#0f172a', '#020617'] : ['#33202f', '#4a230e'];
+    return (
+      <BrightStack
+        x={x}
+        y={y}
+        mode={mode}
+        rings={rings}
+        showHeight={showHeight}
+        middle={middle}
+        shadow={shadow}
+      />
+    );
   }
   const bands = rings.slice(0, MAX_BANDS);
   const pitch = Math.min(look === 'poster' ? 10 : 7.5, (OUTER - MIDDLE) / bands.length);
@@ -271,12 +283,26 @@ const INK = 'var(--color-mark)';
 export function FlatTarget({
   look,
   kind,
+  solid,
 }: {
   look: FlatLook;
   kind: 'open' | 'free' | 'marker' | 'stack';
+  /** Stacks are piles here, so a mark for one lies round its foot. */
+  solid: boolean;
 }) {
-  if (look === 'lattice') return <LatticeTarget kind={kind} />;
+  if (look === 'lattice') return <LatticeTarget kind={kind} solid={solid} />;
   if (kind === 'open') return <circle r={8} fill={INK} opacity={0.6} />;
+  if (kind === 'stack' && solid) {
+    return (
+      <ellipse
+        {...FOOT}
+        fill="none"
+        stroke={INK}
+        strokeWidth={look === 'poster' ? 6 : 4}
+        strokeDasharray={look === 'chart' ? '9 6' : undefined}
+      />
+    );
+  }
   const r = { free: 20, marker: 36, stack: 48 }[kind];
   return (
     <circle
@@ -292,8 +318,19 @@ export function FlatTarget({
 /** A look can give the picked piece a colour of its own. */
 const PICKED = `var(--color-pick, ${INK})`;
 
-export function FlatSelected({ look, onStack }: { look: FlatLook; onStack: boolean }) {
-  if (look === 'lattice') return <LatticeSelected onStack={onStack} />;
+export function FlatSelected({
+  look,
+  onStack,
+  solid,
+}: {
+  look: FlatLook;
+  onStack: boolean;
+  solid: boolean;
+}) {
+  if (look === 'lattice') return <LatticeSelected onStack={onStack} solid={solid} />;
+  if (onStack && solid) {
+    return <ellipse {...FOOT} fill={PICKED} stroke="var(--color-pick, none)" strokeWidth={5} />;
+  }
   return onStack ? (
     <circle r={51} fill={PICKED} stroke="var(--color-pick, none)" strokeWidth={7} />
   ) : (

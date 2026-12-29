@@ -23,7 +23,7 @@ import {
 import { logRulesUxEvent, newOverlaySessionId } from '../utils/rulesUxTelemetry';
 import type { GameEndExplanation } from '../../shared/engine/gameEndExplanation';
 import { useAccessibility } from '../contexts/AccessibilityContext';
-import { isFlatLook, useLook } from '../contexts/ThemeContext';
+import { useLook, useStackView } from '../contexts/ThemeContext';
 import {
   announcedReviewScore,
   sameReviewPosition,
@@ -154,8 +154,9 @@ function WinnersStack({
   mode: ColorVisionMode;
 }) {
   const look = useLook();
-  if (look !== 'tabletop') {
-    const box = isFlatLook(look) ? '-50 -50 100 100' : '-53 -58 106 106';
+  const fromAbove = useStackView() === 'above';
+  if (look !== 'tabletop' || fromAbove) {
+    const box = fromAbove ? '-50 -50 100 100' : '-53 -58 106 106';
     return (
       <svg viewBox={box} className="w-24 shrink-0 sm:w-28" aria-hidden="true">
         <g className={drop ? 'result-ring-drop' : undefined}>

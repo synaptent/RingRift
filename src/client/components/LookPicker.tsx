@@ -1,6 +1,14 @@
 import { useId, type ReactNode } from 'react';
 import clsx from 'clsx';
-import { LOOKS, useTheme, type Look, type Theme } from '../contexts/ThemeContext';
+import {
+  LOOKS,
+  STACK_VIEWS,
+  useTheme,
+  type Look,
+  type StackView,
+  type Theme,
+} from '../contexts/ThemeContext';
+import { StackArt } from './board/pieces';
 
 /** A small sample of each look, in its own colours whatever look is in use. */
 const SAMPLES: Record<Look, ReactNode> = {
@@ -167,6 +175,8 @@ const LOOK_NAMES: Record<Look, string> = {
   original: 'Original',
 };
 
+const STACK_VIEW_NAMES: Record<StackView, string> = { '3d': '3D', above: 'From above' };
+
 const THEME_NAMES: Record<Theme, string> = { dark: 'Dark', light: 'Light' };
 
 // The choices answer to a click, not a change, so that choosing the one already
@@ -231,6 +241,38 @@ export function BackgroundPicker({ legendClassName = 'mb-2 text-soft' }) {
               onClick={() => setTheme(option)}
             />
             {THEME_NAMES[option]}
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+/** Stacks as solid piles or as rings within rings, each shown in the current look. */
+export function StackPicker({ legendClassName = 'mb-2 text-soft' }) {
+  const { stackView, setStackView } = useTheme();
+  const name = useId();
+  return (
+    <fieldset>
+      <legend className={legendClassName}>Stacks</legend>
+      <div className="grid grid-cols-2 gap-2">
+        {STACK_VIEWS.map((option) => (
+          <label
+            key={option}
+            className="choice flex min-h-11 items-center justify-center gap-2 px-3 py-1.5 text-center font-display font-bold"
+          >
+            <input
+              type="radio"
+              name={name}
+              className="sr-only"
+              checked={stackView === option}
+              readOnly
+              onClick={() => setStackView(option)}
+            />
+            <svg viewBox="-52 -52 104 104" className="h-10 w-10 shrink-0" aria-hidden="true">
+              <StackArt rings={[1, 2, 1]} view={option} showHeight={false} />
+            </svg>
+            {STACK_VIEW_NAMES[option]}
           </label>
         ))}
       </div>
