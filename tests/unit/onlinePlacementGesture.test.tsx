@@ -155,6 +155,40 @@ describe.each(['square8', 'hex8'] as const)('online %s double tap', (boardType) 
     return fireEvent.touchEnd(button, { touches: [], cancelable: true });
   }
 
+  function touchClick(space: HTMLButtonElement) {
+    const click = new MouseEvent('click', { bubbles: true, detail: 1 });
+    Object.defineProperty(click, 'pointerType', { value: 'touch' });
+    fireEvent(space, click);
+  }
+
+  it('ignores a compatibility click after a completed double tap', () => {
+    const { submitMove, cell, corner } = table(boardType);
+    const space = cell(corner);
+    tap(space);
+    touchClick(space);
+    expect(tap(space)).toBe(false);
+    touchClick(space);
+    expect(submitMove.mock.calls.map(([move]) => move.placementCount)).toEqual([1]);
+
+    tap(space);
+    touchClick(space);
+    expect(submitMove.mock.calls.map(([move]) => move.placementCount)).toEqual([1, 1]);
+  });
+
+  it('never submits the only legal ring count from a touch cancelled by focus loss', () => {
+    const { submitMove, cell, corner } = table(boardType);
+    const space = cell(corner);
+    fireEvent.touchStart(space, { touches: [{ identifier: 1 }] });
+    fireEvent.blur(window);
+    fireEvent.focus(window);
+    fireEvent.touchEnd(space);
+    touchClick(space);
+    expect(submitMove).not.toHaveBeenCalled();
+    tap(space);
+    touchClick(space);
+    expect(submitMove.mock.calls.map(([move]) => move.placementCount)).toEqual([1]);
+  });
+
   it('does not confirm a ring preview with a tap after a cancelled touch', () => {
     const { submitMove, cell, first } = table(boardType);
     const space = cell(first);
