@@ -8,6 +8,7 @@ import {
   type Position,
 } from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
+import { describeRecordedPayment } from '../adapters/decisionHistory';
 import { getValidMoves } from '../../shared/engine/orchestration/turnOrchestrator';
 import { isStandardOpening, serializeGameNotation } from '../../shared/engine/gameNotation';
 import { applySwapSidesIdentitySwap } from '../../shared/engine/swapSidesHelpers';
@@ -25,8 +26,11 @@ const REVIEW_TIMEOUT_MS = 30_000;
 
 /** One recorded step as a sentence, such as "Ada moved a stack from c4 to e4." */
 function describeStep(move: Move, boardType: BoardType, nameOf: (player: number) => string) {
-  const at = (position: Position) =>
-    formatPosition(position, { boardType, squareRankFromBottom: true });
+  const notation = { boardType, squareRankFromBottom: true };
+  const payment = describeRecordedPayment(move, notation);
+  if (payment) return `${nameOf(move.player)} ${payment}.`;
+
+  const at = (position: Position) => formatPosition(position, notation);
   const to = move.to ? at(move.to) : '';
   const path = move.from && to ? ` from ${at(move.from)} to ${to}` : '';
   const rings = move.placementCount ?? 1;
@@ -42,18 +46,12 @@ function describeStep(move: Move, boardType: BoardType, nameOf: (player: number)
         return move.captureTarget
           ? `jumped the stack on ${at(move.captureTarget)}${path && `, going${path}`}`
           : `jumped a stack${path}`;
-      case 'recovery_slide':
-        return `slid a marker${path}`;
       case 'process_line':
         return 'made a line';
       case 'choose_line_option':
         return 'chose what to do with a line';
       case 'choose_territory_option':
         return 'claimed an area';
-      case 'eliminate_rings_from_stack':
-        return `gave up rings${to && ` from the stack on ${to}`}`;
-      case 'forced_elimination':
-        return `was stuck and lost rings${to && ` from the stack on ${to}`}`;
       case 'swap_sides':
         return 'swapped colours';
       case 'skip_placement':

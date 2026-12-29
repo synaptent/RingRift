@@ -1,6 +1,12 @@
 import { formatPosition, type MoveNotationOptions } from '../../shared/engine/notation';
 import { hasBoardCoordinates, isValidPosition } from '../../shared/engine/validators/utils';
-import { BOARD_CONFIGS, positionToString, type Move, type Position } from '../../shared/types/game';
+import {
+  BOARD_CONFIGS,
+  positionToString,
+  stringToPosition,
+  type Move,
+  type Position,
+} from '../../shared/types/game';
 
 // Only a full-cap payment can use the old cap height when a history
 // omits the cost. A line or recovery can cost one ring from a taller stack.
@@ -36,9 +42,22 @@ function historyCell(pos: Position | undefined, options?: MoveNotationOptions): 
     : '';
 }
 
-// A verb phrase for the recorded action. Never give forced no-ops
-// a destination or describe a mandatory payment as a voluntary pass.
-export function describeRecordedDecision(
+// A recovery can offer the same path with several ways to pay. Use only
+// the one stack actually recorded, never a default or a list of alternatives.
+function recoveryPayment(move: Move, options?: MoveNotationOptions): string {
+  const stacks = move.extractionStacks;
+  if (move.recoveryOption === 2 || !Array.isArray(stacks) || stacks.length !== 1) return '';
+  const key = stacks[0];
+  if (typeof key !== 'string') return '';
+  const position = stringToPosition(key);
+  if (positionToString(position) !== key) return '';
+  const cell = historyCell(position, options);
+  return cell ? ` and gave up 1 buried ring from ${cell}` : '';
+}
+
+// Both the game log and the review caption need the same recorded cost.
+// The caller supplies the player's name or seat at that step.
+export function describeRecordedPayment(
   move: Move,
   notationOptions?: MoveNotationOptions
 ): string | null {
@@ -63,6 +82,28 @@ export function describeRecordedDecision(
       const payment = count ? `${count} ${buried}ring${count === 1 ? '' : 's'}` : `${buried}rings`;
       return `gave up ${payment}${where}${reason}`;
     }
+    case 'recovery_slide': {
+      const from = historyCell(move.from, notationOptions);
+      const to = historyCell(move.to, notationOptions);
+      if (!from || !to) return 'used recovery';
+      const action =
+        move.recoveryMode === 'stack_strike'
+          ? `sacrificed the marker on ${from} to strike the stack on ${to}`
+          : `slid a marker from ${from} to ${to} for recovery`;
+      return action + recoveryPayment(move, notationOptions);
+    }
+    default:
+      return null;
+  }
+}
+
+// A verb phrase for the recorded action. Never give forced no-ops
+// a destination or describe a mandatory payment as a voluntary pass.
+export function describeRecordedDecision(
+  move: Move,
+  notationOptions?: MoveNotationOptions
+): string | null {
+  switch (move.type) {
     case 'no_placement_action':
       return 'had no legal placement';
     case 'no_movement_action':
@@ -79,15 +120,7 @@ export function describeRecordedDecision(
       return 'chose how to score a line';
     case 'choose_territory_option':
       return 'chose a region to claim';
-    case 'recovery_slide': {
-      const from = historyCell(move.from, notationOptions);
-      const to = historyCell(move.to, notationOptions);
-      if (!from || !to) return 'used recovery';
-      return move.recoveryMode === 'stack_strike'
-        ? `used the marker on ${from} to strike the stack on ${to}`
-        : `slid a marker from ${from} to ${to} for recovery`;
-    }
     default:
-      return null;
+      return describeRecordedPayment(move, notationOptions);
   }
 }

@@ -501,7 +501,7 @@ describe('GameEventLog', () => {
       it.each([
         ['line', 'slid a marker from c6 to d5 for recovery'],
         ['fallback', 'slid a marker from c6 to d5 for recovery'],
-        ['stack_strike', 'used the marker on c6 to strike the stack on d5'],
+        ['stack_strike', 'sacrificed the marker on c6 to strike the stack on d5'],
       ] as const)(
         'describes %s recovery without confusing a strike with a landing',
         (recoveryMode, text) => {
