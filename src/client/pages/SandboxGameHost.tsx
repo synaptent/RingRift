@@ -567,7 +567,7 @@ export const SandboxGameHost: React.FC = () => {
 
   const { launch, launchStage, startingPreset, setStartingPreset, setup } = useSandboxLaunch();
 
-  const checkLoad = usePositionCheck(sandboxEngine, sandboxGameState, launch.cancel);
+  const { checkLoad, stopLoad } = usePositionCheck(sandboxEngine, sandboxGameState, launch.cancel);
   const pendingFork = useRef<{ position: GameState; signal: AbortSignal } | null>(null);
   const checkScenario = useCallback(
     (
@@ -664,7 +664,6 @@ export const SandboxGameHost: React.FC = () => {
     void logSandboxScenarioLoaded(scenario as LoadableScenario);
   }, []);
 
-  // Callback to bump state version
   const handleStateVersionChange = useCallback(() => {
     setSandboxStateVersion((v) => v + 1);
   }, []);
@@ -738,11 +737,12 @@ export const SandboxGameHost: React.FC = () => {
     isViewingHistory,
   });
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  // SCENARIO HANDLERS - wrap hook handlers with self-play specific logic
-  // ═══════════════════════════════════════════════════════════════════════════
+  const openPositionDialog = (action: 'load' | 'save') => {
+    stopLoad();
+    if (action === 'load') setShowScenarioPicker(true);
+    else diagnosticsActions.setShowSaveStateDialog(true);
+  };
 
-  // Load the selected position or replay the selected recording.
   const handleLoadScenario = useCallback(
     async (scenario: LoadableScenario) => {
       try {
@@ -2678,7 +2678,7 @@ export const SandboxGameHost: React.FC = () => {
               onResetPlayerTimes={resetSandboxPlayerTimes}
               onStartGame={handleStartLocalGame}
               onQuickStartPreset={applyQuickStartPreset}
-              onShowScenarioPicker={() => setShowScenarioPicker(true)}
+              onShowScenarioPicker={() => openPositionDialog('load')}
               onShowSelfPlayBrowser={() => setShowSelfPlayBrowser(true)}
               onImportScenario={handleLoadScenario}
               onShowIntro={() => setShowIntro(true)}
@@ -2973,8 +2973,8 @@ export const SandboxGameHost: React.FC = () => {
                   onExportScenario={diagnosticsActions.exportScenarioJson}
                   onCopyTestFixture={diagnosticsActions.copyTestFixture}
                   onRequestEvaluation={requestSandboxEvaluation}
-                  onSaveState={() => diagnosticsActions.setShowSaveStateDialog(true)}
-                  onLoadScenario={() => setShowScenarioPicker(true)}
+                  onSaveState={() => openPositionDialog('save')}
+                  onLoadScenario={() => openPositionDialog('load')}
                   onDeveloperMode={(on) => setSandboxMode(on ? 'debug' : 'beginner')}
                 />
               </>

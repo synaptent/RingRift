@@ -1,4 +1,5 @@
 import { renderHook } from '@testing-library/react';
+import { useGameLaunch } from '../../../src/client/hooks/useGameLaunch';
 import { usePositionCheck } from '../../../src/client/hooks/usePositionCheck';
 import type { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
 import { checkOpponents } from '../../../src/client/utils/aiOpponent';
@@ -36,7 +37,7 @@ function start(human = 1) {
       reject = no;
     })
   );
-  const checked = result.current('square8', 2, [4], controller.signal);
+  const checked = result.current.checkLoad('square8', 2, [4], controller.signal);
   return {
     initial,
     cancel,
@@ -105,3 +106,39 @@ it('reports a real failure if the game has not changed', async () => {
   check.reject(new Error('unavailable'));
   await expect(check.checked).rejects.toThrow('unavailable');
 });
+
+it.each(['another load', 'a different launch'])(
+  'a stale opponent error cannot interfere with %s',
+  async (next) => {
+    const { result } = renderHook(() => {
+      const launch = useGameLaunch();
+      const { checkLoad, stopLoad } = usePositionCheck(null, null, launch.cancel);
+      return {
+        launch,
+        stopLoad,
+        load: () => launch.run((signal) => checkLoad('square8', 2, [4], signal)),
+      };
+    });
+    const { launch, stopLoad, load } = result.current;
+    let fail!: () => void;
+    let finish!: () => void;
+    jest.mocked(checkOpponents).mockReturnValueOnce(
+      new Promise((_, reject) => {
+        fail = () => reject(new Error('abandoned'));
+      })
+    );
+    const old = load();
+    stopLoad();
+    const ready = new Promise<'service'>((resolve) => {
+      finish = () => resolve('service');
+    });
+    if (next === 'another load') jest.mocked(checkOpponents).mockReturnValueOnce(ready);
+    const newer = next === 'another load' ? load() : launch.run(() => ready);
+    if (next === 'a different launch') stopLoad();
+    fail();
+    await expect(old).resolves.toBeNull();
+    stopLoad();
+    finish();
+    await expect(newer).resolves.toBe(next === 'another load' ? null : 'service');
+  }
+);

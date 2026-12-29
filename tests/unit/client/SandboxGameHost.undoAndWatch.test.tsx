@@ -668,7 +668,7 @@ describe('two computers', () => {
     expect(game.moves().length).toBeGreaterThan(before.length);
   });
 
-  it.each(['cancel', 'decline', 'paused', 'replace'] as const)(
+  it.each(['cancel', 'decline', 'paused', 'replace', 'browse'] as const)(
     'holds the watched board through an opponent check when loading a position (%s)',
     async (result) => {
       const game = await open('Two computers');
@@ -702,9 +702,18 @@ describe('two computers', () => {
 
       // A late success must not replace a cancelled game or start a second loop.
       if (result === 'cancel' || result === 'paused') fireEvent.click(cancel);
+      if (result === 'browse')
+        fireEvent.click(within(panel).getByRole('button', { name: 'Load a position' }));
       await act(async () => finish());
       await pass(500);
       expect(screen.queryByRole('button', { name: 'Cancel check' })).toBeNull();
+      if (result === 'browse') {
+        const dialog = screen.getByRole('dialog', { name: 'Load Scenario' });
+        expect(game.engine() === previous).toBe(true);
+        expect(game.moves()).toEqual(moves);
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+        await pass(500);
+      }
       if (result === 'replace') {
         const replacement = game.engine();
         expect(replacement).not.toBe(previous);

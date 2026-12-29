@@ -120,3 +120,72 @@ it('can still move the placed ring after a damaged save was refused', async () =
   expect(engine().getGameState().currentPlayer).toBe(2);
   expect(localStorage.getItem(key)).toBe(damaged);
 });
+
+async function loadWithOpponentCheck() {
+  const { engine, bytes, open, choose } = await saveDuringMovement();
+  const original = engine();
+  const [saved] = JSON.parse(bytes);
+  // The first position requires a computer. The second keeps both human seats.
+  const other = { ...saved, id: 'other', name: 'With computer', keepSeats: false };
+  localStorage.setItem(key, JSON.stringify([other, saved]));
+  const filter = (name: string) => {
+    fireEvent.change(screen.getByLabelText('Search scenarios'), { target: { value: name } });
+  };
+  await open();
+  filter(other.name);
+  let finish!: () => void;
+  const check = jest.mocked(checkOpponents);
+  check.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = () => resolve('local_heuristic');
+    })
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Load' }));
+  expect(screen.getByRole('button', { name: 'Cancel check' })).toBeVisible();
+  expect(check.mock.calls[0][2].length).toBeGreaterThan(0);
+  return { engine, original, open, choose, filter, finish, signal: check.mock.calls[0][4] };
+}
+
+it('keeps the position and name when saving during an earlier load', async () => {
+  const { engine, original, finish, signal } = await loadWithOpponentCheck();
+  fireEvent.click(screen.getByRole('button', { name: 'Save this position' }));
+  const name = screen.getByPlaceholderText('My saved game');
+  fireEvent.change(name, { target: { value: 'My new draft' } });
+  await act(async () => finish());
+  expect(name).toHaveValue('My new draft');
+  expect(engine() === original).toBe(true);
+  expect(signal?.aborted).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  const saved = JSON.parse(localStorage.getItem(key) ?? '[]').find(
+    (entry: { name: string }) => entry.name === 'My new draft'
+  );
+  expect(saved.keepSeats).toBe(true);
+  expect(saved.state.board.stacks['3,4'].rings).toEqual([1]);
+});
+
+it.each(['choose again', 'close', 'keep browsing'])(
+  'reopening the picker supersedes the earlier load (%s)',
+  async (action) => {
+    const { engine, original, open, choose, filter, finish, signal } =
+      await loadWithOpponentCheck();
+    await open();
+    const picker = screen.getByRole('dialog', { name: 'Load Scenario' });
+    if (action === 'choose again') {
+      filter('My move');
+      await choose();
+    } else if (action === 'close') {
+      fireEvent.click(within(picker).getByRole('button', { name: 'Close' }));
+    }
+    await act(async () => finish());
+    if (action === 'choose again') expect(engine()).not.toBe(original);
+    else expect(engine() === original).toBe(true);
+    expect(
+      engine()
+        .getGameState()
+        .players.map((p) => p.type)
+    ).toEqual(['human', 'human']);
+    expect(signal?.aborted).toBe(true);
+    if (action === 'keep browsing') expect(picker).toBeVisible();
+    else expect(picker).not.toBeInTheDocument();
+  }
+);

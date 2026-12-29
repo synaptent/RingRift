@@ -30,12 +30,13 @@ export function usePositionCheck(
   state: GameState | null,
   cancel: () => void
 ) {
-  const pending = useRef<{ signal: AbortSignal; before: GameState } | null>(null);
+  const pending = useRef<{ signal: AbortSignal; before: GameState | null } | null>(null);
 
   const cancelIfPlayed = useCallback(
     (now: GameState | null) => {
       const request = pending.current;
-      if (!request || request.signal.aborted || !now || !playedSince(request.before, now)) return;
+      if (!request?.before || request.signal.aborted || !now || !playedSince(request.before, now))
+        return;
       cancel();
       toast('The game changed, so the position wasn’t loaded.');
     },
@@ -44,20 +45,17 @@ export function usePositionCheck(
 
   useLayoutEffect(() => cancelIfPlayed(state), [cancelIfPlayed, state]);
 
-  return useCallback(
+  const checkLoad = useCallback(
     async (board: GameState['boardType'], count: number, levels: number[], signal: AbortSignal) => {
-      const before = levels.length ? engine?.getGameState() : null;
-      if (
-        !engine ||
-        before?.gameStatus !== 'active' ||
-        !before.players.some((p) => p.type === 'human')
-      )
-        return checkOpponents(board, count, levels, false, signal);
+      // Even a watched game with no human moves can have a pending load.
+      const game = levels.length ? engine?.getGameState() : null;
+      const before =
+        game?.gameStatus === 'active' && game.players.some((p) => p.type === 'human') ? game : null;
       pending.current = { signal, before };
       try {
         const mode = await checkOpponents(board, count, levels, false, signal);
         // A move may already be on the board before React renders it.
-        if (mode && !signal.aborted) cancelIfPlayed(engine.getGameState());
+        if (mode && before && engine && !signal.aborted) cancelIfPlayed(engine.getGameState());
         return signal.aborted ? null : mode;
       } catch (error) {
         if (signal.aborted) return null;
@@ -68,4 +66,10 @@ export function usePositionCheck(
     },
     [cancelIfPlayed, engine]
   );
+
+  // A cancelled check may still be settling behind a fork or a rematch.
+  const stopLoad = () => {
+    if (pending.current && !pending.current.signal.aborted) cancel();
+  };
+  return { checkLoad, stopLoad };
 }
