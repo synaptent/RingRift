@@ -364,7 +364,7 @@ you control**. Three rings and four stacks score 12. Without a stack you score
 nothing. You win when your points reach the target:
 
 - 8×8: **48** (2p), **24** (3p and 4p).
-- Hex8: **56** (2p), **36** (3p), **30** (4p).
+- Hex8: **60** (2p), **36** (3p), **30** (4p).
 - 19×19: **120** (2p), **60** (3p), **48** (4p).
 - Hexagonal: **336** (2p), **240** (3p), **168** (4p).
 

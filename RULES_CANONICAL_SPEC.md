@@ -262,7 +262,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
     | `square8`, joined sides ([STANDARD_RULES](docs/rules/STANDARD_RULES.md)) |    24 |     36 | keep a stack           | claim decided |
     | `square8`, joined sides and corners                                      |    24 |     60 | keep a stack           | claim decided |
     | `square19`                                                               |    72 |    120 | keep a stack           | decided       |
-    | `hex8`                                                                   |    24 |     56 | keep a stack           | claim decided |
+    | `hex8`                                                                   |    24 |     60 | keep a stack           | decided       |
     | `hexagonal`                                                              |    96 |    336 | keep a stack           | claim decided |
 
   - With three / four players, and the same rings and claim rule, the target is 24 / 24 on `square8`, 60 / 48 on `square19`, 36 / 30 on `hex8` and 240 / 168 on `hexagonal`. The two hex boards are provisional.
