@@ -57,6 +57,9 @@ from app.tournament.config import TournamentConfig
 
 logger = logging.getLogger(__name__)
 
+# The ladder programs have their own name for the large hexagonal board
+LADDER_BOARDS = {"hexagonal": "hex"}
+
 
 def setup_logging(verbose: bool = False):
     """Configure logging for tournament execution."""
@@ -104,7 +107,6 @@ def create_parser() -> argparse.ArgumentParser:
     models.add_argument("--board", type=str, default="square8", help="Board type")
     models.add_argument("--players", type=int, default=2, help="Number of players")
     models.add_argument("--games", type=int, help="Games per matchup (default from config)")
-    models.add_argument("--models-dir", type=str, help="Models directory")
     models.add_argument("--include-baselines", action="store_true", help="Include baseline AIs")
     models.add_argument("--continuous", action="store_true", help="Run continuously")
     models.add_argument("--interval", type=int, default=3600, help="Continuous interval (seconds)")
@@ -123,7 +125,7 @@ def create_parser() -> argparse.ArgumentParser:
     # SSH mode (from run_ssh_distributed_tournament.py)
     ssh = subparsers.add_parser("ssh", help="SSH-distributed tournament")
     ssh.add_argument("--board", type=str, default="square8", help="Board type")
-    ssh.add_argument("--players", type=int, default=2, help="Number of players")
+    ssh.add_argument("--players", type=int, choices=[2], default=2, help="Number of players")
     ssh.add_argument("--tiers", type=str, default="D1-D10", help="Tiers to include")
     ssh.add_argument("--games", type=int, default=50, help="Games per matchup")
     ssh.add_argument("--hosts", type=str, help="Hosts config file")
@@ -131,7 +133,10 @@ def create_parser() -> argparse.ArgumentParser:
     # Eval mode (from run_eval_tournaments.py)
     eval_parser = subparsers.add_parser("eval", help="Evaluation pool tournament")
     eval_parser.add_argument("--pool", type=str, required=True, help="Evaluation pool name")
-    eval_parser.add_argument("--ai-specs", type=str, nargs="+", help="AI specs to evaluate")
+    eval_parser.add_argument(
+        "--ai-specs", type=str, nargs="+", required=True, metavar="SPEC",
+        help="The player, and optionally its opponent: a level (D4) or random, heuristic, minimax, mcts, descent",
+    )
     eval_parser.add_argument("--games", type=int, default=20, help="Games per scenario")
     eval_parser.add_argument("--demo", action="store_true", help="Demo mode (fewer games)")
 
@@ -361,15 +366,13 @@ def run_models_tournament(args: argparse.Namespace, config: Any) -> int:
     # Convert args to original format
     sys_argv = [
         "run_model_elo_tournament.py",
-        "--board-type", args.board,
-        "--num-players", str(args.players),
+        "--board", args.board,
+        "--players", str(args.players),
+        "--run",  # Without it the program only lists the matchups
+        "--include-baselines" if args.include_baselines else "--no-baselines",
     ]
     if args.games:
-        sys_argv.extend(["--games-per-matchup", str(args.games)])
-    if args.models_dir:
-        sys_argv.extend(["--models-dir", args.models_dir])
-    if args.include_baselines:
-        sys_argv.append("--include-baselines")
+        sys_argv.extend(["--games", str(args.games)])
     if args.continuous:
         sys_argv.append("--continuous")
         sys_argv.extend(["--continuous-interval", str(args.interval)])
@@ -385,15 +388,17 @@ def run_models_tournament(args: argparse.Namespace, config: Any) -> int:
 def run_distributed_tournament(args: argparse.Namespace, config: Any) -> int:
     """Run distributed difficulty ladder tournament."""
     from scripts.run_distributed_tournament import main as distributed_main
+    from scripts.run_ssh_distributed_tournament import parse_tiers_spec
 
     sys_argv = [
         "run_distributed_tournament.py",
-        "--board-type", args.board,
+        "--board", LADDER_BOARDS.get(args.board, args.board),
         "--num-players", str(args.players),
-        "--tiers", args.tiers,
+        "--tiers", ",".join(parse_tiers_spec(args.tiers)),
         "--games-per-matchup", str(args.games),
-        "--max-workers", str(args.workers),
+        "--workers", str(args.workers),
         "--output-dir", args.output_dir,
+        "--seed", str(args.seed),
     ]
     if args.resume:
         sys_argv.extend(["--resume", args.resume])
@@ -408,13 +413,14 @@ def run_ssh_tournament(args: argparse.Namespace, config: Any) -> int:
 
     sys_argv = [
         "run_ssh_distributed_tournament.py",
-        "--board-type", args.board,
-        "--num-players", str(args.players),
+        "--board", LADDER_BOARDS.get(args.board, args.board),
         "--tiers", args.tiers,
         "--games-per-matchup", str(args.games),
+        "--output-dir", args.output_dir,
+        "--seed", str(args.seed),
     ]
     if args.hosts:
-        sys_argv.extend(["--hosts-config", args.hosts])
+        sys_argv.extend(["--config", args.hosts])
 
     sys.argv = sys_argv
     return ssh_main()
@@ -424,13 +430,20 @@ def run_eval_tournament(args: argparse.Namespace, config: Any) -> int:
     """Run evaluation pool tournament."""
     from scripts.run_eval_tournaments import main as eval_main
 
+    player, *opponent = args.ai_specs
+    if len(opponent) > 1:
+        logger.error("--ai-specs takes a player and at most one opponent")
+        return 2
     sys_argv = [
         "run_eval_tournaments.py",
         "--pool", args.pool,
-        "--games", str(args.games),
+        "--tier" if player[1:].isdigit() else "--engine", player,
+        "--num-games", str(args.games),
+        "--run-dir", args.output_dir,
+        "--seed", str(args.seed),
     ]
-    if args.ai_specs:
-        sys_argv.extend(["--ai-specs", *args.ai_specs])
+    if opponent:
+        sys_argv.extend(["--opponent", *opponent])
     if args.demo:
         sys_argv.append("--demo")
 
