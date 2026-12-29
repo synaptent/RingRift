@@ -375,13 +375,15 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
             currentMoveIndex={
               isViewingHistory ? historyViewIndex - 1 : gameState.moveHistory.length - 1
             }
-            onMoveClick={(index) => {
-              if (hasHistorySnapshots) {
-                pausePlayback.current?.();
-                onEnterHistoryView();
-                onHistoryIndexChange(index + 1);
-              }
-            }}
+            onMoveClick={
+              hasHistorySnapshots
+                ? (index) => {
+                    pausePlayback.current?.();
+                    onEnterHistoryView();
+                    onHistoryIndexChange(index + 1);
+                  }
+                : undefined
+            }
             notationOptions={notationOptions}
           />
           <GameEventLog viewModel={eventLogViewModel} />
