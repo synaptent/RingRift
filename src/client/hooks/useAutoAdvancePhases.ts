@@ -84,8 +84,10 @@ export function useAutoAdvancePhases(
     if (!key || !pass || blocked) return;
     const attempt = { key };
     submitted.current = attempt;
-    submitMove({ type: pass.type, player: pass.player, to: pass.to, from: pass.from }, (reason) => {
-      if (reason === 'failed' && submitted.current === attempt) setFailed(attempt);
+    submitMove({ type: pass.type, player: pass.player, to: pass.to, from: pass.from }, () => {
+      // A snapshot or question can supersede this send before React paints.
+      // Offer a retry only if this exact decision is still ours below.
+      if (submitted.current === attempt) setFailed(attempt);
     });
   }, [blocked, key, pass, submitMove]);
 

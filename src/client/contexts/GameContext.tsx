@@ -568,7 +568,7 @@ export function GameProvider({
         if (!passKey || passKey !== automaticPass(board, data.validMoves).key) {
           // Movement can complete a placement shortcut. The board hook
           // checks the recorded placement and the legal destinations.
-          if (activeBoard.current && board.currentPhase === 'movement') {
+          if (!passKey && activeBoard.current && board.currentPhase === 'movement') {
             pendingSend.current = null;
             setAwaitingMove(null);
           } else cancelMove('superseded');
@@ -1063,7 +1063,13 @@ export function GameProvider({
   // failure on a replacement board or retry a move on the player's behalf.
   const handleMoveSend = useCallback(
     (send: () => boolean, onDiscard?: MoveDiscard, passKey: string | null = null) => {
-      if (!gameState || activeBoard.current !== gameState || pendingSend.current) {
+      // A prompt can arrive in the same render batch as the automatic timer.
+      if (
+        !gameState ||
+        activeBoard.current !== gameState ||
+        pendingSend.current ||
+        (passKey && (liveChoice.current || liveFallback.current))
+      ) {
         onDiscard?.('superseded');
         return;
       }

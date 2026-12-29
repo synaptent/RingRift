@@ -52,7 +52,12 @@ function open(boardType: 'square8' | 'hex8') {
   act(() => {
     socket.emit('connect');
   });
-  const publish = (player = 1, id = 'pass', moveHistory: Move[] = []) =>
+  const publish = (
+    player = 1,
+    id = 'pass',
+    moveHistory: Move[] = [],
+    currentPhase = game.currentPhase
+  ) =>
     act(() => {
       const pass = { id, type: 'no_line_action', player, to: { x: 0, y: 0 } } as Move;
       socket.emit('game_state', {
@@ -62,6 +67,7 @@ function open(boardType: 'square8' | 'hex8') {
           gameState: {
             ...game,
             currentPlayer: player,
+            currentPhase,
             moveHistory,
             board: serializeBoardState(game.board),
           },
@@ -74,8 +80,26 @@ function open(boardType: 'square8' | 'hex8') {
     act(() => {
       socket.emit('error', { type: 'error', code: 'MOVE_REJECTED', event, message: 'Try again' });
     });
+  const ask = () =>
+    act(() => {
+      socket.emit('player_choice_required', {
+        gameId: game.id,
+        id: 'lines',
+        type: 'line_order',
+        prompt: 'Choose a line',
+        playerNumber: 1,
+        options: ['row', 'column'].map((lineId) => ({
+          lineId,
+          moveId: 'line-' + lineId,
+          markerPositions: [1, 2, 3, 4].map((i) =>
+            lineId === 'row' ? { x: i, y: 2 } : { x: 2, y: i }
+          ),
+        })),
+        timeoutMs: 30_000,
+      });
+    });
   publish();
-  return { socket, sent, publish, refuse, game };
+  return { socket, sent, publish, refuse, ask };
 }
 
 beforeEach(() => {
@@ -182,26 +206,84 @@ describe.each(['square8', 'hex8'] as const)('%s automatic pass', (boardType) => 
     expect(sent).toHaveBeenCalledTimes(2);
   });
 
-  it('waits for a server question to close before counting the timeout', () => {
-    const { socket, sent, game } = open(boardType);
-    tick();
-    act(() => {
-      socket.emit('player_choice_required', {
-        gameId: game.id,
-        id: 'lines',
-        type: 'line_order',
-        prompt: 'Choose a line',
-        playerNumber: 1,
-        options: ['row', 'column'].map((lineId) => ({
-          lineId,
-          moveId: 'line-' + lineId,
-          markerPositions: [1, 2, 3, 4].map((i) =>
-            lineId === 'row' ? { x: i, y: 2 } : { x: 2, y: i }
-          ),
-        })),
-        timeoutMs: 30_000,
+  it.each(['timer', 'retry'] as const)(
+    'recovers a %s overtaken by a same-position refresh',
+    (source) => {
+      const { sent, publish, refuse } = open(boardType);
+      const previous = source === 'retry' ? 1 : 0;
+      if (previous) {
+        tick();
+        refuse();
+      }
+      act(() => {
+        publish(1, 'replacement');
+        if (source === 'retry') press();
+        else jest.advanceTimersByTime(150);
       });
+      advance(15_000);
+      expect(sent).toHaveBeenCalledTimes(previous);
+      expect(retry()).toBeEnabled();
+      press();
+      tick();
+      expect(sent).toHaveBeenCalledTimes(previous + 1);
+      expect(retry()).toBeNull();
+    }
+  );
+
+  it('does not offer an overtaken pass after the turn advances', () => {
+    const { sent, publish } = open(boardType);
+    act(() => {
+      publish(2);
+      jest.advanceTimersByTime(150);
     });
+    advance(15_000);
+    expect(sent).not.toHaveBeenCalled();
+    expect(retry()).toBeNull();
+    publish(1, 'next', [{ type: 'no_line_action', player: 1 } as Move]);
+    tick();
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(retry()).toBeNull();
+  });
+
+  it('does not send through a question arriving as the timer fires', () => {
+    const { sent, socket, ask } = open(boardType);
+    act(() => {
+      ask();
+      jest.advanceTimersByTime(150);
+    });
+    expect(sent).not.toHaveBeenCalled();
+    expect(retry()).toBeNull();
+    act(() => {
+      socket.emit('player_choice_canceled', 'lines');
+    });
+    tick();
+    expect(sent).not.toHaveBeenCalled();
+    expect(retry()).toBeEnabled();
+    press();
+    expect(sent).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['movement', 'territory_processing'] as const)(
+    'allows a retry after a stale %s phase hid the same pass',
+    (phase) => {
+      const { sent, publish } = open(boardType);
+      tick();
+      publish(1, 'stale', [], phase);
+      tick();
+      expect(retry()).toBeNull();
+      publish();
+      advance(15_000);
+      expect(sent).toHaveBeenCalledTimes(1);
+      expect(retry()).toBeEnabled();
+      press();
+      expect(sent).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it('waits for a server question to close before counting the timeout', () => {
+    const { socket, sent, ask } = open(boardType);
+    tick();
+    ask();
     advance(12_000);
     act(() => {
       socket.emit('player_choice_canceled', 'lines');
