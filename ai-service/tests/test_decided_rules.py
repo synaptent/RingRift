@@ -38,7 +38,13 @@ from app.rules.final_ranking import _hand_rings_count_as_eliminated
 from app.rules.generators.territory import TerritoryGenerator
 from app.rules.mutable_state import MutableGameState
 from app.rules.mutators.territory import TerritoryMutator
-from app.rules.quiet_turns import after_turn, has_real_move_available, kind_of_turn, quiet_turns_ending
+from app.rules.quiet_turns import (
+    after_turn,
+    decided_ending,
+    has_real_move_available,
+    kind_of_turn,
+    quiet_turns_ending,
+)
 from app.rules.serialization import deserialize_game_state, serialize_game_state
 from app.rules.standard_rules import RULES_CHOICES, rules_for_new_game
 from app.training.initial_state import create_initial_state
@@ -158,7 +164,10 @@ def _final(game: dict) -> GameState:
         state = GameEngine.apply_move(state, move)
     names = {"structural": "stalemate", "last_player_standing": "lps"}
     ending = quiet_turns_ending(state)
+    if "landTarget" in game["rules"] and game["reason"] == "territory_control" and territory_winner(state):
+        assert decided_ending(state) == "territory"
     if ending:
+        assert decided_ending(state) == ending
         assert derive_victory_type(state)[0] == names[ending]
     if ending == "structural":
         assert _hand_rings_count_as_eliminated(state)

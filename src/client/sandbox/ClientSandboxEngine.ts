@@ -550,11 +550,7 @@ export class ClientSandboxEngine {
         (config.numPlayers === 2
           ? { swapRuleEnabled: false }
           : departureRulesForNewGame(config.numPlayers)),
-      timeControl: {
-        type: 'rapid',
-        initialTime: 600,
-        increment: 0,
-      },
+      timeControl: { type: 'rapid', initialTime: 600, increment: 0 },
       spectators: [],
       gameStatus: 'active',
       createdAt: now,

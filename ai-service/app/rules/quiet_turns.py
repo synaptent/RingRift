@@ -10,7 +10,8 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from app.models import GamePhase, GameState, GameStatus, Move, MoveType, QuietTurns, SoloTurns
-from app.rules.core import count_rings_in_play_for_player
+from app.rules.core import count_rings_in_play_for_player, land_target_alone, territory_winner
+from app.rules.multiplier_scoring import won_by_rings
 
 if TYPE_CHECKING:
     from app.rules.mutable_state import MutableGameState
@@ -130,6 +131,18 @@ def quiet_turns_ending(state: GameState) -> str | None:
         return "structural"
     solo = state.quiet_turns.solo
     return "last_player_standing" if solo and solo.player == state.winner else None
+
+
+def decided_ending(state: GameState) -> str | None:
+    """How a finished game ended when only the rules of 29 December 2026 explain it.
+
+    ``territory`` for the land target alone (RR-CANON-R064), else as ``quiet_turns_ending``.
+    """
+    if state.winner is None or won_by_rings(state, state.winner):
+        return None
+    if land_target_alone(state.rules_options) and territory_winner(state) == state.winner:
+        return "territory"
+    return quiet_turns_ending(state)
 
 
 def count_quiet_turn(before: GameState, move: Move, after: GameState) -> None:
