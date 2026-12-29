@@ -742,30 +742,28 @@ export const SandboxGameHost: React.FC = () => {
   };
 
   const handleLoadScenario = useCallback(
-    async (scenario: LoadableScenario) => {
+    async (scenario: LoadableScenario, archiveSignal?: AbortSignal) => {
       try {
-        // Device cards only need display metadata to appear in the picker.
-        // Validate the actual position before checking seats or replacing a
-        // live game. Recorded timelines have their own full replay check.
-        if (!scenario.selfPlayMeta?.moves) {
-          const problem = scenarioPositionError(
-            scenario.state,
-            scenario.boardType,
-            scenario.playerCount
-          );
+        const { boardType, playerCount, state, selfPlayMeta } = scenario;
+        // Validate device cards before checking seats. Recordings get a full replay check.
+        if (!selfPlayMeta?.moves) {
+          const problem = scenarioPositionError(state, boardType, playerCount);
           if (problem) {
+            if (archiveSignal) return { error: problem };
             toast.error(problem);
-            return;
+            return undefined;
           }
         }
-        const mode = await checkScenario(scenario.boardType, scenario.playerCount, {
-          playback: Boolean(scenario.selfPlayMeta),
+        const mode = await checkScenario(boardType, playerCount, {
+          playback: Boolean(selfPlayMeta),
           keepSeats: scenario.keepSeats ?? false,
-          rules: scenario.state.rulesOptions,
+          rules: state.rulesOptions,
         });
-        if (!mode) return;
+        // A different filter or recording may own the browser by the time the check returns.
+        if (archiveSignal?.aborted) return undefined;
+        if (!mode) return archiveSignal && { error: 'Could not start playback.' };
         const engine = hookHandleLoadScenario(scenario);
-        if (!engine) return;
+        if (!engine) return archiveSignal && { error: 'Could not load this recording.' };
         engine.configureOpponents(mode === 'local_heuristic');
         restorePlacedStack(engine);
         // useSandboxAITracking schedules each live turn. A second timer here
@@ -773,13 +771,15 @@ export const SandboxGameHost: React.FC = () => {
 
         toast.success(`Loaded scenario: ${scenario.name}`);
       } catch (err) {
-        if (err instanceof RecordingError) {
-          toast.error(err.message);
-          return;
+        if (archiveSignal?.aborted) return undefined;
+        const message = err instanceof RecordingError ? err.message : 'Failed to load scenario';
+        if (!(err instanceof RecordingError)) {
+          console.error('[SandboxGameHost] Error loading scenario:', err);
         }
-        console.error('[SandboxGameHost] Error loading scenario:', err);
-        toast.error('Failed to load scenario');
+        if (archiveSignal) return { error: message };
+        toast.error(message);
       }
+      return undefined;
     },
     [checkScenario, hookHandleLoadScenario, restorePlacedStack]
   );

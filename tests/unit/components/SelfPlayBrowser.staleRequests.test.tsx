@@ -242,10 +242,45 @@ describe('SelfPlayBrowser request ownership', () => {
     await latest().reply({ success: true, game: game('second') });
     await first.reply({ success: true, game: game('first') });
     expect(select).toHaveBeenCalledTimes(1);
-    expect(select).toHaveBeenCalledWith(expect.objectContaining({ id: 'selfplay-second' }));
+    expect(select).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'selfplay-second' }),
+      expect.any(AbortSignal)
+    );
     expect(close).toHaveBeenCalledTimes(1);
     expect(first.signal?.aborted).toBe(true);
   });
+
+  it.each([true, false])(
+    'discards an old playback check after the database changes (accepted: %s)',
+    async (accepted) => {
+      const { latest, select, close } = await withList();
+      await latest().reply(games);
+      let finish!: () => void;
+      select.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = () => resolve(accepted ? undefined : { error: 'Old playback error' });
+        })
+      );
+      choose(0);
+      await latest().reply({ success: true, game: game('first') });
+      expect(close).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: 'Loading...' })).toBeDisabled();
+      const signal: AbortSignal = select.mock.calls[0][1];
+      expect(signal.aborted).toBe(false);
+      fireEvent.change(screen.getByRole('combobox', { name: 'Database' }), {
+        target: { value: 'two' },
+      });
+      expect(signal.aborted).toBe(true);
+      await latest().reply(games);
+      await act(async () => finish());
+      expect(close).not.toHaveBeenCalled();
+      expect(screen.queryByText('Old playback error')).not.toBeInTheDocument();
+      choose(1);
+      expect(latest().url).toContain('second?db=two');
+      await latest().reply({ success: true, game: game('second') });
+      expect(close).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it('keeps the new recording busy when a previous load fails', async () => {
     const { latest } = await withList();
@@ -325,7 +360,10 @@ describe('SelfPlayBrowser request ownership', () => {
           moves: Array.from({ length: page[100].totalMoves }, (_, index) => action(index + 1)),
         },
       });
-      expect(select).toHaveBeenCalledWith(expect.objectContaining({ id: 'selfplay-game-100' }));
+      expect(select).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'selfplay-game-100' }),
+        expect.any(AbortSignal)
+      );
     });
 
     it('retries the failed page and returns from an empty page after archive changes', async () => {

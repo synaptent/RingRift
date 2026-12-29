@@ -63,7 +63,11 @@ interface SelfPlayGameDetail extends SelfPlayGameSummary {
 export interface SelfPlayBrowserProps {
   isOpen: boolean;
   onClose: () => void;
-  onSelectGame: (scenario: LoadableScenario) => void;
+  /** The sandbox can reject a downloaded timeline before replacing the current game. */
+  onSelectGame: (
+    scenario: LoadableScenario,
+    signal: AbortSignal
+  ) => void | Promise<void | { error: string }>;
 }
 
 /**
@@ -524,7 +528,12 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
           },
         };
 
-        onSelectGame(scenario);
+        const result = await onSelectGame(scenario, signal);
+        if (signal.aborted) return;
+        if (result) {
+          setError({ message: result.error, retry: game });
+          return;
+        }
         onClose();
       } catch (err) {
         if (signal.aborted) return;
