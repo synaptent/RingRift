@@ -23,12 +23,13 @@ import { replayScoreLabel } from '../utils/scoreEnding';
 import { gameApi, type GameHistoryResponse, type GameHistoryMove } from '../services/api';
 import { Badge } from './ui/Badge';
 import { captureFocusReturn } from './ui/Dialog';
+import { describeRecordedPayment, type PaymentMove } from '../adapters/decisionHistory';
 import { formatVictoryReason } from '../adapters/gameViewModels';
 import { BoardView } from './BoardView';
 import { MoveHistory } from './MoveHistory';
 import { HistoryPlaybackPanel } from './HistoryPlaybackPanel';
 import { recordsDepartures } from '../../shared/engine/departures';
-import { ZodMoveTypeSchema } from '../../shared/engine/contracts/validators';
+import { ZodMoveSchema, ZodMoveTypeSchema } from '../../shared/engine/contracts/validators';
 import {
   reviewBoardError,
   reviewPlayerError,
@@ -272,6 +273,54 @@ function Chevron({ open }: { open: boolean }) {
   );
 }
 
+// The list can open before strict replay. Check only the payment fields
+// here and keep the original payload intact for details and playback.
+const paymentFields = ZodMoveSchema.pick({
+  type: true,
+  from: true,
+  to: true,
+  recoveryMode: true,
+  recoveryOption: true,
+  extractionStacks: true,
+  eliminatedRings: true,
+  eliminationFromStack: true,
+}).extend({ player: z.number().int().min(1).max(4) });
+
+function roomPayment(
+  type: string,
+  data: GameHistoryMove['moveData'],
+  boardType?: GameState['boardType']
+) {
+  if (!boardType || (type !== 'forced_elimination' && type !== 'recovery_slide')) return null;
+  // Python records can have null optional fields and z: null on square boards.
+  const fields = Object.fromEntries(Object.entries(data).filter(([, value]) => value != null));
+  const source = fields.eliminationFromStack;
+  if (source && typeof source === 'object' && 'position' in source) {
+    fields.eliminationFromStack = { ...source, position: paymentCell(source.position) };
+  }
+  const parsed = paymentFields.safeParse({
+    ...fields,
+    type,
+    from: paymentCell(fields.from),
+    to: paymentCell(fields.to),
+  });
+  if (!parsed.success) return null;
+  // The schema allows explicit undefined on optional fields, unlike Move.
+  return describeRecordedPayment(
+    parsed.data as PaymentMove,
+    { boardType, squareRankFromBottom: true },
+    'compact'
+  );
+}
+
+function paymentCell(pos: unknown) {
+  if (pos && typeof pos === 'object' && 'z' in pos && pos.z === null) {
+    const { z: _z, ...xy } = pos;
+    return xy;
+  }
+  return pos;
+}
+
 interface MoveItemProps {
   move: GameHistoryMove;
   playerName: string;
@@ -290,7 +339,9 @@ function MoveItem({ playerName, move, boardType }: MoveItemProps) {
       ? stored
       : move.moveType;
   const action = positionlessMoveLabel(moveType as Move['type']);
-  const positionDesc = action ? '' : getPositionDescription(move.moveData, moveType, boardType);
+  const payment = roomPayment(moveType, move.moveData, boardType);
+  const positionDesc =
+    action || payment ? '' : getPositionDescription(move.moveData, moveType, boardType);
   const hasDetails =
     Object.keys(move.moveData).length > 0 &&
     Object.keys(move.moveData).some((k) => !['id', 'type', 'player', 'from', 'to'].includes(k));
@@ -350,7 +401,9 @@ function MoveItem({ playerName, move, boardType }: MoveItemProps) {
 
         {/* Move Type + Auto-resolve badge (if present) */}
         <div className="flex min-w-0 flex-auto flex-wrap items-center gap-2">
-          <span className="truncate">{action ?? describeAction(moveType, move.moveData)}</span>
+          <span className={payment ? 'min-w-0 whitespace-normal break-words' : 'truncate'}>
+            {payment ?? action ?? describeAction(moveType, move.moveData)}
+          </span>
           {autoResolvedText && (
             <Badge
               variant="warning"

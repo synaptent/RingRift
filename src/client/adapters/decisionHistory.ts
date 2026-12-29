@@ -8,9 +8,24 @@ import {
   type Position,
 } from '../../shared/types/game';
 
+// The room history can describe a payment without constructing a replay move.
+export type PaymentMove = Pick<
+  Move,
+  | 'type'
+  | 'player'
+  | 'from'
+  | 'to'
+  | 'eliminatedRings'
+  | 'eliminationFromStack'
+  | 'eliminationContext'
+  | 'extractionStacks'
+  | 'recoveryMode'
+  | 'recoveryOption'
+>;
+
 // Only a full-cap payment can use the old cap height when a history
 // omits the cost. A line or recovery can cost one ring from a taller stack.
-function ringCost(move: Move, fullCap: boolean): number | undefined {
+function ringCost(move: PaymentMove, fullCap: boolean): number | undefined {
   const cost = move.eliminatedRings;
   const source = move.eliminationFromStack;
   if (
@@ -44,7 +59,7 @@ function historyCell(pos: Position | undefined, options?: MoveNotationOptions): 
 
 // A recovery can offer the same path with several ways to pay. Use only
 // the one stack actually recorded, never a default or a list of alternatives.
-function recoveryPayer(move: Move, options?: MoveNotationOptions): string {
+function recoveryPayer(move: PaymentMove, options?: MoveNotationOptions): string {
   const stacks = move.extractionStacks;
   if (move.recoveryOption === 2 || !Array.isArray(stacks) || stacks.length !== 1) return '';
   const key = stacks[0];
@@ -57,7 +72,7 @@ function recoveryPayer(move: Move, options?: MoveNotationOptions): string {
 // Resolve costs once for the compact move list, game log and review.
 // The caller supplies the player's name or seat at that step.
 export function describeRecordedPayment(
-  move: Move,
+  move: PaymentMove,
   notationOptions?: MoveNotationOptions,
   format: 'sentence' | 'compact' = 'sentence'
 ): string | null {
