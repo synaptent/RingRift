@@ -1853,6 +1853,66 @@ describe('GameHistoryPanel', () => {
             });
             mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 1 }));
           };
+          it.each(['active', 'abandoned'] as const)(
+            'withholds an opening timeout in an %s room until the final board arrives',
+            async (gameStatus) => {
+              const game = createTestGameState({
+                id: 'game-1',
+                gameStatus,
+                currentPlayer: 1,
+                winner: 2,
+                moveHistory: [],
+              });
+              mockGetGameHistory.mockResolvedValue({
+                gameId: game.id,
+                totalMoves: 0,
+                moves: [],
+                result: { reason: 'timeout', winner: 2 },
+              });
+              mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 0 }));
+              const view = render(panel(game, result));
+              await toggle();
+              expect(screen.queryByText('Won by player 2')).toBeNull();
+              expect(screen.queryByTestId('open-replay-button')).toBeNull();
+              expect(screen.getByText(/room has not confirmed a timeout/i)).toBeVisible();
+              expect(mockGetGameDetails).not.toHaveBeenCalled();
+
+              // A saved clock can still be checked when the announcement was lost on rejoin.
+              const status = gameStatus === 'active' ? 'completed' : 'finished';
+              await act(async () => view.rerender(panel({ ...game, gameStatus: status }, null)));
+              await play();
+              expect(screen.getByText('Won by player 2')).toBeVisible();
+              expect(screen.getByText('The game ended before the first move.')).toBeVisible();
+              expect(screen.queryByRole('slider')).toBeNull();
+            }
+          );
+
+          it('checks the opening clock before a replay click and on seat corrections', async () => {
+            const game = createTestGameState({
+              id: 'game-1',
+              gameStatus: 'completed',
+              currentPlayer: 1,
+              winner: 2,
+              moveHistory: [],
+            });
+            mockGetGameHistory.mockResolvedValue({
+              gameId: game.id,
+              totalMoves: 0,
+              moves: [],
+              result: { reason: 'timeout', winner: 2 },
+            });
+            const view = render(panel(game, result));
+            await toggle();
+            expect(screen.getByText('Won by player 2')).toBeVisible();
+            view.rerender(panel({ ...game, currentPlayer: 2 }, result));
+            expect(screen.queryByText('Won by player 2')).toBeNull();
+            expect(screen.getByText(/Unconfirmed/)).toBeVisible();
+            view.rerender(panel(game, result));
+            expect(screen.getByText('Won by player 2')).toBeVisible();
+            expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+            expect(mockGetGameDetails).not.toHaveBeenCalled();
+          });
+
           it.each(['missing', 'superseded'] as const)(
             'opens a confirmed timeout with a %s winner on the last board',
             async (previous) => {
@@ -1998,6 +2058,45 @@ describe('GameHistoryPanel', () => {
             expect(screen.queryByText('The game ended before the first move.')).toBeNull();
             expect(screen.queryByTestId('open-replay-button')).toBeNull();
             expect(mockGetGameDetails).toHaveBeenCalledTimes(1);
+          }
+        );
+
+        it.each(['timeout', 'resignation'] as const)(
+          'rejects an opening %s missing its required recorded departure',
+          async (reason) => {
+            const rulesOptions = { departureProtocol: 'play-on-v1' as const };
+            const game = createTestGameState({
+              id: 'game-1',
+              gameStatus: 'completed',
+              numPlayers: 3,
+              currentPlayer: 1,
+              winner: 2,
+              moveHistory: [],
+              rulesOptions,
+            });
+            mockGetGameHistory.mockResolvedValue({
+              gameId: game.id,
+              totalMoves: 0,
+              moves: [],
+              rulesOptions,
+              result: { reason, winner: 2 },
+            });
+            render(
+              panel(game, {
+                reason,
+                winner: 2,
+                finalScore: {
+                  ringsEliminated: { 1: 0, 2: 0, 3: 0 },
+                  territorySpaces: { 1: 0, 2: 0, 3: 0 },
+                  ringsRemaining: { 1: 18, 2: 18, 3: 18 },
+                },
+              })
+            );
+            await toggle();
+            expect(screen.queryByText('Won by player 2')).toBeNull();
+            expect(screen.queryByTestId('open-replay-button')).toBeNull();
+            expect(screen.getByText(/missing the recorded departure/i)).toBeVisible();
+            expect(mockGetGameDetails).not.toHaveBeenCalled();
           }
         );
 

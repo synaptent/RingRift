@@ -27,6 +27,7 @@ import { formatVictoryReason } from '../adapters/gameViewModels';
 import { BoardView } from './BoardView';
 import { MoveHistory } from './MoveHistory';
 import { HistoryPlaybackPanel } from './HistoryPlaybackPanel';
+import { recordsDepartures } from '../../shared/engine/departures';
 import { ZodMoveTypeSchema } from '../../shared/engine/contracts/validators';
 import {
   reviewBoardError,
@@ -95,7 +96,7 @@ function preventHeldEnter(event: KeyboardEvent<HTMLButtonElement>) {
 // room against the final frame even while the user is viewing an earlier one.
 function matchesRoomClock(
   room: GameState,
-  final: GameState,
+  final: Pick<GameState, 'winner' | 'currentPlayer'>,
   announcedWinner?: number | null
 ): boolean {
   if (room.gameStatus !== 'completed' && room.gameStatus !== 'finished') return false;
@@ -427,6 +428,7 @@ export function GameHistoryPanel({
   const roomPlayerCount = roomState?.players.length;
   const roomRounds = roomState && reviewRounds(roomState);
   const opening = roomState && reviewOpening(roomState.boardType, roomState.rulesOptions);
+  const requiresDeparture = roomState && recordsDepartures(roomState);
   const terminalRoom = roomStatus !== undefined && isTerminalReplayStatus(roomStatus);
   // As in loadOnlineReview, only a final board with a supplied timeline
   // can disprove a saved count. An announcement may precede that board.
@@ -618,15 +620,22 @@ export function GameHistoryPanel({
         ) {
           throw new Error('The recorded ending does not match this game.');
         }
-        // As in loadOnlineReview, no move identifies who resigned before
-        // play began. Wait for the room to confirm both the ending and its reason.
+        // The winner is visible before the replay opens. Check zero-action
+        // endings here, while the panel can still withhold a stale result.
         if (
           data.totalMoves === 0 &&
-          saved?.reason === 'resignation' &&
           roomStatus !== undefined &&
-          (roomReason !== 'resignation' || !['completed', 'finished'].includes(roomStatus))
+          (saved?.reason === 'timeout' || saved?.reason === 'resignation')
         ) {
-          throw new Error('The room has not confirmed a resignation before the first move.');
+          if (requiresDeparture) {
+            throw new Error('This game is missing the recorded departure.');
+          }
+          // A legacy clock can be checked against the board. A resignation
+          // needs the room announcement as well, as in loadOnlineReview.
+          const finished = roomStatus === 'completed' || roomStatus === 'finished';
+          if (!finished || (saved.reason === 'resignation' && roomReason !== 'resignation')) {
+            throw new Error(`The room has not confirmed a ${saved.reason} before the first move.`);
+          }
         }
         if (
           roomWinner !== undefined &&
@@ -671,6 +680,7 @@ export function GameHistoryPanel({
     historyRevision,
     reloadVersion,
     finalMoveCount,
+    requiresDeparture,
     roomStatus,
     roomRounds,
     roomBoard,
@@ -704,15 +714,19 @@ export function GameHistoryPanel({
     }
   }, [position]);
 
+  // Before the first move the opening seat is known (createInitialGameState).
+  // Even before Replay is opened, a room correction can invalidate the winner.
+  const openingClock =
+    history?.totalMoves === 0 &&
+    history.result?.reason === 'timeout' &&
+    typeof history.result.winner === 'number'
+      ? { currentPlayer: 1, winner: history.result.winner }
+      : undefined;
+  const clock = replayRecord?.outcome === 'timeout' ? finalPosition?.state : openingClock;
   const wrongClock =
-    replayRecord?.outcome === 'timeout' &&
     roomState &&
-    finalPosition?.state &&
-    !matchesRoomClock(
-      roomState,
-      finalPosition.state,
-      roomReason === 'timeout' ? roomWinner : undefined
-    );
+    clock &&
+    !matchesRoomClock(roomState, clock, roomReason === 'timeout' ? roomWinner : undefined);
   // An announcement can precede the last board. Once it arrives, compare
   // the room with the cached final frame, never the selected earlier move.
   const boardError =
