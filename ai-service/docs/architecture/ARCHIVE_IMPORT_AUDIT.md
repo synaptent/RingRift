@@ -1,65 +1,29 @@
 # Archive Import Audit
 
-Updated: April 10, 2026
+Updated December 29, 2026
 
-This note records the active `archive.*` imports that still exist under
-`ai-service/app/` after the Part 3 Phase 12 cleanup.
+## Experimental AI imports
 
-## Summary
+The five deprecated AI modules below remain available for old scripts, experiments and
+saved Python objects. The implementation lives in the app package. Both the public
+app module and its archive counterpart use it, so installing the app without the
+archive still provides the AI classes. Loading a pickle that names the old archive
+path requires that path to be installed.
 
-- Result: no dead `archive.*` imports were found in active `app/` modules.
-- Remaining imports are intentional compatibility shims or deprecated re-exports.
-- `archive/lambda_scripts/` had no active code references and was relocated to
-  `archive/deprecated_lambda/lambda_scripts/`.
-- Archived tests are now excluded both by `tests/archive/conftest.py` and
-  explicitly by `pytest.ini` via `norecursedirs = tests/archive`.
+| Public module under `app.ai` | Implementation under `app.ai` | Older path under `archive.deprecated_ai` |
+| ---------------------------- | ----------------------------- | ---------------------------------------- |
+| `ebmo_ai`                    | `_deprecated_ebmo_ai`         | `ebmo_ai`                                |
+| `ebmo_network`               | `_deprecated_ebmo_network`    | `ebmo_network`                           |
+| `gmo_ai`                     | `_deprecated_gmo_ai`          | `gmo_ai`                                 |
+| `gmo_v2`                     | `_deprecated_gmo_v2`          | `gmo_v2`                                 |
+| `ig_gmo`                     | `_deprecated_ig_gmo`          | `ig_gmo`                                 |
 
-## Active Archive-Backed Imports
+The archive modules preserve their historical names, including network components
+used in older model files. New Python objects use the implementation's module name.
+In particular, the two newer GMO classes now resolve the game engine under `app`.
+This change leaves factory defaults and experimental settings alone.
 
-### `app/ai/ebmo_ai.py`
-
-- Archive target: `archive.deprecated_ai.ebmo_ai`
-- Status: intentional compatibility shim
-- Why still active:
-  - Imported by `app.ai.factory`
-  - Used by historical tooling and tests that still construct `AIType.EBMO`
-- Removal readiness: not ready; callers still exist
-
-### `app/ai/ebmo_network.py`
-
-- Archive target: `archive.deprecated_ai.ebmo_network`
-- Status: intentional compatibility shim
-- Why still active:
-  - Imported by `app.routes.online_learning`
-  - Used by `app.ai.ebmo_online_learner`, archive AI helpers, and data-generation scripts
-- Removal readiness: not ready; runtime callers still exist
-
-### `app/ai/gmo_ai.py`
-
-- Archive target: `archive.deprecated_ai.gmo_ai`
-- Status: intentional compatibility shim
-- Why still active:
-  - Imported by `app.ai.factory`
-  - Used by `app.ai.gmo_mcts_hybrid`, training helpers, evaluation scripts, and ablation tooling
-- Removal readiness: not ready; runtime and script callers still exist
-
-### `app/ai/gmo_v2.py`
-
-- Archive target: `archive.deprecated_ai.gmo_v2`
-- Status: intentional compatibility shim
-- Why still active:
-  - Imported by `app.ai.factory`
-  - Used by evaluation tooling that still exercises experimental GMOv2 paths
-- Removal readiness: not ready; script callers still exist
-
-### `app/ai/ig_gmo.py`
-
-- Archive target: `archive.deprecated_ai.ig_gmo`
-- Status: intentional compatibility shim
-- Why still active:
-  - Imported by `app.ai.factory`
-  - Used by evaluation paths that still expose `AIType.IG_GMO`
-- Removal readiness: not ready; script callers still exist
+## Other compatibility imports
 
 ### `app/training/__init__.py` (updated December 2026)
 

@@ -186,7 +186,7 @@ Generated: 2025-12-30
 | `RINGRIFT_E2E_SET_SANDBOX_STALL__`                     | `src/client/contexts/SandboxContext.tsx:327`                                | prefix/pattern |
 | `RINGRIFT_EARLY_TERM_MIN_MOVES`                        | `ai-service/app/ai/heuristic_ai.py:176`                                     |                |
 | `RINGRIFT_EARLY_TERM_THRESHOLD`                        | `ai-service/app/ai/heuristic_ai.py:91`                                      |                |
-| `RINGRIFT_EBMO_MODEL_PATH`                             | `ai-service/archive/deprecated_ai/ebmo_ai.py:64`                            |                |
+| `RINGRIFT_EBMO_MODEL_PATH`                             | `ai-service/app/ai/_deprecated_ebmo_ai.py:64`                               |                |
 | `RINGRIFT_ELIMINATION_AUDIT`                           | `src/shared/engine/aggregates/EliminationAggregate.ts:404`                  |                |
 | `RINGRIFT_ELO_COORDINATOR`                             | `ai-service/scripts/p2p_orchestrator.py:1544`                               |                |
 | `RINGRIFT_ELO_HIGH_THRESHOLD`                          | `ai-service/app/config/coordination_defaults.py:1986`                       |                |
