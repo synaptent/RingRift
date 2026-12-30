@@ -733,6 +733,7 @@ export const SandboxGameHost: React.FC = () => {
   };
 
   const view = { ready: !!sandboxEngine, history: isViewingHistory, replay: isInReplayMode };
+  const reviewing = view.history || view.replay;
   const { table, backToGame, toBoard } = useHistoryReturn(view, exitHistory, stopLoad, clearReplay);
   const handleLoadScenario = useCallback(
     async (scenario: LoadableScenario, archiveSignal?: AbortSignal) => {
@@ -817,7 +818,7 @@ export const SandboxGameHost: React.FC = () => {
   const playback = useBoardPlayback(sandboxGameState, {
     practice: true,
     over: !!sandboxEngine?.getVictoryResult(),
-    enabled: !isInReplayMode && !isViewingHistory,
+    enabled: !reviewing,
     rate: onlyComputers && watchSpeed === 'Fast' ? 2.5 : 1,
     localSeats: (sandboxGameState?.players ?? [])
       .filter((p) => p.type === 'human')
@@ -940,7 +941,7 @@ export const SandboxGameHost: React.FC = () => {
       (!lastLoadedScenario || lastLoadedScenario.source === 'custom') &&
       !lastLoadedScenario?.onboarding &&
       !sandboxCaptureChoice,
-    aiPaused: isPaused || watchLoading || isInReplayMode || isViewingHistory,
+    aiPaused: isPaused || watchLoading || reviewing,
     aiMinMoveMs: onlyComputers ? WATCH_SPEEDS[watchSpeed] : 0,
     whenShown: playback.whenShown,
   });
@@ -954,8 +955,7 @@ export const SandboxGameHost: React.FC = () => {
     }
   };
 
-  const canUndo =
-    !isInReplayMode && !isViewingHistory && (sandboxEngine?.getUndoIndex?.() ?? null) !== null;
+  const canUndo = !reviewing && (sandboxEngine?.getUndoIndex?.() ?? null) !== null;
 
   /** Back to the person's last step. The old engine keeps its game, so nothing is half undone. */
   const undoLastStep = () => {
@@ -2087,7 +2087,7 @@ export const SandboxGameHost: React.FC = () => {
   // This page keeps its own clocks. Positions carry a time of their own, which
   // means nothing in an untimed game or when looking back at an earlier move.
   if (sandboxHudVM) {
-    const timed = sandboxClockEnabled && !isInReplayMode && !isViewingHistory;
+    const timed = sandboxClockEnabled && !reviewing;
     sandboxHudVM = {
       ...sandboxHudVM,
       players: sandboxHudVM.players.map(({ timeRemaining: _stored, ...player }) =>
@@ -2166,8 +2166,7 @@ export const SandboxGameHost: React.FC = () => {
   const humanToAct =
     sandboxCurrentPlayer?.type === 'human' &&
     sandboxGameState?.gameStatus === 'active' &&
-    !isInReplayMode &&
-    !isViewingHistory;
+    !reviewing;
   // A save restores the line and its legal moves, but no caller is waiting for
   // an answer. Keep live prompts in charge and offer each legal segment by name.
   const lineMoves =
@@ -2334,14 +2333,15 @@ export const SandboxGameHost: React.FC = () => {
 
   const practice = !isInReplayMode && lastLoadedScenario?.onboarding ? lastLoadedScenario : null;
   const help = useTurnHelp(
-    sandboxHudVM,
+    reviewing ? null : sandboxHudVM,
     {
       boardType: boardTypeValue,
       numPlayers: sandboxPlayersList.length,
       rulesConcept: practice?.rulesConcept,
       scenarioId: practice?.id,
     },
-    true
+    true,
+    sandboxEngine
   );
 
   const thinkingAi =
@@ -2372,7 +2372,7 @@ export const SandboxGameHost: React.FC = () => {
     if (!sandboxGameState) return null;
     const phase = sandboxGameState.currentPhase;
 
-    if (isInReplayMode || isViewingHistory) {
+    if (reviewing) {
       const description = isInReplayMode
         ? 'Use the playback controls to step through the game.'
         : `This is the board after move ${historyViewIndex} of ${sandboxGameState.moveHistory.length}.`;
@@ -2477,7 +2477,7 @@ export const SandboxGameHost: React.FC = () => {
             ? sandboxHudVM.decisionPhase.timeRemainingMs
             : null
         }
-        onHelp={topic ? () => help.showTopic(topic) : undefined}
+        onHelp={topic ? (event) => help.showTopic(topic, event) : undefined}
         actions={
           optionalStep && (
             <Button
@@ -2551,8 +2551,8 @@ export const SandboxGameHost: React.FC = () => {
             <p>
               <b>{help.situation.title}.</b> {help.situation.body}
             </p>
-            {help.showSituation && (
-              <Button variant="ghost" onClick={help.showSituation}>
+            {help.situationButton && (
+              <Button variant="ghost" {...help.situationButton}>
                 Why this happens
               </Button>
             )}
@@ -2797,7 +2797,7 @@ export const SandboxGameHost: React.FC = () => {
           gameDurationMs={sandboxGameDurationMs}
           aiAverageThinkTimeMsByPlayer={sandboxAiAverageThinkTimeMsByPlayer}
           sessionRecord={humanSeat === undefined ? null : sandboxSessionRecord}
-          onShowBoard={view.replay || view.history ? backToGame : undefined}
+          onShowBoard={reviewing ? backToGame : undefined}
           onClose={() => {
             launch.cancel();
             setIsSandboxVictoryModalDismissed(true);
@@ -2856,7 +2856,7 @@ export const SandboxGameHost: React.FC = () => {
                   boardViewModel={sandboxBoardViewModel}
                   selectedPosition={boardMarks.selected}
                   validTargets={boardMarks.targets}
-                  isInReplayMode={isInReplayMode || isViewingHistory}
+                  isInReplayMode={reviewing}
                   isViewingHistory={isViewingHistory && !isInReplayMode}
                   pendingAnimation={playback.animation ?? null}
                   claim={playback.claim}

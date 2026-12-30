@@ -126,7 +126,7 @@ async function pendingLoad() {
     state: original.getSerializedState(),
   } as const;
   const check = jest.mocked(checkOpponents).mockClear();
-  const load = async () => {
+  const load = async (teaching = false) => {
     let finish!: () => void;
     check.mockReturnValueOnce(
       new Promise((resolve) => {
@@ -134,7 +134,11 @@ async function pendingLoad() {
       })
     );
     await act(async () => {
-      modal.mock.calls.at(-1)?.[0].onSelectScenario({ ...card, tags: [] });
+      modal.mock.calls.at(-1)?.[0].onSelectScenario({
+        ...card,
+        tags: [],
+        ...(teaching ? { onboarding: true, rulesConcept: 'capture_basic' } : {}),
+      });
     });
     const call = check.mock.calls.at(-1);
     if (!call?.[4]) throw new Error('Expected an opponent check with cancellation');
@@ -325,6 +329,100 @@ async function recordingReady(moves: GameHistoryMove[] = []) {
   const board = () => screen.getByTestId('board-view');
   return { pending, slider, select, board, read, deliver, fail };
 }
+
+it.each(['history', 'recording', 'new position', 'guided position'])(
+  'retires the live lesson when switching to %s',
+  async (destination) => {
+    const { pending, slider, select, deliver, board } = await recordingReady();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel check' }));
+    await pending.finish();
+    const open = () => fireEvent.click(screen.getByTestId('turn-guide-help'));
+    const title = () => {
+      const card = screen.queryByRole('dialog');
+      return card && within(card).getByRole('heading', { level: 2 });
+    };
+    open();
+    expect(title()).toBeVisible();
+
+    if (destination === 'new position' || destination === 'guided position') {
+      const previous = title()?.textContent;
+      const guided = destination === 'guided position';
+      const next = await pending.load(guided);
+      expect(title()).toBeVisible();
+      await next.finish();
+      expect(pending.engine()).not.toBe(pending.original);
+      if (guided) {
+        expect(title()).toBeVisible();
+        expect(title()?.textContent).not.toBe(previous);
+      } else expect(title()).toBeNull();
+      return;
+    }
+    if (destination === 'recording') {
+      await select();
+      expect(title()).toBeVisible();
+      await act(async () => deliver());
+      expect(board()).toHaveAccessibleName(/^Hex 8/);
+    } else {
+      fireEvent.change(slider, { target: { value: '0' } });
+      expect(slider).toHaveValue('0');
+    }
+    expect(title()).toBeNull();
+    fireEvent.click(within(screen.getByTestId('turn-guide')).getByText('Back to the game'));
+    expect(pending.engine()).toBe(pending.original);
+    expect(pending.original.getGameState().currentPhase).toBe('movement');
+    expect(title()).toBeNull();
+    open();
+    expect(title()).toBeVisible();
+  }
+);
+
+it.each(['Escape', 'Enter', 'board', 'pointer', 'automatic', 'controls'])(
+  'handles keyboard focus for a practice lesson (%s)',
+  async (path) => {
+    const user = userEvent.setup();
+    const pending = await pendingLoad();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel check' }));
+    await pending.finish();
+    const button = screen.getByTestId('turn-guide-help');
+    const close = () => within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' });
+    if (path === 'automatic') {
+      const next = await pending.load(true);
+      await next.finish();
+      expect(close()).not.toHaveFocus();
+      return;
+    }
+    if (path === 'pointer') {
+      await user.click(button);
+      expect(close()).not.toHaveFocus();
+      expect(button).toHaveFocus();
+      return;
+    }
+
+    button.focus();
+    await user.keyboard('{Enter}');
+    const dismiss = close();
+    expect(dismiss).toHaveFocus();
+    expect(fireEvent.keyDown(dismiss, { key: 'Enter', repeat: true })).toBe(false);
+    expect(dismiss).toBeVisible();
+    if (path === 'controls') {
+      await user.keyboard('?');
+      const controls = await screen.findByTestId('board-controls-close-button');
+      expect(controls).toHaveFocus();
+      await user.keyboard('{Escape}');
+      expect(controls).not.toBeInTheDocument();
+      expect(dismiss).toHaveFocus();
+    }
+    const board = screen.getByTestId('board-view');
+    if (path === 'board') board.focus();
+    await user.keyboard(path === 'Enter' ? '{Enter}' : '{Escape}');
+    expect(dismiss).not.toBeInTheDocument();
+    expect(path === 'board' ? board : button).toHaveFocus();
+    if (path === 'Enter')
+      expect(fireEvent.keyDown(button, { key: 'Enter', repeat: true })).toBe(false);
+    expect(pending.engine()).toBe(pending.original);
+    expect(pending.original.getGameState().moveHistory).toHaveLength(1);
+  }
+);
 
 it.each(['rewind', 'seek again', 'return to live', 'late error'])(
   'keeps local history ahead of a pending recording (%s)',

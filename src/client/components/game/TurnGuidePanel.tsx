@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react';
+import type { MouseEventHandler, ReactNode } from 'react';
+import { preventHeldEnter } from '../../utils/playbackShortcuts';
 import clsx from 'clsx';
 import type { GamePhase } from '../../../shared/types/game';
 import { getCountdownSeverity, formatDecisionCountdown } from '../../utils/countdown';
@@ -25,7 +26,7 @@ export interface TurnGuidePanelProps {
   countdownMs?: number | null | undefined;
   /** The live player's clock while inspecting a different position. */
   liveTimeMs?: number | undefined;
-  onHelp?: (() => void) | undefined;
+  onHelp?: MouseEventHandler<HTMLButtonElement> | undefined;
   /** Buttons for this step. */
   actions?: ReactNode;
   children?: ReactNode;
@@ -115,6 +116,7 @@ export function TurnGuidePanel({
             <Button
               variant="ghost"
               className="first:-ml-4"
+              onKeyDown={preventHeldEnter}
               onClick={onHelp}
               data-testid="turn-guide-help"
             >

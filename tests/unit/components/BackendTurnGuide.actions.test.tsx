@@ -30,7 +30,7 @@ function guide(
   choice: RegionOrderChoice | null,
   onDecline: () => void,
   moveHistory: Move[] = [],
-  update?: { phase: GamePhase; moves: Move[]; myTurn?: boolean }
+  update?: { phase: GamePhase; moves: Move[]; myTurn?: boolean; blocked?: boolean }
 ) {
   const gameState = createTestGameState({
     id: 'game',
@@ -44,6 +44,14 @@ function guide(
     isSpectator: false,
     pendingChoice: choice,
   });
+  if (update?.blocked) {
+    viewModel.weirdState = {
+      type: 'active-no-moves-movement',
+      title: 'No move',
+      body: 'No stack can move.',
+      tone: 'info',
+    };
+  }
   return (
     <AccessibilityProvider>
       <BackendTurnGuide
@@ -86,6 +94,24 @@ describe('explaining a forced step', () => {
     render(guide(null, onDecline, [], { phase, moves: [] }));
     await user.click(screen.getByRole('button', { name: 'Why is this forced?' }));
     expect(await screen.findByRole('dialog', { name: title })).toHaveTextContent(reason);
+    expect(onDecline).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['forced_elimination', 'Why is this forced?'],
+    ['movement', 'Why this happens'],
+  ] as const)('restores focus after %s help without making a move', async (phase, label) => {
+    const user = userEvent.setup();
+    const onDecline = jest.fn();
+    render(guide(null, onDecline, [], { phase, moves: [], blocked: phase === 'movement' }));
+    const why = screen.getByRole('button', { name: label });
+    why.focus();
+    await user.keyboard(' ');
+    const close = screen.getByRole('button', { name: 'Close' });
+    expect(close).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(close).not.toBeInTheDocument();
+    expect(why).toHaveFocus();
     expect(onDecline).not.toHaveBeenCalled();
   });
 
