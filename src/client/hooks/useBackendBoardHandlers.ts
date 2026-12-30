@@ -49,7 +49,7 @@ import {
 import type { TerritoryRegionOption } from '../components/TerritoryRegionChoiceDialog';
 import { lineRewardFromClick } from '../utils/lineRewardClick';
 import { territoryChoicesAt } from '../utils/territoryChoiceSpaces';
-import { paymentCell } from '../utils/onlinePayment';
+import { onlineBoardCell, onlineCellMatch, onlineRegionForDisplay } from '../utils/onlineChoice';
 import { useOnlineRecovery } from './useOnlineRecovery';
 import { usePendingMovement } from './usePendingMovement';
 
@@ -473,7 +473,8 @@ export function useBackendBoardHandlers(
 
   // Territory region prompt state (for disambiguation when multiple regions overlap)
   const [territoryRegionPrompt, setTerritoryRegionPrompt] = useState<
-    (TerritoryRegionPromptState & { choice: PlayerChoice }) | null
+    | (TerritoryRegionPromptState & { choice: PlayerChoice; originals: TerritoryRegionOption[] })
+    | null
   >(null);
   const openRegionPrompt = useRef(territoryRegionPrompt);
   useLayoutEffect(() => {
@@ -654,6 +655,8 @@ export function useBackendBoardHandlers(
   // Effect to auto-select capture source when entering capture or chain_capture phase
   // Mirrors sandbox's direct landing click pattern - user only needs to click the target
   useEffect(() => {
+    const boardType = gameState?.boardType;
+    if (!boardType) return;
     const phase = gameState?.currentPhase;
     if (
       isPlayer &&
@@ -671,28 +674,23 @@ export function useBackendBoardHandlers(
       );
 
       if (captureMoves.length > 0 && captureMoves[0].from) {
-        const from = captureMoves[0].from as Position;
-
-        // RR-FIX-2026-01-15: Filter to only moves from the expected position.
-        // During chain_capture, all moves MUST come from the chain capture position.
-        // Use positionsEqual so 2D and 3D hex coordinates match consistently.
-        const movesFromPosition = captureMoves.filter(
-          (m) => m.from && positionsEqual(m.from, from)
-        );
-
-        // Deduplicate landing positions
-        const landings: Position[] = [];
-        for (const m of movesFromPosition) {
-          if (m.to && !landings.some((existing) => positionsEqual(existing, m.to))) {
-            landings.push(m.to);
-          }
+        // The same stack may be offered in both axial and cube coordinates.
+        // Keep board markings in board coordinates, without changing the moves.
+        const from = onlineBoardCell(captureMoves[0].from, boardType);
+        const sameCell = onlineCellMatch(boardType);
+        const landings = new Map<string, Position>();
+        for (const move of captureMoves) {
+          if (!move.from || !move.to || !sameCell(move.from, from)) continue;
+          const cell = onlineBoardCell(move.to, boardType);
+          landings.set(positionToString(cell), cell);
         }
         setSelected(from);
-        setValidTargets(landings);
+        setValidTargets([...landings.values()]);
       }
     }
   }, [
     gameState?.currentPhase,
+    gameState?.boardType,
     gameState?.gameStatus,
     isPlayer,
     isMyTurn,
@@ -787,10 +785,12 @@ export function useBackendBoardHandlers(
   const handleConfirmTerritoryRegion = useCallback(
     (selectedOption: TerritoryRegionOption) => {
       if (!territoryRegionPrompt || openRegionPrompt.current !== territoryRegionPrompt) return;
-      const { choice, options } = territoryRegionPrompt;
+      const { choice, options, originals } = territoryRegionPrompt;
       closeTerritoryRegionPrompt();
-      if (choice.type === 'region_order' && options.includes(selectedOption)) {
-        onRespondToChoiceRef.current?.(choice, selectedOption);
+      // Only a button from this prompt can select the corresponding wire option.
+      const original = originals[options.indexOf(selectedOption)];
+      if (choice.type === 'region_order' && original) {
+        onRespondToChoiceRef.current?.(choice, original);
       }
     },
     [territoryRegionPrompt, closeTerritoryRegionPrompt]
@@ -816,8 +816,9 @@ export function useBackendBoardHandlers(
       // Use refs to avoid stale closure issues - the callback may have captured old values
       const currentPendingChoice = pendingChoiceRef.current;
       const currentRespondToChoice = onRespondToChoiceRef.current;
+      const sameCell = onlineCellMatch(board.type);
       if (currentPendingChoice?.type === 'line_reward_option') {
-        const option = lineRewardFromClick(currentPendingChoice, pos);
+        const option = lineRewardFromClick(currentPendingChoice, pos, sameCell);
         if (option) currentRespondToChoice?.(currentPendingChoice, option);
         // A missed or shared marker must not submit a separate elimination.
         return;
@@ -825,13 +826,19 @@ export function useBackendBoardHandlers(
       if (currentPendingChoice && currentRespondToChoice) {
         // Handle region_order choice (territory region selection)
         if (currentPendingChoice.type === 'region_order') {
-          const matches = territoryChoicesAt(currentPendingChoice, pos, board.territories);
+          const matches = territoryChoicesAt(
+            currentPendingChoice,
+            pos,
+            board.territories,
+            sameCell
+          );
           if (matches.length === 1) {
             currentRespondToChoice(currentPendingChoice, matches[0]);
           } else if (matches.length > 1) {
             setTerritoryRegionPrompt({
               choice: currentPendingChoice,
-              options: matches,
+              options: matches.map((option) => onlineRegionForDisplay(option, board)),
+              originals: matches,
               clickedPosition: pos,
             });
           }
@@ -843,10 +850,8 @@ export function useBackendBoardHandlers(
         // Handle ring_elimination choice
         if (currentPendingChoice.type === 'ring_elimination') {
           const options = currentPendingChoice.options ?? [];
-          const cell = paymentCell(pos, board.type);
           const matching = options.find(
-            (opt) =>
-              opt.stackPosition && positionsEqual(paymentCell(opt.stackPosition, board.type), cell)
+            (opt) => opt.stackPosition && sameCell(opt.stackPosition, pos)
           );
           if (matching) {
             currentRespondToChoice(currentPendingChoice, matching);
@@ -1090,14 +1095,14 @@ export function useBackendBoardHandlers(
           (m) =>
             (m.type === 'continue_capture_segment' || m.type === 'overtaking_capture') &&
             m.to &&
-            positionsEqual(m.to, pos)
+            sameCell(m.to, pos)
         );
 
         if (chainMoves.length > 0) {
           const preferredOrigin = selected ?? mustMoveFrom;
           const chainMove =
             (preferredOrigin
-              ? chainMoves.find((m) => m.from && positionsEqual(m.from, preferredOrigin))
+              ? chainMoves.find((m) => m.from && sameCell(m.from, preferredOrigin))
               : undefined) ?? chainMoves[0];
           // Include captureTarget for capture moves
           const captureTarget = extractCaptureTarget(chainMove);
@@ -1139,14 +1144,14 @@ export function useBackendBoardHandlers(
 
         // Look for overtaking_capture moves to this position (direct landing click)
         const captureMoves = validMoves.filter(
-          (m) => m.type === 'overtaking_capture' && m.to && positionsEqual(m.to, pos)
+          (m) => m.type === 'overtaking_capture' && m.to && sameCell(m.to, pos)
         );
 
         if (captureMoves.length > 0) {
           const preferredOrigin = selected ?? mustMoveFrom;
           const captureMove =
             (preferredOrigin
-              ? captureMoves.find((m) => m.from && positionsEqual(m.from, preferredOrigin))
+              ? captureMoves.find((m) => m.from && sameCell(m.from, preferredOrigin))
               : undefined) ?? captureMoves[0];
           const captureTarget = extractCaptureTarget(captureMove);
           submitMove({

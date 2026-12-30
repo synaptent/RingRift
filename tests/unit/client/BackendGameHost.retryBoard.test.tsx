@@ -1467,6 +1467,418 @@ it.each([
   expect(moved).not.toHaveBeenCalled();
 });
 
+it.each([
+  ['hex8', 'pulse'],
+  ['hex8', 'press'],
+  ['hex8', 'mapped'],
+  ['hex8', 'representative'],
+  ['hex8', 'overlap'],
+  ['hexagonal', 'press'],
+] as const)('handles %s hex claims on return (%s)', (boardType, test) => {
+  const game = createTestGameState({
+    boardType,
+    currentPlayer: 1,
+    currentPhase: 'territory_processing',
+    numPlayers: 2,
+  });
+  addStack(game.board, { x: -1, y: 0, z: 1 }, 1, 2);
+  const start = { x: 1, y: 0 };
+  const end = { x: 2, y: 0 };
+  const mapped = test === 'mapped' || test === 'representative';
+  if (mapped) {
+    game.board.territories.set(test === 'mapped' ? 'a' : 'old', {
+      controllingPlayer: 1,
+      isDisconnected: true,
+      spaces:
+        test === 'mapped'
+          ? [start, end]
+          : [
+              { ...start, z: -1 },
+              { ...end, z: -2 },
+            ],
+    });
+  }
+  const { gameId, socket, snapshot } = openReturningGame(undefined, game);
+  snapshot(socket);
+  const replied = jest.fn();
+  const moved = jest.fn();
+  socket.on('player_choice_response', replied);
+  socket.on('player_move', moved);
+  const claim = {
+    regionId: 'a',
+    moveId: 'claim-a',
+    size: 2,
+    representativePosition: start,
+    ...(mapped ? {} : { spaces: [start, end] }),
+  };
+  const other = {
+    regionId: 'b',
+    moveId: 'claim-b',
+    size: 1,
+    representativePosition: { ...end, z: -2 },
+    spaces: [{ ...end, z: -2 }],
+  };
+  const skip = {
+    regionId: 'skip',
+    moveId: 'skip',
+    size: 0,
+    representativePosition: { x: 0, y: 0 },
+  };
+  act(() => {
+    socket.emit('player_choice_required', {
+      gameId,
+      id: 'claim',
+      type: 'region_order',
+      playerNumber: 1,
+      prompt: 'Claim?',
+      options: test === 'overlap' ? [claim, other, skip] : [claim, skip],
+    });
+  });
+  const button = (x: number) => {
+    const cell = screen
+      .getByTestId('board-view')
+      .querySelector(`button[data-x="${x}"][data-y="0"][data-z="${-x}"]`);
+    if (!cell) throw new Error('Missing region cell');
+    return cell;
+  };
+  expect(button(0)).not.toHaveClass('decision-pulse-territory');
+  fireEvent.click(button(0));
+  expect(replied).not.toHaveBeenCalled();
+  if (test === 'pulse') {
+    expect(button(1)).toHaveClass('decision-pulse-territory');
+    expect(button(2)).toHaveClass('decision-pulse-territory');
+  }
+  fireEvent.click(button(2));
+  if (test === 'overlap') {
+    expect(replied).not.toHaveBeenCalled();
+    const dialog = within(screen.getByTestId('territory-region-choice-overlay'));
+    const [first] = dialog.getAllByRole('button');
+    if (!first) throw new Error('Missing first claim');
+    // These cells are neighbours on different rows of the hex grid.
+    const picture = within(first).getByTestId('spaces-picture');
+    const marked = Array.from(picture.querySelectorAll('rect[data-marked]'));
+    expect(marked).toHaveLength(2);
+    expect(marked[0]?.getAttribute('y')).not.toBe(marked[1]?.getAttribute('y'));
+    fireEvent.click(first);
+  }
+  expect(replied).toHaveBeenCalledTimes(1);
+  expect(replied.mock.calls[0][0].selectedOption).toBe(claim);
+  expect(claim.representativePosition).not.toHaveProperty('z');
+  expect(moved).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['hex8', 'order'],
+  ['hex8', 'group'],
+  ['hex8', 'overlap'],
+  ['hexagonal', 'overlap'],
+  ['hex8', 'one end'],
+  ['hexagonal', 'one end'],
+  ['hex8', 'context'],
+] as const)('handles %s line markers on return (%s)', (boardType, test) => {
+  const game = createTestGameState({
+    boardType,
+    currentPlayer: 1,
+    currentPhase: 'line_processing',
+    numPlayers: 2,
+  });
+  addStack(game.board, { x: 2, y: -1, z: -1 }, 1, 2);
+  const row = [-2, -1, 0, 1, 2].map((x) => ({ x, y: 0 }));
+  const markers = row.map(({ x, y }) => ({ x, y, z: -x - y }));
+  for (const pos of markers) addMarker(game.board, pos, 1);
+  const lines = [
+    { lineId: 'row', moveId: 'row-first', markerPositions: row },
+    {
+      lineId: 'column',
+      moveId: 'column-first',
+      markerPositions: [-1, 0, 1, 2].map((y) => ({ x: 0, y })),
+    },
+  ];
+  if (test === 'order') {
+    for (const { x, y } of lines[1].markerPositions) addMarker(game.board, { x, y, z: -x - y }, 1);
+  }
+  const { gameId, socket, snapshot } = openReturningGame(undefined, game);
+  snapshot(socket);
+  const replied = jest.fn();
+  const moved = jest.fn();
+  socket.on('player_choice_response', replied);
+  socket.on('player_move', moved);
+  const question = { gameId, id: 'line', playerNumber: 1, prompt: 'Which markers?' };
+  const button = (x: number) => {
+    const cell = screen
+      .getByTestId('board-view')
+      .querySelector(`button[data-x="${x}"][data-y="0"][data-z="${-x}"]`);
+    if (!cell) throw new Error('Missing line marker');
+    return cell;
+  };
+  if (test === 'order') {
+    act(() => {
+      socket.emit('player_choice_required', { ...question, type: 'line_order', options: lines });
+    });
+    expect(button(2)).toHaveClass('line-formation-burst');
+    fireEvent.click(screen.getAllByRole('option')[0]);
+    expect(replied.mock.calls[0][0].selectedOption).toBe(lines[0]);
+    return;
+  }
+  const free = [
+    { optionId: 'left', positions: row.slice(0, 4), isCollapseAll: false },
+    { optionId: 'right', positions: row.slice(1), isCollapseAll: false },
+  ];
+  const segments =
+    test === 'one end'
+      ? free
+      : test === 'context'
+        ? [free[0]]
+        : [{ optionId: 'paid', positions: markers, isCollapseAll: true }, ...free];
+  act(() => {
+    socket.emit('player_choice_required', {
+      ...question,
+      type: 'line_reward_option',
+      options: segments.map((segment) =>
+        segment.isCollapseAll
+          ? 'option_1_collapse_all_and_eliminate'
+          : 'option_2_min_collapse_no_elimination'
+      ),
+      segments,
+      linePositions: row,
+    });
+  });
+  if (test === 'group') {
+    expect(button(1)).toHaveClass(
+      'line-segment-collapse-all',
+      'line-segment-min-1',
+      'line-segment-min-2'
+    );
+    expect(button(1)).not.toHaveClass('line-segment-context');
+  } else if (test === 'context') {
+    expect(button(2)).toHaveClass('line-segment-context');
+    fireEvent.click(button(2));
+    expect(replied).not.toHaveBeenCalled();
+  } else {
+    if (test === 'overlap') {
+      // The paid option uses cube cells. The free options describe the same cells as axial pairs.
+      fireEvent.click(button(1));
+      expect(replied).not.toHaveBeenCalled();
+      const parts = screen.getAllByRole('button', { name: /4 .*free/i });
+      expect(parts).toHaveLength(2);
+      fireEvent.click(parts[1]);
+    } else {
+      fireEvent.click(button(2));
+    }
+    expect(replied.mock.calls).toEqual([
+      [
+        {
+          choiceId: 'line',
+          choiceType: 'line_reward_option',
+          playerNumber: 1,
+          selectedOption: 'right',
+        },
+      ],
+    ]);
+  }
+  expect(row[4]).not.toHaveProperty('z');
+  expect(moved).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['paid ID on a free segment', { optionId: 'whole' }],
+  ['repeated free ID', { optionId: 'first' }],
+  ['blank ID', { optionId: ' ' }],
+  ['missing ID', { optionId: undefined }],
+  ['wrong ring cost', { isCollapseAll: true }],
+  ['missing ring cost', { isCollapseAll: undefined }],
+  ['missing segment', 'missing'],
+  ['empty markers', { positions: [] }],
+  ['legacy without segments', 'absent'],
+  ['legacy empty segments', 'empty'],
+] as const)('handles a reissued line reward with %s', (_, damage) => {
+  const game = createTestGameState({
+    boardType: 'square8',
+    currentPlayer: 1,
+    currentPhase: 'line_processing',
+    numPlayers: 2,
+  });
+  const row = [1, 2, 3, 4, 5].map((x) => ({ x, y: 2 }));
+  for (const pos of row) addMarker(game.board, pos, 1);
+  addStack(game.board, { x: 1, y: 3 }, 1, 2);
+  const { gameId, socket, snapshot } = openReturningGame(undefined, game);
+  snapshot(socket);
+  const replied = jest.fn();
+  socket.on('player_choice_response', replied);
+  const all = 'option_1_collapse_all_and_eliminate';
+  const part = 'option_2_min_collapse_no_elimination';
+  const offer = {
+    id: 'claim-line',
+    gameId,
+    playerNumber: 1,
+    prompt: 'Which part?',
+    type: 'line_reward_option',
+    linePositions: row,
+    options: [all, part, part],
+  };
+  const present = (data: object) => socket.emit('player_choice_required', { ...offer, ...data });
+  if (damage === 'empty' || damage === 'absent') {
+    act(() => {
+      present({
+        options: [all, part],
+        ...(damage === 'empty' ? { segments: [] } : {}),
+      });
+    });
+    fireEvent.click(screen.getByRole('button', { name: /take part of it for free/i }));
+    expect(replied.mock.calls).toEqual([
+      [
+        {
+          choiceId: 'claim-line',
+          choiceType: 'line_reward_option',
+          playerNumber: 1,
+          selectedOption: part,
+        },
+      ],
+    ]);
+    return;
+  }
+  const whole = { optionId: 'whole', positions: row, isCollapseAll: true };
+  const left = { optionId: 'first', positions: row.slice(0, 4), isCollapseAll: false };
+  const right = { optionId: 'last', positions: row.slice(1), isCollapseAll: false };
+  const segments = [whole, left, right];
+  const freeButtons = () => screen.queryAllByRole('button', { name: /4 .*free/i });
+  act(() => {
+    present({ segments });
+  });
+  const [old] = freeButtons();
+  expect(old).toBeEnabled();
+
+  const broken = damage === 'missing' ? [whole, left] : [whole, left, { ...right, ...damage }];
+  act(() => {
+    present({ segments: broken });
+    old.click();
+  });
+  expect(replied).not.toHaveBeenCalled();
+  // The server resolves an ID to the first matching move. Never let a free button
+  // select the whole line or a different free segment.
+  const stale = freeButtons();
+  if (stale[1]) fireEvent.click(stale[1]);
+  expect(replied).not.toHaveBeenCalled();
+  expect(stale).toHaveLength(0);
+
+  act(() => {
+    present({ segments });
+  });
+  const restored = freeButtons();
+  expect(restored).toHaveLength(2);
+  fireEvent.click(restored[1]);
+  expect(replied.mock.calls).toEqual([
+    [
+      {
+        choiceId: 'claim-line',
+        choiceType: 'line_reward_option',
+        playerNumber: 1,
+        selectedOption: 'last',
+      },
+    ],
+  ]);
+});
+
+it.each([
+  ['hex8', 'capture', 'question'],
+  ['hexagonal', 'chain_capture', 'question'],
+  ['hex8', 'capture', 'pulses'],
+  ['hex8', 'chain_capture', 'targets'],
+  ['hex8', 'capture', 'press'],
+  ['hex8', 'chain_capture', 'press'],
+  ['hexagonal', 'capture', 'press'],
+  ['hexagonal', 'chain_capture', 'press'],
+  ['hex8', 'capture', 'cube'],
+] as const)('plays a %s hex capture on return (%s, %s)', (boardType, currentPhase, check) => {
+  const game = createTestGameState({ boardType, currentPlayer: 1, currentPhase, numPlayers: 2 });
+  const cube = (x: number) => ({ x, y: 0, z: -x });
+  const point = (x: number) => (check === 'cube' ? cube(x) : { x, y: 0 });
+  addStack(game.board, cube(-1), 1, 2);
+  addStack(game.board, cube(1), 2, 1);
+  const { socket, gameId } = openReturningGame(undefined, game);
+  const moves = jest.fn();
+  socket.on('player_move', moves);
+  const type = currentPhase === 'capture' ? 'overtaking_capture' : 'continue_capture_segment';
+  const jumps = [2, 3].map((x) => ({
+    type,
+    id: 'jump-' + x,
+    player: 1,
+    moveNumber: 1,
+    from: point(-1),
+    captureTarget: point(1),
+    to: point(x),
+  }));
+  const skip = { type: 'skip_capture', id: 'skip', player: 1, moveNumber: 1, to: cube(0) };
+  act(() => {
+    socket.emit('game_state', {
+      type: 'game_update',
+      data: {
+        gameId,
+        gameState: { ...game, board: serializeBoardState(game.board) },
+        validMoves: currentPhase === 'capture' ? [...jumps, skip] : jumps,
+      },
+      timestamp: new Date().toISOString(),
+    });
+  });
+  const cell = (x: number) => {
+    const button = screen
+      .getByTestId('board-view')
+      .querySelector(`button[data-x="${x}"][data-y="0"][data-z="${-x}"]`);
+    if (!button) throw new Error('Missing hex');
+    return button;
+  };
+  expect(moves).not.toHaveBeenCalled();
+  if (check === 'question') {
+    const replies = jest.fn();
+    socket.on('player_choice_response', replies);
+    const options = jumps.map((jump) => ({
+      targetPosition: jump.captureTarget,
+      landingPosition: jump.to,
+      capturedCapHeight: 1,
+    }));
+    act(() => {
+      socket.emit('player_choice_required', {
+        gameId,
+        id: 'where',
+        type: 'capture_direction',
+        playerNumber: 1,
+        prompt: 'Which landing?',
+        options,
+      });
+    });
+    expect(cell(1)).toHaveClass('capture-target-pulse');
+    expect(cell(3)).toHaveClass('decision-pulse-capture');
+    // A press behind the question cannot send a regular move.
+    fireEvent.click(cell(3));
+    expect(moves).not.toHaveBeenCalled();
+    expect(replies).not.toHaveBeenCalled();
+    fireEvent.click(screen.getAllByRole('option')[1]);
+    expect(replies).toHaveBeenCalledTimes(1);
+    expect(replies.mock.calls[0][0].selectedOption).toBe(options[1]);
+    expect(moves).not.toHaveBeenCalled();
+    return;
+  }
+  if (check === 'pulses') {
+    expect(cell(1)).toHaveClass('capture-target-pulse');
+    expect(cell(2)).toHaveClass('decision-pulse-capture');
+    expect(cell(3)).toHaveClass('decision-pulse-capture');
+  }
+  if (check === 'targets') {
+    expect(cell(-1)).toHaveAttribute('aria-pressed', 'true');
+    for (const x of [2, 3]) expect(cell(x)).toHaveAccessibleName(/valid move target/i);
+  }
+  fireEvent.click(cell(3));
+  expect(moves).toHaveBeenCalledTimes(1);
+  const [answer] = moves.mock.calls[0];
+  expect(answer.gameId).toBe(gameId);
+  expect(answer.move.moveType).toBe(type);
+  expect(JSON.parse(answer.move.position)).toEqual({
+    from: point(-1),
+    captureTarget: point(1),
+    to: point(3),
+  });
+});
+
 it('answers a refreshed line prompt only on the replacement socket after Retry', () => {
   const { gameId, socket } = openReturningGame();
   const oldReply = jest.fn();

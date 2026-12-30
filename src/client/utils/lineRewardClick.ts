@@ -5,9 +5,13 @@ import { positionsEqual, type LineRewardChoice, type Position } from '../../shar
  * A single marker can belong to the paid line and several free segments.
  * RR-CANON-R122 leaves that decision to the player, regardless of move order.
  */
-export function lineRewardFromClick(choice: LineRewardChoice, pos: Position) {
+export function lineRewardFromClick(
+  choice: LineRewardChoice,
+  pos: Position,
+  sameCell = positionsEqual
+) {
   const matches = choice.segments?.filter((segment) =>
-    segment.positions.some((p) => positionsEqual(p, pos))
+    segment.positions.some((p) => sameCell(p, pos))
   );
   if (!matches?.length) return;
   if (matches.length > 1) {

@@ -84,7 +84,7 @@ import { useSoundOptional } from '../contexts/SoundContext';
 import { useBackendBoardSelection } from '../hooks/useBackendBoardSelection';
 import { usePlacementGesture } from '../hooks/usePlacementGesture';
 import { useBackendBoardHandlers } from '../hooks/useBackendBoardHandlers';
-import { onlineChoiceForHighlights } from '../utils/onlinePayment';
+import { onlineBoardCell, onlineChoiceForHighlights } from '../utils/onlineChoice';
 import { useBackendGameStatus } from '../hooks/useBackendGameStatus';
 import { useBackendChat } from '../hooks/useBackendChat';
 import { useBackendTelemetry } from '../hooks/useBackendTelemetry';
@@ -931,7 +931,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   // BoardView can render consistent geometry overlays for all roles.
   const baseDecisionHighlights = deriveBoardDecisionHighlights(
     gameState,
-    onlineChoiceForHighlights(pendingChoice, gameState.board.type)
+    onlineChoiceForHighlights(pendingChoice, gameState.board)
   );
 
   // Optional-capture visibility (backend): when the game is in capture phase
@@ -959,7 +959,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         const landing = move.to as Position | undefined;
 
         if (landing) {
-          const key = positionToString(landing);
+          const key = positionToString(onlineBoardCell(landing, boardType));
           if (!seenPrimary.has(key)) {
             seenPrimary.add(key);
             seenAny.add(key);
@@ -968,7 +968,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         }
 
         if (target) {
-          const key = positionToString(target);
+          const key = positionToString(onlineBoardCell(target, boardType));
           if (!seenAny.has(key)) {
             seenAny.add(key);
             highlights.push({ positionKey: key, intensity: 'secondary' });
