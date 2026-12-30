@@ -255,9 +255,9 @@ export class CanonicalReplayEngine {
    * Check if the game has ended.
    */
   isGameOver(): boolean {
-    return (
-      this.currentState.gameStatus === 'completed' || this.currentState.gameStatus === 'abandoned'
-    );
+    // Older recordings use 'finished' and can retain the last playable phase.
+    const { gameStatus } = this.currentState;
+    return gameStatus === 'completed' || gameStatus === 'finished' || gameStatus === 'abandoned';
   }
 
   /**

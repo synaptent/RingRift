@@ -224,6 +224,28 @@ describe('heuristicEvaluation branch coverage', () => {
 
   describe('evaluateHeuristicState', () => {
     describe('terminal states', () => {
+      it.each(['completed', 'finished'] as const)(
+        'agrees on wins, losses and draws for %s games across all profiles',
+        (gameStatus) => {
+          for (const boardType of ['square8', 'hex8'] as const) {
+            const terminal = makeEmptyGameState({ boardType, gameStatus, winner: 1 });
+            const draw = makeEmptyGameState({ boardType, gameStatus });
+            for (const weights of Object.values(HEURISTIC_WEIGHT_PROFILES_TS)) {
+              for (const [state, player, expected] of [
+                [terminal, 1, 100_000],
+                [terminal, 2, -100_000],
+                [draw, 1, 0],
+              ] as const) {
+                expect(evaluateHeuristicState(state, player, weights)).toBe(expected);
+                expect(evaluateHeuristicStateWithBreakdown(state, player, weights).total).toBe(
+                  expected
+                );
+              }
+            }
+          }
+        }
+      );
+
       it('returns large positive for player winning', () => {
         const state = makeEmptyGameState({ gameStatus: 'finished', winner: 1 });
         const score = evaluateHeuristicState(state, 1);
