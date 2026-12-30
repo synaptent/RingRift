@@ -68,9 +68,12 @@ STALEMATE_TIEBREAKER_TO_TERMINATION = {
 def infer_board_type(game: dict[str, Any]) -> str:
     """Infer board_type from available fields."""
     # A short opening fits on many boards. Use recorded geometry before coordinates.
-    for record in (game, game.get("config"), game.get("initial_state")):
-        if not isinstance(record, dict):
-            continue
+    initial = game.get("initial_state") or game.get("initialState") or {}
+    board = initial.get("board") if isinstance(initial, dict) else None
+    records = [r for r in (game, game.get("config"), initial) if isinstance(r, dict)]
+    if isinstance(board, dict):
+        records.append({"board_type": board.get("type"), "board_size": board.get("size")})
+    for record in records:
         value = record.get("board_type") or record.get("boardType")
         if not isinstance(value, str):
             continue
@@ -79,9 +82,10 @@ def infer_board_type(game: dict[str, Any]) -> str:
             return "hexagonal" if value == "square25" else value
 
     # Infer from board_size
-    board_size = game.get("board_size")
-    if board_size in BOARD_SIZE_TO_TYPE:
-        return BOARD_SIZE_TO_TYPE[board_size]
+    for record in records:
+        board_size = record.get("board_size") or record.get("boardSize")
+        if board_size in BOARD_SIZE_TO_TYPE:
+            return BOARD_SIZE_TO_TYPE[board_size]
 
     # Try to infer from moves (max coordinate)
     if game.get("moves"):
@@ -210,7 +214,8 @@ def process_file(input_path: Path, output_path: Path, stats: Counter, *, in_plac
     if in_place and (input_path != output_path or input_path.is_symlink()):
         raise ValueError("In-place upgrades require the original file, not a symbolic link")
     counts = Counter()
-    output_path.parent.mkdir(parents=True, exist_ok=True)
+    if not in_place:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output_path.parent, prefix=".upgrade-") as tmp:
         staged = Path(tmp) / "games"
         with input_path.open("rb") as src, staged.open("wb") as dst:
@@ -265,7 +270,7 @@ def main():
     parser.add_argument("--input", "-i", type=Path, help="Input JSONL file")
     parser.add_argument("--output", "-o", type=Path, help="New JSONL file (must not exist)")
     parser.add_argument("--input-dir", type=Path, help="Input directory (process all .jsonl files)")
-    parser.add_argument("--output-dir", type=Path, help="Output directory for upgraded files")
+    parser.add_argument("--output-dir", type=Path, help="Fresh output directory for upgraded files")
     parser.add_argument("--in-place", action="store_true", help="Modify files in place (backup created)")
     parser.add_argument("--dry-run", action="store_true", help="Show what would be done without writing")
     parser.add_argument("--verbose", "-v", action="store_true", help="Verbose output")
@@ -326,8 +331,6 @@ def main():
     print(f"Total games processed: {stats['total']}")
     print(f"Games upgraded: {stats['upgraded']}")
     print(f"Already current schema: {stats['already_current']}")
-    print(f"Parse errors: {stats['parse_errors']}")
-    print(f"Other errors: {stats['other_errors']}")
 
     print("\n=== Board Type Distribution ===")
     for key, count in sorted(stats.items()):

@@ -139,6 +139,9 @@ def test_write_error_is_not_a_skipped_game(tmp_path, monkeypatch):
     ("metadata", "board"),
     [
         ({"board_size": 9}, "hex8"),
+        ({"config": {"board_size": 19}}, "square19"),
+        ({"initial_state": {"board": {"type": "hexagonal", "size": 25}}}, "hexagonal"),
+        ({"initial_state": {"board": {"size": 9}}}, "hex8"),
         ({"board_size": 10}, "square10"),
         ({"initial_state": {"boardType": "square19"}}, "square19"),
         ({"config": {"board_type": "square25"}}, "hexagonal"),
@@ -183,3 +186,9 @@ def test_change_while_converting_keeps_the_new_data(tmp_path, monkeypatch):
         upgrade.process_file(path, path, Counter(), in_place=True)
     assert path.read_bytes() == OLD + CURRENT
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_missing_in_place_input_creates_nothing(tmp_path):
+    result = run_cli("--input", tmp_path / "missing" / "games.jsonl", "--in-place")
+    assert result.returncode != 0
+    assert not list(tmp_path.iterdir())
