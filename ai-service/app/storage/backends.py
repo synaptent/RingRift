@@ -40,8 +40,12 @@ import logging
 import os
 import shutil
 from abc import ABC, abstractmethod
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlparse
+
+from app.utils.file_utils import atomic_output_path
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +112,7 @@ class StorageBackend(ABC):
     def download_if_newer(
         self, remote_key: str, local_path: str | Path
     ) -> bool:
-        """Download file only if remote is newer than local.
+        """Refresh the file, unconditionally when no metadata comparison is implemented.
 
         Args:
             remote_key: Remote key/path
@@ -117,14 +121,41 @@ class StorageBackend(ABC):
         Returns:
             True if file was downloaded, False if local is up-to-date
         """
-        local_path = Path(local_path)
-        if not local_path.exists():
-            self.download(remote_key, local_path)
-            return True
-        # Default implementation: always download
-        # Subclasses can optimize with metadata comparison
-        self.download(remote_key, local_path)
+        # Backends without metadata comparison always refresh the local copy.
+        self.download(remote_key, Path(local_path))
         return True
+
+
+_TRANSFER_PREFIX = ".ringrift-transfer-"
+
+
+@contextmanager
+def _transfer_path(destination: Path, *, keep_mode: bool = False) -> Iterator[Path]:
+    """Publish only a completed transfer, following a destination link as a file write does."""
+    target = destination.resolve()
+    if target.is_dir():
+        raise IsADirectoryError(target)
+    if target.exists() and not target.is_file():
+        raise OSError(f"Not a regular file: {target}")
+    mode = target.stat().st_mode & 0o777 if keep_mode and target.exists() else None
+    with atomic_output_path(target, staging_prefix=_TRANSFER_PREFIX) as staged:
+        yield staged
+        if mode is not None:
+            # A cloud SDK may have created a file with more permissive defaults.
+            staged.chmod(mode & staged.stat().st_mode)
+
+
+def _copy_local(source: Path, destination: Path) -> None:
+    """Retain copy2's metadata and directory semantics without truncating a good file."""
+    if not source.exists():
+        raise FileNotFoundError(f"File not found: {source}")
+    if destination.is_dir():
+        destination = destination / source.name
+    if destination.exists() and source.samefile(destination):
+        return
+    with _transfer_path(destination) as staged:
+        shutil.copy2(source, staged)
+    logger.debug("Copied %s to %s", source, destination)
 
 
 class LocalStorage(StorageBackend):
@@ -144,53 +175,32 @@ class LocalStorage(StorageBackend):
         return self._base_path / key
 
     def upload(self, local_path: str | Path, remote_key: str) -> None:
-        """Copy a file to storage location."""
-        local_path = Path(local_path)
-        dest_path = self._resolve_path(remote_key)
-        dest_path.parent.mkdir(parents=True, exist_ok=True)
-
-        if local_path.resolve() != dest_path.resolve():
-            shutil.copy2(local_path, dest_path)
-            logger.debug(f"Copied {local_path} to {dest_path}")
+        _copy_local(Path(local_path), self._resolve_path(remote_key))
 
     def download(self, remote_key: str, local_path: str | Path) -> None:
-        """Copy a file from storage to local path."""
-        source_path = self._resolve_path(remote_key)
-        local_path = Path(local_path)
-        local_path.parent.mkdir(parents=True, exist_ok=True)
-
-        if not source_path.exists():
-            raise FileNotFoundError(f"File not found: {source_path}")
-
-        if source_path.resolve() != local_path.resolve():
-            shutil.copy2(source_path, local_path)
-            logger.debug(f"Copied {source_path} to {local_path}")
+        _copy_local(self._resolve_path(remote_key), Path(local_path))
 
     def list(self, prefix: str = "") -> builtins.list[str]:
-        """List files with prefix."""
-        search_path = self._resolve_path(prefix)
-
-        if search_path.is_file():
-            return [prefix]
-
-        if not search_path.exists():
-            # Try as a prefix pattern
-            parent = search_path.parent
-            pattern = search_path.name + "*"
-            if parent.exists():
-                results = []
-                for path in parent.rglob(pattern):
-                    if path.is_file():
-                        rel_path = path.relative_to(self._base_path)
-                        results.append(str(rel_path))
-                return sorted(results)
+        """List a file, a directory, or a literal prefix of a stored key."""
+        search = self._resolve_path(prefix)
+        paths: Iterable[Path]
+        if search.is_dir():
+            paths = search.rglob("*")
+        elif prefix.endswith("/"):
             return []
+        elif search.is_file():
+            paths = (search,)
+        else:
+            # Match the entire relative key, not the basename at arbitrary depth.
+            paths = (p for p in search.parent.rglob("*") if str(p).startswith(str(search)))
 
         results = []
-        for path in search_path.rglob("*"):
+        for path in paths:
+            # Exclude our staged file and the SDK's temporary siblings.
+            if path.parent.name.startswith(_TRANSFER_PREFIX) and path.name.split(".", 1)[0] == "payload":
+                continue
             if path.is_file():
-                rel_path = path.relative_to(self._base_path)
-                results.append(str(rel_path))
+                results.append(str(path.relative_to(self._base_path)))
         return sorted(results)
 
     def exists(self, remote_key: str) -> bool:
@@ -236,8 +246,6 @@ class S3Storage(StorageBackend):
         else:
             self._s3 = boto3.client("s3")
 
-        self._bucket = boto3.resource("s3").Bucket(bucket)
-
     def _full_key(self, key: str) -> str:
         """Get full S3 key with prefix."""
         if self._prefix:
@@ -254,11 +262,9 @@ class S3Storage(StorageBackend):
 
     def download(self, remote_key: str, local_path: str | Path) -> None:
         """Download file from S3."""
-        local_path = Path(local_path)
-        local_path.parent.mkdir(parents=True, exist_ok=True)
         full_key = self._full_key(remote_key)
-
-        self._s3.download_file(self._bucket_name, full_key, str(local_path))
+        with _transfer_path(Path(local_path), keep_mode=True) as staged:
+            self._s3.download_file(self._bucket_name, full_key, str(staged))
         logger.info(f"Downloaded s3://{self._bucket_name}/{full_key} to {local_path}")
 
     def list(self, prefix: str = "") -> builtins.list[str]:
@@ -341,12 +347,9 @@ class GCSStorage(StorageBackend):
 
     def download(self, remote_key: str, local_path: str | Path) -> None:
         """Download file from GCS."""
-        local_path = Path(local_path)
-        local_path.parent.mkdir(parents=True, exist_ok=True)
         full_key = self._full_key(remote_key)
-
-        blob = self._bucket.blob(full_key)
-        blob.download_to_filename(str(local_path))
+        with _transfer_path(Path(local_path), keep_mode=True) as staged:
+            self._bucket.blob(full_key).download_to_filename(str(staged))
         logger.info(f"Downloaded gs://{self._bucket_name}/{full_key} to {local_path}")
 
     def list(self, prefix: str = "") -> builtins.list[str]:
