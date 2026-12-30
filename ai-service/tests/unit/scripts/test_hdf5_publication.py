@@ -192,3 +192,85 @@ def test_input_link_loop_does_not_block_an_independent_conversion(source):
     assert not result["success"]
     assert result["files_failed"] == result["files_converted"] == 1
     assert (out / "one.h5").is_file()
+
+
+@pytest.mark.parametrize("library", [False, True])
+@pytest.mark.parametrize("width", [0, 1, 2])
+def test_equal_length_sparse_rows_stay_with_their_positions(source, library, width):
+    from app.ai.feature_versions import file_feature_version
+    from app.training import datasets
+
+    # export_replay_dataset uses dtype=object even when every row has the same width.
+    indices = np.arange(3 * width, dtype=np.int32).reshape(3, width)
+    weights = np.full((3, width), 1 / max(width, 1), dtype=np.float32)
+    np.savez(
+        source,
+        features=np.ones((3, 14, 8, 8), dtype=np.float32),
+        globals=np.ones((3, 20), dtype=np.float32),
+        values=np.array([1, -1, 1], dtype=np.float32),
+        policy_indices=np.array(list(indices), dtype=object),
+        policy_values=np.array(list(weights), dtype=object),
+        feature_version=np.asarray(4),
+    )
+    target = source.with_suffix(".h5")
+    if library:
+        assert datasets.convert_npz_to_hdf5(str(source), str(target))
+    else:
+        assert cli.convert_npz_to_hdf5(source, target, verify=True)["verified"]
+    assert file_feature_version(target) == 4
+    with h5py.File(target) as output:
+        for name, rows in [("policy_indices", indices), ("policy_values", weights)]:
+            assert len(output[name]) == len(rows)
+            for index, row in enumerate(rows):
+                np.testing.assert_array_equal(output[name][index], row)
+
+
+@pytest.mark.parametrize("library", [False, True])
+@pytest.mark.parametrize("players", [np.asarray(3), np.asarray([3])])
+def test_streaming_reads_file_player_counts_and_column_values(source, library, players):
+    from app.training import datasets
+
+    np.savez(
+        source,
+        features=np.ones((3, 14, 8, 8), dtype=np.float32),
+        globals=np.ones((3, 20), dtype=np.float32),
+        values=np.asarray([[0.0], [-1.0], [1.0]], dtype=np.float32),
+        values_mp=np.eye(3, dtype=np.float32),
+        num_players=players,
+    )
+    target = source.with_suffix(".h5")
+    if library:
+        assert datasets.convert_npz_to_hdf5(str(source), str(target))
+    else:
+        assert cli.convert_npz_to_hdf5(source, target, compress=True, verify=True)["verified"]
+    dataset = datasets.StreamingRingRiftDataset(str(target), return_num_players=True)
+    try:
+        assert len(dataset) == 3
+        assert [dataset[i][2].item() for i in range(3)] == [0.0, -1.0, 1.0]
+        assert [dataset[i][-1].item() for i in range(3)] == [3, 3, 3]
+    finally:
+        dataset.close()
+
+
+@pytest.mark.parametrize("library", [False, True])
+@pytest.mark.parametrize("field", ["globals", "values", "policy_indices", "policy_values"])
+def test_inconsistent_position_rows_cannot_replace_previous_output(source, library, field):
+    from app.training import datasets
+
+    data = {
+        "features": np.ones((3, 14, 8, 8), dtype=np.float32),
+        "globals": np.ones((3, 20), dtype=np.float32),
+        "values": np.zeros(3),
+        "policy_indices": np.array([[1], [2], [3]], dtype=object),
+        "policy_values": np.ones((3, 1), dtype=object),
+    }
+    data[field] = np.ones((3, 2)) if field == "values" else data[field][:2]
+    np.savez(source, **data)
+    target = source.with_suffix(".h5")
+    target.write_bytes(b"previous")
+    if library:
+        assert not datasets.convert_npz_to_hdf5(str(source), str(target))
+    else:
+        with pytest.raises(ValueError, match=field):
+            cli.convert_npz_to_hdf5(source, target)
+    assert target.read_bytes() == b"previous"

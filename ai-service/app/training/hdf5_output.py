@@ -6,7 +6,20 @@ from contextlib import contextmanager
 from pathlib import Path
 from stat import S_IMODE
 
+import numpy as np
+
 from app.utils.file_utils import atomic_output_path
+
+
+def check_position_column(key: str, array: np.ndarray, rows: int) -> None:
+    """Check one column at a time so the command can release each array after writing."""
+    if key == "num_players" and array.size == 1:
+        return  # Older exports carry one count for the whole file.
+    if key == "values" and array.shape not in ((rows,), (rows, 1)):
+        raise ValueError("Expected one scalar per position in values, with extra seats in values_mp")
+    per_position = {"globals", "values_mp", "num_players", "policy_indices", "policy_values", "game_ids"}
+    if key in per_position and (not array.ndim or len(array) != rows):
+        raise ValueError(f"Expected {rows} positions in {key}, got shape {array.shape}")
 
 
 @contextmanager

@@ -106,6 +106,8 @@ def convert_npz_to_hdf5(
 def _write_hdf5(
     npz_path: Path, npz_data: Any, hdf5_path: Path, compress: bool, chunk_size: int, verify: bool
 ) -> dict[str, Any]:
+    from app.training.hdf5_output import check_position_column
+
     start_time = time.time()
     keys = list(npz_data.keys())
 
@@ -132,6 +134,7 @@ def _write_hdf5(
 
         for key in keys:
             arr = npz_data[key]
+            check_position_column(key, arr, num_samples)
             if key == "game_ids":
                 arr = arr.astype(str)
 
@@ -162,8 +165,12 @@ def _write_hdf5(
 
             # Handle object arrays (sparse policies or string arrays)
             elif arr.dtype == object:
-                # Flatten 2D object arrays with shape (n, 1) to 1D
-                arr_flat = arr.flatten() if arr.ndim > 1 else arr
+                # Equal-width sparse policies become (positions, moves) even
+                # with dtype=object. Keep each row together, including empty rows.
+                if key in ("policy_indices", "policy_values") and arr.shape[1:] != (1,):
+                    arr_flat = arr
+                else:
+                    arr_flat = arr.ravel()
 
                 # Check if this is a string object array (like phases, victory_types)
                 first_item = None
@@ -211,15 +218,8 @@ def _write_hdf5(
                         dtype=dt,
                     )
 
-                    # Copy data - use np.asarray().size to handle both scalars and arrays
                     for i, item in enumerate(arr_flat):
-                        arr_item = np.asarray(item)
-                        if arr_item.size > 0:
-                            # Ensure it's at least 1D for vlen storage
-                            ds[i] = arr_item.flatten()
-                        else:
-                            # Empty array - store as empty
-                            ds[i] = np.array([], dtype=ds.dtype.metadata['vlen'])
+                        ds[i] = np.asarray(item, dtype=ds.dtype.metadata['vlen']).ravel()
 
                     logger.info(f"  {key}: variable-length array ({len(arr_flat)} items)")
 
