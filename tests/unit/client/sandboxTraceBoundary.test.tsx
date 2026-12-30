@@ -1,16 +1,18 @@
 import { render, screen } from '@testing-library/react';
 import { SandboxBoardSection } from '../../../src/client/components/sandbox/SandboxBoardSection';
 import { toBoardViewModel } from '../../../src/client/adapters/gameViewModels';
-import { addStack, createTestBoard } from '../../utils/fixtures';
+import type { Move } from '../../../src/shared/types/game';
+import { addStack, createTestBoard, createTestMove } from '../../utils/fixtures';
 
 describe.each(['square8', 'hex8'] as const)('%s last move during review', (shape) => {
   const noop = () => {};
-  function panel(review: boolean, moving = false, history = false) {
+  function panel(review: boolean, moving = false, history = false, replayMove?: Move) {
     // Both games have a stack on the same cell, reached from different directions.
     const to = shape === 'square8' ? { x: 3, y: 1 } : { x: 1, y: 0, z: -1 };
     const from = shape === 'square8' ? { x: 1, y: 1 } : { x: -1, y: 0, z: 1 };
     const recordedFrom = shape === 'square8' ? { x: 3, y: 3 } : { x: 1, y: -2, z: 1 };
     const board = createTestBoard(shape);
+    if (replayMove) board.edges = 'joined';
     const playerNumber = review ? 2 : 1;
     addStack(board, to, playerNumber);
     const animation = {
@@ -29,6 +31,7 @@ describe.each(['square8', 'hex8'] as const)('%s last move during review', (shape
         boardViewModel={toBoardViewModel(board)}
         isInReplayMode={review}
         isViewingHistory={history}
+        replayMove={replayMove}
         pendingAnimation={!review && moving ? animation : null}
         replayAnimation={review && moving ? animation : null}
         chainCapturePath={undefined}
@@ -65,6 +68,26 @@ describe.each(['square8', 'hex8'] as const)('%s last move during review', (shape
     view.rerender(panel(true, false, true));
     expect(screen.queryByTestId('last-move-trace')).toBeNull();
   });
+
+  if (shape === 'square8') {
+    it('follows a recorded route only while looking back at that move', () => {
+      const move: Move = {
+        ...createTestMove(2),
+        type: 'move_stack',
+        from: { x: 7, y: 1 },
+        to: { x: 3, y: 1 },
+        direction: { x: 1, y: 0 },
+      };
+      const view = render(panel(true, false, true, move));
+      const through = () => screen.getByLabelText(/Move passed through here/);
+      expect(through()).toHaveAccessibleName(/^Cell a7\./);
+      view.rerender(panel(true, false, true, { ...move, direction: { x: -1, y: 0 } }));
+      expect(through()).toHaveAccessibleName(/^Cell g7\./);
+      expect(screen.queryByTestId('last-move-trace')).toBeNull();
+      view.rerender(panel(false, false, false, move));
+      expect(screen.queryByLabelText(/Move passed through here/)).toBeNull();
+    });
+  }
 
   it('restores the live arrow after a replay and starts the next review without an arrow', () => {
     const path = () =>

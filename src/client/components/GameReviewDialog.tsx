@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { GameReview, GameReviewLoader } from '../services/gameReview';
 import { type BoardState, type Move, type Position } from '../../shared/types/game';
-import { getPathOnBoard } from '../../shared/engine/core';
 import { formatPosition } from '../../shared/engine/notation';
-import { describeRecordedChoice, reviewStepHighlights } from '../adapters/decisionHistory';
+import { describeRecordedChoice, reviewStepHighlights, viaCell } from '../adapters/decisionHistory';
 import { getValidMoves } from '../../shared/engine/orchestration/turnOrchestrator';
 import { isStandardOpening, serializeGameNotation } from '../../shared/engine/gameNotation';
 import { applySwapSidesIdentitySwap } from '../../shared/engine/swapSidesHelpers';
@@ -19,26 +18,6 @@ import { ReviewScoreChart } from './ReviewScoreChart';
 // Allow time for large recordings. A stalled read must still leave a way to retry.
 const REVIEW_TIMEOUT_MS = 30_000;
 
-// On a joined board the same endpoints can flip different markers.
-// Name the first intermediate cell, following the player's recorded ray.
-function viaCell(move: Move, board: BoardState): Position | undefined {
-  if (
-    move.type !== 'move_stack' ||
-    board.edges !== 'joined' ||
-    !move.from ||
-    !move.to ||
-    !move.direction
-  )
-    return undefined;
-  try {
-    const route = getPathOnBoard(board, move.from, move.to, move.direction);
-    return route.length > 2 ? route[1] : undefined;
-  } catch {
-    // An incomplete recording cannot establish which path was taken.
-    return undefined;
-  }
-}
-
 /** One recorded step as a sentence, such as "Ada moved a stack from c4 to e4." */
 function describeStep(move: Move, board: BoardState, nameOf: (player: number) => string) {
   const notation = { boardType: board.type, squareRankFromBottom: true };
@@ -52,7 +31,7 @@ function describeStep(move: Move, board: BoardState, nameOf: (player: number) =>
 
   const at = (position: Position) => formatPosition(position, notation);
   const to = move.to ? at(move.to) : '';
-  const via = viaCell(move, board);
+  const via = viaCell(move, board.edges === 'joined');
   const path =
     move.from && to ? ` from ${at(move.from)}${via ? ' via ' + at(via) : ''} to ${to}` : '';
   const rings = move.placementCount ?? 1;
@@ -262,7 +241,7 @@ export function GameReviewDialog({
     // belongs to the opening occupant of seat 2.
     return nameOf(step - 1 <= swapIndex ? 3 - seat : seat);
   }
-  const decisionHighlights = reviewStepHighlights(last, board?.type);
+  const decisionHighlights = reviewStepHighlights(last, board?.type, board?.edges === 'joined');
   const alternative = useMemo(() => (review ? skippedJump(review, step) : ''), [review, step]);
   const ending = review ? describeEnding(review, step) : '';
   const issue = !load

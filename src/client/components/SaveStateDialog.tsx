@@ -8,6 +8,7 @@ import {
   saveCurrentGameState,
   exportScenarioToFile,
 } from '../sandbox/statePersistence';
+import { PositionDialogNotice, type PositionNotice } from './PositionDialogNotice';
 import { captureFocusReturn, Dialog } from './ui/Dialog';
 import { InlineAlert } from './ui/InlineAlert';
 import { Button } from './ui/Button';
@@ -16,6 +17,8 @@ export interface SaveStateDialogProps {
   isOpen: boolean;
   onClose: () => void;
   gameState: GameState | null;
+  /** Live updates are independent of the position captured on opening. */
+  notice?: PositionNotice | undefined;
   /** The position before the first move, read when the game is saved. */
   getOpening?: (() => SerializedGameState | null) | undefined;
   onSaved?: (scenario: LoadableScenario) => void;
@@ -28,6 +31,7 @@ function SaveStateForm({
   onClose,
   gameState,
   getOpening,
+  notice,
   onSaved,
 }: Omit<SaveStateDialogProps, 'isOpen'>) {
   // The host supplies a snapshot per revision. AI turns can continue while
@@ -136,6 +140,7 @@ function SaveStateForm({
       isOpen
       onClose={onClose}
       labelledBy="save-state-title"
+      describedBy={notice ? 'save-live-status' : undefined}
       initialFocusRef={nameInputRef}
       closeOnBackdropClick={false}
       className="bg-slate-900 rounded-2xl border border-slate-700 w-full max-w-md max-h-[90dvh] overflow-y-auto p-6 shadow-2xl"
@@ -143,6 +148,11 @@ function SaveStateForm({
       <h2 id="save-state-title" className="text-xl font-bold text-ink mb-4">
         Save Game State
       </h2>
+      {notice && (
+        <div className="mb-3">
+          <PositionDialogNotice id="save-live-status" notice={notice} />
+        </div>
+      )}
       {position && !pendingExport && (
         <p className="mb-4 text-sm text-slate-300">
           <span className="block font-medium">{describeSavedPosition(position)}</span>

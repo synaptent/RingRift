@@ -102,7 +102,7 @@ import { useLastStackWarning } from '../hooks/useLastStackWarning';
 import { useBoardPlayback, withShownTotals } from '../hooks/useBoardPlayback';
 import {
   toBoardViewModel,
-  toEventLogViewModel,
+  toSandboxEventLogViewModel,
   toVictoryViewModel,
   toHUDViewModel,
   deriveBoardDecisionHighlights,
@@ -2158,13 +2158,12 @@ export const SandboxGameHost: React.FC = () => {
     !!restoredTerritorySkip ||
     (!!sandboxHudVM?.decisionPhase?.canSkip && sandboxPendingChoice?.type === 'region_order');
 
-  const { history: logHistory, rulesOptions } = sandboxGameState ?? {};
-  const sandboxEventLogViewModel = toEventLogViewModel(logHistory ?? [], [], sandboxVictoryResult, {
-    boardType: boardTypeValue,
-    rulesOptions,
-    scoreEnding: finalScoring,
-    squareRankFromBottom: true, // Only square boards read this
-  });
+  const sandboxEventLogViewModel = toSandboxEventLogViewModel(
+    sandboxGameState,
+    historyState ? historyViewIndex : undefined,
+    sandboxVictoryResult,
+    finalScoring
+  );
 
   // The optional step the player at the board may turn down right now. Never
   // offered during the computer's turn or while looking back at earlier moves.
@@ -2362,27 +2361,25 @@ export const SandboxGameHost: React.FC = () => {
   const nameOf = (player: number) =>
     sandboxHudVM?.players.find((p) => p.playerNumber === player)?.username ?? `Player ${player}`;
 
+  const timeLeft = sandboxClockEnabled ? (sandboxPlayerTimes[sandboxCurrentPlayerNumber] ?? 0) : 0;
+  const running =
+    timeLeft > 0 &&
+    isPersonsTurn &&
+    !shownComputer &&
+    sandboxGameState?.gameStatus === 'active' &&
+    !sandboxVictoryResult;
+  const reminder = isLocalPlayerTurn
+    ? 'Your live game clock is running.'
+    : `The live game clock is running for ${nameOf(sandboxCurrentPlayerNumber)}.`;
+
   const renderGuide = () => {
     if (!sandboxGameState) return null;
     const phase = sandboxGameState.currentPhase;
 
     if (isInReplayMode || isViewingHistory) {
-      // The current human can still run out of time on the live board.
-      const seat = sandboxGameState.currentPlayer;
-      const running =
-        sandboxClockEnabled &&
-        sandboxGameState.gameStatus === 'active' &&
-        !sandboxVictoryResult &&
-        !shownComputer &&
-        isPersonsTurn &&
-        (sandboxPlayerTimes[seat] ?? 0) > 0;
       const description = isInReplayMode
         ? 'Use the playback controls to step through the game.'
         : `This is the board after move ${historyViewIndex} of ${sandboxGameState.moveHistory.length}.`;
-      const reminder =
-        seat === humanSeat
-          ? 'Your live game clock is running.'
-          : `The live game clock is running for ${nameOf(seat)}.`;
       return (
         <TurnGuidePanel
           phase={phase}
@@ -2605,14 +2602,13 @@ export const SandboxGameHost: React.FC = () => {
     };
   }, [isConfigured, sandboxEngine, showBoardControls]);
 
-  // A finished board survives navigation. Keep its dialog out of a preset
-  // launch, including the first render before the link is consumed.
-  const resultOpen =
-    !linkedPreset &&
-    !startingPreset &&
+  // Defer results during preset launches and while a position dialog is open.
+  const resultReady =
     !!sandboxVictoryResult &&
-    !playback.ending &&
-    !isSandboxVictoryModalDismissed;
+    !isSandboxVictoryModalDismissed &&
+    !(linkedPreset || startingPreset || playback.ending);
+  const resultOpen = resultReady && !positionDialogOpen;
+  const notice = resultReady ? 'ended' : running ? { reminder, timeLeft } : undefined;
   const dismissResult = useCallback(() => {
     launch.cancel();
     setIsSandboxVictoryModalDismissed(true);
@@ -2903,11 +2899,8 @@ export const SandboxGameHost: React.FC = () => {
                 <SandboxGameTools
                   gameState={sandboxGameState}
                   config={config}
-                  boardState={
-                    sandboxBoardState
-                      ? { type: sandboxBoardState.type, size: sandboxBoardState.size }
-                      : null
-                  }
+                  boardState={sandboxBoardState}
+                  reviewPosition={reviewPosition}
                   isLoggedIn={!!user}
                   isBeginnerMode={isBeginnerMode}
                   developerToolsEnabled={developerToolsEnabled}
@@ -2962,6 +2955,7 @@ export const SandboxGameHost: React.FC = () => {
                   onExportScenario={diagnosticsActions.exportScenarioJson}
                   onCopyTestFixture={diagnosticsActions.copyTestFixture}
                   onRequestEvaluation={requestSandboxEvaluation}
+                  showLatestPosition={playback.skipToLatest}
                   onSaveState={() => handleReviewRequest('save')}
                   onLoadScenario={() => handleReviewRequest('load')}
                   onDeveloperMode={(on) => setSandboxMode(on ? 'debug' : 'beginner')}
@@ -3017,6 +3011,7 @@ export const SandboxGameHost: React.FC = () => {
       <ScenarioPickerModal
         key={`picker-${session.generation}`}
         isOpen={showScenarioPicker}
+        notice={notice}
         onClose={() => setShowScenarioPicker(false)}
         onSelectScenario={handleLoadScenario}
         developerToolsEnabled={developerToolsEnabled}
@@ -3025,13 +3020,12 @@ export const SandboxGameHost: React.FC = () => {
       <SaveStateDialog
         key={`save-${session.generation}`}
         isOpen={diagnosticsState.showSaveStateDialog}
+        notice={notice}
         onClose={() => diagnosticsActions.setShowSaveStateDialog(false)}
         gameState={reviewPosition ?? sandboxGameState}
         // Only local history shares the live game's opening.
         getOpening={isInReplayMode && replayState ? undefined : getSavedOpening}
-        onSaved={(scenario) => {
-          toast.success(`Saved state: ${scenario.name}`);
-        }}
+        onSaved={(scenario) => toast.success(`Saved state: ${scenario.name}`)}
       />
 
       {help.overlay && <TeachingOverlay {...help.overlay} position="bottom-right" />}

@@ -125,3 +125,34 @@ it.each(['square8', 'hex8'] as const)(
     expect(list.scrollTop).toBe(0);
   }
 );
+
+it.each(['square8', 'hex8'] as const)(
+  'distinguishes adding one ring to a stack from placing several on %s',
+  async (boardType) => {
+    const at = (i: number) =>
+      boardType === 'square8' ? { x: i, y: 0 } : { x: 0, y: i - 2, z: 2 - i };
+    const scrubber = await openReplay(boardType, [
+      { type: 'place_ring', player: 1, to: at(0), placementCount: 2 },
+      { type: 'move_stack', player: 1, from: at(0), to: at(2) },
+      { type: 'no_line_action', player: 1 },
+      { type: 'no_territory_action', player: 1 },
+      { type: 'place_ring', player: 2, to: at(2), placementCount: 1, placedOnStack: true },
+    ]);
+    expect(screen.getByLabelText(/Ring placement/)).toHaveAccessibleName(
+      /Stack height 3.*1 ring added/
+    );
+    fireEvent.change(scrubber, { target: { value: '1' } });
+    expect(screen.getByLabelText(/Ring placement/)).toHaveAccessibleName(
+      /Stack height 2.*2 rings added/
+    );
+    fireEvent.click(screen.getByLabelText('Step forward'));
+    expect(screen.queryByLabelText(/rings? added/)).toBeNull();
+  }
+);
+
+it('announces all three rings on the first placement', async () => {
+  await openReplay('square8', [
+    { type: 'place_ring', player: 1, to: { x: 0, y: 0 }, placementCount: 3 },
+  ]);
+  expect(screen.getByLabelText(/Ring placement/)).toHaveAccessibleName(/3 rings added/);
+});

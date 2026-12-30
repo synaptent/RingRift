@@ -17,6 +17,7 @@ import {
   exportScenarioToFile,
   exportDamagedScenarioList,
 } from '../sandbox/statePersistence';
+import { PositionDialogNotice, type PositionNotice } from './PositionDialogNotice';
 import { captureFocusReturn, Dialog } from './ui/Dialog';
 import { StatusBanner } from './ui/StatusBanner';
 import { Button } from './ui/Button';
@@ -95,6 +96,7 @@ interface ImportedPreview {
 
 export interface ScenarioPickerModalProps {
   isOpen: boolean;
+  notice?: PositionNotice | undefined;
   onClose: () => void;
   /** Keep recorded files available until the host accepts the full replay. */
   onSelectScenario: (
@@ -113,6 +115,7 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
   isOpen,
   onClose,
   onSelectScenario,
+  notice,
   developerToolsEnabled = false,
 }) => {
   const [activeTab, setActiveTab] = useState<TabType>('curated');
@@ -276,6 +279,7 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       labelledBy="scenario-picker-title"
+      describedBy={notice ? 'picker-live-status' : undefined}
       initialFocusRef={searchInputRef}
       onKeyDown={(event) => {
         // A held key must not retry a failed deletion or start another download.
@@ -292,9 +296,12 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
     >
       {/* Header */}
       <div className="p-4 border-b border-slate-700 flex justify-between items-center">
-        <h2 id="scenario-picker-title" className="text-xl font-bold text-ink">
-          Load Scenario
-        </h2>
+        <div>
+          <h2 id="scenario-picker-title" className="text-xl font-bold text-ink">
+            Load Scenario
+          </h2>
+          {notice && <PositionDialogNotice id="picker-live-status" notice={notice} />}
+        </div>
         <button
           onClick={onClose}
           className="text-slate-400 hover:text-ink transition-colors p-1"
