@@ -1,377 +1,192 @@
 #!/usr/bin/env ts-node
 /**
- * Generate Golden Game Fixtures
+ * Generate complete two-player fixtures with the canonical replay engine.
  *
- * Creates new game fixtures by running games through the FSM-enabled TypeScript
- * engine with AI-controlled moves. These fixtures are guaranteed to be compatible
- * with FSM orchestration since they're generated using it.
- *
- * Usage:
- *   TS_NODE_PROJECT=tsconfig.server.json npx ts-node scripts/generate-golden-fixtures.ts
- *
- * Options:
- *   --limit <n>           Games per board type (default: 2)
- *   --output <dir>        Output directory (default: tests/fixtures/golden-games)
- *   --boards <list>       Comma-separated board types (default: square8)
- *   --max-turns <n>       Maximum turns per game (default: 100)
+ * npm run generate:golden -- --boards square8,hex8 --limit 2 --max-turns 100
+ * Use --output <dir> to change the default tests/fixtures/golden-games directory.
+ * A failed or capped game produces no fixture and makes the command exit 1.
  */
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { v4 as uuidv4 } from 'uuid';
-import type { BoardType, GameState, Move, Player, TimeControl } from '../src/shared/types/game';
-import type {
-  GameRecord,
-  MoveRecord,
-  PlayerRecordInfo,
-  GameOutcome,
+import { randomUUID } from 'node:crypto';
+import { parseArgs } from 'node:util';
+import { BOARD_CONFIGS, type BoardType, type GameState, type Move } from '../src/shared/types/game';
+import {
+  jsonlLineToGameRecord,
+  moveToMoveRecord,
+  type GameRecord,
 } from '../src/shared/types/gameRecord';
-import { createInitialGameState } from '../src/shared/engine/initialState';
-import { processTurn, getValidMoves } from '../src/shared/engine/orchestration/turnOrchestrator';
-import { moveToMoveRecord } from '../src/shared/types/gameRecord';
+import { fingerprintGameState } from '../src/shared/engine/core';
+import { scorePosition } from '../src/shared/engine/finalScore';
+import { getValidMoves } from '../src/shared/engine/orchestration/turnOrchestrator';
+import { reconstructStateAtMove } from '../src/shared/engine/replayHelpers';
+import { startsNextTurn } from '../src/shared/engine/turnStartLps';
+import { CanonicalReplayEngine } from '../src/shared/replay/CanonicalReplayEngine';
+import { SeededRNG } from '../src/shared/utils/rng';
 
-interface CliArgs {
-  limit: number;
-  outputDir: string;
-  boardTypes: BoardType[];
-  maxTurns: number;
-}
-
-function parseArgs(argv: string[]): CliArgs {
-  const args: CliArgs = {
-    limit: 2,
-    outputDir: 'tests/fixtures/golden-games',
-    boardTypes: ['square8'],
-    maxTurns: 100,
-  };
-
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === '--limit' && argv[i + 1]) {
-      args.limit = parseInt(argv[i + 1], 10);
-      i++;
-    } else if (arg === '--output' && argv[i + 1]) {
-      args.outputDir = argv[i + 1];
-      i++;
-    } else if (arg === '--boards' && argv[i + 1]) {
-      args.boardTypes = argv[i + 1].split(',') as BoardType[];
-      i++;
-    } else if (arg === '--max-turns' && argv[i + 1]) {
-      args.maxTurns = parseInt(argv[i + 1], 10);
-      i++;
-    }
-  }
-
-  return args;
-}
-
-/**
- * Create players for a game
- */
-function createPlayers(numPlayers: number): Player[] {
-  return Array.from({ length: numPlayers }, (_, i) => ({
-    id: `player-${i + 1}`,
-    username: `Player ${i + 1}`,
-    type: 'ai' as const,
-    playerNumber: i + 1,
-    isReady: true,
-    timeRemaining: 600000,
-    ringsInHand: 18,
-    eliminatedRings: 0,
-    territorySpaces: 0,
-  }));
-}
-
-/**
- * Select a move using simple random selection from valid moves.
- * Prioritizes actual actions over no-op moves when available.
- */
-function selectMove(validMoves: Move[]): Move | null {
-  if (validMoves.length === 0) return null;
-
-  // Prefer action moves over no-op moves
-  const actionMoves = validMoves.filter(
-    (m) =>
-      m.type !== 'no_placement_action' &&
-      m.type !== 'no_movement_action' &&
-      m.type !== 'no_line_action' &&
-      m.type !== 'no_territory_action'
-  );
-
-  const candidates = actionMoves.length > 0 ? actionMoves : validMoves;
-
-  // Random selection
-  const index = Math.floor(Math.random() * candidates.length);
-  return candidates[index];
-}
-
-/**
- * Generate a no-action bookkeeping move for phases where getValidMoves returns empty.
- * Per RR-CANON-R076, the core layer doesn't fabricate these - hosts must construct them.
- */
-function generateNoActionMove(state: GameState): Move | null {
-  const player = state.currentPlayer;
+function chooseMove(state: Readonly<GameState>, rng: SeededRNG): Move {
+  const choices = getValidMoves(state);
   const moveNumber = state.moveHistory.length + 1;
-  const phase = state.currentPhase;
+  const fields = { moveNumber, timestamp: new Date(), thinkTime: 0 };
+  if (choices.length) return { ...rng.choice(choices), ...fields };
 
-  switch (phase) {
-    case 'ring_placement':
-      return {
-        id: `no-placement-${moveNumber}`,
-        type: 'no_placement_action',
-        player,
-        to: { x: 0, y: 0 },
-        timestamp: new Date(),
-        thinkTime: 0,
-        moveNumber,
-      } as Move;
-    case 'movement':
-      return {
-        id: `no-movement-${moveNumber}`,
-        type: 'no_movement_action',
-        player,
-        to: { x: 0, y: 0 },
-        timestamp: new Date(),
-        thinkTime: 0,
-        moveNumber,
-      } as Move;
-    case 'capture':
-      // No captures available, skip to line processing
-      return {
-        id: `skip-capture-${moveNumber}`,
-        type: 'skip_capture',
-        player,
-        to: { x: 0, y: 0 },
-        timestamp: new Date(),
-        thinkTime: 0,
-        moveNumber,
-      } as Move;
-    case 'line_processing':
-      return {
-        id: `no-line-${moveNumber}`,
-        type: 'no_line_action',
-        player,
-        to: { x: 0, y: 0 },
-        timestamp: new Date(),
-        thinkTime: 0,
-        moveNumber,
-      } as Move;
-    case 'territory_processing':
-      return {
-        id: `no-territory-${moveNumber}`,
-        type: 'no_territory_action',
-        player,
-        to: { x: 0, y: 0 },
-        timestamp: new Date(),
-        thinkTime: 0,
-        moveNumber,
-      } as Move;
-    default:
-      return null;
+  // As in optional-rules-games.ts, the host supplies the two empty
+  // processing decisions. The engine supplies placement and movement passes.
+  const phase = state.currentPhase;
+  if (phase !== 'line_processing' && phase !== 'territory_processing') {
+    throw new Error(`No legal action in ${phase} at move ${moveNumber}`);
   }
+  return {
+    ...fields,
+    id: `empty-${moveNumber}`,
+    player: state.currentPlayer,
+    type: phase === 'line_processing' ? 'no_line_action' : 'no_territory_action',
+    to: { x: 0, y: 0 },
+  };
 }
 
-/**
- * Run a game to completion and return the game record
- */
-function runGame(
-  gameId: string,
-  boardType: BoardType,
-  numPlayers: number,
-  maxTurns: number
-): GameRecord | null {
-  const timeControl: TimeControl = { type: 'rapid', initialTime: 600, increment: 0 };
-  const players = createPlayers(numPlayers);
-
-  let state = createInitialGameState(gameId, boardType, players, timeControl);
-  const moves: MoveRecord[] = [];
-  const startTime = new Date();
-
-  let turnCount = 0;
-  let moveNumber = 1;
-
-  while (state.currentPhase !== 'game_over' && turnCount < maxTurns) {
-    // Check if game has ended
-    if (state.gameStatus === 'completed' || state.gameStatus === 'finished') {
-      break;
-    }
-    const validMoves = getValidMoves(state);
-    let selectedMove: Move | null = null;
-
-    if (validMoves.length === 0) {
-      // No interactive moves - try to generate a no-action bookkeeping move
-      selectedMove = generateNoActionMove(state);
-      if (!selectedMove) {
-        console.log(`[generate] No valid moves at turn ${turnCount}, phase ${state.currentPhase}`);
-        break;
-      }
-    } else {
-      selectedMove = selectMove(validMoves);
-      if (!selectedMove) {
-        console.log(`[generate] Failed to select move at turn ${turnCount}`);
-        break;
-      }
-    }
-
-    // Add move number and timestamp
-    const move: Move = {
-      ...selectedMove,
-      moveNumber,
-      timestamp: new Date(),
-      thinkTime: 0,
-    };
-
-    try {
-      const result = processTurn(state, move);
-      state = result.nextState;
-
-      // Record the move
-      moves.push(moveToMoveRecord(move));
-      moveNumber++;
-
-      // Count turns based on player transitions
-      if (result.nextState.currentPhase === 'ring_placement') {
-        turnCount++;
-      }
-    } catch (error) {
-      console.error(`[generate] Error processing move at turn ${turnCount}:`, error);
-      break;
-    }
+async function runGame(boardType: BoardType, maxTurns: number) {
+  const gameId = randomUUID();
+  const numPlayers = 2;
+  const engine = new CanonicalReplayEngine({ gameId, boardType, numPlayers, strictReplay: true });
+  const startedAt = new Date();
+  const { rngSeed } = engine.getState();
+  if (rngSeed === undefined) throw new Error('Missing initial game seed');
+  const rng = new SeededRNG(rngSeed);
+  let turns = 0;
+  while (!engine.isGameOver()) {
+    if (turns >= maxTurns) throw new Error(`Game still active after ${maxTurns} turns`);
+    const move = chooseMove(engine.getState(), rng);
+    const result = await engine.applyMove(move);
+    if (!result.success) throw new Error(result.error ?? 'Move failed');
+    if (startsNextTurn(engine.getState(), move)) turns++;
   }
 
-  if (moves.length < 10) {
-    console.log(`[generate] Game too short (${moves.length} moves), skipping`);
-    return null;
-  }
+  const state = engine.getState();
+  const outcome = engine.getVictoryResult()?.reason;
+  if (
+    state.gameStatus !== 'completed' ||
+    state.currentPhase !== 'game_over' ||
+    (outcome !== 'ring_elimination' &&
+      outcome !== 'territory_control' &&
+      outcome !== 'last_player_standing' &&
+      outcome !== 'draw')
+  )
+    throw new Error('Missing board result');
 
-  const endTime = new Date();
-
-  // Build player records
-  const playerRecords: PlayerRecordInfo[] = state.players.map((p) => ({
-    playerNumber: p.playerNumber,
-    username: `Player ${p.playerNumber}`,
-    playerType: 'ai' as const,
-    aiType: 'random',
-    aiDifficulty: 1,
-  }));
-
-  // Determine outcome
-  let outcome: GameOutcome = 'ring_elimination';
-  if (state.currentPhase === 'game_over' || state.gameStatus === 'completed') {
-    // Check what caused the game to end
-    const hasEliminated = state.players.some((p) => p.eliminatedRings > 0);
-    const hasTerritory = state.players.some((p) => p.territorySpaces > 0);
-    if (hasTerritory && !hasEliminated) {
-      outcome = 'territory_control';
-    }
-  }
-
-  // Build final score
-  const finalScore = {
-    ringsEliminated: {} as Record<number, number>,
-    territorySpaces: {} as Record<number, number>,
-    ringsRemaining: {} as Record<number, number>,
-  };
-
-  for (const p of state.players) {
-    finalScore.ringsEliminated[p.playerNumber] = p.eliminatedRings;
-    finalScore.territorySpaces[p.playerNumber] = p.territorySpaces;
-    finalScore.ringsRemaining[p.playerNumber] = p.ringsInHand;
-  }
-
-  const gameRecord: GameRecord = {
+  const endedAt = new Date();
+  const record: GameRecord = {
     id: gameId,
     boardType,
     numPlayers,
     isRated: false,
-    players: playerRecords,
+    rngSeed,
+    players: state.players.map((p) => ({
+      playerNumber: p.playerNumber,
+      username: p.username,
+      playerType: 'ai',
+      aiType: 'random',
+      aiDifficulty: 1,
+    })),
     ...(state.winner !== undefined && { winner: state.winner }),
     outcome,
-    finalScore,
-    startedAt: startTime,
-    endedAt: endTime,
-    totalMoves: moves.length,
-    totalDurationMs: endTime.getTime() - startTime.getTime(),
-    moves,
+    finalScore: scorePosition(state),
+    startedAt,
+    endedAt,
+    totalMoves: state.moveHistory.length,
+    totalDurationMs: endedAt.getTime() - startedAt.getTime(),
+    moves: state.moveHistory.map(moveToMoveRecord),
     metadata: {
       recordVersion: '1.0.0',
-      createdAt: new Date().toISOString(),
+      createdAt: endedAt.toISOString(),
       source: 'self_play',
+      eligibleForTraining: false,
       tags: ['golden', 'fsm-canonical', 'generated'],
     },
   };
 
-  return gameRecord;
+  // Validate the actual bytes the golden test will read, including the
+  // recorded reason and every seat's score, before creating any file.
+  const content = JSON.stringify(record, null, 2);
+  const replay = reconstructStateAtMove(jsonlLineToGameRecord(content), record.totalMoves);
+  if (
+    fingerprintGameState(replay) !== fingerprintGameState(state) ||
+    replay.totalRingsEliminated !== state.totalRingsEliminated
+  ) {
+    throw new Error('Generated fixture changed during replay');
+  }
+  return { record, content };
 }
 
-async function main(): Promise<void> {
-  const args = parseArgs(process.argv.slice(2));
+function categoryFor({ moves }: GameRecord): string {
+  if (
+    moves.some(
+      (m) =>
+        m.type === 'choose_territory_option' ||
+        (m.type === 'eliminate_rings_from_stack' && m.eliminationContext === 'territory')
+    )
+  )
+    return 'territory';
+  if (moves.some((m) => m.type === 'process_line' || m.type === 'choose_line_option'))
+    return 'line_formation';
+  if (moves.some((m) => m.type === 'overtaking_capture' || m.type === 'continue_capture_segment'))
+    return 'captures';
+  return 'full_game';
+}
 
-  console.log('[generate] Golden fixture generation starting...');
-  console.log(`[generate] Output directory: ${args.outputDir}`);
-  console.log(`[generate] Games per board type: ${args.limit}`);
-  console.log(`[generate] Board types: ${args.boardTypes.join(', ')}`);
-  console.log(`[generate] Max turns per game: ${args.maxTurns}`);
+function positive(value: string): number {
+  const n = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(n) || n < 1)
+    throw new Error('Expected a positive integer');
+  return n;
+}
 
-  // Create output directory
-  const outputDir = path.resolve(args.outputDir);
-  fs.mkdirSync(outputDir, { recursive: true });
-
-  let generatedCount = 0;
-  let failedCount = 0;
-
-  for (const boardType of args.boardTypes) {
-    for (let numPlayers = 2; numPlayers <= 2; numPlayers++) {
-      // Start with 2 players
-      for (let i = 0; i < args.limit; i++) {
-        const gameId = uuidv4();
-        console.log(
-          `[generate] Running game ${i + 1}/${args.limit} for ${boardType} ${numPlayers}p...`
-        );
-
-        try {
-          const gameRecord = runGame(gameId, boardType, numPlayers, args.maxTurns);
-
-          if (gameRecord) {
-            // Generate filename
-            const hasCaptures = gameRecord.moves.some(
-              (m) => m.type === 'overtaking_capture' || m.type === 'continue_capture_segment'
-            );
-            const hasLines = gameRecord.moves.some(
-              (m) => m.type === 'process_line' || m.type === 'choose_line_option'
-            );
-            const hasTerritory = gameRecord.moves.some(
-              (m) => m.type === 'choose_territory_option' || m.type === 'eliminate_rings_from_stack'
-            );
-
-            let category = 'full_game';
-            if (hasTerritory) category = 'territory';
-            else if (hasLines) category = 'line_formation';
-            else if (hasCaptures) category = 'captures';
-
-            const filename = `${category}_${boardType}_${numPlayers}p_${gameId.slice(0, 8)}.json`;
-            const outputPath = path.join(outputDir, filename);
-
-            fs.writeFileSync(outputPath, JSON.stringify(gameRecord, null, 2));
-            console.log(`[generate] Wrote ${filename} (${gameRecord.totalMoves} moves)`);
-            generatedCount++;
-          } else {
-            failedCount++;
-          }
-        } catch (error) {
-          console.error(`[generate] Error generating game:`, error);
-          failedCount++;
-        }
+export async function generateGoldenFixtures(argv: string[]): Promise<number> {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      limit: { type: 'string', default: '2' },
+      output: { type: 'string', default: 'tests/fixtures/golden-games' },
+      boards: { type: 'string', default: 'square8' },
+      'max-turns': { type: 'string', default: '100' },
+    },
+  });
+  const limit = positive(values.limit);
+  const maxTurns = positive(values['max-turns']);
+  const boards = values.boards.split(',').map((board) => board.trim());
+  if (!boards.every((board): board is BoardType => Object.hasOwn(BOARD_CONFIGS, board)))
+    throw new Error('Unknown board type');
+  if (!values.output) throw new Error('Empty output path');
+  const outputDir = path.resolve(values.output);
+  let generated = 0;
+  let failed = 0;
+  for (const board of boards) {
+    for (let i = 0; i < limit; i++) {
+      try {
+        const { record, content } = await runGame(board, maxTurns);
+        const filename = `${categoryFor(record)}_${board}_${record.numPlayers}p_${record.id.slice(0, 8)}.json`;
+        fs.mkdirSync(outputDir, { recursive: true });
+        fs.writeFileSync(path.join(outputDir, filename), content, { flag: 'wx' });
+        console.debug(`[generate] Wrote ${filename} (${record.totalMoves} moves)`);
+        generated++;
+      } catch (error) {
+        console.error(`[generate] Failed ${board} game ${i + 1}`, error);
+        failed++;
       }
     }
   }
-
-  console.log(
-    `\n[generate] Generation complete: ${generatedCount} games generated, ${failedCount} failed`
-  );
+  console.debug(`[generate] Generation complete: ${generated} games generated, ${failed} failed`);
+  return failed ? 1 : 0;
 }
 
-main().catch((error) => {
-  console.error('[generate] Fatal error:', error);
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  generateGoldenFixtures(process.argv.slice(2))
+    .then((code) => {
+      process.exitCode = code;
+    })
+    .catch((error) => {
+      console.error('[generate] Fatal error:', error);
+      process.exitCode = 1;
+    });
+}
