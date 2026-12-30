@@ -1,5 +1,6 @@
 import { serializableWrite } from '../database/serializableWrite';
 import type { GameResult } from '../../shared/types/game';
+import { leaderboardPage, playersAhead, rankedPlayers } from './leaderboardPage';
 import { readGameSnapshot } from './replayMetadata';
 import { ratedParticipants, ratingSeats, seatPlaces } from './ratingEligibility';
 import { RATING_CONSTANTS } from '../../shared/types/user';
@@ -413,14 +414,7 @@ export class RatingService {
         return null;
       }
 
-      // Calculate rank (number of active ranked players with higher rating + 1)
-      const higherRatedCount = await prisma.user.count({
-        where: {
-          isActive: true,
-          gamesPlayed: { gt: 0 },
-          rating: { gt: user.rating },
-        },
-      });
+      const precedingCount = await prisma.user.count({ where: playersAhead(user) });
 
       return {
         userId: user.id,
@@ -428,7 +422,7 @@ export class RatingService {
         rating: user.rating,
         gamesPlayed: user.gamesPlayed,
         gamesWon: user.gamesWon,
-        rank: higherRatedCount + 1,
+        rank: precedingCount + 1,
         isProvisional: user.gamesPlayed < RATING_CONSTANTS.PROVISIONAL_GAMES,
       };
     } catch (error) {
@@ -457,22 +451,7 @@ export class RatingService {
     }
 
     try {
-      const users = await prisma.user.findMany({
-        where: {
-          isActive: true,
-          gamesPlayed: { gt: 0 },
-        },
-        select: {
-          id: true,
-          username: true,
-          rating: true,
-          gamesPlayed: true,
-          gamesWon: true,
-        },
-        orderBy: [{ rating: 'desc' }, { id: 'asc' }],
-        take: limit,
-        skip: offset,
-      });
+      const users = await prisma.user.findMany(leaderboardPage(limit, offset));
 
       return users.map((user, index) => ({
         userId: user.id,
@@ -510,12 +489,7 @@ export class RatingService {
     }
 
     try {
-      return await prisma.user.count({
-        where: {
-          isActive: true,
-          gamesPlayed: { gt: 0 },
-        },
-      });
+      return await prisma.user.count({ where: rankedPlayers() });
     } catch (error) {
       logger.error('Failed to get leaderboard count', {
         error: error instanceof Error ? error.message : String(error),

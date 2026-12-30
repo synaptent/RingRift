@@ -1,4 +1,5 @@
 import { closeGamesWithoutPeople, leaveWaitingGames } from '../services/openGames';
+import { leaderboardPage, rankedPlayers } from '../services/leaderboardPage';
 import { filteredLeaderboard } from '../services/filteredLeaderboard';
 import { replayMetadata } from '../services/replayMetadata';
 import { Router, Response } from 'express';
@@ -939,22 +940,7 @@ router.get(
     } else {
       // No filters - use the simpler query
       const usersResult = await withQueryTimeoutStrict(
-        prisma.user.findMany({
-          where: {
-            isActive: true,
-            gamesPlayed: { gt: 0 },
-          },
-          select: {
-            id: true,
-            username: true,
-            rating: true,
-            gamesPlayed: true,
-            gamesWon: true,
-          },
-          orderBy: { rating: 'desc' },
-          take: limit,
-          skip: offset,
-        })
+        prisma.user.findMany(leaderboardPage(limit, offset))
       );
 
       if (!usersResult.success) {
@@ -964,12 +950,7 @@ router.get(
       const users = usersResult.data;
 
       const totalResult = await withQueryTimeoutStrict(
-        prisma.user.count({
-          where: {
-            isActive: true,
-            gamesPlayed: { gt: 0 },
-          },
-        })
+        prisma.user.count({ where: rankedPlayers() })
       );
 
       if (!totalResult.success) {

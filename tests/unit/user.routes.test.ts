@@ -725,12 +725,24 @@ describe('User HTTP routes', () => {
       expect(res.body.data.pagination.hasMore).toBe(true);
     });
 
-    it('orders the unfiltered leaderboard query by rating', async () => {
-      mockFindMany.mockResolvedValueOnce([]);
+    it('keeps the same order across pages of tied ratings as the filtered leaderboard', async () => {
       const app = createTestApp();
-      await request(app).get('/api/users/leaderboard').expect(200);
-
-      expect(mockFindMany.mock.calls[0][0].orderBy).toEqual({ rating: 'desc' });
+      const tied = { rating: 1500, gamesPlayed: 2, gamesWon: 1 };
+      mockCount.mockResolvedValueOnce(2).mockResolvedValueOnce(2);
+      for (const [offset, id] of ['a', 'b'].entries()) {
+        mockFindMany.mockResolvedValueOnce([{ ...tied, id, username: id }]);
+        const res = await request(app)
+          .get(`/api/users/leaderboard?limit=1&offset=${offset}`)
+          .expect(200);
+        expect(mockFindMany.mock.calls[offset][0]).toMatchObject({
+          orderBy: [{ rating: 'desc' }, { id: 'asc' }],
+          take: 1,
+          skip: offset,
+        });
+        expect(res.body.data.users).toEqual([
+          { ...tied, id, username: id, rank: offset + 1, winRate: 50 },
+        ]);
+      }
     });
 
     it('returns 504 when the game query times out', async () => {
