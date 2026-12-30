@@ -719,10 +719,10 @@ function parseSingleMoveEntry(
 }
 
 /**
- * Strip standalone PGN `{comments}` from movetext while preserving payload-attached
+ * Strip `; line comments` and standalone PGN `{comments}` from movetext while preserving payload-attached
  * coordinate lists like `e5{c5,d5,e5,f5}` and `[opt1]{d4,e4}` and keeping line numbers intact.
  */
-function stripMovetextBraceComments(movetext: string, startLine: number): string {
+function stripMovetextComments(movetext: string, startLine: number): string {
   let out = '';
   let inComment = false;
   let commentStartLine = startLine;
@@ -738,6 +738,15 @@ function stripMovetextBraceComments(movetext: string, startLine: number): string
         inComment = false;
         out += ' ';
       }
+      continue;
+    }
+
+    // A brace in a line comment cannot start a multi-line comment. Conversely,
+    // the block above treats a semicolon inside a brace comment as plain text.
+    if (ch === ';') {
+      const end = movetext.indexOf('\n', i + 1);
+      if (end === -1) break;
+      i = end - 1; // Let the next iteration preserve and count the newline.
       continue;
     }
 
@@ -897,12 +906,12 @@ export function parseGameNotation(text: string): ParsedGameNotation {
 
   if (movetextStartIdx < rawLines.length) {
     const rawMovetext = rawLines.slice(movetextStartIdx).join('\n');
-    const cleanMovetext = stripMovetextBraceComments(rawMovetext, movetextStartIdx + 1);
+    const cleanMovetext = stripMovetextComments(rawMovetext, movetextStartIdx + 1);
     const moveLines = cleanMovetext.split('\n');
 
     for (let offset = 0; offset < moveLines.length; offset++) {
       const lineNum = movetextStartIdx + offset + 1;
-      const withoutComment = moveLines[offset].replace(/;.*$/, '').trim();
+      const withoutComment = moveLines[offset].trim();
       if (!withoutComment) continue;
 
       const segments = withoutComment.split(/(?=\b\d+\.\s+P\d+:)/);
