@@ -1717,100 +1717,53 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
                 (features_blob, game_id, move_number),
             )
 
-    @property
-    def _inline_moves_only(self) -> bool:
-        return not self._game_moves_columns and "moves" in (self._schema_columns or set())
+    def _cached_heuristics(
+        self, conn: sqlite3.Connection, game_id: str, move_number: int | None = None
+    ) -> Iterator[tuple[int, np.ndarray]]:
+        """Yield usable cache entries without decoding malformed SQLite text."""
+        # A read-only archive can have normalized moves but predate schema v18.
+        if not any(name.lower() == "heuristic_features" for name in self._game_moves_columns or ()):
+            return
+        import numpy as np
+
+        sql = """
+            SELECT move_number, heuristic_features FROM game_moves
+            WHERE game_id = ? AND typeof(heuristic_features) = 'blob'
+        """
+        params: tuple[str] | tuple[str, int] = (game_id,)
+        if move_number is not None:
+            sql += " AND move_number = ?"
+            params = (game_id, move_number)
+        for number, blob in conn.execute(sql + " ORDER BY move_number", params):
+            if not blob or len(blob) % 4:
+                continue
+            vector = np.frombuffer(blob, dtype=np.float32)
+            # Let the exporter recompute only this move. Feature widths vary
+            # by extractor, so callers still check the expected dimensions.
+            if np.isfinite(vector).all():
+                yield number, vector
 
     def get_move_heuristics(
         self,
         game_id: str,
         move_number: int,
     ) -> np.ndarray | None:
-        """Load pre-computed heuristic features for a move.
-
-        Args:
-            game_id: Game identifier
-            move_number: Move number (0-indexed)
-
-        Returns:
-            numpy float32 array of heuristic features, or None if not stored
-        """
-        if self._inline_moves_only:
+        """Read the float32 vector for a zero-based move, or None on a cache miss."""
+        if move_number is None:
             return None
-        import numpy as np
-
         with self._get_conn() as conn:
-            row = conn.execute(
-                """
-                SELECT heuristic_features
-                FROM game_moves
-                WHERE game_id = ? AND move_number = ?
-                """,
-                (game_id, move_number),
-            ).fetchone()
+            entry = next(self._cached_heuristics(conn, game_id, move_number), None)
+            return entry[1] if entry is not None else None
 
-            if row and row["heuristic_features"]:
-                return np.frombuffer(row["heuristic_features"], dtype=np.float32)
-            return None
-
-    def get_game_heuristics_batch(
-        self,
-        game_id: str,
-    ) -> dict[int, np.ndarray]:
-        """Load all pre-computed heuristics for a game.
-
-        Args:
-            game_id: Game identifier
-
-        Returns:
-            Dict mapping move_number -> numpy float32 array of heuristic features.
-            Only includes moves with stored heuristics.
-        """
-        if self._inline_moves_only:
-            return {}
-        import numpy as np
-
-        result: dict[int, np.ndarray] = {}
+    def get_game_heuristics_batch(self, game_id: str) -> dict[int, np.ndarray]:
+        """Map zero-based move numbers to usable cached vectors without closing gaps."""
         with self._get_conn() as conn:
-            rows = conn.execute(
-                """
-                SELECT move_number, heuristic_features
-                FROM game_moves
-                WHERE game_id = ? AND heuristic_features IS NOT NULL
-                ORDER BY move_number
-                """,
-                (game_id,),
-            ).fetchall()
-
-            for row in rows:
-                if row["heuristic_features"]:
-                    result[row["move_number"]] = np.frombuffer(
-                        row["heuristic_features"], dtype=np.float32
-                    )
-
-        return result
+            return dict(self._cached_heuristics(conn, game_id))
 
     def has_heuristics(self, game_id: str) -> bool:
-        """Check if a game has any pre-computed heuristics.
-
-        Args:
-            game_id: Game identifier
-
-        Returns:
-            True if at least one move has stored heuristics
-        """
-        if self._inline_moves_only:
-            return False
+        """Return whether the game has at least one usable cached vector."""
         with self._get_conn() as conn:
-            row = conn.execute(
-                """
-                SELECT 1 FROM game_moves
-                WHERE game_id = ? AND heuristic_features IS NOT NULL
-                LIMIT 1
-                """,
-                (game_id,),
-            ).fetchone()
-            return row is not None
+            return next(self._cached_heuristics(conn, game_id), None) is not None
 
     def get_choices_at_move(
         self,
