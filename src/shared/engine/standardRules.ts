@@ -60,7 +60,7 @@ const LAND_TARGETS: Partial<Record<BoardType, readonly [three: number, four: num
   square8: [30, 27],
 };
 
-const JOINED_TARGET = { sides: 36, corners: 60 } as const;
+const JOINED_TARGET = { sides: 40, corners: 60 } as const;
 /** Leaving rings makes more stacks, so points come faster. */
 const LEAVE_RING_TARGET = 72;
 

@@ -250,7 +250,7 @@ describe('the state of the board', () => {
   });
 
   it('exists for two players on square8 only', () => {
-    const sides = { scoring: 'multiplier', boardEdges: 'joined', pointsTarget: 36 };
+    const sides = { scoring: 'multiplier', boardEdges: 'joined', pointsTarget: 40 };
     expect(rulesForNewGame('square8', 2, { edges: 'sides' })).toMatchObject(sides);
     expect(rulesForNewGame('square8', 2, { edges: 'sides' })).not.toHaveProperty('territoryJoins');
     expect(rulesForNewGame('square8', 2, { edges: 'corners' })).toMatchObject({
