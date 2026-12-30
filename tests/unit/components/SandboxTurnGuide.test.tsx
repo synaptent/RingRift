@@ -1,3 +1,6 @@
+import '@testing-library/jest-dom';
+import { render, screen } from '@testing-library/react';
+import { SandboxTurnGuide } from '../../../src/client/components/sandbox/SandboxTurnGuide';
 import { lastTurnScore } from '../../../src/client/components/sandbox/lastTurnScore';
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
 import { rulesForNewGame } from '../../../src/shared/engine/standardRules';
@@ -66,9 +69,33 @@ function position(rings = 2, stacks = 3) {
   return { before, after, live, at };
 }
 
-it('counts the final payment and uses the stacks before the reply, not the current board', () => {
+it('shows the pre-reply calculation alongside the computer turn only when guiding the player', () => {
   const { live, at } = position();
-  expect(lastTurnScore(live, at)).toBe('Your last turn: 2 rings out × 3 stacks = 6 points.');
+  const props = {
+    state: live,
+    engine: { getStateAtMoveIndex: at },
+    nameOf: (seat: number) => (seat === 1 ? 'You' : 'Computer'),
+    guide: { title: 'Your turn', text: 'Place a ring.', topic: null },
+    paused: false,
+    playing: false,
+    showLastTurn: true,
+    beginner: true,
+  };
+  const { rerender } = render(<SandboxTurnGuide {...props} />);
+  const guide = screen.getByTestId('turn-guide');
+  expect(guide).toHaveTextContent('Computer placed 1 ring and moved a stack.');
+  expect(guide).toHaveTextContent('Your last turn: 2 rings out × 3 stacks = 6 points.');
+  rerender(<SandboxTurnGuide {...props} beginner={false} />);
+  expect(guide).not.toHaveTextContent('Your last turn');
+  expect(guide).toHaveTextContent('Computer placed 1 ring and moved a stack.');
+  rerender(<SandboxTurnGuide {...props} playing />);
+  expect(guide).not.toHaveTextContent('Your last turn');
+  rerender(<SandboxTurnGuide {...props} showLastTurn={false} />);
+  expect(guide).not.toHaveTextContent('Computer placed');
+  expect(guide).not.toHaveTextContent('Your last turn');
+  rerender(<SandboxTurnGuide {...props} paused playing />);
+  expect(guide).toHaveTextContent('Pausing after this turn');
+  expect(guide).not.toHaveTextContent('Your last turn');
 });
 
 it('uses singular units and follows the seat across reordered snapshots', () => {
