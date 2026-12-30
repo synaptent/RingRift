@@ -110,7 +110,7 @@ import {
   evaluateVictory,
   getTerritoryCount,
 } from '../aggregates/VictoryAggregate';
-import { usesMultiplierScoring, withTurnPoints } from '../multiplierScoring';
+import { pointsWinner, usesMultiplierScoring, withTurnPoints } from '../multiplierScoring';
 import { leavesLegally, withRingsToLeave } from '../leaveRing';
 import { countsRealMoves, realMovesVictory, withRealMoves } from '../realMoves';
 import { startsNextTurn } from '../turnStartLps';
@@ -1553,8 +1553,9 @@ export function processTurn(
   const turnIsOver = finalState.gameStatus !== 'active' || startsNextTurn(finalState, move);
   if (usesMultiplierScoring(state)) {
     finalState = withTurnPoints(state, move, finalState, turnIsOver);
-    // Territory has already been resolved. Newly credited points precede a tiebreak.
-    const scored = turnIsOver ? checkScoreThreshold(finalState) : null;
+    // Recheck territory precedence only on a turn that reaches the points target.
+    const scored =
+      turnIsOver && pointsWinner(finalState) !== undefined ? checkScoreThreshold(finalState) : null;
     if (scored?.reason === 'ring_elimination' && scored.winner !== undefined) {
       finalState = {
         ...finalState,

@@ -17,12 +17,13 @@ import { CanonicalReplayEngine } from '../../src/shared/replay/CanonicalReplayEn
 import type { BoardType, Move } from '../../src/shared/types/game';
 import { addMarker, addStack, createTestPlayer } from '../utils/fixtures';
 
-const boards: [BoardType, RulesChoice, number][] = [
-  ['square8', {}, 48],
-  ['hex8', {}, 60],
-  ['square8', { edges: 'sides' }, 40],
-  ['square8', { edges: 'corners' }, 60],
-  ['square8', { leaveRing: true }, 72],
+const boards: [BoardType, RulesChoice, number, Move['leaves']][] = [
+  ['square8', {}, 48, undefined],
+  ['hex8', {}, 60, undefined],
+  ['square8', { edges: 'sides', leaveRing: false }, 40, undefined],
+  ['square8', { edges: 'corners' }, 60, undefined],
+  ['square8', { leaveRing: true }, 72, 'top'],
+  ['square8', { leaveRing: true }, 72, 'bottom'],
 ];
 
 function lastChoice(board: BoardType, choice: RulesChoice, players = 2) {
@@ -58,10 +59,20 @@ const closeTurn: Move = {
 };
 
 it.each(boards)(
-  'keeps the %s %j result at %i points through save and review',
-  (boardType, choice, target) => {
+  'keeps the %s %j result at %i points through save and review (leaving %s)',
+  (boardType, choice, target, leaves) => {
     const state = lastChoice(boardType, choice);
-    state.turnPoints = { points: [target - 2, 3], ringsAtTurnStart: 0 };
+    // Leaving the opponent's bottom ring gives them the stack at the origin.
+    if (leaves === 'bottom') {
+      const stack = state.board.stacks.get('0,0');
+      if (!stack) throw new Error('Expected the starting stack');
+      stack.rings = [1, 2];
+      stack.capHeight = 1;
+      state.players[0].ringsInHand++;
+      state.players[1].ringsInHand--;
+    }
+    const earned = leaves === 'bottom' ? 1 : 2;
+    state.turnPoints = { points: [target - earned, 3], ringsAtTurnStart: 0 };
     const move = getValidMoves(state).find(
       (m) =>
         m.type === 'move_stack' &&
@@ -70,7 +81,7 @@ it.each(boards)(
         m.to?.x === (choice.edges ? 6 : 2) &&
         m.to.y === 0 &&
         (!choice.edges || m.direction?.x === -1) &&
-        m.leaves === (choice.leaveRing ? 'top' : undefined)
+        m.leaves === leaves
     );
     if (!move) throw new Error('Expected a legal move onto the marker');
     let result = processTurn(state, move);
@@ -78,7 +89,7 @@ it.each(boards)(
     for (const type of ['no_line_action', 'no_territory_action'] as const) {
       if (result.nextState.gameStatus !== 'active') break;
       const pending = { ...result.nextState, moveHistory: [...moves] };
-      // One ring knocked out and two surviving stacks. The points are still pending.
+      // One ring knocked out. The points are still pending.
       expect(checkScoreThreshold(pending)).toBeNull();
       expect(evaluateVictory(pending).isGameOver).toBe(false);
       const action = { ...closeTurn, type, id: type, moveNumber: moves.length + 1 };
