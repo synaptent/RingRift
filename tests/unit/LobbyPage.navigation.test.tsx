@@ -80,12 +80,12 @@ function app() {
   );
 }
 
-function defer(request: jest.Mock) {
+function defer(request: jest.Mock, reply?: { id: string }) {
   let succeed!: () => void;
   let fail!: (error: Error) => void;
   request.mockReturnValueOnce(
-    new Promise<void>((resolve, reject) => {
-      succeed = resolve;
+    new Promise<typeof reply>((resolve, reject) => {
+      succeed = () => resolve(reply);
       fail = reject;
     })
   );
@@ -102,7 +102,7 @@ describe('lobby navigation after a delayed reply', () => {
   const join = () => fireEvent.click(screen.getByRole('button', { name: 'Join Game' }));
 
   it('keeps the chosen page open if Join finishes after leaving the lobby', async () => {
-    const reply = defer(gameApi.joinGame as jest.Mock);
+    const reply = defer(gameApi.joinGame as jest.Mock, { id: 'room' });
     render(app());
     join();
     expect(gameApi.joinGame).toHaveBeenCalledWith('room', 'first');
@@ -114,7 +114,7 @@ describe('lobby navigation after a delayed reply', () => {
   });
 
   it('keeps a join through a profile refresh for the same account', async () => {
-    const reply = defer(gameApi.joinGame as jest.Mock);
+    const reply = defer(gameApi.joinGame as jest.Mock, { id: 'room' });
     const view = render(app());
     join();
     view.rerender(app());
@@ -123,8 +123,8 @@ describe('lobby navigation after a delayed reply', () => {
   });
 
   it('lets a new player join the same room without inheriting a stale failure', async () => {
-    const first = defer(gameApi.joinGame as jest.Mock);
-    const second = defer(gameApi.joinGame as jest.Mock);
+    const first = defer(gameApi.joinGame as jest.Mock, { id: 'room' });
+    const second = defer(gameApi.joinGame as jest.Mock, { id: 'room' });
     const view = render(app());
     join();
     mockViewer = 'second';

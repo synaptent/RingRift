@@ -14,7 +14,6 @@
 
 import { WebSocketServer } from '../../src/server/websocket/server';
 import { rulesForNewGame } from '../../src/shared/engine/standardRules';
-import { ZodError } from 'zod';
 
 type AuthenticatedTestSocket = any;
 
@@ -416,7 +415,7 @@ describe('WebSocket Server - Error Paths', () => {
       }
 
       await new Promise<void>((resolve) => {
-        capturedMiddleware!(socketWithoutToken, (err?: Error) => {
+        capturedMiddleware!(socketWithoutToken, () => {
           resolve();
         });
       });
@@ -451,7 +450,7 @@ describe('WebSocket Server - Error Paths', () => {
       }
 
       await new Promise<void>((resolve) => {
-        capturedMiddleware!(socketWithBadToken, (err?: Error) => {
+        capturedMiddleware!(socketWithBadToken, () => {
           resolve();
         });
       });
@@ -475,7 +474,7 @@ describe('WebSocket Server - Error Paths', () => {
       }
 
       await new Promise<void>((resolve) => {
-        capturedMiddleware!(socket, (err?: Error) => {
+        capturedMiddleware!(socket, () => {
           resolve();
         });
       });
@@ -1234,6 +1233,45 @@ describe('WebSocket Server - Error Paths', () => {
       const create = await acceptFrom(setup, 3);
       expect(create).not.toHaveBeenCalled();
     });
+
+    it.each([
+      { count: 1, difficulty: [5], aiType: 'policy_only' },
+      { count: 2, difficulty: [2, 6], aiTypes: ['random', 'ig_gmo'] },
+    ])('does not create a rematch with an unavailable opponent %j', async (aiOpponents) => {
+      const create = await acceptFrom(JSON.stringify({ aiOpponents }), 2 + aiOpponents.count);
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { boardEdges: 'joined' },
+      { boardEdges: 'joined', territoryJoins: 'corners' },
+      { leaveRing: 'either' },
+      { realMoves: 'played' },
+      { landTarget: 'alone' },
+      { claimStacks: 'one-player' },
+      { territoryRules: 'land-target' },
+    ])('does not drop or activate practice rules on rematch %j', async (rulesOptions) => {
+      const multi =
+        'landTarget' in rulesOptions ||
+        'claimStacks' in rulesOptions ||
+        'territoryRules' in rulesOptions;
+      const create = await acceptFrom({ rulesOptions }, multi ? 3 : 2);
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it.each([{}, { territoryClaim: 'keep-a-stack' }])(
+      'keeps the original points and claim rule on rematch %j',
+      async (claim) => {
+        const rulesOptions = {
+          scoring: 'multiplier',
+          pointsTarget: 48,
+          ringsPerPlayer: 24,
+          ...claim,
+        };
+        const create = await acceptFrom({ rulesOptions });
+        expect(create.mock.calls[0][0].data.gameState).toStrictEqual({ rulesOptions });
+      }
+    );
 
     it('does not start a rated game with a saved AI seat', async () => {
       const create = await acceptFrom({ aiOpponents: { count: 1, difficulty: [7] } }, 3, true);

@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import JoinByInvitePage from '../../../src/client/pages/JoinByInvitePage';
 import api from '../../../src/client/services/api';
@@ -16,6 +16,7 @@ const waiting = {
   inviteCode: 'abcdefgh',
   boardType: 'hex8',
   status: 'waiting',
+  isRated: false,
   playerCount: 1,
   players: [{ id: 'host' }],
   maxPlayers: 2,
@@ -198,6 +199,75 @@ it.each([
     }
   }
 );
+
+describe('invite join response', () => {
+  const joined = {
+    id: waiting.id,
+    inviteCode: waiting.inviteCode,
+    boardType: waiting.boardType,
+    maxPlayers: 2,
+    player1Id: 'host',
+    player2Id: 'alice',
+    status: 'waiting',
+    isRated: false,
+    allowSpectators: true,
+  };
+  const taken = { ...waiting, playerCount: 2, players: [{ id: 'host' }, { id: 'alice' }] };
+  const methods = () => sent.map(([method]) => method);
+
+  it.each([
+    { isRated: true },
+    { isRated: 'false' },
+    { allowSpectators: false },
+    { allowSpectators: null },
+    { status: 'cancelled' },
+    { status: 'abandoned' },
+  ])('checks a contradictory reply once without sending a second join (%j)', async (change) => {
+    transport((method) => {
+      if (method === 'post') return { ...joined, ...change };
+      return sent.length === 4 ? taken : waiting;
+    });
+    await openInvite();
+    expect(methods()).toEqual(['get', 'post', 'get']);
+    expect(screen.queryByText('Game board')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Check my seat' }));
+    });
+    expect(methods()).toEqual(['get', 'post', 'get', 'get']);
+    expect(screen.getByText('Game board')).toBeVisible();
+  });
+
+  it('respects cancellation even when the new read still lists the player', async () => {
+    transport((method) => {
+      if (method === 'post') return { ...joined, status: 'cancelled' };
+      return sent.length === 3 ? { ...taken, status: 'cancelled' } : waiting;
+    });
+    await openInvite();
+    expect(screen.getByText('This game was cancelled.')).toBeVisible();
+    expect(methods()).toEqual(['get', 'post', 'get']);
+    expect(screen.queryByText('Game board')).toBeNull();
+  });
+
+  it('uses current access for a missed start after a contradictory reply', async () => {
+    transport((method) => {
+      if (method === 'post') return { ...joined, isRated: true };
+      return sent.length === 3 ? { ...waiting, status: 'active', allowSpectators: false } : waiting;
+    });
+    await openInvite();
+    expect(methods()).toEqual(['get', 'post', 'get']);
+    expect(screen.queryByRole('button', { name: /Watch this game|Spectate/i })).toBeNull();
+    expect(screen.queryByText('Game board')).toBeNull();
+    expect(screen.getByText(/already in progress/i)).toBeVisible();
+  });
+
+  it.each(['waiting', 'active'])('accepts a matching %s response immediately', async (status) => {
+    transport((method) => (method === 'post' ? { ...joined, status } : waiting));
+    await openInvite();
+    expect(methods()).toEqual(['get', 'post']);
+    expect(screen.getByText('Game board')).toBeVisible();
+  });
+});
 
 it.each([
   { id: waiting.id },

@@ -39,6 +39,7 @@ function askOpponent(
   }
   dialog.className =
     'm-auto w-11/12 max-w-sm rounded-xl border-2 border-line bg-raised p-6 text-ink shadow-xl backdrop:bg-black/70';
+  dialog.className += ' [@media(max-height:480px)]:max-w-2xl [@media(max-height:480px)]:p-3';
   dialog.setAttribute('aria-label', 'Choose your opponent');
   const title = document.createElement('h2');
   title.textContent = 'Choose your opponent';
@@ -58,6 +59,10 @@ function askOpponent(
           ['back', alternative],
           ['local', action],
         ];
+  // Keep the way back on screen beside the other choices on short phones.
+  const actions = document.createElement('div');
+  actions.className = 'gap-2 [@media(max-height:480px)_and_(min-width:520px)]:flex';
+  dialog.append(actions);
   for (const [value, label] of choices) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -65,7 +70,7 @@ function askOpponent(
     button.className =
       'mt-2 block min-h-11 w-full rounded-xl border-2 border-soft px-4 py-2 font-display font-bold hover:bg-ground';
     button.value = value;
-    dialog.append(button);
+    actions.append(button);
   }
   return new Promise((resolve) => {
     const opener = document.activeElement;
@@ -132,15 +137,18 @@ function askOpponent(
     }
     if (signal?.aborted) return cancel();
 
-    // The same decision can come from a follow-up action in an unfinished turn.
-    // Keep that action pending and let the player decide on the page.
+    // Match showModal when the browser cannot open it. Block taps on
+    // the board and let replay timers see the pending choice as a modal.
     panel = document.createElement('div');
-    // Clicking the explanation must not move keyboard focus to the game.
     panel.tabIndex = -1;
     panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-modal', 'true');
     panel.setAttribute('aria-label', 'Choose your opponent');
-    panel.className = `fixed inset-x-0 top-4 z-50 max-h-[90vh] overflow-y-auto ${dialog.className}`;
-    panel.replaceChildren(...Array.from(dialog.childNodes));
+    panel.className = 'fixed inset-0 z-50 flex overflow-y-auto overscroll-contain bg-black/70';
+    const card = document.createElement('div');
+    card.className = `max-h-[90vh] overflow-y-auto overscroll-contain ${dialog.className}`;
+    card.replaceChildren(...Array.from(dialog.childNodes));
+    panel.append(card);
     const first = buttons[0];
     const last = buttons[buttons.length - 1];
     panel.onkeydown = (event) => {

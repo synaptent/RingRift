@@ -231,6 +231,87 @@ describe.each([
   });
 });
 
+describe('public join terms', () => {
+  const clock = { type: 'rapid', initialTime: 600, increment: 0 };
+  const joined = {
+    id: 'open',
+    player1Id: 'host',
+    player2Id: 'first',
+    maxPlayers: 2,
+    boardType: 'square8',
+    isRated: false,
+    allowSpectators: true,
+    status: 'waiting',
+    timeControl: clock,
+  };
+
+  async function join(change: object, wait?: Promise<void>) {
+    const send = api.defaults.adapter as import('axios').AxiosAdapter;
+    api.defaults.adapter = async (config) => {
+      const response = await send(config);
+      response.data.data.game = { ...joined, ...change };
+      await wait;
+      return response;
+    };
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Join Game' }));
+    });
+    expect(requests).toEqual([['/games/open/join', 'Bearer ' + first]]);
+  }
+
+  it.each([
+    { status: 'cancelled' },
+    { status: 'finished' },
+    { boardType: 'hex8' },
+    { maxPlayers: 3 },
+    { isRated: true },
+    { isRated: 'false' },
+    { allowSpectators: false },
+    { timeControl: { ...clock, initialTime: 60 } },
+    { timeControl: { ...clock, increment: 5 } },
+    { timeControl: null },
+    { player1Id: 'other' },
+    { player1Id: undefined, player1: { id: 'other' } },
+  ])('stays in the lobby and refreshes the seat on a contradictory reply (%j)', async (change) => {
+    await join(change);
+    expect(screen.queryByText('Game screen')).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent(/could not confirm your seat/i);
+    expect(mockRefresh).toHaveBeenCalledTimes(1);
+    expect(mockRefresh).toHaveBeenCalledWith('open');
+    expect(mockRemove).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { status: 'waiting' },
+    { status: 'active' },
+    { player1Id: undefined, player1: { id: 'host', username: 'New name' } },
+  ])('accepts unchanged terms even if the game starts or the host renames (%j)', async (change) => {
+    await join(change);
+    expect(screen.getByText('Game screen')).toBeVisible();
+    expect(mockRefresh).not.toHaveBeenCalled();
+  });
+
+  it('keeps the warning and refreshes again when a contradictory reply arrives late', async () => {
+    jest.useFakeTimers();
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    try {
+      await join({ isRated: true }, pending);
+      await act(async () => jest.advanceTimersByTimeAsync(30_000));
+      expect(mockRefresh).toHaveBeenCalledTimes(1);
+      await act(async () => finish());
+      expect(mockRefresh).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText('Game screen')).toBeNull();
+      expect(screen.getByRole('alert')).toHaveTextContent(/could not confirm your seat/i);
+      expect(requests).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
+
 it.each(['other', 'first'])(
   'checks a numbered public join roster for %s before routing',
   async (player2Id) => {
@@ -257,6 +338,57 @@ it.each(['other', 'first'])(
       expect(screen.getByText(/could not confirm your seat/i)).toBeVisible();
       expect(mockRefresh).toHaveBeenCalledTimes(1);
       expect(mockRefresh).toHaveBeenCalledWith('open');
+    }
+  }
+);
+
+// Keep the real Axios response transforms, but hold the reply until after
+// the lobby's first seat check. Nothing is sent outside the test.
+it.each([
+  ['Join Game', 'proxy', '<html>upstream unavailable</html>', true],
+  ['Join Game', 'wrong room', '{"success":true,"data":{"game":{"id":"other"}}}', true],
+  ['Join Game', 'wrong seat', '{"id":"open","player1Id":"host","player2Id":"other"}', true],
+  ['Join Game', 'refusal', '{"success":false,"error":{"message":"full"}}', false],
+  ['Cancel', 'proxy', '<html>upstream unavailable</html>', true],
+  ['Cancel', 'truncated', '{"success":', true],
+  ['Cancel', 'refusal', '{"success":false,"error":{"message":"closed"}}', false],
+  ['Join Game', 'legacy refusal', '{"error":{"message":"closed"}}', false],
+  ['Cancel', 'legacy refusal', '{"error":{"message":"closed"}}', false],
+  ['Join Game', 'account change', '<html>upstream unavailable</html>', false],
+  ['Cancel', 'account change', '<html>upstream unavailable</html>', false],
+] as const)(
+  'checks the seat after a late HTTP 200 for %s (%s)',
+  async (label, mode, body, recheck) => {
+    jest.useFakeTimers();
+    if (original === undefined) delete api.defaults.adapter;
+    else api.defaults.adapter = original;
+    const room = label === 'Cancel' ? 'mine' : 'open';
+    let finish!: () => void;
+    const send = jest.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(function (
+      this: XMLHttpRequest
+    ) {
+      finish = () => {
+        Object.defineProperties(this, { status: { value: 200 }, responseText: { value: body } });
+        this.dispatchEvent(new ProgressEvent('loadend'));
+      };
+    });
+    try {
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: label }));
+      });
+      expect(send).toHaveBeenCalledTimes(1);
+      await act(() => jest.advanceTimersByTimeAsync(30_000));
+      expect(mockRefresh.mock.calls).toEqual([[room]]);
+      if (mode === 'account change') switchAccount();
+      await act(async () => finish());
+      expect(mockRefresh.mock.calls).toEqual(recheck ? [[room], [room]] : [[room]]);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('alert')).toHaveTextContent(/could not confirm/i);
+      expect(mockRemove).not.toHaveBeenCalled();
+      expect(screen.queryByText('Game screen')).toBeNull();
+    } finally {
+      send.mockRestore();
+      jest.useRealTimers();
     }
   }
 );

@@ -495,7 +495,11 @@ export function GameProvider({
   const startedSeats = useRef<number | undefined>(undefined);
   // A join starts before the server supplies the first board. Track the
   // request separately from the displayed game, including same-room retries.
-  const requestedGame = useRef<{ gameId: string; failed: boolean } | null>(null);
+  const requestedGame = useRef<{
+    gameId: string;
+    viewerId: string | null | undefined;
+    failed: boolean;
+  } | null>(null);
 
   const disconnect = useCallback(() => {
     retireLiveBoard();
@@ -638,9 +642,21 @@ export function GameProvider({
       onChoiceRequired: (choice: PlayerChoice) => {
         if (!acceptsDecision()) return;
         if (!isCurrentGame(choice?.gameId)) return;
-        const recipient =
-          liveChoice.current?.choice.playerNumber ??
-          activeBoard.current?.players.find((player) => player.id === viewerId)?.playerNumber;
+        // One connection object serves successive viewers. Match the current
+        // join and roster, never the account that created the handlers.
+        const viewer = requestedGame.current?.viewerId;
+        const board = activeBoard.current;
+        if (board && viewer !== undefined) {
+          const seat = board.players.find((player) => player.playerNumber === choice.playerNumber);
+          if (
+            !viewer ||
+            seat?.type !== 'human' ||
+            seat.id !== viewer ||
+            board.spectators?.includes(viewer)
+          )
+            return;
+        }
+        const recipient = liveChoice.current?.choice.playerNumber;
         if (recipient !== undefined && choice.playerNumber !== recipient) return;
         // A question can be followed by the next board before React paints.
         // Keep the send pending, but do not carry a shortcut across the question.
@@ -840,12 +856,20 @@ export function GameProvider({
           !isNonBlankId(payload.id) ||
           !isNonBlankId(payload.requesterId) ||
           typeof payload.expiresAt !== 'string' ||
-          !Number.isFinite(Date.parse(payload.expiresAt)) ||
           retiredRematches.current.has(payload.id)
         )
           return;
+        const deadline = Date.parse(payload.expiresAt);
+        if (!Number.isFinite(deadline)) return;
+        const now = Date.now();
+        const live = deadline > now;
         const prior = activeRematch.current?.offer;
-        if (prior && prior.id !== payload.id) retiredRematches.current.add(prior.id);
+        if (prior && prior.id !== payload.id) {
+          // A delayed rejoin lookup can arrive after a live replacement.
+          // Retiring the replacement would also discard its acceptance.
+          if (!live && Date.parse(prior.expiresAt) > now) return;
+          retiredRematches.current.add(prior.id);
+        }
         const offer = {
           ...payload,
           requesterUsername:
@@ -860,11 +884,11 @@ export function GameProvider({
           prior.requesterId === offer.requesterId &&
           prior.requesterUsername === offer.requesterUsername &&
           prior.expiresAt === offer.expiresAt &&
-          Date.now() < Date.parse(offer.expiresAt)
+          live
         )
           return;
         // An expired offer may be repeated while its replacement is in flight.
-        if (Date.now() < Date.parse(offer.expiresAt)) finishRematchRequest();
+        if (live) finishRematchRequest();
         updateRematch({ offer, reply: null });
         // Another offer does not revoke the last accepted room. Multiplayer
         // seats may still be reviewing the result before opening it.
@@ -954,7 +978,6 @@ export function GameProvider({
     retireSession,
     updateRematch,
     finishRematchRequest,
-    viewerId,
   ]);
 
   const connectToGame = useCallback(
@@ -974,7 +997,7 @@ export function GameProvider({
       // A retry for this game preserves chat, the board and evaluation history.
       if (!sameGame) disconnect();
       else retireLiveBoard();
-      const request = { gameId: targetGameId, failed: false };
+      const request = { gameId: targetGameId, viewerId, failed: false };
       requestedGame.current = request;
 
       setIsConnecting(true);

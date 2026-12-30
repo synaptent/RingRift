@@ -11,6 +11,7 @@
 
 import { PrismaClient, Game, BoardType, Prisma } from '@prisma/client';
 import type { JsonValue } from '@prisma/client/runtime/client';
+import { z } from 'zod';
 import { getDatabaseClient } from '../database/connection';
 import {
   GameRecord,
@@ -63,6 +64,27 @@ export interface GameRecordSummary {
   startedAt: Date;
   endedAt: Date;
   source: RecordSource;
+}
+
+const savedTime = z.iso.datetime({ offset: true });
+
+/** Some older completed rows have no end time. Use the last recorded activity
+ * as a lower bound on duration, or zero when even that time is unknown.
+ * The time of an export or a later account update is unrelated to play.
+ */
+function recordTimes(game: Pick<Game, 'createdAt' | 'startedAt' | 'endedAt' | 'finalState'>) {
+  const startedAt = game.startedAt ?? game.createdAt;
+  let endedAt = game.endedAt;
+  if (!endedAt) {
+    const last = savedTime.safeParse(readGameSnapshot(game.finalState).lastMoveAt);
+    const at = last.success ? new Date(last.data) : startedAt;
+    endedAt = at > startedAt ? at : startedAt;
+  }
+  return {
+    startedAt,
+    endedAt,
+    totalDurationMs: Math.max(0, endedAt.getTime() - startedAt.getTime()),
+  };
 }
 
 const recordInclude = {
@@ -374,9 +396,10 @@ export class GameRecordRepository {
   }
 
   private gameToGameRecord(game: GameWithRelations): GameRecord {
+    const times = recordTimes(game);
     const metadata = (game.recordMetadata ?? {
       recordVersion: '1.0.0',
-      createdAt: game.endedAt ?? new Date(),
+      createdAt: times.endedAt,
       source: 'online_game' as RecordSource,
       tags: [],
     }) as GameRecordMetadata;
@@ -444,10 +467,6 @@ export class GameRecordRepository {
           : byName[0].playerNumber
         : undefined);
 
-    const startedAt = game.startedAt ?? game.createdAt;
-    const endedAt = game.endedAt ?? new Date();
-    const durationMs = Math.max(0, endedAt.getTime() - startedAt.getTime());
-
     const record: GameRecord = {
       id: game.id,
       boardType: game.boardType,
@@ -460,10 +479,8 @@ export class GameRecordRepository {
         territorySpaces: {},
         ringsRemaining: {},
       }) as FinalScore,
-      startedAt,
-      endedAt,
+      ...times,
       totalMoves: moves.length,
-      totalDurationMs: durationMs,
       moves,
       metadata: publicMetadata,
     };
@@ -492,8 +509,6 @@ export class GameRecordRepository {
     if (recorded !== undefined && inferred !== null && recorded !== inferred)
       throw new Error('Summary winner disagrees with recorded account');
     const metadata = (game.recordMetadata ?? {}) as Partial<GameRecordMetadata>;
-    const startedAt = game.startedAt ?? game.createdAt;
-    const endedAt = game.endedAt ?? new Date();
 
     return {
       id: game.id,
@@ -502,9 +517,7 @@ export class GameRecordRepository {
       winner: recorded ?? inferred,
       outcome: (game.outcome ?? 'abandonment') as GameOutcome,
       totalMoves: game._count.moves,
-      totalDurationMs: Math.max(0, endedAt.getTime() - startedAt.getTime()),
-      startedAt,
-      endedAt,
+      ...recordTimes(game),
       source: metadata.source ?? 'online_game',
     };
   }

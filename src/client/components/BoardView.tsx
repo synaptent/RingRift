@@ -109,6 +109,8 @@ export interface BoardViewProps {
   selectedPosition?: Position | undefined;
   validTargets?: Position[];
   onCellClick?: ((position: Position) => void) | undefined;
+  /** Identify the action under a finger only while a gesture is in progress. */
+  touchKey?: ((pos: Position) => string | null) | undefined;
   /** Allow an online host to group native clicks by the browser's click count. */
   dispatchCellClick?:
     | ((pos: Position, detail: number, handle: ((to: Position) => void) | undefined) => void)
@@ -268,6 +270,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
   selectedPosition,
   validTargets = [],
   onCellClick,
+  touchKey,
   dispatchCellClick = (pos, _detail, handle) => handle?.(pos),
   onCellDoubleClick,
   onCellContextMenu,
@@ -315,6 +318,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
   // Touch gesture state - persists across renders for double-tap detection
   // Per RR-CANON-R076, this is a Host/Adapter Layer UX concern
   const touchStateRef = useRef<{
+    origin: { pos: Position; offer: string | null | undefined } | null;
     lastTapKey: string | null;
     lastTapTime: number;
     clickAfterTap: boolean;
@@ -324,6 +328,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
     startY: number;
     handledKey: string | null;
   }>({
+    origin: null,
     lastTapKey: null,
     lastTapTime: 0,
     clickAfterTap: false,
@@ -376,9 +381,25 @@ export const BoardView: React.FC<BoardViewProps> = ({
     ts.longPressTimer = null;
     if (ts.activeKey !== null) ts.handledKey = ts.activeKey;
     ts.activeKey = null;
+    ts.origin = null;
     ts.lastTapKey = null;
     ts.clickAfterTap = false;
   }, []);
+
+  // A live update may change the action under a finger without replacing
+  // the button. Cancel that touch and its native follow-up before paint.
+  React.useLayoutEffect(() => {
+    const ts = touchStateRef.current;
+    const origin = ts.origin;
+    if (!origin) return;
+    if (!ts.activeKey && (!ts.lastTapKey || Date.now() - ts.lastTapTime >= DOUBLE_TAP_DELAY_MS)) {
+      ts.origin = null;
+      return;
+    }
+    if (origin.offer === touchKey?.(origin.pos)) return;
+    ts.handledKey = ts.activeKey ?? ts.lastTapKey ?? ts.handledKey;
+    cancelTouchGesture();
+  }, [touchKey, cancelTouchGesture]);
 
   const handleTouchMove = (e: React.TouchEvent) => {
     const { startX, startY } = touchStateRef.current;
@@ -986,6 +1007,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
       const ts = touchStateRef.current;
       if (ts.longPressTimer) clearTimeout(ts.longPressTimer);
       ts.activeKey = key;
+      ts.origin = { pos, offer: touchKey?.(pos) };
       ts.startX = e.touches[0].clientX;
       ts.startY = e.touches[0].clientY;
       ts.handledKey = null;
