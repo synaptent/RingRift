@@ -22,6 +22,7 @@ import math
 import os
 import random
 import sqlite3
+import zlib
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from contextlib import closing
@@ -590,7 +591,7 @@ def _parse_state(raw: bytes | str, compressed: object) -> GameState | None:
     """Read a stored position, or return None if it can't be read."""
     try:
         return GameState(**json.loads(_decompress_state_json(raw, bool(compressed))))
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, EOFError, zlib.error, ValueError, TypeError, KeyError):
         return None
 
 
@@ -877,7 +878,7 @@ class NNUESQLiteDataset(Dataset):
                 SELECT f.game_id, f.move_number, f.player_perspective, f.features, f.value, f.feature_dim,
                        {optional_cols}
                 FROM game_nnue_features f
-                JOIN games g ON f.game_id = g.game_id
+                JOIN games g ON f.game_id = g.game_id AND f.board_type = g.board_type
                 WHERE f.board_type = ?
                   AND g.num_players = ?
                   AND g.game_status = 'completed'
@@ -894,9 +895,12 @@ class NNUESQLiteDataset(Dataset):
 
             listed = {str(row[0]) for row in conn.execute("SELECT DISTINCT game_id FROM game_nnue_features")}
             eligible_cache: dict[str, bool] = dict.fromkeys(other_rules_games(conn, sorted(listed)), False)
-            count = 0
             for row in cursor:
                 try:
+                    if self.only_games is not None and row['game_id'] not in self.only_games:
+                        continue
+                    if row['move_number'] % self.config.sample_every_n_moves != 0:
+                        continue
                     game_id = str(row['game_id'])
                     eligible = eligible_cache.get(game_id)
                     if eligible is None:
@@ -922,12 +926,6 @@ class NNUESQLiteDataset(Dataset):
                     if len(features) != row['feature_dim']:
                         continue
 
-                    # Apply sampling rate
-                    if row['move_number'] % self.config.sample_every_n_moves != 0:
-                        continue
-                    if self.only_games is not None and row['game_id'] not in self.only_games:
-                        continue
-
                     samples.append(NNUESample(
                         features=features,
                         value=row['value'],
@@ -935,12 +933,11 @@ class NNUESQLiteDataset(Dataset):
                         game_id=row['game_id'],
                         move_number=row['move_number'],
                     ))
-                    count += 1
-                except (OSError, ValueError, KeyError, TypeError):
+                except (OSError, EOFError, zlib.error, ValueError, KeyError, TypeError):
                     continue
 
-        if count > 0:
-            logger.info(f"Loaded {count} cached NNUE features from {db_path}")
+        if samples:
+            logger.info(f"Loaded {len(samples)} cached NNUE features from {db_path}")
             return samples
         return None
 

@@ -223,3 +223,28 @@ def test_minimal_games_schema_without_source_columns_still_works(tmp_path: Path)
         conn.commit()
     cfg = _config()
     assert list_training_games([str(db)], cfg) == ["legacy_ok"]
+
+
+@pytest.mark.parametrize("problem", ["wrong_board", "truncated", "invalid_deflate"])
+def test_cached_features_skip_only_the_damaged_row(tmp_path: Path, problem: str) -> None:
+    db = _create_nnue_db(
+        tmp_path / "mixed_cache.db",
+        [(name, "selfplay", None, 0, None) for name in ("first", "bad", "last")],
+        with_cached_features=True,
+    )
+    with sqlite3.connect(db) as conn:
+        if problem == "wrong_board":
+            # The cached feature still advertises square8, but its game is hex8.
+            conn.execute("UPDATE games SET board_type = 'hex8' WHERE game_id = 'bad'")
+        else:
+            (blob,) = conn.execute(
+                "SELECT features FROM game_nnue_features WHERE game_id = 'bad'"
+            ).fetchone()
+            # Remove the trailer or set the first DEFLATE block type to reserved.
+            damaged = blob[:-4] if problem == "truncated" else blob[:10] + b"\x07" + blob[11:]
+            conn.execute("UPDATE game_nnue_features SET features = ? WHERE game_id = 'bad'", (damaged,))
+
+    dataset = NNUESQLiteDataset([str(db)], config=_config())
+    assert sorted(dataset.get_game_ids()) == ["first", "last"]
+    selected = NNUESQLiteDataset([str(db)], config=_config(), only_games={"last"})
+    assert selected.get_game_ids() == ["last"]
