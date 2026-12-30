@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { CLASSIC_POSITION_NOTE, usesClassicRules } from '../sandbox/scenarioRules';
+import { createPortal } from 'react-dom';
 import type { LoadableScenario, ScenarioCategory } from '../sandbox/scenarioTypes';
 import { CATEGORY_LABELS, DIFFICULTY_LABELS } from '../sandbox/scenarioTypes';
 import { scenarioPositionError } from '../sandbox/scenarioValidation';
@@ -171,13 +172,8 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
   }, [custom, curated.rows, vectors.rows, curated.retrying, vectors.retrying, importError, error]);
 
   const handleDelete = (scenario: LoadableScenario, trigger: HTMLButtonElement) => {
-    // Leave a failed action focused. On success move off the disappearing card
-    // before React can reuse its controls for another position.
-    const focusSearch = () => {
-      if (document.activeElement === trigger) searchInputRef.current?.focus();
-    };
     if (previews.includes(scenario)) {
-      focusSearch();
+      if (document.activeElement === trigger) searchInputRef.current?.focus();
       // Drop the position, but remember which read it superseded until
       // the picker closes. An older read must not bring it back.
       setImports((prev) =>
@@ -197,7 +193,9 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
       return;
     }
     if (deleteConflict?.scenario === scenario) setDeleteConflict(null);
-    focusSearch();
+    // The confirmation normally returns to Delete. Only redirect to search
+    // when this particular opener is disappearing after a successful write.
+    returnToSearch.current = captureFocusReturn(trigger);
     setError(null);
     setCustom((prev) => prev.filter((s) => s !== scenario));
   };
@@ -595,6 +593,11 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
   temporary = false,
   deviceSave = false,
 }) => {
+  const questionId = React.useId();
+  const [deletion, setDeletion] = useState<{
+    scenario: LoadableScenario;
+    trigger: HTMLButtonElement;
+  } | null>(null);
   const [failedExport, setFailedExport] = useState<LoadableScenario | null>(null);
   const [loadError, setLoadError] = useState<{
     scenario: LoadableScenario;
@@ -778,9 +781,11 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
           <button
             onClick={(e) => {
               e.stopPropagation();
-              onDelete(e.currentTarget);
+              if (temporary) onDelete(e.currentTarget);
+              else setDeletion({ scenario, trigger: e.currentTarget });
             }}
             className="px-2 py-1 text-xs rounded border border-red-600 text-red-400 hover:bg-red-900/30 transition-colors"
+            aria-haspopup={temporary ? undefined : 'dialog'}
             title={temporary ? 'Remove imported preview' : 'Delete scenario'}
           >
             {temporary ? 'Remove' : 'Delete'}
@@ -793,6 +798,43 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
           Load
         </button>
       </div>
+      {onDelete &&
+        !temporary &&
+        deletion?.scenario === scenario &&
+        createPortal(
+          <Dialog
+            isOpen
+            role="alertdialog"
+            labelledBy={questionId}
+            describedBy={`${questionId}-detail`}
+            onClose={() => setDeletion(null)}
+            className="mx-4 w-full max-w-sm max-h-[85dvh] overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 p-6 shadow-xl"
+          >
+            <h2 id={questionId} className="text-xl font-bold text-white">
+              Delete saved position?
+            </h2>
+            <p id={`${questionId}-detail`} className="my-4 break-words text-slate-200">
+              “{scenario.name}” will be removed from this browser. You can’t undo this.
+              {failedExport === scenario &&
+                ' The last export failed. Keep the position to retry the download.'}
+            </p>
+            <div className="flex flex-wrap justify-end gap-3">
+              <Button variant="secondary" onClick={() => setDeletion(null)}>
+                Keep position
+              </Button>
+              <Button
+                variant="danger"
+                onClick={() => {
+                  setDeletion(null);
+                  onDelete(deletion.trigger);
+                }}
+              >
+                Delete position
+              </Button>
+            </div>
+          </Dialog>,
+          document.body
+        )}
     </div>
   );
 };
