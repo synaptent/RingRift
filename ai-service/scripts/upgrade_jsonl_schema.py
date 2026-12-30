@@ -11,14 +11,23 @@ New schema fields:
   - board_type: "square8", "square19", "hexagonal", etc.
   - termination_reason: "status:completed:elimination", "status:completed:lps", etc.
 
+Each output must be new. Use --in-place to replace the input after a complete
+upgrade and retain the original as .jsonl.bak (numbered if already present).
+A malformed record stops that file with its line number. Earlier files in
+a directory batch are independent. Publication requires hard-link support.
+
 Usage:
   python scripts/upgrade_jsonl_schema.py --input old.jsonl --output new.jsonl
   python scripts/upgrade_jsonl_schema.py --input-dir data/old/ --output-dir data/upgraded/
 """
 
 import argparse
+import itertools
 import json
+import os
+import stat
 import sys
+import tempfile
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -26,6 +35,8 @@ from typing import Any
 # Mapping from board_size to board_type
 BOARD_SIZE_TO_TYPE = {
     8: "square8",
+    9: "hex8",
+    10: "square10",
     19: "square19",
     # Legacy hex embedding size used by early GPU/selfplay outputs.
     25: "hexagonal",
@@ -56,14 +67,16 @@ STALEMATE_TIEBREAKER_TO_TERMINATION = {
 
 def infer_board_type(game: dict[str, Any]) -> str:
     """Infer board_type from available fields."""
-    # Check if already present
-    if "board_type" in game:
-        return "hexagonal" if game["board_type"] == "square25" else game["board_type"]
-
-    # Check nested config
-    if "config" in game and "board_type" in game["config"]:
-        value = game["config"]["board_type"]
-        return "hexagonal" if value == "square25" else value
+    # A short opening fits on many boards. Use recorded geometry before coordinates.
+    for record in (game, game.get("config"), game.get("initial_state")):
+        if not isinstance(record, dict):
+            continue
+        value = record.get("board_type") or record.get("boardType")
+        if not isinstance(value, str):
+            continue
+        value = value.lower()
+        if value and value != "unknown":
+            return "hexagonal" if value == "square25" else value
 
     # Infer from board_size
     board_size = game.get("board_size")
@@ -74,10 +87,10 @@ def infer_board_type(game: dict[str, Any]) -> str:
     if game.get("moves"):
         max_coord = 0
         for move in game["moves"]:
-            if "to" in move:
-                max_coord = max(max_coord, move["to"].get("x", 0), move["to"].get("y", 0))
-            if "from" in move:
-                max_coord = max(max_coord, move["from"].get("x", 0), move["from"].get("y", 0))
+            for key in ("from", "to"):
+                cell = move.get(key)
+                if cell:
+                    max_coord = max(max_coord, cell.get("x", 0), cell.get("y", 0))
 
         # Infer board size from max coordinate
         if max_coord <= 7:
@@ -87,15 +100,6 @@ def infer_board_type(game: dict[str, Any]) -> str:
         elif max_coord <= 24:
             return "hexagonal"
 
-    # Check initial_state for board info
-    if "initial_state" in game:
-        state = game["initial_state"]
-        if isinstance(state, dict):
-            if "board_type" in state:
-                return state["board_type"]
-            if "boardType" in state:
-                return state["boardType"].lower()
-
     return "unknown"
 
 
@@ -103,16 +107,17 @@ def infer_termination_reason(game: dict[str, Any]) -> str:
     """Infer termination_reason from available fields."""
     # Check if already present in new format
     if "termination_reason" in game:
-        tr = game["termination_reason"]
+        tr = game["termination_reason"] or ""
         if tr.startswith("status:completed:"):
             return tr
 
     # Check nested config
-    if "config" in game and "termination_reason" in game["config"]:
-        return game["config"]["termination_reason"]
+    config = game.get("config") or {}
+    if config.get("termination_reason"):
+        return config["termination_reason"]
 
     # Map from old victory_type
-    victory_type = game.get("victory_type", "").lower()
+    victory_type = (game.get("victory_type") or "").lower()
 
     # Handle stalemate with tiebreaker
     if victory_type == "stalemate" and game.get("stalemate_tiebreaker"):
@@ -125,7 +130,7 @@ def infer_termination_reason(game: dict[str, Any]) -> str:
         return VICTORY_TYPE_TO_TERMINATION[victory_type]
 
     # Check winner_reason field (some schemas use this)
-    winner_reason = game.get("winner_reason", "").lower()
+    winner_reason = (game.get("winner_reason") or "").lower()
     if winner_reason in VICTORY_TYPE_TO_TERMINATION:
         return VICTORY_TYPE_TO_TERMINATION[winner_reason]
 
@@ -136,26 +141,37 @@ def infer_termination_reason(game: dict[str, Any]) -> str:
     return "status:unknown"
 
 
+def _needs_upgrade(game: dict[str, Any]) -> bool:
+    return (
+        not game.get("board_type")
+        or game["board_type"] == "unknown"
+        or not (game.get("termination_reason") or "").startswith("status:")
+    )
+
+
 def upgrade_game(game: dict[str, Any]) -> dict[str, Any]:
     """Upgrade a single game record to new schema."""
     upgraded = game.copy()
 
     # Add/update board_type
-    if "board_type" not in upgraded or upgraded.get("board_type") == "unknown":
+    if not upgraded.get("board_type") or upgraded["board_type"] == "unknown":
         upgraded["board_type"] = infer_board_type(game)
 
     # Add/update termination_reason
-    if "termination_reason" not in upgraded or not upgraded["termination_reason"].startswith("status:"):
+    if not (upgraded.get("termination_reason") or "").startswith("status:"):
         upgraded["termination_reason"] = infer_termination_reason(game)
 
-    # Ensure num_players is present
+    # Supply num_players when the old record has enough information.
     if "num_players" not in upgraded:
-        if "config" in game and "num_players" in game["config"]:
-            upgraded["num_players"] = game["config"]["num_players"]
+        config = game.get("config") or {}
+        if "num_players" in config:
+            upgraded["num_players"] = config["num_players"]
         elif game.get("moves"):
             # Infer from max player number in moves
-            max_player = max(m.get("player", 1) for m in game["moves"] if "player" in m)
-            upgraded["num_players"] = max_player
+            max_player = max((m["player"] for m in game["moves"] if "player" in m), default=None)
+            # A partial first turn does not establish a one-player game.
+            if max_player in (2, 3, 4):
+                upgraded["num_players"] = max_player
 
     # Add schema version marker
     upgraded["_schema_version"] = "v2"
@@ -164,55 +180,90 @@ def upgrade_game(game: dict[str, Any]) -> dict[str, Any]:
     return upgraded
 
 
-def process_file(input_path: Path, output_path: Path, stats: Counter) -> int:
-    """Process a single JSONL file."""
-    upgraded_count = 0
+def _backup_and_replace(source: Path, staged: Path) -> None:
+    """Keep the pre-upgrade inode under a new name before replacing the input."""
+    backup = source.with_suffix(".jsonl.bak")
+    for n in itertools.count():
+        candidate = backup if n == 0 else backup.with_name(f"{backup.name}.{n}")
+        try:
+            os.link(source, candidate)
+        except FileExistsError:
+            continue
+        break
+    os.replace(staged, source)
 
-    with open(input_path) as f_in, open(output_path, 'w') as f_out:
-        for line_num, line in enumerate(f_in, 1):
-            line = line.strip()
-            if not line:
-                continue
 
-            try:
-                game = json.loads(line)
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    # json.loads would silently discard every value before the last.
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("duplicate JSON field")
+    return data
 
-                # Check if upgrade needed
-                needs_upgrade = (
-                    "board_type" not in game or
-                    game.get("board_type") == "unknown" or
-                    "termination_reason" not in game or
-                    not game.get("termination_reason", "").startswith("status:")
-                )
 
-                if needs_upgrade:
-                    game = upgrade_game(game)
-                    upgraded_count += 1
-                    stats["upgraded"] += 1
-                else:
-                    stats["already_current"] += 1
+def _reject_constant(value: str) -> None:
+    raise ValueError(f"invalid JSON constant {value}")
 
-                # Track results
-                stats[f"board:{game.get('board_type', 'unknown')}"] += 1
-                stats[f"term:{game.get('termination_reason', 'unknown')}"] += 1
 
-                f_out.write(json.dumps(game) + '\n')
-                stats["total"] += 1
+def process_file(input_path: Path, output_path: Path, stats: Counter, *, in_place: bool = False) -> int:
+    """Publish one complete file, or fail without installing a partial result."""
+    if in_place and (input_path != output_path or input_path.is_symlink()):
+        raise ValueError("In-place upgrades require the original file, not a symbolic link")
+    counts = Counter()
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output_path.parent, prefix=".upgrade-") as tmp:
+        staged = Path(tmp) / "games"
+        with input_path.open("rb") as src, staged.open("wb") as dst:
+            source_stat = os.fstat(src.fileno())
+            for number, raw in enumerate(src, 1):
+                if not raw.strip():
+                    dst.write(raw)
+                    continue
+                try:
+                    game = json.loads(
+                        raw.decode("utf-8"), object_pairs_hook=_unique_fields, parse_constant=_reject_constant
+                    )
+                    if not isinstance(game, dict):
+                        raise ValueError("expected a game object")
+                    updated = upgrade_game(game) if _needs_upgrade(game) else game
+                    if updated != game:
+                        game = updated
+                        raw = (json.dumps(game, allow_nan=False) + "\n").encode("utf-8")
+                        counts["upgraded"] += 1
+                    else:
+                        counts["already_current"] += 1
+                except (ValueError, TypeError, AttributeError, KeyError) as exc:
+                    raise ValueError(f"{input_path}:{number}: {exc}") from exc
+                dst.write(raw)
+                counts["total"] += 1
+                counts[f"board:{game['board_type']}"] += 1
+                counts[f"term:{game['termination_reason']}"] += 1
+            if in_place:
+                os.fchmod(dst.fileno(), stat.S_IMODE(source_stat.st_mode))
+            dst.flush()
+            os.fsync(dst.fileno())
 
-            except json.JSONDecodeError as e:
-                stats["parse_errors"] += 1
-                print(f"  Warning: JSON parse error at {input_path}:{line_num}: {e}", file=sys.stderr)
-            except Exception as e:
-                stats["other_errors"] += 1
-                print(f"  Warning: Error at {input_path}:{line_num}: {e}", file=sys.stderr)
+        if not in_place:
+            # A separate output must be new, even if it aliases an input.
+            os.link(staged, output_path)
+        elif counts["upgraded"]:
+            current = input_path.stat()
+            if (
+                not os.path.samestat(current, source_stat)
+                or current.st_size != source_stat.st_size
+                or current.st_mtime_ns != source_stat.st_mtime_ns
+            ):
+                raise ValueError(f"{input_path} changed during upgrade")
+            _backup_and_replace(input_path, staged)
 
-    return upgraded_count
+    stats.update(counts)
+    return counts["upgraded"]
 
 
 def main():
     parser = argparse.ArgumentParser(description="Upgrade JSONL schema to current format")
     parser.add_argument("--input", "-i", type=Path, help="Input JSONL file")
-    parser.add_argument("--output", "-o", type=Path, help="Output JSONL file")
+    parser.add_argument("--output", "-o", type=Path, help="New JSONL file (must not exist)")
     parser.add_argument("--input-dir", type=Path, help="Input directory (process all .jsonl files)")
     parser.add_argument("--output-dir", type=Path, help="Output directory for upgraded files")
     parser.add_argument("--in-place", action="store_true", help="Modify files in place (backup created)")
@@ -230,6 +281,13 @@ def main():
         parser.error("Must specify --output, --in-place, or --dry-run with --input")
     if args.input_dir and not args.output_dir and not args.in_place and not args.dry_run:
         parser.error("Must specify --output-dir, --in-place, or --dry-run with --input-dir")
+
+    if args.in_place and (args.output or args.output_dir):
+        parser.error("Choose --in-place or a separate output")
+    if (args.input and args.output_dir) or (args.input_dir and args.output):
+        parser.error("Match --input with --output and --input-dir with --output-dir")
+    if args.input_dir and not args.input_dir.is_dir():
+        parser.error(f"Input directory does not exist: {args.input_dir}")
 
     stats = Counter()
     files_to_process = []
@@ -253,22 +311,12 @@ def main():
             print(f"  Would process: {input_path} -> {output_path}")
             continue
 
-        # Create output directory if needed
-        if args.output_dir:
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-
-        # Handle in-place with backup
-        if args.in_place:
-            backup_path = input_path.with_suffix(".jsonl.bak")
-            if not backup_path.exists():
-                import shutil
-                shutil.copy2(input_path, backup_path)
-            output_path = input_path
-
         if args.verbose:
             print(f"  Processing: {input_path}")
-
-        upgraded = process_file(input_path, output_path, stats)
+        try:
+            upgraded = process_file(input_path, output_path, stats, in_place=args.in_place)
+        except (ValueError, OSError) as exc:
+            parser.exit(1, f"Upgrade failed: {exc}\n")
 
         if args.verbose and upgraded > 0:
             print(f"    Upgraded {upgraded} games")
