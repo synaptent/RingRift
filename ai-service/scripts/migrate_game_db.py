@@ -11,14 +11,13 @@ Usage:
     # Dry run (show what would be done)
     python scripts/migrate_game_db.py --db data/games/selfplay.db --migrate --dry-run
 
-    # Force re-run migration (use with caution)
+    # Back up and check even a database already at the target version
     python scripts/migrate_game_db.py --db data/games/selfplay.db --migrate --force
 """
 
 from __future__ import annotations
 
 import argparse
-import shutil
 import sqlite3
 import sys
 from datetime import datetime
@@ -28,6 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from app.db.game_replay import SCHEMA_VERSION, GameReplayDB
+from app.utils.sqlite_utils import backup_sqlite, open_readonly_sqlite
 
 # Unified logging setup
 from scripts.lib.logging_config import setup_script_logging
@@ -37,7 +37,7 @@ logger = setup_script_logging("migrate_game_db")
 
 def get_db_schema_version(db_path: str) -> int:
     """Get schema version from database without triggering migration."""
-    conn = sqlite3.connect(db_path)
+    conn = open_readonly_sqlite(db_path, allow_empty=True)
     conn.row_factory = sqlite3.Row
     try:
         # Check for schema_metadata table
@@ -58,7 +58,7 @@ def get_db_schema_version(db_path: str) -> int:
 
 def get_db_stats(db_path: str) -> dict:
     """Get basic stats from database without triggering migration."""
-    conn = sqlite3.connect(db_path)
+    conn = open_readonly_sqlite(db_path, allow_empty=True)
     conn.row_factory = sqlite3.Row
     try:
         stats = {}
@@ -92,9 +92,7 @@ def get_db_stats(db_path: str) -> dict:
 def create_backup(db_path: str) -> str:
     """Create a timestamped backup of the database."""
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    backup_path = f"{db_path}.backup.{timestamp}"
-    shutil.copy2(db_path, backup_path)
-    return backup_path
+    return str(backup_sqlite(Path(db_path), Path(f"{db_path}.backup.{timestamp}")))
 
 
 def show_status(db_path: str) -> None:
@@ -156,11 +154,17 @@ def run_migration(db_path: str, dry_run: bool = False, force: bool = False) -> b
         print(f"Database not found: {db_path}")
         return False
 
-    current_version = get_db_schema_version(db_path)
-
-    if current_version >= SCHEMA_VERSION and not force:
+    try:
+        current_version = get_db_schema_version(db_path)
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        print(f"Cannot read database version: {exc}")
+        return False
+    if current_version > SCHEMA_VERSION:
+        print(f"Database version {current_version} is newer than supported version {SCHEMA_VERSION}")
+        return False
+    if current_version == SCHEMA_VERSION and not force:
         print(f"Database is already at schema version {current_version}")
-        print("Use --force to re-run migration anyway")
+        print("Use --force to back up and check the database anyway")
         return True
 
     print(f"\nMigration plan: v{current_version} -> v{SCHEMA_VERSION}")
@@ -168,22 +172,25 @@ def run_migration(db_path: str, dry_run: bool = False, force: bool = False) -> b
     if dry_run:
         print("\n[DRY RUN] Would perform the following:")
         print("  1. Create backup of database")
-        print("  2. Add schema_metadata table (if needed)")
-        print("  3. Add v2 columns to games table")
-        print("  4. Add v2 columns to game_moves table")
-        print("  5. Update schema_version to 2")
+        print("  2. Open GameReplayDB and apply pending migrations")
+        if current_version < SCHEMA_VERSION:
+            print(f"  3. Update schema_version to {SCHEMA_VERSION}")
         print("\nNo changes made.")
         return True
 
     # Create backup first
-    backup_path = create_backup(db_path)
+    try:
+        backup_path = create_backup(db_path)
+    except (sqlite3.Error, OSError) as exc:
+        print(f"Cannot back up database, migration cancelled: {exc}")
+        return False
     print(f"Created backup: {backup_path}")
 
     try:
         # Opening the database triggers migration
         print("Running migration...")
-        db = GameReplayDB(db_path)
-        stats = db.get_stats()
+        with GameReplayDB(db_path) as db:
+            stats = db.get_stats()
 
         print("\nMigration complete!")
         print(f"Schema version: {stats['schema_version']}")
@@ -194,7 +201,7 @@ def run_migration(db_path: str, dry_run: bool = False, force: bool = False) -> b
     except Exception as e:
         print(f"\nMigration failed: {e}")
         print(f"Backup available at: {backup_path}")
-        print("You can restore with: cp {backup_path} {db_path}")
+        print("Inspect the backup under a fresh name before restoring. Keep the original and its side files.")
         return False
 
 
@@ -227,7 +234,7 @@ def main():
     parser.add_argument(
         "--force",
         action="store_true",
-        help="Force re-run migration even if already at target version",
+        help="Back up and check the database even if already at the target version",
     )
 
     args = parser.parse_args()

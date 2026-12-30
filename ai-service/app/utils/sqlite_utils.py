@@ -13,9 +13,19 @@ auto-close on context exit.
 from __future__ import annotations
 
 import contextlib
+import os
 import sqlite3
+import tempfile
+import time
 from pathlib import Path
 from typing import Optional, Union
+
+
+SQLITE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
+
+
+def has_sqlite_sidecar(path: Path) -> bool:
+    return any(os.path.lexists(f"{path}{suffix}") for suffix in SQLITE_SIDECAR_SUFFIXES)
 
 
 class _SafeConnection:
@@ -106,12 +116,14 @@ def open_readonly_sqlite(
     db_path: str | Path,
     *,
     timeout: float = 5.0,
+    allow_empty: bool = False,
 ) -> sqlite3.Connection:
     """Open a SQLite database for reading without modifying it or deleting a WAL.
 
     Handles two SQLite pitfalls:
     - An empty database file is rejected before SQLite opens it, because SQLite
-      would delete a ``-wal`` file next to it even under ``mode=ro``.
+      would delete a ``-wal`` file next to it even under ``mode=ro``. Schema
+      initialization can opt into opening a bare empty file without sidecars.
     - macOS's SQLite raises ``SQLITE_CANTOPEN`` for a WAL-mode database without
       a ``-wal`` file under ``mode=ro``; in that case reopen with ``mode=rw``
       and ``PRAGMA query_only=ON``.
@@ -122,7 +134,7 @@ def open_readonly_sqlite(
         size: int | None = path.stat().st_size
     except OSError:
         size = None
-    if size == 0:
+    if size == 0 and (not allow_empty or has_sqlite_sidecar(path)):
         if wal_path.exists():
             msg = f"Refusing to open empty database {path} beside WAL file {wal_path.name}"
         else:
@@ -151,3 +163,51 @@ def open_readonly_sqlite(
     except BaseException:
         conn.close()
         raise
+
+
+def write_sqlite_snapshot(
+    source: sqlite3.Connection, target: sqlite3.Connection, *, timeout: float = 30.0
+) -> None:
+    """Copy committed pages into a private, empty database and check it can stand alone."""
+    deadline = time.monotonic() + timeout
+
+    def give_up_if_locked(status: int, remaining: int, total: int) -> None:
+        # backup() alone retries indefinitely when the database stays locked.
+        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and time.monotonic() > deadline:
+            raise sqlite3.OperationalError(f"Database stayed locked for {timeout:g} seconds")
+
+    source.backup(target, progress=give_up_if_locked)
+    if target.execute("PRAGMA journal_mode=DELETE").fetchone() != ("delete",):
+        raise sqlite3.DatabaseError("Cannot make a standalone SQLite backup")
+    check = target.execute("PRAGMA quick_check").fetchall()
+    if check != [("ok",)]:
+        raise sqlite3.DatabaseError(f"Integrity check failed: {check}")
+
+
+def backup_sqlite(source: Path, destination: Path) -> Path:
+    """Publish a complete SQLite backup, picking another name if the first is taken."""
+    with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".backup-") as folder:
+        staged = Path(folder) / "snapshot"
+        staged.touch(mode=0o600)
+        with (
+            contextlib.closing(open_readonly_sqlite(source, allow_empty=True)) as original,
+            contextlib.closing(sqlite3.connect(staged)) as copy,
+        ):
+            write_sqlite_snapshot(original, copy)
+
+        # Never overwrite an earlier backup or pair this one with its old WAL.
+        for attempt in range(100):
+            candidate = destination
+            if attempt:
+                if destination.suffix == source.suffix:
+                    candidate = destination.with_name(f"{destination.stem}_{attempt}{destination.suffix}")
+                else:
+                    candidate = Path(f"{destination}_{attempt}")
+            if has_sqlite_sidecar(candidate):
+                continue
+            try:
+                os.link(staged, candidate)
+            except FileExistsError:
+                continue
+            return candidate
+        raise FileExistsError(f"No free backup name for {destination}")

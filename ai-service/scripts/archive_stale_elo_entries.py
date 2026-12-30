@@ -25,10 +25,8 @@ Usage:
 """
 from __future__ import annotations
 
-
 import argparse
 import logging
-import shutil
 import sqlite3
 import sys
 from datetime import datetime, timedelta
@@ -36,6 +34,8 @@ from pathlib import Path
 
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from app.utils.sqlite_utils import backup_sqlite
 
 logging.basicConfig(
     level=logging.INFO,
@@ -362,9 +362,9 @@ def main():
         sys.exit(1)
 
     # Create backup if executing
-    if args.execute:
-        backup_path = args.db.with_suffix(f".db.backup.{datetime.now().strftime('%Y%m%d_%H%M%S')}")
-        shutil.copy2(args.db, backup_path)
+    if args.execute and not args.stats:
+        destination = args.db.with_suffix(f".db.backup.{datetime.now().strftime('%Y%m%d_%H%M%S')}")
+        backup_path = backup_sqlite(args.db, destination)
         logger.info(f"Created backup: {backup_path}")
 
     conn = sqlite3.connect(args.db)
