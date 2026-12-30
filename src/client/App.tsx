@@ -159,10 +159,22 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
-function App() {
-  // One redirect owner. If both the form and this guard navigate on login,
-  // a later redirect to Home can discard an invitation during lazy loading.
+// Only a submission from this visit to the form accepts an invitation.
+// A session restored on reload or a reply from another page still needs confirmation.
+function AccountRoute({ form: Form }: { form: typeof LoginPage }) {
+  const { user } = useAuth();
   const destination = authDestination(useLocation().state);
+  const [submitted, setSubmitted] = useState(false);
+
+  if (!user) return <Form onSubmission={setSubmitted} />;
+  const confirm = !submitted && destination.toLowerCase().startsWith('/join/');
+  return (
+    <Navigate replace to={destination} state={confirm ? { confirmInvitation: true } : undefined} />
+  );
+}
+
+function App() {
+  const { key } = useLocation();
   const { user, isLoading } = useAuth();
 
   if (isLoading) {
@@ -172,18 +184,6 @@ function App() {
       </div>
     );
   }
-
-  // A reload can restore a session from another tab without submitting
-  // either form. Return to the invite, but let the player choose the seat.
-  const afterSignIn = (
-    <Navigate
-      replace
-      to={destination}
-      state={
-        destination.toLowerCase().startsWith('/join/') ? { confirmInvitation: true } : undefined
-      }
-    />
-  );
 
   return (
     <ThemeProvider>
@@ -207,8 +207,8 @@ function App() {
               </Route>
 
               {/* Public routes */}
-              <Route path="/login" element={!user ? <LoginPage /> : afterSignIn} />
-              <Route path="/register" element={!user ? <RegisterPage /> : afterSignIn} />
+              <Route path="/login" element={<AccountRoute key={key} form={LoginPage} />} />
+              <Route path="/register" element={<AccountRoute key={key} form={RegisterPage} />} />
               {/* Also for signed-in people: a reset confirms the address when the
                   confirmation email never arrived. Both links come from emails. */}
               <Route path="/forgot-password" element={<ForgotPasswordPage />} />

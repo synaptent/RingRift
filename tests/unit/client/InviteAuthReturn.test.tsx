@@ -24,6 +24,15 @@ const joins: string[] = [];
 function renderApp(seated = false) {
   api.defaults.adapter = async (config) => {
     const url = config.url ?? '';
+    if (config.method === 'post' && (url === '/auth/login' || url === '/auth/register')) {
+      return {
+        config,
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        data: { success: true, data: { user: viewer, accessToken: token } },
+      };
+    }
     const profile = url === '/users/profile';
     if (config.headers.Authorization !== 'Bearer ' + token) throw new Error('Wrong account');
     if (!profile) {
@@ -66,6 +75,32 @@ afterEach(() => {
   reads.length = 0;
   joins.length = 0;
 });
+
+it.each(['login', 'register'])(
+  'joins once after submitting the invitation %s form',
+  async (form) => {
+    window.history.replaceState(null, '', from);
+    renderApp();
+    const create = await screen.findByRole('link', { name: 'Create an account' });
+    if (form === 'register') fireEvent.click(create);
+    const submit = await screen.findByRole('button', {
+      name: form === 'register' ? 'Create account' : 'Sign in',
+    });
+    const fill = (label: string, value: string) =>
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    fill('Email', 'guest@example.invalid');
+    fill('Password', 'Example123');
+    if (form === 'register') {
+      fill('Username', viewer.username);
+      fill('Confirm password', 'Example123');
+    }
+    fireEvent.click(submit);
+    expect(await screen.findByText('Opened room')).toBeVisible();
+    expect(window.location.pathname).toBe('/game/room');
+    expect(reads).toEqual(['/games/invite/' + code]);
+    expect(joins).toEqual(['/games/invite/' + code + '/join']);
+  }
+);
 
 async function reloadWithSession(route: string, seated = false) {
   window.history.replaceState(null, '', from);
