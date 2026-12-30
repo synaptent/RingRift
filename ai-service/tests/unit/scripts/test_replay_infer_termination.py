@@ -155,3 +155,15 @@ def test_in_place_keeps_original_and_dry_run_writes_nothing(tmp_path):
     with pytest.raises(FileExistsError):
         infer.process_file(path, path, stats)
     assert backup.read_bytes() == original
+
+
+def test_conflicting_winners_cannot_be_silently_rewritten(tmp_path):
+    path = tmp_path / "games.jsonl"
+    record = game()
+    record["winner"] = 1
+    original = '{"winner":2,' + json.dumps(record)[1:]
+    path.write_text(original)
+    with pytest.raises(ValueError, match="duplicate JSON field"):
+        infer.process_file(path, path, Counter())
+    assert path.read_text() == original
+    assert not path.with_suffix(".jsonl.bak").exists()

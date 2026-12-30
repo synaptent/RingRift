@@ -198,6 +198,14 @@ def needs_replay(game: dict[str, Any]) -> bool:
     )
 
 
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    # Last-key-wins decoding could turn contradictory winners into a verified result.
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate JSON field")
+    return fields
+
+
 def process_file(
     input_path: Path, output_path: Path, stats: Counter, verbose: bool = False, dry_run: bool = False
 ) -> None:
@@ -215,7 +223,7 @@ def process_file(
         for number, raw in enumerate(source, 1):
             if raw.strip():
                 try:
-                    game = json.loads(raw.decode("utf-8"))
+                    game = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields)
                     if not isinstance(game, dict):
                         raise ValueError("Expected a game object")
                     counts["total"] += 1
