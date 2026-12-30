@@ -6,6 +6,7 @@ import { getClientEnv } from '../utils/clientEnv';
 import {
   canJoinEdges,
   canLeaveRings,
+  claimsNeedOneOwner,
   rulesForNewGame,
   type RulesChoice,
 } from '../../shared/engine/standardRules';
@@ -33,7 +34,11 @@ export function rulesName(
     id === 'classic' ? 'classic rules' : null,
     id === 'sudden-death' ? 'sudden death' : null,
     id !== 'classic' && choice.edges && canJoinEdges(boardType, numPlayers) ? 'joined edges' : null,
-    rules.claimStacks ? 'stricter claims' : null,
+    id === 'classic' || !!rules.claimStacks === claimsNeedOneOwner(boardType, numPlayers)
+      ? null
+      : rules.claimStacks
+        ? 'stricter claims'
+        : 'looser claims',
     id !== 'classic' && numPlayers === 2 && choice.realMoves ? 'real moves only' : null,
     rules.leaveRing ? 'stacks may leave a ring' : null,
   ].filter(Boolean);
@@ -153,18 +158,17 @@ export function RulesPicker({
             <label key={key} className="flex min-h-11 cursor-pointer items-center gap-3">
               <input
                 type="checkbox"
-                checked={!!value[key]}
-                onChange={(e) => onChange({ ...value, [key]: e.target.checked || undefined })}
+                checked={key === 'claimStacks' ? !!rules.claimStacks : !!value[key]}
+                onChange={(e) => {
+                  const { checked } = e.target;
+                  const usual = key === 'claimStacks' && claimsNeedOneOwner(boardType, numPlayers);
+                  onChange({ ...value, [key]: checked === usual ? undefined : checked });
+                }}
                 className="h-5 w-5 shrink-0"
               />
               {name}
             </label>
           ))}
-          {numPlayers > 2 && (
-            <p className="text-soft">
-              The points that win were tested only together with this rule.
-            </p>
-          )}
         </fieldset>
       )}
       <ul className="list-disc space-y-1 pl-5" aria-live="polite">

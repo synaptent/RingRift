@@ -370,7 +370,7 @@ describe('a new game', () => {
       expect(usual.realMoves).toBe(players > 2 ? 'played' : undefined);
       const rules = rulesForNewGame('hex8', players, { realMoves: true });
       expect(rules).toEqual({ ...usual, realMoves: 'played' });
-      expect(hasTrialRules(rules)).toBe(players === 2);
+      expect(hasTrialRules('hex8', rules)).toBe(players === 2);
     }
     expect(rulesForNewGame('square8', 2, { classic: true, realMoves: true })).toEqual(
       rulesForNewGame('square8', 2, { classic: true })

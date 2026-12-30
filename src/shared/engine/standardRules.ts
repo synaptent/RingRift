@@ -15,8 +15,8 @@ export interface RulesChoice {
   /** What a claim may cost: `keep-a-stack` is the standard, `last-stack` is "sudden death". */
   claim?: 'keep-a-stack' | 'last-stack' | undefined;
   /**
-   * Three or four players: a claim only where at most one player has stacks (RR-CANON-R147).
-   * Not offered to players yet.
+   * Three or four players: a claim only where at most one player has stacks (RR-CANON-R147). Left
+   * out, the board decides: `claimsNeedOneOwner`. Changing it is not offered to players yet.
    */
   claimStacks?: boolean | undefined;
   /**
@@ -38,8 +38,7 @@ type Numbers = readonly [rings: number, points: number];
  * Three or four players win by territory with fewer spaces, so they do not need more points than two.
  * No simple formula gives these numbers. They come from test games with several kinds of
  * computer player, for three and four players together with the rules of 29 December 2026
- * (RR-CANON-R064, R147, R174). Without R147, which is no default, they are not tested yet.
- * Hexagonal has no fitting numbers for them: STANDARD_RULES.md.
+ * (RR-CANON-R064, R147, R174). Hexagonal has no fitting numbers for them: STANDARD_RULES.md.
  */
 const STANDARD: Record<BoardType, Record<2 | 3 | 4, Numbers>> = {
   square8: { 2: [24, 48], 3: [24, 30], 4: [24, 27] },
@@ -48,6 +47,10 @@ const STANDARD: Record<BoardType, Record<2 | 3 | 4, Numbers>> = {
   hex8: { 2: [24, 60], 3: [18, 36], 4: [18, 36] },
   hexagonal: { 2: [96, 336], 3: [96, 240], 4: [96, 168] },
 };
+
+/** Boards on which three and four players have the claim rule R147. On the others it is still open. */
+export const claimsNeedOneOwner = (boardType: BoardType, numPlayers: number): boolean =>
+  numPlayers > 2 && (boardType === 'square8' || boardType === 'hex8');
 
 const JOINED_TARGET = { sides: 36, corners: 60 } as const;
 /** Leaving rings makes more stacks, so points come faster. */
@@ -72,6 +75,7 @@ export function rulesForNewGame(
   if (classic) return base;
   const several = numPlayers > 2;
   const [rings, points] = STANDARD[boardType][several ? (numPlayers === 3 ? 3 : 4) : 2];
+  const oneOwner = claimStacks ?? claimsNeedOneOwner(boardType, numPlayers);
   const joined = edges && canJoinEdges(boardType, numPlayers) ? edges : undefined;
   const leaves = leaveRing && canLeaveRings(boardType, numPlayers, joined);
   return {
@@ -81,7 +85,7 @@ export function rulesForNewGame(
     pointsTarget: joined ? JOINED_TARGET[joined] : leaves ? LEAVE_RING_TARGET : points,
     ...(claim !== 'last-stack' && { territoryClaim: 'keep-a-stack' }),
     ...(several && { landTarget: 'alone' }),
-    ...(several && claimStacks && { claimStacks: 'one-player' }),
+    ...(several && oneOwner && { claimStacks: 'one-player' }),
     ...((several || realMoves) && { realMoves: 'played' }),
     ...(leaves && { leaveRing: 'either' }),
     ...(joined && { boardEdges: 'joined' }),
@@ -94,16 +98,19 @@ export const hasJoinedEdges = (rules: RulesOptions | undefined): boolean =>
   Boolean(rules?.boardEdges || rules?.territoryJoins);
 
 /**
- * Rules that are not in use yet, which only the practice board offers: `claimStacks` for three or four
- * players, `realMoves` and `leaveRing` for two. Games of three or four have `realMoves` with the land target.
+ * Rules that are not in use yet, which only the practice board offers: `realMoves` and `leaveRing` for
+ * two players, and for three or four another claim rule than the board's own.
  */
-export const hasTrialRules = (rules: RulesOptions | undefined): boolean =>
-  Boolean(
-    rules?.claimStacks ||
-    rules?.territoryRules ||
-    rules?.leaveRing ||
-    (rules?.realMoves && !rules.landTarget)
-  );
+export const hasTrialRules = (
+  boardType: BoardType | undefined,
+  rules: RulesOptions | undefined
+): boolean => {
+  if (!rules) return false;
+  const { landTarget, claimStacks, territoryRules, realMoves, leaveRing } = rules;
+  // Only games of three or four have the land target.
+  const usual = !!landTarget && !!boardType && claimsNeedOneOwner(boardType, 3);
+  return !!(territoryRules || leaveRing || (realMoves && !landTarget)) || !!claimStacks !== usual;
+};
 
 /** Boards for the practice board only: the database, online games and the AI service lack them. */
 export const isPracticeOnlyBoard = (boardType: BoardType | undefined): boolean =>
@@ -119,4 +126,4 @@ export const isKeptOutOfSaves = (
 export const staysOnDevice = (
   boardType: BoardType | undefined,
   rules: RulesOptions | undefined
-): boolean => isKeptOutOfSaves(boardType, rules) || hasTrialRules(rules);
+): boolean => isKeptOutOfSaves(boardType, rules) || hasTrialRules(boardType, rules);

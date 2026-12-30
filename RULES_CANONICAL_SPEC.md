@@ -257,7 +257,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - **Nothing else is needed.** Condition 2 of RR-CANON-R062 (more than all opponents together) is dropped.
   - **Two players:** nothing changes. The number is the same, and more than half of the board is always more than the opponent has.
   - Spaces needed with 2 / 3 / 4 players: `square8` 33 / 26 / 22, `hex8` 31 / 25 / 21, `square19` 181 / 145 / 121, `hexagonal` 235 / 188 / 157.
-  - It has its own points targets for three and four players (RR-CANON-R063). They were tested only together with RR-CANON-R147: [STANDARD_RULES](docs/rules/STANDARD_RULES.md#three-and-four-players).
+  - It has its own points targets for three and four players (RR-CANON-R063). How games end with and without RR-CANON-R147: [STANDARD_RULES](docs/rules/STANDARD_RULES.md#three-and-four-players).
 
 - **[RR-CANON-R063] Points: rings times stacks (standard games).**
   - Every new game is a standard game unless the players choose otherwise. It stores `rulesOptions.scoring = 'multiplier'` and `rulesOptions.pointsTarget`.
@@ -276,7 +276,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
     | `hex8`                                                                   |    24 |     60 | keep a stack           | default       |
     | `hexagonal`                                                              |    96 |    336 | keep a stack           | claim decided |
 
-  - With three / four players the target is 30 / 27 on `square8`, 120 / 96 on `square19`, 36 / 36 on `hex8` and 240 / 168 on `hexagonal`, with the rings of RR-CANON-R020. These games also have RR-CANON-R064 and R174. The numbers on `square19` and the two hex boards are provisional.
+  - With three / four players the target is 30 / 27 on `square8`, 120 / 96 on `square19`, 36 / 36 on `hex8` and 240 / 168 on `hexagonal`, with the rings of RR-CANON-R020. These games also have RR-CANON-R064 and R174, and on `square8` and `hex8` R147. The numbers on `square19` and the two hex boards are provisional.
   - The table's source is `src/shared/engine/standardRules.ts`. A game keeps the numbers it was started with.
   - References: [`docs/rules/STANDARD_RULES.md`](docs/rules/STANDARD_RULES.md); [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §7.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §13.1.
 
@@ -959,13 +959,13 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - Let RegionColors be the set of players that control at least one stack (by top ring) whose cell lies in R.
   - R is **color-disconnected** if RegionColors is a **strict subset** of ActiveColors.
   - If RegionColors == ActiveColors, R is **never** treated as disconnected, regardless of physical barriers.
-  - The option of RR-CANON-R147 adds that at most one player may control stacks in R.
+  - RR-CANON-R147, where a game has it, adds that at most one player may control stacks in R.
   - The two sets are measured differently on purpose. A player whose only rings on the board are buried counts as active but cannot represent themselves in any region, so while such a player exists every enclosed region is color-disconnected.
   - **Empty regions:** If a region contains no stacks at all (only empty cells and/or markers), then RegionColors = ∅ (empty set). Since the empty set is always a strict subset of any non-empty ActiveColors set, an empty region automatically satisfies the color-disconnection criterion. Such regions are fully eligible for processing, subject to physical disconnection (RR-CANON-R141) and the self-elimination prerequisite (RR-CANON-R143).
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §6.2; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§12.1–12.2, 15.4 Q10, Q15.
 
-- **[RR-CANON-R147] At most one player's stacks in a claimed region (decided, off by default).**
-  - **Status:** decided by the project owner on 29 December 2026 as an official rule for every board, to stay unless test games speak against it. Both engines apply it to a game with `rulesOptions.claimStacks = 'one-player'`, or with the older `rulesOptions.territoryRules = 'land-target'`, which means RR-CANON-R064 as well. No new game gets that option by default yet. In every game without it, so also in every classic game, RR-CANON-R142 alone decides.
+- **[RR-CANON-R147] At most one player's stacks in a claimed region (standard games on the small boards).**
+  - **Status:** decided by the project owner on 29 December 2026. New standard games with three or four players on `square8` and `hex8` have it. For the other boards it is still open, and off by default. Both engines apply it to a game with `rulesOptions.claimStacks = 'one-player'`, or with the older `rulesOptions.territoryRules = 'land-target'`, which means RR-CANON-R064 as well. In every game without it, so also in every classic game, RR-CANON-R142 alone decides.
   - A region R may be claimed only if, besides RR-CANON-R141 and R142, **at most one player controls stacks in R** (`|RegionColors| ≤ 1`). It may be any player, also the one who claims. Markers and buried rings in R do not count.
   - It also applies to claims in a recovery action.
   - **Two players:** nothing changes. A region with stacks of both players never meets RR-CANON-R142.

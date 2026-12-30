@@ -30,7 +30,7 @@ def test_the_rules_are_written_as_typescript_writes_them():
     two = {"swapRuleEnabled": False}
     more = {"departureProtocol": "play-on-v1"}
     points = {"ringsPerPlayer": 24, "scoring": "multiplier"}
-    since = {"landTarget": "alone", "realMoves": "played"}
+    since = {"landTarget": "alone", "claimStacks": "one-player", "realMoves": "played"}
     keep = {"territoryClaim": "keep-a-stack"}
     board = BoardType.SQUARE8
     assert rules_for_new_game(board, 2) == {**two, **points, **keep, "pointsTarget": 48}
@@ -42,9 +42,15 @@ def test_the_rules_are_written_as_typescript_writes_them():
     assert rules_for_new_game(board, 2, "classic") == two
     assert rules_for_new_game(board, 3, "classic") == more
     claims = {"claimStacks": "one-player"}
-    assert rules_for_new_game(board, 2, claim_stacks=True) == rules_for_new_game(board, 2)
-    assert rules_for_new_game(board, 3, claim_stacks=True) == {**rules_for_new_game(board, 3), **claims}
-    assert rules_for_new_game(board, 3, "classic", claim_stacks=True) == more
+    for name in BoardType:
+        small = name in (BoardType.SQUARE8, BoardType.HEX8)
+        assert "claimStacks" not in rules_for_new_game(name, 2, claim_stacks=True)
+        assert "claimStacks" not in rules_for_new_game(name, 3, "classic", claim_stacks=True)
+        for players in (3, 4):
+            loose = rules_for_new_game(name, players, claim_stacks=False)
+            assert "claimStacks" not in loose
+            assert rules_for_new_game(name, players, claim_stacks=True) == {**loose, **claims}
+            assert rules_for_new_game(name, players) == ({**loose, **claims} if small else loose)
     for players in (2, 3, 4):
         assert rules_for_new_game(board, players, real_moves=True) == {
             **rules_for_new_game(board, players), "realMoves": "played"

@@ -151,7 +151,7 @@ describe('practice games with the standard rules', () => {
     const says = (text: string | RegExp) => expect(screen.getByText(text)).toBeInTheDocument();
     says(/30 points win/);
     says('26 spaces win, whatever the others hold.');
-    expect(screen.queryByText(/only if at most one player has stacks/)).toBeNull();
+    says(/only if at most one player has stacks/);
     says(/A full round without a real move ends/);
     rerender(picker(4, 'square8'));
     says(/27 points win/);
@@ -189,17 +189,25 @@ describe('practice games with the standard rules', () => {
       rerender(picker(3));
       expect(box()).toBeNull();
       const oneOwner = 'You may claim an area only if at most one player has stacks in it.';
-      expect(screen.queryByText(oneOwner)).toBeNull();
+      expect(screen.getByText(oneOwner)).toBeInTheDocument();
       expect(screen.getByText('26 spaces win, whatever the others hold.')).toBeInTheDocument();
       expect(rulesName('square8', 3)).toBeNull();
-      expect(screen.getByText(/tested only together with this rule/)).toBeInTheDocument();
-      fireEvent.click(screen.getByLabelText('Claims: stacks of one player at most'));
-      expect(onChange).toHaveBeenLastCalledWith({ claimStacks: true });
-      rerender(picker(3, { claimStacks: true }));
-      expect(screen.getByText(oneOwner)).toBeInTheDocument();
+      const claims = () => screen.getByLabelText('Claims: stacks of one player at most');
+      expect(claims()).toBeChecked();
+      fireEvent.click(claims());
+      expect(onChange).toHaveBeenLastCalledWith({ claimStacks: false });
+      rerender(picker(3, { claimStacks: false }));
+      expect(claims()).not.toBeChecked();
+      expect(screen.queryByText(oneOwner)).toBeNull();
       expect(screen.getByText(/30 points win/)).toBeInTheDocument();
-      expect(rulesName('square8', 3, { claimStacks: true })).toBe('stricter claims');
+      fireEvent.click(claims());
+      expect(onChange).toHaveBeenLastCalledWith({ claimStacks: undefined });
+      expect(rulesName('square8', 3, { claimStacks: true })).toBeNull();
+      expect(rulesName('square8', 3, { claimStacks: false })).toBe('looser claims');
+      expect(rulesName('square19', 3, { claimStacks: true })).toBe('stricter claims');
+      expect(rulesName('square19', 3, { claimStacks: false })).toBeNull();
       expect(rulesName('square8', 2, { claimStacks: true })).toBeNull();
+      expect(rulesName('square8', 3, { classic: true })).toBe('classic rules');
       rerender(picker(2, undefined, true));
       expect(box()).toBeNull();
       rerender(picker(2, { classic: true }));
@@ -258,7 +266,11 @@ describe('joined edges stay on the practice board', () => {
     expect(localOnly({ claimStacks: 'one-player' })).toBe(true);
     expect(localOnly({ territoryRules: 'land-target' })).toBe(true);
     expect(localOnly({ realMoves: 'played' })).toBe(true);
-    expect(localOnly({ landTarget: 'alone', realMoves: 'played' })).toBe(false);
+    // The claim rule is part of the standard game on this board.
+    expect(localOnly({ landTarget: 'alone', realMoves: 'played' })).toBe(true);
+    expect(localOnly({ landTarget: 'alone', claimStacks: 'one-player', realMoves: 'played' })).toBe(
+      false
+    );
     expect(localOnly({ leaveRing: 'either' })).toBe(true);
     expect(localOnly(undefined)).toBe(false);
   });

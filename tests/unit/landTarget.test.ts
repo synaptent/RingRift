@@ -224,12 +224,17 @@ describe('a new game', () => {
         for (const claim of ['keep-a-stack', 'last-stack'] as const) {
           const rules = rulesForNewGame(board, count, { claim });
           expect(rules.landTarget).toBe(count > 2 ? 'alone' : undefined);
-          expect(rules).not.toHaveProperty('claimStacks');
+          const usual = count > 2 && (board === 'square8' || board === 'hex8');
+          expect(rules.claimStacks).toBe(usual ? 'one-player' : undefined);
           const strict = rulesForNewGame(board, count, { claim, claimStacks: true });
           expect(strict).toEqual({ ...rules, ...(count > 2 && CLAIMS) });
-          expect(hasTrialRules(strict)).toBe(count > 2);
+          expect(hasTrialRules(board, strict)).toBe(count > 2 && !usual);
+          const loose = rulesForNewGame(board, count, { claim, claimStacks: false });
+          expect({ ...loose, ...(usual && CLAIMS) }).toEqual(rules);
+          expect(loose).not.toHaveProperty('claimStacks');
+          expect(hasTrialRules(board, loose)).toBe(usual);
           expect(rules.realMoves).toBe(count > 2 ? 'played' : undefined);
-          expect(hasTrialRules(rules)).toBe(false);
+          expect(hasTrialRules(board, rules)).toBe(false);
         }
         const classic = rulesForNewGame(board, count, { classic: true });
         expect(classic).not.toHaveProperty('landTarget');
@@ -244,7 +249,12 @@ describe('a new game', () => {
     [{ ...LAND, ...CLAIMS }, ['[LandTarget "alone"]', '[ClaimStacks "one-player"]'], 22],
     [OLD, ['[TerritoryRules "land-target"]'], 22],
   ])('keeps %j in its notation and when it is saved', (land, lines, spaces) => {
-    const rulesOptions = { ...rulesForNewGame('square8', 4), landTarget: undefined, ...land };
+    const rulesOptions = {
+      ...rulesForNewGame('square8', 4),
+      landTarget: undefined,
+      claimStacks: undefined,
+      ...land,
+    };
     const text = serializeGameNotation({
       boardType: 'square8',
       numPlayers: 4,

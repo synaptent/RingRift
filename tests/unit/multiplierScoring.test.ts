@@ -385,6 +385,7 @@ describe('the rules of a new game', () => {
       ringsPerPlayer: 24,
       pointsTarget: 27,
       landTarget: 'alone',
+      claimStacks: 'one-player',
       realMoves: 'played',
     });
   });

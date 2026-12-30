@@ -680,6 +680,7 @@
           "pointsTarget": 36,
           "territoryClaim": "keep-a-stack",
           "landTarget": "alone",
+          "claimStacks": "one-player",
           "realMoves": "played"
         }
       }
@@ -2751,6 +2752,7 @@
           "pointsTarget": 36,
           "territoryClaim": "keep-a-stack",
           "landTarget": "alone",
+          "claimStacks": "one-player",
           "realMoves": "played"
         }
       }
@@ -2830,6 +2832,7 @@
           "pointsTarget": 36,
           "territoryClaim": "keep-a-stack",
           "landTarget": "alone",
+          "claimStacks": "one-player",
           "realMoves": "played"
         }
       }

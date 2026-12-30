@@ -1401,7 +1401,7 @@ _4. For a region to be processed as "disconnected", it must also lack representa
     - **Active Players:** Only players who currently have rings on the board (not just in hand) are considered for this check.
     - **Empty Regions:** A region containing no ring stacks (only empty spaces and/or markers) automatically lacks representation from **all** active players, which satisfies the color representation requirement. Such empty regions are fully eligible for processing, subject to the self-elimination prerequisite.
 
-**An option for three or four players**, off by default: a region may be claimed only if **at most one player** has stacks in it, besides the conditions above (RR-CANON-R147; [details](STANDARD_RULES.md#three-and-four-players)).
+**With three or four players on the 8x8 and the small hex board** a region may be claimed only if **at most one player** has stacks in it, besides the conditions above (RR-CANON-R147; [details](STANDARD_RULES.md#three-and-four-players)).
 
 • When you choose to **process** a region that meets both criteria above:
 
