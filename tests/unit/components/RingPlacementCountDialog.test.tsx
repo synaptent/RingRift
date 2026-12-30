@@ -198,3 +198,82 @@ it('only allows the offered single ring on a stack and never invents a missing c
   expect(input).toBeDisabled();
   expect(screen.getByRole('button', { name: 'Place' })).toBeDisabled();
 });
+
+describe('placing rings with a touch screen', () => {
+  const match = window.matchMedia;
+  beforeEach(() => {
+    window.matchMedia = (query) => ({
+      ...match.call(window, query),
+      matches: query === '(pointer: coarse)',
+    });
+  });
+
+  afterEach(() => {
+    window.matchMedia = match;
+  });
+
+  it.each([
+    { offered: [3, 2, 1], initial: 2 },
+    { offered: [3, 1, 3], initial: 1 },
+  ])('changes $offered without typing or placing until confirmed', ({ offered, initial }) => {
+    const confirm = jest.fn();
+    const close = jest.fn();
+    const show = (counts: number[]) => (
+      <RingPlacementCountDialog
+        isOpen
+        maxCount={3}
+        legalCounts={counts}
+        onClose={close}
+        onConfirm={confirm}
+      />
+    );
+    const { rerender } = render(show(offered));
+    // Opening the numeric keyboard can cover the actions in landscape.
+    expect(screen.getByRole('heading', { name: 'Place Rings' })).toHaveFocus();
+    const input = screen.getByRole('spinbutton');
+    const less = screen.getByRole('button', { name: 'Fewer rings' });
+    const more = screen.getByRole('button', { name: 'More rings' });
+    expect(input).toHaveValue(initial);
+    fireEvent.click(more);
+    expect(input).toHaveValue(3);
+    expect(more).toBeDisabled();
+    rerender(show([...offered].reverse()));
+    expect(input).toHaveValue(3);
+    fireEvent.click(less);
+    expect(input).toHaveValue(initial);
+    if (initial === 2) fireEvent.click(less);
+    expect(input).toHaveValue(1);
+    expect(less).toBeDisabled();
+    expect(confirm).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Place' }));
+    expect(confirm.mock.calls).toEqual([[1]]);
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it('keeps typed counts editable and cancels without using a ring', () => {
+    const confirm = jest.fn();
+    const close = jest.fn();
+    render(
+      <RingPlacementCountDialog
+        isOpen
+        maxCount={3}
+        legalCounts={[1, 3]}
+        onClose={close}
+        onConfirm={confirm}
+      />
+    );
+    const input = screen.getByRole('spinbutton');
+    fireEvent.change(input, { target: { value: '2' } });
+    const form = input.closest('form');
+    if (!form) throw new Error('Missing placement form');
+    fireEvent.submit(form);
+    expect(screen.getByRole('alert')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'More rings' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(input).toHaveValue(3);
+    expect(screen.getByRole('button', { name: 'Place' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+});
