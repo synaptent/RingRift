@@ -311,7 +311,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
     onCellClick,
     onClearSelection,
   });
-  const { boardRef: boardContainerRef, dropped, setDropped } = dragging;
+  const { boardRef: boardContainerRef, dropped, setDropped, cancelPress } = dragging;
   const draggedKey = dragging.dragged ? positionToString(dragging.dragged) : null;
   const cellRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
@@ -407,21 +407,50 @@ export const BoardView: React.FC<BoardViewProps> = ({
     cancelTouchGesture();
   };
 
+  // A pinch can start on a space and add a finger in the margin. The cell
+  // won't see that second touch until release, after a hold can already fire.
+  useEffect(() => {
+    if (isSpectator) return;
+    const onTouch = (event: TouchEvent) => {
+      if (event.touches.length > 1) cancelTouchGesture();
+    };
+    window.addEventListener('touchstart', onTouch, { capture: true, passive: true });
+    return () => window.removeEventListener('touchstart', onTouch, true);
+  }, [isSpectator, cancelTouchGesture]);
+
   // Replay removes the live handlers without unmounting the board. Retire both
   // halves of a gesture on that boundary, but not on ordinary handler re-renders.
   const canTap = !!onCellClick;
   const canLongPress = !!longPressAction;
   const canDoubleTap = !!onCellDoubleClick;
-  const listenForBlur = !isSpectator && (canTap || canLongPress || canDoubleTap);
+  const listenForInterruptions = !isSpectator && (canTap || canLongPress || canDoubleTap);
   React.useLayoutEffect(() => {
-    if (listenForBlur) {
-      window.addEventListener('blur', cancelTouchGesture);
+    const interrupt = () => {
+      cancelTouchGesture();
+      cancelPress();
+    };
+    // A phone can hide the page without sending blur or touchcancel.
+    const onVisibilityChange = () => {
+      if (document.hidden) interrupt();
+    };
+    if (listenForInterruptions) {
+      window.addEventListener('blur', interrupt);
+      document.addEventListener('visibilitychange', onVisibilityChange);
     }
     return () => {
-      window.removeEventListener('blur', cancelTouchGesture);
+      window.removeEventListener('blur', interrupt);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       cancelTouchGesture();
     };
-  }, [liveSession, isSpectator, canTap, canLongPress, listenForBlur, cancelTouchGesture]);
+  }, [
+    liveSession,
+    isSpectator,
+    canTap,
+    canLongPress,
+    listenForInterruptions,
+    cancelTouchGesture,
+    cancelPress,
+  ]);
 
   // Placing the first ring turns off the two-ring shortcut. If its click
   // arrived while the next tap was down on that stack, let the ordinary
