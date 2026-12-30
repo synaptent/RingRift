@@ -14,7 +14,7 @@ import { isUnconfirmed } from '../utils/errorReporting';
 import { configuredApiBase } from '../utils/apiBase';
 import { AUTH_UNAUTHORIZED_EVENT } from '../utils/authEvents';
 import { tokenAccount } from '../utils/tokenAccount';
-import { isTerminalReplayStatus } from '../utils/replayRead';
+import { isTerminalReplayStatus, readWithDeadline } from '../utils/replayRead';
 import { hasMatchingJoinSeat } from '../utils/roomSeats';
 
 /**
@@ -539,40 +539,54 @@ api.interceptors.response.use(
   }
 );
 
+type SignInReply = {
+  success?: unknown;
+  error?: unknown;
+  data?: { user?: User; accessToken?: unknown };
+};
+
+async function submitCredentials(
+  path: '/auth/login' | '/auth/register',
+  fields: Record<string, string | boolean | undefined>
+): Promise<{ user: User; token: string }> {
+  const message =
+    path === '/auth/login'
+      ? 'Sign-in timed out. Please try again.'
+      : 'We couldn’t confirm account creation. Try signing in before registering again.';
+  const response = await readWithDeadline(new AbortController(), message, async (signal) => {
+    await signOutsFinished();
+    // The wait for a previous logout can outlive the form's deadline.
+    if (signal.aborted) throw new Error(message);
+    return api.post<SignInReply>(path, fields, { signal });
+  });
+  const body = response.data;
+  const { user, accessToken } = body?.data ?? {};
+  // The server authenticates the token. Before storing it, make sure the
+  // account shown in this tab is the one subsequent requests will use.
+  if (
+    body?.success !== true ||
+    body.error != null ||
+    typeof user?.id !== 'string' ||
+    !user.id.trim() ||
+    typeof accessToken !== 'string' ||
+    !/^[^.\s]+\.[^.\s]+\.[^.\s]+$/.test(accessToken) ||
+    tokenAccount(accessToken) !== user.id
+  ) {
+    throw new Error(
+      path === '/auth/login' ? 'We couldn’t confirm sign-in. Please try again.' : message
+    );
+  }
+  return { user, token: accessToken };
+}
+
 // Auth API
 export const authApi = {
-  async login(
-    email: string,
-    password: string,
-    rememberMe?: boolean
-  ): Promise<{ user: User; token: string }> {
-    await signOutsFinished();
-    const response = await api.post('/auth/login', { email, password, rememberMe });
-    const { data } = response.data;
-    return {
-      user: data.user as User,
-      token: data.accessToken as string,
-    };
+  login(email: string, password: string, rememberMe?: boolean) {
+    return submitCredentials('/auth/login', { email, password, rememberMe });
   },
 
-  async register(
-    email: string,
-    username: string,
-    password: string,
-    confirmPassword: string
-  ): Promise<{ user: User; token: string }> {
-    await signOutsFinished();
-    const response = await api.post('/auth/register', {
-      email,
-      username,
-      password,
-      confirmPassword,
-    });
-    const { data } = response.data;
-    return {
-      user: data.user as User,
-      token: data.accessToken as string,
-    };
+  register(email: string, username: string, password: string, confirmPassword: string) {
+    return submitCredentials('/auth/register', { email, username, password, confirmPassword });
   },
 
   /** Ends the session on the server. Never rejects: the caller has signed the page out. */

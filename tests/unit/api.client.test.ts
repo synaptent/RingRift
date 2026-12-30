@@ -147,11 +147,13 @@ describe('API Client', () => {
   describe('authApi', () => {
     describe('login', () => {
       it('should login successfully and return user with token', async () => {
+        const accessToken = `header.${btoa(JSON.stringify({ userId: mockUser.id }))}.example`;
         const mockResponse = {
           data: {
+            success: true,
             data: {
               user: mockUser,
-              accessToken: 'jwt-token-123',
+              accessToken,
             },
           },
         };
@@ -159,12 +161,16 @@ describe('API Client', () => {
 
         const result = await authApi.login('test@example.com', 'password123');
 
-        expect(mockAxiosInstance.post).toHaveBeenCalledWith('/auth/login', {
-          email: 'test@example.com',
-          password: 'password123',
-        });
+        expect(mockAxiosInstance.post).toHaveBeenCalledWith(
+          '/auth/login',
+          {
+            email: 'test@example.com',
+            password: 'password123',
+          },
+          { signal: expect.any(AbortSignal) }
+        );
         expect(result.user).toEqual(mockUser);
-        expect(result.token).toBe('jwt-token-123');
+        expect(result.token).toBe(accessToken);
       });
 
       it('should handle login failure with invalid credentials', async () => {
@@ -196,11 +202,13 @@ describe('API Client', () => {
 
     describe('register', () => {
       it('should register successfully and return user with token', async () => {
+        const accessToken = `header.${btoa(JSON.stringify({ userId: mockUser.id }))}.example`;
         const mockResponse = {
           data: {
+            success: true,
             data: {
               user: mockUser,
-              accessToken: 'jwt-token-new',
+              accessToken,
             },
           },
         };
@@ -213,14 +221,18 @@ describe('API Client', () => {
           'password123'
         );
 
-        expect(mockAxiosInstance.post).toHaveBeenCalledWith('/auth/register', {
-          email: 'new@example.com',
-          username: 'newuser',
-          password: 'password123',
-          confirmPassword: 'password123',
-        });
+        expect(mockAxiosInstance.post).toHaveBeenCalledWith(
+          '/auth/register',
+          {
+            email: 'new@example.com',
+            username: 'newuser',
+            password: 'password123',
+            confirmPassword: 'password123',
+          },
+          { signal: expect.any(AbortSignal) }
+        );
         expect(result.user).toEqual(mockUser);
-        expect(result.token).toBe('jwt-token-new');
+        expect(result.token).toBe(accessToken);
       });
 
       it('should handle registration failure with existing email', async () => {

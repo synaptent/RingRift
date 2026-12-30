@@ -65,6 +65,7 @@ describe('a renewal that fails', () => {
       sessions.clear();
       cookie = open(email);
       return answer(config, 200, {
+        success: true,
         data: { user: { id: email }, accessToken: accessToken(email) },
       });
     }
@@ -129,8 +130,10 @@ describe('a renewal that fails', () => {
   afterEach(() => {
     jest.useRealTimers();
     jest.restoreAllMocks();
-    axios.defaults.adapter = globalAdapter;
-    api.defaults.adapter = apiAdapter;
+    if (globalAdapter === undefined) delete axios.defaults.adapter;
+    else axios.defaults.adapter = globalAdapter;
+    if (apiAdapter === undefined) delete api.defaults.adapter;
+    else api.defaults.adapter = apiAdapter;
     if (originalLocks) Object.defineProperty(navigator, 'locks', originalLocks);
     else Reflect.deleteProperty(navigator, 'locks');
   });
