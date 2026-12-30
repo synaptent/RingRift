@@ -1,4 +1,5 @@
 import type { GameState as EngineState } from '../../src/shared/engine/types';
+import { validateMovement as validateAction } from '../../src/shared/engine/validators/MovementValidator';
 import { GameEngine } from '../../src/shared/engine/GameEngine';
 import { hasAnyGlobalMovementOrCapture } from '../../src/shared/engine/globalActions';
 import {
@@ -24,6 +25,18 @@ describe.each(['hex8', 'hexagonal'] as const)(
     function opening() {
       return createTestGameState({ boardType, currentPlayer: 1, currentPhase: 'movement' });
     }
+
+    it('keeps axial actions in the legacy validator but checks the required stack', () => {
+      const state = opening();
+      addStack(state.board, axial(-3), 1);
+      addStack(state.board, cube(3), 1);
+      const pair = { ...action, from: axial(-3), to: axial(1) };
+      expect(validateAction(state, pair).valid).toBe(true);
+      expect(validateAction(state, { ...pair, to: cube(1) }).valid).toBe(true);
+      state.mustMoveFromStackKey = '3,0,-3';
+      expect(validateAction(state, pair).valid).toBe(false);
+      expect(validateMovement(state, action).valid).toBe(false);
+    });
 
     it('offers a jump over an axial stack without letting an ordinary move pass through it', () => {
       const state = opening();
