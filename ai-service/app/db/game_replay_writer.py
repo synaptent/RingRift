@@ -42,12 +42,9 @@ class GameWriter:
             _compute_state_hash(initial_state) if store_history_entries else None
         )
 
-        self._db._create_placeholder_game(game_id, initial_state)
-        try:
-            self._db._store_initial_state(game_id, initial_state)
-        except Exception as e:
-            self.__exit__(type(e), e, e.__traceback__)  # Removes the row just made
-            raise
+        with self._db._get_conn() as conn:
+            self._db._create_game_placeholder_conn(conn, game_id, initial_state, {}, incremental=True)
+            self._db._store_initial_state_conn(conn, game_id, initial_state)
 
     def __enter__(self) -> GameWriter:
         return self
@@ -89,75 +86,46 @@ class GameWriter:
         if self._finalized:
             raise RuntimeError("GameWriter has been finalized")
 
-        next_turn_count = self._turn_count
-        next_current_player = self._current_player
-        if move.player != next_current_player:
-            next_turn_count += 1
-            next_current_player = move.player
-
-        phase_hint: str | None = None
-        phase_source = state_before if state_before is not None else self._prev_state
-        if phase_source is not None:
-            current_phase = getattr(phase_source, "current_phase", None)
-            if current_phase is not None:
-                phase_hint = (
-                    current_phase.value
-                    if hasattr(current_phase, "value")
-                    else str(current_phase)
-                )
-
-        self._db._store_move(
-            game_id=self._game_id,
-            move_number=self._move_count,
-            turn_number=next_turn_count,
-            move=move,
-            phase=phase_hint,
-            move_probs=move_probs,
-            search_stats=search_stats,
-        )
-        self._turn_count = next_turn_count
-        self._current_player = next_current_player
-
-        if heuristic_features is not None:
-            self._db.store_move_heuristics(
-                self._game_id,
-                self._move_count,
-                heuristic_features,
-            )
-
-        should_snapshot = state_after is not None and (
+        turn = self._turn_count + int(move.player != self._current_player)
+        before = state_before if state_before is not None else self._prev_state
+        phase = before.current_phase if before is not None else move.phase
+        phase_hint = getattr(phase, "value", phase)
+        snapshot = state_after is not None and (
             self._all_snapshots
-            or (
-                self._snapshot_interval > 0
-                and self._move_count > 0
-                and self._move_count % self._snapshot_interval == 0
-            )
+            or (self._snapshot_interval > 0 and (self._move_count + 1) % self._snapshot_interval == 0)
+        )
+        after_hash = (
+            _compute_state_hash(state_after)
+            if state_after is not None and (snapshot or self._store_history_entries)
+            else None
         )
 
-        snapshot_hash: str | None = None
-        if should_snapshot and state_after is not None:
-            snapshot_hash = _compute_state_hash(state_after) if self._all_snapshots else None
-            self._db._store_snapshot(
+        # Commit the entire step before advancing the writer. A failed write
+        # (including commit) must leave the same move number available for retry.
+        with self._db._get_conn() as conn:
+            self._db._store_move_conn(
+                conn,
                 game_id=self._game_id,
                 move_number=self._move_count,
-                state=state_after,
-                state_hash=snapshot_hash,
+                turn_number=turn,
+                move=move,
+                phase=phase_hint,
+                move_probs=move_probs,
+                search_stats=search_stats,
             )
+            if heuristic_features is not None:
+                self._db._store_move_heuristics_conn(conn, self._game_id, self._move_count, heuristic_features)
+            if snapshot and state_after is not None:
+                self._db._store_snapshot_conn(conn, self._game_id, self._move_count, state_after, after_hash)
 
-        if self._store_history_entries and state_after is not None:
-            before = state_before if state_before is not None else self._prev_state
-            if before is not None:
+            if self._store_history_entries and before is not None and state_after is not None:
                 before_hash = (
                     self._prev_state_hash
-                    if (before is self._prev_state and self._prev_state_hash is not None)
+                    if before is self._prev_state and self._prev_state_hash is not None
                     else _compute_state_hash(before)
                 )
-                after_hash = (
-                    snapshot_hash
-                    if snapshot_hash is not None
-                    else _compute_state_hash(state_after)
-                )
-                self._db._store_history_entry(
+                self._db._store_history_entry_conn(
+                    conn,
                     game_id=self._game_id,
                     move_number=self._move_count,
                     move=move,
@@ -172,12 +140,14 @@ class GameWriter:
                     fsm_valid=fsm_valid,
                     fsm_error_code=fsm_error_code,
                 )
-                self._prev_state = state_after
-                self._prev_state_hash = after_hash
-        elif state_after is not None:
-            self._prev_state = state_after
 
+        self._turn_count = turn
+        self._current_player = move.player
         self._move_count += 1
+        # A missing state breaks the chain. Never reuse an older position
+        # as the next move's phase or as its history entry.
+        self._prev_state = state_after
+        self._prev_state_hash = after_hash
 
     def add_choice(
         self,
@@ -228,20 +198,17 @@ class GameWriter:
                 move_count=self._move_count,
             )
 
-        metadata = metadata or {}
-        self._db._store_snapshot(
-            game_id=self._game_id,
-            move_number=self._move_count - 1,
-            state=final_state,
-        )
-        self._db._finalize_game(
-            game_id=self._game_id,
-            initial_state=self._initial_state,
-            final_state=final_state,
-            total_moves=self._move_count,
-            total_turns=self._turn_count + 1,
-            metadata=metadata,
-        )
+        with self._db._get_conn() as conn:
+            self._db._store_snapshot_conn(conn, self._game_id, self._move_count - 1, final_state)
+            self._db._finalize_game_conn(
+                conn,
+                game_id=self._game_id,
+                initial_state=self._initial_state,
+                final_state=final_state,
+                total_moves=self._move_count,
+                total_turns=self._turn_count + 1,
+                metadata=metadata or {},
+            )
         self._finalized = True
 
     def abort(self) -> None:
