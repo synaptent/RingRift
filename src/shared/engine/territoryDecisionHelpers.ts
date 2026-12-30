@@ -20,7 +20,10 @@ import type { GameState, Move, Territory, RingStack } from '../types/game';
 import { positionToString } from '../types/game';
 import { computeNextMoveNumber } from './sharedDecisionHelpers';
 import { claimLimits } from './claimLimits';
-import { didCurrentTurnIncludeRecoverySlide } from './turnHistory';
+import {
+  deriveTerritoryEliminationContext,
+  getPendingTerritorySelfEliminationRegion,
+} from './turnHistory';
 import {
   eliminateFromStack,
   isStackEligibleForElimination,
@@ -38,35 +41,6 @@ import type { TerritoryProcessingContext } from './territoryProcessing';
 
 function isTerritoryRegionMoveType(type: Move['type']): boolean {
   return type === 'choose_territory_option' || type === 'process_territory_region';
-}
-
-function getPendingTerritorySelfEliminationRegion(
-  state: GameState,
-  player: number
-): Territory | null {
-  const lastMove =
-    state.moveHistory.length > 0 ? state.moveHistory[state.moveHistory.length - 1] : undefined;
-  if (!lastMove || lastMove.player !== player) {
-    return null;
-  }
-
-  const isTerritoryRegionMove = isTerritoryRegionMoveType(lastMove.type);
-  if (!isTerritoryRegionMove) {
-    return null;
-  }
-
-  const regions = lastMove.disconnectedRegions;
-  if (!regions || regions.length === 0) {
-    return null;
-  }
-  return regions[0] ?? null;
-}
-
-function deriveTerritoryEliminationContext(
-  state: GameState,
-  player: number
-): 'territory' | 'recovery' {
-  return didCurrentTurnIncludeRecoverySlide(state, player) ? 'recovery' : 'territory';
 }
 
 /**
