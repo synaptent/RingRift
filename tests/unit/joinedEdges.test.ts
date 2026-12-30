@@ -239,6 +239,30 @@ describe('lines over joined edges', () => {
     }
   );
 
+  it.each([5, 6, 7])('keeps the ends of a %i-marker line distinct across a join', (length) => {
+    const cells = ['g3', 'h3', 'a3', 'b3', 'c3', 'd3', 'e3'].slice(0, length);
+    const markers = Object.fromEntries(cells.map((at) => [at, 1]));
+    const state = {
+      ...position(SIDES, { d1: [1, 1] }, markers),
+      currentPhase: 'line_processing' as const,
+    };
+    state.board.formedLines = findLinesForPlayer(state.board, 1, 2);
+    const engine = new GameEngine(state);
+    const choose = (segment: string[]) =>
+      engine.processAction({
+        type: 'CHOOSE_LINE_REWARD',
+        playerId: 1,
+        lineIndex: 0,
+        selection: 'MINIMUM_COLLAPSE',
+        collapsedPositions: segment.map(cell),
+      });
+    expect(choose([...cells.slice(-2), ...cells.slice(0, 2)])).toMatchObject({
+      type: 'ERROR_OCCURRED',
+      payload: { code: 'NON_CONSECUTIVE' },
+    });
+    expect(choose(cells.slice(0, 4))).toMatchObject({ type: 'ACTION_PROCESSED' });
+  });
+
   it('go over the edge', () => {
     const markers = { g1: 1, h1: 1, a1: 1, b1: 1 };
     const [line, ...others] = findLinesForPlayer(position(SIDES, {}, markers).board, 1, 2);
