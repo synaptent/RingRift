@@ -19,8 +19,8 @@ from app.ai.mcts_tree import _move_key
 from app.game_engine import GameEngine
 from app.models import AI_BOARDS, BoardType, Move
 from app.rules.core import hash_game_state
+from app.rules.standard_rules import rules_for_new_game
 from app.training.initial_state import create_initial_state
-
 
 REFUSALS = {
     "quarantined": "quarantined_checkpoint",
@@ -88,6 +88,10 @@ def reply_matches(row, payload, legal):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--rules", choices=("standard", "classic"), default="standard",
+        help="Probe new games with points (default) or reproduce a classic opening.",
+    )
     parser.add_argument("--require-full", action="store_true")
     parser.add_argument(
         "--all-selections",
@@ -117,7 +121,11 @@ def main():
     release = {(BoardType.HEX8.value, 2), (BoardType.SQUARE8.value, 2)}
     targets = {(board, n) for board, n, _ in keys} if args.all_openings else release
     for board_name, players in sorted(targets):
-        state = create_initial_state(board_type=BoardType(board_name), num_players=players)
+        board = BoardType(board_name)
+        state = create_initial_state(board_type=board, num_players=players, rules=args.rules)
+        if args.rules == "standard":
+            # An opt-in training swap experiment must not change an ordinary game.
+            state.rules_options = rules_for_new_game(board, players)
         legal = GameEngine.get_valid_moves(state, 1)
         for level in range(1, 11):
             params = {"board_type": board_name, "num_players": players, "difficulty": level}
@@ -177,6 +185,7 @@ def main():
     print(
         json.dumps(
             {
+                "rules": args.rules,
                 "inventory_size": len(keys),
                 "selections": list(selections.values()),
                 "probes": report,
