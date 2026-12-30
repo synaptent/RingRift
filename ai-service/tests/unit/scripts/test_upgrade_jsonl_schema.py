@@ -192,3 +192,9 @@ def test_missing_in_place_input_creates_nothing(tmp_path):
     result = run_cli("--input", tmp_path / "missing" / "games.jsonl", "--in-place")
     assert result.returncode != 0
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(("old", "reason"), [("timeout", "timeout"), ("ring_elimination", "elimination")])
+def test_keep_known_unprefixed_termination(old, reason):
+    game = upgrade.upgrade_game({"termination_reason": old, "winner": 2})
+    assert game["termination_reason"] == f"status:completed:{reason}"

@@ -26,7 +26,6 @@ import itertools
 import json
 import os
 import stat
-import sys
 import tempfile
 from collections import Counter
 from pathlib import Path
@@ -114,6 +113,8 @@ def infer_termination_reason(game: dict[str, Any]) -> str:
         tr = game["termination_reason"] or ""
         if tr.startswith("status:completed:"):
             return tr
+        if tr.lower() in VICTORY_TYPE_TO_TERMINATION:
+            return VICTORY_TYPE_TO_TERMINATION[tr.lower()]
 
     # Check nested config
     config = game.get("config") or {}
