@@ -309,6 +309,59 @@ describe('SelfPlayBrowser request ownership', () => {
     }
   );
 
+  it.each([
+    { completed: false, completedAt: finished, label: 'Unfinished', metadataCompleted: false },
+    { completed: null, completedAt: null, label: 'Completion unknown', metadataCompleted: true },
+    {
+      completed: undefined,
+      completedAt: null,
+      label: 'Completion unknown',
+      metadataCompleted: false,
+    },
+  ])(
+    'qualifies a recorded winner when completion is $completed',
+    async ({ completed, completedAt, label, metadataCompleted }) => {
+      const { latest, select } = await withList();
+      const record = { ...game('flagged'), winner: 2, completed, completedAt };
+      await latest().reply({ success: true, games: [record] });
+      const result = `${label} (P2 listed as winner)`;
+      expect(screen.queryByRole('cell', { name: 'P2' })).toBeNull();
+      expect(screen.getByRole('cell', { name: result })).toBeVisible();
+      choose(0);
+      await latest().reply({ success: true, game: record });
+      const scenario = select.mock.calls[0][0];
+      expect(scenario.description).toContain(result);
+      expect(scenario.description).not.toContain('Winner: P2');
+      // The replay checker must still compare the final position with this seat.
+      expect(scenario.selfPlayMeta).toMatchObject({ completed: metadataCompleted, winner: 2 });
+    }
+  );
+
+  it('keeps a newly recorded winner provisional in an unfinished replay', async () => {
+    const { latest, select } = await withList();
+    const gameInProgress = { ...game('in-progress'), completed: false };
+    await latest().reply({ success: true, games: [gameInProgress] });
+    choose(0);
+    await latest().reply({
+      success: true,
+      game: { ...gameInProgress, totalMoves: 1, moves: [action(1)], winner: 1 },
+    });
+    const scenario = select.mock.calls[0][0];
+    expect(scenario.description).toContain('Unfinished (P1 listed as winner)');
+    expect(scenario.description).toContain('1 move,');
+    expect(scenario.selfPlayMeta).toMatchObject({ completed: false, winner: 1, totalMoves: 1 });
+  });
+
+  it('reports the recorded winner once the details confirm the finish', async () => {
+    const { latest, select } = await withList();
+    const record = { ...game('finishing'), winner: 1, completed: false };
+    await latest().reply({ success: true, games: [record] });
+    choose(0);
+    await latest().reply({ success: true, game: { ...record, completed: true } });
+    expect(select.mock.calls[0][0].description).toContain('Winner: P1');
+    expect(select.mock.calls[0][0].selfPlayMeta).toMatchObject({ completed: true, winner: 1 });
+  });
+
   it('does not invent an outcome when the archive has no completion fields', async () => {
     const { latest, select } = await withList();
     const record = { ...game('legacy'), completed: null };
