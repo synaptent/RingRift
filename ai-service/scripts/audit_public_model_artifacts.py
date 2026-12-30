@@ -5,6 +5,7 @@ This is intentionally a small release gate rather than a benchmark. It checks
 that the model file exists, its .sha256 sidecar matches, the checkpoint loads,
 and versioning metadata agrees with the advertised board/player config.
 Use --published to also require the exact public quick-eval release.
+An intact historical file can still be quarantined for play and evaluation.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from app.ai.serving_checkpoint import QUARANTINED
 from app.utils.torch_utils import compute_model_checksum, safe_load_checkpoint
 
 
@@ -45,6 +47,7 @@ class ArtifactAudit:
     errors: list[str]
     warnings: list[str]
     published_sha256: str | None = None
+    quarantined: bool | None = None
 
     @property
     def ok(self) -> bool:
@@ -139,6 +142,12 @@ def audit_artifact(
     if file_sha and published_sha256 is not None and file_sha != published_sha256:
         errors.append(f"not the published model: expected {published_sha256}, actual {file_sha}")
 
+    # Audit identity independently of eligibility. A known historical file
+    # can be reconstructed correctly without qualifying for a strength run.
+    quarantined = file_sha in QUARANTINED if file_sha else None
+    if quarantined:
+        warnings.append("Quarantined checkpoint: do not use for play, game review or anchor ratings.")
+
     if sidecar_matches and not errors:
         try:
             checkpoint = safe_load_checkpoint(
@@ -205,6 +214,7 @@ def audit_artifact(
         errors=errors,
         warnings=warnings,
         published_sha256=published_sha256,
+        quarantined=quarantined,
     )
 
 
@@ -246,6 +256,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         for audit in audits:
             status = "OK" if audit.ok else "FAIL"
+            if audit.quarantined:
+                status += " (quarantined)"
             print(f"{status} {audit.config_key}: {audit.path}")
             print(f"  sha256: {audit.file_sha256}")
             if audit.published_sha256:
