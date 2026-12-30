@@ -195,6 +195,98 @@ describe('useBackendBoardHandlers', () => {
     });
   });
 
+  describe.each(['hex8', 'hexagonal'] as const)('offered hex placement on %s', (boardType) => {
+    const cell = { x: -1, y: 0, z: 1 };
+    const axial = { x: -1, y: 0 };
+    const offer = (to: Position, ...counts: number[]) =>
+      counts.map((placementCount) =>
+        createMove('place_ring', 1, to, undefined, { placementCount })
+      );
+    const open = (validMoves: Move[]) => {
+      const gameState = createTestGameState({
+        boardType,
+        currentPlayer: 1,
+        currentPhase: 'ring_placement',
+        numPlayers: 2,
+      });
+      const deps = createDeps({ gameState, validMoves });
+      const { result, rerender } = renderHook(useBackendBoardHandlers, { initialProps: deps });
+      return {
+        result,
+        board: gameState.board,
+        send: deps.submitMove,
+        targets: deps.setValidTargets,
+        refresh: (moves: Move[]) => rerender({ ...deps, validMoves: moves }),
+      };
+    };
+    it.each(['tap', 'double', 'dialog'] as const)('submits the server cell by %s', (gesture) => {
+      const { result, board, send } = open(
+        gesture === 'tap' ? offer(axial, 2) : offer(axial, 3, 2, 1)
+      );
+      act(() => {
+        if (gesture === 'tap') result.current.handleCellClick(cell, board);
+        if (gesture === 'double') result.current.handleCellDoubleClick(cell, board);
+        if (gesture === 'dialog') result.current.handleCellContextMenu(cell, board);
+      });
+      if (gesture === 'dialog') {
+        expect(result.current.ringPlacementCountPrompt?.maxCount).toBe(3);
+        act(() => result.current.handleConfirmRingPlacementCount(2));
+      }
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'place_ring', to: axial, placementCount: 2 })
+      );
+    });
+    it('preserves a held press across equivalent cells but invalidates a withdrawn count', () => {
+      const { result, refresh } = open(offer(axial, 2, 1));
+      const key = () => result.current.placementTouchKey(cell);
+      const original = key();
+      expect(original).not.toBeNull();
+      refresh([...offer(cell, 1), ...offer(axial, 2, 2)]);
+      expect(key()).toBe(original);
+      refresh(offer(cell, 1));
+      expect(key()).not.toBe(original);
+    });
+    it.each(['preview', 'dialog'] as const)('retains the %s and uses the reissued cell', (mode) => {
+      const { result, board, send, refresh } = open(offer(cell, 1, 2, 3));
+      const tap = () => act(() => result.current.handleCellClick(cell, board));
+      if (mode === 'preview') {
+        tap();
+        tap();
+      } else act(() => result.current.handleCellContextMenu(cell, board));
+      refresh(offer(axial, 3, 1, 2));
+      expect(send).not.toHaveBeenCalled();
+      if (mode === 'preview') {
+        expect(result.current.pendingRingPlacement?.currentCount).toBe(2);
+        act(() => result.current.confirmPendingRingPlacement());
+      } else {
+        expect(result.current.ringPlacementCountPrompt?.maxCount).toBe(3);
+        act(() => result.current.handleConfirmRingPlacementCount(2));
+      }
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith(expect.objectContaining({ to: axial, placementCount: 2 }));
+    });
+    it('drops the old intent if a count disappeared on refresh', () => {
+      const { result, board, send, refresh } = open(offer(cell, 1, 2));
+      act(() => result.current.handleCellClick(cell, board));
+      act(() => result.current.handleCellClick(cell, board));
+      const old = result.current.confirmPendingRingPlacement;
+      refresh([...offer(axial, 1), ...offer({ x: -1, y: 1 }, 2)]);
+      act(() => old());
+      expect(result.current.pendingRingPlacement).toBeNull();
+      expect(send).not.toHaveBeenCalled();
+    });
+    it('restores distinct available cells on cancellation', () => {
+      const { result, targets } = open([
+        ...offer(axial, 1, 2),
+        ...offer(cell, 3),
+        createMove('place_ring', 2, { x: 1, y: 1 }),
+      ]);
+      act(() => result.current.clearPendingRingPlacement());
+      expect(targets).toHaveBeenLastCalledWith([cell]);
+    });
+  });
+
   describe('queued movement ownership', () => {
     it.each([
       ['hex8', 'place_ring', 'axial action'],

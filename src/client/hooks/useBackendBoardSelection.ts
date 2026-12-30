@@ -24,7 +24,7 @@
 import { useState, useMemo, useEffect, useLayoutEffect, useCallback } from 'react';
 import type { Position, GameState, Move } from '../../shared/types/game';
 import { positionsEqual, positionToString } from '../../shared/types/game';
-import { onlineBoardCell } from '../utils/onlineChoice';
+import { onlineBoardCell, onlinePlacementTargets } from '../utils/onlineChoice';
 
 /**
  * Board selection state managed by the hook.
@@ -232,20 +232,12 @@ export function useBackendBoardSelection(
     // those with placement cells can turn a missed drag into a ring placement.
     if (!gameState || currentPhase !== 'ring_placement' || selected) return;
 
-    if (Array.isArray(validMoves) && validMoves.length > 0) {
-      const placementTargets = validMoves
-        .filter((m) => m.type === 'place_ring' && m.to !== undefined)
-        .map((m) => m.to as Position);
-
-      setValidTargets((prev) => {
-        if (prev.length !== placementTargets.length) return placementTargets;
-        const allMatch = prev.every((p) => placementTargets.some((pt) => positionsEqual(p, pt)));
-        return allMatch ? prev : placementTargets;
-      });
-    } else {
-      // Only clear if not already empty, avoiding unnecessary re-renders
-      setValidTargets((prev) => (prev.length === 0 ? prev : []));
-    }
+    const targets = onlinePlacementTargets(gameState, validMoves);
+    setValidTargets((prev) => {
+      if (prev.length !== targets.length) return targets;
+      const keys = new Set(targets.map(positionToString));
+      return prev.every((p) => keys.has(positionToString(p))) ? prev : targets;
+    });
   }, [currentPhase, validMoves, gameState, selected]);
 
   // Auto-select mustMoveFrom stack and highlight valid targets during movement phase.

@@ -305,6 +305,30 @@ describe('useBackendBoardSelection', () => {
     });
   });
 
+  it.each(['hex8', 'hexagonal'] as const)(
+    'marks each offered hex placement once on %s',
+    (boardType) => {
+      const gameState = createGameState({ boardType, currentPhase: 'ring_placement' });
+      const moves = [
+        createMove('place_ring', 1, { x: -1, y: 0 }),
+        createMove('place_ring', 1, { x: -1, y: 0, z: 1 }),
+        createMove('place_ring', 1, { x: 2, y: 0 }),
+        createMove('place_ring', 2, { x: 1, y: 0 }),
+      ];
+      const { result, rerender } = renderHook(
+        (offered: Move[]) => useBackendBoardSelection(gameState, offered),
+        { initialProps: moves }
+      );
+      expect(result.current.validTargets).toEqual([
+        { x: -1, y: 0, z: 1 },
+        { x: 2, y: 0, z: -2 },
+      ]);
+      rerender(moves.slice(2));
+      expect(result.current.validTargets).toEqual([{ x: 2, y: 0, z: -2 }]);
+      expect(moves[0].to).not.toHaveProperty('z');
+    }
+  );
+
   describe('Auto-highlighting for ring placement', () => {
     it('should auto-highlight placement targets during ring_placement phase', () => {
       const gameState = createGameState({ currentPhase: 'ring_placement' });
