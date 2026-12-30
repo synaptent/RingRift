@@ -1,9 +1,9 @@
 """Easy players for the levels between random moves and the one-step heuristic.
 
-A turn is planned as a whole, as TurnRaceAI does. "best_of_5" makes up five random
+A turn is planned as a whole, as TurnRaceAI does. "best_of_3" makes up three random
 turns and plays the one that gains most by itself: points, and land at half a point.
-"quarter" and "half" let level 2 play that share of the turns and play the others
-at random.
+"quarter", "half" and "mostly" let level 2 play that share of the turns and play the
+others at random.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from .turn_budget import check_search_cancelled
 from .turn_race import TurnRaceAI, _encode, position
 from .turn_tactics import _moves_for
 
-EASY = {"best_of_5": 5, "quarter": 0.25, "half": 0.5}  # turns to choose from, or level 2's share of the turns
+EASY = {"best_of_3": 3, "best_of_6": 6, "quarter": 0.25, "half": 0.5, "mostly": 0.7}  # turns to choose from, or level 2's share of the turns
 _HALT = 0.7  # how often a made-up turn ends its jumps where it may
 
 _Plan = list[tuple[tuple, tuple]]

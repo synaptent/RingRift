@@ -99,10 +99,11 @@ export interface OfferedLevel {
 /** The players of the new ladder, by the name the AI service gives them. */
 const PLAYERS: Record<string, [name: string, what: string]> = {
   random: ['Beginner', 'Plays at random.'],
-  best_of_2: ['First steps', 'Picks the better of two random turns.'],
-  best_of_5: ['Newcomer', 'Picks the best of a few random turns.'],
+  best_of_3: ['First steps', 'Picks the best of three random turns.'],
+  best_of_6: ['Newcomer', 'Picks the best of six random turns.'],
   quarter: ['Learner', 'Thinks about one turn in four and plays the others at random.'],
   half: ['Casual', 'Thinks about half of its turns and plays the others at random.'],
+  mostly: ['Keen', 'Thinks about most of its turns and plays the others at random.'],
   heuristic: ['Apprentice', 'Looks for the best next step.'],
   greedy: ['Steady', 'Plays the best whole turn it finds, without looking ahead.'],
   brs: ['Challenging', 'Looks ahead at your strongest reply.'],

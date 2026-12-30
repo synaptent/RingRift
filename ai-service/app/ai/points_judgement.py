@@ -19,18 +19,17 @@ logger = logging.getLogger(__name__)
 MOST_LEVELS = 20  # a ladder can have; today's have ten
 # The new ladder for two players on square8, 24 rings each to 48 points, a claim leaves a stack.
 # One row a level, from level 1 up, in the order of strength, each measured against the one below it (16,000
-# games between programs, 28 to 30 Dec 2026; no games against people). A new row should win at least 65% of its
-# games against the row below. A row is the level of today it starts from and the fields that differ from it.
+# games between programs, 28 to 30 Dec 2026; no games against people). A new row should surely win more than
+# 60% of its games against the row below, and no more than about 75%. A row is the level of today it starts from and the fields that differ from it.
 # When its program or network file is missing, it plays as that level of today.
-_EASY_ROWS: list[tuple[int, dict]] = [
-    (1, {}),  # random
-    (1, {"whole_turn_ms": 5_000, "whole_turn_bot": "best_of_5"}),  # the best of five random turns
-    (2, {"whole_turn_ms": 5_000, "whole_turn_bot": "quarter"}),  # today's level 2 plays a quarter of the turns
-    (2, {"whole_turn_ms": 5_000, "whole_turn_bot": "half"}),
-    (2, {}),  # the one-step heuristic
-]
+def _easy_rows(*players: str) -> list[tuple[int, dict]]:
+    """Random moves, these ``players`` of easy_turn.py and the one-step heuristic."""
+    return [(1, {}), *((1 if name.startswith("best_of") else 2, {"whole_turn_ms": 5_000, "whole_turn_bot": name})
+                       for name in players), (2, {})]
+
+
 NEW_LADDER: list[tuple[int, dict]] = [
-    *_EASY_ROWS,
+    *_easy_rows("best_of_3", "best_of_6", "quarter", "half"),
     (3, {"whole_turn_ms": 10_000, "whole_turn_bot": "greedy"}),  # the best whole turn, no look ahead
     (4, {"ai_type": AIType.BRS, "think_time_ms": 1_000, "turn_limit": None}),  # best reply search
     (5, {"ai_type": AIType.MINIMAX, "think_time_ms": 1_000, "turn_limit": None}),
@@ -43,7 +42,7 @@ NEW_LADDER: list[tuple[int, dict]] = [
 ]
 # The same for two players on hex8, 24 rings each to 60 points, a claim leaves a stack.
 NEW_HEX8_LADDER: list[tuple[int, dict]] = [
-    *_EASY_ROWS,
+    *_easy_rows("best_of_3", "quarter", "half", "mostly"),
     (3, {"whole_turn_ms": 10_000, "whole_turn_bot": "greedy"}),
     (4, {"ai_type": AIType.BRS, "think_time_ms": 1_000, "turn_limit": None}),
     (5, {"ai_type": AIType.MINIMAX, "think_time_ms": 1_000, "turn_limit": None}),

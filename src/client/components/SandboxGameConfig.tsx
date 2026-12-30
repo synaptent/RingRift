@@ -64,7 +64,12 @@ function LevelPicker({
   return (
     <fieldset className="min-w-0">
       <legend className="mb-3 font-display text-xl font-bold">{label}</legend>
-      <div className="grid grid-cols-5 gap-2 sm:grid-cols-10">
+      <div
+        className={clsx(
+          'grid grid-cols-5 gap-2',
+          levels.length > 10 ? 'sm:grid-cols-7' : 'sm:grid-cols-10'
+        )}
+      >
         {levels.map(({ id, name: title }) => (
           <label
             key={id}

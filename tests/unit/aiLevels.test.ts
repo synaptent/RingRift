@@ -442,7 +442,7 @@ describe('offeredLevels', () => {
     row({ difficulty, ai_type: 'easy', rules, artifacts: { new_ladder: { player } } });
   const thirteen = [
     row({ difficulty: 1, ai_type: 'random' }),
-    easy(2, 'best_of_5'),
+    easy(2, 'best_of_6'),
     ...Array.from({ length: 11 }, (_, i) => easy(i + 3, i ? 'tree' : 'someone new')),
   ];
   const standard = rulesForNewGame('square8', 2);
