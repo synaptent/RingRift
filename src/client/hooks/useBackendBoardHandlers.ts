@@ -391,7 +391,7 @@ export interface TerritoryRegionPromptState {
  * Return type for useBackendBoardHandlers hook.
  */
 export interface UseBackendBoardHandlersReturn {
-  /** Which placement choices a hold or double tap would use on this space. */
+  /** Which placement or payment this touch can commit. */
   placementTouchKey: (pos: Position) => string | null;
   /** Server moves shared by board highlights and direct elimination clicks. */
   eliminationMoves: readonly Move[];
@@ -554,10 +554,52 @@ export function useBackendBoardHandlers(
     };
   }, [gameState, isPlayer, isMyTurn, isConnectionActive, answeringChoice]);
 
-  // A long press can commit the only legal count immediately. Keep it only
-  // while this cell has the same options, even if the server reorders them.
+  // A server question and its legal moves can arrive separately, even
+  // while a finger is on a stack. Never spend a ring on a different offer.
   const placementTouchKey = useCallback(
     (pos: Position) => {
+      if (!gameState || !isPlayer || !isConnectionActive) return null;
+      if (pendingChoice?.type === 'ring_elimination' || eliminationMoves.length > 0) {
+        // Reconnects may reorder offers. A move ID can name the same stack
+        // even after the number of rings it costs has changed.
+        const turn = [
+          gameState.id,
+          gameState.currentPlayer,
+          gameState.currentPhase,
+          gameState.moveHistory.length,
+          gameState.board.stacks.get(positionToString(pos))?.capHeight,
+        ];
+        if (pendingChoice?.type === 'ring_elimination') {
+          const choices = pendingChoice.options.map((option) =>
+            JSON.stringify([
+              positionToString(option.stackPosition),
+              option.moveId,
+              option.ringsToEliminate,
+            ])
+          );
+          return JSON.stringify([
+            ...turn,
+            pendingChoice.gameId,
+            pendingChoice.id,
+            pendingChoice.playerNumber,
+            pendingChoice.eliminationContext,
+            choices.sort(),
+          ]);
+        }
+        if (!isMyTurn || gameState.gameStatus !== 'active') return null;
+        const payments = eliminationMoves.map((move) =>
+          JSON.stringify([
+            positionToString(move.to),
+            move.id,
+            move.type,
+            move.eliminationContext,
+            move.eliminatedRings?.map(({ player, count }) => [player, count]),
+            move.eliminationFromStack?.capHeight,
+          ])
+        );
+        return JSON.stringify([...turn, payments.sort()]);
+      }
+      // A long press can commit the only legal count immediately.
       if (
         !movementOwner ||
         gameState?.currentPhase !== 'ring_placement' ||
@@ -577,7 +619,16 @@ export function useBackendBoardHandlers(
         options.map((move) => [move.placementCount ?? 1, !!move.placedOnStack]),
       ]);
     },
-    [movementOwner, gameState?.currentPhase, validMoves]
+    [
+      movementOwner,
+      gameState,
+      validMoves,
+      pendingChoice,
+      eliminationMoves,
+      isPlayer,
+      isMyTurn,
+      isConnectionActive,
+    ]
   );
 
   const openCountPrompt = useRef(ringPlacementCountPrompt);
@@ -1249,7 +1300,7 @@ export function useBackendBoardHandlers(
       if (canEliminateInPhase(gameState.currentPhase)) {
         if (!validMoves?.length || currentPendingChoice) return;
 
-        const elimMove = eliminationMoves.find((move) => positionsEqual(move.to, pos));
+        const elimMove = eliminationMoves.find((move) => sameCell(move.to, pos));
         if (elimMove) {
           submitMoveById(elimMove.id);
           setSelected(undefined);

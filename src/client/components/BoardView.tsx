@@ -379,26 +379,19 @@ export const BoardView: React.FC<BoardViewProps> = ({
     const ts = touchStateRef.current;
     if (ts.longPressTimer) clearTimeout(ts.longPressTimer);
     ts.longPressTimer = null;
-    if (ts.activeKey !== null) ts.handledKey = ts.activeKey;
+    // A browser can send the click after touchend has cleared activeKey.
+    if (ts.origin) ts.handledKey = positionToString(ts.origin.pos);
     ts.activeKey = null;
     ts.origin = null;
     ts.lastTapKey = null;
     ts.clickAfterTap = false;
   }, []);
 
-  // A live update may change the action under a finger without replacing
-  // the button. Cancel that touch and its native follow-up before paint.
+  // The double-tap interval only groups taps. A delayed native action still
+  // belongs to the original offer until a fresh touch replaces it.
   React.useLayoutEffect(() => {
-    const ts = touchStateRef.current;
-    const origin = ts.origin;
-    if (!origin) return;
-    if (!ts.activeKey && (!ts.lastTapKey || Date.now() - ts.lastTapTime >= DOUBLE_TAP_DELAY_MS)) {
-      ts.origin = null;
-      return;
-    }
-    if (origin.offer === touchKey?.(origin.pos)) return;
-    ts.handledKey = ts.activeKey ?? ts.lastTapKey ?? ts.handledKey;
-    cancelTouchGesture();
+    const origin = touchStateRef.current.origin;
+    if (origin && origin.offer !== touchKey?.(origin.pos)) cancelTouchGesture();
   }, [touchKey, cancelTouchGesture]);
 
   const handleTouchMove = (e: React.TouchEvent) => {
@@ -419,15 +412,35 @@ export const BoardView: React.FC<BoardViewProps> = ({
   const canTap = !!onCellClick;
   const canLongPress = !!longPressAction;
   const canDoubleTap = !!onCellDoubleClick;
+  const listenForBlur = !isSpectator && (canTap || canLongPress || canDoubleTap);
   React.useLayoutEffect(() => {
-    if (!isSpectator && (canTap || canLongPress || canDoubleTap)) {
+    if (listenForBlur) {
       window.addEventListener('blur', cancelTouchGesture);
     }
     return () => {
       window.removeEventListener('blur', cancelTouchGesture);
       cancelTouchGesture();
     };
-  }, [liveSession, isSpectator, canTap, canLongPress, canDoubleTap, cancelTouchGesture]);
+  }, [liveSession, isSpectator, canTap, canLongPress, listenForBlur, cancelTouchGesture]);
+
+  // Placing the first ring turns off the two-ring shortcut. If its click
+  // arrived while the next tap was down on that stack, let the ordinary
+  // click edit the count. Never carry that tap onto a different landing.
+  React.useLayoutEffect(() => {
+    const ts = touchStateRef.current;
+    if (
+      canTap &&
+      !canDoubleTap &&
+      ts.clickAfterTap &&
+      ts.activeKey &&
+      ts.activeKey === ts.lastTapKey
+    ) {
+      ts.lastTapKey = null;
+      ts.clickAfterTap = false;
+      return;
+    }
+    cancelTouchGesture();
+  }, [canTap, canDoubleTap, cancelTouchGesture]);
 
   // Screen reader announcements
   const [announcement, setAnnouncement] = useState<string>('');

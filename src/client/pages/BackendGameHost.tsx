@@ -996,7 +996,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   ) {
     const seen = new Set<string>();
     const highlights = boardHandlers.eliminationMoves.flatMap((move) => {
-      const positionKey = positionToString(move.to);
+      const positionKey = positionToString(onlineBoardCell(move.to, boardType));
       if (seen.has(positionKey)) return [];
       seen.add(positionKey);
       return [{ positionKey, intensity: 'primary' as const }];

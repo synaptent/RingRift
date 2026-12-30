@@ -276,6 +276,43 @@ describe('BoardView Touch Gestures', () => {
       expect(click).toHaveBeenCalledTimes(2);
     });
 
+    it.each(['same cell', 'different cell', 'changed offer', 'blur', 'no first click'])(
+      'handles a shortcut redraw during the second tap on %s',
+      (change) => {
+        const click = jest.fn();
+        const shortcut = jest.fn();
+        const board = {
+          ...createEmptyBoardState(),
+          type: boardType,
+          size: boardType === 'hex8' ? 9 : 8,
+        };
+        const view = (editing: boolean) => (
+          <BoardView
+            boardType={boardType}
+            board={board}
+            onCellClick={click}
+            onCellDoubleClick={editing ? undefined : shortcut}
+            touchKey={() => (editing && change === 'changed offer' ? 'other' : 'same')}
+          />
+        );
+        const { container, rerender } = render(view(false));
+        const [first, other] = Array.from(container.querySelectorAll('button[data-x]'));
+        const second = change === 'different cell' ? other : first;
+        fireEvent(first, createTouchEvent('touchstart', first));
+        fireEvent.touchEnd(first);
+        fireEvent(second, createTouchEvent('touchstart', second));
+        if (change !== 'no first click') nativeTouch(first, 'click');
+        click.mockClear();
+        rerender(view(true));
+        if (change === 'blur') fireEvent.blur(window);
+        fireEvent.touchEnd(second);
+        nativeTouch(second, 'click');
+        nativeTouch(second, 'dblclick');
+        expect(click).toHaveBeenCalledTimes(change === 'same cell' ? 1 : 0);
+        expect(shortcut).not.toHaveBeenCalled();
+      }
+    );
+
     it('handles a double tap once even with a late native double click', () => {
       const { cell, click, doubleClick } = setup();
       fireEvent.touchEnd(cell);

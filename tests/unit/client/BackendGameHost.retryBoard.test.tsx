@@ -1410,6 +1410,57 @@ it('only answers the reissued choice after a paused game resumes', () => {
 });
 
 it.each([
+  ['hex8', 'line_processing', 'press'],
+  ['hex8', 'territory_processing', 'pulse'],
+  ['hex8', 'forced_elimination', 'press'],
+  ['hexagonal', 'forced_elimination', 'pulse'],
+  ['hexagonal', 'territory_processing', 'press'],
+  ['hex8', 'line_processing', 'cube'],
+] as const)(
+  'handles a %s restored stack payment without a question (%s, %s)',
+  (boardType, currentPhase, check) => {
+    const game = createTestGameState({ boardType, currentPlayer: 1, currentPhase, numPlayers: 2 });
+    const cube = (x: number) => ({ x, y: 0, z: -x });
+    addStack(game.board, cube(-1), 1, 2);
+    addStack(game.board, cube(1), 1, 2);
+    const { gameId, socket } = openReturningGame(undefined, game);
+    const paid = jest.fn();
+    socket.on('player_move_by_id', paid);
+    const type =
+      currentPhase === 'forced_elimination' ? 'forced_elimination' : 'eliminate_rings_from_stack';
+    const validMoves = [-1, 1].map((x) => ({
+      type,
+      id: 'pay-' + x,
+      player: 1,
+      moveNumber: 1,
+      to: x < 0 || check === 'cube' ? cube(x) : { x, y: 0 },
+    }));
+    act(() => {
+      socket.emit('game_state', {
+        type: 'game_update',
+        data: {
+          gameId,
+          gameState: { ...game, board: serializeBoardState(game.board) },
+          validMoves,
+        },
+        timestamp: new Date().toISOString(),
+      });
+    });
+    const board = screen.getByTestId('board-view');
+    const target = board.querySelector('button[data-x="1"][data-y="0"][data-z="-1"]');
+    if (!target) throw new Error('Missing right stack');
+    if (check !== 'press') {
+      expect(target).toHaveClass('decision-pulse-elimination');
+      expect(board.querySelectorAll('.decision-pulse-elimination')).toHaveLength(2);
+    }
+    expect(paid).not.toHaveBeenCalled();
+    fireEvent.click(target);
+    expect(paid.mock.calls).toEqual([[{ gameId, moveId: 'pay-1' }]]);
+    if (check !== 'cube') expect(validMoves[1]?.to).not.toHaveProperty('z');
+  }
+);
+
+it.each([
   ['hex8', 'pulse'],
   ['hex8', 'press'],
   ['hex8', 'cube'],
