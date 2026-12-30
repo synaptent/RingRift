@@ -87,7 +87,7 @@ type TaggedError = Error & { aiErrorType?: string };
 describe('AIServiceClient safety and resilience regressions', () => {
   let client: AIServiceClient;
   let mockGameState: GameState;
-  let mockStatusManager: { updateServiceStatus: jest.Mock };
+  let publishStatus: jest.Mock;
   let mockMetrics: {
     recordAIRequest: jest.Mock;
     recordAIRequestDuration: jest.Mock;
@@ -105,10 +105,10 @@ describe('AIServiceClient safety and resilience regressions', () => {
     AIServiceClient.resetMoveTrafficSnapshotForTest();
     capturedResponseErrorHandler = undefined;
 
-    mockStatusManager = {
-      updateServiceStatus: jest.fn(),
-    };
-    (getServiceStatusManager as jest.Mock).mockReturnValue(mockStatusManager);
+    publishStatus = jest.fn();
+    (getServiceStatusManager as jest.Mock).mockReturnValue({
+      beginHealthCheck: () => publishStatus,
+    });
 
     mockMetrics = {
       recordAIRequest: jest.fn(),
@@ -181,7 +181,7 @@ describe('AIServiceClient safety and resilience regressions', () => {
       ).rejects.toThrow(/Operation canceled/);
 
       expect(client.getCircuitBreakerStatus().failureCount).toBe(0);
-      expect(mockStatusManager.updateServiceStatus).not.toHaveBeenCalled();
+      expect(publishStatus).not.toHaveBeenCalled();
       expect(mockMetrics.recordAIRequest).not.toHaveBeenCalledWith('error');
       expect(AIServiceClient.getMoveTrafficSnapshotForTest().canceledRequests).toBe(1);
     });
@@ -206,7 +206,7 @@ describe('AIServiceClient safety and resilience regressions', () => {
       ).rejects.toThrow(/Operation canceled/);
 
       expect(client.getCircuitBreakerStatus().failureCount).toBe(0);
-      expect(mockStatusManager.updateServiceStatus).not.toHaveBeenCalled();
+      expect(publishStatus).not.toHaveBeenCalled();
       expect(AIServiceClient.getMoveTrafficSnapshotForTest().canceledRequests).toBe(1);
     });
 
@@ -270,7 +270,7 @@ describe('AIServiceClient safety and resilience regressions', () => {
         aiErrorType: 'overloaded',
       });
 
-      expect(mockStatusManager.updateServiceStatus).toHaveBeenCalledWith(
+      expect(publishStatus).toHaveBeenCalledWith(
         'aiService',
         'degraded',
         expect.any(String),
@@ -291,7 +291,7 @@ describe('AIServiceClient safety and resilience regressions', () => {
         aiErrorType: 'client_error',
       });
 
-      expect(mockStatusManager.updateServiceStatus).not.toHaveBeenCalled();
+      expect(publishStatus).not.toHaveBeenCalled();
       expect(client.getCircuitBreakerStatus().failureCount).toBe(0);
     });
   });
@@ -367,6 +367,137 @@ describe('AIServiceClient safety and resilience regressions', () => {
     });
   });
 
+  describe('ordering of AI service reports', () => {
+    const { ServiceStatusManager } = jest.requireActual<
+      typeof import('../../../src/server/services/ServiceStatusManager')
+    >('../../../src/server/services/ServiceStatusManager');
+    const createManager = () => {
+      const manager = new ServiceStatusManager();
+      (getServiceStatusManager as jest.Mock).mockReturnValue(manager);
+      return manager;
+    };
+
+    const pauseResponse = () => {
+      let release!: () => void;
+      const wait = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return { wait, release };
+    };
+
+    it.each([true, false])(
+      'keeps newer evidence when an old health check returns healthy=%s',
+      async (ok) => {
+        const manager = createManager();
+        if (ok) mockGet.mockResolvedValueOnce({ data: { status: 'healthy' } });
+        else mockGet.mockRejectedValueOnce(new Error('old timeout'));
+
+        const check = client.healthCheck();
+        manager.updateServiceStatus('aiService', ok ? 'unhealthy' : 'healthy', 'newer', 42);
+        const latest = manager.getServiceStatus('aiService');
+        const changes = jest.fn();
+        manager.on('statusChange', changes);
+
+        await expect(check).resolves.toBe(ok);
+        expect(manager.getServiceStatus('aiService')).toBe(latest);
+        expect(changes).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each([true, false])(
+      'preserves a newer health check when a delayed ladder request succeeds=%s',
+      async (ok) => {
+        const manager = createManager();
+        const { wait, release } = pauseResponse();
+        mockGet.mockImplementationOnce(async () => {
+          await wait;
+          if (!ok) throw new Error('old ladder failure');
+          return { data: { available: true } };
+        });
+        const ladder = client.getLadderHealth();
+        mockGet.mockResolvedValueOnce({ data: { status: ok ? 'degraded' : 'healthy' } });
+        await expect(client.healthCheck()).resolves.toBe(!ok);
+        const latest = manager.getServiceStatus('aiService');
+        expect(latest?.status).toBe(ok ? 'degraded' : 'healthy');
+
+        release();
+        if (ok) await expect(ladder).resolves.toEqual({ available: true });
+        else await expect(ladder).rejects.toThrow('old ladder failure');
+        expect(manager.getServiceStatus('aiService')).toBe(latest);
+      }
+    );
+
+    it.each(['reset', 'replace'])(
+      'keeps an outstanding move out of the new status after %s',
+      async (action) => {
+        const original = createManager();
+        const move = { move: { type: 'place_ring', player: 1, to: { x: 0, y: 0 } } };
+        mockPost.mockResolvedValueOnce({ data: move });
+        const pending = client.getAIMove(mockGameState, 1, 5);
+        if (action === 'reset') original.reset();
+        else original.destroy();
+        const current = action === 'reset' ? original : createManager();
+
+        await expect(pending).resolves.toBe(move);
+        expect(current.getServiceStatus('aiService')?.status).toBe('unknown');
+        expect(original.getServiceStatus('aiService')?.status).toBe('unknown');
+      }
+    );
+
+    it('returns an older move failure to its caller without undoing recovery', async () => {
+      const manager = createManager();
+      const { wait, release } = pauseResponse();
+      mockPost.mockImplementationOnce(async () => {
+        await wait;
+        throw new Error('old connection failure');
+      });
+      const pending = client.getAIMove(mockGameState, 1, 5);
+      mockGet.mockResolvedValueOnce({ data: { status: 'healthy' } });
+      await expect(client.healthCheck()).resolves.toBe(true);
+      const recovered = manager.getServiceStatus('aiService');
+      expect(recovered?.status).toBe('healthy');
+      release();
+      await expect(pending).rejects.toThrow('old connection failure');
+      expect(manager.getServiceStatus('aiService')).toBe(recovered);
+    });
+
+    it('lets an older result through when a newer request has no service evidence', async () => {
+      const manager = createManager();
+      const { wait, release } = pauseResponse();
+      mockGet.mockImplementationOnce(async () => {
+        await wait;
+        return { data: { status: 'healthy' } };
+      });
+      const check = client.healthCheck();
+      mockPost.mockRejectedValueOnce(
+        Object.assign(new Error('bad request'), {
+          aiErrorType: 'client_error',
+          response: { status: 400 },
+        })
+      );
+      await expect(client.getAIMove(mockGameState, 1, 5)).rejects.toThrow('bad request');
+      expect(manager.getServiceStatus('aiService')?.status).toBe('unknown');
+      release();
+      await expect(check).resolves.toBe(true);
+      expect(manager.getServiceStatus('aiService')?.status).toBe('healthy');
+    });
+
+    it('keeps successful responses when the status manager is unavailable or throws', async () => {
+      (getServiceStatusManager as jest.Mock).mockImplementationOnce(() => {
+        throw new Error('manager unavailable');
+      });
+      mockGet.mockResolvedValueOnce({ data: { status: 'healthy' } });
+      await expect(client.healthCheck()).resolves.toBe(true);
+
+      publishStatus.mockImplementationOnce(() => {
+        throw new Error('listener failed');
+      });
+      mockGet.mockResolvedValueOnce({ data: { available: true } });
+      await expect(client.getLadderHealth()).resolves.toEqual({ available: true });
+      expect(publishStatus).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('5. Null-safe healthCheck and finite ladder health params', () => {
     it('handles null/empty healthCheck response body as degraded without throwing TypeError', async () => {
       mockGet.mockResolvedValueOnce({ data: null });
@@ -374,7 +505,7 @@ describe('AIServiceClient safety and resilience regressions', () => {
       const healthy = await client.healthCheck();
 
       expect(healthy).toBe(false);
-      expect(mockStatusManager.updateServiceStatus).toHaveBeenCalledWith(
+      expect(publishStatus).toHaveBeenCalledWith(
         'aiService',
         'degraded',
         'Health check returned non-healthy status',

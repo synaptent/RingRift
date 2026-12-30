@@ -28,7 +28,7 @@ import {
   aiCircuitBreakerStateGauge,
   aiCircuitBreakerTransitionsCounter,
 } from '../utils/rulesParityMetrics';
-import { getServiceStatusManager } from './ServiceStatusManager';
+import { beginServiceStatusReport } from './serviceStatusReport';
 import type { PositionEvaluationByPlayer } from '../../shared/types/websocket';
 import { toPythonWireGameState } from './pythonWire';
 
@@ -38,10 +38,7 @@ import { toPythonWireGameState } from './pythonWire';
  * dependency failures into predictable 5xx responses and fallback paths.
  */
 export type AIServiceErrorCode =
-  | 'AI_SERVICE_TIMEOUT'
-  | 'AI_SERVICE_UNAVAILABLE'
-  | 'AI_SERVICE_ERROR'
-  | 'AI_SERVICE_OVERLOADED';
+  'AI_SERVICE_TIMEOUT' | 'AI_SERVICE_UNAVAILABLE' | 'AI_SERVICE_ERROR' | 'AI_SERVICE_OVERLOADED';
 
 /** A connection that the service had closed fails at once, a search that dies does not. */
 const CLOSED_CONNECTION_MS = 1_000;
@@ -749,6 +746,7 @@ export class AIServiceClient {
     try {
       return await this.circuitBreaker.execute(
         async () => {
+          const publish = beginServiceStatusReport();
           try {
             // Derive seed from gameState if not explicitly provided
             const effectiveSeed = seed ?? gameState.rngSeed;
@@ -788,7 +786,7 @@ export class AIServiceClient {
             metrics.recordAIRequestLatencyMs(duration, 'success');
 
             // Update ServiceStatusManager on success
-            this.updateServiceStatus('healthy', undefined, Math.round(duration));
+            publish('aiService', 'healthy', undefined, Math.round(duration));
 
             logger.info('AI move received', {
               aiType: response.data.ai_type,
@@ -884,7 +882,8 @@ export class AIServiceClient {
             // Update ServiceStatusManager on dependency failure (4xx client errors
             // indicate invalid caller input, not an unhealthy AI service).
             if (aiErrorType !== 'client_error') {
-              this.updateServiceStatus(
+              publish(
+                'aiService',
                 aiErrorType === 'timeout' || aiErrorType === 'overloaded'
                   ? 'degraded'
                   : 'unhealthy',
@@ -1588,37 +1587,19 @@ export class AIServiceClient {
   }
 
   /**
-   * Update the ServiceStatusManager with current AI service status.
-   * This is called after each AI service interaction.
-   */
-  private updateServiceStatus(
-    status: 'healthy' | 'degraded' | 'unhealthy',
-    error?: string,
-    latencyMs?: number
-  ): void {
-    try {
-      const statusManager = getServiceStatusManager();
-      statusManager.updateServiceStatus('aiService', status, error, latencyMs);
-    } catch (e) {
-      // Don't fail AI operations if status manager update fails
-      logger.debug('Failed to update service status manager', {
-        error: e instanceof Error ? e.message : String(e),
-      });
-    }
-  }
-
-  /**
    * Check if AI service is healthy.
    */
   async healthCheck(): Promise<boolean> {
     const startTime = performance.now();
+    const publish = beginServiceStatusReport();
     try {
       const response = await this.client.get('/health');
       const latencyMs = Math.round(performance.now() - startTime);
       const isHealthy = response.data?.status === 'healthy';
 
       // Update status manager based on health check result
-      this.updateServiceStatus(
+      publish(
+        'aiService',
         isHealthy ? 'healthy' : 'degraded',
         isHealthy ? undefined : 'Health check returned non-healthy status',
         latencyMs
@@ -1630,7 +1611,8 @@ export class AIServiceClient {
       logger.error('AI Service health check failed', { error });
 
       // Update status manager on health check failure
-      this.updateServiceStatus(
+      publish(
+        'aiService',
         'unhealthy',
         error instanceof Error ? error.message : 'Health check failed',
         latencyMs
@@ -1647,6 +1629,7 @@ export class AIServiceClient {
    */
   async getLadderHealth(query: LadderHealthQuery = {}): Promise<Record<string, unknown>> {
     const startTime = performance.now();
+    const publish = beginServiceStatusReport();
     try {
       return await this.circuitBreaker.execute(async () => {
         const params: Record<string, string | number> = {};
@@ -1665,14 +1648,14 @@ export class AIServiceClient {
         });
 
         const latencyMs = Math.round(performance.now() - startTime);
-        this.updateServiceStatus('healthy', undefined, latencyMs);
+        publish('aiService', 'healthy', undefined, latencyMs);
         return response.data;
       });
     } catch (error) {
       const latencyMs = Math.round(performance.now() - startTime);
       const message = error instanceof Error ? error.message : 'Ladder health check failed';
 
-      this.updateServiceStatus('unhealthy', message, latencyMs);
+      publish('aiService', 'unhealthy', message, latencyMs);
 
       throw new Error(`AI Service ladder health check failed: ${message}`);
     }
