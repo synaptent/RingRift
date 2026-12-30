@@ -387,18 +387,12 @@ def build_buffer_from_database(
                     "SELECT move_number, player, move_json FROM game_moves WHERE game_id = ? ORDER BY move_number",
                     (game_id,),
                 ).fetchall()
-                move_entries: list[tuple[int, int, int]] = []
-                for idx, mrow in enumerate(move_rows):
-                    player = int(mrow["player"]) if mrow["player"] is not None else ((idx % row_num_players) + 1)
-                    action_idx = 0
-                    if mrow["move_json"]:
-                        try:
-                            parsed = json.loads(mrow["move_json"])
-                            if isinstance(parsed, dict):
-                                action_idx = int(parsed.get("action_idx", 0) or 0)
-                        except (json.JSONDecodeError, TypeError, ValueError):
-                            pass
-                    move_entries.append((int(mrow["move_number"]), player, action_idx))
+                try:
+                    move_entries = _stored_actions(move_rows, row_board_type, row_num_players)
+                except (TypeError, ValueError):
+                    # Never add a partial game if a stored record is corrupt.
+                    logger.warning("Skipping replay with unreadable moves")
+                    continue
             else:
                 try:
                     move_history = json.loads(row["move_history"] or "[]")
@@ -448,6 +442,52 @@ def build_buffer_from_database(
         conn.close()
     logger.info(f"Built buffer with {len(buffer)} experiences from {max_games} games")
     return buffer
+
+
+def _stored_actions(rows: list[sqlite3.Row], board_name: str, players: int) -> list[tuple[int, int, int]]:
+    """Use recorded policy labels or the board encoder, never a default placement."""
+    from app.ai.canonical_move_encoding import encode_move_for_board
+    from app.ai.neural_net.constants import INVALID_MOVE_INDEX, get_policy_size_for_board, get_spatial_size_for_board
+    from app.db.replay_serialization import _unwrap_move_record
+    from app.models import BoardState, BoardType, Move
+    from app.rules.move_validation import validate_move_positions_strict
+
+    board_type = BoardType(board_name)
+    board = BoardState(type=board_type, size=get_spatial_size_for_board(board_type))
+    policy_size = get_policy_size_for_board(board_type)
+    entries = []
+    for row in rows:
+        raw = _unwrap_move_record(json.loads(row["move_json"]))
+        if not isinstance(raw, dict):
+            raise ValueError("Invalid saved move")
+        player = row["player"] if row["player"] is not None else raw.get("player")
+        if type(player) is not int or not 1 <= player <= players:
+            raise ValueError("Invalid player")
+        if "player" in raw and (type(raw["player"]) is not int or raw["player"] != player):
+            raise ValueError("Contradictory player")
+
+        if "action_idx" in raw:
+            # Earlier exports stored just the policy index, including valid zero.
+            action = raw["action_idx"]
+            if isinstance(action, str) and action.isdecimal():
+                action = int(action)
+            if type(action) is not int or not 0 <= action < policy_size:
+                raise ValueError("Invalid policy index")
+        else:
+            # GameReplayDB stores a serialized Move, not a policy index.
+            move = Move.model_validate(raw)
+            validate_move_positions_strict(move)
+            # A standard policy cannot distinguish the two paths over joined
+            # edges or which ring the player chose to leave behind.
+            if raw.get("direction") is not None or move.leaves is not None:
+                continue
+            action = encode_move_for_board(move, board)
+            if action == INVALID_MOVE_INDEX:
+                continue
+            if not 0 <= action < policy_size:
+                raise ValueError("Encoded action outside board policy")
+        entries.append((int(row["move_number"]), player, action))
+    return entries
 
 
 def demonstrate_prioritized_sampling(buffer: PrioritizedReplayBuffer, batch_size: int = 32):
