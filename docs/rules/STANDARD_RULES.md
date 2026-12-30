@@ -249,8 +249,9 @@ These points targets go with the rules. No simple formula gives them, so each bo
 (1) With three and four players only. Two players keep 24 rings and 60 points. (2) The targets from before these rules,
 until better ones are found.
 
-How games end with these numbers, with and without the claim rule: territory / points / other in percent, from several
-kinds of strong computer player (six on the smaller boards), together with the land target and the rule for a lost single ring:
+How games end with these numbers, with and without the claim rule: territory / points / other in percent, from six kinds
+of strong computer player, together with the land target and the rule for a lost single ring. All six come from one search
+program, and none of them is a learning bot:
 
 | Board, players | Points | With the claim rule | Without it   | Pairs of games |
 | -------------- | -----: | ------------------- | ------------ | -------------- |
@@ -267,9 +268,9 @@ The claim rule moves endings from territory to points. It changes the other endi
 Without it most games on `square19` end by territory.
 
 On `square19` with four players and the claim rule, all games together gave 33 / 62 / 5 to 96 points (328 games) and
-49 / 42 / 9 to 108 (264 games), strong players counted 1.5 times. The project owner chose 108. Those 264
-games counted a lost single ring slightly differently; the first 59 with the final wording gave 38 / 56 / 6. There are fewer pairs than on
-the small boards, and the strong players there all come from one search program.
+49 / 42 / 9 to 108 (264 games), strong players counted 1.5 times. The project owner chose 108. Those 264 games counted a
+lost single ring slightly differently; the first 59 with the final wording gave 38 / 56 / 6. There are fewer pairs than on
+the small boards. The six kinds played different numbers of games there, so the results are averaged by kind.
 
 **Not settled:** whether `hexagonal` gets the claim rule, with which rings and points. On `hex8` no tested target with 24 rings fits three or four players, so they have 18 rings; other endings
 then come close to the limit of 20%. The large hexagon has too few games. All these games come from one test program.
@@ -278,11 +279,11 @@ then come close to the limit of 20%. The large hexagon has too few games. All th
 
 The project owner agreed on 29 December 2026 to offer it as an option, with these numbers. The practice board has it (`square10`), marked as still being tested. It is no default anywhere.
 
-| Players | Rings | Spaces | Points | Endings      | State                                                                                                           |
-| ------- | ----: | -----: | -----: | ------------ | --------------------------------------------------------------------------------------------------------------- |
-| 2       |    36 |     51 |     60 | 46 / 50 / 4  | 290 games, several kinds of player. To 72: 64 / 27 / 9, to 84: 60 / 12 / 28                                     |
-| 3       |    36 |     41 |     48 | 44 / 40 / 16 | 468 games, six kinds of strong player. To 42: 38 / 57 / 5 in 264 games, several kinds of player, with 40 spaces |
-| 4       |    36 |     34 |     42 | 47 / 38 / 15 | 468 games, six kinds of strong player. To 36: 39 / 56 / 5 in 264 games, several kinds of player                 |
+| Players | Rings | Spaces | Points | Endings      | State                                                                                                                    |
+| ------- | ----: | -----: | -----: | ------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| 2       |    36 |     51 |     60 | 46 / 50 / 4  | 290 games, several kinds of player. To 72: 64 / 27 / 9, to 84: 60 / 12 / 28                                              |
+| 3       |    36 |     41 |     48 | 44 / 40 / 16 | 468 games, the same six kinds of strong player. To 42: 38 / 57 / 5 in 264 games, several kinds of player, with 40 spaces |
+| 4       |    36 |     34 |     42 | 47 / 38 / 15 | 468 games, the same six kinds of strong player. To 36: 39 / 56 / 5 in 264 games, several kinds of player                 |
 
 100 spaces, moves in 8 directions, territory joined in 4. A line needs 4 markers with any number of players. A claim must
 leave you a stack. The test games were played with both the land target and the claim rule [above](#three-and-four-players), and
