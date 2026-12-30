@@ -282,6 +282,50 @@ describe('sandbox choice lifetime across game boundaries', () => {
     mockSignedIn = false;
   });
 
+  it('does not let a finger held across a move place the next player’s ring', async () => {
+    jest.useFakeTimers();
+    const game = setup(2, true);
+    const state = () => game.engine().getGameState();
+    const space = (x: number, y = 0) => {
+      const button = screen
+        .getByTestId('board-view')
+        .querySelector(`button[data-x="${x}"][data-y="${y}"]`);
+      if (!button) throw new Error('Missing board space');
+      return button;
+    };
+    const play = (x: number, y = 0) =>
+      act(async () => {
+        fireEvent.click(space(x, y));
+      });
+    const wait = (ms: number) => act(() => jest.advanceTimersByTimeAsync(ms));
+    await play(0);
+    await play(1);
+    await wait(2400);
+    await play(0, 2);
+    await play(1, 2);
+    await wait(2400);
+    // A finger rests on the destination while another input completes the move.
+    await play(1);
+    const hold = () => fireEvent.touchStart(space(2), { touches: [{ clientX: 20, clientY: 20 }] });
+    hold();
+    await play(2);
+    expect(state()).toMatchObject({ currentPlayer: 2, currentPhase: 'ring_placement' });
+    const count = state().moveHistory.length;
+    await wait(750);
+    fireEvent.touchEnd(space(2));
+    expect(state().moveHistory).toHaveLength(count);
+    await wait(1800);
+    hold();
+    await wait(750);
+    fireEvent.touchEnd(space(2));
+    expect(state().moveHistory).toHaveLength(count + 1);
+    expect(state().moveHistory.at(-1)).toMatchObject({
+      type: 'place_ring',
+      player: 2,
+      placementCount: 1,
+    });
+  });
+
   it('says which practice positions use the classic rules', async () => {
     const game = setup(2, true, 'Close the square along the top edge.');
     await game.restore(false);
@@ -1501,7 +1545,12 @@ describe('sandbox choice lifetime across game boundaries', () => {
     state.rulesOptions = { ...state.rulesOptions, leaveRing: 'either' };
     jest.useFakeTimers();
     await game.restore(false, state);
-    expect(game.engine().getValidMoves(1).map((m) => m.leaves)).toEqual([undefined, 'top']);
+    expect(
+      game
+        .engine()
+        .getValidMoves(1)
+        .map((m) => m.leaves)
+    ).toEqual([undefined, 'top']);
     await waitForLanding();
     expect(game.engine().getGameState().moveHistory).toHaveLength(0);
   });
@@ -1582,7 +1631,12 @@ describe('sandbox choice lifetime across game boundaries', () => {
     state.rulesOptions = { ...state.rulesOptions, leaveRing: 'either' };
     jest.useFakeTimers();
     await game.restore(false, state);
-    expect(game.engine().getValidMoves(1).map((m) => m.leaves)).toEqual([undefined, 'top']);
+    expect(
+      game
+        .engine()
+        .getValidMoves(1)
+        .map((m) => m.leaves)
+    ).toEqual([undefined, 'top']);
     await waitForLanding();
     expect(game.engine().getGameState().moveHistory).toHaveLength(0);
   });
@@ -1634,11 +1688,12 @@ describe('sandbox choice lifetime across game boundaries', () => {
       await game.restore(false, oneLanding(game));
       expect(game.engine().getValidMoves(1)).toMatchObject([{ type: 'move_stack' }]);
       await waitForLanding();
-      expect(game.engine().getGameState().moveHistory.map((m) => m.type)).toEqual([
-        'move_stack',
-        'no_line_action',
-        'no_territory_action',
-      ]);
+      expect(
+        game
+          .engine()
+          .getGameState()
+          .moveHistory.map((m) => m.type)
+      ).toEqual(['move_stack', 'no_line_action', 'no_territory_action']);
       const automatic = record();
       fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
       await waitForLanding();
