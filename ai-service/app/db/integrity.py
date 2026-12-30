@@ -23,16 +23,15 @@ Usage:
 """
 from __future__ import annotations
 
-
 import contextlib
 import os
 import sqlite3
 import subprocess
-from collections.abc import Iterator
+import tempfile
+from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-
 
 # Default timeout for integrity checks (30 seconds)
 # Can be overridden via environment variable
@@ -238,8 +237,12 @@ def _next_archive(db_path: Path) -> Path:
         attempt += 1
 
 
+def _has_wal_files(path: Path) -> bool:
+    return any(Path(f"{path}{suffix}").exists() for suffix in ("-wal", "-shm"))
+
+
 @contextlib.contextmanager
-def _writers_blocked(db_path: Path) -> Iterator[None]:
+def _writers_blocked(db_path: Path) -> Iterator[Callable[[], None]]:
     """Keep other processes from writing to a database while it is replaced.
 
     Raises sqlite3.OperationalError if the database is in use or cannot be opened,
@@ -258,37 +261,115 @@ def _writers_blocked(db_path: Path) -> Iterator[None]:
             pass  # Too damaged to lock
         if not os.path.samestat(before, db_path.stat()):
             raise OSError("another process replaced it")
-        yield
+
+        def prepare_archive() -> None:
+            # The dump needs its own reader. Before detaching the WAL index,
+            # exclude even idle connections that might still be using it.
+            if conn.in_transaction and _has_wal_files(db_path):
+                version = conn.execute("PRAGMA data_version").fetchone()
+                conn.rollback()
+                conn.execute("PRAGMA busy_timeout=0")
+                if conn.execute("PRAGMA locking_mode=EXCLUSIVE").fetchone() != ("exclusive",):
+                    raise sqlite3.OperationalError("could not exclude WAL readers")
+                conn.execute("BEGIN EXCLUSIVE")
+                if conn.execute("PRAGMA data_version").fetchone() != version:
+                    raise sqlite3.OperationalError("database changed during lock upgrade")
+            if not os.path.samestat(before, db_path.stat()):
+                raise OSError("another process replaced the database")
+
+        yield prepare_archive
     finally:
         conn.close()
 
 
-def _archive_with_sidecars(db_path: Path, backup_path: Path) -> None:
-    """Move a database and its sidecars, without ever leaving a file nameless.
+def _archive_with_sidecars(db_path: Path, backup_path: Path) -> Path:
+    """Move originals without ever giving two WAL indexes the same database.
 
-    Every file gets its new name before any loses its old one, and the main file comes
-    last, so an archived database is always complete. Were it moved first, another
-    process could open the old name, find a -wal that does not belong to its new
-    database, and delete it. An error leaves the originals in place.
+    A replacement can inherit the old WAL index if the main file disappears
+    first. Removing the index while two names refer to the same main file can
+    instead create two independent indexes and lose commits. Under exclusive
+    access, detach the index and atomically move the main file into a fresh
+    directory. Only then publish the archive under its usual flat name.
     """
     if _has_database_files(backup_path):
         raise FileExistsError(backup_path)
+    if not _has_wal_files(db_path):
+        _move_files(db_path, backup_path)
+        return backup_path
+
+    # Never rename over a public path. An interruption after the rename
+    # leaves the complete archive in corrupted/moving-*/.
+    folder = Path(tempfile.mkdtemp(prefix="moving-", dir=backup_path.parent))
+    staged = folder / backup_path.name
+    try:
+        try:
+            _move_files(db_path, staged, private=True)
+        except OSError as exc:
+            if staged.exists():
+                raise OSError(f"Archive kept at {staged}, cleanup failed: {exc}") from exc
+            raise
+        try:
+            _move_files(staged, backup_path)
+        except OSError as exc:
+            if staged.exists():
+                print(f"[DBIntegrity] Archive kept at {staged}: {exc}")
+                return staged
+            raise
+        return backup_path
+    finally:
+        with contextlib.suppress(OSError):
+            folder.rmdir()  # Never remove a file left by an interrupted move.
+
+
+def _move_files(source: Path, target: Path, *, private: bool = False) -> None:
+    """Link the data-bearing sidecars before making the main file visible."""
+    if _has_database_files(target):
+        raise FileExistsError(target)
     linked: list[tuple[Path, Path]] = []
     try:
-        for suffix in (*_SIDECARS, ""):
-            live, backup = Path(f"{db_path}{suffix}"), Path(f"{backup_path}{suffix}")
-            if not suffix or live.exists():
+        for suffix in _SIDECARS:
+            live, backup = Path(f"{source}{suffix}"), Path(f"{target}{suffix}")
+            if live.exists():
                 os.link(live, backup)
                 linked.append((live, backup))
+        if private:
+            Path(f"{source}-shm").unlink(missing_ok=True)
+            source.rename(target)
+        else:
+            os.link(source, target)
+            linked.append((source, target))
     except OSError:
         for live, backup in linked:
             if live.exists() and live.samefile(backup):
                 backup.unlink()
         raise
-    for live, backup in reversed(linked):
-        # Another process may have started a new file under the old name.
-        if live.exists() and live.samefile(backup):
-            live.unlink()
+    if private:
+        # A writer that wins the old name owns its sidecars, too. A check
+        # followed by unlink alone could delete its new WAL between calls.
+        _detach_sidecars(source, linked)
+    else:
+        for live, backup in reversed(linked):
+            if live.exists() and live.samefile(backup):
+                live.unlink()
+
+
+def _detach_sidecars(source: Path, linked: list[tuple[Path, Path]]) -> None:
+    """Reserve the name with something SQLite cannot open, even without a lock.
+
+    A connection opened on an empty placeholder can delete the new WAL on
+    its first read long after cleanup. A crash here can leave an empty
+    directory at the live name, with the original safe in corrupted/moving-*/.
+    """
+    try:
+        source.mkdir(mode=0o700)
+    except FileExistsError:
+        return
+    try:
+        for live, backup in linked:
+            if live.exists() and live.samefile(backup):
+                live.unlink()
+    finally:
+        source.rmdir()
 
 
 def _remove_with_sidecars(db_path: Path) -> None:
@@ -335,7 +416,9 @@ def recover_corrupted_database(
     4. Archives the corrupted original to a 'corrupted' subdirectory
     5. Puts the new database at db_path, unless another process started one there
 
-    The original is never deleted, only moved to the archive.
+    The original is never deleted, only moved to the archive. An interrupted
+    WAL move can leave it under corrupted/moving-*/ and an empty directory
+    at the database path. Check the archive before removing that directory.
 
     Args:
         db_path: Path to the corrupted database
@@ -348,7 +431,7 @@ def recover_corrupted_database(
 
     try:
         corrupted_dir.mkdir(parents=True, exist_ok=True)
-        with _writers_blocked(db_path):
+        with _writers_blocked(db_path) as prepare_archive:
             backup_path = _next_archive(db_path)
             rebuilt_path = Path(f"{backup_path}.rebuilt")
             dump = subprocess.run(
@@ -356,6 +439,7 @@ def recover_corrupted_database(
                 capture_output=True,
                 timeout=300
             )
+            prepare_archive()
             # After a read error the dump ends in ROLLBACK, which imports as an empty database
             if (
                 dump.returncode != 0
@@ -368,7 +452,7 @@ def recover_corrupted_database(
 
             # Keep the source read/write bits, subject to this process's umask.
             rebuilt = _import_dump(dump.stdout, rebuilt_path, mode=db_path.stat().st_mode & 0o666)
-            _archive_with_sidecars(db_path, backup_path)
+            backup_path = _archive_with_sidecars(db_path, backup_path)
 
         if not rebuilt:
             print(f"{log_prefix} Recovery failed for {db_path.name}, kept backup at {backup_path}")
@@ -470,9 +554,10 @@ def check_and_repair_databases(
                 corrupted_dir = db_path.parent / "corrupted"
                 try:
                     corrupted_dir.mkdir(parents=True, exist_ok=True)
-                    with _writers_blocked(db_path):
+                    with _writers_blocked(db_path) as prepare_archive:
                         backup_path = _next_archive(db_path)
-                        _archive_with_sidecars(db_path, backup_path)
+                        prepare_archive()
+                        backup_path = _archive_with_sidecars(db_path, backup_path)
                     results["failed"] += 1  # Counts as failed since no recovery attempted
                     print(f"{log_prefix} Moved corrupted DB to {backup_path}")
                 except (OSError, sqlite3.OperationalError) as e:
@@ -534,5 +619,5 @@ def get_database_stats(db_path: Path) -> dict[str, Any] | None:
         finally:
             conn.close()
 
-    except (sqlite3.Error, OSError) as e:
+    except (sqlite3.Error, OSError):
         return None
