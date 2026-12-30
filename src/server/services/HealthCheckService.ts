@@ -22,6 +22,7 @@ import {
   ServiceName,
   HealthCheckResult,
 } from './ServiceStatusManager';
+import { beginServiceStatusReport } from './serviceStatusReport';
 
 export type HealthStatus = 'healthy' | 'degraded' | 'unhealthy';
 
@@ -134,34 +135,6 @@ function mapHealthToServiceStatus(status: HealthStatus): ServiceHealthStatus {
       return 'unhealthy';
     default:
       return 'unknown';
-  }
-}
-
-// Capture the manager and the observation order before any dependency can stall.
-function beginReadinessReport() {
-  try {
-    return getServiceStatusManager().beginHealthCheck();
-  } catch (error) {
-    logger.debug('Failed to begin service status report', {
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return undefined;
-  }
-}
-
-function updateServiceStatus(
-  serviceName: ServiceName,
-  result: DependencyCheckResult,
-  publish: ReturnType<typeof beginReadinessReport>
-): void {
-  try {
-    publish?.(serviceName, mapHealthToServiceStatus(result.status), result.error, result.latency);
-  } catch (error) {
-    // Don't fail health checks if status manager update fails
-    logger.debug('Failed to update service status manager', {
-      service: serviceName,
-      error: error instanceof Error ? error.message : String(error),
-    });
   }
 }
 
@@ -300,7 +273,7 @@ export function getLivenessStatus(): HealthCheckResponse {
 export async function getReadinessStatus(
   options: { timeoutMs?: number; includeAIService?: boolean } = {}
 ): Promise<HealthCheckResponse> {
-  const publish = beginReadinessReport();
+  const publish = beginServiceStatusReport();
   const timeoutMs = normalizeTimeoutMs(options.timeoutMs);
   const includeAIService = options.includeAIService ?? true;
 
@@ -318,7 +291,7 @@ export async function getReadinessStatus(
   const checks: NonNullable<HealthCheckResponse['checks']> = {};
   for (const [name, result] of results) {
     checks[name] = result;
-    updateServiceStatus(name, result, publish);
+    publish(name, mapHealthToServiceStatus(result.status), result.error, result.latency);
   }
 
   const status = computeOverallStatus(checks);

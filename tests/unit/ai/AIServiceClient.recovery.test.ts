@@ -63,9 +63,7 @@ jest.mock('../../../src/server/utils/logger', () => ({
 }));
 
 jest.mock('../../../src/server/services/ServiceStatusManager', () => ({
-  getServiceStatusManager: jest.fn(() => ({
-    updateServiceStatus: jest.fn(),
-  })),
+  getServiceStatusManager: jest.fn(),
 }));
 
 jest.mock('../../../src/server/services/MetricsService', () => ({
@@ -106,7 +104,7 @@ jest.mock('../../../src/server/utils/rulesParityMetrics', () => ({
 describe('AIServiceClient - Recovery Scenarios', () => {
   let client: AIServiceClient;
   let mockGameState: GameState;
-  let mockStatusManager: any;
+  let publishStatus: jest.Mock;
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -116,10 +114,10 @@ describe('AIServiceClient - Recovery Scenarios', () => {
     (AIServiceClient as any).inFlightRequests = 0;
     (AIServiceClient as any).maxConcurrent = 16;
 
-    mockStatusManager = {
-      updateServiceStatus: jest.fn(),
-    };
-    (getServiceStatusManager as jest.Mock).mockReturnValue(mockStatusManager);
+    publishStatus = jest.fn();
+    (getServiceStatusManager as jest.Mock).mockReturnValue({
+      beginHealthCheck: () => publishStatus,
+    });
 
     client = new AIServiceClient('http://ai.test');
 
@@ -181,21 +179,21 @@ describe('AIServiceClient - Recovery Scenarios', () => {
 
       const isHealthy1 = await client.healthCheck();
       expect(isHealthy1).toBe(false);
-      expect(mockStatusManager.updateServiceStatus).toHaveBeenCalledWith(
+      expect(publishStatus).toHaveBeenCalledWith(
         'aiService',
         'unhealthy',
         expect.any(String),
         expect.any(Number)
       );
 
-      mockStatusManager.updateServiceStatus.mockClear();
+      publishStatus.mockClear();
 
       // Then health check succeeds (recovery)
       mockGet.mockResolvedValueOnce({ data: { status: 'healthy' } });
 
       const isHealthy2 = await client.healthCheck();
       expect(isHealthy2).toBe(true);
-      expect(mockStatusManager.updateServiceStatus).toHaveBeenCalledWith(
+      expect(publishStatus).toHaveBeenCalledWith(
         'aiService',
         'healthy',
         undefined,
@@ -210,14 +208,14 @@ describe('AIServiceClient - Recovery Scenarios', () => {
       await expect(client.getAIMove(mockGameState, 1, 5)).rejects.toThrow();
 
       // Verify unhealthy status was recorded
-      expect(mockStatusManager.updateServiceStatus).toHaveBeenCalledWith(
+      expect(publishStatus).toHaveBeenCalledWith(
         'aiService',
         'unhealthy',
         expect.any(String),
         expect.any(Number)
       );
 
-      mockStatusManager.updateServiceStatus.mockClear();
+      publishStatus.mockClear();
 
       // Second request succeeds (recovery)
       mockPost.mockResolvedValueOnce({
@@ -234,7 +232,7 @@ describe('AIServiceClient - Recovery Scenarios', () => {
       expect(response.move).toBeDefined();
 
       // Verify healthy status was recorded (recovery)
-      expect(mockStatusManager.updateServiceStatus).toHaveBeenCalledWith(
+      expect(publishStatus).toHaveBeenCalledWith(
         'aiService',
         'healthy',
         undefined,
@@ -445,14 +443,14 @@ describe('AIServiceClient - Recovery Scenarios', () => {
       mockGet.mockRejectedValueOnce(new Error('Down'));
       await client.healthCheck();
 
-      mockStatusManager.updateServiceStatus.mockClear();
+      publishStatus.mockClear();
 
       // Recovered
       mockGet.mockResolvedValueOnce({ data: { status: 'healthy' } });
       const isHealthy = await client.healthCheck();
 
       expect(isHealthy).toBe(true);
-      expect(mockStatusManager.updateServiceStatus).toHaveBeenCalledWith(
+      expect(publishStatus).toHaveBeenCalledWith(
         'aiService',
         'healthy',
         undefined,
@@ -466,7 +464,7 @@ describe('AIServiceClient - Recovery Scenarios', () => {
         // Fail
         mockGet.mockRejectedValueOnce(new Error('Down'));
         await client.healthCheck();
-        expect(mockStatusManager.updateServiceStatus).toHaveBeenCalledWith(
+        expect(publishStatus).toHaveBeenCalledWith(
           'aiService',
           'unhealthy',
           expect.any(String),
@@ -476,7 +474,7 @@ describe('AIServiceClient - Recovery Scenarios', () => {
         // Recover
         mockGet.mockResolvedValueOnce({ data: { status: 'healthy' } });
         await client.healthCheck();
-        expect(mockStatusManager.updateServiceStatus).toHaveBeenCalledWith(
+        expect(publishStatus).toHaveBeenCalledWith(
           'aiService',
           'healthy',
           undefined,

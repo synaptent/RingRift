@@ -65,9 +65,7 @@ jest.mock('../../../src/server/utils/logger', () => ({
 }));
 
 jest.mock('../../../src/server/services/ServiceStatusManager', () => ({
-  getServiceStatusManager: jest.fn(() => ({
-    updateServiceStatus: jest.fn(),
-  })),
+  getServiceStatusManager: jest.fn(),
 }));
 
 jest.mock('../../../src/server/services/MetricsService', () => ({
@@ -85,7 +83,7 @@ jest.mock('../../../src/server/services/MetricsService', () => ({
 describe('AIServiceClient - Outage Scenarios', () => {
   let client: AIServiceClient;
   let mockGameState: GameState;
-  let mockStatusManager: any;
+  let publishStatus: jest.Mock;
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -93,10 +91,10 @@ describe('AIServiceClient - Outage Scenarios', () => {
     (AIServiceClient as any).inFlightRequests = 0;
     (AIServiceClient as any).maxConcurrent = 16;
 
-    mockStatusManager = {
-      updateServiceStatus: jest.fn(),
-    };
-    (getServiceStatusManager as jest.Mock).mockReturnValue(mockStatusManager);
+    publishStatus = jest.fn();
+    (getServiceStatusManager as jest.Mock).mockReturnValue({
+      beginHealthCheck: () => publishStatus,
+    });
 
     client = new AIServiceClient('http://ai.test');
 
@@ -188,7 +186,7 @@ describe('AIServiceClient - Outage Scenarios', () => {
         // Expected to throw
       }
 
-      expect(mockStatusManager.updateServiceStatus).toHaveBeenCalledWith(
+      expect(publishStatus).toHaveBeenCalledWith(
         'aiService',
         'unhealthy',
         expect.any(String),
@@ -210,7 +208,7 @@ describe('AIServiceClient - Outage Scenarios', () => {
         // Expected to throw
       }
 
-      expect(mockStatusManager.updateServiceStatus).toHaveBeenCalledWith(
+      expect(publishStatus).toHaveBeenCalledWith(
         'aiService',
         'degraded',
         expect.any(String),
@@ -474,7 +472,7 @@ describe('AIServiceClient - Outage Scenarios', () => {
       const isHealthy = await client.healthCheck();
 
       expect(isHealthy).toBe(true);
-      expect(mockStatusManager.updateServiceStatus).toHaveBeenCalledWith(
+      expect(publishStatus).toHaveBeenCalledWith(
         'aiService',
         'healthy',
         undefined,
@@ -490,7 +488,7 @@ describe('AIServiceClient - Outage Scenarios', () => {
       const isHealthy = await client.healthCheck();
 
       expect(isHealthy).toBe(false);
-      expect(mockStatusManager.updateServiceStatus).toHaveBeenCalledWith(
+      expect(publishStatus).toHaveBeenCalledWith(
         'aiService',
         'degraded',
         expect.stringContaining('non-healthy'),
@@ -504,7 +502,7 @@ describe('AIServiceClient - Outage Scenarios', () => {
       const isHealthy = await client.healthCheck();
 
       expect(isHealthy).toBe(false);
-      expect(mockStatusManager.updateServiceStatus).toHaveBeenCalledWith(
+      expect(publishStatus).toHaveBeenCalledWith(
         'aiService',
         'unhealthy',
         expect.any(String),
@@ -574,7 +572,7 @@ describe('AIServiceClient - Outage Scenarios', () => {
 
       await client.getAIMove(mockGameState, 1, 5);
 
-      expect(mockStatusManager.updateServiceStatus).toHaveBeenCalledWith(
+      expect(publishStatus).toHaveBeenCalledWith(
         'aiService',
         'healthy',
         undefined,
@@ -592,7 +590,7 @@ describe('AIServiceClient - Outage Scenarios', () => {
         // Expected
       }
 
-      expect(mockStatusManager.updateServiceStatus).toHaveBeenCalledWith(
+      expect(publishStatus).toHaveBeenCalledWith(
         'aiService',
         'unhealthy',
         expect.any(String),
@@ -613,7 +611,7 @@ describe('AIServiceClient - Outage Scenarios', () => {
         // Expected
       }
 
-      expect(mockStatusManager.updateServiceStatus).toHaveBeenCalledWith(
+      expect(publishStatus).toHaveBeenCalledWith(
         'aiService',
         'degraded',
         expect.any(String),
