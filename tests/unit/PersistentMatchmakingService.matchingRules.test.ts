@@ -288,6 +288,87 @@ describe('PersistentMatchmakingService matching rules', () => {
     const b: Seat = { tc: { min: 300, max: 400 } };
     const c: Seat = { tc: { min: 100, max: 400 } };
 
+    // The timestamp is assigned before persistence. Let the second ticket's
+    // transaction complete first, without sleeps or real database calls.
+    async function outOfOrder(delay: number, onTick = false) {
+      const queue = setup();
+      if (onTick) await queue.join('c', { ...c, range: { min: 1250, max: 1400 } });
+      queue.tickets.create.mockImplementationOnce(async ({ data }) => {
+        jest.setSystemTime(Date.now() + delay);
+        await queue.join('b', b);
+        return { ...data, id: 'id-' + data.userId };
+      });
+      await queue.join('a', a);
+      return queue;
+    }
+
+    it.each([0, 1000])(
+      'uses admission order when writes finish in reverse (%i ms apart)',
+      async (delay) => {
+        const { service, join, games } = await outOfOrder(delay);
+        await join('c', c);
+        expect(games().map((game) => game.player2Id)).toEqual(['a']);
+        await service.shutdown();
+      }
+    );
+
+    it('reports the same order to both waiting sockets after a delayed write', async () => {
+      const { service, join, statuses } = await outOfOrder(1000);
+      await join('b', b);
+      expect([statuses('a').at(-1).queuePosition, statuses('b').at(-1).queuePosition]).toEqual([
+        1, 2,
+      ]);
+      await service.shutdown();
+    });
+
+    it('selects the oldest fitting opponent on the tick too', async () => {
+      const { service, games } = await outOfOrder(1000, true);
+      expect(games()).toHaveLength(0);
+      await jest.advanceTimersByTimeAsync(STEP_MS);
+      expect(games()).toEqual([expect.objectContaining({ player1Id: 'c', player2Id: 'a' })]);
+      await service.shutdown();
+    });
+
+    it('skips an expired ticket between sweeps and reports expiry once', async () => {
+      const { service, join, games, statuses } = setup();
+      const start = Date.now();
+      await join('a', a);
+      jest.setSystemTime(start + 119_999);
+      await join('b', b);
+      jest.setSystemTime(start + 120_001);
+      await join('c', c);
+      expect(games().map((game) => game.player2Id)).toEqual(['b']);
+      expect(statuses('c')[0].queuePosition).toBe(2);
+      await jest.advanceTimersByTimeAsync(STEP_MS);
+      expect(statuses('a').filter((status) => !status.inQueue)).toHaveLength(1);
+      expect(service.getQueueStats().queueSize).toBe(0);
+      await service.shutdown();
+    });
+
+    it('does not start a match from a ticket whose own write outlasted the search', async () => {
+      const { service, tickets, join, games, statuses } = setup();
+      tickets.create.mockImplementationOnce(async ({ data }) => {
+        jest.setSystemTime(Date.now() + 120_001);
+        await join('b', b);
+        return { ...data, id: 'id-' + data.userId };
+      });
+      await join('c', c);
+      expect(games()).toHaveLength(0);
+      expect(statuses('c').map((status) => status.inQueue)).toEqual([false]);
+      expect(service.getQueueStats().queueSize).toBe(1);
+      expect(statuses('b')[0].queuePosition).toBe(1);
+      await service.shutdown();
+    });
+
+    it('keeps the inclusive 120 second boundary', async () => {
+      const { service, join, games } = setup();
+      await join('a', a);
+      jest.setSystemTime(Date.now() + 120_000);
+      await join('c', c);
+      expect(games().map((game) => game.player2Id)).toEqual(['a']);
+      await service.shutdown();
+    });
+
     it('pairs the newcomer with the longest-waiting compatible ticket', async () => {
       const { service, join, games } = setup();
       await join('a', a);
@@ -429,6 +510,23 @@ describe('PersistentMatchmakingService matching rules', () => {
       await join('a');
       await jest.advanceTimersByTimeAsync(126000);
       expect(statuses('a').at(-1)).toEqual(expect.objectContaining({ inQueue: false }));
+      await service.shutdown();
+    });
+
+    it('does not end a replacement search on the same socket when expiry returns late', async () => {
+      const { service, join, statuses, db } = setup();
+      await join('a');
+      jest.setSystemTime(Date.now() + 120_001);
+      db.$transaction.mockImplementationOnce(async (write) => {
+        const result = await write(db);
+        // Expiry committed. A new ticket arrived before the response.
+        await join('a', { board: 'hex8' });
+        return result;
+      });
+      await jest.advanceTimersByTimeAsync(STEP_MS);
+      expect(statuses('a').at(-1).searchCriteria.boardType).toBe('hex8');
+      expect(statuses('a').map((status) => status.inQueue)).not.toContain(false);
+      expect(service.getQueueStats().queueSize).toBe(1);
       await service.shutdown();
     });
 
