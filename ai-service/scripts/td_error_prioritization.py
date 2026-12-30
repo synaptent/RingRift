@@ -7,9 +7,12 @@ sampled more frequently, leading to more efficient learning.
 
 Reference: Schaul et al. "Prioritized Experience Replay" (2015)
 
+Use trusted local exports and checkpoints only. Ragged policy columns use pickle.
+Write to a new path to preserve earlier datasets.
+
 Usage:
     python scripts/td_error_prioritization.py --data training.npz --output prioritized.npz
-    python scripts/td_error_prioritization.py --compute-priorities --model models/best.pth
+    python scripts/td_error_prioritization.py --data training.npz --compute-only --model models/best.pth
 """
 from __future__ import annotations
 
@@ -99,123 +102,191 @@ class PrioritizedReplayBuffer:
         return self.tree[0]
 
 
-def compute_td_errors(
-    model_path: str,
-    data_path: str,
-    batch_size: int = 256,
-) -> np.ndarray:
-    """Compute TD-errors for all samples in dataset.
+def _read_export(path: str | Path) -> tuple[dict[str, np.ndarray], bool]:
+    """Read a trusted training export once, including its ragged policy arrays."""
+    from app.training.data_quality import take_checksums
 
-    TD-error = |predicted_value - actual_outcome|
+    with np.load(path, allow_pickle=True) as archive:
+        if len(archive.files) != len(set(archive.files)):
+            raise ValueError("Repeated training column")
+        columns = dict(archive)
+    checked = take_checksums(columns, path)
+    values = columns["values"]
+    if values.ndim not in (1, 2) or not values.size or values.size != len(values):
+        raise ValueError("Expected one scalar value per sample")
+    for name in ("features", "globals", "values"):
+        column = columns[name]
+        if column.ndim == 0 or len(column) != len(values) or column.dtype.kind not in "iuf":
+            raise ValueError(f"Invalid {name} column")
+        if not np.isfinite(column).all():
+            raise ValueError(f"Non-finite {name}")
+    return columns, checked
 
-    Args:
-        model_path: Path to model checkpoint
-        data_path: Path to training data NPZ
 
-    Returns:
-        Array of TD-errors for each sample
-    """
+def _seat_errors(predicted: np.ndarray, data: dict[str, np.ndarray]) -> np.ndarray:
+    """Average each sample's absolute errors over active seats only."""
+    targets = data.get("values_mp")
+    counts = data.get("num_players")
+    n = len(predicted)
+    if targets is None or targets.ndim != 2 or len(targets) != n or targets.dtype.kind not in "iuf":
+        raise ValueError("A per-seat checkpoint requires values_mp for each sample")
+    if counts is None or counts.shape != (n,) or counts.dtype.kind not in "iu":
+        raise ValueError("A per-seat checkpoint requires num_players for each sample")
+    width = min(predicted.shape[1], targets.shape[1], 4)
+    if (counts < 2).any() or (counts > width).any():
+        raise ValueError("Missing value predictions or targets for an active seat")
+    active = np.arange(width) < counts[:, None]
+    differences = np.abs(predicted[:, :width] - targets[:, :width])
+    return np.where(active, differences, 0).sum(axis=1) / counts
+
+
+def _score(model_path: str | Path, data: dict[str, np.ndarray], batch_size: int) -> np.ndarray:
     import torch
 
-    from app.training.network import RingRiftNet
+    from app.ai.feature_versions import refuse_feature_version_mix, supported_feature_version
+    from app.ai.neural_net.constants import get_spatial_size_for_board
+    from app.ai.unified_loader import ModelArchitecture, UnifiedModelLoader
 
-    # Load data
-    data = np.load(data_path, allow_pickle=True)
+    if isinstance(batch_size, bool) or not isinstance(batch_size, (int, np.integer)) or batch_size <= 0:
+        raise ValueError("batch_size must be a positive integer")
+    loaded = UnifiedModelLoader(device="cpu", cache_enabled=False).load(model_path, strict=True, allow_fresh=False)
+    config = loaded.config
+    if not loaded.is_multiplayer_value or config.board_type is None:
+        raise ValueError("Expected a board network with value and policy outputs")
+    if "board_type" in data and data["board_type"].item() != config.board_type.value:
+        raise ValueError("Dataset and model board types differ")
+    side = get_spatial_size_for_board(config.board_type)
     features = data["features"]
-    globals_data = data["globals"]
-    values = data["values"]
-    n_samples = len(values)
-
-    # Load model
-    from app.utils.torch_utils import safe_load_checkpoint
-    checkpoint = safe_load_checkpoint(model_path, map_location="cpu")
-    checkpoint.get("board_type", "square8")
-
-    # Determine input dimensions
-    feature_dim = features.shape[1] if len(features.shape) > 1 else features[0].shape[0]
-    global_dim = globals_data.shape[1] if len(globals_data.shape) > 1 else globals_data[0].shape[0]
-
-    # Create and load model
-    model = RingRiftNet(feature_dim=feature_dim, global_dim=global_dim)
-    model.load_state_dict(checkpoint["model_state_dict"])
-    model.eval()
-
-    # Compute predictions in batches
-    td_errors = np.zeros(n_samples, dtype=np.float32)
-
-    with torch.no_grad():
-        for i in range(0, n_samples, batch_size):
-            end = min(i + batch_size, n_samples)
-
-            feat_batch = torch.tensor(features[i:end], dtype=torch.float32)
-            glob_batch = torch.tensor(globals_data[i:end], dtype=torch.float32)
-            true_values = values[i:end]
-
-            # Get predictions
-            _, pred_values = model(feat_batch, glob_batch)
-            pred_values = pred_values.squeeze().numpy()
-
-            # TD-error is absolute difference
-            td_errors[i:end] = np.abs(pred_values - true_values)
-
-    return td_errors
-
-
-def create_prioritized_dataset(
-    data_path: str,
-    td_errors: np.ndarray,
-    output_path: str,
-    alpha: float = 0.6,
-) -> dict:
-    """Create dataset with priority weights based on TD-errors.
-
-    Args:
-        data_path: Original data path
-        td_errors: TD-errors for each sample
-        output_path: Output path for prioritized data
-        alpha: Priority exponent
-
-    Returns:
-        Statistics dict
-    """
-    from app.ai.feature_versions import refuse_if_version_gets_lost
-
-    refuse_if_version_gets_lost(data_path)
-    data = np.load(data_path, allow_pickle=True)
-
-    # Compute priorities: higher TD-error = higher priority
-    priorities = (td_errors + 1e-6) ** alpha
-
-    # Normalize to sampling probabilities
-    priorities = priorities / priorities.sum()
-
-    # Save with priorities
-    np.savez_compressed(
-        output_path,
-        features=data["features"],
-        globals=data["globals"],
-        values=data["values"],
-        policy_indices=data.get("policy_indices", np.array([])),
-        policy_values=data.get("policy_values", np.array([])),
-        td_priorities=priorities,
-        td_errors=td_errors,
+    if features.ndim != 4 or features.shape[-2:] != (side, side):
+        raise ValueError("Feature dimensions do not match the checkpoint board")
+    if data["globals"].shape != (len(features), config.global_features):
+        raise ValueError("Incompatible global features")
+    version = data.get("feature_version")
+    if version is not None and (version.size != 1 or version.dtype.kind not in "iu"):
+        raise ValueError("Invalid input feature version")
+    refuse_feature_version_mix(
+        supported_feature_version(version.item()) if version is not None else None,
+        supported_feature_version(config.feature_version),
+        "TD scoring",
     )
 
+    model = loaded.model
+    values = data["values"].reshape(-1)
+    heuristics = data.get("heuristics")
+    heavy = loaded.architecture in (ModelArchitecture.CNN_V5_HEAVY, ModelArchitecture.HEX_V5_HEAVY)
+    if heavy and heuristics is not None and (
+        heuristics.shape != (len(values), config.num_heuristics)
+        or heuristics.dtype.kind not in "iuf"
+        or not np.isfinite(heuristics).all()
+    ):
+        raise ValueError("Incompatible heuristic features")
+
+    predictions = []
+    with torch.inference_mode():
+        for start in range(0, len(values), batch_size):
+            rows = slice(start, start + batch_size)
+            board = torch.as_tensor(features[rows], dtype=torch.float32)
+            globals_vec = torch.as_tensor(data["globals"][rows], dtype=torch.float32)
+            kwargs = {}
+            if heavy and heuristics is not None:
+                kwargs["heuristics"] = torch.as_tensor(heuristics[rows], dtype=torch.float32)
+            # RingRift returns value first, policy second, sometimes also ranks.
+            value = model(board, globals_vec, **kwargs)[0]
+            if value.ndim != 2 or value.shape[0] != len(board) or value.shape[1] == 0:
+                raise ValueError("Expected a row of value predictions per sample")
+            predictions.append(value.float().numpy())
+
+    predicted = np.concatenate(predictions)
+    if model.per_player_value_heads_trained:
+        errors = _seat_errors(predicted, data)
+    else:
+        # Scalar training uses column zero for the side to move, even on a
+        # network with several output columns. Preserve singleton batches.
+        errors = np.abs(predicted[:, 0] - values)
+    errors = errors.astype(np.float32)
+    if not np.isfinite(errors).all():
+        raise ValueError("Non-finite TD errors")
+    return errors
+
+
+def compute_td_errors(
+    model_path: str | Path,
+    data_path: str | Path,
+    batch_size: int = 256,
+) -> np.ndarray:
+    """Return one absolute prediction error per sample from a trusted training export."""
+    data, _ = _read_export(data_path)
+    return _score(model_path, data, batch_size)
+
+
+def _write_priorities(
+    data: dict[str, np.ndarray], checked: bool, td_errors: np.ndarray, output_path: str | Path, alpha: float
+) -> dict:
+    from app.training.data_quality import embed_checksums_in_save_kwargs, verify_npz_checksums
+    from app.utils.npz_publication import publish_npz
+
+    errors = np.asarray(td_errors)
+    if errors.shape != (len(data["values"]),) or errors.dtype.kind not in "iuf":
+        raise ValueError("Expected one TD error per sample")
+    if not np.isfinite(errors).all() or (errors < 0).any():
+        raise ValueError("TD errors must be finite and nonnegative")
+    if not np.isfinite(alpha) or alpha < 0:
+        raise ValueError("alpha must be finite and nonnegative")
+
+    # Scaling first cancels out on normalization and avoids overflow.
+    weights = errors.astype(np.float64) + 1e-6
+    weights = (weights / weights.max()) ** alpha
+    data["td_priorities"] = weights / weights.sum()
+    data["td_errors"] = errors
+    data.setdefault("policy_indices", np.array([]))
+    data.setdefault("policy_values", np.array([]))
+    if checked:
+        embed_checksums_in_save_kwargs(data)
+
+    def write(staged: Path) -> None:
+        with staged.open("wb") as stream:
+            np.savez_compressed(stream, **data)
+
+    def validate(staged: Path) -> None:
+        with np.load(staged, allow_pickle=False) as saved:
+            if set(saved.files) != set(data) or not np.array_equal(saved["td_priorities"], data["td_priorities"]):
+                raise ValueError("Incomplete prioritized dataset")
+        if checked and not verify_npz_checksums(staged)[0]:
+            raise ValueError("Invalid checksums in prioritized dataset")
+
+    target = str(output_path)
+    if not target.endswith(".npz"):
+        target += ".npz"
+    publish_npz(target, write, validate, archive_existing=False, require_absent=True)
     return {
-        "n_samples": len(td_errors),
-        "mean_td_error": float(np.mean(td_errors)),
-        "max_td_error": float(np.max(td_errors)),
-        "min_td_error": float(np.min(td_errors)),
-        "std_td_error": float(np.std(td_errors)),
+        "n_samples": len(errors),
+        "mean_td_error": float(np.mean(errors)),
+        "max_td_error": float(np.max(errors)),
+        "min_td_error": float(np.min(errors)),
+        "std_td_error": float(np.std(errors)),
         "alpha": alpha,
     }
 
 
+def create_prioritized_dataset(
+    data_path: str | Path,
+    td_errors: np.ndarray,
+    output_path: str | Path,
+    alpha: float = 0.6,
+) -> dict:
+    """Add normalized priorities to a new file without changing the trusted source."""
+    from app.ai.feature_versions import refuse_if_version_gets_lost
+
+    refuse_if_version_gets_lost(data_path)
+    data, checked = _read_export(data_path)
+    return _write_priorities(data, checked, td_errors, output_path, alpha)
+
+
 def main():
     parser = argparse.ArgumentParser(description="TD-Error prioritized replay")
-    parser.add_argument("--data", required=True, help="Training data NPZ path")
-    parser.add_argument("--model", help="Model path for computing TD-errors")
-    parser.add_argument("--output", help="Output prioritized data path")
+    parser.add_argument("--data", required=True, help="Trusted local training export (.npz)")
+    parser.add_argument("--model", help="Trusted model checkpoint for computing TD-errors")
+    parser.add_argument("--output", help="New path for the prioritized export")
     parser.add_argument("--alpha", type=float, default=0.6, help="Priority exponent")
     parser.add_argument("--compute-only", action="store_true",
                         help="Only compute and print TD-error stats")
@@ -237,8 +308,13 @@ def main():
             print("No model found. Specify --model path.")
             return 1
 
+    from app.ai.feature_versions import refuse_if_version_gets_lost
+
+    if not args.compute_only:
+        refuse_if_version_gets_lost(args.data)
     print("Computing TD-errors...")
-    td_errors = compute_td_errors(args.model, args.data)
+    data, checked = _read_export(args.data)
+    td_errors = _score(args.model, data, 256)
 
     print("\nTD-Error Statistics:")
     print(f"  Mean: {np.mean(td_errors):.4f}")
@@ -257,15 +333,13 @@ def main():
         return 0
 
     # Create prioritized dataset
-    output_path = args.output or args.data.replace(".npz", "_prioritized.npz")
+    source = Path(args.data)
+    output_path = args.output or str(source.with_name(source.stem + "_prioritized.npz"))
+    if not output_path.endswith(".npz"):
+        output_path += ".npz"
     print(f"\nCreating prioritized dataset: {output_path}")
 
-    stats = create_prioritized_dataset(
-        args.data,
-        td_errors,
-        output_path,
-        alpha=args.alpha,
-    )
+    stats = _write_priorities(data, checked, td_errors, output_path, args.alpha)
 
     print(f"Saved {stats['n_samples']} samples with TD priorities")
 
@@ -273,4 +347,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, KeyError, RuntimeError) as error:
+        sys.exit(f"Cannot score this export: {error}")

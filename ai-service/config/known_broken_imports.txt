@@ -111,7 +111,6 @@ scripts/run_massive_tournament.py scripts.launch_distributed_elo_tournament
 scripts/run_model_elo_tournament.py app.coordination.event_router:emit_elo_updated
 scripts/run_model_elo_tournament.py app.coordination.event_router:emit_error
 scripts/run_self_play_soak.py app.coordination.event_router:emit_new_games
-scripts/td_error_prioritization.py app.training.network
 scripts/test_gpu_data_generation.py app.training.data_loader:RingRiftDataset
 scripts/unified_loop/data_collection.py scripts.p2p.resource
 scripts/unified_loop/training.py app.integration.feedback_accelerator
