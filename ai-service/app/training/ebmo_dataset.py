@@ -39,6 +39,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, Dataset, IterableDataset
 
+from app.ai.feature_versions import refuse_mixed_files
 from app.utils.numpy_utils import safe_load_npz
 
 logger = logging.getLogger(__name__)
@@ -474,6 +475,14 @@ class GameDataParser:
 # =============================================================================
 
 
+def _dataset_files(data_paths: list[str] | None, data_dir: str) -> list[str]:
+    """Check the full set before shuffling or splitting it among workers."""
+    patterns = [f"{data_dir}/*.npz"] if data_paths is None else data_paths
+    paths = sorted({path for pattern in patterns for path in glob.glob(pattern)})
+    refuse_mixed_files(paths)
+    return paths
+
+
 class EBMODataset(Dataset):
     """PyTorch Dataset for EBMO training.
 
@@ -507,15 +516,10 @@ class EBMODataset(Dataset):
         self.max_samples_per_game = max_samples_per_game
 
         # Find all data files
-        if data_paths is None:
-            data_paths = [f"{data_dir}/*.npz"]
-
-        self.file_paths = sorted(
-            {p for pattern in data_paths for p in glob.glob(pattern)}
-        )
+        self.file_paths = _dataset_files(data_paths, data_dir)
 
         if not self.file_paths:
-            logger.warning(f"No data files found matching {data_paths}")
+            logger.warning("No data files found matching %s", data_dir if data_paths is None else data_paths)
 
         # Initialize processors
         self.action_generator = ActionFeatureGenerator(board_size)
@@ -630,12 +634,7 @@ class EBMOStreamingDataset(IterableDataset):
         max_samples_per_game: int | None = None,  # None = load all samples
         shuffle: bool = True,
     ):
-        if data_paths is None:
-            data_paths = [f"{data_dir}/*.npz"]
-
-        self.file_paths = sorted(
-            {p for pattern in data_paths for p in glob.glob(pattern)}
-        )
+        self.file_paths = _dataset_files(data_paths, data_dir)
 
         self.num_negatives = num_negatives
         self.hard_negative_ratio = hard_negative_ratio
