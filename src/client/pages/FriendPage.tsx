@@ -14,7 +14,7 @@ import { extractErrorMessage } from '../utils/errorReporting';
 const TIME_CONTROL = { type: 'rapid', initialTime: 900, increment: 10 } as const;
 
 // The public page survives sign-out. Only the requesting viewer may follow a reply.
-function PrivateGameCreator() {
+function PrivateGameCreator({ viewerId }: { viewerId: string }) {
   const navigate = useNavigate();
   const [board, setBoard] = useState<BoardType>('square8');
   const [creating, setCreating] = useState(false);
@@ -34,13 +34,16 @@ function PrivateGameCreator() {
     setCreating(true);
     setError(null);
     try {
-      const game = await gameApi.createGame({
-        boardType: board,
-        maxPlayers: 2,
-        isRated: false,
-        isPrivate: true,
-        timeControl: TIME_CONTROL,
-      });
+      const game = await gameApi.createGame(
+        {
+          boardType: board,
+          maxPlayers: 2,
+          isRated: false,
+          isPrivate: true,
+          timeControl: TIME_CONTROL,
+        },
+        viewerId
+      );
       if (mounted.current) navigate(`/game/${game.id}`);
     } catch (err: unknown) {
       if (mounted.current)
@@ -83,7 +86,7 @@ export default function FriendPage() {
             </p>
           </div>
           {user ? (
-            <PrivateGameCreator key={user.id} />
+            <PrivateGameCreator key={user.id} viewerId={user.id} />
           ) : (
             <div className="flex flex-wrap gap-3">
               <ButtonLink to="/register" state={{ from: pathname }} size="lg">
