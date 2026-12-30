@@ -13,9 +13,9 @@ Benefits:
 Reference: Schaul et al., "Prioritized Experience Replay" (2015)
 
 Usage:
-    # Build prioritized buffer from game database
+    # Build a new buffer from a trusted local game database
     python scripts/prioritized_replay.py --build \
-        --db data/games/selfplay.db \
+        --db path/to/verified-games.db \
         --output data/replay_buffer.pkl
 
     # Sample batch from buffer
@@ -45,6 +45,12 @@ from pathlib import Path
 from typing import Any, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+if __name__ == "__main__":
+    # Pickle must record an importable module for SumTree and ReplayExperience.
+    from scripts.prioritized_replay import main as run_cli
+
+    sys.exit(run_cli())
 
 import numpy as np
 
@@ -247,8 +253,8 @@ class PrioritizedReplayBuffer:
     def __len__(self) -> int:
         return self.tree.n_entries
 
-    def save(self, path: Path):
-        """Save buffer to disk atomically."""
+    def save(self, path: Path, *, require_absent: bool = False):
+        """Publish a complete buffer. Updates replace, new builds never replace."""
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp_fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
         try:
@@ -264,7 +270,12 @@ class PrioritizedReplayBuffer:
                 }, f)
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(tmp_name, path)
+            if require_absent:
+                # Linking in the same directory fails atomically if someone else published first.
+                os.link(tmp_name, path)
+                os.unlink(tmp_name)
+            else:
+                os.replace(tmp_name, path)
         except Exception:
             try:
                 os.unlink(tmp_name)
@@ -281,7 +292,7 @@ class PrioritizedReplayBuffer:
         Only load files created by this application's save() method.
         """
         with open(path, "rb") as f:
-            data = pickle.load(f)
+            data = _BufferReader(f).load()
 
         # Validate expected structure
         if not isinstance(data, dict):
@@ -303,6 +314,15 @@ class PrioritizedReplayBuffer:
         return buffer
 
 
+class _BufferReader(pickle.Unpickler):
+    """Read trusted buffers written before the CLI used importable class names."""
+
+    def find_class(self, module, name):
+        if module == "__main__" and name in {"SumTree", "ReplayExperience"}:
+            return SumTree if name == "SumTree" else ReplayExperience
+        return super().find_class(module, name)
+
+
 def compute_td_error(
     experience: ReplayExperience,
     model_value: float,
@@ -321,15 +341,22 @@ def build_buffer_from_database(
     num_players: int | None = None,
     capacity: int = 100000,
     max_games: int = 1000,
+    *,
+    alpha: float = DEFAULT_ALPHA,
+    beta: float = DEFAULT_BETA,
 ) -> PrioritizedReplayBuffer:
     """Build prioritized replay buffer from game database."""
-    buffer = PrioritizedReplayBuffer(capacity=capacity)
+    if capacity <= 0 or max_games <= 0:
+        raise ValueError("Capacity and max-games must be positive")
+    if not np.isfinite(alpha) or alpha < 0 or not 0 <= beta <= 1:
+        raise ValueError("Expected finite alpha >= 0 and beta between 0 and 1")
+    buffer = PrioritizedReplayBuffer(capacity=capacity, alpha=alpha, beta=beta)
 
     if not db_path.exists():
         logger.warning(f"Database not found: {db_path}")
         return buffer
 
-    conn = sqlite3.connect(str(db_path))
+    conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     try:
         cols = {row[1] for row in conn.execute("PRAGMA table_info(games)").fetchall()}
@@ -520,7 +547,7 @@ def main():
     parser.add_argument(
         "--output",
         type=str,
-        help="Output path (for --build)",
+        help="New output path for --build (must not exist)",
     )
     parser.add_argument(
         "--board",
@@ -554,13 +581,13 @@ def main():
         "--alpha",
         type=float,
         default=DEFAULT_ALPHA,
-        help="Priority exponent",
+        help="Initial priority exponent for --build",
     )
     parser.add_argument(
         "--beta",
         type=float,
         default=DEFAULT_BETA,
-        help="Importance sampling exponent",
+        help="Initial importance sampling exponent for --build",
     )
     parser.add_argument(
         "--indices",
@@ -577,14 +604,24 @@ def main():
 
     if args.build:
         output_path = Path(args.output or args.buffer)
-        buffer = build_buffer_from_database(
-            db_path=Path(args.db),
-            board_type=args.board,
-            num_players=args.players,
-            capacity=args.capacity,
-            max_games=args.max_games,
-        )
-        buffer.save(output_path)
+        try:
+            if os.path.lexists(output_path):
+                raise FileExistsError(f"Choose a new output path, {output_path} already exists")
+            buffer = build_buffer_from_database(
+                db_path=Path(args.db),
+                board_type=args.board,
+                num_players=args.players,
+                capacity=args.capacity,
+                max_games=args.max_games,
+                alpha=args.alpha,
+                beta=args.beta,
+            )
+            if not buffer:
+                raise ValueError("No matching replay samples")
+            buffer.save(output_path, require_absent=True)
+        except (OSError, sqlite3.Error, ValueError) as error:
+            logger.error("Cannot build replay buffer: %s", error)
+            return 1
         print(f"\nBuffer saved to {output_path}")
         return 0
 
@@ -618,7 +655,3 @@ def main():
 
     parser.print_help()
     return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
