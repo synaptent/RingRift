@@ -260,8 +260,10 @@ def test_last_archive_reader_does_not_discard_a_late_commit(tmp_path: Path) -> N
         try:
             writer.execute("INSERT INTO games VALUES ('later')")
         except sqlite3.OperationalError as exc:
-            # SQLite may refuse to write through a moved database handle.
-            assert exc.sqlite_errorname == "SQLITE_READONLY_DBMOVED"
+            # macOS can report VNODE for this moved file. A refused write
+            # must leave exactly the original rows, including the WAL row.
+            if getattr(exc, "sqlite_errorname", None) not in {"SQLITE_READONLY_DBMOVED", "SQLITE_IOERR_VNODE"}:
+                raise
         else:
             assert not writer.in_transaction
             expected.add("later")
