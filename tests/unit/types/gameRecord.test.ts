@@ -22,7 +22,13 @@ import {
   type GameRecordMetadata,
   type FinalScore,
 } from '../../../src/shared/types/gameRecord';
-import type { Move, Position, BoardType, LineInfo } from '../../../src/shared/types/game';
+import {
+  legacyGameRecordToRRN,
+  legacyMoveRecordToRRN,
+  legacyParseRRNMove,
+  legacyRrnToMoves,
+} from '../../../src/shared/engine/legacy/legacyGameRecord';
+import type { Move, Position, LineInfo } from '../../../src/shared/types/game';
 
 describe('gameRecord', () => {
   // Helper to create a test Move
@@ -612,6 +618,95 @@ describe('gameRecord', () => {
       const rrn = gameRecordToRRN(record);
 
       expect(rrn).toMatch(/^square8:2:_:/);
+    });
+  });
+
+  describe('compact replay compatibility', () => {
+    it.each(['resign', 'timeout'] as const)(
+      'reads the emitted %s token in a full record',
+      (type) => {
+        const record = createTestGameRecord();
+        record.moves.push({ moveNumber: 3, player: 1, type, thinkTimeMs: 0 });
+        const notation = gameRecordToRRN(record);
+        expect(notation).toBe(`square8:2:12345:Pa1 Ph8 ?${type}`);
+        expect(rrnToMoves(notation).moves[2]).toEqual({ moveType: type });
+        expect(legacyRrnToMoves(legacyGameRecordToRRN(record))).toEqual(rrnToMoves(notation));
+      }
+    );
+
+    it.each(['?claim', '?resign2', '?timeout+', '?move_ring', '?place_ring'])(
+      'does not interpret %s as an action',
+      (token) => {
+        expect(() => parseRRNMove(token, 'square8')).toThrow();
+        expect(() => legacyParseRRNMove(token, 'square8')).toThrow();
+      }
+    );
+
+    it('keeps explicit skips, no-ops, forced elimination and recovery in legacy lists', () => {
+      const text = 'square8:2:_:?skip_capture ?no_line_action Fa1 Ra2-b3/2';
+      expect(legacyRrnToMoves(text)).toEqual(rrnToMoves(text));
+    });
+
+    it('distinguishes the separator from negative hex coordinates in legacy movement', () => {
+      const text = 'hex8:2:0:(-2,1,1)-(-1,0,1)\t(-1,0,1)>(0,-1,1)';
+      expect(legacyRrnToMoves(text)).toEqual({
+        boardType: 'hex8',
+        numPlayers: 2,
+        rngSeed: 0,
+        moves: [
+          { moveType: 'move_ring', from: { x: -2, y: 1, z: 1 }, to: { x: -1, y: 0, z: 1 } },
+          { moveType: 'build_stack', from: { x: -1, y: 0, z: 1 }, to: { x: 0, y: -1, z: 1 } },
+        ],
+      });
+    });
+
+    it.each(['top', 'bottom'] as const)('preserves the %s ring in a legacy list', (leaves) => {
+      const record = createTestGameRecord();
+      const from = { x: 0, y: 0 };
+      const to = { x: 2, y: 0 };
+      record.moves = [
+        { moveNumber: 1, player: 1, type: 'move_ring', from, to, leaves, thinkTimeMs: 0 },
+      ];
+      const text = legacyGameRecordToRRN(record);
+      expect(text).toBe(`square8:2:12345:a1-c1[${leaves}]`);
+      expect(legacyRrnToMoves(text).moves).toEqual([{ moveType: 'move_ring', from, to, leaves }]);
+      expect(rrnToMoves(text).moves).toEqual([{ moveType: 'move_stack', from, to, leaves }]);
+    });
+
+    it('keeps historical L, T and build spellings when writing aliases', () => {
+      const from = { x: 0, y: 0 };
+      const to = { x: 1, y: 0 };
+      const write = (type: MoveRecord['type']) =>
+        legacyMoveRecordToRRN(
+          {
+            type,
+            moveNumber: 1,
+            player: 1,
+            thinkTimeMs: 0,
+            from,
+            to,
+            formedLines: [{ positions: [from], length: 1, direction: to, player: 1 }],
+            disconnectedRegions: [{ spaces: [to], controllingPlayer: 1, isDisconnected: true }],
+          },
+          'square8'
+        );
+      expect(write('choose_line_reward')).toBe('La1');
+      expect(write('line_formation')).toBe('La1');
+      expect(write('territory_claim')).toBe('Tb1');
+      expect(write('process_territory_region')).toBe('Tb1');
+      expect(write('build_stack')).toBe('a1>b1');
+      expect(() => legacyParseRRNMove('a1>b1>c1', 'square8')).toThrow();
+    });
+
+    it('keeps old line, reward, region and build names out of the canonical reader', () => {
+      const text = 'square8:2:_:La1 O2 Ta2 a3>b3';
+      expect(legacyRrnToMoves(text).moves).toEqual([
+        { moveType: 'line_formation', to: { x: 0, y: 0 } },
+        { moveType: 'choose_line_reward' },
+        { moveType: 'process_territory_region', to: { x: 0, y: 1 } },
+        { moveType: 'build_stack', from: { x: 0, y: 2 }, to: { x: 1, y: 2 } },
+      ]);
+      expect(() => rrnToMoves(text)).toThrow('Legacy RRN');
     });
   });
 
