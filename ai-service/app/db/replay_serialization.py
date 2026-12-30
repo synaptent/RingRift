@@ -95,7 +95,7 @@ def _unwrap_move_record(outer: object) -> object:
     return move
 
 
-def _unwrap_move_json(json_str: str) -> str:
+def _unwrap_move_json(json_str: str | bytes) -> str | bytes:
     """Return the move inside a second layer of JSON, or the text as it is if there is none.
 
     Some games were stored as {"move_number", "player", "move_type", "move_json": "<move>"}.
@@ -109,8 +109,8 @@ def _unwrap_move_json(json_str: str) -> str:
     return json_str if move is outer else json.dumps(move)
 
 
-def _deserialize_move(json_str: str) -> Move:
-    """Deserialize JSON string to Move."""
+def _deserialize_move(json_str: str | bytes) -> Move:
+    """Deserialize JSON text or UTF-8 bytes to Move."""
     try:
         return Move.model_validate_json(json_str)
     except ValidationError:

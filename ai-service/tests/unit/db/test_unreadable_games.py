@@ -14,6 +14,7 @@ from app.ai.nnue_policy import NNUEPolicyDataset, NNUEPolicyDatasetConfig
 from app.db import GameReplayDB
 from app.db.parity_validator import validate_database_python_only, validate_game_against_ts_hashes
 from app.db.replay_serialization import UnreadableMovesError
+from app.db.replay_validation import ReplayIntegrityError
 from app.db.validation import validate_game
 from app.game_engine import GameEngine
 from app.models import BoardType
@@ -220,6 +221,35 @@ def test_policy_lookup_and_errors_follow_the_requested_game_id(tmp_path):
         pytest.raises(ValueError, match="game 007: Non-contiguous move numbers"),
     ):
         db.get_move_probs_batch(["007"])
+
+
+@pytest.mark.parametrize("mode", ["read_only_snapshot", "read_only", "ordinary"])
+def test_invalid_move_text_does_not_abort_the_batch(tmp_path, mode):
+    path = _make_db(tmp_path / "damaged.db")
+    _run_sql(path, "UPDATE game_moves SET move_json=CAST(X'ff' AS TEXT) WHERE game_id='b' AND move_number=3")
+    options = {} if mode == "ordinary" else {mode: True}
+    with GameReplayDB(str(path), **options) as db:
+        assert set(db.get_moves_batch(["a", "b", "c"])) == {"a", "c"}
+        assert set(db.unreadable_games) == {"b"}
+        assert len(db.get_moves("b", end=3)) == 3
+        with pytest.raises(UnreadableMovesError, match="game b"):
+            db.get_moves("b")
+        assert db.get_state_at_move("b", 2) is not None
+        with pytest.raises(ReplayIntegrityError, match="Unreadable move 4"):
+            db.get_state_at_move("b", 3)
+        for iterator in (db.iterate_games, db.iterate_games_with_probs):
+            assert {game["game_id"] for game, *_ in iterator()} == {"a", "c"}
+
+
+def test_valid_utf16_database_still_reads_unicode_move_ids(tmp_path):
+    path = tmp_path / "utf16.db"
+    _run_sql(path, "PRAGMA encoding='UTF-16le'", "CREATE TABLE keep_encoding (id INTEGER)")
+    _make_db(path, "a")
+    assert _run_sql(path, "PRAGMA encoding") == [("UTF-16le",)]
+    _run_sql(path, """UPDATE game_moves SET move_json=json_set(move_json, '$.id', '白♟') WHERE move_number=0""")
+    with GameReplayDB(str(path), read_only_snapshot=True) as db:
+        assert db.get_moves("a")[0].id == "白♟"
+        assert db.get_moves_batch(["a"])["a"][0].id == "白♟"
 
 
 def test_snapshot_still_rejects_malformed_stored_probabilities(tmp_path):

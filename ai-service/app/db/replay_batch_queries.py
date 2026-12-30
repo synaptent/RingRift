@@ -193,7 +193,7 @@ class ReplayBatchQueriesMixin:
         unreadable: dict[str, str] = {}
         with self._get_conn() as conn:
             if self._has_move_json_column or self._has_column_schema:
-                fields = "move_json" if self._has_move_json_column else (
+                fields = self._move_json_field if self._has_move_json_column else (
                     "move_number, player, position_q, position_r, move_type"
                 )
                 for row in _requested_rows(conn, "game_moves", fields, unique_ids):
