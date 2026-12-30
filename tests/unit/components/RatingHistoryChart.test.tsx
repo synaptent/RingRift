@@ -1,4 +1,3 @@
-import React from 'react';
 import { render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { RatingHistoryChart } from '../../../src/client/components/RatingHistoryChart';
@@ -76,6 +75,45 @@ describe('RatingHistoryChart', () => {
 
       expect(screen.queryByText('+0')).not.toBeInTheDocument();
       expect(screen.queryByText('-0')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('current and recorded ratings', () => {
+    it('does not attach a past gain to a different current rating', () => {
+      const view = render(<RatingHistoryChart history={mockHistory} currentRating={1010} />);
+      expect(screen.getByText('1010')).toBeVisible();
+      expect(screen.queryByText('+17')).toBeNull();
+      expect(screen.getByText('Last recorded rating was 1042.')).toBeVisible();
+      view.rerender(<RatingHistoryChart {...defaultProps} />);
+      expect(screen.getByText('+17')).toBeVisible();
+      expect(screen.queryByText(/Last recorded rating/)).toBeNull();
+    });
+
+    it('never picks the latest change by array order for coincident times', () => {
+      const tied = { ...mockHistory[3], date: '2024-12-05T04:00:00-06:00', change: -8 };
+      const rows = [mockHistory[0], tied, mockHistory[4]];
+      const view = render(<RatingHistoryChart history={rows} currentRating={1042} />);
+      expect(screen.queryByText('+17')).toBeNull();
+      expect(screen.getByText('Multiple entries share the latest time.')).toBeVisible();
+      view.rerender(<RatingHistoryChart history={[...rows].reverse()} currentRating={1025} />);
+      expect(screen.queryByText('-8')).toBeNull();
+      expect(screen.getByText('Multiple entries share the latest time.')).toBeVisible();
+    });
+
+    it('describes the recorded trend and actual range independently of current rating and axis padding', () => {
+      const history = [mockHistory[2], mockHistory[0], mockHistory[1]];
+      render(<RatingHistoryChart history={history} currentRating={1008} />);
+      const chart = screen.getByRole('img', { name: /Rating history/i });
+      expect(chart).toHaveAccessibleName(/First 1000.*Last 1008.*Low 1000.*High 1015/);
+      expect(screen.getByText('-7')).toBeVisible();
+      expect(history[0]).toBe(mockHistory[2]);
+    });
+
+    it('omits ambiguous endpoints without losing the observed range', () => {
+      const history = [mockHistory[0], { ...mockHistory[1], date: mockHistory[0].date }];
+      render(<RatingHistoryChart history={history} currentRating={1015} />);
+      const chart = screen.getByRole('img', { name: /Low 1000.*High 1015/ });
+      expect(chart).not.toHaveAccessibleName(/First|Last/);
     });
   });
 

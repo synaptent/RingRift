@@ -176,13 +176,14 @@ function PublicPlayerProfile({ userId }: { userId: string }) {
     <div className="mx-auto max-w-4xl space-y-6 pt-2 pb-10">
       {/* Header */}
       <header className="flex items-center gap-4">
-        <div className="w-14 h-14 rounded-full bg-slate-700 flex items-center justify-center text-2xl font-bold text-emerald-400">
+        <div
+          aria-hidden="true"
+          className="w-14 h-14 shrink-0 rounded-full bg-slate-700 flex items-center justify-center text-2xl font-bold text-emerald-400"
+        >
           {user.username.charAt(0).toUpperCase()}
         </div>
-        <div>
-          <h1 className="mb-2 text-4xl leading-none font-extrabold break-words sm:text-5xl">
-            {user.username}
-          </h1>
+        <div className="min-w-0 [overflow-wrap:anywhere]">
+          <h1 className="mb-2 text-4xl leading-none font-extrabold sm:text-5xl">{user.username}</h1>
           <p className="text-base text-soft">
             Member since {new Date(user.memberSince).toLocaleDateString()}
           </p>
@@ -230,26 +231,28 @@ function PublicPlayerProfile({ userId }: { userId: string }) {
               : 'No public games to show.'}
           </div>
         ) : (
-          <div className="divide-y divide-slate-700">
+          <>
             {withheld && (
               <p className="px-5 py-3 text-base text-soft">Some recent games are unavailable.</p>
             )}
-            {recentGames.map((game) => {
-              // The same result as history, home and the player's own profile.
-              const result = historyResult(game, userId);
-              const opponents = [game.player1, game.player2, game.player3, game.player4].flatMap(
-                (player) =>
-                  player && player.id !== userId && player.username.trim() ? [player.username] : []
-              );
+            <ul className="divide-y divide-slate-700">
+              {recentGames.map((game) => {
+                // The same result as history, home and the player's own profile.
+                const result = historyResult(game, userId);
+                const opponents = [game.player1, game.player2, game.player3, game.player4].flatMap(
+                  (player) =>
+                    player && player.id !== userId && player.username.trim()
+                      ? [player.username]
+                      : []
+                );
 
-              return (
-                <div
-                  key={game.id}
-                  className="px-5 py-3 flex items-center justify-between hover:bg-slate-700/30 transition-colors"
-                >
-                  <div className="flex items-center gap-3">
+                return (
+                  <li
+                    key={game.id}
+                    className="px-5 py-3 grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1 sm:grid-cols-[auto_minmax(0,1fr)_auto] hover:bg-slate-700/30 transition-colors"
+                  >
                     {result === 'Unavailable' || result === 'Abandoned' ? (
-                      <span className="text-sm text-soft">
+                      <span className="max-w-24 [overflow-wrap:anywhere] text-sm text-soft">
                         {result === 'Abandoned' ? result : 'Result unavailable'}
                       </span>
                     ) : (
@@ -262,25 +265,31 @@ function PublicPlayerProfile({ userId }: { userId: string }) {
                               : 'bg-ground text-red-400'
                         }`}
                       >
-                        {result[0]}
+                        <span aria-hidden="true">{result[0]}</span>
+                        <span className="sr-only">{result}</span>
                       </span>
                     )}
-                    <div>
+                    <div className="[overflow-wrap:anywhere]">
                       <span className="text-base text-ink">
                         {BOARD_LABELS[game.boardType] || game.boardType}
                       </span>
                       {opponents.length > 0 && (
-                        <span className="text-sm text-soft ml-2">vs {opponents.join(', ')}</span>
+                        <span className="text-sm text-soft block">vs {opponents.join(', ')}</span>
                       )}
                     </div>
-                  </div>
-                  <span className="text-sm text-soft">
-                    {game.endedAt ? new Date(game.endedAt).toLocaleDateString() : ''}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
+                    {game.endedAt && (
+                      <time
+                        className="col-start-2 sm:col-start-3 text-sm text-soft"
+                        dateTime={game.endedAt}
+                      >
+                        {new Date(game.endedAt).toLocaleDateString()}
+                      </time>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </>
         )}
       </section>
 
