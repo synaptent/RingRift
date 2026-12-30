@@ -661,6 +661,28 @@ describe('Issue #107: RingRift Game Notation (RGN v1)', () => {
     ).toThrow(/Line 4:.*Unterminated.*comment/i);
   });
 
+  it.each([
+    ['hex8', 'e5', 'e5-f5', ''],
+    ['square8', 'd4x2', 'd4-d6[top]', '[LeaveRing "either"]'],
+  ])('keeps moves after braces in line comments on %s', (board, placement, move, rules) => {
+    const start = `[Board "${board}"]\n[Players "2"]\n${rules}\n1. P1:R ${placement}`;
+    const second = `2. P1:M ${move}`;
+    const reference = replayGameNotation(`${start}\n${second}\n*`);
+    const annotated = `${start} ; example {\r\n${second}\r\n; }\r\n*`;
+    const replayed = replayGameNotation(annotated);
+    expect(replayed.moves).toHaveLength(2);
+    assertStateParity(replayed.finalState, reference.finalState);
+  });
+
+  it('respects the first comment delimiter and keeps payloads and error lines intact', () => {
+    const start = '[Board "hex8"]\n[Players "2"]\n{ note ; } 1. P1:PL e5{e5,f5} ; {\n';
+    const parsed = parseGameNotation(start + '2. P1:NT ; {');
+    expect(parsed.moves[0].collapsedMarkers).toHaveLength(2);
+    expect(parsed.moves[1].line).toBe(4);
+    expect(() => parseGameNotation(start + '{ real comment')).toThrow(/Line 4:.*Unterminated/);
+    expect(() => parseGameNotation(start + '2. P1:R z99')).toThrow(/Line 4:.*bounds/);
+  });
+
   it('rejects RGN inputs exceeding the 1 MB size limit', () => {
     const oversized = `[Board "hex8"]\n[Players "2"]\n\n${' '.repeat(MAX_RGN_IMPORT_BYTES + 16)}`;
     expect(() => parseGameNotation(oversized)).toThrow(/1 MB import limit/i);
