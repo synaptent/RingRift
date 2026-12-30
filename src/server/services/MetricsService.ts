@@ -13,6 +13,7 @@
  * via the /metrics endpoint for Prometheus scraping.
  */
 
+import { MAX_AI_LEVEL, clampAILevel } from '../../shared/utils/aiLevels';
 import client, { Registry, Counter, Histogram, Gauge } from 'prom-client';
 import { redactInvitePath } from '../utils/redactInvite';
 import { logger } from '../utils/logger';
@@ -1305,8 +1306,7 @@ export class MetricsService {
     if (typeof event.difficulty === 'string' && event.difficulty.length > 0) {
       difficultyLabel = event.difficulty.slice(0, 64);
     } else if (typeof event.aiDifficulty === 'number' && Number.isFinite(event.aiDifficulty)) {
-      const clamped = Math.min(10, Math.max(1, Math.round(event.aiDifficulty)));
-      difficultyLabel = String(clamped);
+      difficultyLabel = String(clampAILevel(event.aiDifficulty));
     }
 
     const isRankedLabel =
@@ -1360,7 +1360,9 @@ export class MetricsService {
         ? event.difficulty
         : NaN;
     const difficulty =
-      difficultyRaw >= 1 && difficultyRaw <= 10 ? String(Math.round(difficultyRaw)) : 'unknown';
+      difficultyRaw >= 1 && difficultyRaw <= MAX_AI_LEVEL
+        ? String(Math.round(difficultyRaw))
+        : 'unknown';
 
     let result = 'none';
     if (

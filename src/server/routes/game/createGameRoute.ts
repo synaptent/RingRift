@@ -1,3 +1,4 @@
+import { MAX_AI_LEVEL, isAILevel } from '../../../shared/utils/aiLevels';
 import crypto from 'crypto';
 import { Router, Response } from 'express';
 import {
@@ -90,7 +91,7 @@ import type { GameRouteContext } from './routeContext';
  *                   success: false
  *                   error:
  *                     code: VALIDATION_INVALID_DIFFICULTY
- *                     message: AI difficulty must be between 1 and 10
+ *                     message: AI difficulty must be between 1 and 20
  *       401:
  *         $ref: '#/components/responses/Unauthorized'
  *       429:
@@ -194,8 +195,12 @@ export function registerCreateGameRoute(router: Router, context: GameRouteContex
         }
 
         for (const diff of gameData.aiOpponents.difficulty) {
-          if (!Number.isInteger(diff) || diff < 1 || diff > 10) {
-            throw createError('AI difficulty must be between 1 and 10', 400, 'INVALID_DIFFICULTY');
+          if (!isAILevel(diff)) {
+            throw createError(
+              `AI difficulty must be between 1 and ${MAX_AI_LEVEL}`,
+              400,
+              'INVALID_DIFFICULTY'
+            );
           }
         }
       }

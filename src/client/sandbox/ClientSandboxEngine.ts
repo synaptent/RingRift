@@ -22,6 +22,7 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
+import { clampAILevel } from '../../shared/utils/aiLevels';
 import { startsNextTurn } from '../../shared/engine/turnStartLps';
 import { didCurrentTurnIncludeRecoverySlide } from '../../shared/engine/turnHistory';
 import { v4 as uuid } from 'uuid';
@@ -494,11 +495,10 @@ export class ClientSandboxEngine {
     this.rng = new SeededRNG(generateGameSeed());
 
     const board = this.createEmptyBoard(config.boardType, config.rulesOptions);
-    const clampDifficulty = (value: number) => Math.max(1, Math.min(10, Math.round(value)));
 
     // Store AI difficulties for use by sandbox AI hooks (default to D4 if not provided)
     this.aiDifficulties = Array.from({ length: 4 }, (_, idx) =>
-      clampDifficulty(config.aiDifficulties?.[idx] ?? 4)
+      clampAILevel(config.aiDifficulties?.[idx] ?? 4)
     );
 
     const boardConfig = BOARD_CONFIGS[config.boardType];
@@ -1259,7 +1259,6 @@ export class ClientSandboxEngine {
 
     // 2. Apply player types to the deserialized state
     // Jan 10, 2026: Default to max difficulty (10) for optimal AI play
-    const clampDifficulty = (value: number) => Math.max(1, Math.min(10, Math.round(value)));
     gameState.players = gameState.players.map((p, idx) => {
       const kind = playerKinds[idx] ?? 'human';
       if (kind === 'ai') {
@@ -1267,8 +1266,8 @@ export class ClientSandboxEngine {
         return {
           ...p,
           type: kind,
-          aiDifficulty: clampDifficulty(desired),
-          aiProfile: { difficulty: clampDifficulty(desired), mode: 'service' as const },
+          aiDifficulty: clampAILevel(desired),
+          aiProfile: { difficulty: clampAILevel(desired), mode: 'service' as const },
         };
       }
 

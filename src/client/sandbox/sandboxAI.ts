@@ -22,6 +22,7 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
+import { clampAILevel } from '../../shared/utils/aiLevels';
 import type {
   GameState,
   Move,
@@ -164,7 +165,7 @@ function stallStateFor(owner: object): StallState {
 
 function clampDifficulty(raw: number | undefined, fallback: number): number {
   const value = typeof raw === 'number' && Number.isFinite(raw) ? raw : fallback;
-  return Math.max(1, Math.min(10, Math.round(value)));
+  return clampAILevel(value);
 }
 
 /**

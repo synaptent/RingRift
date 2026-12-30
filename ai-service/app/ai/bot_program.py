@@ -35,6 +35,7 @@ from ..rules.multiplier_scoring import points_of
 from ..rules.real_moves import counts_real_moves
 from ..utils.paths import MODELS_DIR
 from . import fast_turn_search as fts
+from .easy_turn import EASY, EasyTurnAI
 from .turn_budget import active_deadline, check_search_cancelled, search_cancelled
 from .turn_race import DEFAULT_THINK_MS, TurnRaceAI, _encode, logger, position
 from .turn_tactics import _moves_for
@@ -146,6 +147,8 @@ def bot_player(name: str, player_number: int, config: AIConfig, state: GameState
 def level_player(tier: LadderTierConfig, player_number: int, state: GameState) -> TurnRaceAI | None:
     """The whole-turn player of a level: its bot program or its search. None where the program knows no such board."""
     config = AIConfig(difficulty=tier.difficulty, think_time=tier.whole_turn_ms, randomness=0.0, num_players=2)
+    if tier.whole_turn_bot in EASY:
+        return EasyTurnAI(player_number, config, tier.whole_turn_bot)
     if tier.whole_turn_bot:
         return bot_player(tier.whole_turn_bot, player_number, config, state) if state.board.type in BOARDS else None
     nets = {state.board.type: MODELS_DIR / tier.whole_turn_net} if tier.whole_turn_net else None

@@ -155,14 +155,14 @@ describe('AIEngine branch coverage', () => {
     it('throws for difficulty below 1', () => {
       const profile: AIProfile = { difficulty: 0, mode: 'service' };
       expect(() => aiEngine.createAIFromProfile(1, profile)).toThrow(
-        'AI difficulty must be between 1 and 10'
+        'AI difficulty must be between 1 and 20'
       );
     });
 
-    it('throws for difficulty above 10', () => {
-      const profile: AIProfile = { difficulty: 11, mode: 'service' };
+    it('throws for difficulty above 20', () => {
+      const profile: AIProfile = { difficulty: 21, mode: 'service' };
       expect(() => aiEngine.createAIFromProfile(1, profile)).toThrow(
-        'AI difficulty must be between 1 and 10'
+        'AI difficulty must be between 1 and 20'
       );
     });
 

@@ -62,7 +62,8 @@ class LadderTierConfig:
     # points for it. Without that file the tier plays as it does with ``whole_turn_ms`` None.
     whole_turn_style: str = "best_first"
     whole_turn_net: str | None = None
-    # Instead of that search a bot program (``BOTS`` in app/ai/bot_program.py), which has at most whole_turn_ms.
+    # Instead of that search a bot program (``BOTS`` in app/ai/bot_program.py), which has at most whole_turn_ms,
+    # or an easy player (``EASY`` in app/ai/easy_turn.py).
     whole_turn_bot: str | None = None
     notes: str = ""
 

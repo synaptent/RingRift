@@ -163,14 +163,14 @@ describe('ClientSandboxEngine Branch Coverage 2', () => {
       expect(engine.getAIDifficulty(2)).toBe(4);
     });
 
-    it('getAIDifficulty clamps values to 1-10 range', () => {
+    it('getAIDifficulty clamps values to 1-20 range', () => {
       const engine = new ClientSandboxEngine({
-        config: createAIConfig(2, [0, 15]),
+        config: createAIConfig(2, [0, 25]),
         interactionHandler: new MockInteractionHandler(),
       });
-      // Values should be clamped: 0 -> 1, 15 -> 10
+      // Values should be clamped: 0 -> 1, 25 -> 20
       expect(engine.getAIDifficulty(1)).toBe(1);
-      expect(engine.getAIDifficulty(2)).toBe(10);
+      expect(engine.getAIDifficulty(2)).toBe(20);
     });
 
     it('getAIDifficulty returns undefined for nonexistent player', () => {

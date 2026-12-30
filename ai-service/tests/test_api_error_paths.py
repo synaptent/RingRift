@@ -217,13 +217,13 @@ class TestDifficultyValidation:
         assert response.status_code == 422
 
     @pytest.mark.timeout(TEST_TIMEOUT_SECONDS)
-    def test_difficulty_eleven_rejected(self) -> None:
-        """Difficulty 11 should be rejected (max is 10)."""
+    def test_difficulty_twenty_one_rejected(self) -> None:
+        """Difficulty 21 should be rejected (a ladder has at most 20 levels)."""
         state = _make_minimal_state()
         payload = {
             "game_state": jsonable_encoder(state, by_alias=True),
             "player_number": 1,
-            "difficulty": 11,
+            "difficulty": 21,
         }
 
         response = client.post("/ai/move", json=payload)
