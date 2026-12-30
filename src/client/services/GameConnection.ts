@@ -39,7 +39,7 @@ interface BoardRoom {
   id: string;
   boardType: BoardType | undefined;
   startedSeats: number | undefined;
-  pendingWinner?: number | undefined;
+  resultWinner?: number | undefined;
   ended: boolean;
   resultReceived: boolean;
   finalBoardReceived: boolean;
@@ -368,8 +368,16 @@ export class SocketGameConnection implements GameConnection {
       // A result can arrive before the first full roster. Don't lock the
       // room to a smaller board that omits its winner. A new game_over
       // can still correct the result, with or without a board.
-      const winner = this.boardRoom?.pendingWinner;
+      const winner = this.boardRoom?.resultWinner;
       if (winner !== undefined && !isRosterSeat(winner, gameState.players.length)) return;
+      // Apply the same winner check as a combined game_over. A separate
+      // board may omit the winner, but only another result can change it.
+      if (
+        this.boardRoom?.resultReceived &&
+        gameState.winner !== undefined &&
+        gameState.winner !== winner
+      )
+        return;
       cancelWait();
       joinPending = false;
       needsSnapshot = false;
@@ -379,6 +387,7 @@ export class SocketGameConnection implements GameConnection {
         boardType: gameState.boardType,
         startedSeats: waiting ? undefined : gameState.players.length,
         ended,
+        resultWinner: winner,
         resultReceived: this.boardRoom?.resultReceived ?? false,
         finalBoardReceived: ended,
       };
@@ -394,7 +403,7 @@ export class SocketGameConnection implements GameConnection {
         id: targetGameId,
         boardType: payload.data.gameState?.boardType ?? this.boardRoom?.boardType,
         startedSeats: payload.data.gameState?.players.length ?? this.boardRoom?.startedSeats,
-        pendingWinner: payload.data.gameResult.winner,
+        resultWinner: payload.data.gameResult.winner,
         ended: true,
         resultReceived: true,
         // A repeated result can omit a board we already received.

@@ -4034,6 +4034,23 @@ describe('GameHistoryPanel', () => {
     expect(mockGetGameDetails).toHaveBeenCalledTimes(2);
   });
 
+  it('explains a rejected recording in history without showing a broken board', async () => {
+    const move = createMove();
+    mockGetGameHistory.mockResolvedValueOnce({
+      gameId: 'game-1',
+      moves: [{ ...move, moveData: { ...move.moveData, to: { x: 99, y: 99 } } }],
+      totalMoves: 1,
+      result: { reason: 'timeout', winner: 2 },
+    });
+    mockGetGameDetails.mockResolvedValueOnce(createGameDetails({ moveCount: 1 }));
+    render(<GameHistoryPanel gameId="game-1" />);
+    fireEvent.click(await screen.findByTestId('open-replay-button'));
+    const failure = await screen.findByText(/Cannot replay move 1/);
+    expect(failure).toHaveTextContent('The recorded placement has invalid coordinates.');
+    expect(failure).not.toHaveTextContent(/FSM|errorCode/);
+    expect(screen.queryByTestId('board-view')).toBeNull();
+  });
+
   it('surfaces the bad move instead of hiding a failed adapter', async () => {
     mockGetGameHistory.mockResolvedValueOnce({
       gameId: 'game-1',

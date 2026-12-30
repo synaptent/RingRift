@@ -495,7 +495,11 @@ export function GameProvider({
   const startedSeats = useRef<number | undefined>(undefined);
   // A join starts before the server supplies the first board. Track the
   // request separately from the displayed game, including same-room retries.
-  const requestedGame = useRef<{ gameId: string; failed: boolean } | null>(null);
+  const requestedGame = useRef<{
+    gameId: string;
+    viewerId: string | null | undefined;
+    failed: boolean;
+  } | null>(null);
 
   const disconnect = useCallback(() => {
     retireLiveBoard();
@@ -638,9 +642,21 @@ export function GameProvider({
       onChoiceRequired: (choice: PlayerChoice) => {
         if (!acceptsDecision()) return;
         if (!isCurrentGame(choice?.gameId)) return;
-        const recipient =
-          liveChoice.current?.choice.playerNumber ??
-          activeBoard.current?.players.find((player) => player.id === viewerId)?.playerNumber;
+        // One connection object serves successive viewers. Match the current
+        // join and roster, never the account that created the handlers.
+        const viewer = requestedGame.current?.viewerId;
+        const board = activeBoard.current;
+        if (board && viewer !== undefined) {
+          const seat = board.players.find((player) => player.playerNumber === choice.playerNumber);
+          if (
+            !viewer ||
+            seat?.type !== 'human' ||
+            seat.id !== viewer ||
+            board.spectators?.includes(viewer)
+          )
+            return;
+        }
+        const recipient = liveChoice.current?.choice.playerNumber;
         if (recipient !== undefined && choice.playerNumber !== recipient) return;
         // A question can be followed by the next board before React paints.
         // Keep the send pending, but do not carry a shortcut across the question.
@@ -962,7 +978,6 @@ export function GameProvider({
     retireSession,
     updateRematch,
     finishRematchRequest,
-    viewerId,
   ]);
 
   const connectToGame = useCallback(
@@ -982,7 +997,7 @@ export function GameProvider({
       // A retry for this game preserves chat, the board and evaluation history.
       if (!sameGame) disconnect();
       else retireLiveBoard();
-      const request = { gameId: targetGameId, failed: false };
+      const request = { gameId: targetGameId, viewerId, failed: false };
       requestedGame.current = request;
 
       setIsConnecting(true);

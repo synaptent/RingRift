@@ -11,6 +11,7 @@ import {
   useRef,
 } from 'react';
 import { z } from 'zod';
+import { replayMoveMessage } from '../utils/replayMoveMessage';
 import {
   checkReviewRounds,
   reviewOpening,
@@ -132,11 +133,10 @@ function readReplayPosition(replayRecord: GameRecord, index: number, roomMoves?:
     return {
       error,
       message:
-        error instanceof Error && error.message.startsWith('Cannot replay move')
-          ? error.message
-          : finalTimeout
-            ? 'Could not verify the timeout against the last position.'
-            : 'Failed to reconstruct game state for replay.',
+        replayMoveMessage(error) ??
+        (finalTimeout
+          ? 'Could not verify the timeout against the last position.'
+          : 'Failed to reconstruct game state for replay.'),
     };
   }
 }

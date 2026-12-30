@@ -11,7 +11,7 @@ jest.mock('../../../src/client/services/api', () => ({
   gameApi: { getUserGames: jest.fn(), getGameHistory: jest.fn(), getGameDetails: jest.fn() },
 }));
 
-async function openReplay(
+function queueRecording(
   boardType: BoardType,
   placement: Record<string, unknown> = {},
   movement: Record<string, unknown> = {},
@@ -27,10 +27,6 @@ async function openReplay(
     moveCount: 2,
     createdAt: timestamp,
   };
-  jest.mocked(gameApi.getUserGames).mockResolvedValueOnce({
-    games: [{ ...game, playerCount: 2 }],
-    pagination: { total: 1, limit: 100, offset: 0, hasMore: false },
-  });
   jest.mocked(gameApi.getGameDetails).mockResolvedValueOnce({
     ...game,
     updatedAt: timestamp,
@@ -69,6 +65,15 @@ async function openReplay(
       },
     ],
   });
+  return game;
+}
+
+async function selectRecording(...args: Parameters<typeof queueRecording>) {
+  const game = queueRecording(...args);
+  jest.mocked(gameApi.getUserGames).mockResolvedValueOnce({
+    games: [{ ...game, playerCount: 2 }],
+    pagination: { total: 1, limit: 100, offset: 0, hasMore: false },
+  });
   render(
     <ReplayPanel
       onStateChange={jest.fn()}
@@ -78,6 +83,10 @@ async function openReplay(
     />
   );
   fireEvent.click(await screen.findByText(game.id));
+}
+
+async function openReplay(...args: Parameters<typeof queueRecording>) {
+  await selectRecording(...args);
   return screen.findByTitle(/^Move 2:/);
 }
 
@@ -135,5 +144,35 @@ it.each([
     expect(screen.getByText('via ' + via)).toBeVisible();
     fireEvent.click(screen.getByTitle(/^Move 1:/));
     expect(screen.queryByText(/^via /)).toBeNull();
+  }
+);
+
+it.each([
+  [
+    'hex8',
+    { to: { x: 0, y: 0 } },
+    {},
+    'Cannot replay move 1. The recorded placement has invalid coordinates.',
+  ],
+  [
+    'hexagonal',
+    {},
+    { to: { x: 0, y: 1 } },
+    'Cannot replay move 2. The recorded movement has invalid coordinates.',
+  ],
+] as const)(
+  'explains a rejected recording on %s and lets the player reopen the corrected game',
+  async (board, placement, movement, reason) => {
+    await selectRecording(board, placement, movement);
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(reason);
+    expect(alert).not.toHaveTextContent(/FSM|errorCode|phase=/);
+    expect(screen.queryByTitle(/^Move 1:/)).toBeNull();
+    queueRecording(board);
+    fireEvent.click(screen.getByText('sample'));
+    await screen.findByTitle(/^Move 2:/);
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(screen.getByTitle(/^Move 1:/));
+    expect(screen.getByText(board === 'hex8' ? 'e5' : 'm13')).toBeVisible();
   }
 );

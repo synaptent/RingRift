@@ -801,6 +801,24 @@ it('lets a player request the missing final board without losing the last positi
   expect(io).toHaveBeenCalledTimes(2);
 });
 
+it('keeps Retry final board after a conflicting late winner until the right board arrives', async () => {
+  const { position, outcome } = reviewRoom();
+  position('paused');
+  outcome(2);
+  const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 });
+  fireEvent.click(within(dialog).getByText('See the board'));
+  position('completed', 1);
+  act(() => {
+    jest.advanceTimersByTime(2000);
+  });
+  expect(screen.getByRole('heading', { name: 'Last known position' })).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Retry final board' })).toBeEnabled();
+  position('completed', 2);
+  expect(screen.queryByRole('button', { name: 'Retry final board' })).toBeNull();
+  expect(screen.getByRole('heading', { name: 'Final board' })).toBeVisible();
+  expect(io).toHaveBeenCalledTimes(1);
+});
+
 it('cancels the final board offer on a late snapshot without disturbing the player', async () => {
   const { position, outcome } = reviewRoom();
   position('paused');
@@ -2223,4 +2241,36 @@ it.each([
   snapshot(socket);
   expect(screen.getByTestId('board-view')).toBeVisible();
   expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+});
+
+it.each([
+  ['missing ranks', { left: [1] }],
+  ['unreadable departures', { ranks: { 1: 3, 2: 1, 3: 2 }, left: {} }],
+  ['unreadable ties', { ranks: { 1: 2, 2: 1, 3: 2 }, eliminationOrderUnknown: 3 }],
+  ['a different first seat', { ranks: { 1: 1, 2: 3, 3: 2 } }],
+] as const)('keeps the scores and accepts corrected hosted places after %s', (_, broken) => {
+  const { gameId, socket } = openReturningGame();
+  const finish = (finalRanking: unknown) =>
+    act(() => {
+      socket.emit('game_over', {
+        type: 'game_over',
+        data: {
+          gameId,
+          gameResult: { reason: 'timeout', winner: 2, finalScore: completeScore, finalRanking },
+        },
+        timestamp: new Date().toISOString(),
+      });
+    });
+  finish(broken);
+  const dialog = screen.getByRole('dialog');
+  expect(within(dialog).getByRole('table')).toHaveTextContent('TestPlayer2 (winner)');
+  expect(within(dialog).getByRole('table')).toHaveTextContent('12');
+  expect(within(dialog).queryByRole('columnheader', { name: 'Place' })).toBeNull();
+  fireEvent.click(within(dialog).getByText('See the board'));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  finish({ ranks: { 1: 3, 2: 1, 3: 2 }, left: [1] });
+  const table = within(screen.getByRole('dialog')).getByRole('table');
+  expect(table).toHaveTextContent('Place');
+  expect(table).toHaveTextContent('left the game');
+  expect(io).toHaveBeenCalledTimes(1);
 });

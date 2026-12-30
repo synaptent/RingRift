@@ -12,6 +12,7 @@ import { getValidMoves } from '../../shared/engine/orchestration/turnOrchestrato
 import { isStandardOpening, serializeGameNotation } from '../../shared/engine/gameNotation';
 import { applySwapSidesIdentitySwap } from '../../shared/engine/swapSidesHelpers';
 import { hasJoinedEdges } from '../../shared/engine/standardRules';
+import { replayMoveMessage } from '../utils/replayMoveMessage';
 import { formatMoveTypeLabel } from '../utils/moveTypeLabels';
 import { Dialog, isInTopDialog } from './ui/Dialog';
 import { Button } from './ui/Button';
@@ -207,13 +208,12 @@ export function GameReviewDialog({
         if (!current) return;
         const message = reason instanceof Error ? reason.message : '';
         setError(
-          /^(Cannot replay move |No complete|The recorded |Missing move |Invalid replay )/.test(
-            message
-          )
-            ? message
-            : offline
-              ? 'This saved game cannot be opened. The save itself has not changed.'
-              : 'The game did not load. Check your connection and try again.'
+          replayMoveMessage(reason) ??
+            (/^(No complete|The recorded |Missing move |Invalid replay )/.test(message)
+              ? message
+              : offline
+                ? 'This saved game cannot be opened. The save itself has not changed.'
+                : 'The game did not load. Check your connection and try again.')
         );
       } finally {
         window.clearTimeout(timer);
