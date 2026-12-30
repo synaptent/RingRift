@@ -53,8 +53,9 @@ const createGameState = (overrides: Partial<GameState> = {}): GameState =>
     currentPlayer: 1,
     currentPhase: 'movement',
     players: [
-      { playerNumber: 1, type: 'human' as const },
+      { id: 'player-id', playerNumber: 1, type: 'human' as const },
       {
+        id: 'opponent-id',
         playerNumber: 2,
         type: 'ai' as const,
         aiDifficulty: 5,
@@ -193,7 +194,7 @@ describe('useBackendTelemetry', () => {
         difficulty: 5,
       });
 
-      renderHook(() => useBackendTelemetry(gameState, null, 'game-123'));
+      renderHook(() => useBackendTelemetry(gameState, null, 'game-123', 'player-id'));
 
       expect(mockSendDifficultyCalibrationEvent).not.toHaveBeenCalled();
     });
@@ -203,7 +204,7 @@ describe('useBackendTelemetry', () => {
       const victoryState = createVictoryState();
       mockGetDifficultyCalibrationSession.mockReturnValue(null);
 
-      renderHook(() => useBackendTelemetry(gameState, victoryState, 'game-123'));
+      renderHook(() => useBackendTelemetry(gameState, victoryState, 'game-123', 'player-id'));
 
       expect(mockSendDifficultyCalibrationEvent).not.toHaveBeenCalled();
     });
@@ -218,7 +219,7 @@ describe('useBackendTelemetry', () => {
         difficulty: 5,
       });
 
-      renderHook(() => useBackendTelemetry(gameState, victoryState, 'game-123'));
+      renderHook(() => useBackendTelemetry(gameState, victoryState, 'game-123', 'player-id'));
 
       expect(mockSendDifficultyCalibrationEvent).not.toHaveBeenCalled();
     });
@@ -230,7 +231,9 @@ describe('useBackendTelemetry', () => {
         numPlayers: 2,
         difficulty: 5,
       });
-      renderHook(() => useBackendTelemetry(createGameState(), createVictoryState(), 'new-game'));
+      renderHook(() =>
+        useBackendTelemetry(createGameState(), createVictoryState(), 'new-game', 'player-id')
+      );
       expect(mockSendDifficultyCalibrationEvent).not.toHaveBeenCalled();
       expect(mockClearDifficultyCalibrationSession).not.toHaveBeenCalled();
     });
@@ -242,7 +245,8 @@ describe('useBackendTelemetry', () => {
         difficulty: 5,
       });
       const { rerender } = renderHook(
-        (id: string) => useBackendTelemetry(createGameState({ id }), createVictoryState(), id),
+        (id: string) =>
+          useBackendTelemetry(createGameState({ id }), createVictoryState(), id, 'player-id'),
         { initialProps: 'game-123' }
       );
       rerender('game-123');
@@ -266,10 +270,160 @@ describe('useBackendTelemetry', () => {
           numPlayers: kind === 'different size' ? 3 : 2,
           difficulty: 5,
         });
-        renderHook(() => useBackendTelemetry(state, createVictoryState(), 'game-123'));
+        renderHook(() => useBackendTelemetry(state, createVictoryState(), 'game-123', 'player-id'));
         expect(mockSendDifficultyCalibrationEvent).not.toHaveBeenCalled();
       }
     );
+    describe('calibration result attribution', () => {
+      beforeEach(() => {
+        mockGetDifficultyCalibrationSession.mockReturnValue({
+          isCalibrationOptIn: true,
+          boardType: 'square8',
+          numPlayers: 2,
+          difficulty: 6,
+        });
+      });
+      function sessionBoard(winner?: number) {
+        const board = createGameState({ gameStatus: 'completed' });
+        if (winner !== undefined) board.winner = winner;
+        board.players[1].aiDifficulty = 6;
+        board.players[1].aiProfile = { difficulty: 6, mode: 'service' };
+        return board;
+      }
+      function announcement(reason: GameResult['reason'], winner?: number): GameResult {
+        const { finalScore } = createVictoryState();
+        return { reason, finalScore, ...(winner === undefined ? {} : { winner }) };
+      }
+      function reportedOnce(result: string) {
+        expect(mockSendDifficultyCalibrationEvent).toHaveBeenCalledTimes(1);
+        expect(mockSendDifficultyCalibrationEvent).toHaveBeenCalledWith(
+          expect.objectContaining({ type: 'difficulty_calibration_game_completed', result })
+        );
+        expect(mockClearDifficultyCalibrationSession).toHaveBeenCalledTimes(1);
+        expect(mockClearDifficultyCalibrationSession).toHaveBeenCalledWith('game-123');
+      }
+
+      describe('calibration viewer', () => {
+        it.each([undefined, '', 'spectator-id', 'opponent-id'])(
+          'preserves the session for the seated player while viewing as %p',
+          (viewer) => {
+            const board = sessionBoard(2);
+            const ending = announcement('territory_control', 2);
+            const { rerender } = renderHook(
+              ({ viewerId }: { viewerId: string | undefined }) =>
+                useBackendTelemetry(board, ending, board.id, viewerId),
+              { initialProps: { viewerId: viewer } }
+            );
+            expect(mockGetDifficultyCalibrationSession).not.toHaveBeenCalled();
+            expect(mockClearDifficultyCalibrationSession).not.toHaveBeenCalled();
+            expect(mockSendDifficultyCalibrationEvent).not.toHaveBeenCalled();
+
+            // Returning to the same board as its player can finish reporting.
+            rerender({ viewerId: 'player-id' });
+            rerender({ viewerId: 'spectator-id' });
+            rerender({ viewerId: 'player-id' });
+            reportedOnce('loss');
+          }
+        );
+
+        it('checks the viewer when the result arrives after an account switch', () => {
+          const board = sessionBoard(1);
+          const ending = announcement('draw', 1);
+          const { rerender } = renderHook(
+            ({ viewer, finished }) =>
+              useBackendTelemetry(board, finished ? ending : null, board.id, viewer),
+            { initialProps: { viewer: 'player-id', finished: false } }
+          );
+          rerender({ viewer: 'other-account', finished: true });
+          expect(mockSendDifficultyCalibrationEvent).not.toHaveBeenCalled();
+          expect(mockClearDifficultyCalibrationSession).not.toHaveBeenCalled();
+          rerender({ viewer: 'player-id', finished: true });
+          reportedOnce('win');
+        });
+
+        it('reports a second-seat human win without recording identity', () => {
+          const board = sessionBoard(2);
+          board.players[0].playerNumber = 2;
+          board.players[1].playerNumber = 1;
+          board.players.reverse();
+          renderHook(() =>
+            useBackendTelemetry(board, announcement('ring_elimination', 2), board.id, 'player-id')
+          );
+          reportedOnce('win');
+          expect(mockSendDifficultyCalibrationEvent).toHaveBeenCalledWith({
+            type: 'difficulty_calibration_game_completed',
+            boardType: 'square8',
+            numPlayers: 2,
+            difficulty: 6,
+            isCalibrationOptIn: true,
+            result: 'win',
+            movesPlayed: undefined,
+          });
+        });
+      });
+
+      it.each([
+        [1, 'win'],
+        [2, 'loss'],
+      ] as const)('attributes a resolved stalemate to seat %s', (winner, result) => {
+        // TurnEngineAdapter labels a tiebreak as draw and sends the winning seat.
+        const board = sessionBoard(winner);
+        const ending = createVictoryState({ reason: 'draw', winner });
+        const { rerender } = renderHook(() =>
+          useBackendTelemetry(board, { ...ending }, board.id, 'player-id')
+        );
+        rerender();
+        reportedOnce(result);
+      });
+
+      it.each([
+        ['ring_elimination', undefined],
+        ['territory_control', undefined],
+        ['last_player_standing', undefined],
+        ['game_completed', undefined],
+        ['timeout', 3],
+        ['draw', 2],
+      ] as const)(
+        'waits for a resolved seat after an incomplete %s announcement',
+        (reason, winner) => {
+          const ending = announcement(reason, winner);
+
+          const { rerender } = renderHook(
+            ({ board, result }: { board: GameState; result: GameResult }) =>
+              useBackendTelemetry(board, result, board.id, 'player-id'),
+            {
+              initialProps: { board: sessionBoard(), result: ending },
+            }
+          );
+          expect(mockClearDifficultyCalibrationSession).not.toHaveBeenCalled();
+          expect(mockSendDifficultyCalibrationEvent).not.toHaveBeenCalled();
+          const correction = {
+            board: sessionBoard(2),
+            result: createVictoryState({ reason, winner: 2 }),
+          };
+          rerender(correction);
+          rerender({ ...correction, result: { ...correction.result } });
+          reportedOnce('loss');
+        }
+      );
+
+      it.each([
+        ['draw', undefined, 'draw'],
+        ['abandonment', undefined, 'abandoned'],
+        ['abandonment', 2, 'abandoned'],
+        ['timeout', undefined, 'abandoned'],
+        ['resignation', undefined, 'abandoned'],
+        ['timeout', 1, 'win'],
+        ['resignation', 2, 'loss'],
+      ] as const)('keeps %s with winner %s as %s', (reason, winner, expected) => {
+        const ending = announcement(reason, winner);
+        renderHook(() =>
+          useBackendTelemetry(sessionBoard(winner), ending, 'game-123', 'player-id')
+        );
+        reportedOnce(expected);
+      });
+    });
+
     it('should emit calibration event on victory with calibration session', async () => {
       const gameState = createGameState({
         moveHistory: [{}, {}, {}] as any[], // 3 moves
@@ -282,7 +436,7 @@ describe('useBackendTelemetry', () => {
         difficulty: 5,
       });
 
-      renderHook(() => useBackendTelemetry(gameState, victoryState, 'game-123'));
+      renderHook(() => useBackendTelemetry(gameState, victoryState, 'game-123', 'player-id'));
 
       await waitFor(() => {
         expect(mockSendDifficultyCalibrationEvent).toHaveBeenCalledWith(
@@ -307,7 +461,7 @@ describe('useBackendTelemetry', () => {
         difficulty: 5,
       });
 
-      renderHook(() => useBackendTelemetry(gameState, victoryState, 'game-123'));
+      renderHook(() => useBackendTelemetry(gameState, victoryState, 'game-123', 'player-id'));
 
       await waitFor(() => {
         expect(mockClearDifficultyCalibrationSession).toHaveBeenCalledWith('game-123');
@@ -324,7 +478,7 @@ describe('useBackendTelemetry', () => {
         difficulty: 5,
       });
 
-      renderHook(() => useBackendTelemetry(gameState, victoryState, 'game-123'));
+      renderHook(() => useBackendTelemetry(gameState, victoryState, 'game-123', 'player-id'));
 
       await waitFor(() => {
         expect(mockSendDifficultyCalibrationEvent).toHaveBeenCalledWith(
@@ -345,7 +499,7 @@ describe('useBackendTelemetry', () => {
         difficulty: 5,
       });
 
-      renderHook(() => useBackendTelemetry(gameState, victoryState, 'game-123'));
+      renderHook(() => useBackendTelemetry(gameState, victoryState, 'game-123', 'player-id'));
 
       await waitFor(() => {
         expect(mockSendDifficultyCalibrationEvent).toHaveBeenCalledWith(
@@ -366,7 +520,7 @@ describe('useBackendTelemetry', () => {
         difficulty: 5,
       });
 
-      renderHook(() => useBackendTelemetry(gameState, victoryState, 'game-123'));
+      renderHook(() => useBackendTelemetry(gameState, victoryState, 'game-123', 'player-id'));
 
       await waitFor(() => {
         expect(mockSendDifficultyCalibrationEvent).toHaveBeenCalledWith(
@@ -387,7 +541,7 @@ describe('useBackendTelemetry', () => {
         difficulty: 5,
       });
 
-      renderHook(() => useBackendTelemetry(gameState, victoryState, 'game-123'));
+      renderHook(() => useBackendTelemetry(gameState, victoryState, 'game-123', 'player-id'));
 
       await waitFor(() => {
         expect(mockSendDifficultyCalibrationEvent).toHaveBeenCalledWith(
@@ -410,7 +564,7 @@ describe('useBackendTelemetry', () => {
         difficulty: 5,
       });
 
-      renderHook(() => useBackendTelemetry(gameState, victoryState, 'game-123'));
+      renderHook(() => useBackendTelemetry(gameState, victoryState, 'game-123', 'player-id'));
 
       await waitFor(() => {
         expect(mockSendDifficultyCalibrationEvent).toHaveBeenCalledWith(

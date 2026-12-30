@@ -15,7 +15,7 @@ import { configuredApiBase } from '../utils/apiBase';
 import { AUTH_UNAUTHORIZED_EVENT } from '../utils/authEvents';
 import { tokenAccount } from '../utils/tokenAccount';
 import { isTerminalReplayStatus, readWithDeadline } from '../utils/replayRead';
-import { hasMatchingJoinSeat } from '../utils/roomSeats';
+import { hasMatchingJoinSeat, matchesCreatedGame } from '../utils/roomSeats';
 
 /**
  * Response format for game history endpoint
@@ -703,11 +703,22 @@ function requireGameList(body: GameReadEnvelope, games: unknown) {
 
 type GameReply<T> = GameReadEnvelope & { data?: { game?: T } };
 
+// An unreadable acknowledgement can follow a committed seat change.
+// Keep explicit refusals separate so a late refusal needs no second read.
+export class UnconfirmedSeatChange extends Error {}
+
+function seatChangeFailure(body: GameReadEnvelope, message: string): Error {
+  if (body?.success === false || (body?.success === undefined && body?.error != null)) {
+    return new Error(message);
+  }
+  return new UnconfirmedSeatChange(message);
+}
+
 // Launch and invitation callers use the returned id as a route segment.
 // An invalid response to a POST cannot tell us whether it committed.
 function confirmedGame<T extends { id: string }>(
   body: GameReply<T> | null | undefined,
-  failureMessage: string
+  failure: string | Error
 ): T {
   const game = body?.data?.game;
   if (
@@ -715,7 +726,7 @@ function confirmedGame<T extends { id: string }>(
     typeof game?.id !== 'string' ||
     !/^[A-Za-z0-9._~-]{3,64}$/.test(game.id)
   ) {
-    throw new Error(failureMessage);
+    throw typeof failure === 'string' ? new Error(failure) : failure;
   }
   return game;
 }
@@ -726,12 +737,13 @@ function confirmedJoin<T extends { id: string }>(
   expectedId?: string
 ): T {
   const message = 'Could not confirm your seat. Check your games in the lobby.';
-  const game = confirmedGame(body, message);
+  const failure = expectedId === undefined ? new Error(message) : seatChangeFailure(body, message);
+  const game = confirmedGame(body, failure);
   if (
     (expectedId !== undefined && game.id !== expectedId) ||
     !hasMatchingJoinSeat(game, viewerId)
   ) {
-    throw new Error(message);
+    throw failure;
   }
   return game;
 }
@@ -807,6 +819,14 @@ function getForViewer(
 }
 
 // Game API
+// A lost create reply is different from a refusal. Callers can offer
+// recovery without depending on the wording of a server error.
+export class UnconfirmedGameCreation extends Error {
+  constructor() {
+    super('Could not confirm the new game. Check your games before trying again.');
+  }
+}
+
 export const gameApi = {
   /**
    * Create a new backend game using the shared CreateGameRequest
@@ -814,17 +834,19 @@ export const gameApi = {
    * form { success, data: { game }, message }.
    */
   async createGame(gameData: CreateGameRequest, viewerId?: string): Promise<Game> {
-    const unconfirmed = 'Could not confirm the new game. Check your games before trying again.';
+    const unconfirmed = new UnconfirmedGameCreation();
     let response;
     try {
       response = await postForGameViewer('/games', gameData, viewerId, 30_000);
     } catch (error) {
       // The server may have created the game before the connection failed.
       // Leave the decision to retry to the player.
-      if (isUnconfirmed(error)) throw new Error(unconfirmed);
+      if (isUnconfirmed(error)) throw unconfirmed;
       throw error;
     }
-    return confirmedGame<Game>(response.data, unconfirmed);
+    const game = confirmedGame<Game>(response.data, unconfirmed);
+    if (!matchesCreatedGame(gameData, game, viewerId)) throw unconfirmed;
+    return game;
   },
 
   async getGame(gameId: string, signal?: AbortSignal, viewerId?: string): Promise<Game> {
@@ -953,7 +975,8 @@ export const gameApi = {
     if (body !== null && typeof body === 'object' && !Array.isArray(body)) {
       if ((body.success === true && body.error == null) || Object.keys(body).length === 0) return;
     }
-    throw new Error('Could not confirm you left the game. Check the game before trying again.');
+    const message = 'Could not confirm you left the game. Check the game before trying again.';
+    throw expectedStatus === 'waiting' ? seatChangeFailure(body, message) : new Error(message);
   },
 
   async makeMove(gameId: string, move: Move): Promise<void> {

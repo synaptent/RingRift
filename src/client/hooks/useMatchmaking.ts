@@ -106,8 +106,12 @@ const IDLE: MatchmakingState = {
  * Hook for managing matchmaking queue state
  *
  * @param autoNavigate - Whether to automatically navigate to the game when a match is found (default: true)
+ * @param onUnconfirmed - Check for an existing game if a submitted search loses its result.
  */
-export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
+export function useMatchmaking(
+  autoNavigate = true,
+  onUnconfirmed?: () => void
+): UseMatchmakingResult {
   const navigate = useNavigate();
   const searchRef = useRef<Search | null>(null);
 
@@ -198,19 +202,29 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
           ended(SIGN_IN_CHANGED, true);
           return false;
         };
+        // A rated match can commit before its notice reaches this socket.
+        // Retire the search before checking the player's games, never resubmit it.
+        const interrupted = (error: string, leave = false) => {
+          if (!currentViewer()) return;
+          ended(error, leave);
+          if (search.sent) onUnconfirmed?.();
+        };
         // Transport connection precedes server-side queue admission. Keep
         // other launches disabled until confirmation, then wait without a cap.
-        search.deadline = setTimeout(() => ended(UNCONFIRMED_SEARCH, true), JOIN_TIMEOUT_MS);
+        search.deadline = setTimeout(() => interrupted(UNCONFIRMED_SEARCH, true), JOIN_TIMEOUT_MS);
         socket.on('connect_error', (err) => {
-          if (!currentViewer()) return;
-          ended(
+          interrupted(
             hasMessage(err?.message)
               ? `Connection error: ${err.message}`
               : 'Connection failed. Check your games before searching again.'
           );
         });
         socket.on('disconnect', () =>
-          ended('Disconnected. Start a new search to rejoin the queue.')
+          interrupted(
+            search.sent
+              ? 'Disconnected. Check your games before searching again.'
+              : 'Disconnected. Start a new search to rejoin the queue.'
+          )
         );
         socket.on('matchmaking-status', (payload: unknown) => {
           if (!search.sent || !currentViewer()) return;
@@ -234,7 +248,9 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
           const match = GameIdParamSchema.safeParse(payload);
           if (!match.success) {
             // A rated game may already exist. Never join another queue automatically.
-            return ended('Could not open the match. Check your games before searching again.');
+            return interrupted(
+              'Could not open the match. Check your games before searching again.'
+            );
           }
           const { gameId } = match.data;
           closeSearch(false);
@@ -254,7 +270,8 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
         socket.on('error', (payload) => {
           if (!currentViewer()) return;
           if (payload?.event === 'matchmaking:join' || payload?.event === 'matchmaking:leave') {
-            ended(hasMessage(payload.message) ? payload.message : UNCONFIRMED_SEARCH);
+            if (hasMessage(payload.message)) ended(payload.message);
+            else interrupted(UNCONFIRMED_SEARCH);
           }
         });
         // Socket.IO flushes buffered writes before notifying connect listeners.
@@ -277,7 +294,7 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
         setState({ ...IDLE, owner, error: START_FAILED });
       }
     },
-    [autoNavigate, navigate, closeSearch, userId, owner]
+    [autoNavigate, navigate, closeSearch, userId, owner, onUnconfirmed]
   );
 
   const leaveQueue = useCallback(() => {

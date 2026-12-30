@@ -31,6 +31,51 @@ export function hasFinalScore(result: GameResult, seats?: number): boolean {
   );
 }
 
+// Places are optional and can arrive independently of the scores. Keep a
+// bad ranking out of the table, result explanation and dismissal key together.
+export function readFinalPlaces(
+  result: Pick<GameResult, 'finalRanking' | 'winner'>,
+  seats?: number
+) {
+  const ranking = result.finalRanking;
+  if (!ranking) return;
+  const { ranks, left = [], eliminationOrderUnknown = [] } = ranking;
+  if (!ranks || typeof ranks !== 'object' || Array.isArray(ranks)) return;
+  const count = Object.keys(ranks).length;
+  if (count < 3 || count > 4 || (seats !== undefined && seats !== count)) return;
+
+  // R178 allows 1,2,2,4. Only the announced winner can be first.
+  const numbers = Array.from({ length: count }, (_, i) => i + 1);
+  const places = numbers.map((seat) => ranks[seat]);
+  if (!places.every(Number.isInteger)) return;
+  for (const seat of numbers) {
+    const place = ranks[seat];
+    if ((place === 1) !== (seat === result.winner)) return;
+    if (place !== 1 + places.filter((other) => other < place).length) return;
+  }
+
+  for (const group of [left, eliminationOrderUnknown]) {
+    if (
+      !Array.isArray(group) ||
+      new Set(group).size !== group.length ||
+      !group.every((seat) => numbers.includes(seat))
+    )
+      return;
+  }
+  // R177 puts every departure behind everyone who stayed.
+  const stayed = numbers.filter((seat) => !left.includes(seat));
+  if (!stayed.length || left.some((seat) => stayed.some((other) => ranks[other] >= ranks[seat])))
+    return;
+  for (const seat of eliminationOrderUnknown) {
+    if (
+      left.includes(seat) ||
+      !eliminationOrderUnknown.some((other) => other !== seat && ranks[other] === ranks[seat])
+    )
+      return;
+  }
+  return ranking;
+}
+
 export function roomResult(
   previous: GameResult | null,
   next: GameResult,

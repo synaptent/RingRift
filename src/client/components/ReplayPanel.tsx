@@ -9,6 +9,7 @@ import {
   useMemo,
   useRef,
 } from 'react';
+import { replayMoveMessage } from '../utils/replayMoveMessage';
 import { countIdPrefixes, isReplayPage, recordedReason } from '../utils/completedGames';
 import { isTerminalReplayStatus, readWithDeadline, replayReadMessage } from '../utils/replayRead';
 import { replayScoreLabel } from '../utils/scoreEnding';
@@ -754,11 +755,10 @@ function AccountReplayPanel({
         console.error('ReplayPanel: failed to reconstruct state from GameRecord', err);
         returnToGames();
         setReplayError(
-          err instanceof Error && err.message.startsWith('Cannot replay move')
-            ? err.message
-            : finalTimeout
+          replayMoveMessage(err) ??
+            (finalTimeout
               ? 'Could not verify the timeout against the last position. Select the game to retry.'
-              : 'Failed to reconstruct game state for this replay.'
+              : 'Failed to reconstruct game state for this replay.')
         );
         return null;
       }
@@ -1442,6 +1442,7 @@ function AccountReplayPanel({
                     <MoveInfo
                       move={currentReplayMove}
                       recordedMove={movesForHistory[currentMoveIndex - 1]}
+                      joined={record.rulesOptions?.boardEdges === 'joined'}
                       moveNumber={currentMoveIndex}
                       notationOptions={notationOptions}
                     />

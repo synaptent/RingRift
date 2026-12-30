@@ -1,5 +1,6 @@
 import React from 'react';
 import { render, screen } from '@testing-library/react';
+import { buildPosition } from '../utils/finalRankingCases';
 import { toVictoryViewModel } from '../../src/client/adapters/gameViewModels';
 import { VictoryModal } from '../../src/client/components/VictoryModal';
 import type { GameResult, GameState, Player } from '../../src/shared/types/game';
@@ -363,5 +364,140 @@ describe('VictoryModal final points', () => {
 
   it('does not invent a missing target from modern defaults or the ring threshold', () => {
     expect(show([51, 7], { target: null })).toEqual({ header: 'Points', totals: ['51', '7'] });
+  });
+});
+
+describe('final board places', () => {
+  // Only the marker tiebreak changes. The announced score and winner are the same.
+  const board = (seat: 2 | 3) =>
+    buildPosition(1, [
+      [1, 18],
+      [2, 1, seat === 2 ? 1 : 0],
+      [2, 1, seat === 3 ? 1 : 0],
+    ]);
+  const result: GameResult = {
+    reason: 'ring_elimination',
+    winner: 1,
+    finalScore: {
+      territorySpaces: { 1: 1, 2: 2, 3: 2 },
+      ringsEliminated: { 1: 18, 2: 1, 3: 1 },
+      ringsRemaining: { 1: 1, 2: 1, 3: 1 },
+    },
+  };
+
+  function display(state: GameState, announced: GameResult) {
+    const vm = toVictoryViewModel(announced, state.players, state);
+    if (!vm) throw new Error('Missing result');
+    return <VictoryModal isOpen viewModel={vm} onClose={jest.fn()} onReturnToLobby={jest.fn()} />;
+  }
+
+  it.each(['paused', 'waiting', 'active'] as const)(
+    'does not rank a retained %s position before the finish',
+    (gameStatus) => {
+      const announced = { ...result };
+      const page = render(display({ ...board(2), gameStatus, winner: undefined }, announced));
+      expect(screen.queryByRole('columnheader', { name: 'Place' })).toBeNull();
+      page.rerender(display({ ...board(3), winner: undefined }, announced));
+      expect(screen.getAllByRole('row')[2].textContent).toContain('Player 3');
+    }
+  );
+
+  it('follows a correction to the last board while the result stays the same', () => {
+    const announced = { ...result };
+    const page = render(display(board(2), announced));
+    expect(screen.getAllByRole('row')[2].textContent).toContain('Player 2');
+    page.rerender(display({ ...board(3), gameStatus: 'finished' }, announced));
+    expect(screen.getAllByRole('row')[2].textContent).toContain('Player 3');
+    expect(screen.getAllByRole('row')[3].textContent).toContain('Player 2');
+  });
+
+  it('follows a revised result even when the board omits the winner and stays the same', () => {
+    const snapshot = { ...board(2), winner: undefined };
+    const page = render(display(snapshot, result));
+    expect(screen.getAllByRole('row')[1].textContent).toContain('Player 1');
+    page.rerender(display(snapshot, { ...result, winner: 3 }));
+    expect(screen.getAllByRole('row')[1].textContent).toContain('Player 3');
+  });
+
+  it('shows the missing places when the final board restores a recorded departure', () => {
+    const announced = { ...result, reason: 'timeout' as const };
+    const state = { ...board(2), rulesOptions: { departureProtocol: 'play-on-v1' as const } };
+    const page = render(display(state, announced));
+    expect(screen.queryByRole('columnheader', { name: 'Place' })).toBeNull();
+    page.rerender(
+      display(
+        {
+          ...state,
+          moveHistory: [
+            {
+              type: 'timeout',
+              id: 'expiry',
+              player: 2,
+              moveNumber: 1,
+              timestamp: new Date(0),
+              thinkTime: 0,
+              to: { x: 0, y: 0 },
+            },
+          ],
+        },
+        announced
+      )
+    );
+    expect(screen.getAllByRole('row')[3].textContent).toContain('ran out of time');
+  });
+
+  it('does not infer places from a conflicting winner and keeps supplied places authoritative', () => {
+    const stale = { ...board(2), winner: 2 };
+    const page = render(display(stale, { ...result }));
+    expect(screen.queryByRole('columnheader', { name: 'Place' })).toBeNull();
+    page.rerender(display(stale, { ...result, finalRanking: { ranks: { 1: 1, 2: 3, 3: 2 } } }));
+    expect(screen.getAllByRole('row')[2].textContent).toContain('Player 3');
+  });
+
+  const ranks = { 1: 1, 2: 2, 3: 3 };
+  it.each([
+    ['missing ranks', { left: [3] }],
+    ['partial seats', { ranks: { 1: 1, 3: 2 } }],
+    ['extra seats', { ranks: { ...ranks, 4: 4 } }],
+    ['an array', { ranks: [0, 1, 2, 3] }],
+    ['string places', { ranks: { ...ranks, 3: '3' } }],
+    ['a different winner', { ranks: { 1: 2, 2: 1, 3: 3 } }],
+    ['two first places', { ranks: { 1: 1, 2: 1, 3: 3 } }],
+    ['no second place', { ranks: { 1: 1, 2: 3, 3: 3 } }],
+    ['an early leaver ranked over a stayer', { ranks, left: [2] }],
+    ['a leaver tied with a stayer', { ranks: { ...ranks, 3: 2 }, left: [2] }],
+    ['duplicate leavers', { ranks, left: [3, 3] }],
+    ['unknown finish without a tie', { ranks, eliminationOrderUnknown: [2, 3] }],
+    ['unknown seat', { ranks, left: [4] }],
+    ['invalid departure data', { ranks, left: {} }],
+    ['invalid tie data', { ranks: { ...ranks, 3: 2 }, eliminationOrderUnknown: {} }],
+  ] as const)('withholds malformed hosted places with %s without losing the scores', (_, raw) => {
+    const finalRanking = JSON.parse(JSON.stringify(raw));
+    const state = board(2);
+    const vm = toVictoryViewModel({ ...result, finalRanking }, state.players, state);
+    expect(vm?.finalStats.map((row) => row.place)).toEqual([undefined, undefined, undefined]);
+    expect(vm?.winner?.playerNumber).toBe(1);
+    expect(vm?.finalStats[0].ringsEliminated).toBe(18);
+  });
+
+  it('keeps malformed hosted places out of the stalemate explanation', () => {
+    const finalRanking = JSON.parse('{"left":{}}');
+    render(display(board(2), { ...result, reason: 'game_completed', finalRanking }));
+    expect(screen.getByRole('dialog').textContent).toContain('territory was level');
+    expect(screen.queryByRole('columnheader', { name: 'Place' })).toBeNull();
+  });
+
+  it('keeps valid hosted places for simultaneous departures', () => {
+    const finalRanking = { ranks: { ...ranks, 3: 2 }, left: [3, 2] };
+    render(display(board(2), { ...result, reason: 'timeout', finalRanking }));
+    expect(screen.getAllByText('2nd')).toHaveLength(2);
+    expect(screen.getAllByText('left the game')).toHaveLength(2);
+  });
+
+  it('keeps valid hosted places with an unresolved tie', () => {
+    const finalRanking = { ranks: { ...ranks, 3: 2 }, eliminationOrderUnknown: [2, 3] };
+    render(display(board(2), { ...result, finalRanking }));
+    expect(screen.getAllByText('2nd')).toHaveLength(2);
+    expect(screen.getAllByText('order not recorded')).toHaveLength(2);
   });
 });
