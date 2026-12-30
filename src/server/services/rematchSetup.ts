@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import { departureRulesForNewGame } from '../../shared/engine/departures';
-import { CreateGameSchema } from '../../shared/validation/schemas';
+import { CreateGameSchema, unavailableAIType } from '../../shared/validation/schemas';
 import { config } from '../config';
 import { readGameSnapshot } from './replayMetadata';
 
@@ -15,7 +15,10 @@ export function rematchSetup(original: {
   const ai = CreateGameSchema.shape.aiOpponents.parse(saved.aiOpponents);
   if (
     ai?.count &&
-    (original.isRated || ai.count > original.maxPlayers - 1 || ai.difficulty.length < ai.count)
+    (original.isRated ||
+      ai.count > original.maxPlayers - 1 ||
+      ai.difficulty.length < ai.count ||
+      unavailableAIType(ai))
   ) {
     throw new Error('Invalid saved AI configuration for rematch');
   }
@@ -28,12 +31,13 @@ export function rematchSetup(original: {
     scoring,
     pointsTarget,
     territoryClaim,
-    landTarget,
-    claimStacks,
-    territoryRules,
-    realMoves,
-    leaveRing,
+    ...practiceOptions
   } = CreateGameSchema.shape.rulesOptions.parse(saved.rulesOptions) ?? {};
+  // The other recognized settings are practice-only. Dropping joined edges
+  // would change the board, and copying trial rules would enable them online.
+  if (Object.keys(practiceOptions).length) {
+    throw new Error('Practice rules are not available in online rematches');
+  }
   if (
     config.isProduction &&
     ((ringsPerPlayer !== undefined && !scoring) || lpsRoundsRequired !== undefined)
@@ -47,11 +51,6 @@ export function rematchSetup(original: {
     ...(scoring && { scoring }),
     ...(pointsTarget !== undefined && { pointsTarget }),
     ...(territoryClaim && { territoryClaim }),
-    ...(landTarget && { landTarget }),
-    ...(claimStacks && { claimStacks }),
-    ...(territoryRules && { territoryRules }),
-    ...(realMoves && { realMoves }),
-    ...(leaveRing && { leaveRing }),
     ...departureRulesForNewGame(original.maxPlayers),
   };
   return {
