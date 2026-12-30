@@ -196,13 +196,21 @@ export function useSandboxInteractions({
       !move.direction &&
       !state.board.edges &&
       !hasJoinedEdges(state.rulesOptions);
-    if (!simple && !move.type.startsWith('no_')) return;
+    const continuation =
+      state.currentPhase === 'chain_capture' &&
+      move.type === 'continue_capture_segment' &&
+      move.player === state.currentPlayer &&
+      !!move.from &&
+      !!move.captureTarget &&
+      !!move.to;
+    if (!simple && !continuation && !move.type.startsWith('no_')) return;
     applyingForced.current = engine;
     try {
       await engine.applyCanonicalMove(move);
       if (activeEngine.current !== engine) return;
       clearSelection();
       bumpSandboxTurn();
+      if (continuation) maybeRunSandboxAiIfNeeded();
     } catch {
       if (activeEngine.current === engine) triggerInvalidMove(move.to, 'unknown');
     } finally {
@@ -256,7 +264,10 @@ export function useSandboxInteractions({
     const phaseBefore = stateBefore.currentPhase;
     // A manual landing or pass can start before the timer fires. Do not
     // race it while the adapter is still waiting for a decision.
-    if (phaseBefore !== 'movement' || validTargets.some((to) => positionsEqual(to, pos))) {
+    if (
+      (phaseBefore !== 'movement' && phaseBefore !== 'chain_capture') ||
+      validTargets.some((to) => positionsEqual(to, pos))
+    ) {
       window.clearTimeout(timer.current);
     }
 

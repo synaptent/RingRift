@@ -1443,6 +1443,87 @@ describe('sandbox choice lifetime across game boundaries', () => {
     expect(game.state().config).toEqual(prior);
   });
 
+  function midChain(game: ReturnType<typeof setup>) {
+    const state = game.engine().getGameState();
+    state.currentPhase = 'chain_capture';
+    state.chainCapturePosition = { x: 5, y: 0 };
+    addStack(state.board, state.chainCapturePosition, 1, 2);
+    addStack(state.board, { x: 6, y: 0 }, 2);
+    state.players[0].ringsInHand -= 2;
+    state.players[1].ringsInHand--;
+    return state;
+  }
+
+  it('records a sole jump once and lets Undo restore the manual landing', async () => {
+    const game = setup(2, true);
+    jest.useFakeTimers();
+    await game.restore(false, midChain(game));
+    const record = () => {
+      const state = game.engine().getGameState();
+      return {
+        notation: serializeGameNotation({
+          boardType: 'square8',
+          numPlayers: 2,
+          moves: state.moveHistory,
+        }),
+        board: fingerprintGameState(state),
+      };
+    };
+    expect(game.engine().getValidMoves(1)).toMatchObject([{ type: 'continue_capture_segment' }]);
+    await waitForLanding();
+    const automatic = record();
+    const { moveHistory } = game.engine().getGameState();
+    expect(moveHistory.filter((m) => m.type === 'continue_capture_segment')).toMatchObject([
+      { captureTarget: { x: 6, y: 0 }, to: { x: 7, y: 0 } },
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await waitForLanding();
+    expect(game.engine().getGameState().moveHistory).toHaveLength(0);
+    await act(async () => {
+      fireEvent.click(getSquareCell(7, 0));
+    });
+    await waitForLanding();
+    expect(record()).toEqual(automatic);
+  });
+
+  it('stops and highlights the next jump when the chain branches', async () => {
+    const game = setup(2, true);
+    const state = midChain(game);
+    addStack(state.board, { x: 7, y: 1 }, 2);
+    state.players[1].ringsInHand--;
+    jest.useFakeTimers();
+    await game.restore(false, state);
+    await waitForLanding();
+    // The first jump is animated. The board hides its marks until it lands.
+    await act(() => jest.advanceTimersByTimeAsync(1800));
+    expect(game.engine().getGameState().moveHistory).toMatchObject([
+      { type: 'continue_capture_segment', to: { x: 7, y: 0 } },
+    ]);
+    expect(game.engine().getValidMoves(1).length).toBeGreaterThan(1);
+    expect(getSquareCell(7, 4)).toHaveAttribute(
+      'aria-label',
+      expect.stringContaining('Capture landing, valid move target')
+    );
+    await act(async () => {
+      fireEvent.click(getSquareCell(7, 4));
+    });
+    expect(game.engine().getGameState().moveHistory[1]).toMatchObject({
+      type: 'continue_capture_segment',
+      to: { x: 7, y: 4 },
+    });
+  });
+
+  it('keeps a mandatory jump manual when the player can choose what to leave', async () => {
+    const game = setup(2, true);
+    const state = midChain(game);
+    state.rulesOptions = { ...state.rulesOptions, leaveRing: 'either' };
+    jest.useFakeTimers();
+    await game.restore(false, state);
+    expect(game.engine().getValidMoves(1).map((m) => m.leaves)).toEqual([undefined, 'top']);
+    await waitForLanding();
+    expect(game.engine().getGameState().moveHistory).toHaveLength(0);
+  });
+
   function oneLanding(game: ReturnType<typeof setup>) {
     const position = game.engine().getGameState();
     position.currentPhase = 'movement';
