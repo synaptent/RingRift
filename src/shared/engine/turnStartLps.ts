@@ -82,15 +82,15 @@ export function isLastPlayerWithRings(
   state: GameState,
   player: number | null | undefined
 ): boolean {
-  // Play-on records postdate the three-round rule. Even after a departure,
-  // only the round tracker can award last-player victory in those games.
-  if (playsOnAfterDeparture(state)) return false;
   return (
     state.gameStatus === 'active' &&
     state.currentPhase === 'ring_placement' &&
     state.players.every(
       (p) => playerHasMaterial(state, p.playerNumber) === (p.playerNumber === player)
-    )
+    ) &&
+    // The sandbox also replays older games with today's options. An actual
+    // play-on departure proves the recording requires fresh rounds (R185).
+    !(playsOnAfterDeparture(state) && state.moveHistory.some((move) => isDeparture(move.type)))
   );
 }
 
