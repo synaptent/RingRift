@@ -3,7 +3,7 @@ import '@testing-library/jest-dom';
 import { BoardControlsOverlay } from '../../../src/client/components/BoardControlsOverlay';
 import { ChoiceDialog } from '../../../src/client/components/ChoiceDialog';
 import { TeachingOverlay } from '../../../src/client/components/TeachingOverlay';
-import { logRulesUxEvent } from '../../../src/client/utils/rulesUxTelemetry';
+import { logRulesUxEvent, TEACHING_TOPICS_COPY } from '../../../src/client/utils/rulesUxTelemetry';
 
 jest.mock('../../../src/client/utils/rulesUxTelemetry', () => {
   const actual = jest.requireActual('../../../src/client/utils/rulesUxTelemetry');
@@ -116,6 +116,44 @@ describe('teaching card alongside play', () => {
     <TeachingOverlay topic="line_bonus" isOpen onClose={close} position="bottom-right" />
   );
 
+  it.each(['center', 'card'])(
+    'names overlapping lessons after their own headings when the %s disappears first',
+    (first) => {
+      const close = jest.fn();
+      const dismiss = jest.fn();
+      const view = (card: boolean, center: boolean) => (
+        <>
+          <button>Board</button>
+          {card && lesson(close)}
+          <TeachingOverlay topic="territory" isOpen={center} onClose={dismiss} position="center" />
+        </>
+      );
+      const { rerender } = render(view(true, false));
+      const board = screen.getByRole('button', { name: 'Board' });
+      const card = screen.getByRole('dialog', { name: /line/i });
+      board.focus();
+      rerender(view(true, true));
+      const center = screen
+        .getByRole('heading', { level: 2, name: /territory/i })
+        .closest('[role="dialog"]');
+      expect(center).toHaveAccessibleName(/territory/i);
+      expect(card).toHaveAccessibleName(/line/i);
+      const keepCard = first === 'center';
+      if (!keepCard) {
+        rerender(view(false, true));
+        expect(card).not.toBeInTheDocument();
+        expect(center).toHaveAccessibleName(/territory/i);
+      }
+      expect(center).toContainElement(document.activeElement as HTMLElement);
+      fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' });
+      expect(dismiss).toHaveBeenCalledTimes(1);
+      expect(close).not.toHaveBeenCalled();
+      rerender(view(keepCard, false));
+      expect(board).toHaveFocus();
+      if (keepCard) expect(card).toHaveAccessibleName(/line/i);
+    }
+  );
+
   it('leaves focus and Escape with Controls until the player closes it', () => {
     const close = jest.fn();
     const dismiss = jest.fn();
@@ -176,7 +214,9 @@ describe('teaching card alongside play', () => {
     try {
       const option = requiredChoice(jest.fn(), jest.fn());
       const choice = option.closest('[role="presentation"]');
-      const card = document.getElementById('teaching-title')?.closest('.fixed');
+      const card = screen
+        .getByRole('dialog', { name: TEACHING_TOPICS_COPY.line_bonus.heading })
+        .closest('.fixed');
       if (!choice || !card) throw new Error('Missing choice or teaching overlay');
       expect(parseInt(getComputedStyle(card).zIndex, 10)).toBeLessThan(
         parseInt(getComputedStyle(choice).zIndex, 10)

@@ -723,8 +723,7 @@ export function VictoryModal({
   const effectiveGameResult = gameResult ?? viewModel?.ending?.result ?? null;
   const isRanked = gameState?.isRated ?? viewModel?.gameSummary.isRated ?? false;
   const overlaySessionIdRef = useRef<string | null>(null);
-  const weirdStateImpressionLoggedRef = useRef<string | null>(null);
-  const { currentTopic, isOpen: isTeachingOpen, showTopic, hideTopic } = useTeachingOverlay();
+  const loggedLessonRef = useRef<string | undefined>(undefined);
   const { colorVisionMode, effectiveReducedMotion } = useAccessibility();
 
   // Repeated room snapshots should leave the reader at the same move.
@@ -785,69 +784,72 @@ export function VictoryModal({
   const reviewAvailable = !!onReview && (viewModel?.isVisible ?? !!gameResult);
   useEffect(() => {
     if (!isOpen || !reviewAvailable) setReview(null);
-    if (!isOpen) weirdStateImpressionLoggedRef.current = null;
   }, [isOpen, reviewAvailable]);
 
-  // Rules-UX telemetry: emit weird_state_banner_impression for weird-state victories
-  // when the VictoryModal first becomes visible for a given result.
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const effectivePlayersLocal = players ?? [];
-
-    const vm =
-      viewModel ??
-      toVictoryViewModel(effectiveGameResult, effectivePlayersLocal, gameState, {
+  const effectiveViewModel: VictoryViewModel | null = !isOpen
+    ? null
+    : (viewModel ??
+      toVictoryViewModel(effectiveGameResult, players ?? [], gameState, {
         currentUserId,
         isDismissed: false,
         colorVisionMode,
-      });
+      }));
 
-    if (!vm || !vm.isVisible) {
+  const context = gameEndExplanation?.weirdStateContext;
+  const reasonCode =
+    context?.primaryReasonCode ??
+    context?.reasonCodes?.[0] ??
+    getWeirdStateReasonForGameResult(effectiveGameResult)?.reasonCode;
+  const weirdStateType = reasonCode && getWeirdStateTypeForReason(reasonCode);
+  const rulesContext =
+    reasonCode && (context?.rulesContextTags?.[0] ?? getRulesContextForReason(reasonCode));
+  const surfaceableWeirdStateInfo =
+    reasonCode &&
+    weirdStateType &&
+    rulesContext &&
+    isSurfaceableWeirdStateReason(reasonCode) &&
+    isSurfaceableWeirdStateType(weirdStateType)
+      ? { reasonCode, rulesContext, weirdStateType }
+      : null;
+
+  // Stable across repeated snapshots. Even two endings with the same
+  // teaching topic (stalemate and last player standing) are distinct results.
+  const summary = effectiveViewModel?.gameSummary;
+  const lessonKey =
+    effectiveViewModel?.isVisible && surfaceableWeirdStateInfo
+      ? JSON.stringify([
+          gameState?.id ?? reviewPosition?.id,
+          reviewWinner,
+          reviewReason,
+          reasonCode,
+          rulesContext,
+          summary?.boardType,
+          summary?.playerCount,
+          isRanked,
+          !!isSandbox,
+        ])
+      : undefined;
+  const {
+    currentTopic,
+    isOpen: isTeachingOpen,
+    showTopic,
+    hideTopic,
+  } = useTeachingOverlay(review && onReview ? undefined : lessonKey);
+
+  // Attribute the banner and the requested details to the same result.
+  useEffect(() => {
+    if (loggedLessonRef.current === lessonKey) return;
+    loggedLessonRef.current = lessonKey;
+    if (!lessonKey || !summary || !reasonCode || !weirdStateType || !rulesContext) {
+      overlaySessionIdRef.current = null;
       return;
     }
-
-    const effectiveExplanation = gameEndExplanation ?? null;
-    const fallbackWeirdInfo = getWeirdStateReasonForGameResult(effectiveGameResult);
-
-    const reasonCode =
-      effectiveExplanation?.weirdStateContext?.primaryReasonCode ??
-      effectiveExplanation?.weirdStateContext?.reasonCodes?.[0] ??
-      fallbackWeirdInfo?.reasonCode;
-
-    if (!reasonCode) {
-      return;
-    }
-
-    const rulesContext =
-      (effectiveExplanation?.weirdStateContext?.rulesContextTags &&
-      effectiveExplanation.weirdStateContext.rulesContextTags.length > 0
-        ? effectiveExplanation.weirdStateContext.rulesContextTags[0]
-        : undefined) ?? getRulesContextForReason(reasonCode);
-
-    const weirdStateType = getWeirdStateTypeForReason(reasonCode);
-
-    if (
-      !isSurfaceableWeirdStateReason(reasonCode) ||
-      !isSurfaceableWeirdStateType(weirdStateType)
-    ) {
-      return;
-    }
-
-    let overlaySessionId = overlaySessionIdRef.current;
-    if (!overlaySessionId) {
-      overlaySessionId = newOverlaySessionId();
-      overlaySessionIdRef.current = overlaySessionId;
-    }
-
-    if (weirdStateImpressionLoggedRef.current === overlaySessionId) {
-      return;
-    }
-
+    const overlaySessionId = newOverlaySessionId();
+    overlaySessionIdRef.current = overlaySessionId;
     void logRulesUxEvent({
       type: 'weird_state_banner_impression',
-      boardType: vm.gameSummary.boardType,
-      numPlayers: vm.gameSummary.playerCount,
+      boardType: summary.boardType,
+      numPlayers: summary.playerCount,
       rulesContext,
       source: 'victory_modal',
       weirdStateType,
@@ -856,31 +858,7 @@ export function VictoryModal({
       isSandbox: isSandbox ?? false,
       overlaySessionId,
     });
-    weirdStateImpressionLoggedRef.current = overlaySessionId;
-  }, [
-    isOpen,
-    effectiveGameResult,
-    isRanked,
-    players,
-    gameState,
-    viewModel,
-    gameEndExplanation,
-    currentUserId,
-    colorVisionMode,
-    isSandbox,
-  ]);
-
-  if (!isOpen) return null;
-
-  const effectivePlayers = players ?? [];
-
-  const effectiveViewModel: VictoryViewModel | null =
-    viewModel ??
-    toVictoryViewModel(effectiveGameResult, effectivePlayers, gameState, {
-      currentUserId,
-      isDismissed: false,
-      colorVisionMode,
-    });
+  }, [lessonKey, summary, rulesContext, reasonCode, weirdStateType, isRanked, isSandbox]);
 
   if (!effectiveViewModel || !effectiveViewModel.isVisible) {
     return null;
@@ -898,35 +876,6 @@ export function VictoryModal({
         }
       />
     );
-
-  const effectiveExplanation = gameEndExplanation ?? null;
-
-  // Prefer weird-state reason codes / rules contexts from GameEndExplanation when
-  // available; otherwise fall back to GameResult-based mapping.
-  const fallbackWeirdInfo = getWeirdStateReasonForGameResult(effectiveGameResult);
-  const reasonCode =
-    effectiveExplanation?.weirdStateContext?.primaryReasonCode ??
-    effectiveExplanation?.weirdStateContext?.reasonCodes?.[0] ??
-    fallbackWeirdInfo?.reasonCode;
-
-  const weirdStateInfo = reasonCode
-    ? {
-        reasonCode,
-        rulesContext:
-          (effectiveExplanation?.weirdStateContext?.rulesContextTags &&
-          effectiveExplanation.weirdStateContext.rulesContextTags.length > 0
-            ? effectiveExplanation.weirdStateContext.rulesContextTags[0]
-            : undefined) ?? getRulesContextForReason(reasonCode),
-        weirdStateType: getWeirdStateTypeForReason(reasonCode),
-      }
-    : null;
-
-  const surfaceableWeirdStateInfo =
-    weirdStateInfo &&
-    isSurfaceableWeirdStateReason(weirdStateInfo.reasonCode) &&
-    isSurfaceableWeirdStateType(weirdStateInfo.weirdStateType)
-      ? weirdStateInfo
-      : null;
 
   let weirdStateTeachingTopic: TeachingTopic | null = null;
   if (surfaceableWeirdStateInfo) {
