@@ -21,19 +21,39 @@ export function readHumanSeats(game: Partial<Game>) {
     [game.player3Id, game.player3?.id],
     [game.player4Id, game.player4?.id],
   ] as const;
+  // Older join replies omit capacity. When supplied, empty trailing
+  // columns are normal but an occupant there contradicts the room size.
+  const { maxPlayers = seats.length } = game;
+  if (!Number.isInteger(maxPlayers) || maxPlayers < 2 || maxPlayers > seats.length) return;
   const humanIds: string[] = [];
-  for (const [id, profileId] of seats) {
+  for (const [index, [id, profileId]] of seats.entries()) {
     if (id != null && profileId != null && id !== profileId) return;
     const player = id ?? profileId;
     if (player == null) continue;
+    if (index >= maxPlayers) return;
     if (typeof player !== 'string' || !player.trim() || humanIds.includes(player)) return;
     humanIds.push(player);
   }
-  return { seats, humanIds };
+  return { seats: seats.slice(0, maxPlayers), humanIds };
+}
+
+// Already seated invitees can receive an ID alone. If the join supplied
+// numbered seats, a different player's seat cannot confirm this viewer.
+export function hasMatchingJoinSeat(game: Partial<Game>, viewerId: string | undefined) {
+  const roster = readHumanSeats(game);
+  if (!roster) return false;
+  if (viewerId === undefined) return true;
+  const numbered = Object.keys(game).some((key) => /^player[1-4](Id)?$/.test(key));
+  if (!numbered) return true;
+
+  // A profile can stand in for an omitted ID. An explicit null ID means
+  // the seat is empty, even when a display profile is still attached.
+  return roster.seats.some(([id, profileId]) => (id === undefined ? profileId : id) === viewerId);
 }
 
 export function roomSeats(game: Game, live: readonly Player[] = []) {
-  if (!Number.isInteger(game.maxPlayers) || game.maxPlayers < 2 || game.maxPlayers > 4) return;
+  // A card must know its capacity to offer an open seat.
+  if (game.maxPlayers === undefined) return;
   const roster = readHumanSeats(game);
   if (!roster) return;
   const { seats, humanIds } = roster;
@@ -45,8 +65,6 @@ export function roomSeats(game: Game, live: readonly Player[] = []) {
   const filled = Math.min(game.maxPlayers, humans + computers);
   // GET returns null for an empty slot. An omitted slot in a partial
   // response cannot rule out a player who is still on the socket roster.
-  const complete = seats
-    .slice(0, game.maxPlayers)
-    .every(([id, profileId]) => id !== undefined || profileId != null);
+  const complete = seats.every(([id, profileId]) => id !== undefined || profileId != null);
   return { hostId: game.player1Id ?? game.player1?.id, humanIds, filled, complete };
 }

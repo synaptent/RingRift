@@ -129,7 +129,7 @@ export default function LoginPage() {
 
         <div className="space-y-2 pt-2">
           <p>
-            <Link to="/forgot-password" className={accountLinkClasses}>
+            <Link to="/forgot-password" state={{ from: redirectTo }} className={accountLinkClasses}>
               Forgot your password?
             </Link>
           </p>

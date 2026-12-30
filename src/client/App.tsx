@@ -173,6 +173,18 @@ function App() {
     );
   }
 
+  // A reload can restore a session from another tab without submitting
+  // either form. Return to the invite, but let the player choose the seat.
+  const afterSignIn = (
+    <Navigate
+      replace
+      to={destination}
+      state={
+        destination.toLowerCase().startsWith('/join/') ? { confirmInvitation: true } : undefined
+      }
+    />
+  );
+
   return (
     <ThemeProvider>
       <AccessibilityProvider>
@@ -195,14 +207,8 @@ function App() {
               </Route>
 
               {/* Public routes */}
-              <Route
-                path="/login"
-                element={!user ? <LoginPage /> : <Navigate replace to={destination} />}
-              />
-              <Route
-                path="/register"
-                element={!user ? <RegisterPage /> : <Navigate replace to={destination} />}
-              />
+              <Route path="/login" element={!user ? <LoginPage /> : afterSignIn} />
+              <Route path="/register" element={!user ? <RegisterPage /> : afterSignIn} />
               {/* Also for signed-in people: a reset confirms the address when the
                   confirmation email never arrived. Both links come from emails. */}
               <Route path="/forgot-password" element={<ForgotPasswordPage />} />

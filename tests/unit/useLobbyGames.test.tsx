@@ -195,6 +195,175 @@ afterEach(() => {
   }
 });
 
+describe('active lobby pages', () => {
+  afterEach(() => {
+    mockActive.mockReset();
+  });
+
+  function page(offset: number, total: number) {
+    const limit = offset === 0 ? 20 : 100;
+    const games = Array.from({ length: Math.min(limit, total - offset) }, (_, i) =>
+      makeSummary('room-' + (offset + i), 'active')
+    );
+    return { games, pagination: { offset, limit, total, hasMore: offset + limit < total } };
+  }
+
+  it('finds older games in order and suppresses stale waiting actions across pages', async () => {
+    const first = page(0, 121);
+    const second = page(20, 121);
+    const last = page(120, 121);
+    mockActive
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce(second)
+      .mockResolvedValueOnce(last);
+    mockAvailable.mockResolvedValueOnce(listOf([makeGame('room-120'), makeGame('open')]));
+    const { result } = await mount();
+    expect(ids(result.current.activeGames)).toEqual(
+      ids([...first.games, ...second.games, ...last.games])
+    );
+    expect(ids(result.current.availableGames)).toEqual(['open']);
+    expect(result.current.activeIncomplete).toBe(false);
+    const signal = mockActive.mock.calls[0][1]?.signal;
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(mockActive.mock.calls.slice(1)).toEqual(
+      [20, 120].map((offset) => ['u1', { status: 'active', limit: 100, offset, signal }, 'u1'])
+    );
+  });
+
+  it('keeps previously confirmed and newly visible links if an older page fails', async () => {
+    mockActive.mockResolvedValueOnce(summariesOf([makeSummary('old', 'active')]));
+    const { result } = await mount();
+    const older = deferred<UserGamesResponse>();
+    const first = page(0, 21);
+    mockActive.mockResolvedValueOnce(first).mockReturnValueOnce(older.promise);
+    act(() => socket().fire('lobby:my_games_changed'));
+    await flush();
+    expect(ids(result.current.activeGames)).toEqual(expect.arrayContaining(['room-0', 'old']));
+    const error = new Error('page two unavailable');
+    await fail(older, error);
+    expect(errorCalls.splice(0)).toEqual([['Failed to fetch active games:', error]]);
+    expect(result.current.activeIncomplete).toBe(true);
+    expect(result.current.activeGames).toHaveLength(21);
+    mockActive.mockResolvedValueOnce(first).mockResolvedValueOnce(page(20, 21));
+    await act(async () => {
+      await result.current.fetchAvailableGames();
+    });
+    expect(ids(result.current.activeGames)).toEqual([...ids(first.games), 'room-20']);
+    expect(result.current.activeIncomplete).toBe(false);
+  });
+
+  it.each(['offset', 'count', 'total', 'duplicate'])(
+    'stops at a shifted or incomplete page (%s) without dropping earlier links',
+    async (problem) => {
+      const next = page(20, 122);
+      if (problem === 'offset') next.pagination.offset = 0;
+      if (problem === 'count') next.games.pop();
+      if (problem === 'total') next.pagination.total++;
+      if (problem === 'duplicate') next.games[0].id = 'room-0';
+      mockActive.mockResolvedValueOnce(page(0, 122)).mockResolvedValueOnce(next);
+      const { result } = await mount();
+      expect(mockActive).toHaveBeenCalledTimes(2);
+      expect(result.current.activeIncomplete).toBe(true);
+      expect(ids(result.current.activeGames).filter((id) => id === 'room-0')).toHaveLength(1);
+      expect(result.current.isRefreshingGames).toBe(false);
+    }
+  );
+
+  it('uses the original deadline for older pages and keeps the completed lists', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
+    try {
+      const first = deferred<UserGamesResponse>();
+      const late = deferred<UserGamesResponse>();
+      mockActive.mockReturnValueOnce(first.promise).mockReturnValueOnce(late.promise);
+      mockAvailable.mockResolvedValueOnce(listOf([makeGame('open')]));
+      const { result } = renderHook(() => useLobbyGames('u1'));
+      await act(async () => {
+        jest.advanceTimersByTime(14_000);
+        first.resolve(page(0, 121));
+      });
+      expect(result.current.activeGames).toHaveLength(20);
+      expect(result.current.isRefreshingGames).toBe(true);
+      await act(async () => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(errorCalls.splice(0)).toEqual([['Failed to fetch active games:', expect.any(Error)]]);
+      expect(mockActive.mock.calls[1][1]?.signal?.aborted).toBe(true);
+      expect(result.current.isRefreshingGames).toBe(false);
+      expect(result.current.activeIncomplete).toBe(true);
+      expect(ids(result.current.availableGames)).toEqual(['open']);
+      await act(async () => late.resolve(page(20, 121)));
+      expect(result.current.activeGames).toHaveLength(20);
+      expect(mockActive).toHaveBeenCalledTimes(2);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('ignores a late continuation after the account changes', async () => {
+    const later = deferred<UserGamesResponse>();
+    mockActive.mockResolvedValueOnce(page(0, 121)).mockReturnValueOnce(later.promise);
+    const { result, rerender } = await mount();
+    expect(result.current.activeGames).toHaveLength(20);
+    const continuation = mockActive.mock.calls[1][1]?.signal;
+    mockActive.mockResolvedValueOnce(summariesOf([makeSummary('mine', 'active')]));
+    rerender({ id: signInAs('u2') });
+    await flush();
+    expect(continuation?.aborted).toBe(true);
+    await settle(later, page(20, 121));
+    expect(mockActive).toHaveBeenCalledTimes(3);
+    expect(ids(result.current.activeGames)).toEqual(['mine']);
+  });
+});
+
+describe('personal waiting room pages', () => {
+  const rooms = Array.from({ length: 21 }, (_, index) =>
+    makeGame('private-' + index, { player2Id: 'u1', allowSpectators: false })
+  );
+  const first = { games: rooms.slice(0, 20), total: 21, page: 1, totalPages: 2 };
+  const last = { ...first, games: rooms.slice(20), page: 2 };
+
+  afterEach(() => {
+    mockOwn.mockReset();
+  });
+
+  it('returns the oldest private seat without fetching public discovery twice', async () => {
+    mockOwn.mockResolvedValueOnce(first).mockResolvedValueOnce(last);
+    const { result } = await mount();
+    expect(ids(result.current.availableGames)).toEqual(ids(rooms));
+    expect(result.current.roomsIncomplete).toBe(false);
+    expect(mockAvailable).toHaveBeenCalledTimes(1);
+    expect(mockOwn.mock.calls[1]).toEqual([
+      { status: 'waiting', page: 2, limit: 20, signal: mockOwn.mock.calls[0][0]?.signal },
+      'u1',
+    ]);
+  });
+
+  it('lets a newer cancellation win over a delayed page', async () => {
+    const older = deferred<typeof last>();
+    mockOwn.mockResolvedValueOnce(first).mockReturnValueOnce(older.promise);
+    const { result } = await mount();
+    expect(mockOwn).toHaveBeenCalledTimes(2);
+    act(() => socket().fire('lobby:game_cancelled', { gameId: 'private-20' }));
+    await settle(older, last);
+    expect(ids(result.current.availableGames)).toEqual(ids(first.games));
+    expect(result.current.roomsIncomplete).toBe(false);
+  });
+
+  it.each(['failed', 'repeated', 'shifted'])(
+    'keeps the first page if the next is %s',
+    async (cause) => {
+      mockOwn.mockResolvedValueOnce(first);
+      if (cause === 'failed') mockOwn.mockRejectedValueOnce(new Error('lost'));
+      else mockOwn.mockResolvedValueOnce(cause === 'repeated' ? first : { ...last, total: 22 });
+      const { result } = await mount();
+      expect(result.current.roomsIncomplete).toBe(true);
+      expect(ids(result.current.availableGames)).toEqual(ids(first.games));
+      expect(mockOwn).toHaveBeenCalledTimes(2);
+    }
+  );
+});
+
 describe('seat lookup lifetime', () => {
   beforeEach(() => {
     jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
@@ -509,7 +678,8 @@ describe('useLobbyGames initial load', () => {
     expect(mockAvailable).toHaveBeenCalledTimes(1);
     const signal = mockAvailable.mock.calls[0]?.[0]?.signal;
     expect(signal instanceof AbortSignal).toBe(true);
-    expect(Object.keys(mockAvailable.mock.calls[0]?.[0] ?? {})).toEqual(['signal']);
+    expect(Object.keys(mockAvailable.mock.calls[0]?.[0] ?? {}).sort()).toEqual(['limit', 'signal']);
+    expect(mockAvailable.mock.calls[0]?.[0]?.limit).toBe(100);
     expect(mockOwn.mock.calls.map(([p]) => ({ ...p, signal: p?.signal === signal }))).toEqual([
       { status: 'waiting', signal: true },
     ]);
@@ -517,6 +687,24 @@ describe('useLobbyGames initial load', () => {
       mockActive.mock.calls.map(([id, p]) => [id, { ...p, signal: p?.signal === signal }])
     ).toEqual([['u1', { status: 'active', limit: 20, signal: true }]]);
     expect(view.result.current.isLoadingGames).toBe(false);
+  });
+
+  it('tracks the public limit separately from personal seats and socket changes', async () => {
+    const games = Array.from({ length: 100 }, (_, i) => makeGame('table-' + i));
+    mockAvailable.mockResolvedValueOnce(listOf(games));
+    const { result } = await mount();
+    expect(result.current.publicLimit).toBe(100);
+    act(() => socket().fire('lobby:game_cancelled', { gameId: 'table-0' }));
+    expect(result.current.availableGames).toHaveLength(99);
+    expect(result.current.publicLimit).toBe(100);
+    mockAvailable.mockResolvedValueOnce(listOf(games.slice(1)));
+    mockOwn.mockResolvedValueOnce(pageOf([makeGame('mine')]));
+    await act(async () => {
+      await result.current.fetchAvailableGames();
+    });
+    expect(result.current.availableGames).toHaveLength(100);
+    expect(result.current.publicLimit).toBeNull();
+    expect(result.current.roomsIncomplete).toBe(false);
   });
 
   it('lists public games first, then own rooms, and the own copy wins for a shared id', async () => {
@@ -548,7 +736,8 @@ describe('useLobbyGames initial load', () => {
     expect(mockAvailable).toHaveBeenCalledTimes(1);
     const signal = mockAvailable.mock.calls[0]?.[0]?.signal;
     expect(signal instanceof AbortSignal).toBe(true);
-    expect(Object.keys(mockAvailable.mock.calls[0]?.[0] ?? {})).toEqual(['signal']);
+    expect(Object.keys(mockAvailable.mock.calls[0]?.[0] ?? {}).sort()).toEqual(['limit', 'signal']);
+    expect(mockAvailable.mock.calls[0]?.[0]?.limit).toBe(100);
     expect(mockOwn.mock.calls).toEqual([]);
     expect(mockActive.mock.calls).toEqual([]);
     expect(ids(result.current.availableGames)).toEqual(['A']);
@@ -1114,6 +1303,104 @@ describe('useLobbyGames socket connection', () => {
     await settle(next, listOf([makeGame('B')]));
     expect(result.current.checkingSeatIds.size).toBe(0);
     expect(view(result.current.availableGames)).toEqual(['B:hex8', 'D:square8']);
+  });
+
+  it('checks a public start once more if an older personal read missed it', async () => {
+    const mine = makeGame('A', { player1Id: 'u1' });
+    mockOwn.mockResolvedValue(pageOf([mine]));
+    const { result } = await mount();
+    const old = deferred<UserGamesResponse>();
+    mockActive
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValueOnce(summariesOf([makeSummary('A', 'active')]));
+    act(() => {
+      socket().fire('lobby:my_games_changed');
+      socket().fire('lobby:game_started', { gameId: 'A' });
+      socket().fire('lobby:game_started', { gameId: 'A' });
+    });
+    expect(result.current.availableGames).toEqual([]);
+    expect(mockActive).toHaveBeenCalledTimes(2);
+    await settle(old, summariesOf([]));
+    expect(ids(result.current.activeGames)).toEqual(['A']);
+    expect(result.current.availableGames).toEqual([]);
+    expect(mockActive).toHaveBeenCalledTimes(3);
+    expect(mockOwn).toHaveBeenCalledTimes(2);
+    expect(mockAvailable).toHaveBeenCalledTimes(2);
+  });
+
+  it('only checks a public start for a seat the viewer still holds', async () => {
+    const mine = makeGame('A', { player2Id: 'u1' });
+    mockOwn.mockResolvedValueOnce(pageOf([mine]));
+    mockAvailable.mockResolvedValue(listOf([makeGame('B')]));
+    const { result } = await mount();
+    mockGetGame.mockResolvedValueOnce(makeGame('A', { player2Id: 'other' }));
+    await act(async () => socket().fire('lobby:game_joined', { gameId: 'A' }));
+    act(() => {
+      socket().fire('lobby:game_started', { gameId: 'A' });
+      socket().fire('lobby:game_started', { gameId: 'B' });
+      socket().fire('lobby:game_started', { gameId: 'unrelated' });
+    });
+    expect(mockActive).toHaveBeenCalledTimes(1);
+    act(() => socket().fire('lobby:game_created', mine));
+    await act(async () => socket().fire('lobby:game_started', { gameId: 'A' }));
+    expect(mockActive).toHaveBeenCalledTimes(2);
+    // A public message alone cannot create a private Resume.
+    expect(result.current.activeGames).toEqual([]);
+  });
+
+  it('ignores a pending public start confirmation after switching accounts', async () => {
+    mockOwn.mockResolvedValueOnce(pageOf([makeGame('A', { player2Id: 'u1' })]));
+    const { result, rerender } = await mount();
+    const response = deferred<UserGamesResponse>();
+    mockActive.mockReturnValueOnce(response.promise);
+    act(() => socket().fire('lobby:game_started', { gameId: 'A' }));
+    expect(mockActive).toHaveBeenCalledTimes(2);
+    const signal = mockActive.mock.lastCall?.[1]?.signal;
+    rerender({ id: signInAs('u2') });
+    await flush();
+    expect(signal?.aborted).toBe(true);
+    await settle(response, summariesOf([makeSummary('A', 'active')]));
+    expect(result.current.activeGames).toEqual([]);
+    expect(mockActive).toHaveBeenCalledTimes(3);
+  });
+
+  it('recognizes a public start before the initial waiting list reveals the seat', async () => {
+    const old = deferred<ReturnType<typeof pageOf>>();
+    mockOwn.mockReturnValueOnce(old.promise);
+    const { result } = await mount();
+    mockActive.mockResolvedValue(summariesOf([makeSummary('A', 'active')]));
+    act(() => socket().fire('lobby:game_started', { gameId: 'A' }));
+    expect(mockActive).toHaveBeenCalledTimes(1);
+    await settle(old, pageOf([makeGame('A', { player1Id: 'u1' })]));
+    expect(ids(result.current.activeGames)).toEqual(['A']);
+    expect(result.current.availableGames).toEqual([]);
+    expect(mockActive).toHaveBeenCalledTimes(2);
+  });
+
+  it('recovers a public start after a failed seat lookup, without reopening the waiting card', async () => {
+    mockOwn.mockResolvedValueOnce(pageOf([makeGame('A', { player1Id: 'u1' })]));
+    const { result } = await mount();
+    mockGetGame.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => socket().fire('lobby:game_joined', { gameId: 'A' }));
+    expect(result.current.availableGames).toEqual([]);
+    expect(result.current.roomsIncomplete).toBe(true);
+    mockActive.mockResolvedValue(summariesOf([makeSummary('A', 'active')]));
+    await act(async () => socket().fire('lobby:game_started', { gameId: 'A' }));
+    expect(ids(result.current.activeGames)).toEqual(['A']);
+    expect(result.current.roomsIncomplete).toBe(false);
+    expect(mockActive).toHaveBeenCalledTimes(2);
+  });
+
+  it('checks only the viewing player’s public start from a newly learned active seat', async () => {
+    const { result } = await mount();
+    mockGetGame.mockResolvedValueOnce(makeGame('B', { status: 'active', player2Id: 'another' }));
+    await act(async () => socket().fire('lobby:game_joined', { gameId: 'B' }));
+    expect(mockActive).toHaveBeenCalledTimes(1);
+    mockActive.mockResolvedValue(summariesOf([makeSummary('A', 'active')]));
+    mockGetGame.mockResolvedValueOnce(makeGame('A', { status: 'active', player2Id: 'u1' }));
+    await act(async () => socket().fire('lobby:game_joined', { gameId: 'A' }));
+    expect(ids(result.current.activeGames)).toEqual(['A']);
+    expect(mockActive).toHaveBeenCalledTimes(2);
   });
 
   it('keeps Resume when a slow seat read and waiting list straddle the public start', async () => {

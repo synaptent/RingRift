@@ -1,5 +1,7 @@
+import { authDestination } from '../utils/authDestination';
 import { apiPath } from '../utils/apiBase';
-import { useState, useRef, FormEvent } from 'react';
+import { readWithDeadline } from '../utils/replayRead';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { Input } from '../components/ui/Input';
@@ -7,48 +9,57 @@ import { Button } from '../components/ui/Button';
 import { InlineAlert } from '../components/ui/InlineAlert';
 import { AccountPage, accountLabelClasses, accountLinkClasses } from '../components/AccountPage';
 
+const RESET_TIMEOUT = 'We couldn’t confirm the request. Check your inbox before trying again.';
+
 export default function ForgotPasswordPage() {
   const { user } = useAuth();
-  const locationState = useLocation().state as { email?: unknown } | null;
+  const locationState = useLocation().state as { email?: unknown; from?: unknown } | null;
+  const signInState = { from: authDestination(locationState) };
   const [email, setEmail] = useState(
     typeof locationState?.email === 'string' ? locationState.email : ''
   );
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
-  const submittingRef = useRef(false);
+  const pending = useRef<AbortController | null>(null);
+
+  useEffect(
+    () => () => {
+      pending.current?.abort();
+      pending.current = null;
+    },
+    []
+  );
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (submittingRef.current) {
-      return;
-    }
+    if (pending.current) return;
     const trimmedEmail = email.trim();
     if (!trimmedEmail) {
       setError('Please enter your email address.');
       return;
     }
 
-    submittingRef.current = true;
+    const request = new AbortController();
+    pending.current = request;
     setIsSubmitting(true);
     setError(null);
 
     try {
-      const response = await fetch(apiPath('/auth/forgot-password'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ email: trimmedEmail }),
+      // The response body can stall after headers arrive. Keep both inside one
+      // deadline and never resend automatically, since the email may be on its way.
+      const { ok, data } = await readWithDeadline(request, RESET_TIMEOUT, async (signal) => {
+        const response = await fetch(apiPath('/auth/forgot-password'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: trimmedEmail }),
+          signal,
+        });
+        const data: { error?: { code?: string; message?: string } } | null = await response.json();
+        return { ok: response.ok, data };
       });
-
-      if (!response.ok) {
-        let data: { error?: { code?: string; message?: string } } = {};
-        try {
-          data = await response.json();
-        } catch {
-          data = {};
-        }
+      if (pending.current !== request) return;
+      if (!ok) {
         const errorCode = data?.error?.code;
         const errorMessages: Record<string, string> = {
           RATE_LIMIT_EXCEEDED: 'Too many requests. Please wait before trying again.',
@@ -66,13 +77,18 @@ export default function ForgotPasswordPage() {
         return;
       }
 
-      await response.json();
       setSuccess(true);
     } catch {
-      setError('Failed to send reset email. Please try again.');
+      if (pending.current === request) {
+        setError(
+          request.signal.aborted ? RESET_TIMEOUT : 'Failed to send reset email. Please try again.'
+        );
+      }
     } finally {
-      submittingRef.current = false;
-      setIsSubmitting(false);
+      if (pending.current === request) {
+        pending.current = null;
+        setIsSubmitting(false);
+      }
     }
   };
 
@@ -88,7 +104,11 @@ export default function ForgotPasswordPage() {
             your email.
           </InlineAlert>
           <p>
-            <Link to={user ? '/' : '/login'} className={accountLinkClasses}>
+            <Link
+              to={user ? '/' : '/login'}
+              state={user ? undefined : signInState}
+              className={accountLinkClasses}
+            >
               {user ? 'Go to RingRift' : 'Back to sign in'}
             </Link>
           </p>
@@ -103,6 +123,7 @@ export default function ForgotPasswordPage() {
               id="email"
               type="email"
               autoComplete="email"
+              readOnly={isSubmitting}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="you@example.com"
@@ -119,7 +140,7 @@ export default function ForgotPasswordPage() {
             <div className="pt-2">
               <p>
                 Remember your password?{' '}
-                <Link to="/login" className={accountLinkClasses}>
+                <Link to="/login" state={signInState} className={accountLinkClasses}>
                   Sign in
                 </Link>
               </p>

@@ -228,3 +228,33 @@ describe.each([
     else expect(screen.getByText('Game screen')).toBeVisible();
   });
 });
+
+it.each(['other', 'first'])(
+  'checks a numbered public join roster for %s before routing',
+  async (player2Id) => {
+    const game = { id: 'open', maxPlayers: 2, player1Id: 'host', player2Id };
+    api.defaults.adapter = async (config) => {
+      requests.push([config.url, config.headers.Authorization]);
+      return {
+        config,
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        data: { success: true, data: { game } },
+      };
+    };
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Join Game' }));
+    });
+    expect(requests).toEqual([['/games/open/join', 'Bearer ' + first]]);
+    if (player2Id === 'first') {
+      expect(screen.getByText('Game screen')).toBeVisible();
+      expect(mockRefresh).not.toHaveBeenCalled();
+    } else {
+      expect(screen.queryByText('Game screen')).toBeNull();
+      expect(screen.getByText(/could not confirm your seat/i)).toBeVisible();
+      expect(mockRefresh).toHaveBeenCalledTimes(1);
+      expect(mockRefresh).toHaveBeenCalledWith('open');
+    }
+  }
+);

@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type SyntheticEvent } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type SyntheticEvent,
+} from 'react';
 import {
   recheckStoredAccount,
   storedAccount,
@@ -37,6 +44,20 @@ function InviteCopy({ url, hostId }: { url: string; hostId: string }) {
   // The player may already be selecting the link.
   const [showLink, setShowLink] = useState(false);
 
+  const button = useRef<HTMLButtonElement>(null);
+  const manual = useRef<HTMLInputElement>(null);
+
+  // The new field can land below the fold. Leave focus on Copy so Tab
+  // selects the link, and don't scroll back after the player moves on.
+  useLayoutEffect(() => {
+    const trigger = button.current;
+    if (!showLink || !trigger || document.activeElement !== trigger) return;
+    const { top, bottom } = trigger.getBoundingClientRect();
+    if (top < window.innerHeight && bottom >= 0) {
+      manual.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    }
+  }, [showLink]);
+
   useEffect(() => {
     if (!feedback) return;
     const timer =
@@ -64,13 +85,17 @@ function InviteCopy({ url, hostId }: { url: string; hostId: string }) {
   }
   return (
     <>
-      <Button type="button" variant="outline" onClick={copy}>
+      <Button ref={button} type="button" variant="outline" onClick={copy}>
         {feedback?.status === 'copied' ? 'Link copied' : 'Copy the invite link'}
       </Button>
+      <span className="sr-only" aria-live="polite">
+        {showLink && 'The invite link is available below to copy manually.'}
+      </span>
       {showLink && (
         <label className="grid gap-1">
           Select and copy this link
           <input
+            ref={manual}
             className="min-h-11 w-full min-w-0 rounded-lg border-2 border-line bg-deep px-3"
             value={url}
             readOnly

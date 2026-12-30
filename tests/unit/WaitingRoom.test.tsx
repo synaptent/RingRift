@@ -243,6 +243,9 @@ describe('waiting detail integrity', () => {
     { player2Id: '   ' },
     { player2Id: 42 },
     { player2: { id: 'A', username: 'Host A' } },
+    { maxPlayers: 2, player3Id: 'C' },
+    { player4Id: 'C' },
+    { player4: { id: 'C', username: 'Extra' } },
   ])(
     'keeps the live seats and offers a retry instead of an unusable link (case %#)',
     async (invalid) => {
