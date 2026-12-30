@@ -50,7 +50,7 @@ def _digest(value: Any) -> str:
     return hashlib.blake2b(text.encode(), digest_size=16).hexdigest()
 
 
-def _move_text(move: Move) -> str:
+def _move_text(move: Move, *, explicit_marker: bool = False, shifted_fields: bool = False) -> str:
     """The decision without details that change nothing, such as a square on a move that only passes."""
     from app.ai.mcts_tree import policy_move_key
 
@@ -61,10 +61,17 @@ def _move_text(move: Move) -> str:
     if name == "place_ring":
         target = move.to.to_key() if move.to else None
         return f"{move.player}:{name}:{target}:{move.placement_count or 1}"
-    return f"{move.player}:{name}{policy_move_key(move)[len(recorded):]}"
+    key = policy_move_key(move, shifted_fields=shifted_fields)
+    # When checking an existing file a new marker must not look like the
+    # old ambiguous name shared by all three choices.
+    if explicit_marker and getattr(move, "leaves", None) is None and name in (
+        "move_stack", "overtaking_capture", "continue_capture_segment"
+    ):
+        key += ":marker"
+    return f"{move.player}:{name}{key[len(recorded):]}"
 
 
-def game_key(initial_state: GameState, moves: list[Move]) -> str:
+def game_key(initial_state: GameState, moves: list[Move], keys_in_file: set[str] | None = None) -> str:
     """The same text for two records of the same game, and only for them.
 
     Left out of the start are fields that a new game doesn't use yet, such as the count of
@@ -73,7 +80,7 @@ def game_key(initial_state: GameState, moves: list[Move]) -> str:
     from app.training.replay_filter import _pieces
 
     options = {name: value for name, value in (initial_state.rules_options or {}).items() if value not in (None, False)}
-    return _digest([
+    start = [
         initial_state.board.type.value,
         _pieces(initial_state),
         [player.territory_spaces for player in initial_state.players],
@@ -82,8 +89,16 @@ def game_key(initial_state: GameState, moves: list[Move]) -> str:
         initial_state.victory_threshold,
         initial_state.lps_rounds_required,
         options,
-        [_move_text(move) for move in moves],
-    ])
+    ]
+    either = options.get("leaveRing") == "either"
+    key = _digest([*start, [_move_text(move, explicit_marker=either) for move in moves]])
+    if keys_in_file and key not in keys_in_file:
+        # Only append needs to recognize files written with shifted policy
+        # fields. Never write that layout or use it to group new records.
+        shifted = _digest([*start, [_move_text(move, shifted_fields=True) for move in moves]])
+        if shifted in keys_in_file:
+            return shifted
+    return key
 
 
 @dataclass(frozen=True)
@@ -149,7 +164,11 @@ class Tally:
 
 
 def evaluation_keys(
-    db_paths: Iterable[str | Path], reserved: set[str], board_type: BoardType, num_players: int
+    db_paths: Iterable[str | Path],
+    reserved: set[str],
+    board_type: BoardType,
+    num_players: int,
+    keys_in_file: set[str] | None = None,
 ) -> set[str]:
     """The keys of all games in these databases whose ids are kept out of training.
 
@@ -184,7 +203,7 @@ def evaluation_keys(
                     ):
                         incomplete += 1
                     if start is not None and moves:
-                        keys.add(game_key(with_right_board_size(start), moves))
+                        keys.add(game_key(with_right_board_size(start), moves, keys_in_file))
                 except (ValueError, TypeError, KeyError, OSError, EOFError, zlib.error):
                     incomplete += 1
         finally:

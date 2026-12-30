@@ -1616,25 +1616,12 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         """
         with self._get_conn() as conn:
             if self._has_move_json_column:
-                # Preferred: move_json schema
-                if end is None:
-                    rows = conn.execute(
-                        """
-                        SELECT move_json FROM game_moves
-                        WHERE game_id = ? AND move_number >= ?
-                        ORDER BY move_number
-                        """,
-                        (game_id, start),
-                    ).fetchall()
-                else:
-                    rows = conn.execute(
-                        """
-                        SELECT move_json FROM game_moves
-                        WHERE game_id = ? AND move_number >= ? AND move_number < ?
-                        ORDER BY move_number
-                        """,
-                        (game_id, start, end),
-                    ).fetchall()
+                stop = "" if end is None else " AND move_number < ?"
+                rows = conn.execute(
+                    f"SELECT {self._move_json_field} FROM game_moves "
+                    f"WHERE game_id = ? AND move_number >= ?{stop} ORDER BY move_number",
+                    (game_id, start) if end is None else (game_id, start, end),
+                ).fetchall()
 
                 if rows:
                     try:

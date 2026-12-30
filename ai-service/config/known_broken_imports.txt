@@ -1,7 +1,6 @@
 # Imports of our own code that can never succeed (see scripts/check_import_integrity.py).
 # Repair or remove them; never add a line. Form: file module[:name]
 app/ai/gpu_minimax_ai.py app.ai.gpu_parallel_games:evaluate_positions_batch
-app/ai/neural_net/architecture_registry.py app.training.encoding:HexStateEncoderV3Lite
 app/ai/unified_factory.py app.training.game_gauntlet:get_ai_for_gauntlet
 app/coordination/comprehensive_model_scan_daemon.py app.training.evaluation_status:get_evaluation_status_tracker
 app/coordination/coordination_bootstrap.py app.coordination.multi_provider_orchestrator:get_multi_provider_orchestrator

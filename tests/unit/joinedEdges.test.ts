@@ -135,6 +135,20 @@ describe('moves over joined edges', () => {
     expect(board.stacks.has(key('d1'))).toBe(true);
   });
 
+  it.each([SIDES, CORNERS])(
+    'recovers across joined edges using the on-board destination (%#)',
+    (rules) => {
+      const state = position(rules, { d4: [2, 1] }, { a1: 1 });
+      state.players[0].ringsInHand = 0;
+      const [slide] = movesOf(state, 'recovery_slide', 'h1');
+      expect(slide).toMatchObject({ recoveryMode: 'fallback', to: cell('h1') });
+      const after = processTurn(state, slide).nextState;
+      expect(after.board.markers.get(key('h1'))?.player).toBe(1);
+      expect(after.board.stacks.get(key('d4'))?.rings).toEqual([2]);
+      expect(after.board.markers.has(key('a1'))).toBe(false);
+    }
+  );
+
   it('do not exist on other boards', () => {
     const board = createInitialGameState(
       'g',
@@ -250,7 +264,7 @@ describe('the state of the board', () => {
   });
 
   it('exists for two players on square8 only', () => {
-    const sides = { scoring: 'multiplier', boardEdges: 'joined', pointsTarget: 36 };
+    const sides = { scoring: 'multiplier', boardEdges: 'joined', pointsTarget: 40 };
     expect(rulesForNewGame('square8', 2, { edges: 'sides' })).toMatchObject(sides);
     expect(rulesForNewGame('square8', 2, { edges: 'sides' })).not.toHaveProperty('territoryJoins');
     expect(rulesForNewGame('square8', 2, { edges: 'corners' })).toMatchObject({

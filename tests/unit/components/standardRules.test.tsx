@@ -125,7 +125,7 @@ describe('practice games with the standard rules', () => {
     fireEvent.click(screen.getByLabelText(/^Classic/));
     expect(onChange).toHaveBeenLastCalledWith({ classic: true });
     rerender(picker({ edges: 'sides' }));
-    expect(screen.getByText(/36 points win/)).toBeInTheDocument();
+    expect(screen.getByText(/40 points win/)).toBeInTheDocument();
     fireEvent.click(screen.getByLabelText(/^Sudden death/));
     expect(onChange).toHaveBeenLastCalledWith({ edges: 'sides', claim: 'last-stack' });
     rerender(picker({ classic: true }));

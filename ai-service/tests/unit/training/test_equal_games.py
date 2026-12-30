@@ -244,6 +244,72 @@ def test_the_report_counts_games_and_not_records(tmp_path, game, other_game, pat
     assert "from 1 games" in log
 
 
+@pytest.mark.parametrize("parallel", [False, True])
+def test_strict_export_names_damaged_opening(tmp_path, game, parallel) -> None:
+    from app.db.move_data_validator import MoveDataValidationError
+    from scripts.export_replay_dataset import export_replay_dataset_multi
+    from scripts.export_replay_dataset_parallel import load_games_from_db
+
+    path = _store(tmp_path / "games.db", game, "broken")
+    _change(path, "UPDATE game_initial_state SET initial_state_json = 'private-data', compressed = 0")
+    out = tmp_path / "experimental_out.npz"
+    args = ([str(path)], BoardType.HEX8, 2)
+    with pytest.raises(ValueError if parallel else MoveDataValidationError) as exc:
+        if parallel:
+            load_games_from_db(*args, strict_sources=True)
+        else:
+            export_replay_dataset_multi(*args, str(out))
+    assert "initial state that can't be read" in str(exc.value)
+    assert "broken" in str(exc.value)
+    assert "private-data" not in str(exc.value)
+    if not parallel:
+        assert exc.value.game_ids == ["broken"]
+    assert not out.exists()
+
+
+def test_unreadable_records_are_counted_by_cause(tmp_path, game, capsys) -> None:
+    from app.training.equal_games import Tally
+    from scripts.export_replay_dataset_parallel import load_games_from_db
+
+    path = tmp_path / "games.db"
+    for name in ("good", "opening", "moves", "both"):
+        _store(path, game, name)
+    _change(
+        path,
+        "UPDATE game_initial_state SET initial_state_json = '{', compressed = 0 WHERE game_id IN ('opening', 'both')",
+    )
+    _change(path, "UPDATE game_moves SET move_json = '{' WHERE game_id IN ('moves', 'both') AND move_number = 1")
+
+    out = tmp_path / "experimental_out.npz"
+    assert _export([path], out, "--single-threaded") == 0
+    rows, omitted, copies = _read(out)
+    assert set(rows["game_ids"]) == {"good"}
+    # One problem per game. Moves sort first when both are unreadable.
+    assert omitted == {"unreadable_position": 1, "unreadable_moves": 2}
+    assert not copies
+    warning = capsys.readouterr().out
+    assert "1 game has an initial state that can't be read" in warning
+    assert "2 games have moves that can't be read" in warning
+
+    tally = Tally()
+    (loaded,) = load_games_from_db([str(path)], BoardType.HEX8, 2, tally=tally)
+    assert loaded["game_id"] == "good"
+    assert tally.games == omitted
+
+
+def test_unreadable_openings_with_a_good_copy(tmp_path, game) -> None:
+    path = _store(tmp_path / "games.db", game, "one")
+    _store(path, game, "two")
+    _change(path, "UPDATE game_initial_state SET compressed = -1")
+    other = _store(tmp_path / "recovered.db", game, "one")
+    out = tmp_path / "experimental_out.npz"
+    assert _export([path, other], out, "--single-threaded") == 0
+    rows, omitted, copies = _read(out)
+    assert set(rows["game_ids"]) == {"one"}
+    assert omitted == {"unreadable_position": 1}
+    assert copies == {"damaged": 1}
+
+
 @BOTH
 def test_a_cap_does_not_hide_a_better_copy(tmp_path, game, other_game, path_option) -> None:
     plain = _store(tmp_path / "a.db", game, "q")
@@ -364,6 +430,29 @@ def test_parallel_loader_closes_opened_replay_dbs(tmp_path, game, monkeypatch) -
         load_games_from_db([str(probs_db)], BoardType.HEX8, 2, strict_sources=True)
     assert len(opened) == 2
     assert len(closed) == 2
+
+
+@pytest.mark.parametrize("reserved", [False, True])
+def test_append_recognizes_shifted_game_keys(tmp_path, game, monkeypatch, reserved) -> None:
+    from app.ai import mcts_tree
+
+    out = tmp_path / "experimental_shifted.npz"
+    first = _store(tmp_path / "first.db", game, "old")
+    original = mcts_tree.policy_move_key
+    with monkeypatch.context() as patch:
+        patch.setattr(mcts_tree, "policy_move_key", lambda move, **_: original(move, shifted_fields=True))
+        assert _export([first], out, "--single-threaded") == 0
+    assert game_key(*game[:2]) not in _names(out)
+    before = out.read_bytes()
+
+    if reserved:
+        evaluation = _store(tmp_path / "evaluation.db", game, "match", source="tournament")
+        with pytest.raises(ValueError, match="now excluded from training"):
+            _export([evaluation], out, "--sources", "selfplay", "--single-threaded", "--append")
+    else:
+        copy = _store(tmp_path / "copy.db", game, "new")
+        assert _export([copy], out, "--single-threaded", "--append") == 1
+    assert out.read_bytes() == before
 
 
 def test_appending_does_not_repeat_a_game(tmp_path, game, other_game) -> None:

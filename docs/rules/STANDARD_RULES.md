@@ -17,7 +17,7 @@
 | Board, players                      | Rings | Points that win | State                            |
 | ----------------------------------- | ----: | --------------: | -------------------------------- |
 | `square8`, 2                        |    24 |              48 | **default**, decided             |
-| `square8`, 2, joined sides          |    24 |              36 | option, target being tested      |
+| `square8`, 2, joined sides          |    24 |              40 | option, decided                  |
 | `square8`, 2, joined sides, corners |    24 |              60 | option, target being tested      |
 | `square8`, 3 / 4                    |    24 |         30 / 27 | decided                          |
 | `square19`, 2                       |    72 |             120 | decided                          |
@@ -113,8 +113,8 @@ The first decision left hex boards with sudden death until more was known. Since
   turns a player. Keeping a stack gives 27 and 22 turns, and the lead changes more often.
 - Every board now has the same claim rule.
 
-One doubt remains on joined sides to 36: in several groups of strong computer players the first player wins 60 to 74% of
-games.
+On joined sides to 36 the first player won 60 to 74% of games in several groups of strong computer players. In the
+[later games to 40](#joined-sides-to-40) this did not show again.
 
 ## Points
 
@@ -156,10 +156,29 @@ These are the targets for two players; those for [three and four](#three-and-fou
 The two default games were counted again on 28 December 2026 from games in which the computer players chose every turn,
 from an empty board. `hex8` to 60 stays within the aim when any one kind of player is left out. `square8` to 48 misses it
 only without the learning bots, with 29% points. On joined edges the same count gave 48 / 33 / 20 at 36 with joined sides,
-just within the aim, and 32 / 45 / 24 at 60 with corners, outside it. So those two targets may still move.
+just within the aim, and 32 / 45 / 24 at 60 with corners, outside it. So the target with corners may still move.
+Joined sides have gone to 40 since then.
 
 Single kinds of player can be far from the average. In particular, strong tree search ends more `hex8` games by territory, and learning bots end more by points.
 With three or four players the seat after a much weaker player wins most games, at any target.
+
+### Joined sides to 40
+
+The project owner chose 40 on 29 December 2026. Before, a new game went to 36, and a game started then keeps that target.
+Computer players played 1,272 games to each target, and AI language models 6. Endings are territory / points / other:
+
+| Average of five groups of players | To 36        | To 40        | To 42        |
+| --------------------------------- | ------------ | ------------ | ------------ |
+| Each group counted once           | 28 / 58 / 14 | 35 / 49 / 17 | 33 / 45 / 22 |
+| The two strong groups twice       | 29 / 59 / 12 | 35 / 50 / 15 | 35 / 46 / 20 |
+
+- To 40 both averages are within the aim. To 36 too few games end by territory. To 42 other endings are at the limit or over it.
+- **Casual styles** alone end about half of their games in other ways at any of these targets: 49, 54 and 56%. A target does not
+  cure that.
+- **The first player** wins 49 to 54% of the games to 40 in the four groups of computer players, and 51 to 53% of those to 36.
+
+These games were played with the rule for [a lost single ring](#a-lost-single-ring), which new games
+for two players do not have yet. How games to 40 end without it was not tested.
 
 ## The limit on claims
 

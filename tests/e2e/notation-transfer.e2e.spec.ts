@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { goToSandbox } from './helpers/test-utils';
+import { goToSandbox, openGameTools } from './helpers/test-utils';
 
 test.describe.configure({ retries: 0 });
 
@@ -55,6 +55,44 @@ test('a guest can download, reopen, review and resume a game', async ({ page }, 
   await cell('e7').click();
   await expect(cell('e6')).toHaveAttribute('aria-label', /Marker of player 1/);
   await expect(cell('e7')).toHaveAttribute('aria-label', /Stack height 1, cap 1, player 1/);
+});
+
+test('only live play completes the empty steps of an imported turn', async ({ page }, testInfo) => {
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await goToSandbox(page);
+  await page.getByText('You and a friend', { exact: true }).click();
+  await button('Import notation (.rgn)').click();
+  await page
+    .getByLabel('RingRift Game Notation input')
+    .fill('[Format "RGN/1"]\n[Board "hex8"]\n[Players "2"]\n\n1. P1:R e5\n2. P1:M e5-f5\n*');
+  await button('Validate & Preview').click();
+  await button('Review game').click();
+  await button('Jump to end').click();
+  await expect(page.getByRole('slider', { name: 'Move scrubber' })).toHaveValue('2');
+  await button('Back to import').click();
+  await button('Load into Sandbox').click();
+
+  const board = page.getByTestId('board-view');
+  await expect(board).toBeVisible();
+  await openGameTools(page);
+  const tools = page.getByTestId('sandbox-advanced-sidebar-panels');
+  const scrubber = tools.getByLabel('Move scrubber');
+  await expect(scrubber).toHaveValue('4');
+  await expect(tools.getByTitle('Move 3: P1: No line action')).toBeVisible();
+  await expect(tools.getByTitle('Move 4: P1: No territory action')).toBeVisible();
+  await testInfo.attach('resumed-turn', {
+    body: await tools.getByTestId('move-history').screenshot(),
+    contentType: 'image/png',
+  });
+
+  // The next click belongs to Player 2, not to an empty phase of Player 1.
+  const d5 = board.locator('button[aria-label^="Cell d5."]');
+  await d5.click();
+  await expect(d5).toHaveAttribute('aria-label', /Stack height 1, cap 1, player 2/);
+  await expect(scrubber).toHaveValue('5');
+  await button('Reset').click();
+  await expect(scrubber).toHaveValue('4');
+  await expect(d5).not.toHaveAttribute('aria-label', /Stack height/);
 });
 
 test('a declared draw is reviewable but cannot be resumed', async ({ page }) => {

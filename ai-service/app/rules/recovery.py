@@ -915,10 +915,11 @@ def validate_recovery_slide(
             valid=False,
             reason="Recovery slide requires to position",
         )
-    # Square adjacency ignores z, but map keys include it. Never charge a
-    # recovery payment for a cell outside the board. Hex can use axial or cube.
-    if board.type not in (BoardType.HEX8, BoardType.HEXAGONAL) and any(
-        pos.z is not None or not BoardManager.is_valid_position(pos, board.type, board.size)
+    # Check both ends before charging a ring. Hex allows axial and cube
+    # coordinates, while a third square coordinate changes the board key.
+    square = board.type not in (BoardType.HEX8, BoardType.HEXAGONAL)
+    if any(
+        (square and pos.z is not None) or not BoardManager.is_valid_position(pos, board.type, board.size)
         for pos in (move.from_pos, move.to)
     ):
         return RecoveryValidationResult(valid=False, reason="Invalid recovery coordinates")
@@ -971,11 +972,6 @@ def validate_recovery_slide(
                 return RecoveryValidationResult(
                     valid=False,
                     reason="Destination is not adjacent",
-                )
-            if not BoardManager.is_valid_position(move.to, board.type, board.size):
-                return RecoveryValidationResult(
-                    valid=False,
-                    reason="Invalid destination position",
                 )
             if BoardManager.is_collapsed_space(move.to, board):
                 return RecoveryValidationResult(

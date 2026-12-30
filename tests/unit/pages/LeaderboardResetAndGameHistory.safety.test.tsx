@@ -35,7 +35,7 @@ describe('LeaderboardPage safety regressions', () => {
     jest.useRealTimers();
   });
 
-  it('does not crash when searchUsers returns a malformed payload without a users array, clamps winRate, and ignores whitespace-only queries', async () => {
+  it('does not crash when searchUsers returns a malformed payload without a users array, avoids fabricated scores, and ignores whitespace-only queries', async () => {
     (userApi.getLeaderboard as jest.Mock).mockResolvedValue({
       users: [
         {
@@ -67,6 +67,9 @@ describe('LeaderboardPage safety regressions', () => {
     });
 
     expect(container.textContent).not.toContain('150%');
+    expect(screen.queryByText('100%')).not.toBeInTheDocument();
+    expect(screen.getAllByText('1500')).toHaveLength(1);
+    expect(screen.getAllByText('Unavailable')).toHaveLength(4);
     expect(container.textContent).not.toContain('NaN');
 
     const searchInput = screen.getByPlaceholderText(/search players/i);
@@ -84,7 +87,9 @@ describe('LeaderboardPage safety regressions', () => {
     await waitFor(() => {
       expect(userApi.searchUsers).toHaveBeenCalledTimes(1);
     });
-    expect(screen.getByText('No players found')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('Search failed');
+    expect(screen.queryByText('No players found')).not.toBeInTheDocument();
+    expect(screen.getByText('Alice')).toBeInTheDocument();
   });
 });
 

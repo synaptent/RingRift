@@ -75,6 +75,14 @@ class ReplayValidationMixin:
         # table_info returns no rows for absent tables, including legacy schemas.
         self._schema_columns = {row[1] for row in conn.execute("PRAGMA table_info(games)")}
         self._game_moves_columns = {row[1] for row in conn.execute("PRAGMA table_info(game_moves)")}
+        # An invalid UTF-8 TEXT cell otherwise aborts SQLite's entire cursor
+        # before the per-game JSON validator can report it. A BLOB cast in a
+        # UTF-16 database would expose UTF-16 bytes, so let SQLite transcode there.
+        self._move_json_field = (
+            "CAST(move_json AS BLOB) AS move_json"
+            if conn.execute("PRAGMA encoding").fetchone()[0] == "UTF-8"
+            else "move_json"
+        )
 
     def get_state_at_move(
         self,
@@ -119,7 +127,7 @@ class ReplayValidationMixin:
         # numbers are one-based. Stop at the first gap even for partial reads.
         with self._get_conn() as conn:
             rows = conn.execute(
-                "SELECT move_number, player, phase, move_type, move_json FROM game_moves "
+                f"SELECT move_number, player, phase, move_type, {self._move_json_field} FROM game_moves "
                 "WHERE game_id=? AND move_number BETWEEN 0 AND ? ORDER BY move_number",
                 (game_id, move_number),
             ).fetchall()

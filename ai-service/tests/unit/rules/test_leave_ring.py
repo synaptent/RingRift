@@ -130,6 +130,30 @@ def test_the_jumps_end_when_the_other_player_comes_to_the_top():
     assert state.current_phase != GamePhase.CHAIN_CAPTURE
 
 
+@pytest.mark.parametrize("step", STEPS)
+def test_search_and_export_keep_all_three_choices(step):
+    from types import SimpleNamespace
+
+    from app.training.equal_games import game_key
+    from app.training.search_policy import action_policy, search_key
+
+    if step == MoveType.CONTINUE_CAPTURE_SEGMENT:
+        state = _position([(0, 0, 1, 1), (0, 2, 2, 2), (3, 4, 2), (7, 7, 2)])
+        state = _play(state, _step(state, "0,0", "0,4", "top", over="0,2"))
+    else:
+        state = _position([(0, 0, 1, 2), (0, 2, 2), (7, 7, 2)])
+    legal = [m for m in GameEngine.get_valid_moves(state, 1) if m.type == step]
+    options = [m for m in legal if m.to == legal[0].to and m.from_pos == legal[0].from_pos]
+    assert {m.leaves for m in options} == {None, "top", "bottom"}
+    policy = action_policy(SimpleNamespace(move=m, visit_count=i) for i, m in enumerate(options, 1))
+    assert [policy[search_key(m)] for m in options] == pytest.approx([1 / 6, 2 / 6, 3 / 6])
+    keys = {m.leaves: game_key(state, [m]) for m in options}
+    assert len(set(keys.values())) == 3
+    # Appending to a fresh marker-only record must still allow both ring choices.
+    for m in options:
+        assert game_key(state, [m], {keys[None]}) == keys[m.leaves]
+
+
 def test_the_choice_is_kept_in_every_written_form():
     state = _position([(0, 0, 1, 2), (0, 2, 2), (7, 7, 2)])
     for move in (_step(state, "0,0", "2,0", "bottom"), _step(state, "0,0", "0,3", "top", over="0,2")):

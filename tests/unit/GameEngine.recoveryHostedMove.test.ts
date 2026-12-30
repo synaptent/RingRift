@@ -18,6 +18,7 @@ import {
 import { deserializeGameState } from '../../src/shared/engine/contracts/serialization';
 import {
   BOARD_CONFIGS,
+  positionToString,
   type GameState,
   type Move,
   type Player,
@@ -180,6 +181,92 @@ describe.each(squareBoards)('restoring a %s recovery slide', (boardType) => {
       expect(after.moveHistory).toEqual(before.moveHistory);
       expect(after.board).toEqual(before.board);
       expect(after.players).toEqual(before.players);
+    } finally {
+      engine.stopClocks();
+    }
+  });
+});
+
+describe.each(['hex8', 'hexagonal'] as const)('restoring a %s recovery at the rim', (boardType) => {
+  const radius = (BOARD_CONFIGS[boardType].size - 1) / 2;
+  function fixture() {
+    const engine = new GameEngine('rim', boardType, players(), timeControl, false);
+    engine.startGame();
+    engine.enableMoveDrivenDecisionPhases();
+    const state = (engine as unknown as { gameState: GameState }).gameState;
+    state.currentPlayer = 1;
+    state.currentPhase = 'movement';
+    const from = { x: radius, y: 0, z: -radius };
+    state.board.markers.set(positionToString(from), { position: from, player: 1, type: 'regular' });
+    state.board.stacks.set('0,0,0', {
+      position: { x: 0, y: 0, z: 0 },
+      rings: [2, 1],
+      stackHeight: 2,
+      capHeight: 1,
+      controllingPlayer: 2,
+    });
+    const move: RecoverySlideMove = {
+      id: '',
+      moveNumber: 1,
+      thinkTime: 0,
+      timestamp: new Date(1),
+      type: 'recovery_slide',
+      player: 1,
+      from,
+      to: { x: radius - 1, y: 0, z: 1 - radius },
+      recoveryMode: 'fallback',
+      extractionStacks: ['0,0,0'],
+    };
+    return { engine, state, move };
+  }
+
+  it.each(['axial', 'cube'])('accepts the inward %s slide only', async (format) => {
+    const { engine, state, move } = fixture();
+    try {
+      const cell = (x: number) => (format === 'cube' ? { x, y: 0, z: -x } : { x, y: 0 });
+      const slide = { ...move, from: cell(radius), to: cell(radius - 1) };
+      expect(validateRecoverySlide(state, slide).valid).toBe(true);
+      const valid = applyRecoverySlide(state, slide).nextState;
+      expect(valid.board.stacks.get('0,0,0')?.rings).toEqual([2]);
+      expect(valid.board.markers.has(positionToString(slide.to))).toBe(true);
+
+      const wrongCube = { ...slide, to: { ...slide.to, z: 0 } };
+      expect(validateRecoverySlide(state, wrongCube).valid).toBe(false);
+      expect(() => applyRecoverySlide(state, wrongCube)).toThrow(/coordinates/);
+
+      const invalid = { ...slide, to: cell(radius + 1) };
+      expect(validateRecoverySlide(state, invalid).valid).toBe(false);
+      expect(() => applyRecoverySlide(state, invalid)).toThrow(/coordinates/);
+      // A bad saved marker cannot be slid back onto the board either.
+      const broken = engine.getGameState();
+      broken.board.markers.clear();
+      broken.board.markers.set(positionToString(invalid.to), {
+        position: invalid.to,
+        player: 1,
+        type: 'regular',
+      });
+      const damaged = { ...slide, from: invalid.to, to: slide.from };
+      expect(validateRecoverySlide(broken, damaged).valid).toBe(false);
+      expect(() => applyRecoverySlide(broken, damaged)).toThrow(/coordinates/);
+      expect(state.board.stacks.get('0,0,0')?.rings).toEqual([2, 1]);
+
+      await engine.recoverMoves([slide]);
+      const replayed = engine.getGameState();
+      expect(replayed.board.stacks.get('0,0,0')?.rings).toEqual([2]);
+      expect(replayed.moveHistory[0].to).toEqual(slide.to);
+    } finally {
+      engine.stopClocks();
+    }
+  });
+
+  it('rejects a saved step outside the board before paying', async () => {
+    const { engine, move } = fixture();
+    try {
+      const before = engine.getGameState();
+      const invalid = { ...move, to: { x: radius + 1, y: 0, z: -radius - 1 } };
+      await expect(engine.recoverMoves([invalid])).rejects.toThrow(/coordinates at move 1/);
+      expect(engine.getGameState().board).toEqual(before.board);
+      expect(engine.getGameState().moveHistory).toHaveLength(0);
     } finally {
       engine.stopClocks();
     }

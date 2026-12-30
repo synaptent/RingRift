@@ -343,10 +343,7 @@ export const SandboxGameHost: React.FC = () => {
       document.scrollingElement.scrollTop = 0;
   }, [sandboxEngine]);
 
-  // Selection + valid target highlighting (extracted to useSandboxBoardSelection hook)
   const [boardSelection, boardSelectionActions] = useSandboxBoardSelection();
-  // Destructure for convenience - 'selected' is used extensively throughout the component
-  // Note: internal 'selected' remains Position | undefined for compatibility with useSandboxInteractions
   const selected = boardSelection.selectedCell ?? undefined;
   const validTargets = boardSelection.highlightedCells;
   const setSelected = (pos: Position | undefined) =>
@@ -602,39 +599,33 @@ export const SandboxGameHost: React.FC = () => {
     [launch, scenarioSeats, config.aiDifficulties, checkLoad]
   );
 
-  // Callback to initialize sandbox engine with a scenario
   const initSandboxWithScenario = useCallback(
     (scenario: LoadableScenario): ClientSandboxEngine | null => {
       // Validation must finish before setConfig or initLocalSandboxEngine.
       const playback = prepareRecordedPlayback(scenario);
-      const playerTypes = scenarioSeats(
-        scenario.playerCount,
-        Boolean(scenario.selfPlayMeta),
-        scenario.keepSeats
-      );
+      const { boardType, playerCount, selfPlayMeta, keepSeats } = scenario;
+      const playerTypes = scenarioSeats(playerCount, Boolean(selfPlayMeta), keepSeats);
+      const aiDifficulties = config.aiDifficulties.slice(0, playerCount);
       setConfig((prev) => ({
         ...prev,
-        boardType: scenario.boardType,
-        numPlayers: scenario.playerCount,
-        playerTypes: [...playerTypes, ...prev.playerTypes.slice(scenario.playerCount)],
+        boardType,
+        numPlayers: playerCount,
+        playerTypes: [...playerTypes, ...prev.playerTypes.slice(playerCount)],
       }));
 
-      // Create interaction handler
       const interactionHandler = createSandboxInteractionHandler(playerTypes);
-
-      // Initialize sandbox engine (use config's aiDifficulties for scenarios)
       const engine = initLocalSandboxEngine({
-        boardType: scenario.boardType,
-        numPlayers: scenario.playerCount,
+        boardType,
+        numPlayers: playerCount,
         playerTypes,
-        aiDifficulties: config.aiDifficulties.slice(0, scenario.playerCount),
+        aiDifficulties,
         interactionHandler,
       });
 
       if (!engine) return null;
 
       // Ordinary teaching scenarios can start live. Preserve recorded results.
-      const scenarioState = scenario.selfPlayMeta
+      const scenarioState = selfPlayMeta
         ? scenario.state
         : { ...scenario.state, gameId: engine.getGameState().id };
 
@@ -642,10 +633,10 @@ export const SandboxGameHost: React.FC = () => {
         scenarioState,
         playerTypes,
         interactionHandler,
-        config.aiDifficulties.slice(0, scenario.playerCount),
+        aiDifficulties,
         playback,
         scenario.opening,
-        !scenario.selfPlayMeta
+        !selfPlayMeta
       );
       return engine;
     },
@@ -768,6 +759,12 @@ export const SandboxGameHost: React.FC = () => {
         restorePlacedStack(engine);
         // Only useSandboxAITracking schedules live turns, avoiding duplicate consent prompts.
 
+        // A file can end between two recorded passes. As when forking a
+        // replay, record the rest in the live game, never in the preview.
+        if (scenario.resumeFromNotation) {
+          await engine.takeEmptySteps();
+          handleStateVersionChange();
+        }
         toast.success(`Loaded scenario: ${scenario.name}`);
       } catch (err) {
         if (archiveSignal?.aborted) return undefined;
@@ -780,12 +777,9 @@ export const SandboxGameHost: React.FC = () => {
       }
       return undefined;
     },
-    [checkScenario, hookHandleLoadScenario, restorePlacedStack]
+    [checkScenario, hookHandleLoadScenario, restorePlacedStack, handleStateVersionChange]
   );
 
-  /**
-   * Fork from a replay position - wraps the hook handler.
-   */
   const handleForkFromReplay = useCallback(
     async (state: GameState) => {
       if (state.gameStatus !== 'active' || state.currentPhase === 'game_over') return;
@@ -905,9 +899,7 @@ export const SandboxGameHost: React.FC = () => {
   const { queue: announcementQueue, announce, removeAnnouncement } = useGameAnnouncements();
 
   const lastSandboxPhaseRef = useRef<string | null>(null);
-  // RR-FIX-2026-01-12: Track the last processed pending choice ID to prevent infinite re-render
-  // when setting elimination targets. Without this, the useEffect that handles ring_elimination
-  // choices would call setValidTargets on every render, triggering itself via validTargets.length.
+  // Set elimination targets only once per prompt to avoid a render loop.
   const lastProcessedPendingChoiceIdRef = useRef<string | null>(null);
   // Reset clears the board selection and creates a new engine, even when
   // the new position has exactly the same forced continuation.
@@ -920,6 +912,7 @@ export const SandboxGameHost: React.FC = () => {
   const {
     ringToLeave,
     handleCellClick: handleSandboxCellClick,
+    pauseAtUndo,
     handleMissedDrop: handleSandboxMissedDrop,
     handleCellDoubleClick: handleSandboxCellDoubleClick,
     handleCellContextMenu: handleSandboxCellContextMenu,
@@ -943,6 +936,13 @@ export const SandboxGameHost: React.FC = () => {
     validTargets,
     setValidTargets,
     choiceResolverRef: sandboxChoiceResolverRef,
+    autoPlay:
+      !playback.playing &&
+      !positionDialogOpen &&
+      !launchStage &&
+      (!lastLoadedScenario || lastLoadedScenario.source === 'custom') &&
+      !lastLoadedScenario?.onboarding &&
+      !sandboxCaptureChoice,
     aiPaused: isPaused || watchLoading || isInReplayMode || isViewingHistory,
     aiMinMoveMs: onlyComputers ? WATCH_SPEEDS[watchSpeed] : 0,
     whenShown: playback.whenShown,
@@ -985,6 +985,7 @@ export const SandboxGameHost: React.FC = () => {
       interactionHandler,
     });
     engine.resumeFrom(sandboxEngine, earlier, interactionHandler);
+    pauseAtUndo(engine);
     continueGame(sandboxEngine, engine, gameId);
     resumedEngine.current = engine;
     restorePlacedStack(engine);
@@ -1464,10 +1465,7 @@ export const SandboxGameHost: React.FC = () => {
   const boardChoice = BOARD_CHOICES.find(({ value }) => value === boardTypeValue);
   const boardDisplayLabel = boardChoice?.name ?? boardTypeValue;
 
-  // RR-FIX-2026-01-12: Memoized valid moves to avoid redundant expensive calls.
-  // Previously, getValidMoves() was called 11+ times per render cycle, each taking
-  // 500ms-2000ms on large boards. This single memoized call provides the base for
-  // all move-type filtering throughout the component.
+  // Share one expensive legal move enumeration across all board controls.
   const allValidMoves = React.useMemo(() => {
     if (!sandboxEngine || !sandboxGameState || sandboxGameState.gameStatus !== 'active') {
       return [];
@@ -1481,7 +1479,6 @@ export const SandboxGameHost: React.FC = () => {
     sandboxGameState?.gameStatus,
   ]);
 
-  // Derived memoized move lists - filter once, use everywhere
   const chainContinueMoves = React.useMemo(
     () => allValidMoves.filter((m) => m.type === 'continue_capture_segment'),
     [allValidMoves]
@@ -1831,11 +1828,6 @@ export const SandboxGameHost: React.FC = () => {
     eliminationMoves,
     territoryOptionMoves,
   ]);
-
-  // AI tracking effects (thinking state, auto-trigger) are now managed by useSandboxAITracking hook
-
-  // Clock state and effects are now managed by useSandboxClock hook
-  // (initialization, turn change handling, and decrement interval)
 
   // Before a player picks anything, show where a ring may go, as online games do.
   const isPersonsTurn = sandboxCurrentPlayer?.type === 'human';

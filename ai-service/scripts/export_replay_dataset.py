@@ -257,10 +257,10 @@ from app.training.export_source_policy import (
 )
 from app.training.replay_filter import (
     REPLAY_FILTER_VERSION,
-    UNREADABLE_MOVES,
     filter_marks,
     first_good_copy,
     left_out_report,
+    unreadable_report,
     with_right_board_size,
 )
 from app.training.search_policy import policy_moves, policy_slots
@@ -990,14 +990,14 @@ def export_replay_dataset_multi(
     keys: dict[tuple[str, str], str] = {}  # Database and id to the key of the game
     copies_by_key: dict[str, list[Copy]] = {}
     refused: set[str] = set()
-    kept_out = evaluation_keys(db_paths, reserved, board_type, num_players)
     keys_in_file: set[str] = set()
     if append and os.path.isfile(output_path):
         # A file that can't be read, or has no keys, is refused below when the rows are joined
         with contextlib.suppress(ValueError, OSError, KeyError, zipfile.BadZipFile), np.load(output_path) as previous:
             keys_in_file = set(json.loads(previous["game_keys"].item()))
-        if not kept_out.isdisjoint(keys_in_file):
-            raise ValueError("Append would retain games now excluded from training")
+    kept_out = evaluation_keys(db_paths, reserved, board_type, num_players, keys_in_file)
+    if not kept_out.isdisjoint(keys_in_file):
+        raise ValueError("Append would retain games now excluded from training")
     keys_used: dict[str, str] = {}  # The key of each game to its id
     games_processed = 0
     games_skipped = 0
@@ -1260,26 +1260,21 @@ def export_replay_dataset_multi(
             ) is None:
                 games_skipped += 1
                 if lf_reject_reason:
-                    key = game_key(with_right_board_size(initial_state), moves or [])
+                    key = game_key(with_right_board_size(initial_state), moves or [], keys_in_file)
                     learn_from_rejected.setdefault(key, []).append((game_id, lf_reject_reason[0]))
                 elif reject_reason:
-                    key = game_key(with_right_board_size(initial_state), moves or [])
+                    key = game_key(with_right_board_size(initial_state), moves or [], keys_in_file)
                     bad_move_origins_rejected.setdefault(key, []).append((game_id, reject_reason[0]))
                 continue
-            key = game_key(with_right_board_size(initial_state), moves)
+            key = game_key(with_right_board_size(initial_state), moves, keys_in_file)
             keys[str(db_path), game_id] = key
             copies_by_key.setdefault(key, []).append(make_copy(db_path, meta, game_move_probs))
 
         if db.unreadable_games:
-            game_id, reason = next(iter(db.unreadable_games.items()))
-            message = (
-                f"{db_path}: {len(db.unreadable_games)} games have moves that can't be read, "
-                f"such as {game_id}: {reason}"
-            )
+            message = unreadable_report(db_path, db.unreadable_games, None if fail_on_orphans else tally)
             if fail_on_orphans:
                 raise MoveDataValidationError(list(db.unreadable_games), message)
             print(f"    WARNING: {message}")
-            tally.failed(db.unreadable_games, UNREADABLE_MOVES)
             games_skipped += len(db.unreadable_games)
 
     for key, copies in list(copies_by_key.items()):

@@ -93,7 +93,7 @@ def load_games_from_db(
     """
     from app.training.equal_games import EQUALS_EVALUATION, evaluation_keys, game_key, make_copy
     from app.training.export_source_policy import _metadata_dict_from_game_meta, source_is_eligible
-    from app.training.replay_filter import with_right_board_size
+    from app.training.replay_filter import unreadable_report, with_right_board_size
 
     if max_games is not None and max_games <= 0:
         return []
@@ -190,12 +190,11 @@ def load_games_from_db(
                     "loaded": copy,  # The one that the position and the moves are from
                 }
 
-            if strict_sources and db.unreadable_games:
-                game_id, reason = next(iter(db.unreadable_games.items()))
-                raise ValueError(
-                    f"{db_path}: {len(db.unreadable_games)} games have moves that can't be read, "
-                    f"such as {game_id}: {reason}"
-                )
+            if db.unreadable_games:
+                message = unreadable_report(db_path, db.unreadable_games, None if strict_sources else tally)
+                if strict_sources:
+                    raise ValueError(message)
+                logger.warning("%s", message)
         finally:
             db.close()
 

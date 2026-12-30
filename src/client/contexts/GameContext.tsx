@@ -16,7 +16,7 @@ import {
 } from '../utils/errorReporting';
 import { roomResult, roomSupportsRematch } from '../utils/roomResult';
 import { SocketGameConnection } from '../services/GameConnection';
-import { automaticPass } from '../hooks/useAutoAdvancePhases';
+import { automaticStep } from '../hooks/useAutoAdvancePhases';
 import { matchesChoiceWarning } from '../hooks/useDecisionCountdown';
 import { useOpponentPresence, type DisconnectedPlayer } from '../hooks/useOpponentPresence';
 import { ServerUnreachableError } from '../services/socketSession';
@@ -566,7 +566,7 @@ export function GameProvider({
         // A repeated offer (even with a new ID) is not confirmation. Keep
         // the original deadline until the server advances the decision.
         const passKey = pendingSend.current?.passKey;
-        if (!passKey || passKey !== automaticPass(board, data.validMoves).key) {
+        if (!passKey || passKey !== automaticStep(board, data.validMoves).key) {
           // With an empty hand, a chosen landing starts with the same
           // no_placement_action as an automatic pass. Keep that destination
           // until the board hook checks the recorded move and legal landings.
@@ -1129,7 +1129,7 @@ export function GameProvider({
         moveNumber: (gameState?.moveHistory.length ?? 0) + 1,
       };
 
-      const { pass, key } = automaticPass(gameState, validMoves);
+      const { pass, key } = automaticStep(gameState, validMoves);
       handleMoveSend(
         () => connection.submitMove(move),
         onDiscard,

@@ -18,17 +18,28 @@ The [full rulebook](../rules/COMPLETE_RULES.md) has more examples.
 
 ## Fewer controls while learning
 
+In online play, if the only legal move is a simple stack movement, the stack
+moves for you. The move appears in the game log. If it isn’t confirmed, choose
+**Retry move**. You still choose where to place rings and whether to start a capture.
+
 In a two-player Hex8 sandbox game, open **More → On the board → Beginner view**.
 This folds away the board settings without changing your markings or the rules.
 The turn guide still offers a colour swap or a recovery slide when it is legal.
 Turn off Beginner view to adjust the markings again.
 
+In a regular sandbox game, the board plays a lone ordinary stack move for you.
+It waits if you can still change how many rings you placed or choose what the
+stack leaves behind. Choose **Undo** to inspect the previous position and
+play the move yourself.
+
 ## Replay a game or carry on playing
 
 In sandbox setup, choose **Import notation (.rgn)**. Try **Load sample Hex8 game**
 or **Upload .rgn file**. If you paste moves, choose **Validate & Preview**.
-Open **Review game** to step through the moves. To continue an unfinished game,
-choose **Back to import** and **Load into Sandbox**. Finished games are review-only.
+**Review game** stops at the last recorded move. To continue an unfinished game,
+choose **Back to import** and **Load into Sandbox**. If a phase has nothing for
+you to do, the game advances automatically and records the step under **More**.
+Finished games are review-only.
 
 For a finished game, expand **Points over time** (or **Rings eliminated over time**
 for older rules). Select a gain to jump to that step. The lines follow board colours

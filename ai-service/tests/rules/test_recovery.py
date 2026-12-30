@@ -376,6 +376,48 @@ class TestValidateRecoverySlide:
             GameEngine.apply_move(state, invalid, trace_mode=True, recorded_replay=True)
         assert state.model_dump() == before
 
+    @pytest.mark.parametrize("board_type", [BoardType.HEX8, BoardType.HEXAGONAL])
+    @pytest.mark.parametrize("axial", [True, False])
+    def test_hex_recovery_stays_on_board(self, board_type, axial):
+        from app.game_engine import GameEngine
+
+        state = create_test_state(board_type)
+        state.board.size = BOARD_CONFIGS[board_type].size
+        rim = (state.board.size - 1) // 2
+
+        def cell(x):
+            return Position(x=x, y=0, z=None if axial else -x)
+
+        add_marker(state, cell(rim), 1)
+        add_stack(state, cell(0), [1, 2])
+        move = Move(
+            id="rim",
+            type=MoveType.RECOVERY_SLIDE,
+            player=1,
+            recovery_mode="fallback",
+            from_pos=cell(rim),
+            to=cell(rim - 1),
+            extraction_stacks=[cell(0).to_key()],
+            timestamp=datetime.now(),
+            thinkTime=0,
+            moveNumber=1,
+        )
+        replayed = GameEngine.apply_move(state, move, trace_mode=True, recorded_replay=True)
+        assert replayed.board.stacks[cell(0).to_key()].stack_height == 1
+        assert cell(rim - 1).to_key() in replayed.board.markers
+
+        # Also reject a damaged initial state with a marker beyond the rim.
+        for start, end in [(rim, rim + 1), (rim + 1, rim)]:
+            state.board.markers.clear()
+            add_marker(state, cell(start), 1)
+            invalid = move.model_copy(update={"from_pos": cell(start), "to": cell(end)})
+            before = state.model_dump()
+            assert not validate_recovery_slide(state, invalid).valid
+            assert not apply_recovery_slide(state, invalid).success
+            with pytest.raises(ValueError, match="Invalid recovery_slide"):
+                GameEngine.apply_move(state, invalid, trace_mode=True, recorded_replay=True)
+            assert state.model_dump() == before
+
     def test_valid_slide_completing_line(self):
         state = create_test_state()
         # Need 4 markers for square8 2-player per RR-CANON-R112

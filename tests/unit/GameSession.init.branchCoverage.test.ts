@@ -5,7 +5,6 @@
 
 import { Server as SocketIOServer } from 'socket.io';
 import { GameSession } from '../../src/server/game/GameSession';
-import type { GameState } from '../../src/shared/types/game';
 
 // Mock database
 const mockGameFindUnique = jest.fn();
@@ -124,65 +123,6 @@ const createMockIo = (): jest.Mocked<SocketIOServer> =>
   }) as unknown as jest.Mocked<SocketIOServer>;
 
 describe('GameSession Branch Coverage - Initialize', () => {
-  const now = new Date();
-
-  function createBaseGameState(overrides: Partial<GameState> = {}): GameState {
-    return {
-      id: 'test-game-id',
-      boardType: 'square8',
-      board: {
-        type: 'square8',
-        size: 8,
-        stacks: new Map(),
-        markers: new Map(),
-        collapsedSpaces: new Map(),
-        territories: new Map(),
-        formedLines: [],
-        eliminatedRings: { 1: 0, 2: 0 },
-      },
-      players: [
-        {
-          id: 'player-1',
-          username: 'Player1',
-          type: 'human',
-          playerNumber: 1,
-          isReady: true,
-          timeRemaining: 600000,
-          ringsInHand: 18,
-          eliminatedRings: 0,
-          territorySpaces: 0,
-        },
-        {
-          id: 'player-2',
-          username: 'Player2',
-          type: 'human',
-          playerNumber: 2,
-          isReady: true,
-          timeRemaining: 600000,
-          ringsInHand: 18,
-          eliminatedRings: 0,
-          territorySpaces: 0,
-        },
-      ],
-      currentPlayer: 1,
-      currentPhase: 'ring_placement',
-      moveHistory: [],
-      history: [],
-      timeControl: { type: 'rapid', initialTime: 600000, increment: 0 },
-      spectators: [],
-      gameStatus: 'active',
-      createdAt: now,
-      lastMoveAt: now,
-      isRated: true,
-      maxPlayers: 2,
-      totalRingsInPlay: 36,
-      totalRingsEliminated: 0,
-      victoryThreshold: 18, // RR-CANON-R061: ringsPerPlayer
-      territoryVictoryThreshold: 33,
-      ...(overrides as Record<string, unknown>),
-    };
-  }
-
   beforeEach(() => {
     jest.clearAllMocks();
   });
@@ -236,7 +176,18 @@ describe('GameSession Branch Coverage - Initialize', () => {
       expect(state.timeControl.initialTime).toBe(450000);
     });
 
-    it('uses default time control when not provided', async () => {
+    const sessionDefault = { type: 'rapid', initialTime: 600, increment: 0 };
+    const rematchDefault = { type: 'blitz', initialTime: 300, increment: 5 };
+    const oldRematch = { initialTime: 300000, increment: 5000 };
+    it.each([
+      [null, sessionDefault],
+      ['null', sessionDefault],
+      [undefined, sessionDefault],
+      [oldRematch, rematchDefault],
+      [JSON.stringify(oldRematch), rematchDefault],
+      [rematchDefault, rematchDefault],
+      [{ type: 'rapid', initialTime: 600, increment: null }, sessionDefault],
+    ] as const)('uses seconds for the saved control %j', async (timeControl, expected) => {
       const io = createMockIo();
       const session = new GameSession('test-game-id', io, {} as never, new Map());
 
@@ -248,16 +199,20 @@ describe('GameSession Branch Coverage - Initialize', () => {
         isRated: true,
         player1: { id: 'player-1', username: 'P1' },
         player2: { id: 'player-2', username: 'P2' },
-        timeControl: null,
+        timeControl,
         gameState: null,
         rngSeed: null,
         moves: [],
       });
 
-      await session.initialize();
-
-      const state = session.getGameState();
-      expect(state.timeControl.initialTime).toBe(600000);
+      try {
+        await session.initialize();
+        const state = session.getGameState();
+        expect(state.players[1].timeRemaining).toBe(expected.initialTime * 1000);
+        expect(state.timeControl).toEqual(expected);
+      } finally {
+        session.terminate();
+      }
     });
   });
 

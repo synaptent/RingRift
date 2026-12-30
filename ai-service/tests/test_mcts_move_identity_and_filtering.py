@@ -39,6 +39,29 @@ def _place_ring(
     )
 
 
+def test_policy_keys_keep_the_original_fields_and_read_the_shifted_layout() -> None:
+    from app.training.search_policy import policy_slots, search_key
+
+    move = _place_ring(move_id="p", player=1, to=Position(x=3, y=4), placement_count=2)
+    placement = "place_ring_none_3,4_2"
+    assert search_key(move) == placement
+    assert search_key(move.model_copy(update={"placed_on_stack": True})) == placement
+    capture = move.model_copy(update={
+        "type": MoveType.OVERTAKING_CAPTURE, "from_pos": Position(x=3, y=0),
+        "capture_target": Position(x=3, y=2), "placement_count": None, "placed_on_stack": None,
+    })
+    base = "overtaking_capture_3,0_3,4"
+    original = base + '|["3,2",null,null,null,[],null,null,null,null,[],[],[],[]]'
+    assert search_key(capture) == original
+
+    # The first writer with leaveRing put placed_on_stack before line_index.
+    old_placement = placement + "|[null,false,null,null,null,[],null,null,null,null,[],[],[],[]]"
+    old_capture = base + '|["3,2",null,null,null,null,[],null,null,null,null,[],[],[],[]]'
+    slots = policy_slots([(move, 5), (capture, 8)])
+    assert slots[placement, None] == slots[old_placement, None] == 5
+    assert slots[original, None] == slots[old_capture, None] == 8
+
+
 def test_moves_match_distinguishes_multi_ring_placements() -> None:
     pos = Position(x=3, y=4)
     move1 = _place_ring(move_id="simulated", player=1, to=pos, placement_count=1)

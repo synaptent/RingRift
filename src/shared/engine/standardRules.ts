@@ -52,7 +52,7 @@ const STANDARD: Record<BoardType, Record<2 | 3 | 4, Numbers>> = {
 export const claimsNeedOneOwner = (boardType: BoardType, numPlayers: number): boolean =>
   numPlayers > 2 && ['square8', 'square10', 'hex8'].includes(boardType);
 
-const JOINED_TARGET = { sides: 36, corners: 60 } as const;
+const JOINED_TARGET = { sides: 40, corners: 60 } as const;
 /** Leaving rings makes more stacks, so points come faster. */
 const LEAVE_RING_TARGET = 72;
 
