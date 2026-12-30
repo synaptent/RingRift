@@ -550,28 +550,107 @@ class TestOWCModelDiscovery:
             assert "hex8_4p" in summary.models_by_config
             assert summary.total_size_bytes > 0
 
-    @pytest.mark.asyncio
-    async def test_get_unevaluated_models_fallback(self):
-        """Test get_unevaluated_models fallback when tracker not available."""
-        OWCModelDiscovery.reset_instance()
 
+def candidate(name, key, board="hex8", players=2):
+    return DiscoveredModel(name, name, board, players, None, 100, sha256=key)
+
+
+class TestDiscoveryTracker:
+    @pytest.fixture
+    def tracker(self, tmp_path):
+        from app.training.evaluation_status import EvaluationStatusTracker
+
+        tracker = EvaluationStatusTracker(tmp_path / "experimental_discovery.db")
+        try:
+            with patch("app.training.evaluation_status.get_evaluation_tracker", return_value=tracker):
+                yield tracker
+        finally:
+            tracker.close()
+
+    @pytest.fixture
+    def discovery(self):
         with patch("app.models.owc_discovery._is_running_on_owc_host", return_value=True):
-            with tempfile.TemporaryDirectory() as tmpdir:
-                models_dir = Path(tmpdir) / "models"
-                models_dir.mkdir()
-                (models_dir / "canonical_hex8_2p.pth").write_bytes(b"x" * 2_000_000)
+            service = OWCModelDiscovery(OWCDiscoveryConfig(compute_hashes=False))
+        service.discover_all_models = AsyncMock(return_value=[])
+        return service
 
-                config = OWCDiscoveryConfig(
-                    owc_base_path=tmpdir,
-                    model_paths=["models"],
-                    compute_hashes=False,
-                )
-                discovery = OWCModelDiscovery(config)
+    @pytest.mark.asyncio
+    async def test_registration_only_counts_new_identified_models(self, discovery, tracker):
+        from app.training.evaluation_status import ModelSource
 
-                # Should fall back to returning discovered models
-                models = await discovery.get_unevaluated_models(limit=10)
+        models = [candidate("first", "a"), candidate("copy", "a"), candidate("unknown", None)]
+        assert await discovery.register_with_tracker(models) == 1
+        assert await discovery.register_with_tracker(models) == 0
+        assert tracker.get_model_status("a", "hex8", 2).source == ModelSource.OWC
+        discovery.discover_all_models.assert_not_awaited()
 
-                assert len(models) >= 0  # May be empty if tracker check causes issues
+    @pytest.mark.asyncio
+    async def test_disabled_registration_does_not_discover_or_open_tracker(self, discovery):
+        discovery.config.register_with_tracker = False
+        with patch("app.training.evaluation_status.get_evaluation_tracker") as get_tracker:
+            assert await discovery.register_with_tracker([candidate("first", "a")]) == 0
+            assert await discovery.register_with_tracker() == 0
+            discovery.discover_all_models.assert_not_awaited()
+            get_tracker.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_hashless_scan_does_not_open_tracker(self, discovery):
+        discovery.discover_all_models.return_value = [candidate("unknown", None)]
+        with patch("app.training.evaluation_status.get_evaluation_tracker") as get_tracker:
+            assert await discovery.get_unevaluated_models() == []
+            get_tracker.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_pending_by_identity_before_limit(self, discovery, tracker):
+        from app.training.evaluation_status import EvaluationStatus
+
+        first = candidate("ordinary", "a")
+        best = candidate("best_hex8_2p", "b")
+        old = candidate("canonical_hex8_2p", "old")
+        done = candidate("canonical_hex8_2p", "new")
+        local = candidate("local", "local")
+        queued = candidate("waiting", "q")
+        for model in [first, best, old, done, local, queued]:
+            tracker.register_model(
+                model.path, "hex8", 2, "local" if model is local else "owc", model_sha256=model.sha256
+            )
+        for model, status in [
+            (first, EvaluationStatus.FAILED),
+            (best, EvaluationStatus.STALE),
+            (done, EvaluationStatus.EVALUATED),
+            (queued, EvaluationStatus.QUEUED),
+        ]:
+            assert tracker.update_status(model.sha256, "hex8", 2, "default", status)
+        discovery.discover_all_models.return_value = [
+            done,
+            local,
+            queued,
+            first,
+            candidate("duplicate", "a"),
+            best,
+            candidate("other", "a", "square8"),
+        ]
+        assert await discovery.get_unevaluated_models(limit=1) == [best]
+        assert await discovery.get_unevaluated_models() == [best, first]
+        assert await discovery.get_unevaluated_models(board_type="square8") == []
+        assert await discovery.get_unevaluated_models(num_players=3) == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("limit", [0, -1, True])
+    async def test_invalid_limit_skips_discovery(self, discovery, limit):
+        assert await discovery.get_unevaluated_models(limit=limit) == []
+        discovery.discover_all_models.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_get_unevaluated_models_fallback(self, discovery):
+        match = candidate("first", None)
+        discovery.discover_all_models.return_value = [
+            candidate("other", None, "square8"),
+            match,
+            candidate("second", None),
+        ]
+        with patch.dict("sys.modules", {"app.training.evaluation_status": None}):
+            assert await discovery.get_unevaluated_models(board_type="hex8", limit=1) == [match]
 
 
 # ============================================================================
