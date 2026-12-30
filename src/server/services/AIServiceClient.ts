@@ -1629,7 +1629,7 @@ export class AIServiceClient {
    */
   async getLadderHealth(query: LadderHealthQuery = {}): Promise<Record<string, unknown>> {
     const startTime = performance.now();
-    const publish = beginServiceStatusReport();
+    let publish: ReturnType<typeof beginServiceStatusReport> | undefined;
     try {
       return await this.circuitBreaker.execute(async () => {
         const params: Record<string, string | number> = {};
@@ -1643,6 +1643,8 @@ export class AIServiceClient {
           params.difficulty = query.difficulty;
         }
 
+        // A local circuit rejection makes no request and gives us no new service evidence.
+        publish = beginServiceStatusReport();
         const response = await this.client.get<Record<string, unknown>>('/internal/ladder/health', {
           params,
         });
@@ -1655,7 +1657,7 @@ export class AIServiceClient {
       const latencyMs = Math.round(performance.now() - startTime);
       const message = error instanceof Error ? error.message : 'Ladder health check failed';
 
-      publish('aiService', 'unhealthy', message, latencyMs);
+      publish?.('aiService', 'unhealthy', message, latencyMs);
 
       throw new Error(`AI Service ladder health check failed: ${message}`);
     }

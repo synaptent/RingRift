@@ -510,6 +510,25 @@ describe('AIServiceClient safety and resilience regressions', () => {
       }
     );
 
+    it('does not turn local circuit rejection into a fresh service outage', async () => {
+      const manager = createManager();
+      for (let i = 0; i < 5; i++) {
+        mockGet.mockRejectedValueOnce(new Error('service down'));
+        await expect(client.getLadderHealth()).rejects.toThrow('service down');
+      }
+      expect(client.getCircuitBreakerStatus().isOpen).toBe(true);
+      expect(manager.getServiceStatus('aiService')?.status).toBe('unhealthy');
+
+      mockGet.mockResolvedValueOnce({ data: { status: 'healthy' } });
+      await expect(client.healthCheck()).resolves.toBe(true);
+      const recovered = manager.getServiceStatus('aiService');
+      expect(recovered?.status).toBe('healthy');
+
+      await expect(client.getLadderHealth()).rejects.toThrow('Circuit breaker is open');
+      expect(mockGet).toHaveBeenCalledTimes(6);
+      expect(manager.getServiceStatus('aiService')).toBe(recovered);
+    });
+
     it('keeps successful responses when the status manager is unavailable or throws', async () => {
       (getServiceStatusManager as jest.Mock).mockImplementationOnce(() => {
         throw new Error('manager unavailable');
