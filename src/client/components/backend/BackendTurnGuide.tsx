@@ -178,13 +178,16 @@ export function BackendTurnGuide({
       };
     }
     if (movingAutomatically && canAct && !choice) {
-      if (phase === 'chain_capture') {
+      if (phase === 'chain_capture' || only?.type === 'overtaking_capture') {
+        const chain = phase === 'chain_capture';
         return {
           title: 'Only one jump',
           text: retryPass
             ? 'The jump was not confirmed. Try again.'
-            : 'The chain continues automatically.',
-          topic: 'chain_capture',
+            : chain
+              ? 'The chain continues automatically.'
+              : 'Your only move is a jump. It plays automatically.',
+          topic: chain ? 'chain_capture' : 'capturing',
         };
       }
       return {

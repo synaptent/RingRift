@@ -20,7 +20,7 @@ The [full rulebook](../rules/COMPLETE_RULES.md) has more examples.
 
 In online play, if the only legal move is a simple stack movement, the stack
 moves for you. The move appears in the game log. If it isn’t confirmed, choose
-**Retry move**. You still choose where to place rings and whether to start a capture.
+**Retry move**. You still choose where to place rings.
 
 In a two-player Hex8 sandbox game, open **More → On the board → Beginner view**.
 This folds away the board settings without changing your markings or the rules.
@@ -38,10 +38,11 @@ It waits if you can still change how many rings you placed or choose what the
 stack leaves behind. Choose **Undo** to inspect the previous position and
 play the move yourself.
 
-You decide whether to start a jump. Once a chain is under way, a single
-mandatory jump plays automatically in regular sandbox and online games.
-Each jump appears in the move log. If you have a choice of landings or rings
-to leave behind, the board waits for you.
+In regular sandbox and online games, a jump plays automatically if it’s your
+only legal move, even the first jump of a chain. Each jump appears in the move
+log. If you can move without jumping, choose a landing or decide which ring to
+leave behind, the board waits for you. A jump offered after an ordinary move
+is always optional.
 
 ## Replay a game or carry on playing
 

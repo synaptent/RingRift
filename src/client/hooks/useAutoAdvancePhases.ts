@@ -10,7 +10,7 @@ import { getValidMoves } from '../../shared/engine/orchestration/turnOrchestrato
 import { isMoveValidInPhase } from '../../shared/engine/phaseValidation';
 import { moveMatchKey } from '../../shared/engine/serviceMove';
 import { hasJoinedEdges } from '../../shared/engine/standardRules';
-import type { GameState, Move } from '../../shared/types/game';
+import { isCaptureMove, type GameState, type Move } from '../../shared/types/game';
 import type { SubmitMove } from './useGameActions';
 
 /**
@@ -31,7 +31,9 @@ export const NO_ACTION_MOVE_TYPES = [
 function soleBoardMove(state: GameState, move: Move): boolean {
   if (
     !isMoveValidInPhase(move.type, state.currentPhase) ||
-    (move.type === 'continue_capture_segment' && !move.captureTarget) ||
+    // A jump after a normal move is optional, even if the offer omits the skip.
+    (move.type === 'overtaking_capture' && state.currentPhase !== 'movement') ||
+    (isCaptureMove(move) && !move.captureTarget) ||
     !move.from ||
     !move.to ||
     move.direction ||
@@ -56,8 +58,7 @@ function soleBoardMove(state: GameState, move: Move): boolean {
   );
 }
 
-const isBoardMove = (move: Move) =>
-  move.type === 'move_stack' || move.type === 'continue_capture_segment';
+const isBoardMove = (move: Move) => move.type === 'move_stack' || isCaptureMove(move);
 
 // Keep the confirmation timeout and the automatic send on the same decision.
 export function automaticStep(gameState: GameState | null, validMoves: Move[] | null) {
@@ -157,8 +158,7 @@ export function usePassControls(
       player: pass.player,
       to: pass.to,
       from: pass.from,
-      ...(pass.type === 'continue_capture_segment' &&
-        pass.captureTarget && { captureTarget: pass.captureTarget }),
+      ...(isCaptureMove(pass) && { captureTarget: pass.captureTarget }),
     });
   }, [blocked, key, pass, submitBoardMove]);
 

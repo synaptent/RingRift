@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { serializeGameState } from '../../src/shared/engine/contracts/serialization';
 import { CUSTOM_SCENARIOS_STORAGE_KEY } from '../../src/client/sandbox/scenarioTypes';
 import { addStack, createTestGameState } from '../utils/fixtures';
+import { setUpSoleJump } from '../helpers/soleJump';
 import { goToSandbox, openGameTools } from './helpers/test-utils';
 
 test.describe.configure({ retries: 0 });
@@ -30,6 +31,20 @@ async function loadPosition(page: Page, state: ReturnType<typeof createTestGameS
   await page.getByRole('button', { name: /My Scenarios/ }).click();
   await page.getByRole('button', { name: 'Load', exact: true }).click();
 }
+
+test('the only legal movement starts a jump without a press', async ({ page }, info) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  const state = createTestGameState({ currentPlayer: 1 });
+  setUpSoleJump(state);
+  await loadPosition(page, state);
+  const log = page.getByTestId('move-history');
+  const landing = page.getByTestId('board-view').locator('[data-x="2"][data-y="0"]');
+  await expect(landing).toHaveAttribute('aria-label', /Stack height 3, cap 2, player 1/);
+  await expect(log.getByRole('listitem').filter({ hasText: '×' })).toHaveCount(1);
+  await info.attach('first-jump', { body: await log.screenshot(), contentType: 'image/png' });
+  expect(errors).toEqual([]);
+});
 
 test('the only jump is logged and Undo leaves it for the guest', async ({ page }, info) => {
   const errors: string[] = [];
