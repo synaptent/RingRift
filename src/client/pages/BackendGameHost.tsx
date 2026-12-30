@@ -396,6 +396,8 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       if (!isPlayer || hasLeft || !canResign) {
         return;
       }
+      // Keep the current decision or Controls in front, even during a focus change.
+      if (document.querySelector('[aria-modal="true"], dialog[open]')) return;
       setIsResignConfirmOpen(true);
     },
     onToggleMute: () => {
@@ -478,37 +480,6 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
 
   // Diagnostics for phase / choice / connection are handled by useBackendDiagnosticsLog.
   // Choice countdown is owned by useBackendDecisionUI.
-  //
-  // We handle most keyboard shortcuts via useGlobalGameShortcuts. Keep a
-  // narrow Escape handler here so the overlay closes even if it is mocked
-  // in tests or rendered outside the focus trap.
-  // NOTE: Ring placement keyboard shortcuts (Enter/Escape) are handled in a separate
-  // useEffect below after boardHandlers destructuring to avoid temporal dead zone issues.
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-
-      const target = event.target as HTMLElement | null;
-      if (target) {
-        const tagName = target.tagName;
-        const isEditableTag = tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT';
-        const isContentEditable = (target as HTMLElement).isContentEditable;
-        if (isEditableTag || isContentEditable) {
-          return;
-        }
-      }
-
-      if (event.key === 'Escape' && showBoardControls) {
-        event.preventDefault();
-        setShowBoardControls(false);
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [showBoardControls]);
 
   // ================== Memoized values (must be before early returns) ==================
   // Game end explanation - builds explanation from victory state
@@ -740,6 +711,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         event.defaultPrevented ||
         event.repeat ||
         event.isComposing ||
+        event.keyCode === 229 ||
         event.altKey ||
         event.ctrlKey ||
         event.metaKey ||
