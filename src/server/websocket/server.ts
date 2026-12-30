@@ -56,7 +56,7 @@ import { hostedTimeControl } from '../services/hostedTimeControl';
 import { generateGameSeed } from '../../shared/utils/rng';
 import { SOCKET_PING_INTERVAL_MS } from '../../shared/utils/socketTimings';
 import { PersistentMatchmakingService } from '../services/PersistentMatchmakingService';
-import { toClientState } from '../game/clientState';
+import { isPlayersTurn, toClientState } from '../game/clientState';
 import { sendGameState } from '../game/sendGameState';
 import { playsOnAfterDeparture } from '../../shared/engine/departures';
 
@@ -1574,7 +1574,7 @@ export class WebSocketServer {
             gameId,
             gameState: transportState,
             validMoves:
-              isPlayer && gameState.gameStatus === 'active'
+              isPlayer && isPlayersTurn(gameState, joiningUser)
                 ? session.getValidMoves(gameState.currentPlayer)
                 : [],
             ...(aiFallback && {
