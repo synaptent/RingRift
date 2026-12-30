@@ -432,20 +432,39 @@ export class GamePersistenceService {
     }
   }
 
+  // All writers store a searchable projection and the full replay action.
+  // Copy both before handing anything to Prisma, including the mutable Date.
+  private static moveFields({ move, moveNumber }: SaveMoveData) {
+    if (!Number.isSafeInteger(moveNumber) || moveNumber < 1 || move.moveNumber !== moveNumber) {
+      throw new Error('Non-contiguous move sequence');
+    }
+    const moveData = JSON.parse(JSON.stringify(this.serializeMoveData(move)));
+    const timestamp = new Date(moveData.timestamp);
+    if (!Number.isFinite(timestamp.getTime()) || timestamp.toISOString() !== moveData.timestamp) {
+      throw new Error('Invalid move timestamp');
+    }
+    return {
+      moveNumber,
+      timestamp,
+      moveType: this.mapMoveType(move.type),
+      position: JSON.parse(JSON.stringify({ from: move.from, to: move.to })),
+      moveData,
+    };
+  }
+
+  private static singleMove(row: SaveMoveData): Prisma.MoveCreateInput {
+    return {
+      game: { connect: { id: row.gameId } },
+      player: { connect: { id: row.playerId } },
+      ...this.moveFields(row),
+    };
+  }
+
   private static moveRows(gameId: string, moves: SaveMoveData[], start: number) {
-    return moves.map(({ playerId, move, moveNumber }, i) => {
-      if (moveNumber !== start + i + 1 || move.moveNumber !== moveNumber) {
-        throw new Error('Non-contiguous move sequence');
-      }
-      return {
-        gameId,
-        playerId,
-        moveNumber,
-        timestamp: move.timestamp,
-        moveType: this.mapMoveType(move.type),
-        position: JSON.parse(JSON.stringify({ from: move.from, to: move.to })),
-        moveData: JSON.parse(JSON.stringify(this.serializeMoveData(move))),
-      };
+    return moves.map((row, i) => {
+      if (row.gameId !== gameId) throw new Error('Move belongs to another game');
+      if (row.moveNumber !== start + i + 1) throw new Error('Non-contiguous move sequence');
+      return { gameId, playerId: row.playerId, ...this.moveFields(row) };
     });
   }
 
@@ -457,7 +476,7 @@ export class GamePersistenceService {
   ): Promise<void> {
     const moves = history.map((move) => ({ gameId, playerId, moveNumber: move.moveNumber, move }));
     const { count } = await tx.move.createMany({ data: this.moveRows(gameId, moves, 0) });
-    if (count !== history.length) throw new Error('Incomplete replay import');
+    if (count !== moves.length) throw new Error('Incomplete replay import');
   }
 
   /** Commit the entire engine transition, including decisions and forced actions.
@@ -479,7 +498,18 @@ export class GamePersistenceService {
     const start = state.moveHistory.length - moves.length;
     if (start < 0) throw new Error('Non-contiguous move sequence');
     const rows = this.moveRows(gameId, moves, start);
-    const snapshot = JSON.parse(this.serializeGameState(state));
+    // Capture the submitted turn once. The lock and any rollback retries may
+    // outlive the caller's copies of the engine state and controller data.
+    const serialized = this.serializeGameState(state);
+    const snapshot = JSON.parse(serialized);
+    if (!rows.every((row, i) => isDeepStrictEqual(row.moveData, snapshot.moveHistory[start + i]))) {
+      throw new Error('Move batch disagrees with game history');
+    }
+    const stateHash = hashGameStateSHA256(state);
+    const inputs = { internalState, localOpponents, result, restartClock, legacySeatMoves };
+    const turn: typeof inputs = JSON.parse(JSON.stringify(inputs));
+    const completed = result && completedRecord(state, result);
+    const finalState = result && this.deserializeGameState(serialized);
     const winnerId =
       state.players.find((p) => p.type === 'human' && p.playerNumber === result?.winner)?.id ??
       null;
@@ -498,15 +528,15 @@ export class GamePersistenceService {
         typeof existing.gameState === 'string'
           ? JSON.parse(existing.gameState)
           : (existing.gameState ?? {});
-      const participants = result
-        ? ratedParticipants(existing, winnerId, metadata, result, state)
+      const participants = turn.result
+        ? ratedParticipants(existing, winnerId, metadata, turn.result, finalState)
         : undefined;
       const last = await tx.move.findFirst({
         where: { gameId },
         orderBy: { moveNumber: 'desc' },
       });
       const cursor = last?.moveNumber ?? 0;
-      if (cursor === state.moveHistory.length) {
+      if (cursor === snapshot.moveHistory.length) {
         const saved = await tx.move.findMany({
           where: { gameId, moveNumber: { gt: start } },
           orderBy: { moveNumber: 'asc' },
@@ -516,26 +546,29 @@ export class GamePersistenceService {
           rows.every(
             (row, i) =>
               saved[i].playerId === row.playerId &&
+              saved[i].moveNumber === row.moveNumber &&
+              saved[i].moveType === row.moveType &&
+              saved[i].timestamp.getTime() === row.timestamp.getTime() &&
+              isDeepStrictEqual(saved[i].position, row.position) &&
               isDeepStrictEqual(saved[i].moveData, row.moveData)
           ) &&
-          matchesCheckpoint(metadata, state) &&
+          (metadata.moveHistory === undefined ||
+            isDeepStrictEqual(metadata.moveHistory, snapshot.moveHistory)) &&
+          matchesCheckpoint(metadata, finalState ?? this.deserializeGameState(serialized)) &&
           metadata._checkpoint === cursor &&
-          existing.status === (result ? 'completed' : 'active') &&
-          (!result || existing.winnerId === winnerId) &&
-          isDeepStrictEqual(
-            metadata.result,
-            result ? JSON.parse(JSON.stringify(result)) : undefined
-          )
+          existing.status === (turn.result ? 'completed' : 'active') &&
+          (!turn.result || existing.winnerId === winnerId) &&
+          isDeepStrictEqual(metadata.result, turn.result)
         )
           return existing.ratingJob ? participants : undefined;
         throw new Error('Conflicting turn retry');
       }
       if (cursor !== start || existing.status !== 'active') throw new Error('Stale turn');
-      assertCurrentPrefix(metadata, state.moveHistory.slice(0, start));
-      assertRestartClock(metadata._restartClock, restartClock);
+      assertCurrentPrefix(metadata, snapshot.moveHistory.slice(0, start));
+      assertRestartClock(metadata._restartClock, turn.restartClock);
       if (
         metadata._pendingAI ||
-        metadata._localOpponents?.some((id: string) => !localOpponents.includes(id))
+        metadata._localOpponents?.some((id: string) => !turn.localOpponents.includes(id))
       ) {
         throw new Error('Opponent choice changed before turn commit');
       }
@@ -549,24 +582,24 @@ export class GamePersistenceService {
             aiOpponents: metadata.aiOpponents,
             calibration: metadata.calibration,
             rulesOptions: metadata.rulesOptions ?? snapshot.rulesOptions,
-            _internalState: internalState,
+            _internalState: turn.internalState,
             _stateHashVersion: 2,
-            _stateHash: hashGameStateSHA256(state),
-            _checkpoint: state.moveHistory.length,
+            _stateHash: stateHash,
+            _checkpoint: snapshot.moveHistory.length,
             // Only the first checkpoint may identify preexisting rows without a seat.
             _legacySeatMoves:
               metadata._checkpoint !== undefined
                 ? metadata._legacySeatMoves
-                : legacySeatMoves?.length
-                  ? legacySeatMoves
+                : turn.legacySeatMoves?.length
+                  ? turn.legacySeatMoves
                   : undefined,
-            _localOpponents: localOpponents,
+            _localOpponents: turn.localOpponents,
             _opponentChanges: metadata._opponentChanges,
-            result,
+            result: turn.result,
           }),
-          ...(result && {
+          ...(completed && {
             status: 'completed',
-            ...completedRecord(state, result),
+            ...completed,
             winnerId,
             ...(participants && { ratingJob: { create: {} } }),
           }),
@@ -591,28 +624,7 @@ export class GamePersistenceService {
     }
 
     try {
-      // Convert Move to position and moveData as JSON-serializable objects
-      const position = JSON.parse(
-        JSON.stringify({
-          from: data.move.from,
-          to: data.move.to,
-        })
-      );
-
-      // Rich move data for replay and analysis
-      const moveData = JSON.parse(JSON.stringify(this.serializeMoveData(data.move)));
-
-      const createData: Prisma.MoveCreateInput = {
-        game: { connect: { id: data.gameId } },
-        player: { connect: { id: data.playerId } },
-        moveNumber: data.moveNumber,
-        position: position,
-        moveType: this.mapMoveType(data.move.type),
-        moveData: moveData,
-        timestamp: data.move.timestamp,
-      };
-
-      await prisma.move.create({ data: createData });
+      await prisma.move.create({ data: this.singleMove(data) });
 
       logger.debug('Move saved to database', {
         gameId: data.gameId,
@@ -640,27 +652,7 @@ export class GamePersistenceService {
     }
 
     try {
-      // Convert Move to position and moveData as JSON-serializable objects
-      const position = JSON.parse(
-        JSON.stringify({
-          from: data.move.from,
-          to: data.move.to,
-        })
-      );
-
-      const moveData = JSON.parse(JSON.stringify(this.serializeMoveData(data.move)));
-
-      const createData: Prisma.MoveCreateInput = {
-        game: { connect: { id: data.gameId } },
-        player: { connect: { id: data.playerId } },
-        moveNumber: data.moveNumber,
-        position: position,
-        moveType: this.mapMoveType(data.move.type),
-        moveData: moveData,
-        timestamp: data.move.timestamp,
-      };
-
-      await prisma.move.create({ data: createData });
+      await prisma.move.create({ data: this.singleMove(data) });
 
       return true;
     } catch (error) {
