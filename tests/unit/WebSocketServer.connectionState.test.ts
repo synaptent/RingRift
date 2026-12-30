@@ -1093,6 +1093,214 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       expect(mockGetOrCreateSession).not.toHaveBeenCalled();
     });
 
+    it.each(['deciding', 'waiting'])(
+      'credits a %s player who returns before the adapter finishes leaving',
+      async (mode) => {
+        socket.userId = userId;
+        socket.gameId = gameId;
+        socket.rooms.add(gameId);
+        server.gameRooms.set(gameId, new Set([socket.id]));
+        socket.leave.mockImplementation(async () => {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          socket.rooms.delete(gameId);
+        });
+        server.sessionManager.withGameLock = jest.fn();
+        if (mode === 'waiting') handler.pendingForPlayer.mockReturnValue(undefined);
+        const leaving = wsServer['leaveGame'](socket, gameId);
+        await Promise.all([leaving, join()]);
+        const absence = server.pendingReconnections.get(gameId + ':' + userId);
+        if (mode === 'waiting') {
+          expect(absence?.returning?.has(socket)).toBe(true);
+          return;
+        }
+        expect(handler.resumeChoice).toHaveBeenCalledTimes(1);
+        expect(server.sessionManager.withGameLock).not.toHaveBeenCalled();
+        expect(absence).toBeUndefined();
+        expect(socket.gameId).toBe(gameId);
+      }
+    );
+
+    it.each([
+      'before',
+      'during',
+      'departing',
+      'unseated',
+      'different seat',
+      'swapped',
+      'wrong after swap',
+      'changed',
+      'canceled',
+      'leave failed',
+    ])('checks a deciding player switching from an earlier room (%s)', async (mode) => {
+      const other = 'prior-room';
+      socket.userId = userId;
+      mockGetSession.mockImplementation((id: string) => (id === gameId ? mockSession : undefined));
+      const lock = jest
+        .spyOn(server.sessionManager, 'withGameLock')
+        .mockImplementation(async (id, run) => {
+          if (id === other) await run();
+          // The current move holds the target lock waiting for this very answer.
+        });
+      const registerOther = () => {
+        socket.gameId = other;
+        socket.rooms.add(other);
+        server.gameRooms.set(other, new Set([socket.id]));
+      };
+      if (mode !== 'during') registerOther();
+      socket.join.mockImplementation(async (id: string) => {
+        socket.rooms.add(id);
+        if (mode === 'during') registerOther();
+      });
+      socket.leave.mockImplementation(async (id: string) => {
+        if (id === other && mode === 'leave failed') throw new Error('adapter refused');
+        if (id === other && mode === 'changed') handler.pendingForPlayer.mockReturnValue(undefined);
+        socket.rooms.delete(id);
+      });
+      if (mode === 'unseated') {
+        mockGameFindUnique.mockResolvedValue({ status: 'active', player1Id: 'replacement' });
+      }
+      if (mode === 'swapped' || mode === 'wrong after swap') {
+        // The live first colour belongs to the second account after RR-CANON-R180.
+        state.players.pop();
+        Object.assign(state, { moveHistory: [{ type: 'swap_sides', player: 2 }] });
+        const correct = mode === 'swapped';
+        mockGameFindUnique.mockResolvedValue({
+          status: 'active',
+          player1Id: correct ? 'second' : userId,
+          player2Id: correct ? userId : 'second',
+        });
+      }
+      if (mode === 'different seat') {
+        mockGameFindUnique.mockResolvedValue({ status: 'active', player2Id: userId });
+      }
+      if (mode === 'canceled') {
+        mockGameFindUnique.mockImplementationOnce(async () => {
+          await wsServer['handleLeaveGame'](socket, gameId);
+          return { status: 'active', player1Id: userId };
+        });
+      }
+      const departure = mode === 'departing' ? wsServer['leaveGame'](socket, other) : undefined;
+      if (mode === 'leave failed') await expect(join()).rejects.toThrow('adapter refused');
+      else await join();
+
+      await departure;
+      if (mode === 'before' || mode === 'during' || mode === 'departing' || mode === 'swapped') {
+        expect(handler.resumeChoice).toHaveBeenCalledWith(1, pending.choice.id, socket.id);
+        expect(lock).not.toHaveBeenCalled();
+        expect(socket.gameId).toBe(gameId);
+        expect(socket.rooms).toEqual(new Set([gameId]));
+        expect(server.gameRooms.get(gameId)).toEqual(new Set([socket.id]));
+        expect(server.gameRooms.has(other)).toBe(false);
+        return;
+      }
+      expect(handler.resumeChoice).not.toHaveBeenCalled();
+      expect(boards()).toHaveLength(0);
+      if (mode === 'unseated' || mode === 'different seat' || mode === 'canceled') {
+        expect(socket.join).not.toHaveBeenCalled();
+      }
+      expect(socket.rooms).toEqual(new Set(mode === 'changed' ? [] : [other]));
+      expect(server.gameRooms.has(gameId)).toBe(false);
+    });
+
+    it.each(['departure', 'subscription', 'cleanup'])(
+      'keeps the deciding retry subscribed after cancellation during %s',
+      async (phase) => {
+        socket.userId = userId;
+        const other = 'earlier-room';
+        mockGetSession.mockImplementation((id: string) =>
+          id === gameId ? mockSession : undefined
+        );
+        const lock = jest.spyOn(server.sessionManager, 'withGameLock');
+        let unblock!: () => void;
+        const held = new Promise<void>((resolve) => {
+          unblock = resolve;
+        });
+        socket.join.mockImplementation(async (id: string) => {
+          socket.rooms.add(id);
+          if (phase === 'subscription') await held;
+        });
+        socket.leave.mockImplementation(async (id: string) => {
+          if (id === other || phase === 'cleanup') await held;
+          socket.rooms.delete(id);
+        });
+        let leaving;
+        if (phase === 'departure') {
+          socket.gameId = other;
+          socket.rooms.add(other);
+          server.gameRooms.set(other, new Set([socket.id]));
+          leaving = wsServer['leaveGame'](socket, other);
+        }
+        const first = join();
+        if (phase === 'departure') await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(socket.rooms.has(gameId)).toBe(true);
+        await wsServer['handleLeaveGame'](socket, gameId);
+        const retry = join();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        unblock();
+        await Promise.all([leaving, first, retry]);
+        expect(handler.resumeChoice).toHaveBeenCalledTimes(1);
+        expect(lock).not.toHaveBeenCalled();
+        expect(socket.gameId).toBe(gameId);
+        expect(server.gameRooms.get(gameId)).toEqual(new Set([socket.id]));
+        expect(socket.rooms).toEqual(new Set([gameId]));
+      }
+    );
+
+    it.each(['active', 'unseated', 'departing'])(
+      'rechecks a returning %s observer when an earlier room registers during preview',
+      async (mode) => {
+        const other = 'earlier-room';
+        let departure: Promise<void> | undefined;
+        mockGetSession.mockImplementation((id: string) =>
+          id === gameId ? mockSession : undefined
+        );
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        let entered!: () => void;
+        const started = new Promise<void>((resolve) => {
+          entered = resolve;
+        });
+        mockGameFindUnique.mockImplementationOnce(async () => {
+          entered();
+          await held;
+          return { id: other, status: 'active', player3Id: 'third' };
+        });
+        const first = server.handleJoinGame(socket, other);
+        await started;
+        mockGameFindUnique.mockImplementationOnce(async () => {
+          release();
+          await first;
+          expect(socket.gameId).toBe(other);
+          if (mode === 'departing') {
+            socket.leave.mockImplementationOnce(
+              () => new Promise<void>((resolve) => setImmediate(resolve))
+            );
+            departure = wsServer['leaveGame'](socket, other);
+          }
+          return { id: gameId, status: 'active', player3Id: 'third' };
+        });
+        if (mode === 'unseated') {
+          mockGameFindUnique.mockResolvedValueOnce({ status: 'active', allowSpectators: false });
+          await expect(join()).rejects.toThrow('Access denied');
+          expect(socket.gameId).toBe(other);
+          expect(socket.join).not.toHaveBeenCalledWith(gameId);
+          expect(server.pendingReconnections.get(key)).toBe(grace);
+          return;
+        }
+        await join();
+        await departure;
+        expect(socket.gameId).toBe(gameId);
+        expect(socket.leave).toHaveBeenCalledWith(other);
+        expect(server.gameRooms.has(other)).toBe(false);
+        expect(server.gameRooms.get(gameId)?.has(socket.id)).toBe(true);
+        expect(server.pendingReconnections.has(key)).toBe(false);
+        expect(handler.resumeChoice).not.toHaveBeenCalled();
+        expect(mockGameFindUnique).toHaveBeenCalledTimes(3);
+      }
+    );
+
     function observeOutgoing() {
       type Listener = (event: string, message: unknown) => void;
       const listeners = new Set<Listener>();
