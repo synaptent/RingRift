@@ -497,7 +497,8 @@ async function openRecording() {
 }
 
 describe.each(['history', 'recording', 'recording over history'])('timeout during %s', (mode) => {
-  it.each(['See the board', 'Escape'])('respects the chosen view after %s', async (action) => {
+  const actions = ['See the board', 'Keep reviewing', 'Escape'];
+  it.each(actions)('respects the chosen view after %s', async (action) => {
     jest.useFakeTimers();
     try {
       const { pending, slider, select, deliver, board } = await recordingReady();
@@ -514,6 +515,8 @@ describe.each(['history', 'recording', 'recording over history'])('timeout durin
       const result = await screen.findByTestId('victory-modal', {}, { timeout: 5000 });
       expect(pending.original.getVictoryResult()).toMatchObject({ winner: 2, reason: 'timeout' });
       if (action === 'Escape') fireEvent.keyDown(document, { key: 'Escape' });
+      else if (action === 'Keep reviewing')
+        fireEvent.click(within(result).getByRole('button', { name: action }));
       else {
         const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
         within(result).getByRole('button', { name: 'See the board' }).focus();
@@ -522,7 +525,7 @@ describe.each(['history', 'recording', 'recording over history'])('timeout durin
       expect(result).not.toBeInTheDocument();
       expect(pending.engine()).toBe(pending.original);
       expect(pending.original.getGameState().moveHistory).toHaveLength(1);
-      if (action === 'Escape') {
+      if (action !== 'See the board') {
         if (mode === 'history') expect(await showHistory()).toHaveValue('0');
         else expect(board()).toHaveAccessibleName(/^Hex 8/);
         return;

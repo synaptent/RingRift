@@ -15,6 +15,7 @@ import {
   newTeachingFlowId,
   TEACHING_TOPICS_COPY,
 } from '../utils/rulesUxTelemetry';
+import { isPlainKey, isSidebarPlaybackBlocked } from '../utils/playbackShortcuts';
 import { Dialog } from './ui/Dialog';
 
 export type TeachingTopic =
@@ -464,9 +465,18 @@ export function TeachingOverlay({
     if (!isOpen || position === 'center') return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
+      // A choice can require an answer even when it leaves Escape unhandled.
+      if (
+        e.key !== 'Escape' ||
+        !isPlainKey(e) ||
+        e.repeat ||
+        e.keyCode === 229 ||
+        isSidebarPlaybackBlocked()
+      ) {
+        return;
       }
+      e.preventDefault();
+      onClose();
     };
 
     window.addEventListener('keydown', handleKeyDown);
@@ -527,8 +537,12 @@ export function TeachingOverlay({
   }
 
   return (
-    <div className="fixed inset-x-4 bottom-4 z-[60] flex justify-end">
-      <div className={cardClasses} role="dialog" aria-labelledby="teaching-title">
+    <div className="pointer-events-none fixed inset-x-4 bottom-4 z-30 flex justify-end">
+      <div
+        className={`pointer-events-auto ${cardClasses}`}
+        role="dialog"
+        aria-labelledby="teaching-title"
+      >
         {cardBody}
       </div>
     </div>

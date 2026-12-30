@@ -1,6 +1,7 @@
-import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
+import { BoardControlsOverlay } from '../../../src/client/components/BoardControlsOverlay';
+import { ChoiceDialog } from '../../../src/client/components/ChoiceDialog';
 import { TeachingOverlay } from '../../../src/client/components/TeachingOverlay';
 import { logRulesUxEvent } from '../../../src/client/utils/rulesUxTelemetry';
 
@@ -43,10 +44,10 @@ describe('TeachingOverlay basic rendering', () => {
     const weirdStateOverlayContext = {
       reasonCode: 'ANM_TERRITORY_NO_ACTIONS',
       rulesContext: 'territory_mini_region',
-      boardType: 'square8' as const,
-      numPlayers: 2 as const,
+      boardType: 'square8',
+      numPlayers: 2,
       overlaySessionId: 'overlay-session-1',
-    };
+    } as const;
 
     const { rerender } = render(
       <TeachingOverlay
@@ -107,5 +108,137 @@ describe('TeachingOverlay basic rendering', () => {
         })
       );
     });
+  });
+});
+
+describe('teaching card alongside play', () => {
+  const lesson = (close: () => void) => (
+    <TeachingOverlay topic="line_bonus" isOpen onClose={close} position="bottom-right" />
+  );
+
+  it('leaves focus and Escape with Controls until the player closes it', () => {
+    const close = jest.fn();
+    const dismiss = jest.fn();
+    const view = (controls: boolean) => (
+      <>
+        <button>Board</button>
+        {controls && <BoardControlsOverlay mode="sandbox" onClose={dismiss} />}
+        {lesson(close)}
+      </>
+    );
+    const { rerender } = render(view(false));
+    const board = screen.getByText('Board');
+    board.focus();
+    rerender(view(true));
+    const back = screen.getByTestId('board-controls-close-button');
+    expect(back).toHaveFocus();
+    fireEvent.keyDown(back, { key: 'Escape' });
+    expect(dismiss).toHaveBeenCalledTimes(1);
+    expect(close).not.toHaveBeenCalled();
+    rerender(view(false));
+    expect(board).toHaveFocus();
+    fireEvent.keyDown(board, { key: 'Escape', repeat: true });
+    expect(close).not.toHaveBeenCalled();
+    fireEvent.keyDown(board, { key: 'Escape' });
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  function requiredChoice(close: () => void, choose: () => void) {
+    render(
+      <>
+        <ChoiceDialog
+          choice={{
+            id: 'reward',
+            gameId: 'example',
+            playerNumber: 1,
+            type: 'line_reward_option',
+            prompt: 'Choose a line reward',
+            timeoutMs: 30000,
+            options: [
+              'option_1_collapse_all_and_eliminate',
+              'option_2_min_collapse_no_elimination',
+            ],
+          }}
+          onSelectOption={choose}
+        />
+        {lesson(close)}
+      </>
+    );
+    return screen.getAllByRole('option')[0];
+  }
+
+  it('leaves a required line choice in front of the lesson', () => {
+    // Jest does not load Tailwind. Include both the dialog and teaching layer utilities.
+    const styles = document.createElement('style');
+    styles.textContent =
+      '.z-30 { z-index: 30 } .z-40 { z-index: 40 } [class~="z-[60]"] { z-index: 60 }';
+    document.head.appendChild(styles);
+    try {
+      const option = requiredChoice(jest.fn(), jest.fn());
+      const choice = option.closest('[role="presentation"]');
+      const card = document.getElementById('teaching-title')?.closest('.fixed');
+      if (!choice || !card) throw new Error('Missing choice or teaching overlay');
+      expect(parseInt(getComputedStyle(card).zIndex, 10)).toBeLessThan(
+        parseInt(getComputedStyle(choice).zIndex, 10)
+      );
+    } finally {
+      styles.remove();
+    }
+  });
+
+  it('does not dismiss the lesson underneath a mandatory choice', () => {
+    const close = jest.fn();
+    const choose = jest.fn();
+    const option = requiredChoice(close, choose);
+    fireEvent.keyDown(option, { key: 'Escape' });
+    expect(close).not.toHaveBeenCalled();
+    expect(choose).not.toHaveBeenCalled();
+    expect(option).toHaveFocus();
+    fireEvent.click(option);
+    expect(choose).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([{ repeat: true }, { isComposing: true }, { keyCode: 229 }, { altKey: true }])(
+    'ignores a non-plain Escape (%j)',
+    (properties) => {
+      const close = jest.fn();
+      render(lesson(close));
+      fireEvent.keyDown(window, { key: 'Escape', ...properties });
+      expect(close).not.toHaveBeenCalled();
+    }
+  );
+
+  it('leaves the board clickable outside the teaching card', () => {
+    const close = jest.fn();
+    render(lesson(close));
+    const card = screen.getByRole('dialog');
+    expect(card.parentElement).toHaveClass('pointer-events-none');
+    expect(card).toHaveClass('pointer-events-auto');
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('respects an Escape already used on the board', () => {
+    const close = jest.fn();
+    render(
+      <>
+        <button onKeyDown={(e) => e.preventDefault()}>Board</button>
+        {lesson(close)}
+      </>
+    );
+    fireEvent.keyDown(screen.getByText('Board'), { key: 'Escape' });
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it('leaves Escape to an open native dialog', () => {
+    const close = jest.fn();
+    render(
+      <>
+        <dialog open />
+        {lesson(close)}
+      </>
+    );
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(close).not.toHaveBeenCalled();
   });
 });

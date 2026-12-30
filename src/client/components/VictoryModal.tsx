@@ -1152,6 +1152,11 @@ export function VictoryModal({
               >
                 See the board
               </Button>
+              {onShowBoard && (
+                <Button type="button" variant="secondary" onClick={onClose}>
+                  Keep reviewing
+                </Button>
+              )}
               <Button type="button" variant="secondary" onClick={onReturnToLobby}>
                 {isSandbox ? 'Change the game' : 'Back to lobby'}
               </Button>
