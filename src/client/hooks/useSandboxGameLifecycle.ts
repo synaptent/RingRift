@@ -23,11 +23,12 @@
 import type { SandboxTimeControl } from './useSandboxClock';
 import type { useGameLaunch } from './useGameLaunch';
 import { checkOpponents } from '../utils/aiOpponent';
+import { isAxiosError } from 'axios';
 import { useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
 import type { BoardType, CreateGameRequest, Position } from '../../shared/types/game';
-import type { LocalConfig, LocalPlayerType } from '../contexts/SandboxContext';
+import type { LocalConfig, LocalPlayerType, SandboxLaunchIssue } from '../contexts/SandboxContext';
 import type {
   ClientSandboxEngine,
   SandboxInteractionHandler,
@@ -41,8 +42,35 @@ import {
   type RulesChoice,
 } from '../../shared/engine/standardRules';
 
+function localPracticeMessage(error: unknown): string {
+  // Validation and game creation limits are checked before a room is created.
+  // A gateway page or an unexpected server failure cannot tell us that.
+  if (isAxiosError<{ success?: unknown; error?: { message?: unknown } }>(error)) {
+    const reply = error.response;
+    const reason = reply?.data?.error?.message;
+    if (reply && reply.data?.success !== true && typeof reason === 'string' && reason.trim()) {
+      if (reply.status === 400 || reply.status === 422) {
+        return 'Started local practice. The server declined these game settings.';
+      }
+      if (reply.status === 429) {
+        return 'Started local practice. Too many online game requests. Try again later.';
+      }
+    }
+  }
+  return 'Started local practice. Check your games in the lobby. An online game may also have started with its clock running.';
+}
+
 export const UNCONFIRMED_ONLINE_GAME =
   'Local practice started. An online game may also have started with its clock running.';
+
+// Filter before rendering either surface, including the first frame after a switch.
+export function launchNotices(issue: SandboxLaunchIssue, viewerId?: string) {
+  const onlineWarning =
+    viewerId && typeof issue === 'object' && issue?.unconfirmedFor === viewerId
+      ? UNCONFIRMED_ONLINE_GAME
+      : null;
+  return { onlineWarning, backendSandboxError: typeof issue === 'string' ? issue : onlineWarning };
+}
 
 /**
  * Dependencies required by the useSandboxGameLifecycle hook.
@@ -81,7 +109,7 @@ export interface GameLifecycleDeps {
   /** Mark onboarding welcome as seen */
   markWelcomeSeen: () => void;
   /** Set backend sandbox error message */
-  setBackendSandboxError: (error: string | null) => void;
+  setBackendSandboxError: (error: SandboxLaunchIssue) => void;
   /** Set selected cell position */
   setSelected: (pos: Position | undefined) => void;
   /** Set valid target cells */
@@ -335,11 +363,10 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
           // Starting locally closes the setup screen that normally shows the error.
           if (err instanceof UnconfirmedGameCreation) {
             // Keep recovery on the new board until the player dismisses it.
-            setBackendSandboxError(UNCONFIRMED_ONLINE_GAME);
+            setBackendSandboxError({ unconfirmedFor: user.id });
             return;
           }
-          const message =
-            'Started local practice. Check your games in the lobby. An online game may also have started with its clock running.';
+          const message = localPracticeMessage(err);
           setBackendSandboxError(message);
           toast.error(message, { id: 'sandbox-local-fallback', duration: 8000 });
         }

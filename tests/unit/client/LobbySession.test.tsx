@@ -260,3 +260,54 @@ it.each(['other', 'first'])(
     }
   }
 );
+
+// Keep the real Axios response transforms, but hold the reply until after
+// the lobby's first seat check. Nothing is sent outside the test.
+it.each([
+  ['Join Game', 'proxy', '<html>upstream unavailable</html>', true],
+  ['Join Game', 'wrong room', '{"success":true,"data":{"game":{"id":"other"}}}', true],
+  ['Join Game', 'wrong seat', '{"id":"open","player1Id":"host","player2Id":"other"}', true],
+  ['Join Game', 'refusal', '{"success":false,"error":{"message":"full"}}', false],
+  ['Cancel', 'proxy', '<html>upstream unavailable</html>', true],
+  ['Cancel', 'truncated', '{"success":', true],
+  ['Cancel', 'refusal', '{"success":false,"error":{"message":"closed"}}', false],
+  ['Join Game', 'legacy refusal', '{"error":{"message":"closed"}}', false],
+  ['Cancel', 'legacy refusal', '{"error":{"message":"closed"}}', false],
+  ['Join Game', 'account change', '<html>upstream unavailable</html>', false],
+  ['Cancel', 'account change', '<html>upstream unavailable</html>', false],
+] as const)(
+  'checks the seat after a late HTTP 200 for %s (%s)',
+  async (label, mode, body, recheck) => {
+    jest.useFakeTimers();
+    if (original === undefined) delete api.defaults.adapter;
+    else api.defaults.adapter = original;
+    const room = label === 'Cancel' ? 'mine' : 'open';
+    let finish!: () => void;
+    const send = jest.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(function (
+      this: XMLHttpRequest
+    ) {
+      finish = () => {
+        Object.defineProperties(this, { status: { value: 200 }, responseText: { value: body } });
+        this.dispatchEvent(new ProgressEvent('loadend'));
+      };
+    });
+    try {
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: label }));
+      });
+      expect(send).toHaveBeenCalledTimes(1);
+      await act(() => jest.advanceTimersByTimeAsync(30_000));
+      expect(mockRefresh.mock.calls).toEqual([[room]]);
+      if (mode === 'account change') switchAccount();
+      await act(async () => finish());
+      expect(mockRefresh.mock.calls).toEqual(recheck ? [[room], [room]] : [[room]]);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('alert')).toHaveTextContent(/could not confirm/i);
+      expect(mockRemove).not.toHaveBeenCalled();
+      expect(screen.queryByText('Game screen')).toBeNull();
+    } finally {
+      send.mockRestore();
+      jest.useRealTimers();
+    }
+  }
+);

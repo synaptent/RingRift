@@ -78,13 +78,17 @@ export interface LocalConfig {
   rules?: RulesChoice | undefined;
 }
 
+// A private clock may be running for the viewer who requested the game.
+// The local board can outlive that viewer's sign-in.
+export type SandboxLaunchIssue = string | { unconfirmedFor: string } | null;
+
 interface SandboxContextValue {
   config: LocalConfig;
   setConfig: React.Dispatch<React.SetStateAction<LocalConfig>>;
   isConfigured: boolean;
   setIsConfigured: (value: boolean) => void;
-  backendSandboxError: string | null;
-  setBackendSandboxError: (value: string | null) => void;
+  backendSandboxError: SandboxLaunchIssue;
+  setBackendSandboxError: (value: SandboxLaunchIssue) => void;
   sandboxEngine: ClientSandboxEngine | null;
   sandboxChoiceResolverRef: React.MutableRefObject<
     ((response: PlayerChoiceResponseFor<PlayerChoice>) => void) | null
@@ -154,7 +158,7 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
     ],
   });
   const [isConfigured, setIsConfigured] = useState(false);
-  const [backendSandboxError, setBackendSandboxError] = useState<string | null>(null);
+  const [backendSandboxError, setBackendSandboxError] = useState<SandboxLaunchIssue>(null);
   const [sandboxEngine, setSandboxEngine] = useState<ClientSandboxEngine | null>(null);
   // The engine and its original interaction handler survive route changes.
   // Keep the resolver with the pending choice so the returning page can answer it.

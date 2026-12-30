@@ -2,10 +2,10 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import type { Game, Player } from '../../../shared/types/game';
 import { InviteCodeSchema } from '../../../shared/validation/schemas';
-import { gameApi } from '../../services/api';
-import { roomSeats } from '../../utils/roomSeats';
+import { gameApi, UnconfirmedSeatChange } from '../../services/api';
+import { hasMatchingJoinSeat, roomSeats } from '../../utils/roomSeats';
 import { storedAccount, subscribeToStoredAccount } from '../../utils/tokenAccount';
-import { extractErrorMessage } from '../../utils/errorReporting';
+import { extractErrorMessage, isUnconfirmed } from '../../utils/errorReporting';
 import { Button } from '../ui/Button';
 import { checkInviteOwner, CopyInviteLinkButton } from '../CopyInviteLinkButton';
 
@@ -69,6 +69,7 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
   const recheckingRoom = !!userId && (!connected || needsRoomCheck);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
+  const unconfirmedLeave = useRef(false);
   const [leaving, setLeaving] = useState(false);
   const [error, setError] = useState('');
   const humans = players.filter((p) => p.type === 'human');
@@ -157,7 +158,9 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
           typeof game.allowSpectators !== 'boolean' ||
           (game.inviteCode != null && !InviteCodeSchema.safeParse(game.inviteCode).success) ||
           !roster ||
-          (roster.hostId !== hostId && !unseated)
+          (roster.hostId !== hostId && !unseated) ||
+          // A partial roster can still describe this room after we left it.
+          (unconfirmedLeave.current && !unseated && !hasMatchingJoinSeat(game, userId))
         ) {
           setDetails(undefined);
           setFailed(true);
@@ -166,6 +169,10 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
         if (unseated) setSeatMissing(true);
         else if (userId && roster.humanIds.includes(userId)) setSeatMissing(false);
         if (connected) {
+          if (unconfirmedLeave.current) {
+            unconfirmedLeave.current = false;
+            setError('');
+          }
           setNeedsRoomCheck(false);
           setAccess(undefined);
           setDetails(unseated ? undefined : game);
@@ -234,9 +241,18 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
         setNotice(change);
         return;
       }
-      setError(
-        extractErrorMessage(reason, 'Could not leave. Check the game status and try again.')
-      );
+      if (reason instanceof UnconfirmedSeatChange || isUnconfirmed(reason)) {
+        // The write may have succeeded. Keep the old invite and leave action
+        // hidden while the normal room refresh checks the current seat.
+        unconfirmedLeave.current = true;
+        setNeedsRoomCheck(true);
+        setDetails(undefined);
+        setError('Could not confirm you left. Check your games in the lobby.');
+      } else {
+        setError(
+          extractErrorMessage(reason, 'Could not leave. Check the game status and try again.')
+        );
+      }
       setLeaving(false);
     } finally {
       window.clearTimeout(leaveNotice.current);

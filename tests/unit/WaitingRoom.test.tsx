@@ -991,3 +991,75 @@ describe('public waiting room membership', () => {
     expect(leaveButton()).toBeEnabled();
   });
 });
+
+describe('lost departure reply', () => {
+  // The detail endpoint sends explicit nulls for empty seats.
+  const vacant = { ...details, player2Id: null, player3Id: null } as unknown as Game;
+
+  it.each(['offline', 'incomplete', 'cleared id'])(
+    'waits for a confirmed guest seat when the first check is %s',
+    async (failure) => {
+      const seated = { ...details, player2Id: 'B' };
+      get.mockResolvedValueOnce(seated);
+      if (failure === 'offline') get.mockRejectedValueOnce(new Error('offline'));
+      else if (failure === 'incomplete') get.mockResolvedValueOnce(details);
+      else get.mockResolvedValueOnce({ ...vacant, player2: { id: 'B', username: 'Guest B' } });
+      leave.mockRejectedValueOnce({ code: 'ERR_NETWORK' });
+      render(view([host, guest], 'B'));
+      await screen.findByText(/2 of 3 seats filled/);
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Leave game' }));
+      });
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(screen.queryByRole('button', { name: 'Leave game' })).toBeNull();
+      get.mockResolvedValueOnce(seated);
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(await screen.findByRole('button', { name: 'Leave game' })).toBeEnabled();
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(leave.mock.calls).toEqual([['room', 'waiting', 'B']]);
+      expect(get).toHaveBeenCalledTimes(3);
+    }
+  );
+
+  it('uses the reconnected roster instead of a delayed pre-disconnect seat', async () => {
+    const gone = { ...vacant, allowSpectators: true };
+    const seated = { ...gone, player2Id: 'B' };
+    let finish!: (game: Game) => void;
+    get
+      .mockResolvedValueOnce(seated)
+      .mockReturnValueOnce(
+        new Promise<Game>((resolve) => {
+          finish = resolve;
+        })
+      )
+      .mockResolvedValueOnce(gone);
+    leave.mockRejectedValueOnce({ response: { status: 502 } });
+    const room = render(view([host, guest], 'B'));
+    await screen.findByText(/2 of 3 seats filled/);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Leave game' }));
+    });
+    expect(screen.queryByRole('button', { name: 'Leave game' })).toBeNull();
+    room.rerender(view([host, guest], 'B', false));
+    room.rerender(view([host, guest], 'B'));
+    await act(async () => finish(seated));
+    expect(screen.getByText('You no longer have a seat')).toBeVisible();
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(leave).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps host controls hidden across a failed check and a missed start', async () => {
+    get.mockResolvedValueOnce(details).mockRejectedValueOnce(new Error('offline'));
+    leave.mockRejectedValueOnce({ response: { status: 504 } });
+    render(view([host]));
+    await screen.findByText(/join\/invite-a/);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel game' }));
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    expect(screen.queryByText(/join\/invite-a/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Cancel game' })).toBeNull();
+    get.mockResolvedValueOnce({ ...details, status: 'active' });
+    fireEvent.click(retry);
+    expect(await screen.findByText('Game in progress')).toBeVisible();
+    expect(leave.mock.calls).toEqual([['room', 'waiting', 'A']]);
+  });
+});

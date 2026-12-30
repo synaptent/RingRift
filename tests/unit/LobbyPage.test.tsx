@@ -875,8 +875,19 @@ describe('LobbyPage', () => {
     expect(valid.getByRole('button', { name: 'Copy the invite link' })).toBeEnabled();
   });
 
-  it.each(['waiting', 'active', 'rejected', 'departed', 'new failure', 'new timeout'])(
-    'rechecks only a confirmed late seat while its lobby is still open (%s)',
+  it.each([
+    'waiting',
+    'active',
+    'rejected',
+    'departed',
+    'new failure',
+    'new timeout',
+    'lost reply',
+    'signed out',
+    'unmounted',
+    'refused',
+  ])(
+    'rechecks a confirmed or uncertain late seat while its lobby is still open (%s)',
     async (outcome) => {
       jest.useFakeTimers();
       try {
@@ -889,7 +900,14 @@ describe('LobbyPage', () => {
         let confirm!: () => void;
         (gameApi.joinGame as jest.Mock).mockReturnValueOnce(
           new Promise((resolve, reject) => {
-            confirm = () => (outcome === 'rejected' ? reject(new Error('Closed')) : resolve(room));
+            confirm = () => {
+              if (outcome === 'rejected') return reject(new Error('Closed'));
+              if (outcome === 'refused') return reject({ response: { status: 409 } });
+              if (['lost reply', 'signed out', 'unmounted'].includes(outcome)) {
+                return reject({ code: 'ERR_NETWORK' });
+              }
+              resolve(room);
+            };
           })
         );
         const seated = { ...room, player2Id: 'test-user', playerCount: 2 };
@@ -909,7 +927,8 @@ describe('LobbyPage', () => {
         expect(gameApi.getUserGames).toHaveBeenCalledTimes(2);
         expect(join('late')).toBeEnabled();
 
-        if (outcome === 'departed') view.unmount();
+        if (outcome === 'departed' || outcome === 'unmounted') view.unmount();
+        if (outcome === 'signed out') localStorage.removeItem('token');
         if (outcome === 'new failure') {
           (gameApi.joinGame as jest.Mock).mockRejectedValueOnce(new Error('Other room full'));
           await act(async () => {
@@ -944,12 +963,14 @@ describe('LobbyPage', () => {
               ]
             : [['late', 'test-user']]
         );
-        const recovered = outcome !== 'rejected' && outcome !== 'departed';
+        const recovered = !['rejected', 'departed', 'signed out', 'unmounted', 'refused'].includes(
+          outcome
+        );
         expect(gameApi.getUserGames).toHaveBeenCalledTimes(before + Number(recovered));
         if (!recovered) return;
         if (outcome === 'new failure') {
           expect(screen.getByRole('alert')).toHaveTextContent('Other room full');
-        } else if (outcome === 'new timeout') {
+        } else if (outcome === 'new timeout' || outcome === 'lost reply') {
           expect(screen.getByRole('alert')).toHaveTextContent(/confirm your seat/i);
         } else {
           expect(screen.queryByText(/confirm your seat/i)).toBeNull();
@@ -1008,6 +1029,11 @@ describe('LobbyPage', () => {
     ['Join Game', 'timeout'],
     ['Cancel', 'timeout'],
     ['Leave game', 'timeout'],
+    ['Join Game', 'late 502'],
+    ['Cancel', 'late 504'],
+    ['Leave game', 'late network failure'],
+    ['Leave game', 'changed account'],
+    ['Cancel', 'late refusal'],
     ['Join Game', 'rejection'],
     ['Leave game', 'rejection'],
   ])(
@@ -1029,7 +1055,7 @@ describe('LobbyPage', () => {
         const neighbor = createMockGame({ id: 'other' });
         const publicList = { games: joining ? [room, neighbor] : [neighbor] };
         const ownList = { games: joining ? [] : [room] };
-        (gameApi.getAvailableGames as jest.Mock).mockResolvedValueOnce(publicList);
+        (gameApi.getAvailableGames as jest.Mock).mockReset().mockResolvedValueOnce(publicList);
         (gameApi.getGames as jest.Mock).mockResolvedValueOnce(ownList);
         await act(async () => {
           render(
@@ -1041,16 +1067,24 @@ describe('LobbyPage', () => {
         const card = () => within(screen.getByTestId('lobby-game-' + room.id));
         const write = joining ? gameApi.joinGame : gameApi.leaveGame;
         let confirm!: () => void;
-        if (failure === 'timeout') {
+        if (failure !== 'rejection') {
           (write as jest.Mock).mockReturnValueOnce(
-            new Promise((resolve) => {
-              confirm = () => resolve(room);
+            new Promise((resolve, reject) => {
+              confirm = () => {
+                if (failure === 'late 502') return reject({ response: { status: 502 } });
+                if (failure === 'late 504') return reject({ response: { status: 504 } });
+                if (failure === 'late refusal') return reject({ response: { status: 403 } });
+                if (failure === 'late network failure' || failure === 'changed account') {
+                  return reject({ code: 'ECONNABORTED' });
+                }
+                resolve(room);
+              };
             })
           );
         } else {
           (write as jest.Mock).mockRejectedValueOnce(new Error('Connection lost'));
         }
-        // The first read may beat the original write. A late success
+        // The first read may beat the write. A late success or lost reply
         // must also pause this card until the second read confirms it.
         const delayList = (value: unknown) => {
           let finish!: () => void;
@@ -1074,12 +1108,26 @@ describe('LobbyPage', () => {
         await act(async () => {
           fireEvent.click(card().getByRole('button', { name: action }));
         });
-        if (failure === 'timeout') await act(() => jest.advanceTimersByTimeAsync(30_000));
+        if (failure !== 'rejection') await act(() => jest.advanceTimersByTimeAsync(30_000));
         expect(gameApi.getAvailableGames).toHaveBeenCalledTimes(2);
         paused();
         await first();
         expect(card().getByRole('button', { name: action })).toBeEnabled();
         if (failure === 'rejection') return;
+        if (failure === 'changed account' || failure === 'late refusal') {
+          if (failure === 'changed account') {
+            localStorage.setItem(
+              'token',
+              'header.' + btoa(JSON.stringify({ userId: 'other' })) + '.sig'
+            );
+          }
+          await act(async () => confirm());
+          expect(gameApi.getAvailableGames).toHaveBeenCalledTimes(2);
+          expect(gameApi.getGames).toHaveBeenCalledTimes(2);
+          expect(write).toHaveBeenCalledTimes(1);
+          expect(mockNavigate).not.toHaveBeenCalled();
+          return;
+        }
 
         const second = delayList({ games: [neighbor] });
         if (joining) {

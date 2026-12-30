@@ -7,7 +7,7 @@ import React, { useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useLobbyGames } from '../hooks/useLobbyGames';
-import { gameApi, UnconfirmedGameCreation } from '../services/api';
+import { gameApi, UnconfirmedGameCreation, UnconfirmedSeatChange } from '../services/api';
 import { storedAccount } from '../utils/tokenAccount';
 import { roomSeats } from '../utils/roomSeats';
 import { useActionFocus } from '../hooks/useActionFocus';
@@ -17,7 +17,7 @@ import { Button } from '../components/ui/Button';
 import { Dialog } from '../components/ui/Dialog';
 import { InlineAlert } from '../components/ui/InlineAlert';
 import { Select } from '../components/ui/Select';
-import { extractErrorMessage } from '../utils/errorReporting';
+import { extractErrorMessage, isUnconfirmed } from '../utils/errorReporting';
 import { DIFFICULTY_DESCRIPTORS, calibrationLevels } from '../utils/difficultyUx';
 import {
   sendDifficultyCalibrationEvent,
@@ -644,6 +644,13 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
   const refreshSeats = (gameId: string) => {
     if (currentUserId && storedAccount() === currentUserId) void fetchAvailableGames(gameId);
   };
+  // A lost reply can follow a seat change that the first timeout read missed.
+  // Recheck the roster without replaying the write or clearing a newer notice.
+  const recheckLostReply = (gameId: string, error: unknown) => {
+    if (!lobbyActive.current) return;
+    if (!(error instanceof UnconfirmedSeatChange) && !isUnconfirmed(error)) return;
+    refreshSeats(gameId);
+  };
   // A match may commit after cancellation or after the first recovery read.
   const [matchCheck, setMatchCheck] = useState<'offer' | 'requested' | 'signed-out' | null>(null);
   const [showFindMatchForm, setShowFindMatchForm] = useState(false);
@@ -856,9 +863,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
               setJoinError((current) => (current === notice ? null : current));
               refreshSeats(gameId);
             },
-            () => {
-              // A late rejection adds no seat to recover.
-            }
+            (reason: unknown) => recheckLostReply(gameId, reason)
           );
         }
       } finally {
@@ -910,7 +915,10 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
         refreshSeats(gameId);
       }
     } catch (error: unknown) {
-      if (!finish()) return;
+      if (!finish()) {
+        recheckLostReply(gameId, error);
+        return;
+      }
       setJoinError({ message: extractErrorMessage(error, 'Failed to leave game') });
       refreshSeats(gameId);
     }

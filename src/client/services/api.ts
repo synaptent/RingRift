@@ -703,6 +703,17 @@ function requireGameList(body: GameReadEnvelope, games: unknown) {
 
 type GameReply<T> = GameReadEnvelope & { data?: { game?: T } };
 
+// An unreadable acknowledgement can follow a committed seat change.
+// Keep explicit refusals separate so a late refusal needs no second read.
+export class UnconfirmedSeatChange extends Error {}
+
+function seatChangeFailure(body: GameReadEnvelope, message: string): Error {
+  if (body?.success === false || (body?.success === undefined && body?.error != null)) {
+    return new Error(message);
+  }
+  return new UnconfirmedSeatChange(message);
+}
+
 // Launch and invitation callers use the returned id as a route segment.
 // An invalid response to a POST cannot tell us whether it committed.
 function confirmedGame<T extends { id: string }>(
@@ -726,12 +737,13 @@ function confirmedJoin<T extends { id: string }>(
   expectedId?: string
 ): T {
   const message = 'Could not confirm your seat. Check your games in the lobby.';
-  const game = confirmedGame(body, message);
+  const failure = expectedId === undefined ? new Error(message) : seatChangeFailure(body, message);
+  const game = confirmedGame(body, failure);
   if (
     (expectedId !== undefined && game.id !== expectedId) ||
     !hasMatchingJoinSeat(game, viewerId)
   ) {
-    throw new Error(message);
+    throw failure;
   }
   return game;
 }
@@ -961,7 +973,8 @@ export const gameApi = {
     if (body !== null && typeof body === 'object' && !Array.isArray(body)) {
       if ((body.success === true && body.error == null) || Object.keys(body).length === 0) return;
     }
-    throw new Error('Could not confirm you left the game. Check the game before trying again.');
+    const message = 'Could not confirm you left the game. Check the game before trying again.';
+    throw expectedStatus === 'waiting' ? seatChangeFailure(body, message) : new Error(message);
   },
 
   async makeMove(gameId: string, move: Move): Promise<void> {
