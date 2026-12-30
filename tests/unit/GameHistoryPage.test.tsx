@@ -971,6 +971,57 @@ describe('GameHistoryPage', () => {
         expect(csv).not.toMatch(/old|hidden/);
       });
 
+      it.each([1, 2])(
+        'returns to the same View link after retrying %i time(s)',
+        async (failures) => {
+          const user = userEvent.setup();
+          await openGame();
+          for (let i = 0; i < failures; i++)
+            getUserGames.mockRejectedValueOnce(new Error('offline'));
+          getUserGames.mockResolvedValueOnce(
+            reply([makeGame('newer', match), makeGame('target', match), makeGame('other')], 23, 20)
+          );
+          fireEvent.click(screen.getByText('Go back'));
+          for (let i = 0; i < failures; i++) {
+            expect(await screen.findByRole('alert')).toHaveFocus();
+            await user.tab();
+            expect(screen.getByRole('button', { name: 'Try Again' })).toHaveFocus();
+            await user.keyboard('{Enter}');
+          }
+          expect(await screen.findByText('Page 2 of 2')).toBeVisible();
+          expect(document.activeElement).toHaveAttribute('href', '/game/target');
+          expect(getUserGames).toHaveBeenCalledTimes(3 + failures);
+        }
+      );
+
+      it('does not take focus back from outside the page when retry succeeds', async () => {
+        const user = userEvent.setup();
+        await openGame();
+        getUserGames.mockRejectedValueOnce(new Error('offline'));
+        const retry = pending();
+        fireEvent.click(screen.getByText('Go back'));
+        (await screen.findByText('Try Again')).focus();
+        await user.keyboard('{Enter}');
+        const outside = screen.getByRole('button', { name: 'Outside' });
+        outside.focus();
+        await act(async () => retry.resolve(reply([makeGame('target', match)], 21, 20)));
+        expect(screen.getByText('View')).toHaveAttribute('href', '/game/target');
+        expect(outside).toHaveFocus();
+      });
+
+      it('ends the return when the player chooses the first page instead of retrying', async () => {
+        const user = userEvent.setup();
+        await openGame();
+        getUserGames
+          .mockRejectedValueOnce(new Error('offline'))
+          .mockResolvedValueOnce(reply([makeGame('target', match)]));
+        fireEvent.click(screen.getByText('Go back'));
+        (await screen.findByText('Back to first page')).focus();
+        await user.keyboard('{Enter}');
+        expect(screen.getByText('View')).toHaveAttribute('href', '/game/target');
+        expect(screen.getByRole('region', { name: 'Game history results' })).toHaveFocus();
+      });
+
       it('retries the selected page after a failed return without exporting stale rows', async () => {
         await openGame();
         getUserGames

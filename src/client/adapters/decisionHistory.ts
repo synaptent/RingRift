@@ -6,6 +6,7 @@ import {
   BOARD_CONFIGS,
   positionToString,
   stringToPosition,
+  type BoardState,
   type Move,
   type Position,
 } from '../../shared/types/game';
@@ -260,6 +261,58 @@ export function recordedArea(
     : 'chose the ' + size + '-space area containing ' + anchor;
 }
 
+// The last ring may have been taken. Use the recorded target even if
+// its stack is no longer on the board.
+function jumpedCell(move: Move, options: MoveNotationOptions, from: string, to: string) {
+  if (move.type !== 'overtaking_capture' && move.type !== 'continue_capture_segment') return;
+  const target = historyCell(move.captureTarget, options);
+  return move.captureTarget && from && to && target && target !== from && target !== to
+    ? positionToString(move.captureTarget)
+    : undefined;
+}
+
+// On a pass the settled arrow still shows a stack's path, but not the
+// cell it crossed. A fallback slide leaves a marker and has no stack
+// arrow, so keep both endpoints without repeating its payment.
+export function replayPassHighlights(
+  moves: readonly Move[],
+  board: BoardState
+): BoardDecisionHighlightsViewModel | undefined {
+  let i = moves.length - 1;
+  while (i >= 0 && positionlessMoveLabel(moves[i].type) && moves[i].type !== 'swap_sides') i--;
+  const last = moves[i];
+  if (i === moves.length - 1 || !last?.from) return undefined;
+  const options = { boardType: board.type };
+  const start = historyCell(last.from, options);
+  const end = historyCell(last.to, options);
+  if (!start || !end) return undefined;
+  const crossed = jumpedCell(last, options, start, end);
+  if (crossed)
+    return {
+      choiceKind: 'other',
+      highlights: [
+        {
+          positionKey: crossed,
+          intensity: 'secondary',
+          reviewLabel: 'Last jump crossed this cell',
+        },
+      ],
+    };
+
+  if (last.type !== 'recovery_slide' || last.recoveryMode !== 'fallback') return undefined;
+  const from = positionToString(last.from);
+  const to = positionToString(last.to);
+  const marker = board.markers.get(to);
+  if (from === to || marker?.type !== 'regular' || marker.player !== last.player) return undefined;
+  return {
+    choiceKind: 'other',
+    highlights: [
+      { positionKey: from, intensity: 'secondary', reviewLabel: 'Last marker slide started here' },
+      { positionKey: to, intensity: 'primary', reviewLabel: 'Last marker slide ended here' },
+    ],
+  };
+}
+
 // A recorded decision is never a live capture prompt. The board and
 // caption must use the same selection, not the engine's representative.
 export function reviewStepHighlights(
@@ -293,17 +346,13 @@ export function reviewStepHighlights(
       if (move.type === 'place_ring') selectedLabel = 'Ring placement';
       if (move.type === 'forced_elimination') selectedLabel = 'Forced ring removal';
       if (move.type === 'eliminate_rings_from_stack') selectedLabel = 'Ring payment';
-      // A jump can remove the last ring. Use its recorded target even
-      // when the post-move board has no stack left there.
-      if (move.type === 'overtaking_capture' || move.type === 'continue_capture_segment') {
-        const target = historyCell(move.captureTarget, options);
-        if (move.captureTarget && from && to && target && target !== from && target !== to)
-          highlights.push({
-            positionKey: positionToString(move.captureTarget),
-            intensity: 'secondary',
-            reviewLabel: 'Jumped over this cell',
-          });
-      }
+      const crossed = jumpedCell(move, options, from, to);
+      if (crossed)
+        highlights.push({
+          positionKey: crossed,
+          intensity: 'secondary',
+          reviewLabel: 'Jumped over this cell',
+        });
       if (move.type === 'recovery_slide') {
         const line = recoveryLine(move, to, options);
         selected = line?.cells;

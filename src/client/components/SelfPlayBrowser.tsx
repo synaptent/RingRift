@@ -463,6 +463,10 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
         const completion = recordedCompletion(game);
         const updatedCompletion = recordedCompletion(detail);
         if (
+          // A replacement archive can reuse an ID. Finalizing a game can
+          // change its source, so compare that only when filtered.
+          (game.createdAt && detail.createdAt !== game.createdAt) ||
+          (sourceFilter && detail.source !== sourceFilter) ||
           detail.totalMoves < game.totalMoves ||
           (completion === true && updatedCompletion !== true) ||
           (completion === null && updatedCompletion === false) ||
@@ -573,7 +577,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
         }
       }
     },
-    [selectedDb, onSelectGame, onClose]
+    [selectedDb, sourceFilter, onSelectGame, onClose]
   );
 
   function changePage(button: HTMLButtonElement, nextOffset: number) {

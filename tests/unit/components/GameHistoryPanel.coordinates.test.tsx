@@ -88,6 +88,7 @@ it.each([
     expect(document.querySelector('[data-decision-highlight]')).toBeNull();
     fireEvent.click(screen.getByLabelText('Jump to end'));
     expect(stackLabel()).toContain('Move ended here');
+    expect(document.querySelector('.animate-piece-appear, .animate-capture-bounce')).toBeNull();
   }
 );
 

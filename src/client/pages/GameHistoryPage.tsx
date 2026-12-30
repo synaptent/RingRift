@@ -359,18 +359,23 @@ function AccountHistory({ user }: { user: User }) {
   function requestPage(button: HTMLButtonElement, nextOffset = offset) {
     if (button === document.activeElement) container.current?.focus({ preventScroll: true });
     if (nextOffset === offset) setAttempt((count) => count + 1);
-    else setOffset(nextOffset);
+    else {
+      restoring.current = false;
+      setOffset(nextOffset);
+    }
   }
 
   useLayoutEffect(() => {
     if (loading) return;
-    if (restoring.current && document.activeElement === document.body) {
-      (returnLink.current ?? results.current)?.focus();
-    } else if (container.current === document.activeElement) {
-      results.current?.focus();
+    const active = document.activeElement;
+    if (active === container.current || (restoring.current && active === document.body)) {
+      const target = restoring.current ? returnLink.current : null;
+      (target ?? results.current)?.focus();
     }
-    restoring.current = false;
-  }, [loading]);
+    // An error focuses the alert. A same-page retry still owes the player
+    // their View link once the refreshed list is available.
+    if (!error) restoring.current = false;
+  }, [loading, error]);
 
   if (loading) {
     return (

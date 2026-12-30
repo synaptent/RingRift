@@ -1458,8 +1458,7 @@ export const SandboxGameHost: React.FC = () => {
   const sandboxBoardState: BoardState | null = displayGameState?.board ?? null;
   // A snapshot can precede the history append. Use the same move list as the scrubber.
   const reviewMoves = isInReplayMode ? replayState?.moveHistory : sandboxGameState?.moveHistory;
-  const reviewStep = isInReplayMode ? reviewMoves?.length : historyViewIndex;
-  const reviewMove = reviewPosition && reviewStep ? reviewMoves?.[reviewStep - 1] : undefined;
+  const reviewAt = isInReplayMode ? reviewMoves?.length : historyViewIndex;
 
   const boardTypeValue = sandboxBoardState?.type ?? config.boardType;
   const boardChoice = BOARD_CHOICES.find(({ value }) => value === boardTypeValue);
@@ -2874,7 +2873,8 @@ export const SandboxGameHost: React.FC = () => {
                   claim={playback.claim}
                   leaving={playback.leaving}
                   replayAnimation={replayAnimation}
-                  replayMove={reviewMove}
+                  replayMove={reviewPosition && reviewAt ? reviewMoves?.[reviewAt - 1] : undefined}
+                  replayMoves={isInReplayMode ? reviewMoves : undefined}
                   chainCapturePath={playback.playing ? undefined : chainCapturePath}
                   shakingCellKey={sandboxShakingCellKey}
                   overlays={{

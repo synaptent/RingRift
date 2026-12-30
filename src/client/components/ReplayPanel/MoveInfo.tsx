@@ -103,6 +103,12 @@ export function MoveInfo({
     move.moveType !== 'choose_territory_option';
   const fromPos = move.move?.from as Position | undefined;
   const toPos = move.move?.to as Position | undefined;
+  const leaves =
+    move.moveType === 'move_stack' ||
+    move.moveType === 'overtaking_capture' ||
+    move.moveType === 'continue_capture_segment'
+      ? move.move?.leaves
+      : undefined;
   const target = fromPos && toPos && jumpTarget(move, notationOptions);
 
   return (
@@ -133,6 +139,9 @@ export function MoveInfo({
           {target && <span> over {formatPosition(target, notationOptions)}</span>}
           {fromPos && toPos && <span className="mx-1">→</span>}
           {toPos && <span>{formatPosition(toPos, notationOptions)}</span>}
+          {fromPos && toPos && (leaves === 'top' || leaves === 'bottom') && (
+            <span className="ml-2">Left the {leaves} ring behind</span>
+          )}
         </div>
       )}
 
