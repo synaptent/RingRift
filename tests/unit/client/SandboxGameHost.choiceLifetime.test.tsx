@@ -1694,27 +1694,58 @@ describe('sandbox choice lifetime across game boundaries', () => {
     expect(after.board.stacks.get('2,0')?.rings).toEqual([1]);
   });
 
-  it('keeps the landing manual while a different ring count is possible', async () => {
-    const game = setup(2, true);
-    const position = game.engine().getGameState();
-    for (const key of ['0,1', '1,1', '3,0']) position.board.collapsedSpaces.set(key, 2);
-    position.players[1].territorySpaces = 3;
-    await game.restore(false, position);
-    jest.useFakeTimers();
-    try {
-      for (let count = 1; count <= 2; count++) {
+  it.each(['two clicks', 'double click', 'count dialog'])(
+    'keeps the landing manual while a different ring count is possible after %s',
+    async (method) => {
+      const game = setup(2, true);
+      const position = game.engine().getGameState();
+      for (const key of ['0,1', '1,1', '3,0']) position.board.collapsedSpaces.set(key, 2);
+      position.players[1].territorySpaces = 3;
+      await game.restore(false, position);
+      jest.useFakeTimers();
+      try {
+        if (method === 'double click') {
+          await act(async () => {
+            fireEvent.doubleClick(getSquareCell(0, 0));
+          });
+        } else if (method === 'count dialog') {
+          fireEvent.contextMenu(getSquareCell(0, 0));
+          await act(async () => {
+            fireEvent.click(screen.getByRole('button', { name: 'Place' }));
+          });
+        } else {
+          for (let count = 1; count <= 2; count++) {
+            await act(async () => {
+              fireEvent.click(getSquareCell(0, 0));
+            });
+          }
+        }
+        expect(game.engine().getGameState().moveHistory).toMatchObject([
+          { type: 'place_ring', placementCount: 2 },
+        ]);
+        expect(game.engine().getValidMoves(1)).toMatchObject([{ type: 'move_stack' }]);
+        await waitForLanding();
+        expect(game.engine().getGameState().moveHistory).toMatchObject([
+          { type: 'place_ring', placementCount: 2 },
+        ]);
+        expect(game.engine().getPlacementChoice()?.counts).toEqual([1, 2]);
+        const group = screen.getByRole('group', { name: 'Rings to place' });
+        expect(within(group).getByRole('button', { name: '2' })).toHaveAttribute(
+          'aria-pressed',
+          'true'
+        );
         await act(async () => {
-          fireEvent.click(getSquareCell(0, 0));
+          fireEvent.click(within(group).getByRole('button', { name: '1' }));
         });
+        expect(game.engine().getGameState().moveHistory).toMatchObject([
+          { type: 'place_ring', placementCount: 1 },
+        ]);
+        expect(game.engine().getGameState().board.stacks.get('0,0')?.rings).toEqual([1]);
+      } finally {
+        jest.useRealTimers();
       }
-      expect(game.engine().getPlacementChoice()?.counts).toEqual([1, 2]);
-      expect(game.engine().getValidMoves(1)).toMatchObject([{ type: 'move_stack' }]);
-      await waitForLanding();
-      expect(game.engine().getGameState().moveHistory).toMatchObject([{ type: 'place_ring' }]);
-    } finally {
-      jest.useRealTimers();
     }
-  });
+  );
 
   it('finishes a saved blocked turn with the requested cap and an explicit history', async () => {
     const game = setup(2, true);
