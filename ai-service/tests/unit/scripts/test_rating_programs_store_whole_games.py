@@ -18,7 +18,7 @@ from scripts import (
 )
 
 ERRORS = [sqlite3.OperationalError("disk I/O error"), RuntimeError("closed"), TypeError("not JSON")]
-STEPS = ["__init__", "_store_initial_state", "_store_move", "_store_history_entry", "_finalize_game"]
+STEPS = ["__init__", "_store_initial_state_conn", "_store_move_conn", "_store_history_entry_conn", "_finalize_game_conn"]
 
 
 @pytest.fixture

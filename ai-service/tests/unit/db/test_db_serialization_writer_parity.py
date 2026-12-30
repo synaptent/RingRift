@@ -241,7 +241,7 @@ class TestGameWriterParity:
 
         writer.add_move(move, state_after=initial)
         writer.add_move(move, state_after=initial)
-        mock_db._store_snapshot.assert_not_called()
+        mock_db._store_snapshot_conn.assert_not_called()
 
     def test_all_snapshots_and_history_entries_hash_state_after_once(self):
         initial = create_initial_state(board_type=BoardType.SQUARE8, num_players=2)
@@ -279,14 +279,14 @@ class TestGameWriterParity:
 
         writer.add_move(move, state_before=state1, state_after=state2)
 
-        kwargs = mock_db._store_history_entry.call_args.kwargs
+        kwargs = mock_db._store_history_entry_conn.call_args.kwargs
         assert kwargs["state_hash_before"] == _compute_state_hash(state1)
         assert kwargs["state_hash_before"] != _compute_state_hash(state0)
 
     def test_failed_store_move_does_not_mutate_turn_or_player(self):
         initial = create_initial_state(board_type=BoardType.SQUARE8, num_players=2)
         mock_db = MagicMock()
-        mock_db._store_move.side_effect = RuntimeError("db write failed")
+        mock_db._store_move_conn.side_effect = RuntimeError("db write failed")
         writer = GameWriter(mock_db, "g-fail", initial)
         move = Move(id="m0", type=MoveType.PLACE_RING, player=2, to=Position(x=3, y=3))
 
