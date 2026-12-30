@@ -94,7 +94,10 @@ it.each(['login', 'register'])(
       fill('Username', viewer.username);
       fill('Confirm password', 'Example123');
     }
-    fireEvent.click(submit);
+    // Flush sign-in, the invite lookup and the lazy game route before the board wait.
+    await act(async () => {
+      fireEvent.click(submit);
+    });
     expect(await screen.findByText('Opened room')).toBeVisible();
     expect(window.location.pathname).toBe('/game/room');
     expect(reads).toEqual(['/games/invite/' + code]);
