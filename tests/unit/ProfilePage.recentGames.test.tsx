@@ -456,7 +456,7 @@ describe('profile account lifetime', () => {
     fireEvent.click(await screen.findByText('Edit Profile'));
     fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'OldEdit' } });
     fireEvent.click(screen.getByText('Save Changes'));
-    expect(authApi.updateProfile).toHaveBeenCalledWith({ username: 'OldEdit' });
+    expect(authApi.updateProfile).toHaveBeenCalledWith({ username: 'OldEdit' }, 'user-1');
     setAccount(second);
     view.rerender(page());
     await act(async () => save.resolve({ ...first, username: 'OldEdit' }));
@@ -723,7 +723,7 @@ describe('ProfilePage games request outcomes', () => {
       fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'Renamed' } });
       fireEvent.click(screen.getByText('Save Changes'));
       expect(await screen.findByText('Renamed')).toBeInTheDocument();
-      expect(authApi.updateProfile).toHaveBeenCalledWith({ username: 'Renamed' });
+      expect(authApi.updateProfile).toHaveBeenCalledWith({ username: 'Renamed' }, 'user-1');
       expect(screen.getAllByText('Could not load games')).toHaveLength(3);
     });
 

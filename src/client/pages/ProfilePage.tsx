@@ -273,7 +273,7 @@ function AccountProfile({
     let unconfirmed = false;
     try {
       const updatedUser = await authApi
-        .updateProfile({ username: editForm.username })
+        .updateProfile({ username: editForm.username }, userId)
         .catch((error: unknown) => {
           if (!isUnconfirmed(error)) throw error;
           // The server may have saved the name. Look instead of sending it again.
