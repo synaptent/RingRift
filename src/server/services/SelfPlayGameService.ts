@@ -102,6 +102,37 @@ export interface SelfPlayMove {
   engineEval: number | null;
 }
 
+type StoredMoveRow = Omit<SelfPlayMove, 'move'> & { moveJson: string | Buffer };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+// Legacy archives sometimes saved a second copy of the row in move_json.
+// Like Python's replay_serialization._unwrap_move_record, decode one layer
+// only. A native move can have extra fields and must always take precedence.
+function parseRecordingMove(gameId: string, row: StoredMoveRow): unknown {
+  const outer = parseRecordingJson(gameId, 'move', row.moveJson);
+  if (!isRecord(outer) || 'type' in outer || !('move_json' in outer)) return outer;
+
+  const move =
+    typeof outer.move_json === 'string'
+      ? parseRecordingJson(gameId, 'move', outer.move_json)
+      : outer.move_json;
+  // The wrapper repeats the SQL index (zero or one based). The action's
+  // own one-based moveNumber is checked separately by replayRecordedActions.
+  if (
+    !isRecord(move) ||
+    move.type !== row.moveType ||
+    move.player !== row.player ||
+    (outer.move_type != null && outer.move_type !== move.type) ||
+    (outer.player != null && outer.player !== move.player) ||
+    (outer.move_number != null && outer.move_number !== row.moveNumber)
+  )
+    throw new SelfPlayRecordDamagedError(gameId, 'move');
+  return move;
+}
+
 export interface SelfPlayPlayer {
   playerNumber: number;
   playerType: string;
@@ -439,10 +470,10 @@ export class SelfPlayGameService {
         stateRow.initial_state_json,
         Boolean(stateRow.compressed)
       );
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      if (!isRecord(parsed)) {
         throw new SelfPlayRecordDamagedError(gameId, 'initial state');
       }
-      const raw = parsed as SerializedGameState;
+      const raw = parsed as Partial<SerializedGameState>;
       if (raw.board?.stacks) raw.board.stacks = reverseStackOrder(raw.board.stacks);
       initialState = raw;
     }
@@ -465,16 +496,7 @@ export class SelfPlayGameService {
       ORDER BY move_number
     `
       )
-      .all(gameId) as Array<{
-      moveNumber: number;
-      turnNumber: number;
-      player: number;
-      phase: string;
-      moveType: string;
-      moveJson: string;
-      thinkTimeMs: number | null;
-      engineEval: number | null;
-    }>;
+      .all(gameId) as StoredMoveRow[];
 
     const parsedMoves: SelfPlayMove[] = moves.map((m) => ({
       moveNumber: m.moveNumber,
@@ -482,7 +504,7 @@ export class SelfPlayGameService {
       player: m.player,
       phase: m.phase,
       moveType: m.moveType,
-      move: parseRecordingJson(gameId, 'move', m.moveJson),
+      move: parseRecordingMove(gameId, m),
       thinkTimeMs: m.thinkTimeMs,
       engineEval: m.engineEval,
     }));
