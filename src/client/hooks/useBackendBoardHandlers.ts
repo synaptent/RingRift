@@ -49,6 +49,12 @@ import {
 import type { TerritoryRegionOption } from '../components/TerritoryRegionChoiceDialog';
 import { lineRewardFromClick } from '../utils/lineRewardClick';
 import { territoryChoicesAt } from '../utils/territoryChoiceSpaces';
+import {
+  onlineBoardCell,
+  onlineCellMatch,
+  onlinePlacementTargets,
+  onlineRegionForDisplay,
+} from '../utils/onlineChoice';
 import { useOnlineRecovery } from './useOnlineRecovery';
 import { usePendingMovement } from './usePendingMovement';
 
@@ -263,10 +269,16 @@ function computeValidLandingsForExistingStack(
 
 // Each gesture should offer the same counts in ascending order. Keep the
 // first matching move for each count without sorting the shared move list.
-function placementsAt(moves: readonly Move[], pos: Position, player: number): Move[] {
+function placementsAt(
+  moves: readonly Move[],
+  pos: Position,
+  player: number,
+  boardType: BoardType
+): Move[] {
+  const sameCell = onlineCellMatch(boardType);
   const byCount = new Map<number, Move>();
   for (const move of moves) {
-    if (move.type !== 'place_ring' || move.player !== player || !positionsEqual(move.to, pos))
+    if (move.type !== 'place_ring' || move.player !== player || !move.to || !sameCell(move.to, pos))
       continue;
     const count = move.placementCount ?? 1;
     if (!byCount.has(count)) byCount.set(count, move);
@@ -276,21 +288,26 @@ function placementsAt(moves: readonly Move[], pos: Position, player: number): Mo
 
 // The server may reorder or reissue moves without changing the choices.
 // Compare only this player's sorted, distinct placements on the chosen cell.
-function samePlacementOptions(
-  displayed: readonly Move[],
-  validMoves: readonly Move[] | null
-): boolean {
+function refreshedPlacements(
+  displayed: Move[],
+  validMoves: readonly Move[] | null,
+  boardType: BoardType | undefined
+): Move[] | null {
   const first = displayed[0];
-  if (!first || !validMoves) return false;
-  const current = placementsAt(validMoves, first.to, first.player);
-  return (
-    current.length === displayed.length &&
-    current.every(
+  if (!first || !validMoves || !boardType) return null;
+  const current = placementsAt(validMoves, first.to, first.player, boardType);
+  if (
+    current.length !== displayed.length ||
+    current.some(
       (move, i) =>
-        (move.placementCount ?? 1) === (displayed[i].placementCount ?? 1) &&
-        !!move.placedOnStack === !!displayed[i].placedOnStack
+        (move.placementCount ?? 1) !== (displayed[i].placementCount ?? 1) ||
+        !!move.placedOnStack !== !!displayed[i].placedOnStack
     )
-  );
+  )
+    return null;
+  // A reissued cell can change representation without changing the menu.
+  // Keep the selected count but reply with the coordinates now on offer.
+  return current.some((move, i) => move.to.z !== displayed[i].to.z) ? current : displayed;
 }
 
 /**
@@ -472,7 +489,8 @@ export function useBackendBoardHandlers(
 
   // Territory region prompt state (for disambiguation when multiple regions overlap)
   const [territoryRegionPrompt, setTerritoryRegionPrompt] = useState<
-    (TerritoryRegionPromptState & { choice: PlayerChoice }) | null
+    | (TerritoryRegionPromptState & { choice: PlayerChoice; originals: TerritoryRegionOption[] })
+    | null
   >(null);
   const openRegionPrompt = useRef(territoryRegionPrompt);
   useLayoutEffect(() => {
@@ -530,6 +548,7 @@ export function useBackendBoardHandlers(
     if (!placing && gameState.currentPhase !== 'movement') return null;
     return {
       gameId: gameState.id,
+      boardType: gameState.boardType,
       playerNumber: gameState.currentPlayer,
       movementIndex: gameState.moveHistory.length + (placing ? 1 : 0),
     };
@@ -545,7 +564,12 @@ export function useBackendBoardHandlers(
         !Array.isArray(validMoves)
       )
         return null;
-      const options = placementsAt(validMoves, pos, movementOwner.playerNumber);
+      const options = placementsAt(
+        validMoves,
+        pos,
+        movementOwner.playerNumber,
+        movementOwner.boardType
+      );
       return JSON.stringify([
         movementOwner.gameId,
         movementOwner.playerNumber,
@@ -560,15 +584,20 @@ export function useBackendBoardHandlers(
   useLayoutEffect(() => {
     const prompt = ringPlacementCountPrompt;
     if (!prompt) return;
+    const refreshed = refreshedPlacements(prompt.placeMovesAtPos, validMoves, gameState?.boardType);
     if (
       !movementOwner ||
       gameState?.currentPhase !== 'ring_placement' ||
       gameState.id !== prompt.gameId ||
       gameState.currentPlayer !== prompt.playerNumber ||
       gameState.moveHistory.length !== prompt.historyLength ||
-      !samePlacementOptions(prompt.placeMovesAtPos, validMoves)
+      !refreshed
     ) {
       setRingPlacementCountPrompt(null);
+      return;
+    }
+    if (refreshed !== prompt.placeMovesAtPos) {
+      setRingPlacementCountPrompt({ ...prompt, placeMovesAtPos: refreshed });
       return;
     }
     openCountPrompt.current = prompt;
@@ -620,6 +649,11 @@ export function useBackendBoardHandlers(
       openPendingPlacement.current = null;
       return;
     }
+    const refreshed = refreshedPlacements(
+      pendingRingPlacement.placeMovesAtPos,
+      validMoves,
+      gameState?.boardType
+    );
     if (
       !movementOwner ||
       !gameState ||
@@ -628,12 +662,16 @@ export function useBackendBoardHandlers(
       gameState.id !== pendingRingPlacement.gameId ||
       gameState.currentPlayer !== pendingRingPlacement.playerNumber ||
       gameState.moveHistory.length !== pendingRingPlacement.historyLength ||
-      !samePlacementOptions(pendingRingPlacement.placeMovesAtPos, validMoves)
+      !refreshed
     ) {
       openPendingPlacement.current = null;
       setPendingRingPlacement(null);
       setSelected(undefined);
       if (answeringChoice) setValidTargets([]);
+      return;
+    }
+    if (refreshed !== pendingRingPlacement.placeMovesAtPos) {
+      setPendingRingPlacement({ ...pendingRingPlacement, placeMovesAtPos: refreshed });
       return;
     }
     openPendingPlacement.current = pendingRingPlacement;
@@ -653,6 +691,8 @@ export function useBackendBoardHandlers(
   // Effect to auto-select capture source when entering capture or chain_capture phase
   // Mirrors sandbox's direct landing click pattern - user only needs to click the target
   useEffect(() => {
+    const boardType = gameState?.boardType;
+    if (!boardType) return;
     const phase = gameState?.currentPhase;
     if (
       isPlayer &&
@@ -670,28 +710,23 @@ export function useBackendBoardHandlers(
       );
 
       if (captureMoves.length > 0 && captureMoves[0].from) {
-        const from = captureMoves[0].from as Position;
-
-        // RR-FIX-2026-01-15: Filter to only moves from the expected position.
-        // During chain_capture, all moves MUST come from the chain capture position.
-        // Use positionsEqual so 2D and 3D hex coordinates match consistently.
-        const movesFromPosition = captureMoves.filter(
-          (m) => m.from && positionsEqual(m.from, from)
-        );
-
-        // Deduplicate landing positions
-        const landings: Position[] = [];
-        for (const m of movesFromPosition) {
-          if (m.to && !landings.some((existing) => positionsEqual(existing, m.to))) {
-            landings.push(m.to);
-          }
+        // The same stack may be offered in both axial and cube coordinates.
+        // Keep board markings in board coordinates, without changing the moves.
+        const from = onlineBoardCell(captureMoves[0].from, boardType);
+        const sameCell = onlineCellMatch(boardType);
+        const landings = new Map<string, Position>();
+        for (const move of captureMoves) {
+          if (!move.from || !move.to || !sameCell(move.from, from)) continue;
+          const cell = onlineBoardCell(move.to, boardType);
+          landings.set(positionToString(cell), cell);
         }
         setSelected(from);
-        setValidTargets(landings);
+        setValidTargets([...landings.values()]);
       }
     }
   }, [
     gameState?.currentPhase,
+    gameState?.boardType,
     gameState?.gameStatus,
     isPlayer,
     isMyTurn,
@@ -728,22 +763,12 @@ export function useBackendBoardHandlers(
     openPendingPlacement.current = null;
     setPendingRingPlacement(null);
     setSelected(undefined);
-    if (gameState?.currentPhase !== 'ring_placement') {
-      setValidTargets([]);
-      return;
-    }
-    const dedupedTargets: Position[] = [];
-    for (const move of validMoves ?? []) {
-      if (
-        move.type === 'place_ring' &&
-        move.to &&
-        !dedupedTargets.some((existing) => positionsEqual(existing, move.to))
-      ) {
-        dedupedTargets.push(move.to);
-      }
-    }
-    setValidTargets(dedupedTargets);
-  }, [gameState?.currentPhase, setSelected, setValidTargets, validMoves]);
+    setValidTargets(
+      gameState?.currentPhase === 'ring_placement'
+        ? onlinePlacementTargets(gameState, validMoves)
+        : []
+    );
+  }, [gameState, setSelected, setValidTargets, validMoves]);
 
   // Change how many rings the pending placement holds. A taller stack has to
   // travel further, so the landings change with it.
@@ -786,10 +811,12 @@ export function useBackendBoardHandlers(
   const handleConfirmTerritoryRegion = useCallback(
     (selectedOption: TerritoryRegionOption) => {
       if (!territoryRegionPrompt || openRegionPrompt.current !== territoryRegionPrompt) return;
-      const { choice, options } = territoryRegionPrompt;
+      const { choice, options, originals } = territoryRegionPrompt;
       closeTerritoryRegionPrompt();
-      if (choice.type === 'region_order' && options.includes(selectedOption)) {
-        onRespondToChoiceRef.current?.(choice, selectedOption);
+      // Only a button from this prompt can select the corresponding wire option.
+      const original = originals[options.indexOf(selectedOption)];
+      if (choice.type === 'region_order' && original) {
+        onRespondToChoiceRef.current?.(choice, original);
       }
     },
     [territoryRegionPrompt, closeTerritoryRegionPrompt]
@@ -815,8 +842,9 @@ export function useBackendBoardHandlers(
       // Use refs to avoid stale closure issues - the callback may have captured old values
       const currentPendingChoice = pendingChoiceRef.current;
       const currentRespondToChoice = onRespondToChoiceRef.current;
+      const sameCell = onlineCellMatch(board.type);
       if (currentPendingChoice?.type === 'line_reward_option') {
-        const option = lineRewardFromClick(currentPendingChoice, pos);
+        const option = lineRewardFromClick(currentPendingChoice, pos, sameCell);
         if (option) currentRespondToChoice?.(currentPendingChoice, option);
         // A missed or shared marker must not submit a separate elimination.
         return;
@@ -824,13 +852,19 @@ export function useBackendBoardHandlers(
       if (currentPendingChoice && currentRespondToChoice) {
         // Handle region_order choice (territory region selection)
         if (currentPendingChoice.type === 'region_order') {
-          const matches = territoryChoicesAt(currentPendingChoice, pos, board.territories);
+          const matches = territoryChoicesAt(
+            currentPendingChoice,
+            pos,
+            board.territories,
+            sameCell
+          );
           if (matches.length === 1) {
             currentRespondToChoice(currentPendingChoice, matches[0]);
           } else if (matches.length > 1) {
             setTerritoryRegionPrompt({
               choice: currentPendingChoice,
-              options: matches,
+              options: matches.map((option) => onlineRegionForDisplay(option, board)),
+              originals: matches,
               clickedPosition: pos,
             });
           }
@@ -843,7 +877,7 @@ export function useBackendBoardHandlers(
         if (currentPendingChoice.type === 'ring_elimination') {
           const options = currentPendingChoice.options ?? [];
           const matching = options.find(
-            (opt) => opt.stackPosition && positionsEqual(opt.stackPosition, pos)
+            (opt) => opt.stackPosition && sameCell(opt.stackPosition, pos)
           );
           if (matching) {
             currentRespondToChoice(currentPendingChoice, matching);
@@ -916,7 +950,12 @@ export function useBackendBoardHandlers(
         // - Click elsewhere: show error or start new pending at that position
         // - Press Enter/Escape: confirm or cancel pending (handled in keyboard effect)
 
-        const placeMovesAtPos = placementsAt(validMoves, pos, gameState.currentPlayer);
+        const placeMovesAtPos = placementsAt(
+          validMoves,
+          pos,
+          gameState.currentPlayer,
+          gameState.boardType
+        );
 
         // Case 1: Clicking on same position as pending placement - increment count
         if (pendingRingPlacement && positionsEqual(pendingRingPlacement.position, pos)) {
@@ -1087,14 +1126,14 @@ export function useBackendBoardHandlers(
           (m) =>
             (m.type === 'continue_capture_segment' || m.type === 'overtaking_capture') &&
             m.to &&
-            positionsEqual(m.to, pos)
+            sameCell(m.to, pos)
         );
 
         if (chainMoves.length > 0) {
           const preferredOrigin = selected ?? mustMoveFrom;
           const chainMove =
             (preferredOrigin
-              ? chainMoves.find((m) => m.from && positionsEqual(m.from, preferredOrigin))
+              ? chainMoves.find((m) => m.from && sameCell(m.from, preferredOrigin))
               : undefined) ?? chainMoves[0];
           // Include captureTarget for capture moves
           const captureTarget = extractCaptureTarget(chainMove);
@@ -1136,14 +1175,14 @@ export function useBackendBoardHandlers(
 
         // Look for overtaking_capture moves to this position (direct landing click)
         const captureMoves = validMoves.filter(
-          (m) => m.type === 'overtaking_capture' && m.to && positionsEqual(m.to, pos)
+          (m) => m.type === 'overtaking_capture' && m.to && sameCell(m.to, pos)
         );
 
         if (captureMoves.length > 0) {
           const preferredOrigin = selected ?? mustMoveFrom;
           const captureMove =
             (preferredOrigin
-              ? captureMoves.find((m) => m.from && positionsEqual(m.from, preferredOrigin))
+              ? captureMoves.find((m) => m.from && sameCell(m.from, preferredOrigin))
               : undefined) ?? captureMoves[0];
           const captureTarget = extractCaptureTarget(captureMove);
           submitMove({
@@ -1236,12 +1275,13 @@ export function useBackendBoardHandlers(
       const fromHere = (validMoves ?? []).filter(
         (m) =>
           m.from &&
-          positionsEqual(m.from, pos) &&
+          sameCell(m.from, pos) &&
           (board.stacks.has(posKey) || m.type === 'recovery_slide')
       );
       const selectSource = () => {
         setSelected(pos);
-        setValidTargets([...new Map(fromHere.map((m) => [positionToString(m.to), m.to])).values()]);
+        const cells = fromHere.map((move) => onlineBoardCell(move.to, board.type));
+        setValidTargets([...new Map(cells.map((cell) => [positionToString(cell), cell])).values()]);
       };
 
       // Movement/capture phases: select source, then target.
@@ -1271,8 +1311,8 @@ export function useBackendBoardHandlers(
       }
 
       // Clicking the same cell clears selection, except for the one stack that has to move.
-      if (positionsEqual(selected, pos)) {
-        if (mustMoveFrom && positionsEqual(mustMoveFrom, pos)) return;
+      if (sameCell(selected, pos)) {
+        if (mustMoveFrom && sameCell(mustMoveFrom, pos)) return;
         setSelected(undefined);
         setValidTargets([]);
         return;
@@ -1284,9 +1324,9 @@ export function useBackendBoardHandlers(
           (m) =>
             m.type === 'recovery_slide' &&
             m.from &&
-            positionsEqual(m.from, selected) &&
+            sameCell(m.from, selected) &&
             m.to &&
-            positionsEqual(m.to, pos)
+            sameCell(m.to, pos)
         );
 
         if (recoveryMoves.length > 0) {
@@ -1298,7 +1338,7 @@ export function useBackendBoardHandlers(
       // If highlighted and a matching move exists, submit.
       if (Array.isArray(validMoves) && validMoves.length > 0) {
         const matching = validMoves.find(
-          (m) => m.from && positionsEqual(m.from, selected) && positionsEqual(m.to, pos)
+          (m) => m.from && sameCell(m.from, selected) && sameCell(m.to, pos)
         );
 
         if (matching) {
@@ -1387,7 +1427,12 @@ export function useBackendBoardHandlers(
 
       const hasStack = !!board.stacks.get(posKey);
 
-      const placeMovesAtPos = placementsAt(validMoves, pos, gameState.currentPlayer);
+      const placeMovesAtPos = placementsAt(
+        validMoves,
+        pos,
+        gameState.currentPlayer,
+        gameState.boardType
+      );
       if (placeMovesAtPos.length === 0) {
         return;
       }
@@ -1444,7 +1489,12 @@ export function useBackendBoardHandlers(
       const key = positionToString(pos);
       const hasStack = !!board.stacks.get(key);
 
-      const placeMovesAtPos = placementsAt(validMoves, pos, gameState.currentPlayer);
+      const placeMovesAtPos = placementsAt(
+        validMoves,
+        pos,
+        gameState.currentPlayer,
+        gameState.boardType
+      );
       if (placeMovesAtPos.length === 0) {
         return;
       }
