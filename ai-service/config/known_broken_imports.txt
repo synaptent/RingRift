@@ -62,7 +62,6 @@ scripts/auto_promote.py scripts.p2p.constants:MAX_GAUNTLET_PROCESSES
 scripts/auto_promote.py scripts.p2p.constants:MIN_MEMORY_GB_FOR_GAUNTLET
 scripts/bootstrap_multiplayer_elo.py app.training.game_gauntlet:GameGauntlet
 scripts/bootstrap_multiplayer_elo.py app.training.game_gauntlet:GauntletConfig
-scripts/bootstrap_v5_heavy.py app.rules.board_config
 scripts/distributed_tournament.py scripts.run_massive_tournament:run_local_tournament
 scripts/dynamic_data_distribution.py app.coordination.event_router:emit
 scripts/model_promotion_manager.py app.coordination.event_router:emit_error

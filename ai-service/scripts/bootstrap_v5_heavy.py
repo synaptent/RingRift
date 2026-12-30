@@ -4,10 +4,13 @@
 This script runs the full pipeline to bootstrap a v5-heavy model from an
 existing canonical v2 model checkpoint:
 
-1. Export training data with full heuristic features (49-feature mode)
+1. Export canonical training data with full heuristic features (49-feature mode)
 2. Transfer compatible weights from the canonical v2 model to a new v5-heavy model
 3. Train the v5-heavy model on the exported data
-4. Evaluate the trained model via a quick baseline gauntlet
+4. Evaluate the new checkpoint against two baselines without recording ratings or games.
+
+Export requires sources accepted by the canonical registry and the V3 encoder.
+An incompatible source or encoder stops the run. Evaluation is advisory.
 
 Usage (from ai-service/):
     # Full pipeline for hex8 2-player
@@ -62,6 +65,19 @@ def _bootstrap_model_path(config_key: str) -> Path:
     return AI_SERVICE_ROOT / "models" / f"{config_key}_v5heavy_bootstrap.pth"
 
 
+def _trained_model_path(config_key: str) -> Path:
+    """Match train_cli's versioned output, distinct from the two inputs."""
+    return AI_SERVICE_ROOT / "models" / f"canonical_{config_key}_v5-heavy.pth"
+
+
+def _checkpoint_state(path: Path) -> tuple[int, int, int] | None:
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    return info.st_ino, info.st_mtime_ns, info.st_size
+
+
 def _npz_path(config_key: str) -> Path:
     """Path to the v5-heavy training data NPZ."""
     return AI_SERVICE_ROOT / "data" / "training" / f"{config_key}_v5heavy.npz"
@@ -89,8 +105,8 @@ def step_export(board_type: str, num_players: int, config_key: str, dry_run: boo
         "--num-players", str(num_players),
         "--include-heuristics",
         "--full-heuristics",
-        "--allow-pending-gate",
-        "--allow-noncanonical",
+        "--skip-remote-check",
+        "--encoder-version", "v3",
         "--output", str(npz),
     ]
     logger.info("STEP 1: Export training data with full heuristics")
@@ -290,7 +306,8 @@ def step_train(
     epochs: int,
     dry_run: bool,
 ) -> int:
-    """Train the v5-heavy model. Returns subprocess exit code."""
+    """Require a successful trainer and a newly written checkpoint."""
+    output = _trained_model_path(config_key)
     logger.info("STEP 3: Train v5-heavy model")
     cmd = [
         sys.executable,
@@ -300,6 +317,7 @@ def step_train(
         "--num-players", str(num_players),
         "--data-path", str(npz_path),
         "--init-weights", str(bootstrap_path),
+        "--save-path", str(output),
         "--epochs", str(epochs),
     ]
     logger.info("  Command: %s", " ".join(cmd))
@@ -312,16 +330,17 @@ def step_train(
     if not bootstrap_path.exists():
         raise FileNotFoundError(f"Bootstrap model not found: {bootstrap_path}")
 
-    result = subprocess.run(
-        cmd,
-        env=_subprocess_env(),
-        cwd=str(AI_SERVICE_ROOT),
-    )
+    previous = _checkpoint_state(output)
+    result = subprocess.run(cmd, env=_subprocess_env(), cwd=str(AI_SERVICE_ROOT))
     if result.returncode != 0:
         logger.error("  Training failed with exit code %d", result.returncode)
-    else:
-        logger.info("  Training completed successfully")
-    return result.returncode
+        return result.returncode
+    current = _checkpoint_state(output)
+    if current is None or current == previous or not current[2] or not output.is_file():
+        logger.error("  Trainer produced no new checkpoint at %s", output)
+        return 1
+    logger.info("  Training completed successfully: %s", output)
+    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -334,72 +353,50 @@ def step_evaluate(
     config_key: str,
     dry_run: bool,
 ) -> dict | None:
-    """Run a quick baseline gauntlet on the trained model.
-
-    Looks for the trained model at the canonical output location that
-    train.py writes to (models/ringrift_best_{config}.pth or the
-    bootstrap path).
-    """
-    logger.info("STEP 4: Evaluate trained model (quick gauntlet)")
-
-    # train.py typically saves the best model as ringrift_best_{config}.pth
-    # or the canonical path. Check both.
-    candidate_paths = [
-        AI_SERVICE_ROOT / "models" / f"ringrift_best_{config_key}.pth",
-        AI_SERVICE_ROOT / "models" / f"canonical_{config_key}.pth",
-        _bootstrap_model_path(config_key),
-    ]
-    model_path = None
-    for p in candidate_paths:
-        if p.exists():
-            model_path = p
-            break
-
-    if model_path is None:
-        logger.warning("  No trained model found for evaluation. Checked: %s",
-                       [str(p) for p in candidate_paths])
-        return None
-
-    logger.info("  Evaluating model: %s", model_path)
+    """Report the trained checkpoint's results without updating ratings or the curriculum."""
+    model_path = _trained_model_path(config_key)
+    logger.info("STEP 4: Evaluate trained model %s", model_path)
     if dry_run:
         logger.info("  [DRY RUN] Skipping evaluation")
         return None
+    if not model_path.is_file():
+        logger.warning("  No trained checkpoint at %s", model_path)
+        return {"passed": False}
 
     try:
-        from app.training.game_gauntlet import run_baseline_gauntlet, BaselineOpponent
+        from app.models import BoardType
+        from app.training.game_gauntlet import BaselineOpponent, run_baseline_gauntlet
 
-        # Map board_type string to BoardType enum
-        from app.rules.board_config import BoardType
-        board_type_enum = BoardType[board_type.upper()]
-
-        gauntlet_result = run_baseline_gauntlet(
+        opponents = [BaselineOpponent.RANDOM, BaselineOpponent.HEURISTIC]
+        games = 10
+        result = run_baseline_gauntlet(
             model_path=str(model_path),
-            board_type=board_type_enum,
+            board_type=BoardType(board_type),
             num_players=num_players,
-            games_per_opponent=10,
-            opponents=[BaselineOpponent.RANDOM, BaselineOpponent.HEURISTIC],
-            parallel_opponents=False,  # Avoid nested thread pool deadlock
-            use_search=False,  # Fast evaluation without MCTS
+            games_per_opponent=games,
+            opponents=opponents,
+            parallel_opponents=False,
+            parallel_games=1,
+            early_stopping=False,
+            use_search=False,
             model_version="v5-heavy",
             verbose=True,
-            store_results=False,
+            network_must_answer=True,
+            report_only=True,
         )
-
-        logger.info("  Gauntlet results:")
-        logger.info("    Overall passed: %s", gauntlet_result.passed)
-        if hasattr(gauntlet_result, "opponent_results"):
-            for opp_result in gauntlet_result.opponent_results:
-                name = getattr(opp_result, "opponent_name", "unknown")
-                wins = getattr(opp_result, "wins", 0)
-                games = getattr(opp_result, "games_played", 0)
-                rate = wins / games if games > 0 else 0.0
-                logger.info("    vs %s: %d/%d (%.1f%%)", name, wins, games, rate * 100)
-        return {"passed": gauntlet_result.passed}
-
+        # A completed gauntlet can fail the thresholds or omit failed games.
+        passed = result.passed and result.passes_baseline_gating
+        for opponent in opponents:
+            stats = result.opponent_results.get(opponent.value, {})
+            count = stats.get("games", 0)
+            wins = stats.get("wins", 0)
+            if count != games:
+                passed = False
+            logger.info("  vs %s: %d/%d (%.1f%%)", opponent.value, wins, count, 100 * wins / count if count else 0)
+        return {"passed": passed}
     except Exception as e:
         logger.warning("  Gauntlet evaluation failed: %s", e)
-        logger.info("  This is non-fatal. The trained model is still available.")
-        return None
+        return {"passed": False}
 
 
 # ---------------------------------------------------------------------------
@@ -442,7 +439,9 @@ def print_report(
     print(f"              Skipped (not in v5-heavy): {total_unexpected}")
 
     # Training
-    if train_exit_code == 0:
+    if dry_run:
+        print("  Training:   SKIPPED")
+    elif train_exit_code == 0:
         print("  Training:   COMPLETED")
     else:
         print(f"  Training:   FAILED (exit code {train_exit_code})")
