@@ -392,7 +392,8 @@ def new_ladder(core, monkeypatch, network, programs, tmp_path):
     return ask
 
 
-NEW_PLAYERS = {1: "random", 6: "heuristic", 8: "brs", 9: "minimax"}
+NEW_PLAYERS = {BoardType.SQUARE8: ["random", *["whole_turn"] * 4, "heuristic", "whole_turn", "brs", "minimax"],
+               BoardType.HEX8: ["random", *["whole_turn"] * 3, "heuristic", "whole_turn", "brs", "minimax"]}
 EVERY_NEW_LEVEL = [(board, level) for board, (_, rows) in NEW_LADDERS.items() for level in range(1, len(rows) + 1)]
 
 
@@ -402,7 +403,7 @@ def test_every_level_of_the_new_ladder_plays_a_turn(new_ladder, board, level):
     state = first = with_points(start(board), target)
     for _ in range(12):
         reply = new_ladder(state, level)
-        assert reply["ai_type"] == NEW_PLAYERS.get(level, "whole_turn")
+        assert reply["ai_type"] == (NEW_PLAYERS[board] + ["whole_turn"] * 5)[level - 1]
         assert reply["fallback_reason"] is None
         assert reply["model_id"] in (None, rows[level - 1][1].get("whole_turn_net"))
         assert reply["difficulty"] == level
@@ -423,7 +424,7 @@ def test_the_service_names_the_missing_parts_at_its_start(new_ladder, monkeypatc
         (tmp_path / "other" / rows[-1][1]["whole_turn_net"]).write_bytes(b"not a network")
     monkeypatch.setattr(points_judgement, "MODELS_DIR", tmp_path / "other")
     assert [part.split(":")[0] for part in points_judgement.new_ladder_missing()] == [
-        *(f"square8 level {d}" for d in (7, 10, 13, 14)), *(f"hex8 level {d}" for d in (7, 10, 13, 14))]
+        *(f"square8 level {d}" for d in (7, 10, 13, 14)), *(f"hex8 level {d}" for d in (6, 9, 12, 13))]
     with TestClient(main.app):
         pass
     assert caplog.text.count("[New ladder] Missing") == 8
@@ -479,10 +480,11 @@ def test_the_new_ladder_is_off_and_only_for_the_settings_it_was_measured_with(mo
     monkeypatch.setenv("RINGRIFT_NEW_LADDER", "1")
     new, *others, hex8 = [tiers(g, 14) for g in games]
     assert others == [[*game, *game[-1:] * 4] for game in before[1:-1]]  # above 10: level 10
-    assert [new[0], new[5]] == before[0][:2] and [hex8[0], hex8[5]] == before[-1][:2]
-    for ladder in (new, hex8):
+    assert [new[0], new[5]] == before[0][:2] and [hex8[0], hex8[4]] == before[-1][:2]
+    assert hex8[-1] == hex8[-2]  # 13 levels
+    for ladder in (new, hex8[:-1]):
         assert len({(t.ai_type if not t.whole_turn_ms else None, t.whole_turn_ms and (t.whole_turn_bot or t.whole_turn_style))
-                    for t in ladder}) == 14
+                    for t in ladder}) == len(ladder)
 
 
 @pytest.mark.parametrize("board, target", [(BoardType.SQUARE8, 48), (BoardType.HEX8, 60)])
