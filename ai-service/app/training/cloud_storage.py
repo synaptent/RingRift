@@ -28,7 +28,7 @@ import os
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -265,7 +265,7 @@ class _CloudStorage(StorageBackend):
             return
 
         if self._pending is None:
-            timestamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+            timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
             ext = ".jsonl.gz" if self._compress else ".jsonl"
             name = f"part_{self._current_partition:06d}_{timestamp}_{uuid.uuid4().hex}{ext}"
             data = ("\n".join(self._buffer) + "\n").encode("utf-8")
