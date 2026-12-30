@@ -212,6 +212,10 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       host().handleDisconnect(peer);
     }
     type Peer = Awaited<ReturnType<typeof join>>;
+    function targets(peer: Peer) {
+      return peer.emit.mock.calls.find(([event]) => event === 'game_state')?.[1].data.validMoves;
+    }
+
     function notices(peer: Peer, type = 'player_disconnected') {
       return peer.emit.mock.calls
         .filter(([event]) => event === type)
@@ -247,6 +251,43 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
     afterEach(() => {
       jest.clearAllTimers();
       jest.useRealTimers();
+    });
+
+    it('shows move targets only to the player on turn at join and on return', async () => {
+      const moves = [{ type: 'place_ring', player: 2, to: { x: 1, y: 2 } }];
+      mockSession.getValidMoves.mockReturnValue(moves);
+      const waiting = await join(1);
+      expect(targets(waiting)).toEqual([]);
+      expect(targets(await join(4))).toEqual([]);
+      expect(mockSession.getValidMoves).not.toHaveBeenCalled();
+      expect(targets(await join(2))).toEqual(moves);
+      drop(waiting);
+      const back = await join(1, 'waiting');
+      expect(targets(back)).toEqual([]);
+      drop(back);
+
+      const next = [{ type: 'place_ring', player: 1, to: { x: 4, y: 3 } }];
+      mockSession.getGameState().currentPlayer = 1;
+      mockSession.getValidMoves.mockReturnValue(next);
+      expect(targets(await join(1, 'my-turn'))).toEqual(next);
+      expect(mockSession.getValidMoves.mock.calls).toEqual([[2], [1]]);
+    });
+
+    it('uses the live colour for move targets after a swap', async () => {
+      const state = mockSession.getGameState();
+      state.players = state.players.slice(0, 2);
+      state.players[0].id = 'user-2';
+      state.players[1].id = 'user-1';
+      state.moveHistory = [{ type: 'swap_sides' }];
+      mockGameFindUnique.mockResolvedValue({
+        id: gameId,
+        player1Id: 'user-1',
+        player2Id: 'user-2',
+      });
+      const moves = [{ type: 'place_ring', player: 2, to: { x: 4, y: 1 } }];
+      mockSession.getValidMoves.mockReturnValue(moves);
+      expect(targets(await join(1))).toEqual(moves);
+      expect(targets(await join(2))).toEqual([]);
     });
 
     it('restores the remaining absence only to the returning socket and leaves play available', async () => {

@@ -166,8 +166,8 @@ export interface GameStateUpdateMessage {
     gameId: string;
     gameState: GameState;
     /**
-     * Legal moves for the active player. Spectators receive an empty
-     * array here.
+     * Legal moves for the recipient on turn. Waiting players and spectators
+     * receive an empty array, including on join and reconnect.
      */
     validMoves: Move[];
     /**

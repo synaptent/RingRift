@@ -70,7 +70,7 @@ import type { AIFallbackMeta, PositionEvaluationPayload } from '../../shared/typ
 import { toAIFallbackMeta } from '../../shared/utils/aiFallbackText';
 import type { LocalAIRng } from '../../shared/engine';
 import { matchesCheckpoint, type CheckpointHash } from '../services/checkpointHash';
-import { toClientState } from './clientState';
+import { isPlayersTurn, toClientState } from './clientState';
 import { sendGameState } from './sendGameState';
 import { SeededRNG } from '../../shared/utils/rng';
 import { GameSessionStatus, deriveGameSessionStatus } from '../../shared/stateMachines/gameSession';
@@ -1502,14 +1502,7 @@ export class GameSession {
           const socket = this.io.sockets.sockets.get(socketId) as AuthenticatedSocket | undefined;
           if (!socket) continue;
 
-          const isPlayer = updatedState.players.some((p) => p.id === socket.userId);
-          // Only send valid moves to the active player
-          const isActivePlayer =
-            updatedState.gameStatus === 'active' &&
-            isPlayer &&
-            updatedState.players.find((p) => p.id === socket.userId)?.playerNumber ===
-              updatedState.currentPlayer;
-          const validMoves = isActivePlayer
+          const validMoves = isPlayersTurn(updatedState, socket.userId)
             ? this.gameEngine.getValidMoves(updatedState.currentPlayer)
             : [];
 
