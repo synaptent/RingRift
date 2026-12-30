@@ -111,9 +111,9 @@ describe('RuleEngine - Branch Coverage', () => {
   });
 
   // ==========================================================================
-  // validateCapture branches
+  // overtaking capture validation
   // ==========================================================================
-  describe('validateCapture branches', () => {
+  describe('overtaking capture validation', () => {
     it('returns false when not in capture-allowed phase', () => {
       const state = createTestGameState();
       state.currentPhase = 'ring_placement';
@@ -218,7 +218,7 @@ describe('RuleEngine - Branch Coverage', () => {
   // ==========================================================================
   // Chain capture continuation validation
   // ==========================================================================
-  describe('validateChainCaptureContinuation branches', () => {
+  describe('chain continuation validation', () => {
     it('returns false when not in chain_capture phase', () => {
       const state = createTestGameState();
       state.currentPhase = 'movement';
@@ -271,7 +271,7 @@ describe('RuleEngine - Branch Coverage', () => {
   // ==========================================================================
   // Stack movement validation branches
   // ==========================================================================
-  describe('validateStackMovement branches', () => {
+  describe('stack movement validation', () => {
     it('returns false during ring_placement phase', () => {
       const state = createTestGameState();
       state.currentPhase = 'ring_placement';
@@ -332,7 +332,7 @@ describe('RuleEngine - Branch Coverage', () => {
   // ==========================================================================
   // Line processing validation branches
   // ==========================================================================
-  describe('validateLineProcessingMove branches', () => {
+  describe('line decision validation', () => {
     it('validates process_line move', () => {
       const state = createTestGameState();
       state.currentPhase = 'line_processing';
@@ -676,7 +676,7 @@ describe('RuleEngine - Branch Coverage', () => {
   });
 
   // ==========================================================================
-  // Path clearing (isPathClear) - internal method covered via validateStackMovement
+  // Path clearing through the shared movement validator
   // ==========================================================================
   describe('path clearing via movement', () => {
     it('validates movement with clear path', () => {
@@ -942,50 +942,33 @@ describe('RuleEngine - Branch Coverage', () => {
   // Valid moves enumeration
   // ==========================================================================
   describe('getValidMoves', () => {
-    it('returns moves for ring placement phase', () => {
+    it('offers one to three rings on empty cells with five rings in hand', () => {
       const state = createTestGameState();
-      state.currentPhase = 'ring_placement';
-      state.currentPlayer = 1;
       state.players[0].ringsInHand = 5;
-
-      const moves = ruleEngine.getValidMoves(1, state);
-      expect(Array.isArray(moves)).toBe(true);
+      const atOrigin = ruleEngine.getValidMoves(state).filter((m) => m.to.x === 0 && m.to.y === 0);
+      expect(atOrigin.map((m) => m.placementCount)).toEqual([1, 2, 3]);
     });
 
-    it('returns moves for movement phase', () => {
+    it('requires the stack to move at least its height', () => {
       const state = createTestGameState();
       state.currentPhase = 'movement';
-      state.currentPlayer = 1;
-      addStack(state.board, pos(3, 3), 1, 2, 2);
-
-      const moves = ruleEngine.getValidMoves(1, state);
-      expect(Array.isArray(moves)).toBe(true);
+      addStack(state.board, pos(3, 3), 1, 2);
+      const moves = ruleEngine.getValidMoves(state);
+      expect(moves.some((m) => m.to.x === 4 && m.to.y === 3)).toBe(false);
+      expect(moves.some((m) => m.to.x === 5 && m.to.y === 3)).toBe(true);
     });
 
-    it('returns empty array for player with no valid moves', () => {
+    it('records the forced no-op when the player has no stacks or recovery', () => {
       const state = createTestGameState();
       state.currentPhase = 'movement';
-      state.currentPlayer = 1;
-      // No stacks for player 1
-
-      const moves = ruleEngine.getValidMoves(1, state);
-      expect(Array.isArray(moves)).toBe(true);
+      expect(ruleEngine.getValidMoves(state).map((m) => m.type)).toEqual(['no_movement_action']);
     });
 
-    it('returns moves for line processing phase', () => {
+    it('offers a real line even with an empty formedLines cache', () => {
       const state = createTestGameState();
       state.currentPhase = 'line_processing';
-      state.currentPlayer = 1;
-      state.board.formedLines = [
-        {
-          player: 1,
-          positions: [pos(0, 0), pos(1, 0), pos(2, 0), pos(3, 0)],
-          length: 4,
-        },
-      ];
-
-      const moves = ruleEngine.getValidMoves(1, state);
-      expect(Array.isArray(moves)).toBe(true);
+      for (let x = 0; x < 4; x++) addMarker(state.board, pos(x, 0), 1);
+      expect(ruleEngine.getValidMoves(state).map((m) => m.type)).toContain('process_line');
     });
   });
 });
