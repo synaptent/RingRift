@@ -76,6 +76,7 @@ interface UserWhereInput {
   passwordResetToken?: string;
   passwordResetExpires?: { gt?: Date };
   OR?: Array<Pick<UserWhereInput, 'email' | 'username'>>;
+  NOT?: { id: string };
   [key: string]: unknown;
 }
 
@@ -140,31 +141,22 @@ interface RefreshTokenUpdateManyArgs {
 // Minimal Prisma-like client stub for tests
 // ============================================================================
 
+function matchesIdentity(
+  user: MockUser,
+  { email, username }: Pick<UserWhereInput, 'email' | 'username'>
+) {
+  if (email !== undefined && user.email !== email) return false;
+  if (username === undefined) return true;
+  if (typeof username === 'string') return user.username === username;
+  if (username.mode !== 'insensitive') return user.username === username.equals;
+  // usernameIgnoringCase escapes literal ILIKE characters for the database.
+  const literal = username.equals.replace(/\\([\\%_])/g, '$1');
+  return user.username.toLowerCase() === literal.toLowerCase();
+}
+
 const userModelStub = {
   findFirst: jest.fn(async (args: UserFindArgs) => {
     if (!args || !args.where) return null;
-
-    // Handle OR-based queries (for checking existing users by email/username)
-    if (args.where.OR) {
-      const { email, username } = args.where.OR.reduce<{ email?: string; username?: string }>(
-        (acc, cond) => ({
-          email: cond.email ?? acc.email,
-          // The routes compare usernames with a filter that ignores capital letters
-          username:
-            (typeof cond.username === 'object'
-              ? cond.username.equals.replace(/\\(.)/g, '$1')
-              : cond.username) ?? acc.username,
-        }),
-        { email: undefined, username: undefined }
-      );
-      return (
-        mockDb.users.find(
-          (u) =>
-            (email && u.email === email) ||
-            (username && u.username.toLowerCase() === username.toLowerCase())
-        ) || null
-      );
-    }
 
     // Handle password reset token queries
     if (args.where.passwordResetToken) {
@@ -183,10 +175,14 @@ const userModelStub = {
       );
     }
 
-    // Handle generic field-based queries, including soft-delete semantics.
+    // Keep the shared constraints on every alternative.
+    const { OR, NOT, ...where } = args.where;
     return (
       mockDb.users.find((u) => {
-        for (const [key, value] of Object.entries(args.where as Record<string, unknown>)) {
+        if (NOT?.id === u.id || !matchesIdentity(u, where)) return false;
+        if (OR && !OR.some((branch) => matchesIdentity(u, branch))) return false;
+        for (const [key, value] of Object.entries(where)) {
+          if (key === 'email' || key === 'username') continue;
           // For deletedAt: null, treat undefined and null as equivalent so that
           // tests can omit deletedAt on active users while routes still filter
           // with { deletedAt: null }.
@@ -262,7 +258,8 @@ const userModelStub = {
       const matches = mockDb.users.filter((u) =>
         Object.entries(args.where).every(([key, value]) => (u[key] ?? null) === value)
       );
-      for (const { id } of matches) await userModelStub.update({ where: { id }, data: args.data });
+      for (const { id } of matches)
+        await userModelStub.update({ where: { id }, data: args.data ?? {} });
       return { count: matches.length };
     }
   ),
