@@ -614,7 +614,8 @@ jobs:
           if git diff --quiet HEAD^1 -- \
             ../.github/workflows/ci.yml \
             app/ai/fast_turn_search.py app/ai/gumbel_mcts_ai.py app/ai/native \
-            scripts/export_replay_dataset.py scripts/generate_gumbel_selfplay.py \
+            app/training/replay_export.py scripts/export_replay_dataset.py \
+            scripts/generate_gumbel_selfplay.py \
             scripts/import_gpu_selfplay_to_db.py scripts/measure_game_quality.py \
             scripts/run_gpu_selfplay.py scripts/run_whole_turn_selfplay.py \
             tests/integration/test_small_trial.py

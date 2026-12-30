@@ -407,7 +407,7 @@ def test_recompute_only_the_damaged_cached_vector(finished_4p, tmp_path, monkeyp
         db.store_move_heuristics("game", 0, valid)
         db.store_move_heuristics("game", 1, np.full(width, np.nan, dtype=np.float32))
 
-    monkeypatch.setattr(f"scripts.export_replay_dataset.{extractor}", lambda *args, **kwargs: recomputed)
+    monkeypatch.setattr(f"app.training.replay_export.{extractor}", lambda *args, **kwargs: recomputed)
     export_main([
         "--db", str(db_path), "--board-type", "hex8", "--num-players", "4",
         "--output", str(out), "--encoder-version", "v2", "--board-aware-encoding",

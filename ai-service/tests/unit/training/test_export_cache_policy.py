@@ -124,7 +124,9 @@ def test_no_serial_samples_do_not_certify_previous_output():
 
     path = Path(__file__).resolve().parents[3] / "scripts/export_replay_dataset.py"
     functions = {fn.name: fn for fn in ast.parse(path.read_text()).body if isinstance(fn, ast.FunctionDef)}
-    multi = functions["export_replay_dataset_multi"]
+    library = path.parents[1] / "app/training/replay_export.py"
+    multi = next(node for node in ast.parse(library.read_text()).body
+                 if isinstance(node, ast.FunctionDef) and node.name == "export_replay_dataset_multi")
     (empty,) = [n for n in multi.body if isinstance(n, ast.If) and ast.unparse(n.test) == "not features_list"]
     main = functions["main"]
     start = next(
@@ -141,6 +143,7 @@ def test_no_serial_samples_do_not_certify_previous_output():
     marker = Mock()
     scope = {
         "export_replay_dataset_multi": Mock(return_value=False),
+        "result_counts": SimpleNamespace(total_games=0, total_samples=0),
         "db_paths": [],
         "board_type": None,
         "args": SimpleNamespace(num_players=2, output="experimental_previous.npz"),

@@ -8,7 +8,10 @@ fresh clones and CI runners do not depend on developer-machine paths.
 
 from __future__ import annotations
 
-from export_replay_dataset import main
+if __package__:
+    from .export_replay_dataset import main
+else:
+    from export_replay_dataset import main
 
 
 if __name__ == "__main__":  # pragma: no cover - compatibility CLI
