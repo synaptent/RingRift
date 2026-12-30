@@ -49,7 +49,7 @@ export interface SandboxBoardSectionProps {
   ringToLeave?: RingToLeave | undefined;
   /** Left out whenever pressing a stack does not pick it up. */
   stackDrag?: StackDrag | undefined;
-  onCellDoubleClick: (pos: Position) => void;
+  onCellDoubleClick: ((pos: Position) => void) | undefined;
   onCellContextMenu: (pos: Position) => void;
   /** Long press on a touch screen, usually the same as the context menu. */
   onCellLongPress?: (pos: Position) => void;

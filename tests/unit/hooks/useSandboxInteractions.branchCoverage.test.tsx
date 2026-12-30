@@ -72,6 +72,11 @@ jest.mock('../../../src/client/hooks/useInvalidMoveFeedback', () => ({
   }),
 }));
 
+function doubleClick(result: ReturnType<typeof useSandboxInteractions> | null, cell: Position) {
+  if (!result?.handleCellDoubleClick) throw new Error('Expected the placement shortcut');
+  result.handleCellDoubleClick(cell);
+}
+
 // Create a test component that uses the hook
 function TestComponent({
   onHookResult,
@@ -101,10 +106,7 @@ function TestComponent({
       <button data-testid="click-cell" onClick={() => result.handleCellClick({ x: 3, y: 3 })}>
         Click
       </button>
-      <button
-        data-testid="dbl-click-cell"
-        onClick={() => result.handleCellDoubleClick({ x: 3, y: 3 })}
-      >
+      <button data-testid="dbl-click-cell" onClick={() => doubleClick(result, { x: 3, y: 3 })}>
         Double Click
       </button>
       <button
@@ -449,7 +451,7 @@ describe('useSandboxInteractions', () => {
       );
 
       await act(async () => {
-        result!.handleCellDoubleClick({ x: 4, y: 4 });
+        doubleClick(result, { x: 4, y: 4 });
         await flushMicrotasks();
       });
 
@@ -470,7 +472,7 @@ describe('useSandboxInteractions', () => {
       );
 
       await act(async () => {
-        result!.handleCellDoubleClick({ x: 4, y: 4 });
+        doubleClick(result, { x: 4, y: 4 });
         await flushMicrotasks();
       });
 
@@ -491,7 +493,7 @@ describe('useSandboxInteractions', () => {
       );
 
       await act(async () => {
-        result!.handleCellDoubleClick({ x: 4, y: 4 });
+        doubleClick(result, { x: 4, y: 4 });
         await flushMicrotasks();
       });
 
@@ -529,7 +531,7 @@ describe('useSandboxInteractions', () => {
       );
 
       await act(async () => {
-        result!.handleCellDoubleClick({ x: 4, y: 4 });
+        doubleClick(result, { x: 4, y: 4 });
         await flushMicrotasks();
       });
 
@@ -565,7 +567,7 @@ describe('useSandboxInteractions', () => {
       );
 
       await act(async () => {
-        result!.handleCellDoubleClick({ x: 4, y: 4 });
+        doubleClick(result, { x: 4, y: 4 });
         await flushMicrotasks();
       });
 
