@@ -27,9 +27,6 @@ import {
   claimLimits,
   enumerateProcessTerritoryRegionMoves,
   enumerateTerritoryEliminationMoves,
-  enumerateProcessLineMoves,
-  enumerateChooseLineRewardMoves,
-  findLinesForPlayer,
   // Canonical placement validation + enumeration (TS SSOT)
   validatePlacementOnBoardAggregate,
   enumeratePlacementPositions,
@@ -45,6 +42,7 @@ import {
 } from '../../shared/engine';
 import { enumerateRecoveryMoves } from '../../shared/engine/aggregates/RecoveryAggregate';
 import { getMovementDirectionsForBoardType } from '../../shared/engine/core';
+import { getValidMoves as getOrchestratorMoves } from '../../shared/engine/orchestration/turnOrchestrator';
 import { validateMoveWithFSM } from '../../shared/engine/fsm/FSMAdapter';
 import { flagEnabled, debugLog } from '../../shared/utils/envFlags';
 import { BoardManager } from './BoardManager';
@@ -119,11 +117,14 @@ export class RuleEngine {
         return this.validateChainCaptureContinuation(move, gameState);
       case 'process_line':
       case 'choose_line_option':
-        return this.validateLineProcessingMove(move, gameState);
+        // The FSM has matched the live marker set and selection, in either traversal order.
+        return gameState.currentPhase === 'line_processing';
       case 'choose_territory_option':
       case 'process_territory_region':
         return this.validateTerritoryProcessingMove(move, gameState);
       case 'eliminate_rings_from_stack':
+        // R123 line payments are already checked by the FSM against the eligible stacks.
+        if (gameState.currentPhase === 'line_processing') return true;
         return this.validateEliminationMove(move, gameState);
       case 'skip_placement':
         // Trivial validation: skipping placement is only allowed during the
@@ -609,13 +610,9 @@ export class RuleEngine {
         moves.push(...this.getValidCaptures(currentPlayer, gameState));
         break;
       case 'line_processing':
-        // Enumerate canonical line-processing decision moves (process_line
-        // and choose_line_option) for the current player based on the
-        // current board state. This mirrors the GameEngine helper but is
-        // stateless and suitable for unit tests that operate directly on
-        // RuleEngine and GameState.
-        moves.push(...this.getValidLineProcessingDecisionMoves(gameState));
-        break;
+        // The orchestrator detects lines afresh and offers only one-ring
+        // payments while a previous collapse is still owed (R120–R123).
+        return getOrchestratorMoves(gameState);
       case 'territory_processing': {
         // Enumerate canonical territory-processing decision moves
         // (choose_territory_option) for the current player, subject to
@@ -910,51 +907,6 @@ export class RuleEngine {
   }
 
   /**
-   * Enumerate canonical line-processing decision moves (process_line and
-   * choose_line_option) for the current state.
-   *
-   * This is now a thin, stateless adapter over the shared
-   * {@link enumerateProcessLineMoves} and {@link enumerateChooseLineRewardMoves}
-   * helpers so that backend RuleEngine, shared GameEngine, and sandbox all
-   * share a single source of truth for:
-   *
-   * - Which lines exist for the moving player.
-   * - How process_line decisions identify those lines (formedLines[0]).
-   * - How overlength reward options (collapse-all vs minimum-collapse
-   *   contiguous segments) are surfaced as choose_line_option Moves.
-   *
-   * Tests that care about the precise reward surface should assert against
-   * the shared helper behaviour rather than re-encoding counting logic here.
-   */
-  private getValidLineProcessingDecisionMoves(gameState: GameState): Move[] {
-    if (gameState.currentPhase !== 'line_processing') {
-      return [];
-    }
-
-    const movingPlayer = gameState.currentPlayer;
-
-    // Base process_line decisions: one per player-owned line, using the
-    // canonical lineDecisionHelpers enumeration. We prefer the board's
-    // formedLines cache when present since the backend BoardManager keeps
-    // it up to date after movement/capture.
-    const processMoves = enumerateProcessLineMoves(gameState, movingPlayer, {
-      detectionMode: 'use_board_cache',
-    });
-
-    // Reward decisions are enumerated per line index. We drive the index
-    // sequence via findLinesForPlayer so that enumeration order remains
-    // stable even if detection internals change.
-    const playerLines = findLinesForPlayer(gameState.board, movingPlayer);
-    const rewardMoves: Move[] = [];
-
-    playerLines.forEach((_line, index) => {
-      rewardMoves.push(...enumerateChooseLineRewardMoves(gameState, movingPlayer, index));
-    });
-
-    return [...processMoves, ...rewardMoves];
-  }
-
-  /**
    * Enumerate canonical territory-processing decision moves
    * (choose_territory_option) for the current state. This now delegates to
    * the shared {@link enumerateProcessTerritoryRegionMoves} helper so that
@@ -1160,63 +1112,6 @@ export class RuleEngine {
   }
 
   /**
-   * Internal no-op hook to keep selected helper methods referenced so that
-   * ts-node/TypeScript with noUnusedLocals can compile the server in dev
-   * without treating them as dead code. This has no runtime impact; it
-   * simply preserves helpers for parity/debug tooling and future rules
-   * extensions.
-   */
-  /**
-   * Validate line-processing decision moves (process_line / choose_line_option)
-   * during the dedicated 'line_processing' phase.
-   *
-   * For now we treat these as structurally valid when:
-   * - The game is in line_processing phase,
-   * - The move is made by the current player, and
-   * - When formedLines[0] is provided, it matches one of the currently
-   *   detected lines for that player according to BoardManager.findAllLines.
-   *
-   * This keeps decision moves aligned with the same line view used for
-   * enumeration in GameEngine.getValidLineProcessingMoves.
-   */
-  private validateLineProcessingMove(move: Move, gameState: GameState): boolean {
-    if (gameState.currentPhase !== 'line_processing') {
-      return false;
-    }
-
-    if (move.player !== gameState.currentPlayer) {
-      return false;
-    }
-
-    const allLines = this.boardManager.findAllLines(gameState.board);
-    const playerLines = allLines.filter((line) => line.player === move.player);
-
-    if (playerLines.length === 0) {
-      return false;
-    }
-
-    // When the Move carries a concrete line in formedLines[0], ensure it
-    // corresponds to one of the currently-detected lines by comparing
-    // ordered marker positions.
-    if (move.formedLines && move.formedLines.length > 0) {
-      const target = move.formedLines[0];
-
-      const matchesExisting = playerLines.some((line) => {
-        if (line.positions.length !== target.positions.length) {
-          return false;
-        }
-        return line.positions.every((pos, idx) => positionsEqual(pos, target.positions[idx]));
-      });
-
-      if (!matchesExisting) {
-        return false;
-      }
-    }
-
-    return true;
-  }
-
-  /**
    * Validate territory-processing decision moves (`choose_territory_option`)
    * during the dedicated 'territory_processing' phase.
    *
@@ -1328,6 +1223,13 @@ export class RuleEngine {
     return true;
   }
 
+  /**
+   * Internal no-op hook to keep selected helper methods referenced so that
+   * ts-node/TypeScript with noUnusedLocals can compile the server in dev
+   * without treating them as dead code. This has no runtime impact; it
+   * simply preserves helpers for parity/debug tooling and future rules
+   * extensions.
+   */
   private _debugUseInternalHelpers(): void {
     void this.getPlayerStats;
     void this.areAdjacent;
