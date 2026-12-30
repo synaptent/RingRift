@@ -16,8 +16,6 @@ from .easy_turn import EASY
 
 logger = logging.getLogger(__name__)
 
-MOST_LEVELS = 20  # a ladder can have; today's have ten
-
 
 def _easy_rows(*players: str) -> list[tuple[int, dict]]:
     """Random moves, these ``players`` of easy_turn.py and the one-step heuristic."""
@@ -72,13 +70,13 @@ def _rows(board: BoardType, num_players: int) -> list[tuple[int, dict]] | None:
     return NEW_LADDERS[board][1] if board in NEW_LADDERS and num_players == 2 and new_ladder_enabled() else None
 
 
-def _row(level: int, state: GameState) -> tuple[int, dict]:
+def _row(level: int, state: GameState | None) -> tuple[int, dict]:
     """The row of ``level`` in this game: a level of today, 1 to 10, and what differs from it."""
-    rows = _rows(state.board.type, len(state.players)) if _new_ladder_covers(state) else None
+    rows = _rows(state.board.type, len(state.players)) if state and _new_ladder_covers(state) else None
     return rows[min(level, len(rows)) - 1] if rows else (min(level, 10), {})
 
 
-def level_of_today(level: int, state: GameState) -> int:
+def level_of_today(level: int, state: GameState | None) -> int:
     """The level of today, 1 to 10, that a request for ``level`` starts from in this game."""
     return _row(level, state)[0]
 

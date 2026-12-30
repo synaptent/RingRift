@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from fastapi.encoders import jsonable_encoder
 from fastapi.testclient import TestClient
 
 from app import main
@@ -522,3 +523,26 @@ def test_the_best_of_six_turns_is_the_one_that_gains_most(core):
     assert len(offered) == 6
     best = max(_gain(state, after) for _, after in offered)
     assert steps in [plan for plan, after in offered if _gain(state, after) == best]
+
+
+@pytest.mark.parametrize("choice, options", [
+    ("line_reward_option", ["option_2_min_collapse_no_elimination"]),
+    ("ring_elimination", [{"stackPosition": {"x": 0, "y": 0}, "capHeight": 1, "totalHeight": 1}]),
+    ("region_order", []),
+    ("line_order", [{"lineId": "1", "markerPositions": [{"x": 0, "y": 0}]}]),
+    ("capture_direction", [{"targetPosition": {"x": 1, "y": 0}, "landingPosition": {"x": 2, "y": 0}, "capturedCapHeight": 1}]),
+])
+def test_a_choice_can_be_asked_at_every_level(monkeypatch, choice, options):
+    monkeypatch.setenv("RINGRIFT_NEW_LADDER", "1")
+    client, state = TestClient(main.app), jsonable_encoder(with_points(start(BoardType.SQUARE8)), by_alias=True)
+
+    def ask(level, **more):
+        return client.post(f"/ai/choice/{choice}", json={"playerNumber": 1, "difficulty": level, "options": options, **more})
+
+    assert ask(main.MOST_LEVELS + 1).status_code == 422
+    for level in (1, 14, main.MOST_LEVELS):
+        reply = ask(level)
+        assert reply.status_code == 200, reply.text
+        assert reply.json()["difficulty"] == level
+    # Level 3 of the new ladder starts from today's level 1, level 3 without a game state is today's.
+    assert ask(3, gameState=state).json()["aiType"] == "random" != ask(3).json()["aiType"]
