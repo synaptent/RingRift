@@ -167,9 +167,17 @@ describe('RematchService', () => {
     it.each([3, 4])('waits for every other human in a %i-player rematch', async (seats) => {
       const game = { ...mockGame, player3Id: 'user-3', player4Id: seats === 4 ? 'user-4' : null };
       const pending = { ...mockRequest, game };
-      const acceptedSeats: number[] = [];
+      const acceptedSeats = new Set<number>();
+      mockPrisma.rematchRequest.updateMany.mockImplementation(async ({ data }) => {
+        if (data.acceptedSeats) {
+          const seat = data.acceptedSeats.push;
+          if (acceptedSeats.has(seat)) return { count: 0 };
+          acceptedSeats.add(seat);
+        }
+        return { count: 1 };
+      });
       mockPrisma.rematchRequest.findUnique.mockImplementation(async ({ select }) =>
-        select ? { acceptedSeats } : pending
+        select ? { acceptedSeats: [...acceptedSeats] } : pending
       );
       mockPrisma.rematchRequest.update.mockResolvedValue({
         ...pending,
@@ -177,10 +185,8 @@ describe('RematchService', () => {
         newGameId: 'new-game-id',
       });
 
-      // The transaction reads the stored seats, including concurrent votes.
-      acceptedSeats.push(2);
+      // Repeating a reply cannot fill another seat.
       for (const user of seats === 4 ? [2, 2, 3] : [2, 2]) {
-        if (user === 3) acceptedSeats.push(3);
         const result = await service.acceptRematch('request-1', 'user-' + user, createGameFn);
         expect(createGameFn).not.toHaveBeenCalled();
         expect(result).toMatchObject({ success: true, request: { status: 'pending' } });
@@ -196,7 +202,6 @@ describe('RematchService', () => {
           data: { acceptedSeats: { push: user } },
         });
       }
-      acceptedSeats.push(seats);
       const result = await service.acceptRematch('request-1', 'user-' + seats, createGameFn);
       expect(result).toMatchObject({ success: true, newGameId: 'new-game-id' });
       expect(createGameFn).toHaveBeenCalledTimes(1);
