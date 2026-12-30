@@ -12,59 +12,10 @@
 
 import { AIEngine, AIType } from '../../src/server/game/ai/AIEngine';
 import { aiFallbackMovesCounter } from '../../src/server/utils/rulesParityMetrics';
-import type { GameState } from '../../src/shared/types/game';
+import { createTestGameState } from '../utils/fixtures';
 
-// Construct the minimal GameState shape that the fallback move selector
-// needs (it calls into the rules engine for legal moves — we intercept
-// by mocking the rules engine at the constructor level).
-jest.mock('../../src/server/game/RuleEngine', () => {
-  return {
-    RuleEngine: jest.fn().mockImplementation(() => ({
-      getValidMoves: () => [
-        {
-          id: 'place-test',
-          type: 'place',
-          player: 1,
-          to: { x: 0, y: 0 },
-          ringsToPlace: 1,
-          timestamp: new Date(),
-          thinkTime: 0,
-          moveNumber: 1,
-        },
-        {
-          id: 'place-test-2',
-          type: 'place',
-          player: 1,
-          to: { x: 1, y: 0 },
-          ringsToPlace: 1,
-          timestamp: new Date(),
-          thinkTime: 0,
-          moveNumber: 1,
-        },
-      ],
-    })),
-  };
-});
-
-function makeMinimalGameState(): GameState {
-  return {
-    id: 'test-game',
-    status: 'active',
-    boardType: 'square8',
-    currentPlayer: 1,
-    players: [{ playerNumber: 1, name: 'p1' } as any, { playerNumber: 2, name: 'p2' } as any],
-    currentPhase: 'placement',
-    moveHistory: [],
-    board: {
-      type: 'square8',
-      stacks: new Map(),
-      markers: new Map(),
-      collapsedSpaces: new Map(),
-      territories: new Map(),
-      formedLines: [],
-    } as any,
-    rngSeed: 1,
-  } as unknown as GameState;
+function makeMinimalGameState() {
+  return createTestGameState({ id: 'test-game', currentPlayer: 1, rngSeed: 1 });
 }
 
 async function readLabelSample(
@@ -72,10 +23,10 @@ async function readLabelSample(
   labels: Record<string, string>
 ): Promise<number> {
   const collected = await metric.get();
-  const match = collected.values.find((v: any) => {
-    if (!v.labels) return false;
+  const match = collected.values.find((v) => {
+    const sample: Partial<Record<string, string | number>> = v.labels;
     for (const [k, want] of Object.entries(labels)) {
-      if (v.labels[k] !== want) return false;
+      if (sample[k] !== want) return false;
     }
     return true;
   });
@@ -96,7 +47,7 @@ describe('getLocalFallbackMove tier context (#86)', () => {
 
     const state = makeMinimalGameState();
     const move = engine.getLocalFallbackMove(1, state);
-    expect(move).not.toBeNull();
+    expect(move).toMatchObject({ type: 'place_ring', player: 1 });
 
     const after = await readLabelSample(aiFallbackMovesCounter, {
       reason: 'service_degraded',
