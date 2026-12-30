@@ -211,10 +211,42 @@ describe('BoardView Touch Gestures', () => {
         },
       ],
       [
+        'a second finger held outside the board',
+        (cell) => {
+          const outside = document.body;
+          const second = createTouch(outside, { identifier: 1 });
+          const fingers = [createTouch(cell), second];
+          expect(
+            fireEvent.touchStart(outside, { touches: fingers, changedTouches: [second] })
+          ).toBe(true);
+          act(() => {
+            jest.advanceTimersByTime(LONG_PRESS_DELAY_MS + 100);
+          });
+          fireEvent.touchEnd(outside, { touches: [fingers[0]], changedTouches: [second] });
+          fireEvent.touchEnd(cell);
+        },
+      ],
+      [
         'an off-board contact',
         (cell) => {
           // A second finger can start outside the board and only show up at release.
           fireEvent.touchEnd(cell, { touches: [createTouch(document.body, { identifier: 1 })] });
+        },
+      ],
+      [
+        'switching apps without a blur or touchcancel',
+        (cell) => {
+          const hidden = jest.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+          try {
+            fireEvent(document, new Event('visibilitychange'));
+            act(() => {
+              jest.advanceTimersByTime(LONG_PRESS_DELAY_MS + 100);
+            });
+          } finally {
+            hidden.mockRestore();
+          }
+          fireEvent(document, new Event('visibilitychange'));
+          fireEvent.touchEnd(cell);
         },
       ],
       [

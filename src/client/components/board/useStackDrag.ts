@@ -87,6 +87,11 @@ export function useStackDrag(options: Options) {
   useLayoutEffect(follow, [dragged, follow]);
   useEffect(() => () => gesture.current?.stop(), []);
 
+  const cancelPress = useCallback(() => {
+    if (press.current) press.current.cancelled = true;
+    gesture.current?.cancel();
+  }, []);
+
   const start = (e: React.PointerEvent, from: Position) => {
     const { drag, selected } = latest.current;
     if (!drag || e.button !== 0 || !e.isPrimary) return;
@@ -159,7 +164,6 @@ export function useStackDrag(options: Options) {
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
       window.removeEventListener('keydown', onKey);
-      window.removeEventListener('blur', cancel);
       gesture.current = null;
       setDragged(null);
     };
@@ -168,7 +172,6 @@ export function useStackDrag(options: Options) {
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
     window.addEventListener('keydown', onKey);
-    window.addEventListener('blur', cancel);
     gesture.current = { cancel, stop };
   };
 
@@ -196,5 +199,5 @@ export function useStackDrag(options: Options) {
     onDoubleClickCapture: swallowRelease,
   };
 
-  return { dragged, dropped, setDropped, start, gridEvents, boardRef, ghostRef };
+  return { dragged, dropped, setDropped, start, gridEvents, boardRef, ghostRef, cancelPress };
 }
