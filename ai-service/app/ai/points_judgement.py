@@ -30,9 +30,9 @@ NEW_LADDER: dict[int, dict] = {
     9: {"whole_turn_ms": 20_000, "whole_turn_bot": "tree"},  # mostly 1 to 2 s a turn
     10: {"whole_turn_ms": 2_000, "whole_turn_style": "gumbel", "whole_turn_net": "turn_net_square8_2p.bin"},
 }
-# The same for two players on hex8, 24 rings each to 60 points, a claim leaves a stack. Levels 5 to 9
-# beat the one below in 65 to 89% of 80 games, levels 3 and 4 in 80 and 60% of 20 (29 Dec 2026).
-# DRAFT: level 10 is not shown to be stronger than level 9 (60% [50, 71]).
+# The same for two players on hex8, 24 rings each to 60 points, a claim leaves a stack. Levels 3 to 9
+# beat the one below in 67 to 85% of 60 or 80 games, played with rulesOptions.realMoves (29 Dec 2026).
+# DRAFT: level 10 is not shown to be stronger than level 9 (56% [45, 68] of 80).
 NEW_HEX8_LADDER: dict[int, dict] = {
     3: {"whole_turn_ms": 10_000, "whole_turn_bot": "greedy"},
     4: {"ai_type": AIType.BRS, "think_time_ms": 1_000, "turn_limit": None},
