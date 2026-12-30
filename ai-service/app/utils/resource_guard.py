@@ -936,6 +936,13 @@ def _temporary(path: Path) -> bool:
     return path.name.startswith("~") or path.name.endswith((".tmp", ".part", ".temp", ".pyc"))
 
 
+def _cleanup_candidate(path: Path) -> bool:
+    try:
+        return not may_hold_games(path) and not path.is_symlink() and path.is_file()
+    except OSError:
+        return False
+
+
 def _cleanup_aged_files(
     root: Path, pattern: str, cutoff: float, label: str, dry_run: bool,
     include: Callable[[Path], bool],
@@ -945,12 +952,12 @@ def _cleanup_aged_files(
 
     count = 0
     for path in root.rglob(pattern):
-        if not include(path) or may_hold_games(path) or path.is_symlink():
+        if not include(path) or not _cleanup_candidate(path):
             continue
         if path.suffix.lower() in (".pt", ".pth"):  # Only checkpoint retention handles models.
             continue
         try:
-            if path.is_file() and path.stat().st_mtime < cutoff:
+            if path.stat().st_mtime < cutoff:
                 if not dry_run:
                     path.unlink()
                 count += 1
@@ -1002,9 +1009,7 @@ def cleanup_old_checkpoints(keep_per_config: int = 5, dry_run: bool = False) -> 
 
     for model_file in models_dir.glob("*.pth"):
         stem = model_file.stem.lower()
-        if "best" in stem or may_hold_games(model_file):
-            continue
-        if model_file.is_symlink() or not model_file.is_file():
+        if "best" in stem or not _cleanup_candidate(model_file):
             continue
 
         # checkpoint_manager appends the timestamp to the model stem.

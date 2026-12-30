@@ -539,6 +539,30 @@ class TestDiskPressureCleanup:
             )
             assert set(models.iterdir()) == (before if preview else before - expected)
 
+    def test_unreadable_entries_do_not_abort_cleanup(self, tmp_path, monkeypatch):
+        from app.utils import resource_guard as guard
+
+        models = tmp_path / "models"
+        models.mkdir()
+        denied = {tmp_path / "busy.tmp", models / "v5_hex8_2p_20261201_121415.pth"}
+        scratch = tmp_path / "ok.tmp"
+        for path in {*denied, scratch}:
+            path.write_bytes(b"contents")
+            os.utime(path, (1, 1))
+        check_link = guard.Path.is_symlink
+
+        def is_symlink(path):
+            if path in denied:
+                raise PermissionError("unreadable entry")
+            return check_link(path)
+
+        monkeypatch.setattr(guard.Path, "is_symlink", is_symlink)
+        guard.trigger_disk_cleanup(guard.DiskPressureLevel.EMERGENCY, dry_run=True)
+        assert scratch.exists()
+        guard.trigger_disk_cleanup(guard.DiskPressureLevel.EMERGENCY)
+        assert not scratch.exists()
+        assert all(p.exists() for p in denied)
+
     def test_disk_pressure_level_import(self):
         """DiskPressureLevel should be importable."""
         from app.utils.resource_guard import DiskPressureLevel
