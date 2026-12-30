@@ -2050,12 +2050,12 @@ export class GameEngine {
     });
   }
 
-  /** Settle elapsed time once. Only a completed turn earns an increment. */
+  /** A running clock earns the turn increment even when the last step takes zero milliseconds. */
   private settlePlayerClock(seat: number, completedTurn = false): void {
+    if (!this.clockManager.hasActiveTimer(seat)) return;
     const elapsed = this.clockManager.stopTimerAndGetElapsed(seat);
-    if (elapsed <= 0) return;
     const player = this.gameState.players.find((p) => p.playerNumber === seat);
-    if (!player) return;
+    if (!player || player.timeRemaining <= 0) return;
     const incrementMs = completedTurn ? (this.gameState.timeControl?.increment ?? 0) * 1000 : 0;
     player.timeRemaining = Math.max(0, player.timeRemaining - elapsed + incrementMs);
   }

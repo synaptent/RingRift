@@ -28,8 +28,11 @@ export function ringsToLeave({ rings }: Pick<RingStack, 'rings'>): LeftRing[] {
   return rings.every((ring) => ring === rings[0]) ? ['top'] : ['top', 'bottom'];
 }
 
-function choicesFor(state: GameState, move: Move): LeftRing[] {
-  if (!mayLeaveRings(state) || !STEPS.has(move.type) || !move.from) return [];
+type StepState = Pick<GameState, 'board' | 'rulesOptions'>;
+type Step = Pick<Move, 'from'> & { leaves?: LeftRing | null | undefined };
+
+function choicesFor(state: StepState, move: Step): LeftRing[] {
+  if (!mayLeaveRings(state) || !move.from) return [];
   const { stacks, type } = state.board;
   const stack = stacks.get(storedKey(stacks, move.from, type));
   return stack ? ringsToLeave(stack) : [];
@@ -40,7 +43,7 @@ export function withRingsToLeave(state: GameState, moves: Move[]): Move[] {
   if (!mayLeaveRings(state)) return moves;
   return moves.flatMap((move) => [
     move,
-    ...choicesFor(state, move).map((leaves) => ({
+    ...(STEPS.has(move.type) ? choicesFor(state, move) : []).map((leaves) => ({
       ...move,
       id: `${move.id}-leaves-${leaves}`,
       leaves,
@@ -50,8 +53,19 @@ export function withRingsToLeave(state: GameState, moves: Move[]): Move[] {
 
 /** Whether a move leaves nothing, or a ring that its stack may leave. Python writes nothing as null. */
 export function leavesLegally(state: GameState, move: Move): boolean {
-  const { leaves } = move as { leaves?: LeftRing | null };
-  return leaves === undefined || leaves === null || choicesFor(state, move).includes(leaves);
+  return move.leaves == null || (STEPS.has(move.type) && stepLeavesLegally(state, move));
+}
+
+/** Also used by the action engine, whose steps use different type names. */
+export function stepLeavesLegally(state: StepState, step: Step): boolean {
+  return step.leaves == null || choicesFor(state, step).includes(step.leaves);
+}
+
+/** Direct board mutations can also be called without the action validator. */
+export function splitForStep(state: StepState, stack: RingStack, step: Step) {
+  if (step.leaves == null) return undefined;
+  if (!stepLeavesLegally(state, step)) throw new Error('This stack cannot leave that ring');
+  return splitStack(stack, step.leaves);
 }
 
 /** Splits a stack that sets off into the ring that stays and the stack that goes on. */

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import zlib
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 
 from app.db.replay_serialization import _deserialize_move
@@ -78,11 +78,39 @@ class ReplayValidationMixin:
         # An invalid UTF-8 TEXT cell otherwise aborts SQLite's entire cursor
         # before the per-game JSON validator can report it. A BLOB cast in a
         # UTF-16 database would expose UTF-16 bytes, so let SQLite transcode there.
-        self._move_json_field = (
-            "CAST(move_json AS BLOB) AS move_json"
-            if conn.execute("PRAGMA encoding").fetchone()[0] == "UTF-8"
-            else "move_json"
-        )
+        utf8 = conn.execute("PRAGMA encoding").fetchone()[0] == "UTF-8"
+        self._move_json_field = "CAST(move_json AS BLOB) AS move_json" if utf8 else "move_json"
+        self._inline_fields = "moves"
+        self._metadata_fields = "*"
+        self._inline_metadata_keys = None
+        if utf8 and "moves" in self._schema_columns:
+            # SELECT * would decode a damaged legacy copy even when normalized
+            # moves take precedence. Preserve every other field and storage type.
+            columns = conn.execute("SELECT * FROM games LIMIT 0").description
+            self._inline_metadata_keys = [column[0] for column in columns]
+            value = "CASE WHEN typeof(moves)='text' THEN CAST(moves AS BLOB) ELSE moves END AS moves"
+            fields = [
+                value if name == "moves" else '"' + name.replace('"', '""') + '"'
+                for name in self._inline_metadata_keys
+            ]
+            self._metadata_fields = ", ".join([*fields, "typeof(moves)"])
+            self._inline_fields = value + ", typeof(moves)"
+
+    def _inline_value(self, row: sqlite3.Row) -> str | bytes | int | float | None:
+        value = row["moves"]
+        if self._inline_metadata_keys is not None and row[-1] == "text":
+            return value.decode("utf-8")
+        return value
+
+    def _game_metadata(self, row: sqlite3.Row) -> dict:
+        if self._inline_metadata_keys is None:
+            return dict(row)
+        # The final expression is the storage type, not a metadata field.
+        metadata = dict(zip(self._inline_metadata_keys, row[:-1], strict=True))
+        # Keep unreadable bytes for inspection. Only a move read can reject this game.
+        with suppress(UnicodeDecodeError):
+            metadata["moves"] = self._inline_value(row)
+        return metadata
 
     def get_state_at_move(
         self,

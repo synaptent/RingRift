@@ -7,6 +7,7 @@ import {
   Move,
   BoardType,
   TimeControl,
+  RulesOptions,
 } from '../types/game';
 
 // Re-export types used in the engine interface
@@ -27,7 +28,7 @@ export interface GameState {
   readonly moveHistory: ReadonlyArray<Move>;
   readonly gameStatus: GameStatus;
   readonly timeControl: TimeControl;
-  readonly winner?: number;
+  readonly winner?: number | undefined;
   readonly createdAt: Date;
   readonly lastMoveAt: Date;
   readonly isRated: boolean;
@@ -39,10 +40,7 @@ export interface GameState {
   readonly victoryThreshold: number;
   readonly territoryVictoryThreshold: number;
   // Optional per-game rules overrides (mirrors canonical GameState from game.ts)
-  readonly rulesOptions?: {
-    ringsPerPlayer?: number;
-    lpsRoundsRequired?: number;
-  };
+  readonly rulesOptions?: RulesOptions;
 }
 
 /**

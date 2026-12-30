@@ -27,7 +27,12 @@
 import type { GameState, BoardState, Position, Move, BoardType } from '../../types/game';
 import { positionToString } from '../../types/game';
 
-import type { ValidationResult, OvertakingCaptureAction, ContinueChainAction } from '../types';
+import type {
+  GameState as ActionState,
+  ValidationResult,
+  OvertakingCaptureAction,
+  ContinueChainAction,
+} from '../types';
 
 import {
   getMovementDirectionsForBoardType,
@@ -41,7 +46,7 @@ import { directionId, planeAround, squareAndDirection, squareOn } from '../joine
 import { isValidPosition } from '../validators/utils';
 import { createMovementBoardView, matchesStackKey } from '../movementBoardView';
 import { positionKeys, storedKey } from '../positionKeys';
-import { leavesLegally, splitStack } from '../leaveRing';
+import { leavesLegally, splitForStep, stepLeavesLegally } from '../leaveRing';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Types
@@ -306,8 +311,8 @@ export function validateCaptureMove(state: GameState, move: Move): CaptureValida
  * - Delegates to validateCaptureSegmentOnBoard for capture-specific validation
  */
 export function validateCapture(
-  state: GameState,
-  action: OvertakingCaptureAction
+  state: GameState | ActionState,
+  action: OvertakingCaptureAction | ContinueChainAction
 ): CaptureValidationResult {
   // 1. Phase Check
   // Capture can happen in 'movement' (initial capture) or 'capture'/'chain_capture' phases
@@ -355,6 +360,10 @@ export function validateCapture(
     !isValidPosition(action.captureTarget, state.board.type, state.board.size)
   ) {
     return { valid: false, reason: 'Position off board', code: 'INVALID_POSITION' };
+  }
+
+  if (!stepLeavesLegally(state, action)) {
+    return { valid: false, reason: 'This stack cannot leave that ring', code: 'INVALID_CAPTURE' };
   }
 
   // 4. Use Shared Core Validator
@@ -699,7 +708,7 @@ export function mutateCapture(
   newState.board.stacks.delete(fromKey);
 
   // 2. Place marker at origin, unless a ring stays there
-  const split = action.leaves && splitStack(standing, action.leaves);
+  const split = splitForStep(state, standing, action);
   const attacker = split ? split.goes : standing;
   if (split) newState.board.stacks.set(fromKey, split.stays);
   else

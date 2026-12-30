@@ -2,6 +2,13 @@
  * An option for each game: a stack that moves or jumps may leave its top or bottom ring instead of
  * a marker. See docs/rules/STANDARD_RULES.md. The Python half is ai-service/tests/unit/rules/test_leave_ring.py.
  */
+import { GameEngine } from '../../src/shared/engine/GameEngine';
+import { moveToGameAction } from '../../src/shared/engine/moveActionAdapter';
+import {
+  applyMovement,
+  validateMovement,
+} from '../../src/shared/engine/aggregates/MovementAggregate';
+import { applyCapture, validateCapture } from '../../src/shared/engine/aggregates/CaptureAggregate';
 import { replayGameNotation, serializeGameNotation } from '../../src/shared/engine/gameNotation';
 import { ZodMoveSchema } from '../../src/shared/engine/contracts/validators';
 import { createInitialGameState } from '../../src/shared/engine/initialState';
@@ -69,6 +76,135 @@ const play = (state: GameState, move: Move) => {
   const rings = Object.fromEntries([...next.board.stacks].map(([key, s]) => [key, s.rings]));
   return { next, rings, markers: [...next.board.markers.keys()] };
 };
+
+describe('action engine and ring choices', () => {
+  it.each([
+    ['standard', {}, [1, 2], 'top'],
+    ['joined sides', { ...EITHER, boardEdges: 'joined' }, [1, 2], 'top'],
+    [
+      'joined corners',
+      { ...EITHER, boardEdges: 'joined', territoryJoins: 'corners' },
+      [1, 2],
+      'bottom',
+    ],
+    ['single ring', EITHER, [1], 'top'],
+    ['one colour', EITHER, [1, 1], 'bottom'],
+  ] as const)(
+    'rejects a forbidden split on %s before changing the board',
+    (_, rules, rings, leaves) => {
+      const state = position(
+        [
+          [0, 0, ...rings],
+          [0, 2, 2],
+        ],
+        { rules }
+      );
+      for (const move of [step(state, '0,0', '3,0'), step(state, '0,0', '0,3', undefined, '0,2')]) {
+        const action = moveToGameAction({ ...move, leaves }, state);
+        const engine = new GameEngine(state);
+        expect(engine.processAction(action).type).toBe('ERROR_OCCURRED');
+        expect(engine.getGameState()).toBe(state);
+        if (action.type === 'MOVE_STACK') {
+          expect(validateMovement(state, action).valid).toBe(false);
+        } else if (action.type === 'OVERTAKING_CAPTURE') {
+          expect(validateCapture(state, action).valid).toBe(false);
+        }
+        expect(engine.processAction(moveToGameAction(move, state)).type).toBe('ACTION_PROCESSED');
+      }
+    }
+  );
+
+  it('preserves the chosen path across the joined edge and leaves a marker there', () => {
+    const state = position(
+      [
+        [0, 0, 1, 2],
+        [7, 7, 2],
+      ],
+      { rules: { boardEdges: 'joined' } }
+    );
+    const wrap = getValidMoves(state).find(
+      (m) => m.type === 'move_stack' && at(m.to) === '6,0' && m.direction?.x === -1
+    );
+    if (!wrap) throw new Error('Expected a move across the left edge');
+    const engine = new GameEngine(state);
+    expect(engine.processAction(moveToGameAction({ ...wrap, leaves: 'top' }, state)).type).toBe(
+      'ERROR_OCCURRED'
+    );
+    expect(engine.processAction(moveToGameAction(wrap, state)).type).toBe('ACTION_PROCESSED');
+    expect(engine.getGameState().board.stacks.get('6,0')?.rings).toEqual([1, 2]);
+    expect(engine.getGameState().board.markers.get('0,0')?.player).toBe(1);
+  });
+
+  it('refuses an illegal split through the direct movement and capture APIs', () => {
+    const state = position([
+      [0, 0, 1],
+      [0, 2, 2],
+    ]);
+    const move = step(state, '0,0', '3,0');
+    const jump = step(state, '0,0', '0,3', undefined, '0,2');
+    expect(applyMovement(state, { ...move, leaves: 'top' }).success).toBe(false);
+    expect(applyCapture(state, { ...jump, leaves: 'top' }).success).toBe(false);
+    expect(applyMovement(state, move).success).toBe(true);
+    expect(applyCapture(state, jump).success).toBe(true);
+  });
+
+  it.each([undefined, 'top', 'bottom'] as const)('keeps %s legal on a mixed stack', (leaves) => {
+    const state = position([
+      [0, 0, 1, 2],
+      [0, 2, 2],
+    ]);
+    for (const move of [
+      step(state, '0,0', '3,0', leaves),
+      step(state, '0,0', '0,3', leaves, '0,2'),
+    ]) {
+      const engine = new GameEngine(state);
+      expect(engine.processAction(moveToGameAction(move, state)).type).toBe('ACTION_PROCESSED');
+      const { board } = engine.getGameState();
+      const expected = processTurn(state, move).nextState.board;
+      expect(board.stacks).toEqual(expected.stacks);
+      expect(board.markers).toEqual(expected.markers);
+    }
+  });
+
+  it('checks the ring again on a continuation jump', () => {
+    const state = position(
+      [
+        [0, 0, 1],
+        [0, 2, 2],
+        [3, 3, 2],
+      ],
+      { rules: {} }
+    );
+    // The action engine keeps the landing separately from the prior move log.
+    state.moveHistory.push({
+      id: 'placed',
+      type: 'place_ring',
+      player: 1,
+      to: { x: 0, y: 0 },
+      placementCount: 1,
+      moveNumber: 1,
+      timestamp: new Date(),
+      thinkTime: 0,
+    });
+    const jump = step(state, '0,0', '0,3', undefined, '0,2');
+    const engine = new GameEngine(state);
+    expect(engine.processAction(moveToGameAction(jump, state)).type).toBe('ACTION_PROCESSED');
+    const next = engine.getGameState();
+    expect(next.currentPhase).toBe('chain_capture');
+    expect(next.chainCapturePosition).toEqual(jump.to);
+    const continuation = getValidMoves(processTurn(state, jump).nextState).find(
+      (m) => m.type === 'continue_capture_segment'
+    );
+    if (!continuation) throw new Error('Expected a continuation jump');
+    const action = moveToGameAction(continuation, next);
+    expect(action.type).toBe('CONTINUE_CHAIN');
+    expect(
+      engine.processAction(moveToGameAction({ ...continuation, leaves: 'top' }, next)).type
+    ).toBe('ERROR_OCCURRED');
+    expect(engine.getGameState()).toBe(next);
+    expect(engine.processAction(action).type).toBe('ACTION_PROCESSED');
+  });
+});
 
 describe('leaving a ring', () => {
   it('is a choice for every stack of two or more', () => {
