@@ -84,6 +84,12 @@ from typing import Any, Optional
 
 import numpy as np
 
+# A direct invocation (also from a sibling wrapper) starts in scripts/.
+if not __package__:
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+
 from app.config.s3_switch import S3_SWITCH, s3_enabled
 from app.db import GameReplayDB
 from app.models import BoardType
@@ -112,6 +118,10 @@ from app.training.replay_export import (
     DB_LOCK_MAX_RETRIES,
     DB_LOCK_MAX_WAIT,
     DISK_SPACE_SAFETY_MARGIN_MB,
+    HAS_FULL_HEURISTIC_EXTRACTOR,
+    HAS_HEURISTIC_EXTRACTOR,
+    HAS_QUALITY_SCORER,
+    HAS_SOURCE_WEIGHTING,
     NPZ_COMPRESSION_RATIO,
     _check_disk_space_for_export,
     _estimate_npz_size,
@@ -121,10 +131,15 @@ from app.training.replay_export import (
     _normalize_hex_move_coords,
     _open_db_with_retry,
     build_encoder,
+    compute_combined_weights,
+    compute_game_quality_from_params,
     export_replay_dataset_multi,
 )
 from app.training.replay_filter import REPLAY_FILTER_VERSION
 from scripts.lib.cli import BOARD_TYPE_MAP
+
+if HAS_HEURISTIC_EXTRACTOR:
+    from app.training.replay_export import extract_full_heuristic_features, extract_heuristic_features
 
 logger = logging.getLogger(__name__)
 

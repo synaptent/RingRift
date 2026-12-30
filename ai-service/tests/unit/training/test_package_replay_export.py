@@ -1,7 +1,9 @@
 """Both public entry points must export through the replay-checked offline path."""
 
 import os
+import subprocess
 import sys
+from pathlib import Path
 from unittest.mock import Mock
 
 import numpy as np
@@ -105,6 +107,30 @@ def test_no_script_dependency_and_no_process_setting_left_behind(tmp_path, monke
     result = ExportOrchestrator().export([source], config)
     assert result.success and result.total_samples == 2 and result.partial_games == 1
     assert "RINGRIFT_FORCE_CPU" not in os.environ
+
+
+def test_cutoff_before_the_last_row_counts_a_partial_game(tmp_path, games):
+    source = _store(tmp_path / "a.db", games[0], "a")
+    config = ExportConfig("hex8", 2, tmp_path / "experimental_rows.npz", encoder_version="v2")
+    filters = FilterConfig(max_move_index=len(games[0][1]) - 2)
+    result = ExportOrchestrator().export([source], config, filters)
+    assert result.success and result.partial_games == 1
+    assert result.total_samples == len(games[0][1]) - 1
+
+
+@pytest.mark.parametrize("entry", ["export_replay_dataset", "data_prep", "build_canonical_dataset"])
+def test_documented_script_entry_needs_no_project_pythonpath(tmp_path, entry):
+    command = Path(__file__).resolve().parents[3] / "scripts" / f"{entry}.py"
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    run = subprocess.run(
+        [sys.executable, str(command), "--help"], cwd=tmp_path, env=env, text=True,
+        capture_output=True, timeout=60, check=False,
+    )
+    assert run.returncode == 0, run.stderr
+    assert "--board-type" in run.stdout
+    if entry != "build_canonical_dataset":
+        assert "--max-samples" in run.stdout
 
 
 def test_alias_cannot_replace_a_source(tmp_path, games):

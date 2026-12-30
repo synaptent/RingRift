@@ -1364,6 +1364,8 @@ def export_replay_dataset_multi(
                 db_games += 1
                 db_samples += samples_added
 
+                # The sample loop leaves move_index at the last retained row,
+                # even if the replay finished many moves after that row.
                 if report is not None and move_index + sample_every < len(moves):
                     report.partial_games += 1
                 if progress_callback is not None:

@@ -23,7 +23,7 @@ class ExportProgress:
     """Progress tracking for export operation.
 
     Attributes:
-        databases_processed: Number of databases processed
+        databases_processed: One-based index of the database being encoded
         databases_total: Total number of databases
         games_processed: Number of games processed
         samples_collected: Number of samples collected
