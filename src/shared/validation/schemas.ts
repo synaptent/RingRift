@@ -1,7 +1,7 @@
 import { MAX_AI_LEVEL } from '../utils/aiLevels';
 import { z } from 'zod';
 import { Request } from 'express';
-import type { AITacticType } from '../types/game';
+import type { AiOpponentsConfig, AITacticType } from '../types/game';
 
 // ====================================================================
 // CONSTANTS
@@ -296,6 +296,13 @@ export type MoveInput = z.infer<typeof MoveSchema>;
  */
 export const UNAVAILABLE_AI_TYPES: ReadonlySet<AITacticType> = new Set(['policy_only', 'ig_gmo']);
 
+/** Rematches start new games, even when the original settings predate this check. */
+export function unavailableAIType(ai: AiOpponentsConfig | undefined): AITacticType | undefined {
+  return [ai?.aiType, ...(ai?.aiTypes ?? [])].find(
+    (type) => type && UNAVAILABLE_AI_TYPES.has(type)
+  );
+}
+
 /** The database has no other boards, so no other board can be played online. */
 const OnlineBoardTypeSchema = z.enum(['square8', 'square19', 'hex8', 'hexagonal'], {
   error: ({ input }) =>
@@ -416,8 +423,7 @@ export const CreateGameSchema = createGameFields
     }
   )
   .superRefine(({ aiOpponents }, context) => {
-    const requested = [aiOpponents?.aiType, ...(aiOpponents?.aiTypes ?? [])];
-    const refused = requested.find((type) => type && UNAVAILABLE_AI_TYPES.has(type));
+    const refused = unavailableAIType(aiOpponents);
     if (refused) {
       context.addIssue({
         code: 'custom',

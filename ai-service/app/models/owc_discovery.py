@@ -31,6 +31,7 @@ import shlex
 import socket
 import subprocess
 from dataclasses import dataclass, field
+from numbers import Integral
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -683,46 +684,36 @@ class OWCModelDiscovery:
         Returns:
             Number of models registered (newly added only)
         """
+        if not self._config.register_with_tracker:
+            return 0
+
         try:
-            from app.training.evaluation_status import (
-                ModelSource,
-                get_evaluation_status_tracker,
-            )
+            from app.training.evaluation_status import ModelSource, get_evaluation_tracker
         except ImportError:
-            logger.warning(
-                "[OWCDiscovery] EvaluationStatusTracker not available, skipping registration"
-            )
+            logger.warning("[OWCDiscovery] EvaluationStatusTracker not available, skipping registration")
             return 0
 
         if models is None:
             models = await self.discover_all_models(force_refresh=force_refresh)
 
-        if not models:
+        batch = [
+            {
+                "model_path": model.path,
+                "model_sha256": model.sha256,
+                "board_type": model.board_type,
+                "num_players": model.num_players,
+                "source": ModelSource.OWC.value,
+            }
+            for model in models
+            if model.config_key and model.sha256
+        ]
+        if not batch:
             return 0
 
-        tracker = get_evaluation_status_tracker()
-        registered = 0
+        tracker = await asyncio.to_thread(get_evaluation_tracker)
+        registered = await asyncio.to_thread(tracker.register_models_batch, batch)
 
-        # Batch registration for efficiency
-        batch = []
-        for model in models:
-            if model.config_key and model.sha256:
-                batch.append({
-                    "model_path": model.path,
-                    "model_sha256": model.sha256,
-                    "board_type": model.board_type,
-                    "num_players": model.num_players,
-                    "source": ModelSource.OWC,
-                })
-
-        if batch:
-            registered = await asyncio.to_thread(
-                tracker.register_models_batch, batch
-            )
-
-        logger.info(
-            f"[OWCDiscovery] Registered {registered} models with EvaluationStatusTracker"
-        )
+        logger.info("[OWCDiscovery] Registered %s models with EvaluationStatusTracker", registered)
 
         return registered
 
@@ -734,7 +725,8 @@ class OWCModelDiscovery:
     ) -> list[DiscoveredModel]:
         """Get models that haven't been evaluated yet.
 
-        Uses EvaluationStatusTracker to filter to unevaluated models.
+        Match identified models to their OWC default-harness status. Only
+        installations without a tracker fall back to unfiltered discovery.
 
         Args:
             board_type: Optional filter by board type
@@ -744,42 +736,43 @@ class OWCModelDiscovery:
         Returns:
             List of unevaluated DiscoveredModel
         """
+        if isinstance(limit, bool) or not isinstance(limit, Integral) or limit <= 0:
+            return []
+
+        models = [
+            model
+            for model in await self.discover_all_models()
+            if (not board_type or model.board_type == board_type)
+            and (not num_players or model.num_players == num_players)
+        ]
+        if not models:
+            return []
+
         try:
-            from app.training.evaluation_status import get_evaluation_status_tracker
+            from app.training.evaluation_status import ModelSource, get_evaluation_tracker
         except ImportError:
-            # Fall back to all discovered models
-            models = await self.discover_all_models()
-            result = []
-            for m in models:
-                if board_type and m.board_type != board_type:
-                    continue
-                if num_players and m.num_players != num_players:
-                    continue
-                result.append(m)
-                if len(result) >= limit:
-                    break
-            return result
+            # Preserve discovery-only installations without the tracker.
+            return models[:limit]
 
-        tracker = get_evaluation_status_tracker()
+        # A file can move or be replaced under the same name. Match the
+        # identity used for registration before limiting eligible results.
+        identified: dict[tuple[str, str, int], DiscoveredModel] = {}
+        for model in models:
+            if model.sha256 and model.board_type and model.num_players:
+                identified.setdefault((model.sha256, model.board_type, model.num_players), model)
+        if not identified:
+            return []
 
-        # Get unevaluated model paths from tracker
-        unevaluated = tracker.get_unevaluated_models(
-            board_type=board_type,
-            num_players=num_players,
-            limit=limit,
-            source="owc",
-        )
+        def pending() -> list[DiscoveredModel]:
+            tracker = get_evaluation_tracker()
+            ranked: list[tuple[int, float, int, DiscoveredModel]] = []
+            for identity, model in identified.items():
+                status = tracker.get_model_status(*identity)
+                if status and status.source == ModelSource.OWC and status.needs_evaluation:
+                    ranked.append((status.priority, status.first_seen_at, status.id, model))
+            return [item[3] for item in sorted(ranked)[:limit]]
 
-        # Match to our cache
-        unevaluated_paths = {m.model_path for m in unevaluated}
-
-        if not self._model_cache:
-            await self.discover_all_models()
-
-        return [
-            m for m in self._model_cache.values()
-            if m.path in unevaluated_paths
-        ][:limit]
+        return await asyncio.to_thread(pending)
 
 
 # ============================================================================

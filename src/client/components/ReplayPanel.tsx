@@ -3,11 +3,13 @@ import {
   useEffect,
   useEffectEvent,
   useLayoutEffect,
+  useImperativeHandle,
   useCallback,
   useId,
   useMemo,
   useRef,
 } from 'react';
+import { replayMoveMessage } from '../utils/replayMoveMessage';
 import { countIdPrefixes, isReplayPage, recordedReason } from '../utils/completedGames';
 import { isTerminalReplayStatus, readWithDeadline, replayReadMessage } from '../utils/replayRead';
 import { replayScoreLabel } from '../utils/scoreEnding';
@@ -18,6 +20,7 @@ import {
 } from '../utils/playbackShortcuts';
 import { activeHumanGame, playedSince } from '../utils/playedSince';
 import { splitStack } from '../../shared/engine/leaveRing';
+import { usePositionAction } from '../hooks/usePositionAction';
 import { schedulePlaybackStep } from '../utils/playbackTimer';
 import {
   positionToString,
@@ -80,6 +83,8 @@ export interface ReplayPanelProps {
   /** Callback when forking from current position */
   onForkFromPosition: (state: GameState) => void;
   forkRef?: React.Ref<HTMLButtonElement> | undefined;
+  /** A sibling Save button can hold the displayed position before click. */
+  pauseRef?: React.Ref<() => void>;
   /** Callback for move animations */
   onAnimationChange?: (animation: MoveAnimationData | null) => void;
   /** Start collapsed */
@@ -420,6 +425,7 @@ function AccountReplayPanel({
   hostHistoryIndex,
   onForkFromPosition,
   forkRef,
+  pauseRef,
   onAnimationChange,
   defaultCollapsed = true,
   className = '',
@@ -749,11 +755,10 @@ function AccountReplayPanel({
         console.error('ReplayPanel: failed to reconstruct state from GameRecord', err);
         returnToGames();
         setReplayError(
-          err instanceof Error && err.message.startsWith('Cannot replay move')
-            ? err.message
-            : finalTimeout
+          replayMoveMessage(err) ??
+            (finalTimeout
               ? 'Could not verify the timeout against the last position. Select the game to retry.'
-              : 'Failed to reconstruct game state for this replay.'
+              : 'Failed to reconstruct game state for this replay.')
         );
         return null;
       }
@@ -1160,15 +1165,20 @@ function AccountReplayPanel({
     setFilters(next);
   }
 
-  const handleFork = useCallback(() => {
+  const pause = useCallback(() => {
+    clearPlaybackTimer();
+    setIsPlaying(false);
+  }, [clearPlaybackTimer]);
+  useImperativeHandle(pauseRef, () => pause, [pause]);
+
+  const forkAction = usePositionAction(currentState, pause, () => {
     if (currentState?.gameStatus === 'active' && currentState.currentPhase !== 'game_over') {
       // Keep the chosen position available if the opponent check is declined.
-      clearPlaybackTimer();
-      setIsPlaying(false);
+      pause();
       onManualNavigation?.();
       onForkFromPosition(currentState);
     }
-  }, [currentState, clearPlaybackTimer, onManualNavigation, onForkFromPosition]);
+  });
 
   // ═══════════════════════════════════════════════════════════════════════════
   // Derived collections for GameList & MoveInfo
@@ -1432,6 +1442,7 @@ function AccountReplayPanel({
                     <MoveInfo
                       move={currentReplayMove}
                       recordedMove={movesForHistory[currentMoveIndex - 1]}
+                      joined={record.rulesOptions?.boardEdges === 'joined'}
                       moveNumber={currentMoveIndex}
                       notationOptions={notationOptions}
                     />
@@ -1453,8 +1464,7 @@ function AccountReplayPanel({
                   <div className="flex gap-2">
                     <Button
                       type="button"
-                      onKeyDown={preventHeldEnter}
-                      onClick={handleFork}
+                      {...forkAction}
                       ref={forkRef}
                       disabled={
                         currentState?.gameStatus !== 'active' ||

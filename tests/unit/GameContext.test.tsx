@@ -1326,6 +1326,41 @@ describe('GameContext', () => {
         }
       );
 
+      it('keeps the live offer answerable when an expired lookup arrives late', async () => {
+        const result = await changeRoom();
+        const live = { ...newer, expiresAt: new Date(Date.now() + 30_000).toISOString() };
+        const stale = { ...request, expiresAt: new Date(Date.now() - 1).toISOString() };
+        act(() => {
+          capturedHandlers?.onRematchRequested?.(live);
+          capturedHandlers?.onRematchRequested?.(stale);
+        });
+
+        expect(result.current.pendingRematchRequest).toEqual(live);
+        act(() => result.current.acceptRematch(live.id));
+        expect(mockRespondToRematch).toHaveBeenCalledWith(live.id, true);
+      });
+
+      it('keeps an acceptance in flight across an expired lookup and opens the new room', async () => {
+        const result = await changeRoom();
+        const live = { ...newer, expiresAt: new Date(Date.now() + 30_000).toISOString() };
+        act(() => capturedHandlers?.onRematchRequested?.(live));
+        mockRespondToRematch.mockReturnValueOnce(true);
+        act(() => result.current.acceptRematch(live.id));
+        act(() =>
+          capturedHandlers?.onRematchRequested?.({
+            ...request,
+            expiresAt: new Date().toISOString(),
+          })
+        );
+        const pendingReply = result.current.rematchReply;
+        act(() => capturedHandlers?.onRematchResponse?.({ ...accepted, requestId: live.id }));
+
+        expect(result.current.rematchGameId).toBe(nextGame);
+        expect(pendingReply).toBe('accept');
+        expect(result.current.pendingRematchRequest).toBeNull();
+        expect(mockRespondToRematch).toHaveBeenCalledTimes(1);
+      });
+
       it('ignores retired offers and old answer buttons while a new offer is displayed', async () => {
         const result = await changeRoom();
         act(() => capturedHandlers?.onRematchRequested?.(request));

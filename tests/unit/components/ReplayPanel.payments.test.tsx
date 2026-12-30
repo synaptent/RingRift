@@ -308,3 +308,25 @@ it('retains only the last recorded Hex8 jump through passes, even after the stac
     expect(screen.queryByLabelText(/Last jump/)).toBeNull();
   }
 });
+
+it.each(['hex8', 'hexagonal'] as const)(
+  'keeps a mixed axial recording through a pass on %s',
+  (boardType) => {
+    const jump: Move = {
+      ...createTestMove(1),
+      type: 'continue_capture_segment',
+      from: { x: -1, y: 0 },
+      captureTarget: { x: 2, y: 0 },
+      to: { x: 3, y: 0, z: -3 },
+    };
+    const pass: Move = { ...createTestMove(2), type: 'no_line_action' };
+    const show = (move: Move) =>
+      frame(createTestGameState({ boardType, moveHistory: [move, pass] }));
+    const view = render(show(jump));
+    expect(screen.getByLabelText(/Last jump crossed this cell/)).toHaveAttribute('data-x', '2');
+    for (const captureTarget of [jump.to, { x: -1, y: 0, z: 1 }, { x: 2, y: 0, z: 2 }]) {
+      view.rerender(show({ ...jump, captureTarget }));
+      expect(screen.queryByLabelText(/Last jump/)).toBeNull();
+    }
+  }
+);

@@ -3,7 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { departureRulesForNewGame } from '../../shared/engine/departures';
 import { rulesForNewGame } from '../../shared/engine/standardRules';
 import type { BoardType, RulesOptions } from '../../shared/types/game';
-import { CreateGameSchema } from '../../shared/validation/schemas';
+import { CreateGameSchema, unavailableAIType } from '../../shared/validation/schemas';
 import { config } from '../config';
 import { readGameSnapshot } from './replayMetadata';
 
@@ -29,7 +29,10 @@ export function rematchSetup(original: {
   const ai = CreateGameSchema.shape.aiOpponents.parse(saved.aiOpponents);
   if (
     ai?.count &&
-    (original.isRated || ai.count > original.maxPlayers - 1 || ai.difficulty.length < ai.count)
+    (original.isRated ||
+      ai.count > original.maxPlayers - 1 ||
+      ai.difficulty.length < ai.count ||
+      unavailableAIType(ai))
   ) {
     throw new Error('Invalid saved AI configuration for rematch');
   }

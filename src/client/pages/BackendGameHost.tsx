@@ -211,7 +211,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   } = boardSelection;
 
   // ================== Extracted Hook: Telemetry ==================
-  const telemetry = useBackendTelemetry(gameState, announcedResult, routeGameId);
+  const telemetry = useBackendTelemetry(gameState, announcedResult, routeGameId, user?.id);
 
   // ================== Extracted Hook: Game Status ==================
   const gameStatus = useBackendGameStatus({
@@ -289,10 +289,14 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   const currentPlayerName =
     currentPlayerForAnnouncements?.username || `Player ${gameState?.currentPlayer ?? 1}`;
   const playing = gameState?.gameStatus === 'active' && !victoryState;
+  // A retained board can still look active while the room reconnects.
+  // An open computer offer also pauses play until the host replies.
+  const liveTurn = playing && gameId === routeGameId && connectionStatus === 'connected';
+  const announceTurn = liveTurn && !aiFallback?.offerId;
 
   const finalScoring = scoreEnding(victoryState, gameState);
   const announcements: Omit<GameStateAnnouncementOptions, 'announce' | 'timeRemaining'> = {
-    ...(playing && {
+    ...(announceTurn && {
       currentPlayerName,
       isYourTurn: currentPlayerForAnnouncements?.id === user?.id,
       phase: gameState.currentPhase,
@@ -344,15 +348,28 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       ? currentPlayer
       : null;
 
-  // Sound effects for game events (phase changes, turns, moves, game end)
+  // The result can arrive before the first roster. Until then a losing
+  // player would hear the spectator victory sound, then their own defeat.
   useGameSoundEffects({
     gameState,
-    victoryState: playback.ending ? null : victoryState,
+    victoryState: gameState && gameId === routeGameId && !playback.ending ? victoryState : null,
     currentUserId: user?.id,
     myPlayerNumber: myPlayer?.playerNumber,
   });
   const sound = useSoundOptional();
   const isConnectionActive = connectionStatus === 'connected';
+  // Search stops until the host answers. A notice about an earlier
+  // weaker move has no offer and must not replace the live turn.
+  const opponentPrompt = (() => {
+    if (!liveTurn || !aiFallback?.offerId) return null;
+    if (!fallbackHost || fallbackHost.id !== user?.id)
+      return (fallbackHost?.username || 'The host') + ' needs to choose';
+    if (aiFallbackStatus === 'sending') return 'Waiting for confirmation';
+    if (aiFallbackStatus === 'failed') return 'Check your choice above';
+    return aiFallback.retryOnly
+      ? 'Retry level ' + aiFallback.aiTier + ' to continue'
+      : 'Choose how to continue';
+  })();
 
   // The question can precede its board update. Answer the server's exact
   // offer, never send a second board move for the highlighted stack.
@@ -1112,6 +1129,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     if (playback.ending) {
       return endedByMove(victoryState?.reason) ? LAST_MOVE_GUIDE : GAME_ENDED_GUIDE;
     }
+    if (opponentPrompt) return { title: opponentPrompt, text: '', onShow: undefined };
     if (playing) return null;
     // A result may arrive without replacing the last paused board.
     if (gameState.gameStatus === 'paused' && !victoryState) {
@@ -1157,7 +1175,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
 
       <div className="grid gap-2 px-3 empty:hidden lg:px-[max(1rem,4vw)]">
         {/* Drop queued turns and timer warnings on pause or while awaiting a result. */}
-        {(playing || victoryState) && <DecisionAnnouncements {...announcements} />}
+        {(announceTurn || victoryState) && <DecisionAnnouncements {...announcements} />}
 
         {reconnectionBanner}
         {gameId === routeGameId &&
@@ -1205,7 +1223,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         {!victoryState &&
           gameId === routeGameId &&
           aiFallback &&
-          (!aiFallback.offerId || (playing && isConnectionActive)) && (
+          (!aiFallback.offerId || liveTurn) && (
             <OpponentNotice
               key={aiFallback.offerId}
               fallback={aiFallback}
@@ -1357,6 +1375,9 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
                 selectedPosition={boardMarks.selected}
                 validTargets={showValidTargets ? boardMarks.targets : []}
                 dispatchCellClick={placementGesture.dispatchCellClick}
+                touchKey={
+                  holdsPresses || playback.playing ? undefined : boardHandlers.placementTouchKey
+                }
                 onCellClick={unlessHeld(lastStack.press)}
                 stackDrag={stackDrag}
                 onCellDoubleClick={unlessHeld((pos) => handleBackendCellDoubleClick(pos, board))}

@@ -311,6 +311,60 @@ class TestReanalysisParityFixes:
         assert engine.should_reanalyze(1600.0, float("nan")) is False
         assert engine.should_reanalyze(float("inf"), 1500.0) is False
 
+    @pytest.mark.parametrize("collision", ["same_stem", "later_input", "alias", "missing"])
+    def test_batch_keeps_each_shard_separate(self, tmp_path: Path, collision: str) -> None:
+        first = tmp_path / "game.npz"
+        out = tmp_path / "out"
+        out.mkdir()
+        usual = out / "game_reanalyzed.npz"
+        second = out / "game.npz" if collision == "same_stem" else usual
+        sources = [first, second]
+        if collision == "alias":
+            link = tmp_path / "alias.npz"
+            link.symlink_to(second)
+            sources[1] = link
+
+        originals = {}
+        for i, path in enumerate(sources, start=1):
+            if i == 2 and collision == "missing":
+                continue
+            np.savez_compressed(
+                path,
+                features=np.full((1, 4), i, dtype=np.float32),
+                values=np.zeros(1, dtype=np.float32),
+            )
+            originals[path] = path.read_bytes()
+
+        with patch("app.training.reanalysis.get_device", return_value=torch.device("cpu")):
+            outputs = reanalyze_training_data(_LogitPolicyValueNet(), sources, out)
+
+        assert len(outputs) == len(set(outputs)) == len(originals)
+        if collision == "same_stem":
+            assert outputs == [usual, out / "game_2_reanalyzed.npz"]
+        if collision == "missing":
+            assert not usual.exists()
+        for i, (path, output) in enumerate(zip(originals, outputs, strict=True), start=1):
+            assert path.read_bytes() == originals[path]
+            with np.load(output) as data:
+                np.testing.assert_array_equal(data["features"], np.full((1, 4), i))
+                np.testing.assert_allclose(data["values"], [0.42])
+
+    def test_batch_keeps_previous_outputs_and_skips_broken_links(self, tmp_path: Path) -> None:
+        source = tmp_path / "game.npz"
+        np.savez_compressed(source, features=np.ones((1, 4)), values=np.zeros(1))
+        previous = tmp_path / "game_reanalyzed.npz"
+        previous.write_bytes(b"old result")
+        dangling = tmp_path / "game_2_reanalyzed.npz"
+        dangling.symlink_to(tmp_path / "missing.npz")
+
+        with patch("app.training.reanalysis.get_device", return_value=torch.device("cpu")):
+            outputs = reanalyze_training_data(_LogitPolicyValueNet(), [source], tmp_path)
+
+        assert previous.read_bytes() == b"old result"
+        assert dangling.is_symlink()
+        assert outputs == [tmp_path / "game_3_reanalyzed.npz"]
+        assert outputs[0].is_file()
+
     def test_reanalyze_training_data_accepts_str_paths(self, tmp_path: Path) -> None:
         """reanalyze_training_data must accept string paths in npz_paths."""
         npz_path = tmp_path / "in.npz"
@@ -330,8 +384,32 @@ class TestReanalysisParityFixes:
         assert len(outputs) == 1
         assert outputs[0].exists()
 
+    def test_jsonl_placeholder_does_not_report_completed_games(self, tmp_path: Path, caplog) -> None:
+        source = tmp_path / "source.jsonl"
+        source.write_text('{"board_type": "hex8", "moves": ["m0", "m1"]}\n')
+        engine = ReanalysisEngine(
+            model=_LogitPolicyValueNet(),
+            config=ReanalysisConfig(min_game_length=1, cache_dir=str(tmp_path / "cache")),
+            device=torch.device("cpu"),
+        )
+        before = engine.get_stats()
+        assert engine.reanalyze_jsonl_games(source, tmp_path / "out", object(), "hex8") == []
+        assert engine.get_stats() == before
+        assert "JSONL" in caplog.text
+        assert not list(tmp_path.rglob("*.npz"))
+
+    @pytest.mark.parametrize(
+        ("games", "limit", "completed"),
+        [
+            (["game-1"], None, 1),
+            (["bad", "game-1", "bad", "game-2", "bad"], None, 2),
+            (["bad"], None, 0),
+            (["draw", "last-bad"], None, 1),
+            (["game-1"], 0, 0),
+        ],
+    )
     def test_reanalyze_with_mcts_uses_exact_1_indexed_player_and_guards_zero_policy_sum(
-        self, tmp_path: Path
+        self, tmp_path: Path, games: list[str], limit: int | None, completed: int
     ) -> None:
         """reanalyze_with_mcts must assign +1/-1 using actual 1-indexed game_state.current_player and guard sum==0."""
         db_path = tmp_path / "games.db"
@@ -353,14 +431,17 @@ class TestReanalysisParityFixes:
                 return False
 
             def list_games(self, **_kw):
-                return ["game-1"]
+                return games
 
             def load_game(self, _gid):
-                meta = {"winner": 2}
+                meta = {"winner": None if _gid == "draw" else 2}
                 initial_state = SimpleNamespace(current_player=players_sequence[0], idx=0)
-                return meta, initial_state, moves
+                broken = {"bad": ["m0", "fail", "m2"], "last-bad": ["m0", "m1", "fail"]}
+                return meta, initial_state, broken.get(_gid, moves)
 
         def fake_apply_move(state, _move):
+            if _move == "fail":
+                raise ValueError("late replay failure")
             next_idx = state.idx + 1
             next_player = players_sequence[next_idx] if next_idx < len(players_sequence) else 1
             return SimpleNamespace(current_player=next_player, idx=next_idx)
@@ -417,12 +498,26 @@ class TestReanalysisParityFixes:
                 "app.ai.feature_encoder": fake_enc_mod,
             },
         ):
-            res = engine.reanalyze_with_mcts(db_path, out_path, board_type="hex8", num_players=2)
+            out_path.write_bytes(b"previous output")
+            res = engine.reanalyze_with_mcts(
+                db_path, out_path, board_type="hex8", num_players=2, max_games=limit
+            )
+
+        assert engine.games_reanalyzed == completed
+        assert engine.positions_reanalyzed == 3 * completed
+        if not completed:
+            assert res is None
+            assert out_path.read_bytes() == b"previous output"
+            assert engine.last_reanalysis_time == 0.0
+            return
 
         assert res == out_path
         with np.load(out_path, allow_pickle=True) as data:
             # Player 1 lost (-1.0), Player 2 won (+1.0) on moves 1 and 2
-            np.testing.assert_allclose(data["values"], np.array([-1.0, 1.0, 1.0], dtype=np.float32))
+            expected = [0.0] * 3 if "draw" in games else [-1.0, 1.0, 1.0] * completed
+            np.testing.assert_allclose(data["values"], expected)
+            for name in ("features", "globals", "policy_indices", "policy_values", "q_values", "uncertainty"):
+                assert len(data[name]) == 3 * completed
             for pv in data["policy_values"]:
                 assert np.all(np.isfinite(pv))
                 assert pv.sum() == pytest.approx(1.0)

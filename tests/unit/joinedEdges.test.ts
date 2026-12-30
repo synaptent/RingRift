@@ -131,6 +131,35 @@ describe('moves over joined edges', () => {
     expect(validateMove(state, { ...move, direction: { x: 2, y: 0 } }).valid).toBe(false);
   });
 
+  it.each([
+    ['third coordinate', { x: -1, y: 0, z: 0 }],
+    ['string component', { x: '-1', y: 0 }],
+  ] as const)('rejects a %s in a joined direction before applying the step', (_, malformed) => {
+    const walk = position(SIDES, { a1: [1, 1] });
+    const jump = position(CORNERS, { a1: [1, 1], h1: [2], d1: [2] });
+    const left = (state: GameState, type: Move['type'], to: string) => {
+      const move = movesOf(state, type, to).find((m) => m.direction?.x === -1);
+      if (!move) throw new Error(`Missing ${type} to ${to}`);
+      return move;
+    };
+    const first = left(jump, 'overtaking_capture', 'f1');
+    const chain = processTurn(jump, first).nextState;
+    for (const [state, move] of [
+      [walk, left(walk, 'move_stack', 'g1')],
+      [jump, first],
+      [chain, left(chain, 'continue_capture_segment', 'b1')],
+    ] as const) {
+      const bad = { ...move, direction: malformed } as Move;
+      expect(moveMatchKey(bad)).not.toBe(moveMatchKey(move));
+      expect(() => processTurn(state, bad)).toThrow(/Invalid move/);
+      expect(validateMove(state, bad).valid).toBe(false);
+      const legacy = { ...move, direction: { x: -1, y: 0, z: null } } as unknown as Move;
+      expect(moveMatchKey(legacy)).toBe(moveMatchKey(move));
+      const board = processTurn(state, legacy).nextState.board;
+      expect(board.stacks.get(positionToString(move.to))?.controllingPlayer).toBe(1);
+    }
+  });
+
   it('jump over the edge, also from both sides at once', () => {
     // From a1: h1 is the next stack to the left, d1 the next one to the right.
     const state = position(SIDES, { a1: [1, 1], h1: [2], d1: [2] });

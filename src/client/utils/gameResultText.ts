@@ -1,3 +1,4 @@
+import { readFinalPlaces } from './roomResult';
 import { scoreEnding } from './scoreEnding';
 import type { GameResult, GameState } from '../../shared/types/game';
 import { pointsTarget, usesMultiplierScoring } from '../../shared/engine/multiplierScoring';
@@ -174,7 +175,7 @@ export function describeGameResult({
   // stayed can win the R173 tiebreak. Older local results omit the ranking.
   const stuck = quiet ? 'Nobody made a real move for a full round' : 'Nobody could play on';
   const left =
-    result.finalRanking?.left ??
+    readFinalPlaces(result, players.length)?.left ??
     (gameState?.moveHistory
       ? departedSeats({ ...gameState, moveHistory: gameState.moveHistory })
       : []);

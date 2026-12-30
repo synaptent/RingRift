@@ -580,6 +580,55 @@ describe('SandboxGameHost - Replay & Autosave', () => {
       return { live, opening };
     }
 
+    it.each(['pointer', 'Space'])(
+      'keeps the last history tick from changing Save under %s',
+      async (input) => {
+        jest.useFakeTimers();
+        try {
+          openBoard();
+          const slider = screen.getByLabelText('Move scrubber');
+          fireEvent.change(slider, { target: { value: '0' } });
+          fireEvent.click(screen.getByLabelText('Play'));
+          act(() => jest.advanceTimersByTime(990));
+          const button = screen.getByRole('button', { name: 'Save this position' });
+          button.focus();
+          if (input === 'pointer') {
+            fireEvent(button, new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+          } else {
+            fireEvent.keyDown(button, { key: ' ' });
+          }
+          await act(() => jest.advanceTimersByTimeAsync(100));
+          expect(screen.queryByText('Save Game State')).toBeNull();
+          fireEvent.click(button, { detail: input === 'pointer' ? 1 : 0 });
+          expect(screen.getByRole('dialog', { name: 'Save Game State' })).toHaveTextContent(
+            'Move 0 · Player 1'
+          );
+          expect(slider).toHaveValue('0');
+        } finally {
+          jest.useRealTimers();
+        }
+      }
+    );
+
+    it('discards a Save press after seeking in a recording and accepts a new press', () => {
+      openBoard();
+      const frame = createSandboxGameState({ id: 'archive', currentPlayer: 1 });
+      act(() => {
+        replayPanelProps.onStateChange(frame);
+        replayPanelProps.onReplayModeChange(true);
+      });
+      const button = screen.getByRole('button', { name: 'Save this position' });
+      const press = () =>
+        fireEvent(button, new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+      press();
+      act(() => replayPanelProps.onStateChange({ ...frame, currentPlayer: 2 }));
+      fireEvent.click(button, { detail: 1 });
+      expect(screen.queryByText('Save Game State')).toBeNull();
+      press();
+      fireEvent.click(button, { detail: 1 });
+      expect(screen.getByRole('dialog', { name: 'Save Game State' })).toHaveTextContent('Player 2');
+    });
+
     it('keeps practice land and movement rules out of ordinary replay help', () => {
       const { live } = openBoard({ landTarget: 'alone', realMoves: 'played' });
       const help = () => screen.getByTestId('victory-conditions-help');

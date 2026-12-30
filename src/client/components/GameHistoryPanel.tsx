@@ -11,6 +11,7 @@ import {
   useRef,
 } from 'react';
 import { z } from 'zod';
+import { replayMoveMessage } from '../utils/replayMoveMessage';
 import {
   checkReviewRounds,
   reviewOpening,
@@ -23,11 +24,15 @@ import { replayScoreLabel } from '../utils/scoreEnding';
 import { gameApi, type GameHistoryResponse, type GameHistoryMove } from '../services/api';
 import { Badge } from './ui/Badge';
 import { captureFocusReturn } from './ui/Dialog';
+import { normalizeLegacyMoveType } from '../../shared/engine/legacy/legacyMoveTypes';
 import { readStoredMove } from '../../shared/replay/storedMove';
 import {
   describeRecordedPayment,
+  recordedRingCost,
+  recordedMoveCell,
   recordedArea,
   recordedLineCells,
+  viaCell,
   reviewStepHighlights,
   type PaymentMove,
 } from '../adapters/decisionHistory';
@@ -49,14 +54,11 @@ import {
 import { adaptHistoryToGameRecord } from '../services/ReplayService';
 import type { GameRecord } from '../../shared/types/gameRecord';
 import {
-  BOARD_CONFIGS,
   type BoardType,
   type GameResult,
   type GameState,
   type Move,
 } from '../../shared/types/game';
-import { formatPosition } from '../../shared/engine/notation';
-import { hasBoardCoordinates, isValidPosition } from '../../shared/engine/validators/utils';
 import { formatMoveTypeLabel, positionlessMoveLabel } from '../utils/moveTypeLabels';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -131,11 +133,10 @@ function readReplayPosition(replayRecord: GameRecord, index: number, roomMoves?:
     return {
       error,
       message:
-        error instanceof Error && error.message.startsWith('Cannot replay move')
-          ? error.message
-          : finalTimeout
-            ? 'Could not verify the timeout against the last position.'
-            : 'Failed to reconstruct game state for replay.',
+        replayMoveMessage(error) ??
+        (finalTimeout
+          ? 'Could not verify the timeout against the last position.'
+          : 'Failed to reconstruct game state for replay.'),
     };
   }
 }
@@ -208,56 +209,44 @@ function cellName(value: unknown, boardType: BoardType | undefined): string | un
   if (!boardType) return z == null ? `(${x},${y})` : `(${x},${y},${z})`;
 
   const pos = z == null ? { x, y } : { x, y, z };
-  const board = BOARD_CONFIGS[boardType];
-  if (
-    !board ||
-    !hasBoardCoordinates(pos, boardType) ||
-    !isValidPosition(pos, boardType, board.size)
-  ) {
-    return undefined;
-  }
-  return formatPosition(pos, { boardType, squareRankFromBottom: true });
+  return recordedMoveCell(pos, { boardType, squareRankFromBottom: true }) || undefined;
 }
 
 function getPositionDescription(
   moveData: GameHistoryMove['moveData'],
   type: string,
-  boardType?: BoardType
+  boardType: BoardType | undefined,
+  joined: boolean
 ): string {
   const from = cellName(moveData.from, boardType);
   const to = cellName(moveData.to, boardType);
   if (boardType && type === 'eliminate_rings_from_stack') return to ? `at ${to}` : '';
-  if (
-    boardType &&
-    from &&
-    to &&
-    (type === 'overtaking_capture' || type === 'continue_capture_segment')
-  ) {
-    const jumped = cellName(moveData.captureTarget, boardType);
-    if (jumped) return `from ${from} over ${jumped} to ${to}`;
+  const jump = type === 'overtaking_capture' || type === 'continue_capture_segment';
+  if (boardType && from && to && (jump || type === 'move_stack')) {
+    const jumped = jump && cellName(moveData.captureTarget, boardType);
+    const over = jumped && jumped !== from && jumped !== to ? ` over ${jumped}` : '';
+    const via = joined && boardType === 'square8' && viaCell({ ...moveData, type }, joined);
+    const middle = via ? ' via ' + cellName(via, boardType) : over;
+    const route = `from ${from}${middle} to ${to}`;
+    const { leaves } = moveData;
+    return from !== to && (leaves === 'top' || leaves === 'bottom')
+      ? `${route} · Left the ${leaves} ring behind`
+      : route;
   }
   return [from && `from ${from}`, to && `to ${to}`].filter(Boolean).join(boardType ? ' ' : ' → ');
 }
 
-const paymentDetails = z.object({
-  player: z.number().int().min(1).max(4),
-  eliminatedRings: z.tuple([
-    z.object({ player: z.number().int(), count: z.number().int().positive().safe() }),
-  ]),
-});
-
-function describeAction(type: string, data: GameHistoryMove['moveData']): string {
+function describeAction(
+  type: string,
+  data: GameHistoryMove['moveData'],
+  boardType?: BoardType
+): string {
   const count = data.placementCount;
   if (type === 'place_ring' && (count === 2 || count === 3)) return `Place ${count} rings`;
-  if (type === 'eliminate_rings_from_stack') {
-    // Only a single payment by the acting seat gives an unambiguous count.
-    const payment = paymentDetails.safeParse(data);
-    if (!payment.success) return 'Remove rings';
-    const [entry] = payment.data.eliminatedRings;
-    if (entry.player !== payment.data.player) return 'Remove rings';
-    return `Remove ${entry.count} ${entry.count === 1 ? 'ring' : 'rings'}`;
-  }
-  return formatMoveType(type);
+  if (type !== 'eliminate_rings_from_stack') return formatMoveType(type);
+  const payment = readPayment(type, data);
+  const amount = payment && recordedRingCost(payment, boardType ? { boardType } : undefined);
+  return amount ? `Remove ${amount} ${amount === 1 ? 'ring' : 'rings'}` : 'Remove rings';
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -292,31 +281,51 @@ const paymentFields = ZodMoveSchema.pick({
   extractionStacks: true,
   eliminatedRings: true,
   eliminationFromStack: true,
+  eliminationContext: true,
 }).extend({ player: z.number().int().min(1).max(4) });
 
+function legacySelection(type: string) {
+  return type === 'choose_line_reward' || type === 'process_territory_region'
+    ? normalizeLegacyMoveType(type)
+    : undefined;
+}
+
 function roomChoice(type: string, move: GameHistoryMove, boardType?: GameState['boardType']) {
+  const alias = legacySelection(type);
+  const choice = alias ?? type;
   if (
-    type === 'process_line' ||
-    type === 'choose_line_option' ||
-    type === 'choose_territory_option'
+    choice === 'process_line' ||
+    choice === 'choose_line_option' ||
+    choice === 'choose_territory_option'
   ) {
-    // A history list can open without room details. Use the stored move
-    // decoder for nested cells and never show a lone anchor as the choice.
     const label = formatMoveType(type);
     if (!boardType) return label;
+    // Decode nested cells on a display copy only. Keep the legacy tag and
+    // original payload for the detail view and strict replay validation.
+    if (alias && 'type' in move.moveData && move.moveData.type !== type) return label;
     try {
-      const record = readStoredMove(move, move.moveNumber, 4);
+      const row = alias ? { ...move, moveData: { ...move.moveData, type: alias } } : move;
+      const record = readStoredMove(row, move.moveNumber, 4);
       const options = { boardType, squareRankFromBottom: true };
-      if (type === 'choose_territory_option')
-        return recordedArea(record, options, 'compact') ?? label;
+      const suffix = alias ? ' (legacy)' : '';
+      if (choice === 'choose_territory_option') {
+        const area = recordedArea(record, options, 'compact');
+        return area ? area + suffix : label;
+      }
       const cells = recordedLineCells(record, options);
-      return cells ? 'Line ' + cells : label;
+      return cells ? 'Line ' + cells + suffix : label;
     } catch {
       return label;
     }
   }
-  const data = move.moveData;
   if (!boardType || (type !== 'forced_elimination' && type !== 'recovery_slide')) return null;
+  const payment = readPayment(type, move.moveData);
+  return payment
+    ? describeRecordedPayment(payment, { boardType, squareRankFromBottom: true }, 'compact')
+    : null;
+}
+
+function readPayment(type: string, data: GameHistoryMove['moveData']): PaymentMove | null {
   // Python records can have null optional fields and z: null on square boards.
   const fields = Object.fromEntries(Object.entries(data).filter(([, value]) => value != null));
   const source = fields.eliminationFromStack;
@@ -337,11 +346,7 @@ function roomChoice(type: string, move: GameHistoryMove, boardType?: GameState['
   });
   if (!parsed.success) return null;
   // The schema allows explicit undefined on optional fields, unlike Move.
-  return describeRecordedPayment(
-    { ...parsed.data, ...(line?.success && { collapsePositions: line.data }) } as PaymentMove,
-    { boardType, squareRankFromBottom: true },
-    'compact'
-  );
+  return { ...parsed.data, ...(line?.success && { collapsePositions: line.data }) } as PaymentMove;
 }
 
 function paymentCell(pos: unknown) {
@@ -353,12 +358,13 @@ function paymentCell(pos: unknown) {
 }
 
 interface MoveItemProps {
+  joined: boolean;
   move: GameHistoryMove;
   playerName: string;
   boardType: BoardType | undefined;
 }
 
-function MoveItem({ playerName, move, boardType }: MoveItemProps) {
+function MoveItem({ playerName, move, boardType, joined }: MoveItemProps) {
   const [expanded, setExpanded] = useState(false);
 
   // As in readStoredMove, older imports may group several actions under one row type.
@@ -366,13 +372,13 @@ function MoveItem({ playerName, move, boardType }: MoveItemProps) {
   const moveType =
     typeof stored === 'string' &&
     stored !== move.moveType &&
-    ZodMoveTypeSchema.safeParse(stored).success
+    (legacySelection(stored) || ZodMoveTypeSchema.safeParse(stored).success)
       ? stored
       : move.moveType;
   const action = positionlessMoveLabel(moveType as Move['type']);
   const choice = roomChoice(moveType, move, boardType);
   const positionDesc =
-    action || choice ? '' : getPositionDescription(move.moveData, moveType, boardType);
+    action || choice ? '' : getPositionDescription(move.moveData, moveType, boardType, joined);
   const hasDetails =
     Object.keys(move.moveData).length > 0 &&
     Object.keys(move.moveData).some((k) => !['id', 'type', 'player', 'from', 'to'].includes(k));
@@ -433,7 +439,7 @@ function MoveItem({ playerName, move, boardType }: MoveItemProps) {
         {/* Move Type + Auto-resolve badge (if present) */}
         <div className="flex min-w-0 flex-auto flex-wrap items-center gap-2">
           <span className={choice ? 'min-w-0 whitespace-normal break-words' : 'truncate'}>
-            {choice ?? action ?? describeAction(moveType, move.moveData)}
+            {choice ?? action ?? describeAction(moveType, move.moveData, boardType)}
           </span>
           {autoResolvedText && (
             <Badge
@@ -837,18 +843,15 @@ export function GameHistoryPanel({
   // Older histories can omit the seat. Only a replay that opens successfully
   // can recover it from the winning account, including after a swap.
   const result = history?.result;
-  // Keep the move text available without attributing a disputed recording
-  // to somebody who is no longer in this room.
+  // A rejoin can replace a player before the saved result arrives. Keep
+  // the action, but only name accounts still present in the final roster.
   const actorLabel = (move: GameHistoryMove) => {
-    if (
-      !playerError &&
-      (!terminalRoom || !result || roomState?.players.some((p) => p.id === move.playerId))
-    )
+    if (!playerError && (!terminalRoom || roomState?.players.some((p) => p.id === move.playerId)))
       return move.playerName;
     const seat = move.moveData.player;
-    return typeof seat === 'number' && Number.isInteger(seat) && seat >= 1 && seat <= 4
-      ? `Player ${seat}`
-      : 'Player';
+    if (typeof seat !== 'number' || !Number.isInteger(seat) || seat < 1 || seat > 4)
+      return 'Player';
+    return roomState?.players.some((p) => p.playerNumber === seat) ? `Player ${seat}` : 'Player';
   };
   // These external endings can have a final board without a first action.
   const canReplay =
@@ -1207,6 +1210,7 @@ export function GameHistoryPanel({
               {history.moves.map((move) => (
                 <MoveItem
                   key={`${move.moveNumber}-${move.playerId}`}
+                  joined={history.rulesOptions?.boardEdges === 'joined'}
                   playerName={actorLabel(move)}
                   move={move}
                   boardType={boardType}

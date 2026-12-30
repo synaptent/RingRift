@@ -103,3 +103,12 @@ it.each(['top', 'bottom'] as const)(
     expect(row.title).toContain(path);
   }
 );
+
+it.each(['start', 'landing'])('hides a jump endpoint recorded as the crossed stack (%s)', (end) => {
+  const [move] = continuations(opening()).jumps;
+  const target = end === 'start' ? move.from : move.to;
+  if (!target) throw new Error('Missing jump endpoint');
+  const row = display({ ...move, captureTarget: { ...target } });
+  expect(row).toHaveTextContent('a8×?→f8');
+  expect(row.title).toContain('a8×?→f8');
+});

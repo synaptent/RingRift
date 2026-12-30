@@ -50,6 +50,10 @@ def compute_array_checksum(arr: np.ndarray) -> str:
     return hashlib.sha256(arr.tobytes()).hexdigest()[:16]
 
 
+class _VerificationFailed(Exception):
+    """Abort staged output while preserving the converter's failure report."""
+
+
 def convert_npz_to_hdf5(
     npz_path: Path,
     hdf5_path: Path,
@@ -78,12 +82,33 @@ def convert_npz_to_hdf5(
     start_time = time.time()
     logger.info(f"Converting {npz_path} -> {hdf5_path}")
 
+    from app.training.hdf5_output import staged_hdf5
     from app.training.training_exclusions import check_original, check_training_input
 
     check_training_input(npz_path)
     check_original(hdf5_path)
-    # Load NPZ file
-    npz_data = np.load(npz_path, allow_pickle=True)
+    try:
+        with staged_hdf5(npz_path, hdf5_path) as staged, np.load(npz_path, allow_pickle=True) as data:
+            result = _write_hdf5(npz_path, data, staged, compress, chunk_size, verify)
+            result['hdf5_path'] = str(hdf5_path)
+            if not result['success']:
+                raise _VerificationFailed
+    except _VerificationFailed:
+        return result
+
+    logger.info(
+        f"Conversion complete: {result['npz_size_mb']:.1f}MB -> {result['hdf5_size_mb']:.1f}MB "
+        f"({result['compression_ratio']:.2f}x) in {time.time() - start_time:.1f}s"
+    )
+    return result
+
+
+def _write_hdf5(
+    npz_path: Path, npz_data: Any, hdf5_path: Path, compress: bool, chunk_size: int, verify: bool
+) -> dict[str, Any]:
+    from app.training.hdf5_output import check_position_column
+
+    start_time = time.time()
     keys = list(npz_data.keys())
 
     # Get sample count from features array
@@ -92,9 +117,6 @@ def convert_npz_to_hdf5(
 
     num_samples = len(npz_data['features'])
     logger.info(f"  Samples: {num_samples}, Keys: {keys}")
-
-    # Create output directory if needed
-    hdf5_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Compression settings
     compression = 'gzip' if compress else None
@@ -112,6 +134,7 @@ def convert_npz_to_hdf5(
 
         for key in keys:
             arr = npz_data[key]
+            check_position_column(key, arr, num_samples)
             if key == "game_ids":
                 arr = arr.astype(str)
 
@@ -142,8 +165,12 @@ def convert_npz_to_hdf5(
 
             # Handle object arrays (sparse policies or string arrays)
             elif arr.dtype == object:
-                # Flatten 2D object arrays with shape (n, 1) to 1D
-                arr_flat = arr.flatten() if arr.ndim > 1 else arr
+                # Equal-width sparse policies become (positions, moves) even
+                # with dtype=object. Keep each row together, including empty rows.
+                if key in ("policy_indices", "policy_values") and arr.shape[1:] != (1,):
+                    arr_flat = arr
+                else:
+                    arr_flat = arr.ravel()
 
                 # Check if this is a string object array (like phases, victory_types)
                 first_item = None
@@ -191,15 +218,8 @@ def convert_npz_to_hdf5(
                         dtype=dt,
                     )
 
-                    # Copy data - use np.asarray().size to handle both scalars and arrays
                     for i, item in enumerate(arr_flat):
-                        arr_item = np.asarray(item)
-                        if arr_item.size > 0:
-                            # Ensure it's at least 1D for vlen storage
-                            ds[i] = arr_item.flatten()
-                        else:
-                            # Empty array - store as empty
-                            ds[i] = np.array([], dtype=ds.dtype.metadata['vlen'])
+                        ds[i] = np.asarray(item, dtype=ds.dtype.metadata['vlen']).ravel()
 
                     logger.info(f"  {key}: variable-length array ({len(arr_flat)} items)")
 
@@ -226,11 +246,9 @@ def convert_npz_to_hdf5(
                 # Regular dense array
                 arr_np = np.asarray(arr)
 
-                # Determine chunk shape
-                if len(arr_np.shape) == 1:
-                    chunks = (min(chunk_size, num_samples),)
-                else:
-                    chunks = (min(chunk_size, num_samples), *arr_np.shape[1:])
+                # Metadata can be shorter than the positions. Let h5py choose
+                # chunks for an empty array rather than requesting a zero dimension.
+                chunks = (min(chunk_size, len(arr_np)), *arr_np.shape[1:]) if arr_np.size else None
 
                 ds = hf.create_dataset(
                     key,
@@ -245,8 +263,6 @@ def convert_npz_to_hdf5(
 
                 if verify:
                     checksums_npz[key] = compute_array_checksum(arr_np)
-
-    npz_data.close()
 
     # Get file sizes
     npz_size = npz_path.stat().st_size
@@ -323,11 +339,6 @@ def convert_npz_to_hdf5(
             result['verified'] = True
             logger.info("Verification PASSED - all checksums match")
 
-    logger.info(
-        f"Conversion complete: {result['npz_size_mb']:.1f}MB -> {result['hdf5_size_mb']:.1f}MB "
-        f"({result['compression_ratio']:.2f}x) in {duration:.1f}s"
-    )
-
     return result
 
 
@@ -337,6 +348,7 @@ def convert_directory(
     compress: bool = False,
     verify: bool = False,
     skip_existing: bool = True,
+    chunk_size: int = 1000,
 ) -> dict[str, Any]:
     """Convert all NPZ files in a directory to HDF5.
 
@@ -346,6 +358,7 @@ def convert_directory(
         compress: Enable compression
         verify: Verify each conversion
         skip_existing: Skip files that already have HDF5 versions
+        chunk_size: Maximum rows per chunk
 
     Returns:
         Dict with overall statistics
@@ -358,6 +371,17 @@ def convert_directory(
 
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    # A link can target a different input or another output in this batch.
+    # Isolate a missing or broken source like any other conversion failure.
+    inputs = set()
+    for path in npz_files:
+        try:
+            info = path.stat()
+        except OSError:
+            continue
+        inputs.add((info.st_dev, info.st_ino))
+    root = output_dir.resolve()
+    destinations = {root / f"{path.stem}.h5" for path in npz_files}
     results = []
     skipped = 0
     failed = 0
@@ -365,19 +389,32 @@ def convert_directory(
     for npz_path in npz_files:
         hdf5_path = output_dir / (npz_path.stem + ".h5")
 
-        if skip_existing and hdf5_path.exists():
-            logger.info(f"Skipping {npz_path.name} (HDF5 exists)")
-            skipped += 1
-            continue
-
         try:
+            if skip_existing and hdf5_path.exists():
+                logger.info(f"Skipping {npz_path.name} (HDF5 exists)")
+                skipped += 1
+                continue
+
+            if hdf5_path.exists():
+                info = hdf5_path.stat()
+                if (info.st_dev, info.st_ino) in inputs:
+                    raise ValueError(f"Output would replace a batch input: {hdf5_path}")
+            if hdf5_path.is_symlink():
+                target = hdf5_path.resolve()
+                if target in destinations:
+                    raise ValueError(f"Duplicate HDF5 destination: {target}")
+                destinations.add(target)
             result = convert_npz_to_hdf5(
                 npz_path=npz_path,
                 hdf5_path=hdf5_path,
                 compress=compress,
                 verify=verify,
+                chunk_size=chunk_size,
             )
-            results.append(result)
+            if result['success']:
+                results.append(result)
+            else:
+                failed += 1
         except Exception as e:
             logger.error(f"Failed to convert {npz_path}: {e}")
             failed += 1
@@ -464,7 +501,11 @@ def main():
             compress=args.compress,
             verify=args.verify,
             skip_existing=not args.no_skip_existing,
+            chunk_size=args.chunk_size,
         )
+        if 'error' in result:
+            print(result['error'], file=sys.stderr)
+            sys.exit(1)
 
         print("\nConversion Summary:")
         print(f"  Files converted: {result['files_converted']}")

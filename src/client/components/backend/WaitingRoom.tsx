@@ -2,10 +2,11 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import type { Game, Player } from '../../../shared/types/game';
 import { InviteCodeSchema } from '../../../shared/validation/schemas';
-import { gameApi } from '../../services/api';
-import { roomSeats } from '../../utils/roomSeats';
+import { gameApi, UnconfirmedSeatChange } from '../../services/api';
+import { useLobbyFocus } from '../../hooks/useLobbyFocus';
+import { hasMatchingJoinSeat, roomSeats } from '../../utils/roomSeats';
 import { storedAccount, subscribeToStoredAccount } from '../../utils/tokenAccount';
-import { extractErrorMessage } from '../../utils/errorReporting';
+import { extractErrorMessage, isUnconfirmed } from '../../utils/errorReporting';
 import { Button } from '../ui/Button';
 import { checkInviteOwner, CopyInviteLinkButton } from '../CopyInviteLinkButton';
 
@@ -43,6 +44,9 @@ export function WaitingRoom(props: WaitingRoomProps) {
 
 function RoomSession({ gameId, players, userId, boardLabel, connected = true }: WaitingRoomProps) {
   const navigate = useNavigate();
+  // A refreshed room can replace its heading along with the focused control.
+  const { roomFocus } = useLobbyFocus();
+  const { titleRef, trackAction } = roomFocus(gameId);
   const location = useLocation();
   const account = useSyncExternalStore(subscribeToStoredAccount, storedAccount);
   const changed = !!userId && userId !== account;
@@ -69,9 +73,15 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
   const recheckingRoom = !!userId && (!connected || needsRoomCheck);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
+  const unconfirmedLeave = useRef(false);
   const [leaving, setLeaving] = useState(false);
   const [error, setError] = useState('');
-  const humans = players.filter((p) => p.type === 'human');
+  // A different guest can take the same seat between two socket updates.
+  // Key the lookup and the departure button by seat so display order is irrelevant.
+  const humans = players
+    .filter((p) => p.type === 'human')
+    .sort((a, b) => a.playerNumber - b.playerNumber);
+  const liveSeats = JSON.stringify(humans.map(({ playerNumber, id }) => [playerNumber, id]));
   const hostId = humans.find((p) => p.playerNumber === 1)?.id;
   const member = !!userId && humans.some((p) => p.id === userId);
   const host = member && hostId === userId;
@@ -157,7 +167,9 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
           typeof game.allowSpectators !== 'boolean' ||
           (game.inviteCode != null && !InviteCodeSchema.safeParse(game.inviteCode).success) ||
           !roster ||
-          (roster.hostId !== hostId && !unseated)
+          (roster.hostId !== hostId && !unseated) ||
+          // A partial roster can still describe this room after we left it.
+          (unconfirmedLeave.current && !unseated && !hasMatchingJoinSeat(game, userId))
         ) {
           setDetails(undefined);
           setFailed(true);
@@ -166,6 +178,10 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
         if (unseated) setSeatMissing(true);
         else if (userId && roster.humanIds.includes(userId)) setSeatMissing(false);
         if (connected) {
+          if (unconfirmedLeave.current) {
+            unconfirmedLeave.current = false;
+            setError('');
+          }
           setNeedsRoomCheck(false);
           setAccess(undefined);
           setDetails(unseated ? undefined : game);
@@ -185,12 +201,26 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
       clearTimeout(timer);
       controller.abort();
     };
-  }, [gameId, userId, changed, hostId, member, players.length, retry, notice, connected, leaving]);
+  }, [
+    gameId,
+    userId,
+    changed,
+    hostId,
+    member,
+    liveSeats,
+    players.length,
+    retry,
+    notice,
+    connected,
+    leaving,
+  ]);
 
   if (changed) {
     return (
       <section className="mx-auto max-w-lg px-4 py-6">
-        <p role="alert">Your sign-in changed. Check your games in the lobby.</p>
+        <p role="alert" ref={titleRef} tabIndex={-1}>
+          Your sign-in changed. Check your games in the lobby.
+        </p>
         <Link to="/lobby" className="inline-flex min-h-11 items-center underline">
           Back to lobby
         </Link>
@@ -208,6 +238,13 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
       : undefined;
   const filled = seats?.filled ?? players.length;
   const alone = humans.length === 1 && !(current && seats && seats.humanIds.length > 1);
+  // A guest joining or leaving can turn cancellation into a host transfer
+  // or change who takes over. Do not carry a held press across that change.
+  const departureKey = JSON.stringify([
+    alone,
+    liveSeats,
+    current ? seats?.humanIds.filter((id) => !humans.some((player) => player.id === id)) : [],
+  ]);
   const full = current && filled >= current.maxPlayers;
   const invite = host && current && !full ? current.inviteCode : undefined;
   async function leave() {
@@ -234,9 +271,18 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
         setNotice(change);
         return;
       }
-      setError(
-        extractErrorMessage(reason, 'Could not leave. Check the game status and try again.')
-      );
+      if (reason instanceof UnconfirmedSeatChange || isUnconfirmed(reason)) {
+        // The write may have succeeded. Keep the old invite and leave action
+        // hidden while the normal room refresh checks the current seat.
+        unconfirmedLeave.current = true;
+        setNeedsRoomCheck(true);
+        setDetails(undefined);
+        setError('Could not confirm you left. Check your games in the lobby.');
+      } else {
+        setError(
+          extractErrorMessage(reason, 'Could not leave. Check the game status and try again.')
+        );
+      }
       setLeaving(false);
     } finally {
       window.clearTimeout(leaveNotice.current);
@@ -247,7 +293,12 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
   const retryDetails = failed && !leaving && (
     <p className="text-soft">
       Could not refresh game details.{' '}
-      <button className="underline" type="button" onClick={() => setRetry((r) => r + 1)}>
+      <button
+        ref={trackAction}
+        className="underline"
+        type="button"
+        onClick={() => setRetry((r) => r + 1)}
+      >
         {connected && !access ? 'Retry' : 'Retry game details'}
       </button>
     </p>
@@ -259,7 +310,13 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
     const checking = !notice && connected && access === 'checking' && !failed;
     return (
       <section className="mx-auto max-w-lg px-4 py-6" aria-labelledby="room-update">
-        <h1 id="room-update" className="text-2xl font-bold" aria-live="polite">
+        <h1
+          id="room-update"
+          ref={titleRef}
+          tabIndex={-1}
+          className="text-2xl font-bold"
+          aria-live="polite"
+        >
           {checking ? 'Checking room access…' : roomHeadings[update]}
         </h1>
         {!notice && retryDetails}
@@ -291,7 +348,7 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
       className="mx-auto max-w-lg px-4 py-6 sm:py-12"
     >
       <div className="rounded-2xl bg-raised p-5 sm:p-7">
-        <h1 id="waiting-heading" className="text-3xl">
+        <h1 id="waiting-heading" ref={titleRef} tabIndex={-1} className="text-3xl">
           {recheckingRoom ? reconnectTitle : roomTitle}
         </h1>
         <p role="status" className="mt-2 text-soft">
@@ -324,6 +381,8 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
         {retryDetails}
         {connected && invite && hostId && !leaving && (
           <div
+            key={invite}
+            ref={trackAction}
             onClickCapture={(event) => checkInviteOwner(hostId, event)}
             onCopyCapture={(event) => checkInviteOwner(hostId, event)}
             className="space-y-2 rounded-xl bg-ground p-3"
@@ -348,7 +407,14 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
             Back to lobby
           </Link>
           {member && (leaving || !recheckingRoom) && (
-            <Button type="button" variant="outline" disabled={leaving} onClick={leave}>
+            <Button
+              key={departureKey}
+              ref={trackAction}
+              type="button"
+              variant="outline"
+              disabled={leaving}
+              onClick={leave}
+            >
               {leaving ? 'Leaving…' : alone ? 'Cancel game' : 'Leave game'}
             </Button>
           )}

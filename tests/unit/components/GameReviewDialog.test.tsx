@@ -415,6 +415,35 @@ describe('recording review recovery', () => {
     expect(load).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ['[FSM] Internal diagnostic: private-value', 'This action could not be verified.'],
+    [
+      'Recorded winner disagrees with the board.\nprivate-value',
+      'This action could not be verified.',
+    ],
+    [
+      'Unexpected number, actor or game status.',
+      'The move order, player or game status is inconsistent.',
+    ],
+    ['Inconsistent length.', 'The recorded move count is inconsistent.'],
+    ['The stack payment differs from the board.', 'The stack payment differs from the board.'],
+    ['Recorded winner disagrees with the board.', 'Recorded winner disagrees with the board.'],
+  ])(
+    'reports the move in a rejected recording and permits retry (%s)',
+    async (reason, expected) => {
+      const load = jest
+        .fn()
+        .mockRejectedValueOnce(new Error('Cannot replay move 3. ' + reason))
+        .mockResolvedValueOnce(review);
+      render(<GameReviewDialog load={load} onBack={back} />);
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent('Cannot replay move 3. ' + expected);
+      expect(alert).not.toHaveTextContent(/FSM|private-value/);
+      await retry();
+      expect(load).toHaveBeenCalledTimes(2);
+    }
+  );
+
   it('leaves only the replacement attempt active and preserves a specific validation error', async () => {
     const old = pending();
     const page = render(<GameReviewDialog load={() => old.promise} onBack={back} />);

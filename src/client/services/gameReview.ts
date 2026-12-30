@@ -33,6 +33,7 @@ import {
 } from '../../shared/engine/replayHelpers';
 import { gameApi } from './api';
 import { adaptHistoryToGameRecord } from './ReplayService';
+import { matchesRoomStackPayment } from './reviewStackPayment';
 import { checkReviewRounds, isTerminalReplayStatus, reviewRounds } from '../utils/replayRead';
 
 export interface GameReview {
@@ -171,9 +172,14 @@ export async function loadSandboxReview(
     )
       throw new Error(incomplete);
     const index = step - prefix;
-    if (moves[step]?.type === 'forced_elimination') {
-      checkForcedPayment(state, step, moves[step], game.history[index]?.action);
-    }
+    const action = game.history[index]?.action;
+    checkReviewPayment(
+      state,
+      step,
+      moves[step]?.eliminationContext ?? action?.eliminationContext,
+      moves[step],
+      action
+    );
     // Board summaries stop at the cap. Check either neighboring action
     // independently, even when the other one only has a legacy summary.
     const beforeRings = recordedRingOrder(game.history[index]?.stateHashBefore);
@@ -349,12 +355,15 @@ function sameAction(a: Move, b: Move): boolean {
   );
 }
 
-// moveMatchKey compares the chosen stack, not the payment. A corrected
-// payment needs a fresh check against the board just before that move.
-function forcedPaymentKey(move: Move): string {
+// The same stack can pay one ring for a line or a whole cap for territory.
+// moveMatchKey identifies the stack. A correction to its cost or source
+// must also invalidate the review, even when the move ID stays the same.
+function paymentKey(move: Move): string | undefined {
+  if (move.type !== 'forced_elimination' && move.type !== 'eliminate_rings_from_stack')
+    return undefined;
   const source = move.eliminationFromStack;
   return JSON.stringify([
-    move.eliminationContext ?? 'forced',
+    move.eliminationContext ?? (move.type === 'forced_elimination' ? 'forced' : undefined),
     move.eliminatedRings?.map(({ player, count }) => [player, count]),
     source && [
       source.position.x,
@@ -371,17 +380,27 @@ function forcedPaymentKey(move: Move): string {
 export function reviewActionRevision(moves: readonly Move[]): string | null {
   try {
     return JSON.stringify(
-      moves.map((move) => [
-        move.moveNumber,
-        move.type,
-        moveMatchKey(move),
-        move.type === 'forced_elimination' ? forcedPaymentKey(move) : undefined,
-      ])
+      moves.map((move) => [move.moveNumber, move.type, moveMatchKey(move), paymentKey(move)])
     );
   } catch {
     // An incomplete correction invalidates the replay without breaking the room.
     return null;
   }
+}
+
+// Older recordings may omit the cost or context. Check each field that
+// both sides supply independently. Stored moves omit the stack geometry.
+function conflictingStackPayments(a: Move, b: Move): boolean {
+  if (a.type !== 'eliminate_rings_from_stack') return false;
+  if (a.eliminationContext && b.eliminationContext && a.eliminationContext !== b.eliminationContext)
+    return true;
+  const left = a.eliminatedRings;
+  const right = b.eliminatedRings;
+  if (!left || !right) return false;
+  return (
+    left.length !== right.length ||
+    left.some(({ player, count }, i) => player !== right[i]?.player || count !== right[i]?.count)
+  );
 }
 
 export function checkReviewActions(
@@ -394,7 +413,7 @@ export function checkReviewActions(
     throw new Error('The recorded history length differs from this game.');
   for (const [index, live] of roomMoves.entries()) {
     const saved = movesForDisplay[index];
-    if (!sameAction(live, saved)) {
+    if (!sameAction(live, saved) || conflictingStackPayments(live, saved)) {
       throw new Error(`Cannot replay move ${index + 1}. The recorded actions disagree.`);
     }
   }
@@ -425,12 +444,7 @@ export function sameReviewPosition(
     for (let i = a.moveHistory.length - 1; i >= 0; i--) {
       const previous = a.moveHistory[i];
       const next = b.moveHistory[i];
-      if (!sameAction(previous, next)) return false;
-      if (
-        previous.type === 'forced_elimination' &&
-        forcedPaymentKey(previous) !== forcedPaymentKey(next)
-      )
-        return false;
+      if (!sameAction(previous, next) || paymentKey(previous) !== paymentKey(next)) return false;
     }
     return true;
   } catch {
@@ -441,13 +455,20 @@ export function sameReviewPosition(
 
 // Action keys identify the chosen stack. Only the pre-move board can
 // confirm a payment, even when both logs report the same incorrect cost.
-function checkForcedPayment(
+function checkReviewPayment(
   state: GameState,
   index: number,
+  context: Move['eliminationContext'],
   ...copies: (Move | undefined)[]
 ): void {
   for (const move of copies) {
-    if (!move) continue;
+    if (
+      move?.type === 'eliminate_rings_from_stack' &&
+      !matchesRoomStackPayment(state.board, move, context)
+    ) {
+      throw new Error(`Cannot replay move ${index + 1}. The stack payment differs from the board.`);
+    }
+    if (move?.type !== 'forced_elimination') continue;
     // Persisted JSON can omit the payment. A supplied list must contain
     // an actual entry before the engine can check its payer and cap.
     const cost = move.eliminatedRings;
@@ -469,16 +490,18 @@ export function reconstructReviewPosition(
   index: number,
   roomMoves?: readonly Move[]
 ): GameState {
-  if (!roomMoves?.some((move) => move.type === 'forced_elimination'))
+  if (
+    !roomMoves?.some(
+      (move) => move.type === 'forced_elimination' || move.type === 'eliminate_rings_from_stack'
+    )
+  )
     return reconstructStateAtMove(record, index);
 
   return reconstructStateAtMoveWithOptions(record, index, {
     skipAutoLineProcessing: true,
     skipSingleTerritoryAutoProcess: true,
-    onBeforeMove: (state, i) => {
-      const live = roomMoves[i];
-      if (live?.type === 'forced_elimination') checkForcedPayment(state, i, live);
-    },
+    onBeforeMove: (state, i) =>
+      checkReviewPayment(state, i, record.moves[i]?.eliminationContext, roomMoves[i]),
   });
 }
 
@@ -606,10 +629,12 @@ export async function loadOnlineReview(
   const states: GameState[] = [];
   const final = reconstructStateAtMoveWithOptions(record, record.totalMoves, {
     onBeforeMove: (state, index) => {
-      // The engine checks the saved action. The room can supply a separate
-      // cap amount, even when the older recording omitted it (RR-CANON-R022).
-      const live = game.moveHistory[index];
-      if (live?.type === 'forced_elimination') checkForcedPayment(state, index, live);
+      checkReviewPayment(
+        state,
+        index,
+        record.moves[index]?.eliminationContext,
+        game.moveHistory[index]
+      );
       boards.push(state.board);
       states.push(state);
     },
@@ -808,16 +833,16 @@ function replayRecording(
     opening,
     (state) => {
       const index = boards.length;
-      if (moves[index].type === 'forced_elimination') {
-        // The stored-move parser omits the optional source stack summary.
-        checkForcedPayment(
-          state,
-          index,
-          raw[index] as Move,
-          end.moveHistory[index],
-          timeline[index - prefix]?.action
-        );
-      }
+      // The parser omits the optional source stack. Check the original
+      // copies and any structured entry that survived the last reload.
+      checkReviewPayment(
+        state,
+        index,
+        moves[index].eliminationContext,
+        raw[index] as Move,
+        end.moveHistory[index],
+        timeline[index - prefix]?.action
+      );
       boards.push(state.board);
       states.push(state);
     }
