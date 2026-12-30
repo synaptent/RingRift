@@ -8,6 +8,9 @@ Usage:
   ./scripts/run_proven_experiment.sh <hex8_2p|square8_2p> [options]
 
 Options:
+  --small            Experimental lower-budget square8_2p run (fresh directory only)
+  --release-root DIR April release directory containing models/ (--small only;
+                     default: ringrift-april beside the repository)
   --iterations N     Number of loop iterations to run (default: 10)
   --work-dir DIR     Work directory relative to ai-service/ or absolute path
   --python PATH      Python interpreter to use
@@ -17,10 +20,9 @@ Options:
 Notes:
   - This script launches the supported minimal-loop configurations used for the
     published RingRift training results.
-  - Artifacts are written to ai-service/data/proven_experiments/<config>/ by
-    default.
-  - A single iteration proves the pipeline. Multiple iterations are required
-    before promotions become likely.
+  - Outputs default to ai-service/data/proven_experiments/[small/]<config>/.
+  - For --small use an environment without the AWS CLI. This preset has
+    no measured promotion curve yet.
 EOF
 }
 
@@ -38,10 +40,28 @@ shift
 ITERATIONS=10
 WORK_DIR=""
 PRINT_ONLY=0
+SMALL=0
+RELEASE_ROOT=""
 PYTHON_BIN="${PYTHON_BIN:-}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --iterations|--work-dir|--python|--release-root)
+      if [[ -z "${2:-}" || "$2" == -* ]]; then
+        echo "Missing value for $1" >&2
+        exit 1
+      fi
+      ;;
+  esac
+  case "$1" in
+    --small)
+      SMALL=1
+      shift
+      ;;
+    --release-root)
+      RELEASE_ROOT="$2"
+      shift 2
+      ;;
     --iterations)
       ITERATIONS="$2"
       shift 2
@@ -69,6 +89,26 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ ! "$ITERATIONS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "--iterations must be a positive integer" >&2
+  exit 1
+fi
+
+if [[ "$SMALL" == 1 ]]; then
+  if [[ "$CONFIG" != square8_2p ]]; then
+    echo "--small supports square8_2p only" >&2
+    exit 1
+  fi
+  RELEASE_ROOT="${RELEASE_ROOT:-$ROOT_DIR/../ringrift-april}"
+  if [[ "$RELEASE_ROOT" != /* ]]; then
+    RELEASE_ROOT="$PWD/$RELEASE_ROOT"
+  fi
+  WORK_DIR="${WORK_DIR:-data/proven_experiments/small/$CONFIG}"
+elif [[ -n "$RELEASE_ROOT" ]]; then
+  echo "--release-root requires --small" >&2
+  exit 1
+fi
 
 if [[ -z "$PYTHON_BIN" ]]; then
   if [[ -x "$AI_DIR/.venv/bin/python" ]]; then
@@ -100,18 +140,28 @@ case "$CONFIG" in
     ;;
   square8_2p)
     MODEL_PATH="models/canonical_square8_2p.pth"
+    GAMES=100
+    BUDGET=128
+    if [[ "$SMALL" == 1 ]]; then
+      MODEL_PATH="$RELEASE_ROOT/$MODEL_PATH"
+      GAMES=32
+      BUDGET=64  # GPU tree search enforces this minimum.
+    fi
     LOOP_ARGS=(
       --board-type square8
       --num-players 2
-      --games-per-iter 100
-      --selfplay-budget 128
-      --eval-budget 128
+      --games-per-iter "$GAMES"
+      --selfplay-budget "$BUDGET"
+      --eval-budget "$BUDGET"
       --lr 5e-5
       --lr-schedule fixed
       --train-lr-scheduler none
       --train-window 3
       --iterations "$ITERATIONS"
     )
+    if [[ "$SMALL" == 1 ]]; then
+      LOOP_ARGS+=(--model-version v2 --feature-version 2 --batch-size 64)
+    fi
     ;;
   *)
     echo "Unsupported config: $CONFIG" >&2
@@ -128,7 +178,13 @@ LOOP_CMD=(
   "${LOOP_ARGS[@]}"
 )
 
-echo "RingRift proven experiment"
+if [[ "$SMALL" == 1 ]]; then
+  echo "RingRift experimental small profile"
+  echo "  Launch via this wrapper, not the command below: preflight requires a new directory,"
+  echo "  the April Square8 release and no AWS CLI on PATH."
+else
+  echo "RingRift proven experiment"
+fi
 echo "  config:      $CONFIG"
 echo "  python:      $PYTHON_BIN"
 echo "  work_dir:    $WORK_DIR"
@@ -146,6 +202,39 @@ fi
 cd "$AI_DIR"
 export PYTHONPATH=.
 
+if [[ "$SMALL" == 1 ]]; then
+  "$PYTHON_BIN" - "$MODEL_PATH" "$WORK_DIR" <<'PY'
+import json
+import shutil
+import sys
+from pathlib import Path
+
+# The historical loop attempts fleet heartbeats via the AWS CLI.
+if shutil.which("aws"):
+    raise SystemExit("--small requires an environment without the AWS CLI on PATH")
+
+from app.ai.serving_checkpoint import checkpoint_digest, checkpoint_permitted
+
+model, work = map(Path, sys.argv[1:])
+manifest = json.loads(Path("../docs/data/public_model_artifacts.json").read_text())
+expected = manifest["artifacts"]["square8_2p"]["sha256"]
+digest = checkpoint_digest(model)
+if (
+    not digest
+    or digest != expected
+    or not Path(f"{model}.sha256").is_file()
+    or not checkpoint_permitted(model, digest)
+):
+    raise SystemExit(f"Expected the permitted April Square8 checkpoint and matching .sha256: {model}")
+
+# An existing models/best.pth silently supersedes --model in the loop.
+try:
+    work.mkdir(parents=True, exist_ok=False)
+except FileExistsError:
+    raise SystemExit(f"--small requires a new --work-dir: {work}")
+PY
+fi
+
 "${LOOP_CMD[@]}"
 
 WORK_PATH="$WORK_DIR"
@@ -162,7 +251,7 @@ if [[ ! -f "$METRICS_PATH" ]]; then
   exit 1
 fi
 
-"$PYTHON_BIN" - <<'PY' "$CONFIG" "$WORK_PATH" "$METRICS_PATH" "$BEST_MODEL_PATH" "$SUMMARY_PATH"
+"$PYTHON_BIN" - <<'PY' "$CONFIG" "$WORK_PATH" "$METRICS_PATH" "$BEST_MODEL_PATH" "$SUMMARY_PATH" "$SMALL"
 from __future__ import annotations
 
 import json
@@ -170,7 +259,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-config, work_dir, metrics_path, best_model_path, summary_path = sys.argv[1:6]
+config, work_dir, metrics_path, best_model_path, summary_path, small = sys.argv[1:]
 
 metrics_lines = [line for line in Path(metrics_path).read_text().splitlines() if line.strip()]
 if not metrics_lines:
@@ -200,6 +289,9 @@ summary = {
     "train_lr_scheduler": latest.get("train_lr_scheduler"),
     "git_sha": latest.get("git_sha"),
 }
+
+if small == "1":
+    summary["profile"] = "small"
 
 Path(summary_path).write_text(json.dumps(summary, indent=2) + "\n")
 print(json.dumps(summary, indent=2))
