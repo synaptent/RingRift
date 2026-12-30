@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 import { EventEmitter } from 'events';
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import { io } from 'socket.io-client';
@@ -85,6 +86,7 @@ function open(viewer = 2) {
   publish(game);
   return {
     game,
+    socket,
     sent,
     answered,
     publish,
@@ -113,6 +115,48 @@ it('follows the engine phase and retires the offer after a swap', () => {
   expect(sent.mock.calls[0][0].move.moveType).toBe('swap_sides');
   after();
   expect(swap()).toBeNull();
+});
+
+it('requires a fresh Enter to retry a swap that never left the browser', async () => {
+  const user = userEvent.setup();
+  const { socket, sent } = open();
+  const offer = screen.getByRole('button', { name: 'Swap colours' });
+  offer.focus();
+  // The socket can drop before the disconnect event reaches the host.
+  socket.connected = false;
+  await user.keyboard('{Enter>}');
+  expect(sent).not.toHaveBeenCalled();
+  expect(offer).toHaveFocus();
+
+  socket.connected = true;
+  expect(fireEvent.keyDown(offer, { key: 'Enter', repeat: true })).toBe(false);
+  await user.keyboard('{/Enter}');
+  expect(sent).not.toHaveBeenCalled();
+  await user.keyboard('{Enter}');
+  expect(sent).toHaveBeenCalledTimes(1);
+  expect(sent.mock.calls[0][0].move.moveType).toBe('swap_sides');
+});
+
+it('withdraws the swap on disconnect and rechecks whose turn it is on return', () => {
+  const { game, socket, publish, sent } = open();
+  const offer = screen.getByRole('button', { name: 'Swap colours' });
+  offer.focus();
+  act(() => {
+    socket.connected = false;
+    socket.emit('disconnect', 'transport close');
+  });
+  expect(swap()).toBeNull();
+  act(() => {
+    socket.connected = true;
+    socket.emit('connect');
+  });
+  expect(swap()).toBeNull();
+  publish({ ...game, currentPlayer: 1 });
+  expect(swap()).toBeNull();
+  fireEvent.click(offer);
+  expect(sent).not.toHaveBeenCalled();
+  publish(game);
+  expect(swap()).toBeEnabled();
 });
 
 it('yields to an incoming question until it is cancelled', () => {

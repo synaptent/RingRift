@@ -37,7 +37,6 @@ app/distributed/event_helpers.py app.coordination.event_router:emit_elo_updated
 app/distributed/event_helpers.py app.coordination.event_router:emit_error
 app/distributed/sync_coordinator.py app.coordination.event_router:emit_sync_stalled
 app/distributed/sync_orchestrator.py app.training.registry_sync_manager:get_registry_sync_manager
-app/models/owc_discovery.py app.training.evaluation_status:get_evaluation_status_tracker
 app/tournament/orchestrator.py app.coordination.event_router:emit_elo_updated
 app/training/background_eval.py app.game.board_type
 app/training/checkpoint_unified.py app.coordination.event_router:emit_checkpoint_loaded
@@ -111,7 +110,6 @@ scripts/run_massive_tournament.py scripts.launch_distributed_elo_tournament
 scripts/run_model_elo_tournament.py app.coordination.event_router:emit_elo_updated
 scripts/run_model_elo_tournament.py app.coordination.event_router:emit_error
 scripts/run_self_play_soak.py app.coordination.event_router:emit_new_games
-scripts/test_gpu_data_generation.py app.training.data_loader:RingRiftDataset
 scripts/unified_loop/data_collection.py scripts.p2p.resource
 scripts/unified_loop/training.py app.integration.feedback_accelerator
 scripts/unified_promotion_daemon.py scripts.elo_promotion_gate

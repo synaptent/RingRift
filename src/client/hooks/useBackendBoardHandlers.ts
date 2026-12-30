@@ -375,6 +375,8 @@ export interface TerritoryRegionPromptState {
  * Return type for useBackendBoardHandlers hook.
  */
 export interface UseBackendBoardHandlersReturn {
+  /** Which placement choices a hold or double tap would use on this space. */
+  placementTouchKey: (pos: Position) => string | null;
   /** Server moves shared by board highlights and direct elimination clicks. */
   eliminationMoves: readonly Move[];
   /** Current ring placement count prompt state */
@@ -535,6 +537,28 @@ export function useBackendBoardHandlers(
       movementIndex: gameState.moveHistory.length + (placing ? 1 : 0),
     };
   }, [gameState, isPlayer, isMyTurn, isConnectionActive, answeringChoice]);
+
+  // A long press can commit the only legal count immediately. Keep it only
+  // while this cell has the same options, even if the server reorders them.
+  const placementTouchKey = useCallback(
+    (pos: Position) => {
+      if (
+        !movementOwner ||
+        gameState?.currentPhase !== 'ring_placement' ||
+        !Array.isArray(validMoves)
+      )
+        return null;
+      const options = placementsAt(validMoves, pos, movementOwner.playerNumber);
+      return JSON.stringify([
+        movementOwner.gameId,
+        movementOwner.playerNumber,
+        movementOwner.movementIndex,
+        options.map((move) => [move.placementCount ?? 1, !!move.placedOnStack]),
+      ]);
+    },
+    [movementOwner, gameState?.currentPhase, validMoves]
+  );
+
   const openCountPrompt = useRef(ringPlacementCountPrompt);
   useLayoutEffect(() => {
     const prompt = ringPlacementCountPrompt;
@@ -1508,6 +1532,7 @@ export function useBackendBoardHandlers(
   );
 
   return {
+    placementTouchKey,
     eliminationMoves,
     ringPlacementCountPrompt,
     territoryRegionPrompt,
