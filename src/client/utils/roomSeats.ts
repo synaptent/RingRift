@@ -51,6 +51,27 @@ export function hasMatchingJoinSeat(game: Partial<Game>, viewerId: string | unde
   return roster.humanIds.includes(viewerId);
 }
 
+// The API already checks the game ID and the viewer's seat. A short reply
+// can omit the terms. Compare what it supplies to the card the player chose,
+// allowing the clock to start and other players to take the remaining seats.
+export function matchesPublicOffer(offer: Game, reply: Partial<Game>) {
+  const host = offer.player1Id ?? offer.player1?.id;
+  const clock = reply.timeControl;
+  return (
+    (reply.status === undefined || reply.status === 'waiting' || reply.status === 'active') &&
+    (reply.allowSpectators === undefined || reply.allowSpectators === true) &&
+    (reply.boardType === undefined || reply.boardType === offer.boardType) &&
+    (reply.maxPlayers === undefined || reply.maxPlayers === offer.maxPlayers) &&
+    (reply.isRated === undefined || reply.isRated === offer.isRated) &&
+    (clock === undefined ||
+      (clock?.initialTime === offer.timeControl.initialTime &&
+        clock.increment === offer.timeControl.increment)) &&
+    (!host ||
+      (reply.player1Id === undefined && reply.player1 === undefined) ||
+      (reply.player1Id ?? reply.player1?.id) === host)
+  );
+}
+
 export function roomSeats(game: Game, live: readonly Player[] = []) {
   // A card must know its capacity to offer an open seat.
   if (game.maxPlayers === undefined) return;

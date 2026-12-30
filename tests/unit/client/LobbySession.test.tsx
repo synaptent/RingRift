@@ -231,6 +231,87 @@ describe.each([
   });
 });
 
+describe('public join terms', () => {
+  const clock = { type: 'rapid', initialTime: 600, increment: 0 };
+  const joined = {
+    id: 'open',
+    player1Id: 'host',
+    player2Id: 'first',
+    maxPlayers: 2,
+    boardType: 'square8',
+    isRated: false,
+    allowSpectators: true,
+    status: 'waiting',
+    timeControl: clock,
+  };
+
+  async function join(change: object, wait?: Promise<void>) {
+    const send = api.defaults.adapter as import('axios').AxiosAdapter;
+    api.defaults.adapter = async (config) => {
+      const response = await send(config);
+      response.data.data.game = { ...joined, ...change };
+      await wait;
+      return response;
+    };
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Join Game' }));
+    });
+    expect(requests).toEqual([['/games/open/join', 'Bearer ' + first]]);
+  }
+
+  it.each([
+    { status: 'cancelled' },
+    { status: 'finished' },
+    { boardType: 'hex8' },
+    { maxPlayers: 3 },
+    { isRated: true },
+    { isRated: 'false' },
+    { allowSpectators: false },
+    { timeControl: { ...clock, initialTime: 60 } },
+    { timeControl: { ...clock, increment: 5 } },
+    { timeControl: null },
+    { player1Id: 'other' },
+    { player1Id: undefined, player1: { id: 'other' } },
+  ])('stays in the lobby and refreshes the seat on a contradictory reply (%j)', async (change) => {
+    await join(change);
+    expect(screen.queryByText('Game screen')).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent(/could not confirm your seat/i);
+    expect(mockRefresh).toHaveBeenCalledTimes(1);
+    expect(mockRefresh).toHaveBeenCalledWith('open');
+    expect(mockRemove).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { status: 'waiting' },
+    { status: 'active' },
+    { player1Id: undefined, player1: { id: 'host', username: 'New name' } },
+  ])('accepts unchanged terms even if the game starts or the host renames (%j)', async (change) => {
+    await join(change);
+    expect(screen.getByText('Game screen')).toBeVisible();
+    expect(mockRefresh).not.toHaveBeenCalled();
+  });
+
+  it('keeps the warning and refreshes again when a contradictory reply arrives late', async () => {
+    jest.useFakeTimers();
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    try {
+      await join({ isRated: true }, pending);
+      await act(async () => jest.advanceTimersByTimeAsync(30_000));
+      expect(mockRefresh).toHaveBeenCalledTimes(1);
+      await act(async () => finish());
+      expect(mockRefresh).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText('Game screen')).toBeNull();
+      expect(screen.getByRole('alert')).toHaveTextContent(/could not confirm your seat/i);
+      expect(requests).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
+
 it.each(['other', 'first'])(
   'checks a numbered public join roster for %s before routing',
   async (player2Id) => {

@@ -9,7 +9,7 @@ import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useLobbyGames } from '../hooks/useLobbyGames';
 import { gameApi, UnconfirmedGameCreation, UnconfirmedSeatChange } from '../services/api';
 import { storedAccount } from '../utils/tokenAccount';
-import { roomSeatKey, roomSeats } from '../utils/roomSeats';
+import { matchesPublicOffer, roomSeatKey, roomSeats } from '../utils/roomSeats';
 import { useLobbyFocus } from '../hooks/useLobbyFocus';
 import { BoardType, CreateGameRequest, Game } from '../../shared/types/game';
 import LoadingSpinner from '../components/LoadingSpinner';
@@ -115,7 +115,7 @@ function GameCard({
   personal: boolean;
   roomFocus: ReturnType<typeof useLobbyFocus>['roomFocus'];
   checkingSeats: boolean;
-  onJoin: (gameId: string) => void;
+  onJoin: (offer: Game) => void;
   joinDisabled: boolean;
   onSpectate: (gameId: string) => void;
   onReturn: (gameId: string) => void;
@@ -149,14 +149,20 @@ function GameCard({
   );
   const roster = roomSeats(game);
   const seated = roster?.humanIds.includes(currentUserId);
-  if (!roster || (personal && !seated)) {
+  // A newer seat lookup can replace a public card with an invite-only
+  // room. The public join route cannot accept a visitor there.
+  const inviteOnly = !personal && !seated && game.allowSpectators === false;
+  if (!roster || (personal && !seated) || inviteOnly) {
     return (
       <div
         data-testid={`lobby-game-${game.id}`}
         className="flex flex-wrap items-center justify-between gap-2 rounded-xl border p-4"
       >
         <p role="status" ref={titleRef} tabIndex={-1}>
-          {boardNames[game.boardType]} · Could not confirm the players in this game.
+          {boardNames[game.boardType]} ·{' '}
+          {inviteOnly && roster
+            ? 'Private game. You need the host’s invitation link.'
+            : 'Could not confirm the players in this game.'}
         </p>
         {refresh}
       </div>
@@ -239,7 +245,7 @@ function GameCard({
               if (event.repeat && (event.key === 'Enter' || event.key === ' '))
                 event.preventDefault();
             }}
-            onClick={() => onJoin(game.id)}
+            onClick={() => onJoin(game)}
           >
             Join Game
           </Button>
@@ -832,8 +838,9 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
     await startFromForm(guidedForm, true);
   };
 
-  const handleJoinGame = async (gameId: string) => {
+  const handleJoinGame = async (offer: Game) => {
     if (!beginLaunch()) return;
+    const gameId = offer.id;
     // A public seat can start a clock too. Share the launch lock with Create
     // and Quick Play, even before the disabled state reaches the other cards.
     await launch.run(async (signal) => {
@@ -856,7 +863,11 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
       try {
         // Only stop waiting locally. A lost response may follow a committed
         // seat, so refresh the lobby without posting again or leaving it.
-        request = gameApi.joinGame(gameId, currentUserId);
+        request = gameApi.joinGame(gameId, currentUserId).then((reply) => {
+          // Check late replies too. A conflict must not dismiss a timeout warning.
+          if (!matchesPublicOffer(offer, reply)) throw new UnconfirmedSeatChange(timeout.message);
+          return reply;
+        });
         await Promise.race([request, stopWaiting]);
         if (!signal.aborted) navigate(`/game/${gameId}`);
       } catch (error: unknown) {

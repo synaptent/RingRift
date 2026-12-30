@@ -1263,6 +1263,140 @@ describe('optional lobby updates', () => {
   );
 });
 
+describe('first lobby subscription', () => {
+  const waiting = makeGame('mine', { player1Id: 'u1', allowSpectators: false });
+
+  it.each(['start', 'cancellation', 'still waiting'])(
+    'checks a first seat read that finishes after subscribe (%s)',
+    async (outcome) => {
+      const before = deferred<ReturnType<typeof pageOf>>();
+      mockOwn.mockReturnValueOnce(before.promise);
+      const { result } = await mount();
+      await act(async () => socket().fire('connect'));
+      expect(mockOwn).toHaveBeenCalledTimes(1);
+      if (outcome === 'start')
+        mockActive.mockResolvedValueOnce(summariesOf([makeSummary(waiting.id, 'active')]));
+      if (outcome === 'still waiting') mockOwn.mockResolvedValueOnce(pageOf([waiting]));
+      await settle(before, pageOf([waiting]));
+      expect(mockOwn).toHaveBeenCalledTimes(2);
+      expect(mockActive).toHaveBeenCalledTimes(2);
+      expect(ids(result.current.activeGames)).toEqual(outcome === 'start' ? ['mine'] : []);
+      expect(ids(result.current.availableGames)).toEqual(
+        outcome === 'still waiting' ? ['mine'] : []
+      );
+      expect(result.current.checkingSeatIds.size).toBe(0);
+      expect(result.current.isRefreshingGames).toBe(false);
+    }
+  );
+
+  it.each(['empty', 'discovery'])(
+    'avoids a second initial read for %s with no waiting seat',
+    async (mode) => {
+      if (mode === 'discovery')
+        mockAvailable.mockResolvedValueOnce(listOf([makeGame('other', { player1Id: 'host' })]));
+      await mount();
+      await act(async () => socket().fire('connect'));
+      expect(mockAvailable).toHaveBeenCalledTimes(1);
+      expect(mockOwn).toHaveBeenCalledTimes(1);
+      expect(mockActive).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('leaves a newer cancellation in control while an initial response is pending', async () => {
+    const before = deferred<ReturnType<typeof pageOf>>();
+    mockOwn.mockReturnValueOnce(before.promise);
+    const { result } = await mount();
+    act(() => {
+      socket().fire('connect');
+      socket().fire('lobby:game_cancelled', { gameId: waiting.id });
+    });
+    await settle(before, pageOf([waiting]));
+    expect(mockOwn).toHaveBeenCalledTimes(1);
+    expect(result.current.availableGames).toEqual([]);
+  });
+});
+
+describe('first Resume check', () => {
+  const live = makeSummary('playing', 'active');
+  const connect = () => socket().fire('connect');
+
+  afterEach(() => {
+    mockActive.mockReset();
+  });
+
+  it.each(['list', 'active only'])('checks a late %s read once after subscribe', async (source) => {
+    const before = deferred<UserGamesResponse>();
+    if (source === 'list') mockActive.mockReturnValueOnce(before.promise);
+    const { result } = await mount();
+    if (source === 'active only') {
+      mockActive.mockReturnValueOnce(before.promise);
+      act(() => {
+        result.current.refreshActiveGames();
+      });
+    }
+    const reads = mockActive.mock.calls.length;
+    await act(async () => connect());
+    expect(mockActive).toHaveBeenCalledTimes(reads);
+    await settle(before, summariesOf([live]));
+    expect(result.current.activeGames).toEqual([]);
+    expect(result.current.isCheckingActive).toBe(false);
+    expect(mockActive).toHaveBeenCalledTimes(reads + 1);
+    expect(mockOwn).toHaveBeenCalledTimes(1);
+    expect(mockAvailable).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains Resume with a warning when the confirmation fails', async () => {
+    mockActive.mockResolvedValueOnce(summariesOf([live]));
+    const { result } = await mount();
+    const reason = new Error('lost connection');
+    mockActive.mockRejectedValueOnce(reason);
+    await act(async () => connect());
+    expect(errorCalls.splice(0)).toEqual([['Failed to fetch active games:', reason]]);
+    expect(ids(result.current.activeGames)).toEqual(['playing']);
+    expect(result.current.activeIncomplete).toBe(true);
+    expect(mockActive).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares the full refresh for a waiting seat that arrives after subscribe', async () => {
+    const before = deferred<ReturnType<typeof pageOf>>();
+    mockOwn.mockReturnValueOnce(before.promise);
+    mockActive.mockResolvedValueOnce(summariesOf([live]));
+    const { result } = await mount();
+    await act(async () => connect());
+    await settle(before, pageOf([makeGame('mine', { player1Id: 'u1' })]));
+    expect(result.current.activeGames).toEqual([]);
+    expect(mockOwn).toHaveBeenCalledTimes(2);
+    expect(mockActive).toHaveBeenCalledTimes(2);
+  });
+
+  it('coalesces a public cancellation while an initial read is pending', async () => {
+    const before = deferred<UserGamesResponse>();
+    mockActive.mockReturnValueOnce(before.promise);
+    const { result } = await mount();
+    act(() => {
+      connect();
+      socket().fire('lobby:game_cancelled', { gameId: live.id });
+    });
+    await settle(before, summariesOf([live]));
+    expect(result.current.activeGames).toEqual([]);
+    expect(mockActive).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves a newer personal check alone when discovery finishes late', async () => {
+    const before = deferred<ReturnType<typeof listOf>>();
+    mockAvailable.mockReturnValueOnce(before.promise);
+    const { result } = await mount();
+    await act(async () => connect());
+    mockActive.mockResolvedValueOnce(summariesOf([live]));
+    await act(async () => {
+      result.current.refreshActiveGames();
+    });
+    await settle(before, listOf([]));
+    expect(ids(result.current.activeGames)).toEqual(['playing']);
+    expect(mockActive).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('useLobbyGames socket connection', () => {
   it('creates no socket without a token', async () => {
     localStorage.removeItem('token');

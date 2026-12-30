@@ -120,6 +120,7 @@ function sameWaitingSeat(first: Game, next: Game) {
     !a ||
     !b ||
     a.status !== b.status ||
+    a.isRated !== b.isRated ||
     a.allowSpectators !== b.allowSpectators ||
     a.inviteCode !== b.inviteCode
   )
@@ -127,6 +128,22 @@ function sameWaitingSeat(first: Game, next: Game) {
   const left = roomSeats(a);
   const right = roomSeats(b);
   return left && right && roomSeatKey(a, left) === roomSeatKey(b, right);
+}
+
+// Compare rows before filtering out damaged cards. A third copy cannot
+// resolve two different offers in the same response.
+function waitingSeatIndex() {
+  const rows = new Map<string, Game>();
+  const disputed = new Set<string>();
+  function remember(games: Game[]) {
+    for (const game of games) {
+      if (!usableRoomId(game?.id)) continue;
+      const previous = rows.get(game.id);
+      if (!previous) rows.set(game.id, game);
+      else if (!sameWaitingSeat(previous, game)) disputed.add(game.id);
+    }
+  }
+  return { rows, disputed, remember };
 }
 
 type ResumeCard = Omit<GameSummary, 'playerCount' | 'moveCount'> & {
@@ -254,6 +271,8 @@ export function useLobbyGames(userId: string) {
     // the resume links themselves survive until that list is replaced.
     let activeRooms = new Map<string, ResumeCard | undefined>();
     const waitingSeats = new Set<string>();
+    let subscribed = false;
+    let activeReadPredatesSubscription = false;
     let activeNotices: Map<string, 'started' | 'cancelled'> | undefined;
     let activeOnly: AbortController | undefined;
     let loading: Map<string, 'updated' | 'start'> | undefined;
@@ -355,6 +374,7 @@ export function useLobbyGames(userId: string) {
       bounded: ReturnType<typeof lobbyDeadline>['bounded']
     ) {
       const notices = new Map<string, 'started' | 'cancelled'>();
+      activeReadPredatesSubscription = !subscribed;
       activeNotices = notices;
       setCheckingActive(true);
       try {
@@ -422,9 +442,16 @@ export function useLobbyGames(userId: string) {
           // Check once more only if it missed a change for this viewer.
           if ([...notices].some(([id, event]) => activeRooms.has(id) !== (event === 'started'))) {
             void recheckActive();
-          }
+          } else confirmResumeLinks();
         }
       }
+    }
+
+    // A resignation just before subscribe leaves no notice to invalidate Resume.
+    // Let any pending list finish first so a waiting-seat refresh can cover both.
+    function confirmResumeLinks() {
+      if (!subscribed || !activeReadPredatesSubscription || loading || activeNotices) return;
+      if (activeRooms.size > 0 && storedAccount() === userId) void recheckActive();
     }
 
     async function recheckActive() {
@@ -459,6 +486,7 @@ export function useLobbyGames(userId: string) {
     }
 
     async function refresh(uncertainRoomId?: string) {
+      const beforeSubscription = !subscribed;
       if (closed || !checkViewer('refresh')) return;
       setRefreshing(true);
       stopActiveRead();
@@ -477,29 +505,20 @@ export function useLobbyGames(userId: string) {
       const { bounded, clear } = lobbyDeadline(controller);
       // Public discovery excludes participants. Fetch the signed-in
       // player's own waiting rooms separately, including private invitations.
-      const personalRows = new Map<string, Game>();
-      const disputed = new Set<string>();
+      const personalSeats = waitingSeatIndex();
       let ownPartial = false;
       async function readOwn() {
         const first = await bounded(gameApi.getGames({ status: 'waiting', signal }, userId));
         if (!Array.isArray(first?.games)) return first;
         const { total, totalPages } = first;
-        function remember(rows: Game[]) {
-          for (const game of rows) {
-            if (!usableRoomId(game?.id)) continue;
-            const previous = personalRows.get(game.id);
-            if (!previous) personalRows.set(game.id, game);
-            else if (!sameWaitingSeat(previous, game)) disputed.add(game.id);
-          }
-        }
-        remember(first.games);
+        personalSeats.remember(first.games);
         if (!(totalPages > 1)) {
           // Older servers can count after reading the rows. Keep usable
           // seats, but offer Refresh if even a single page lost a room.
           // Unpaged lists and either empty-page convention are supported.
           const size = first.games.length;
           ownPartial =
-            personalRows.size !== size ||
+            personalSeats.rows.size !== size ||
             (first.page !== undefined && first.page !== 1) ||
             (total !== undefined && total !== size) ||
             (totalPages !== undefined && totalPages !== 1 && !(totalPages === 0 && size === 0));
@@ -527,7 +546,7 @@ export function useLobbyGames(userId: string) {
             );
             // Even a rejected continuation can contradict an earlier seat.
             if (!Array.isArray(next?.games)) return { games };
-            remember(next.games);
+            personalSeats.remember(next.games);
             if (
               next.page !== page ||
               next.total !== total ||
@@ -535,7 +554,7 @@ export function useLobbyGames(userId: string) {
               next.games.length !== Math.min(limit, total - games.length)
             )
               return { games };
-            if (personalRows.size !== games.length + next.games.length) return { games };
+            if (personalSeats.rows.size !== games.length + next.games.length) return { games };
             games.push(...next.games);
           } catch {
             // A lost page must not hide already confirmed seats.
@@ -558,6 +577,9 @@ export function useLobbyGames(userId: string) {
       loading = undefined;
       if (active.status === 'rejected')
         console.error('Failed to fetch active games:', active.reason);
+      const publicGames = available.status === 'fulfilled' ? available.value?.games : undefined;
+      const discovery = waitingSeatIndex();
+      if (Array.isArray(publicGames)) discovery.remember(publicGames);
       const byId = new Map<string, Game>();
       const personal = new Set<string>();
       let incomplete = ownPartial;
@@ -576,7 +598,12 @@ export function useLobbyGames(userId: string) {
         for (const game of rooms?.games ?? []) {
           if (activeRooms.has(game.id)) continue;
           if (!changed.has(game.id)) {
-            if (disputed.has(game.id)) continue;
+            if (personalSeats.disputed.has(game.id)) continue;
+            if (source === 'public' && discovery.disputed.has(game.id)) {
+              // An independent personal row can still confirm this seat.
+              if (!personalSeats.rows.has(game.id)) incomplete = true;
+              continue;
+            }
             // The personal endpoint selects participants only. Keep that
             // distinction until a new list or live update replaces the row.
             if (source === 'own') personal.add(game.id);
@@ -593,14 +620,13 @@ export function useLobbyGames(userId: string) {
       // Even an unreadable row or rejected personal page can rule out a
       // public Join. Only confirmed rows can supply a replacement action.
       // Socket updates are merged separately and still take precedence.
-      for (const id of personalRows.keys()) {
+      for (const id of personalSeats.rows.keys()) {
         if (!personal.has(id)) byId.delete(id);
       }
       for (const id of waitingSeats) {
         if (!changed.has(id)) waitingSeats.delete(id);
       }
       for (const game of byId.values()) rememberSeat(game.id, game);
-      const publicGames = available.status === 'fulfilled' ? available.value?.games : undefined;
       const checking = new Set(pending.keys());
       setWaitingRooms((previous) => ({
         publicLimit:
@@ -619,6 +645,12 @@ export function useLobbyGames(userId: string) {
       setRoomsIncomplete(incomplete);
       setRefreshing(false);
       setLoading(false);
+
+      // The first response can arrive after the socket connects but still
+      // predate it. Check only seats from that read, not newer live updates.
+      if (beforeSubscription && subscribed && [...byId.keys()].some((id) => waitingSeats.has(id))) {
+        void recheckSeats('personal');
+      } else confirmResumeLinks();
     }
 
     // Pause only cards already on screen. A newer socket update can
@@ -735,7 +767,12 @@ export function useLobbyGames(userId: string) {
         setUpdatesPaused(false);
         // Subscribing does not replay starts or departures missed offline,
         // including during a retry before the first successful subscription.
+        subscribed = true;
         if (refreshOnConnect) void recheckSeats('all');
+        // Even a successful first handshake can miss the start of a
+        // waiting game that HTTP already showed to its player.
+        else if (waitingSeats.size > 0) void recheckSeats('personal');
+        else confirmResumeLinks();
         refreshOnConnect = true;
       };
       const changed = () => (current() ? recheckSeats('personal') : undefined);
