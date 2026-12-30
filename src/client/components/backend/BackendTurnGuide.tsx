@@ -178,6 +178,15 @@ export function BackendTurnGuide({
       };
     }
     if (movingAutomatically && canAct && !choice) {
+      if (phase === 'chain_capture') {
+        return {
+          title: 'Only one jump',
+          text: retryPass
+            ? 'The jump was not confirmed. Try again.'
+            : 'The chain continues automatically.',
+          topic: 'chain_capture',
+        };
+      }
       return {
         title: 'Only one legal move',
         text: retryPass ? 'The move was not confirmed. Try again.' : 'Your stack moves automatically.',

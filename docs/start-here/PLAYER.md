@@ -32,6 +32,11 @@ It waits if you can still change how many rings you placed or choose what the
 stack leaves behind. Choose **Undo** to inspect the previous position and
 play the move yourself.
 
+You decide whether to start a jump. Once a chain is under way, a single
+mandatory jump plays automatically in regular sandbox and online games.
+Each jump appears in the move log. If you have a choice of landings or rings
+to leave behind, the board waits for you.
+
 ## Replay a game or carry on playing
 
 In sandbox setup, choose **Import notation (.rgn)**. Try **Load sample Hex8 game**
