@@ -78,6 +78,44 @@ def count_games_needing_migration(conn: sqlite3.Connection) -> tuple[int, int]:
     return count, existing
 
 
+def _action(entry: object, index: int) -> tuple[dict, Move, str, int | None]:
+    """Validate a plain action or a legacy SQLite row embedded in the array."""
+    if isinstance(entry, str):
+        entry = json.loads(entry)
+    raw = _unwrap_move_record(entry)
+    if not isinstance(raw, dict):
+        raise ValueError("expected a move object")
+    wrapper = entry if raw is not entry and isinstance(entry, dict) else {}
+    if wrapper.get("move_number") not in (None, index):
+        raise ValueError("wrapper disagrees with the move index")
+    if "moveType" in raw:
+        if "type" in raw and raw["type"] != raw["moveType"]:
+            raise ValueError("conflicting move types")
+        if "type" not in raw and "move_json" not in raw:
+            raw["type"] = raw["moveType"]
+    if "moveNumber" in raw and "move_number" in raw and raw["moveNumber"] != raw["move_number"]:
+        raise ValueError("conflicting move numbers")
+    move = Move.model_validate(raw)
+    if isinstance(raw["player"], bool):
+        raise ValueError("invalid player")
+    phase = wrapper.get("phase") or move.phase
+    if phase is not None and (not isinstance(phase, str) or (move.phase and move.phase != phase)):
+        raise ValueError("invalid or conflicting move phase")
+    check = validate_canonical_move(phase, move.type.value)
+    if not check.ok:
+        raise ValueError(check.reason)
+    validate_move_positions_strict(move)
+
+    turn = raw.get("turnNumber", raw.get("turn_number"))
+    if wrapper.get("turn_number") is not None:
+        if turn is not None and wrapper["turn_number"] != turn:
+            raise ValueError("conflicting turn numbers")
+        turn = wrapper["turn_number"]
+    if turn is not None and type(turn) is not int:
+        raise ValueError("invalid turn number")
+    return raw, move, check.effective_phase, turn
+
+
 def _move_rows(
     game_id: str,
     text: str | bytes,
@@ -85,9 +123,11 @@ def _move_rows(
     num_players: int | None = None,
 ) -> list[dict]:
     """Validate the whole array before letting even one row shadow the inline history."""
-    records = json.loads(text)
+    records = json.loads(text) if text not in ("", b"") else None
     if isinstance(records, str):
         records = json.loads(records)
+    if records is None and not total_moves:
+        return []
     if not isinstance(records, list):
         raise ValueError("expected a move array")
     if total_moves and len(records) != total_moves:
@@ -100,45 +140,24 @@ def _move_rows(
     turn = 0
     first_number = None
     for index, entry in enumerate(records):
-        if isinstance(entry, str):
-            entry = json.loads(entry)
-        raw = _unwrap_move_record(entry)
-        if raw is not entry and entry.get("move_number") not in (None, index):
-            raise ValueError("wrapper disagrees with the move index")
-        if isinstance(raw, dict) and "moveType" in raw:
-            if "type" in raw and raw["type"] != raw["moveType"]:
-                raise ValueError("conflicting move types")
-            if "type" not in raw and "move_json" not in raw:
-                raw = {**raw, "type": raw["moveType"]}
-        move = Move.model_validate(raw)
-        if isinstance(raw["player"], bool) or not 1 <= move.player <= (num_players or 4):
+        raw, move, phase, recorded = _action(entry, index)
+        if not 1 <= move.player <= (num_players or 4):
             raise ValueError("player outside the roster")
-        if "moveNumber" in raw and "move_number" in raw and raw["moveNumber"] != raw["move_number"]:
-            raise ValueError("conflicting move numbers")
         if move.move_number is not None:
             if first_number is None:
                 first_number = move.move_number - index
             if first_number not in (0, 1) or move.move_number != index + first_number:
                 raise ValueError("inconsistent move numbers")
-        phase = move.phase
-        if raw is not entry and entry.get("phase"):
-            if phase and phase != entry["phase"]:
-                raise ValueError("conflicting move phases")
-            if not isinstance(entry["phase"], str):
-                raise ValueError("invalid move phase")
-            phase = entry["phase"]
-        check = validate_canonical_move(phase, move.type.value)
-        if not check.ok:
-            raise ValueError(check.reason)
-        validate_move_positions_strict(move)
         if previous_player is not None and move.player != previous_player:
             turn += 1
         previous_player = move.player
-        recorded = raw.get("turnNumber", raw.get("turn_number"))
         if recorded is not None:
-            if type(recorded) is not int or recorded < 0:
-                raise ValueError("invalid turn number")
             turn = recorded
+        # Check SQLite integer limits during preview as well as the write.
+        if not 0 <= turn < 2**63:
+            raise ValueError("invalid turn number")
+        if move.think_time is not None and not -(2**63) <= move.think_time < 2**63:
+            raise ValueError("think time outside SQLite integer range")
 
         # get_moves uses zero-based SQL ranges, but apply_recorded_action
         # requires one-based payloads. Preserve fields unknown to Python.
@@ -151,7 +170,7 @@ def _move_rows(
                 "move_number": index,
                 "turn_number": turn,
                 "player": move.player,
-                "phase": check.effective_phase,
+                "phase": phase,
                 "move_type": move.type.value,
                 "move_json": json.dumps(raw, allow_nan=False),
                 "timestamp": move.timestamp.isoformat() if move.timestamp else None,
@@ -274,14 +293,17 @@ def migrate_database(db_path: Path, batch_size: int = 1000, dry_run: bool = Fals
     try:
         if batch_size < 1:
             raise ValueError("batch size must be positive")
-        if not dry_run and is_canonical(db_path):
-            raise ValueError("use a legacy copy, this command does not check replay parity")
+        if is_canonical(db_path):
+            if not dry_run:
+                raise ValueError("use a legacy copy, this command does not check replay parity")
+            logger.warning("Preview only. To migrate, use a legacy copy outside canonical storage.")
         if not db_path.stat().st_size:
             raise ValueError("refusing to open an empty database")
         uri = db_path.resolve().as_uri() + "?mode=rw"
         with closing(open_readonly_sqlite(db_path) if dry_run else sqlite3.connect(uri, uri=True)) as conn:
             columns = {r[1] for r in conn.execute("PRAGMA table_info(games)")}
             if "moves" not in columns:
+                logger.info("%s has no games.moves column", db_path.name)
                 return stats
             count, existing = count_games_needing_migration(conn)
             logger.info("%s: %d candidates, %d already normalized", db_path.name, count, existing)

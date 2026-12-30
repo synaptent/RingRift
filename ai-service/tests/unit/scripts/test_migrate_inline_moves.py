@@ -123,6 +123,29 @@ def test_skip_short_archive_without_creating_an_empty_table(archive):
         assert not conn.execute("PRAGMA table_info(game_moves)").fetchall()
 
 
+@pytest.mark.parametrize("extra", [{"turnNumber": 2**63}, {"thinkTime": -(2**63) - 1}, {"thinkTime": 2**63}])
+def test_out_of_range_values_do_not_block_the_next_game(archive, extra):
+    moves = _moves()
+    moves[0].update(extra)
+    with closing(sqlite3.connect(archive)) as conn, conn:
+        conn.execute("INSERT INTO games VALUES ('a', ?)", (json.dumps(moves),))
+    for dry in (True, False):
+        stats = migration.migrate_database(archive, batch_size=1, dry_run=dry)
+        assert (stats["games_migrated"], stats["games_skipped"], stats["errors"]) == (1, 1, 1)
+        assert stats["moves_inserted"] == (0 if dry else 5)
+
+
+def test_empty_placeholders_and_wrapper_turns(archive):
+    wrapped = [{"move_json": move, "turn_number": 7 if i < 4 else 8} for i, move in enumerate(_moves())]
+    with closing(sqlite3.connect(archive)) as conn, conn:
+        conn.execute("UPDATE games SET moves = ?", (json.dumps(wrapped),))
+        conn.executemany("INSERT INTO games VALUES (?, ?)", [("a", ""), ("c", "null")])
+    stats = migration.migrate_database(archive)
+    assert (stats["games_migrated"], stats["games_skipped"], stats["errors"]) == (1, 2, 0)
+    with GameReplayDB(str(archive), read_only=True) as db:
+        assert [r["turnNumber"] for r in db.get_move_records("b")] == [7, 7, 7, 7, 8]
+
+
 def test_cli_rejects_zero_batch_size(archive, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["migrate", "--db", str(archive), "--batch-size", "0"])
     with pytest.raises(SystemExit, match="2"):
