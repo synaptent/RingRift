@@ -188,6 +188,42 @@ class TestCheckpointUnifiedRegressions:
         assert mgr.should_save(epoch=3, loss=0.5) is True
         assert mgr.should_save(epoch=3, loss=float("nan")) is False
 
+    @pytest.mark.parametrize("rating", [1800, 2000, 2100])
+    def test_archive_capacity_does_not_block_rotation(self, tmp_path, rating):
+        from app.training import checkpoint_unified
+        from app.training.model_preservation import ModelPreservationService, PreservationConfig
+
+        service = ModelPreservationService(PreservationConfig(
+            preservation_dir=tmp_path / "archive", max_preserved_per_config=1,
+        ))
+        config = UnifiedCheckpointConfig(
+            checkpoint_dir=tmp_path / "input", board_type="hex8", num_players=2,
+            max_checkpoints=1, keep_best=0, keep_every_n_epochs=0,
+        )
+        seed = tmp_path / "seed.pth"
+        seed.write_bytes(b"older champion")
+        with (
+            patch.object(checkpoint_unified, "HAS_PRESERVATION", True),
+            patch.object(checkpoint_unified, "get_preservation_service", return_value=service),
+            patch.object(service, "_get_preservation_threshold", return_value=1500),
+            patch.object(service, "_get_elo_for_hash", return_value=(2000, 100, None)) as lookup,
+        ):
+            old = service.preserve_checkpoint(seed, "hex8", 2)
+            assert old is not None and old.is_file()
+            lookup.return_value = (rating, 100, None)
+            manager = UnifiedCheckpointManager(config)
+            first = manager.save_checkpoint({"w": [4]}, TrainingProgress(epoch=4))
+            original = Path(first.file_path).read_bytes()
+            with patch.object(service, "preserve_checkpoint", wraps=service.preserve_checkpoint) as copy:
+                manager.save_checkpoint({"w": [5]}, TrainingProgress(epoch=5))
+                manager._cleanup_checkpoints()
+                assert copy.call_count == int(rating >= 2000)
+
+        assert [c.epoch for c in UnifiedCheckpointManager(config).list_checkpoints()] == [5]
+        assert not Path(first.file_path).exists()
+        champion, = service.get_preserved_models("hex8", 2)
+        assert Path(champion.preserved_path).read_bytes() == (original if rating >= 2000 else seed.read_bytes())
+
     @pytest.mark.parametrize("failure", ["unavailable", "decision", "copy", "missing", "same", "unlink"])
     def test_failed_preservation_keeps_original_indexed_until_retry(self, tmp_path, failure):
         from app.training import checkpoint_unified

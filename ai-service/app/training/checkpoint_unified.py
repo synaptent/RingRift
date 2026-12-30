@@ -785,7 +785,7 @@ class UnifiedCheckpointManager:
     ) -> list[CheckpointMetadata]:
         """List checkpoints, optionally filtered by type."""
         return [
-            deepcopy(c) for c in self.checkpoints
+            deepcopy(c) for c in list(self.checkpoints)
             if checkpoint_type is None or c.checkpoint_type == checkpoint_type
         ]
 
