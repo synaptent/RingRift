@@ -1,3 +1,4 @@
+import { readWithDeadline } from '../utils/replayRead';
 import { apiPath } from '../utils/apiBase';
 import { useState, useRef, useEffect, type FormEvent } from 'react';
 import { Link, useSearchParams, useNavigate } from 'react-router-dom';
@@ -7,13 +8,38 @@ import { Button } from '../components/ui/Button';
 import { InlineAlert } from '../components/ui/InlineAlert';
 import { AccountPage, accountLabelClasses, accountLinkClasses } from '../components/AccountPage';
 
+const RESET_UNCONFIRMED =
+  'We couldn’t confirm the change. Try signing in with your new password before trying again.';
+
 export default function ResetPasswordPage() {
   const [searchParams] = useSearchParams();
+  const token = searchParams.get('token')?.trim();
+
+  if (!token) {
+    return (
+      <AccountPage title="Reset your password">
+        <div className="space-y-4">
+          <InlineAlert variant="error">
+            Invalid or missing reset token. Please request a new password reset link.
+          </InlineAlert>
+          <p>
+            <Link to="/forgot-password" className={accountLinkClasses}>
+              Request new reset link
+            </Link>
+          </p>
+        </div>
+      </AccountPage>
+    );
+  }
+
+  // The router can replace the reset link without leaving this page. Keep the
+  // fields, request and delayed redirect specific to the link that started them.
+  return <ResetPasswordForm key={token} token={token} />;
+}
+
+function ResetPasswordForm({ token }: { token: string }) {
   const navigate = useNavigate();
   const { user, logout } = useAuth();
-  const rawToken = searchParams.get('token');
-  const token = rawToken?.trim() || null;
-
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -21,21 +47,20 @@ export default function ResetPasswordPage() {
   const [success, setSuccess] = useState(false);
   const redirectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const isMounted = useRef(false);
+  const pending = useRef<AbortController | null>(null);
 
-  // Cancel a pending redirect if the user leaves the page before it fires, and
-  // remember that the page is gone so a late response does nothing. The flag is set
-  // in the effect body so it is restored after StrictMode's mount/cleanup/mount.
-  useEffect(() => {
-    isMounted.current = true;
-    return () => {
-      isMounted.current = false;
+  useEffect(
+    () => () => {
+      pending.current?.abort();
+      pending.current = null;
       if (redirectTimer.current !== null) clearTimeout(redirectTimer.current);
-    };
-  }, []);
+    },
+    []
+  );
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (pending.current) return;
 
     if (!password || !confirmPassword) {
       setError('Please fill in all fields.');
@@ -61,28 +86,24 @@ export default function ResetPasswordPage() {
       return;
     }
 
-    if (!token) {
-      setError('Invalid or missing reset token. Please request a new password reset link.');
-      return;
-    }
-
+    const request = new AbortController();
+    pending.current = request;
     setIsSubmitting(true);
     setError(null);
 
     try {
-      const response = await fetch(apiPath('/auth/reset-password'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ token, newPassword: password }),
+      const { ok, data } = await readWithDeadline(request, RESET_UNCONFIRMED, async (signal) => {
+        const response = await fetch(apiPath('/auth/reset-password'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token, newPassword: password }),
+          signal,
+        });
+        return { ok: response.ok, data: await response.json() };
       });
+      if (pending.current !== request) return;
 
-      const data = await response.json();
-
-      if (!isMounted.current) return;
-
-      if (!response.ok) {
+      if (!ok) {
         const errorCode =
           data && typeof data === 'object' && typeof data.error?.code === 'string'
             ? data.error.code
@@ -105,40 +126,30 @@ export default function ResetPasswordPage() {
         return;
       }
 
+      if (data?.success !== true) {
+        setError(RESET_UNCONFIRMED);
+        return;
+      }
+
       // The server has ended every session of this account, this one included.
       if (user) logout();
       setSuccess(true);
-      // Redirect to login after 3 seconds
-      if (redirectTimer.current !== null) clearTimeout(redirectTimer.current);
       redirectTimer.current = setTimeout(() => {
         navigate('/login');
       }, 3000);
     } catch {
-      if (!isMounted.current) return;
-      setError('Failed to reset password. Please try again.');
+      if (pending.current === request) {
+        setError(
+          request.signal.aborted ? RESET_UNCONFIRMED : 'Failed to reset password. Please try again.'
+        );
+      }
     } finally {
-      if (isMounted.current) {
+      if (pending.current === request) {
+        pending.current = null;
         setIsSubmitting(false);
       }
     }
   };
-
-  if (!token) {
-    return (
-      <AccountPage title="Reset your password">
-        <div className="space-y-4">
-          <InlineAlert variant="error">
-            Invalid or missing reset token. Please request a new password reset link.
-          </InlineAlert>
-          <p>
-            <Link to="/forgot-password" className={accountLinkClasses}>
-              Request new reset link
-            </Link>
-          </p>
-        </div>
-      </AccountPage>
-    );
-  }
 
   return (
     <AccountPage title="Reset your password" intro="Choose a new password.">
@@ -163,6 +174,7 @@ export default function ResetPasswordPage() {
               id="password"
               type="password"
               autoComplete="new-password"
+              readOnly={isSubmitting}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="At least 8 characters"
@@ -177,6 +189,7 @@ export default function ResetPasswordPage() {
               id="confirmPassword"
               type="password"
               autoComplete="new-password"
+              readOnly={isSubmitting}
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
               placeholder="Confirm your password"

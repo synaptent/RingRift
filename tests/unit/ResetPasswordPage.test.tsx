@@ -36,7 +36,7 @@ describe('ResetPasswordPage password validation', () => {
   let fetchMock: jest.Mock;
 
   beforeEach(() => {
-    fetchMock = jest.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+    fetchMock = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ success: true }) });
     global.fetch = fetchMock as unknown as typeof fetch;
   });
 
@@ -204,7 +204,7 @@ describe('ResetPasswordPage submit outcomes and redirect', () => {
   });
 
   it('posts the token and new password, shows success, and redirects to /login after 3000 ms', async () => {
-    fetchMock.mockResolvedValue(jsonResponse(true, {}));
+    fetchMock.mockResolvedValue(jsonResponse(true, { success: true }));
     renderWithLocation();
 
     await submitAndSettle('password-ok-1');
@@ -232,8 +232,26 @@ describe('ResetPasswordPage submit outcomes and redirect', () => {
     expect(currentPath()).toBe('/login');
   });
 
+  it.each([null, {}, { success: false }, { success: 'true' }])(
+    'does not announce a reset or redirect on a 200 without confirmation (%j)',
+    async (body) => {
+      fetchMock.mockResolvedValueOnce(jsonResponse(true, body));
+      renderWithLocation();
+      await submitAndSettle();
+
+      expect(screen.queryByText(/password reset successfully/i)).not.toBeInTheDocument();
+      expect(screen.getByText(/try signing in with your new password/i)).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Reset Password' })).toBeEnabled();
+      act(() => {
+        jest.advanceTimersByTime(3000);
+      });
+      expect(currentPath()).toBe('/reset-password');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    }
+  );
+
   it('cancels the redirect when the page unmounts before 3000 ms', async () => {
-    fetchMock.mockResolvedValue(jsonResponse(true, {}));
+    fetchMock.mockResolvedValue(jsonResponse(true, { success: true }));
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     renderWithLocation();
 
@@ -390,78 +408,119 @@ describe('ResetPasswordPage submit outcomes and redirect', () => {
     expect(currentPath()).toBe('/reset-password');
   });
 
-  it('disables the button while pending; a form submit event still posts a second time', async () => {
-    // NOTE(owner): handleSubmit has no in-flight guard, only the disabled button. Clicking the
-    // disabled button does nothing, but a submit event on the form (e.g. Enter in a field)
-    // posts again; verified below by the second fetch call. Not fixed here.
-    let resolveFetch: (value: unknown) => void = () => undefined;
+  it('sends only one request when the pending form is submitted again', async () => {
+    let finish!: (response: unknown) => void;
     fetchMock.mockReturnValue(
       new Promise((resolve) => {
-        resolveFetch = resolve;
+        finish = resolve;
       })
     );
     renderWithLocation();
-
-    submit('password-ok-1');
-    await flushPromises();
-
+    await submitAndSettle();
     const pendingButton = screen.getByRole('button', { name: 'Resetting...' });
     expect(pendingButton).toBeDisabled();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-
     fireEvent.click(pendingButton);
-    await flushPromises();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-
     fireEvent.submit(pendingButton.closest('form') as HTMLFormElement);
     await flushPromises();
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
 
     await act(async () => {
-      resolveFetch(jsonResponse(true, {}));
+      finish(jsonResponse(true, { success: true }));
     });
-  });
-
-  it('restarts the redirect delay when a second request also succeeds', async () => {
-    // Two overlapping submits (see the NOTE above) both succeed: the first timer is replaced,
-    // so the redirect happens 3000 ms after the second success, not after the first.
-    const resolvers: Array<(value: unknown) => void> = [];
-    fetchMock.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          resolvers.push(resolve);
-        })
-    );
-    renderWithLocation();
-
-    submit('password-ok-1');
-    await flushPromises();
-    fireEvent.submit(
-      screen.getByRole('button', { name: 'Resetting...' }).closest('form') as HTMLFormElement
-    );
-    await flushPromises();
-    expect(resolvers).toHaveLength(2);
-
-    await act(async () => {
-      resolvers[0](jsonResponse(true, {}));
-    });
-    act(() => {
-      jest.advanceTimersByTime(1000);
-    });
-    await act(async () => {
-      resolvers[1](jsonResponse(true, {}));
-    });
-
+    expect(screen.getByText(/Password reset successfully/)).toBeVisible();
     act(() => {
       jest.advanceTimersByTime(2999);
     });
     expect(currentPath()).toBe('/reset-password');
-
     act(() => {
       jest.advanceTimersByTime(1);
     });
     expect(currentPath()).toBe('/login');
   });
+
+  it('starts with empty fields on a different reset link and ignores the old request', async () => {
+    let finish!: (response: unknown) => void;
+    fetchMock.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+    );
+    renderWithLocation('/reset-password?token=first', true);
+    await submitAndSettle('first-fixture');
+    act(() => {
+      navigateTo('/reset-password?token=second');
+    });
+    expect(screen.getByLabelText('New Password')).toHaveValue('');
+    expect(screen.getByLabelText('Confirm New Password')).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Reset Password' })).toBeEnabled();
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
+
+    await act(async () => {
+      finish(jsonResponse(true, { success: true }));
+    });
+    act(() => {
+      jest.advanceTimersByTime(3000);
+    });
+    expect(currentPath()).toBe('/reset-password');
+    fetchMock.mockResolvedValueOnce(jsonResponse(true, { success: true }));
+    await submitAndSettle('second-fixture');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({
+      token: 'second',
+      newPassword: 'second-fixture',
+    });
+    expect(screen.getByText(/Password reset successfully/)).toBeVisible();
+  });
+
+  it('cancels a previous success redirect when another reset link opens', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(true, { success: true }));
+    renderWithLocation();
+    await submitAndSettle();
+    expect(screen.getByText(/Password reset successfully/)).toBeVisible();
+    act(() => {
+      navigateTo('/reset-password?token=second');
+    });
+    act(() => {
+      jest.advanceTimersByTime(3000);
+    });
+    expect(currentPath()).toBe('/reset-password');
+    expect(screen.getByLabelText('New Password')).toHaveValue('');
+  });
+
+  it.each(['request', 'body'])(
+    'recovers a stalled %s without posting again or accepting a late success',
+    async (stage) => {
+      let release!: () => void;
+      const late = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      fetchMock.mockImplementationOnce(async () => {
+        if (stage === 'request') await late;
+        return { ok: true, json: () => late.then(() => ({ success: true })) };
+      });
+      renderWithLocation();
+      await submitAndSettle();
+      expect(screen.getByRole('button', { name: 'Resetting...' })).toBeDisabled();
+      await act(async () => {
+        jest.advanceTimersByTime(15_000);
+      });
+      expect(screen.getByText(/try signing in with your new password/i)).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Reset Password' })).toBeEnabled();
+      expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
+      await act(async () => {
+        release();
+      });
+      act(() => {
+        jest.advanceTimersByTime(3000);
+      });
+      expect(currentPath()).toBe('/reset-password');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      fetchMock.mockResolvedValueOnce(jsonResponse(true, { success: true }));
+      await submitAndSettle('manual-retry');
+      expect(screen.getByText(/Password reset successfully/)).toBeVisible();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    }
+  );
 
   describe('request still in flight when the page is left', () => {
     function deferredFetch() {
@@ -493,7 +552,7 @@ describe('ResetPasswordPage submit outcomes and redirect', () => {
       await submitThenLeave();
 
       await act(async () => {
-        request.resolve(jsonResponse(true, {}));
+        request.resolve(jsonResponse(true, { success: true }));
       });
       act(() => {
         jest.advanceTimersByTime(5000);
@@ -539,7 +598,7 @@ describe('ResetPasswordPage submit outcomes and redirect', () => {
 
   describe('under React.StrictMode', () => {
     it('still redirects to /login at 3000 ms after success', async () => {
-      fetchMock.mockResolvedValue(jsonResponse(true, {}));
+      fetchMock.mockResolvedValue(jsonResponse(true, { success: true }));
       renderWithLocation('/reset-password?token=tok-123', true);
 
       await submitAndSettle();
@@ -558,7 +617,7 @@ describe('ResetPasswordPage submit outcomes and redirect', () => {
     });
 
     it('still cancels the redirect when the user navigates away', async () => {
-      fetchMock.mockResolvedValue(jsonResponse(true, {}));
+      fetchMock.mockResolvedValue(jsonResponse(true, { success: true }));
       renderWithLocation('/reset-password?token=tok-123', true);
 
       await submitAndSettle();
