@@ -1,4 +1,5 @@
 import { CanonicalReplayEngine } from '../../../../src/shared/replay';
+import { validateMove } from '../../../../src/shared/engine/contracts/validators';
 import type { Move } from '../../../../src/shared/types/game';
 
 describe('CanonicalReplayEngine', () => {
@@ -28,7 +29,10 @@ describe('CanonicalReplayEngine', () => {
       const result = await pending;
       expect(result.success).toBe(true);
       move.to.x = 2;
-      expect(engine.getState().moveHistory[0]).toMatchObject({
+      const recorded = engine.getState().moveHistory[0];
+      expect(validateMove(recorded)).toMatchObject({ success: true });
+      expect(recorded.timestamp).toBeInstanceOf(Date);
+      expect(recorded).toMatchObject({
         id: 'opening',
         to: origin,
         timestamp: new Date(1234),

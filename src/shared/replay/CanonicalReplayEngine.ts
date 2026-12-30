@@ -299,6 +299,11 @@ export class CanonicalReplayEngine {
       // The adapter can retain coordinates in the board, and history keeps
       // the action. Both must refer to the same snapshot of the caller's input.
       const move = structuredClone(submitted);
+      // A clone from another realm can fail the local move validator's Date
+      // check. Preserve non-Date input as received for strict replay.
+      if (typeof move.timestamp?.getTime === 'function') {
+        move.timestamp = new Date(move.timestamp);
+      }
       const result: AdapterMoveResult = await this.adapter.processMove(move);
 
       if (!result.success) {
