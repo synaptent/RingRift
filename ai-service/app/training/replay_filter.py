@@ -105,6 +105,18 @@ def replay_problem(
 
     saved_positions maps the index of a move to the position saved after it.
     """
+    final = replay_to_end(initial_state, moves, saved_positions)
+    if isinstance(final, str):
+        return final
+    return None if (final.winner or 0) == (winner or 0) else OTHER_WINNER
+
+
+def replay_to_end(
+    initial_state: GameState,
+    moves: list[Move],
+    saved_positions: Mapping[int, GameState] | None = None,
+) -> GameState | str:
+    """Return the checked terminal position or the first replay problem, before comparing winners."""
     from app.models import GameStatus
     from app.rules.recorded_departure import TYPES as DEPARTURES
 
@@ -129,7 +141,7 @@ def replay_problem(
             return OTHER_POSITION
     if state.game_status != GameStatus.COMPLETED:
         return NOT_OVER
-    return None if (state.winner or 0) == (winner or 0) else OTHER_WINNER
+    return state
 
 
 def with_right_board_size(state: GameState) -> GameState:

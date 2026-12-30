@@ -13,10 +13,14 @@ Usage:
 
 Requirements:
     - Python GameEngine must be available in the path
-    - Games must have 'moves' field with replay data
+    - Games must have typed moves with players, plus a saved opening or
+      board and player count. No opening means a classic start unless the
+      record specifies a named rules preset. No guessed or skipped moves.
+    - Use offline files. Choose a new output or --in-place (requires a
+      free .jsonl.bak name). Failed replays keep the original row.
 """
-from __future__ import annotations
 
+from __future__ import annotations
 
 import argparse
 import json
@@ -24,38 +28,41 @@ import os
 import sys
 import time
 from collections import Counter
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(SCRIPT_DIR)
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from app.game_engine import GameEngine
-from app.models import BoardType, GamePhase
+from app.models import BoardType, GameState, Move
+from app.rules.serialization import deserialize_game_state, deserialize_move
+from app.training.initial_state import create_initial_state
+from app.training.replay_filter import replay_to_end
+from app.utils.file_utils import atomic_write
+from app.utils.victory_type import derive_victory_type
 
-# Board size to BoardType mapping
 BOARD_SIZE_TO_TYPE = {
     8: BoardType.SQUARE8,
+    9: BoardType.HEX8,
+    10: BoardType.SQUARE10,
     19: BoardType.SQUARE19,
-    25: BoardType.SQUARE8,  # Fallback, may need adjustment
+    25: BoardType.HEXAGONAL,
     11: BoardType.HEXAGONAL,
     13: BoardType.HEXAGONAL,
     15: BoardType.HEXAGONAL,
 }
-
-BOARD_TYPE_STR_MAP = {
-    "square8": BoardType.SQUARE8,
-    "square19": BoardType.SQUARE19,
-    "hexagonal": BoardType.HEXAGONAL,
-}
+BOARD_TYPE_STR_MAP = {board.value: board for board in BoardType}
+BOARD_TYPE_STR_MAP["square25"] = BoardType.HEXAGONAL
 
 
 @dataclass
 class ReplayResult:
     """Result of replaying a game."""
+
     success: bool
     termination_reason: str | None = None
     winner: int | None = None
@@ -64,311 +71,186 @@ class ReplayResult:
     moves_replayed: int = 0
 
 
+def _config(game: dict[str, Any]) -> dict[str, Any]:
+    config = game.get("config")
+    return config if isinstance(config, dict) else {}
+
+
 def get_board_type(game: dict[str, Any]) -> BoardType | None:
-    """Get BoardType enum from game data."""
-    # Try board_type string first
-    if "board_type" in game:
-        bt = game["board_type"].lower()
-        if bt in BOARD_TYPE_STR_MAP:
-            return BOARD_TYPE_STR_MAP[bt]
-
-    # Try config
-    if "config" in game and "board_type" in game["config"]:
-        bt = game["config"]["board_type"].lower()
-        if bt in BOARD_TYPE_STR_MAP:
-            return BOARD_TYPE_STR_MAP[bt]
-
-    # Fall back to board_size
-    if "board_size" in game:
-        size = game["board_size"]
-        if size in BOARD_SIZE_TO_TYPE:
-            return BOARD_SIZE_TO_TYPE[size]
-        # Default mapping for unknown sizes
-        if size <= 10:
-            return BoardType.SQUARE8
-        elif size <= 20:
-            return BoardType.SQUARE19
-
-    return None
+    """Use the declared board, never an arbitrary board close in size."""
+    config = _config(game)
+    named = game.get("board_type") or game.get("boardType") or config.get("board_type") or config.get("boardType")
+    size = game.get("board_size") or config.get("board_size")
+    if named:
+        board = BOARD_TYPE_STR_MAP.get(named.lower())
+        if size is not None and BOARD_SIZE_TO_TYPE.get(size) != board:
+            raise ValueError("Inconsistent board name and size")
+        return board
+    return BOARD_SIZE_TO_TYPE.get(size)
 
 
-def get_num_players(game: dict[str, Any]) -> int:
-    """Get number of players from game data."""
-    if "num_players" in game:
-        return game["num_players"]
-    if "config" in game and "num_players" in game["config"]:
-        return game["config"]["num_players"]
-    # Infer from moves
-    if game.get("moves"):
-        max_player = max(
-            (m.get("player", 1) for m in game["moves"] if isinstance(m, dict) and "player" in m),
-            default=2
-        )
-        return max_player
-    return 2
+def get_num_players(game: dict[str, Any]) -> int | None:
+    """A partial round cannot establish how many players the game had."""
+    config = _config(game)
+    count = game.get("num_players", game.get("numPlayers", config.get("num_players")))
+    if count is not None and (type(count) is not int or count not in (2, 3, 4)):
+        raise ValueError("Invalid player count")
+    return count
 
 
-def convert_move_format(move: dict[str, Any], engine: GameEngine) -> dict[str, Any] | None:
-    """Convert JSONL move format to GameEngine format."""
-    move_type = move.get("type", "")
+def _position(raw: dict[str, Any]) -> GameState:
+    """Read a Python save or a serialized rules position. Never pad missing players."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("board"), dict):
+        raise ValueError("Missing saved board")
+    if not raw["board"].get("type") or len(raw.get("players", [])) not in (2, 3, 4):
+        raise ValueError("Invalid saved board or players")
+    if any(raw["board"].get(field) for field in ("edges", "territoryJoins", "territory_joins")):
+        raise ValueError("Joined boards require the TypeScript engine")
+    if "current_phase" in raw or "board_type" in raw:
+        return GameState.model_validate(raw)
+    return deserialize_game_state(raw)
 
-    # Map move types
-    if move_type == "place_ring":
-        to = move.get("to", {})
-        return {
-            "type": "place_ring",
-            "position": {"x": to.get("x", 0), "y": to.get("y", 0)}
-        }
 
-    elif move_type == "move_stack":
-        from_pos = move.get("from", {})
-        to_pos = move.get("to", {})
-        return {
-            "type": "move_stack",
-            "from": {"x": from_pos.get("x", 0), "y": from_pos.get("y", 0)},
-            "to": {"x": to_pos.get("x", 0), "y": to_pos.get("y", 0)}
-        }
+def _opening(game: dict[str, Any]) -> GameState:
+    board = get_board_type(game)
+    count = get_num_players(game)
+    config = _config(game)
+    if board is None and any(
+        field in record for record in (game, config) for field in ("board_type", "boardType", "board_size")
+    ):
+        raise ValueError("Unknown board")
+    if "initial_state" in game or "initialState" in game:
+        state = _position(game.get("initial_state", game.get("initialState")))
+        if board is not None and state.board.type != board:
+            raise ValueError("Board does not match opening")
+        if count is not None and len(state.players) != count:
+            raise ValueError("Player count does not match opening")
+    else:
+        if board is None or count is None:
+            raise ValueError("Need a saved opening or board and player count")
+        # Older JSONL without a position used the classic starting setup.
+        rules = game.get("rules", config.get("rules", "classic"))
+        state = create_initial_state(board_type=board, num_players=count, rules=rules)
+    for record in (game, config):
+        options = record.get("rulesOptions") or record.get("rules_options")
+        if options and options != state.rules_options:
+            raise ValueError("Need the saved position for these rules")
+    if state.board_type != state.board.type or (state.rules_options or {}).get("boardEdges"):
+        raise ValueError("Inconsistent or unsupported board")
+    return state
 
-    elif move_type == "overtaking_capture":
-        from_pos = move.get("from", {})
-        to_pos = move.get("to", {})
-        return {
-            "type": "overtaking_capture",
-            "from": {"x": from_pos.get("x", 0), "y": from_pos.get("y", 0)},
-            "to": {"x": to_pos.get("x", 0), "y": to_pos.get("y", 0)}
-        }
 
-    elif move_type == "continue_capture_segment":
-        to_pos = move.get("to", {})
-        return {
-            "type": "continue_capture_segment",
-            "to": {"x": to_pos.get("x", 0), "y": to_pos.get("y", 0)}
-        }
-
-    elif move_type == "skip_capture":
-        return {"type": "skip_capture"}
-
-    elif move_type in ("no_line_action", "no_territory_action", "no_placement_action"):
-        return {"type": move_type}
-
-    elif move_type == "process_line":
-        return {
-            "type": "process_line",
-            "line_id": move.get("line_id", move.get("lineId", 0))
-        }
-
-    elif move_type == "choose_territory_option":
-        return {
-            "type": "choose_territory_option",
-            "option_index": move.get("option_index", move.get("optionIndex", 0))
-        }
-
-    elif move_type == "swap_sides":
-        return {"type": "swap_sides"}
-
-    elif move_type == "recovery_slide":
-        from_pos = move.get("from", {})
-        to_pos = move.get("to", {})
-        return {
-            "type": "recovery_slide",
-            "from": {"x": from_pos.get("x", 0), "y": from_pos.get("y", 0)},
-            "to": {"x": to_pos.get("x", 0), "y": to_pos.get("y", 0)}
-        }
-
-    elif move_type == "forced_elimination":
-        # This is an event, not a move - skip it
-        return None
-
-    # Unknown move type - try to pass through
+def _recorded_move(raw: dict[str, Any]) -> Move:
+    if not isinstance(raw, dict) or not raw.get("type") or type(raw.get("player")) is not int:
+        raise ValueError("Missing move type or player")
+    move = deserialize_move(raw)
+    if move is None:
+        raise ValueError("Unreadable move")
     return move
 
 
-def determine_termination_reason(engine: GameEngine) -> str:
-    """Determine termination reason from final game state."""
-    state = engine.state
-
-    # Check if game is over
-    if state.phase == GamePhase.GAME_OVER:
-        winner = state.winner
-
-        # Check victory conditions
-        # 1. Check for elimination (only one player has rings)
-        players_with_rings = sum(1 for p in range(1, state.num_players + 1)
-                                  if engine.get_player_ring_count(p) > 0)
-
-        if players_with_rings <= 1:
-            return "status:completed:elimination"
-
-        # 2. Check for LPS (last player standing - others eliminated from game)
-        active_players = sum(1 for p in range(1, state.num_players + 1)
-                            if not getattr(state, 'eliminated_players', set()) or p not in state.eliminated_players)
-
-        if active_players <= 1:
-            return "status:completed:lps"
-
-        # 3. Check for territory victory
-        if hasattr(state, 'territory_owner') and state.territory_owner:
-            territory_counts = Counter(state.territory_owner.values())
-            if territory_counts:
-                return "status:completed:territory"
-
-        # 4. Stalemate/timeout
-        if state.move_count >= state.max_moves:
-            return "status:completed:timeout"
-
-        # Default: if we have a winner but unclear why
-        if winner is not None:
-            return "status:completed:unknown"
-
-    # Game not over - check if stuck
-    if state.move_count >= state.max_moves:
-        return "status:completed:timeout"
-
-    return "status:incomplete"
-
-
 def replay_game(game: dict[str, Any], verbose: bool = False) -> ReplayResult:
-    """Replay a game through the GameEngine to determine termination."""
-    board_type = get_board_type(game)
-    if board_type is None:
-        return ReplayResult(success=False, error="Cannot determine board type")
-
-    num_players = get_num_players(game)
-    moves = game.get("moves", [])
-
-    if not moves:
-        return ReplayResult(success=False, error="No moves in game")
-
+    """Infer only from a full legal replay. Never skip an event or accept a prefix."""
     try:
-        # Initialize engine
-        engine = GameEngine(board_type=board_type, num_players=num_players)
+        rows = game.get("moves")
+        if not isinstance(rows, list) or not rows:
+            raise ValueError("No recorded moves")
+        for field in ("total_moves", "num_moves"):
+            if game.get(field) is not None and (type(game[field]) is not int or game[field] != len(rows)):
+                raise ValueError("Incomplete recording")
 
-        moves_replayed = 0
-        for i, move in enumerate(moves):
-            if not isinstance(move, dict):
-                continue
-
-            # Convert move format
-            converted = convert_move_format(move, engine)
-            if converted is None:
-                # Skip non-move events (like forced_elimination)
-                continue
-
-            # Try to apply the move
-            try:
-                engine.apply_move(converted)
-                moves_replayed += 1
-
-                # Check if game ended
-                if engine.state.phase == GamePhase.GAME_OVER:
-                    break
-
-            except Exception as e:
-                if verbose:
-                    print(f"  Move {i} failed: {e}", file=sys.stderr)
-                # Try to continue anyway
-                continue
-
-        # Determine termination
-        termination = determine_termination_reason(engine)
-        winner = engine.state.winner
-
+        start = _opening(game)
+        moves = [_recorded_move(row) for row in rows]
+        saved = {}
+        snapshot = game.get("final_state", game.get("finalState"))
+        end = _position(snapshot) if snapshot is not None else None
+        if end is not None:
+            if end.board.type != start.board.type or len(end.players) != len(start.players):
+                raise ValueError("Final state does not match the opening")
+            saved[len(moves) - 1] = end
+        final = replay_to_end(start, moves, saved)
+        if isinstance(final, str):
+            raise ValueError(final)
+        if end is not None and end.winner is not None and end.winner != final.winner:
+            raise ValueError("Final position winner disagrees with replay")
+        winner = game.get("winner")
+        if winner is not None and (type(winner) is not int or winner != (final.winner or 0)):
+            raise ValueError("Recorded winner disagrees with replay")
+        reason, _ = derive_victory_type(final)
+        if reason == "ring_elimination":
+            reason = "elimination"
         return ReplayResult(
             success=True,
-            termination_reason=termination,
-            winner=winner,
-            final_phase=str(engine.state.phase),
-            moves_replayed=moves_replayed
+            termination_reason=f"status:completed:{reason}",
+            winner=final.winner,
+            final_phase=final.current_phase.value,
+            moves_replayed=len(moves),
         )
-
-    except Exception as e:
-        return ReplayResult(success=False, error=str(e))
+    except (ValueError, TypeError, AttributeError, KeyError, RuntimeError, IndexError) as exc:
+        return ReplayResult(success=False, error=str(exc))
 
 
 def needs_replay(game: dict[str, Any]) -> bool:
     """Check if a game needs replay to determine termination."""
-    # Has valid termination_reason in new format
-    if "termination_reason" in game:
-        tr = game["termination_reason"]
-        if tr and tr.startswith("status:completed:"):
-            return False
-
-    # Has valid victory_type in old format
-    if "victory_type" in game:
-        vt = game["victory_type"]
-        if vt and vt not in ("unknown", "", None):
-            return False
-
-    return True
+    unknown = (None, "", "unknown", "status:unknown", "status:completed:unknown")
+    return all(
+        source.get(key) in unknown for source in (game, _config(game)) for key in ("termination_reason", "victory_type")
+    )
 
 
 def process_file(
-    input_path: Path,
-    output_path: Path,
-    stats: Counter,
-    verbose: bool = False,
-    dry_run: bool = False
+    input_path: Path, output_path: Path, stats: Counter, verbose: bool = False, dry_run: bool = False
 ) -> None:
-    """Process a single JSONL file."""
-    games_to_write = []
-
-    with open(input_path) as f:
-        for line_num, line in enumerate(f, 1):
-            line = line.strip()
-            if not line:
-                continue
-
-            try:
-                game = json.loads(line)
-                stats["total"] += 1
-
-                if needs_replay(game):
-                    if dry_run:
-                        stats["needs_replay"] += 1
-                        games_to_write.append(game)
-                        continue
-
-                    # Replay the game
-                    result = replay_game(game, verbose=verbose)
-
-                    if result.success:
-                        # Update game with inferred data
-                        game["termination_reason"] = result.termination_reason
-                        if result.winner is not None:
-                            game["winner"] = result.winner
-                        game["_inferred_from_replay"] = True
-                        stats["replayed_success"] += 1
-                        stats[f"inferred:{result.termination_reason}"] += 1
+    """Leave failed games untouched and publish only after reading the entire file."""
+    in_place = input_path == output_path
+    if not dry_run and not in_place and os.path.lexists(output_path):
+        raise FileExistsError(f"Output already exists: {output_path}")
+    if not dry_run and in_place and input_path.is_symlink():
+        raise ValueError("Cannot upgrade a symbolic link in place")
+    counts = Counter()
+    with (
+        input_path.open("rb") as source,
+        nullcontext() if dry_run else atomic_write(output_path, mode="wb", sync=True) as output,
+    ):
+        for number, raw in enumerate(source, 1):
+            if raw.strip():
+                try:
+                    game = json.loads(raw.decode("utf-8"))
+                    if not isinstance(game, dict):
+                        raise ValueError("Expected a game object")
+                    counts["total"] += 1
+                    if not needs_replay(game):
+                        counts["already_has_termination"] += 1
+                    elif dry_run:
+                        counts["needs_replay"] += 1
                     else:
-                        stats["replay_failed"] += 1
-                        if verbose:
-                            print(f"  Replay failed at {input_path}:{line_num}: {result.error}", file=sys.stderr)
-                else:
-                    stats["already_has_termination"] += 1
+                        result = replay_game(game, verbose=verbose)
+                        if result.success:
+                            game["termination_reason"] = result.termination_reason
+                            if result.winner is not None:
+                                game["winner"] = result.winner
+                            game["_inferred_from_replay"] = True
+                            raw = (json.dumps(game, allow_nan=False) + "\n").encode("utf-8")
+                            counts["replayed_success"] += 1
+                            counts[f"inferred:{result.termination_reason}"] += 1
+                        else:
+                            counts["replay_failed"] += 1
+                            if verbose:
+                                print(f"Replay failed at {input_path}:{number}: {result.error}", file=sys.stderr)
+                except (ValueError, TypeError, AttributeError) as exc:
+                    raise ValueError(f"{input_path}:{number}: {exc}") from exc
+            if output is not None:
+                output.write(raw)
 
-                games_to_write.append(game)
-
-            except json.JSONDecodeError as e:
-                stats["parse_errors"] += 1
-                if verbose:
-                    print(f"  JSON error at {input_path}:{line_num}: {e}", file=sys.stderr)
-            except Exception as e:
-                stats["other_errors"] += 1
-                if verbose:
-                    print(f"  Error at {input_path}:{line_num}: {e}", file=sys.stderr)
-
-    # Write output
-    if not dry_run and games_to_write:
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(output_path, 'w') as f:
-            for game in games_to_write:
-                f.write(json.dumps(game) + '\n')
+        if not dry_run and in_place:
+            backup = input_path.with_suffix(".jsonl.bak")
+            os.link(input_path, backup)
+    stats.update(counts)
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Replay games to infer termination reason",
-        formatter_class=argparse.RawDescriptionHelpFormatter
+        description="Replay games to infer termination reason", formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("--input", "-i", type=Path, help="Input JSONL file")
     parser.add_argument("--output", "-o", type=Path, help="Output JSONL file")
@@ -391,6 +273,8 @@ def main():
     if args.input_dir and not args.output_dir and not args.in_place and not args.dry_run:
         parser.error("Must specify --output-dir, --in-place, or --dry-run")
 
+    if args.in_place and (args.output or args.output_dir):
+        parser.error("Choose --in-place or a separate output")
     stats = Counter()
     files_to_process = []
 
@@ -407,23 +291,23 @@ def main():
             files_to_process.append((jsonl_file, output_file))
 
     if args.limit:
-        files_to_process = files_to_process[:args.limit]
+        files_to_process = files_to_process[: args.limit]
 
     print(f"Processing {len(files_to_process)} file(s)...")
     start_time = time.time()
 
     for i, (input_path, output_path) in enumerate(files_to_process):
         if args.verbose or (i + 1) % 10 == 0:
-            print(f"  [{i+1}/{len(files_to_process)}] {input_path.name}")
+            print(f"  [{i + 1}/{len(files_to_process)}] {input_path.name}")
 
-        if args.in_place and not args.dry_run:
-            backup_path = input_path.with_suffix(".jsonl.bak")
-            if not backup_path.exists():
-                import shutil
-                shutil.copy2(input_path, backup_path)
+        if args.in_place:
             output_path = input_path
-
-        process_file(input_path, output_path, stats, args.verbose, args.dry_run)
+        elif not args.dry_run and input_path == output_path:
+            parser.error("Use --in-place to replace the input")
+        try:
+            process_file(input_path, output_path, stats, args.verbose, args.dry_run)
+        except (ValueError, OSError) as exc:
+            parser.exit(1, f"Replay failed: {exc}\n")
 
     elapsed = time.time() - start_time
 
@@ -438,13 +322,13 @@ def main():
     else:
         print(f"Successfully replayed: {stats['replayed_success']}")
         print(f"Replay failed: {stats['replay_failed']}")
-        print(f"Parse errors: {stats['parse_errors']}")
-        print(f"Other errors: {stats['other_errors']}")
 
         print("\n=== Inferred Termination Reasons ===")
         for key, count in sorted(stats.items()):
             if key.startswith("inferred:"):
                 print(f"  {count:>8}  {key[9:]}")
+        if stats["replay_failed"]:
+            raise SystemExit(1)
 
 
 if __name__ == "__main__":
