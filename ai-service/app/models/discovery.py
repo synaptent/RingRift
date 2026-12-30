@@ -83,9 +83,9 @@ def detect_board_type_from_name(name: str) -> tuple[str | None, int | None]:
 
     # Board type patterns
     board_type = None
-    if any(p in name_lower for p in ["sq8", "square8", "_8x8"]):
+    if any(p in name_lower for p in ["sq8", "square8", "square_8", "square-8", "_8x8"]):
         board_type = "square8"
-    elif any(p in name_lower for p in ["sq19", "square19", "_19x19"]):
+    elif any(p in name_lower for p in ["sq19", "square19", "square_19", "square-19", "_19x19"]):
         board_type = "square19"
     # Resolve small-board aliases before the legacy "hex" fallback.
     elif re.search(r"(?<![a-z0-9])(?:hex[_-]?8|small_?hex)(?![a-z0-9])", name_lower):
@@ -382,7 +382,12 @@ def discover_models(
         if num_players and info.num_players != num_players:
             continue
 
-        if generate_sidecars and info.source == "filename" and not _has_sidecar(path):
+        if (
+            generate_sidecars
+            and info.source == "filename"
+            and info.board_type != "unknown"
+            and not _has_sidecar(path)
+        ):
             write_model_sidecar(
                 path,
                 board_type=info.board_type,

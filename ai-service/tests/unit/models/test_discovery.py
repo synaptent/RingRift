@@ -31,6 +31,8 @@ class TestDetectBoardTypeFromName:
             "model_sq8_2p.pth",
             "ringrift_square8_v1.pth",
             "canonical_8x8_model.pth",
+            "model_square_8_2p.pth",
+            "square-8_4p.pth",
             "sq8_production.pth",
         ]
         for name in test_cases:
@@ -43,6 +45,8 @@ class TestDetectBoardTypeFromName:
             "model_sq19_2p.pth",
             "ringrift_square19_v2.pth",
             "canonical_19x19_model.pth",
+            "model_square_19_3p.pth",
+            "square-19_2p.pth",
         ]
         for name in test_cases:
             board_type, _ = detect_board_type_from_name(name)
@@ -187,8 +191,10 @@ class TestModelEnumeration:
             path.write_bytes(b"weights")
         assert [m.path for m in discover_models(tmp_path, model_type="nn")] == [str(normal)]
         assert discover_models(tmp_path, model_type="nnue") == []
-        found = discover_models(tmp_path, model_type="nnue", include_unknown=True)
+        found = discover_models(tmp_path, model_type="nnue", include_unknown=True, generate_sidecars=True)
         assert [(m.path, m.board_type) for m in found] == [(str(unknown), "unknown")]
+        assert read_model_sidecar(unknown) is None
+        assert discover_models(tmp_path, model_type="nnue") == []
         assert discover_models(tmp_path, model_type="unsupported") == []
 
 
