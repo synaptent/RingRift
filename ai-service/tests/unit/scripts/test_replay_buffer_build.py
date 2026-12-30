@@ -24,7 +24,8 @@ def db(tmp_path):
                 game_id TEXT, board_type TEXT, num_players INTEGER, status TEXT,
                 winner INTEGER, move_history TEXT
             );
-            INSERT INTO games VALUES ('test', 'square8', 2, 'completed', 2, '[{"player":1},{"player":2}]');
+            INSERT INTO games VALUES ('test', 'square8', 2, 'completed', 2,
+                '[{"player":1,"action_idx":0},{"player":2,"action_idx":27}]');
             """
         )
         conn.commit()
@@ -142,6 +143,7 @@ def test_script_output_round_trips_through_the_imported_api(db, tmp_path):
     assert (buffer.alpha, buffer.beta) == (0.25, 0.75)
     assert len(buffer) == 2
     assert [item.value_target for item in buffer.tree.data[:2]] == [0.0, 1.0]
+    assert [item.action for item in buffer.tree.data[:2]] == [0, 27]
     assert isinstance(buffer.tree, replay.SumTree)
     assert isinstance(buffer.tree.data[0], replay.ReplayExperience)
 
