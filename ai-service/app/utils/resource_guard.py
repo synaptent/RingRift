@@ -82,7 +82,6 @@ __all__ = [
     "ResourceLimits",
     "adjust_oom_score",
     "can_proceed",
-    "coordinator_resource_gate",
     "check_cpu",
     "check_disk_and_cleanup",
     "check_disk_for_write",
@@ -99,6 +98,7 @@ __all__ = [
     # GPU utilities
     "clear_gpu_memory",
     # Utility
+    "coordinator_resource_gate",
     "get_ai_service_root",
     "get_cpu_usage",
     "get_disk_pressure_level",
@@ -932,37 +932,52 @@ def get_ai_service_root() -> Path:
     return Path(__file__).parent.parent.parent
 
 
-def cleanup_old_logs(max_age_days: int = 7) -> int:
-    """Clean up old log files.
+def _temporary(path: Path) -> bool:
+    return path.name.startswith("~") or path.name.endswith((".tmp", ".part", ".temp", ".pyc"))
 
-    Args:
-        max_age_days: Delete logs older than this many days
 
-    Returns:
-        Number of files deleted.
-    """
-    import time
-    logs_dir = get_ai_service_root() / "logs"
-    if not logs_dir.exists():
+def _cleanup_candidate(path: Path) -> bool:
+    try:
+        return not may_hold_games(path) and not path.is_symlink() and path.is_file()
+    except OSError:
+        return False
+
+
+def _cleanup_aged_files(
+    root: Path, pattern: str, cutoff: float, label: str, dry_run: bool,
+    include: Callable[[Path], bool],
+) -> int:
+    if root.is_symlink() or not root.is_dir():
         return 0
 
-    cutoff_time = time.time() - (max_age_days * SECONDS_PER_DAY)
-    deleted = 0
-
-    for log_file in logs_dir.glob("**/*.log*"):
-        if may_hold_games(log_file):
+    count = 0
+    for path in root.rglob(pattern):
+        if not include(path) or not _cleanup_candidate(path):
+            continue
+        if path.suffix.lower() in (".pt", ".pth"):  # Only checkpoint retention handles models.
             continue
         try:
-            if log_file.stat().st_mtime < cutoff_time:
-                log_file.unlink()
-                deleted += 1
-        except (OSError, PermissionError):
-            # File access/deletion failure (missing file, permission denied)
-            pass
+            if path.stat().st_mtime < cutoff:
+                if not dry_run:
+                    path.unlink()
+                count += 1
+        except OSError:
+            # A file may have disappeared or become inaccessible during cleanup.
+            continue
 
-    if deleted > 0:
-        logger.info(f"Deleted {deleted} old log files")
-    return deleted
+    if count:
+        logger.info("%s %d %s", "Would delete" if dry_run else "Deleted", count, label)
+    return count
+
+
+def cleanup_old_logs(
+    max_age_days: int = 7, dry_run: bool = False, *, skip_temporary: bool = False,
+) -> int:
+    """Count or remove old logs, optionally excluding files in the temp pass."""
+    return _cleanup_aged_files(
+        get_ai_service_root() / "logs", "*.log*", time.time() - max_age_days * SECONDS_PER_DAY,
+        "old log files", dry_run, lambda path: not (skip_temporary and _temporary(path)),
+    )
 
 
 def cleanup_old_checkpoints(keep_per_config: int = 5, dry_run: bool = False) -> tuple[int, int]:
@@ -980,41 +995,40 @@ def cleanup_old_checkpoints(keep_per_config: int = 5, dry_run: bool = False) -> 
     from datetime import datetime
 
     models_dir = get_ai_service_root() / "models"
-    if not models_dir.exists():
+    if models_dir.is_symlink() or not models_dir.is_dir():
         return 0, 0
 
-    # Group models by config
+    from app.coordination.config_key import get_all_config_keys
+
+    # Keep legacy short names in their own groups. Never infer a default
+    # board or player count when deciding whether a file can be removed.
+    canonical = get_all_config_keys()
+    keys = set(canonical)
+    keys.update(key.replace("square", "sq").replace("hexagonal", "hex") for key in canonical)
     models_by_config = defaultdict(list)
 
     for model_file in models_dir.glob("*.pth"):
-        filename = model_file.name
-
-        # Skip best models
-        if "best" in filename.lower():
+        stem = model_file.stem.lower()
+        if "best" in stem or not _cleanup_candidate(model_file):
             continue
 
-        # Try to extract timestamp
-        match = re.search(r'(\d{8}_\d{6})', filename)
+        # checkpoint_manager appends the timestamp to the model stem.
+        match = re.search(r'_(\d{8}_\d{6})$', stem)
         if not match:
             continue
-
         try:
             timestamp = datetime.strptime(match.group(1), "%Y%m%d_%H%M%S")
-        except (ValueError, AttributeError):
-            # Invalid timestamp format or missing match group
+        except ValueError:
             continue
 
-        # Extract board config
-        config_match = re.search(r'(sq(?:uare)?(?:8|19))_(\d)p', filename, re.IGNORECASE)
-        if config_match:
-            config = f"{config_match.group(1).lower()}_{config_match.group(2)}p"
-        elif "hex" in filename.lower():
-            players_match = re.search(r'(\d)p', filename)
-            config = f"hex_{players_match.group(1) if players_match else '2'}p"
-        else:
-            config = "unknown"
-
-        models_by_config[config].append((model_file, timestamp))
+        name = f"_{stem}_"
+        # The small_hex alias ends with the short name of the large board.
+        if "_small_hex_" in name:
+            continue
+        matches = [key for key in keys if f"_{key}_" in name]
+        if len(matches) != 1:
+            continue
+        models_by_config[matches[0]].append((model_file, timestamp))
 
     # For each config, keep only the most recent
     files_deleted = 0
@@ -1043,33 +1057,12 @@ def cleanup_old_checkpoints(keep_per_config: int = 5, dry_run: bool = False) -> 
     return files_deleted, bytes_freed
 
 
-def cleanup_temp_files() -> int:
-    """Clean up temporary files (.tmp, .part, etc) that cannot hold recorded games.
-
-    Returns:
-        Number of files deleted.
-    """
-    root = get_ai_service_root()
-    deleted = 0
-
-    patterns = ["**/*.tmp", "**/*.part", "**/*.temp", "**/~*", "**/*.pyc"]
-
-    for pattern in patterns:
-        for temp_file in root.glob(pattern):
-            if may_hold_games(temp_file):
-                continue
-            try:
-                # Skip if modified in the last hour (might be in use)
-                if (time.time() - temp_file.stat().st_mtime) > 3600:
-                    temp_file.unlink()
-                    deleted += 1
-            except (OSError, PermissionError):
-                # File access/deletion failure
-                pass
-
-    if deleted > 0:
-        logger.info(f"Deleted {deleted} temporary files")
-    return deleted
+def cleanup_temp_files(dry_run: bool = False) -> int:
+    """Count or remove temporary files older than an hour, excluding recorded games."""
+    # One walk so a name like ~worker.log.tmp is counted just once.
+    return _cleanup_aged_files(
+        get_ai_service_root(), "*", time.time() - 3600, "temporary files", dry_run, _temporary,
+    )
 
 
 def cleanup_old_games(keep_days: int = 30) -> tuple[int, int]:
@@ -1120,45 +1113,37 @@ def trigger_disk_cleanup(level: int, dry_run: bool = False) -> int:
     Returns:
         Estimated MB freed.
     """
-    freed_mb = 0
-
-    # Level 1+: Clean temporary files
+    emergency = level >= DiskPressureLevel.EMERGENCY
+    temp_count = log_count = checkpoint_bytes = 0
     if level >= DiskPressureLevel.WARNING:
-        deleted = cleanup_temp_files()
-        freed_mb += deleted * 0.1  # Rough estimate
+        temp_count = cleanup_temp_files(dry_run=dry_run)
 
-    # Level 2+: Clean old logs
+    # Apply only the final retention limits. Previewed files stay on disk
+    # and would otherwise be counted again at the emergency level.
     if level >= DiskPressureLevel.ELEVATED:
-        deleted = cleanup_old_logs(max_age_days=3)  # More aggressive at level 2
-        freed_mb += deleted * 1  # ~1MB per log file
+        log_count = cleanup_old_logs(
+            max_age_days=1 if emergency else 3, dry_run=dry_run, skip_temporary=True,
+        )
 
-    # Level 3+: Clean old checkpoints
     if level >= DiskPressureLevel.CRITICAL:
-        _files, bytes_freed = cleanup_old_checkpoints(keep_per_config=3, dry_run=dry_run)
-        freed_mb += bytes_freed / (1024 * 1024)
+        _, checkpoint_bytes = cleanup_old_checkpoints(
+            keep_per_config=2 if emergency else 3, dry_run=dry_run,
+        )
 
-    # Level 4: Emergency cleanup
-    if level >= DiskPressureLevel.EMERGENCY:
-        logger.warning("EMERGENCY disk pressure - aggressive cleanup triggered")
+    if emergency:
+        if not dry_run:
+            logger.warning("EMERGENCY disk pressure - aggressive cleanup triggered")
+        cleanup_old_games(keep_days=14)  # Report only, even outside a preview.
 
-        # More aggressive log cleanup
-        cleanup_old_logs(max_age_days=1)
-
-        # More aggressive checkpoint cleanup
-        _files, bytes_freed = cleanup_old_checkpoints(keep_per_config=2, dry_run=dry_run)
-        freed_mb += bytes_freed / (1024 * 1024)
-
-        # Clean old games
-        _files, bytes_freed = cleanup_old_games(keep_days=14)
-        freed_mb += bytes_freed / (1024 * 1024)
-
-    # Emit Prometheus metrics
-    if HAS_PROMETHEUS:
+    if HAS_PROMETHEUS and not dry_run:
         PROM_PRESSURE_CLEANUP_TOTAL.labels(resource_type="disk", cleanup_type="files").inc()
         if level >= DiskPressureLevel.CRITICAL:
             PROM_PRESSURE_CRITICAL_EVENTS.labels(resource_type="disk").inc()
 
-    logger.info(f"Disk cleanup at level {level}: ~{freed_mb:.0f}MB freed")
+    # Preserve the rough estimates of 0.1 MB per temporary file and 1 MB per log.
+    freed_mb = temp_count / 10 + log_count + checkpoint_bytes / (1024 * 1024)
+    action = "would free" if dry_run else "freed"
+    logger.info("Disk cleanup at level %s %s ~%.0fMB", level, action, freed_mb)
     return int(freed_mb)
 
 
