@@ -52,7 +52,8 @@ import {
   type MoveNotationOptions,
 } from '../../shared/engine/notation';
 import type { ConnectionStatus } from '../domain/GameAPI';
-import { hasFinalScore, readFinalPlaces } from '../utils/roomResult';
+import { hasFinalScore } from '../utils/roomResult';
+import { placesFor } from './finalPlaces';
 import { SCORE_ENDING_LABEL } from '../utils/completedGames';
 import { PLAYER_THEMES, type ColorVisionMode, type PlayerTheme } from '../utils/playerTheme';
 import { getChoiceViewModel, getChoiceViewModelForType } from './choiceViewModels';
@@ -67,12 +68,9 @@ import {
 import { getWeirdStateBanner, type WeirdStateBanner } from '../utils/gameStateWeirdness';
 import { pointsTarget, usesMultiplierScoring } from '../../shared/engine/multiplierScoring';
 import { departureOf } from '../../shared/engine/departures';
-import { rankingForResult } from '../../shared/engine/finalRanking';
-import type { FinalRanking } from '../../shared/engine/rankPlayers';
 import type { GameEndExplanation } from '../..//shared/engine/gameEndExplanation';
 import { namePlayers } from '../components/game/playerNames';
 import { describeGameResult } from '../utils/gameResultText';
-import { isTerminalReplayStatus } from '../utils/replayRead';
 import { isServerQuiet } from '../utils/serverQuiet';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1900,24 +1898,6 @@ export interface ToVictoryViewModelOptions {
   you?: number | undefined;
   /** Optional color vision mode for accessibility */
   colorVisionMode?: ColorVisionMode | undefined;
-}
-
-// Resolving a tie can require a replay. A late snapshot can change the
-// tiebreak or restore a missing departure without changing the result.
-const computedPlaces = new WeakMap<
-  GameState,
-  { result: GameResult; places: FinalRanking | undefined }
->();
-
-function placesFor(result: GameResult, state: GameState): FinalRanking | undefined {
-  if (result.finalRanking != null) return readFinalPlaces(result, state.players.length);
-  if (!isTerminalReplayStatus(state.gameStatus)) return undefined;
-  if (state.winner !== undefined && state.winner !== result.winner) return undefined;
-  const cached = computedPlaces.get(state);
-  if (cached?.result === result) return cached.places;
-  const places = rankingForResult(state, result);
-  computedPlaces.set(state, { result, places });
-  return places;
 }
 
 /**

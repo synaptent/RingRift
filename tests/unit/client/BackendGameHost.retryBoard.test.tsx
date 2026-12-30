@@ -12,11 +12,12 @@ import { GameProvider } from '../../../src/client/contexts/GameContext';
 import { BackendGameHost } from '../../../src/client/pages/BackendGameHost';
 import { gameApi } from '../../../src/client/services/api';
 import * as gameReview from '../../../src/client/services/gameReview';
+import * as ranking from '../../../src/shared/engine/finalRanking';
 import { scorePosition } from '../../../src/shared/engine/finalScore';
 import { serializeBoardState } from '../../../src/shared/engine/contracts/serialization';
 import type { LineOrderChoice } from '../../../src/shared/types/game';
 import type { AIFallbackMeta } from '../../../src/shared/types/websocket';
-import { addMarker, createTestGameState } from '../../utils/fixtures';
+import { addMarker, addStack, createTestGameState } from '../../utils/fixtures';
 
 jest.mock('socket.io-client', () => ({ io: jest.fn() }));
 jest.mock('../../../src/client/contexts/AuthContext', () => ({ useAuth: jest.fn() }));
@@ -1408,6 +1409,64 @@ it('only answers the reissued choice after a paused game resumes', () => {
   ]);
 });
 
+it.each([
+  ['hex8', 'pulse'],
+  ['hex8', 'press'],
+  ['hex8', 'cube'],
+  ['hexagonal', 'press'],
+] as const)('handles a %s hex payment after reconnect (%s)', (boardType, test) => {
+  const game = createTestGameState({
+    boardType,
+    currentPlayer: 1,
+    currentPhase: 'line_processing',
+    numPlayers: 2,
+  });
+  const left = { x: -1, y: 0, z: 1 };
+  const right = { x: 1, y: 0, z: -1 };
+  addStack(game.board, left, 1, 2);
+  addStack(game.board, right, 1, 2);
+  const { gameId, socket, snapshot } = openReturningGame(undefined, game);
+  snapshot(socket);
+  const replied = jest.fn();
+  const moved = jest.fn();
+  socket.on('player_choice_response', replied);
+  socket.on('player_move', moved);
+  const options = [left, right].map((cell) => ({
+    stackPosition: test === 'cube' ? cell : { x: cell.x, y: cell.y },
+    moveId: 'pay-' + cell.x,
+    capHeight: 2,
+    totalHeight: 2,
+    ringsToEliminate: 1,
+  }));
+  act(() => {
+    socket.emit('player_choice_required', {
+      gameId,
+      id: 'cost',
+      type: 'ring_elimination',
+      eliminationContext: 'line',
+      playerNumber: 1,
+      prompt: 'Which stack?',
+      options,
+    });
+  });
+  const button = (x: number) => {
+    const cell = screen
+      .getByTestId('board-view')
+      .querySelector(`button[data-x="${x}"][data-y="0"][data-z="${-x}"]`);
+    if (!cell) throw new Error('Missing payment cell');
+    return cell;
+  };
+  if (test !== 'press') {
+    expect(button(-1)).toHaveClass('decision-pulse-elimination');
+    expect(button(1)).toHaveClass('decision-pulse-elimination');
+  }
+  fireEvent.click(button(1));
+  expect(replied).toHaveBeenCalledTimes(1);
+  expect(replied.mock.calls[0][0].selectedOption).toBe(options[1]);
+  if (test !== 'cube') expect(options[1]?.stackPosition).not.toHaveProperty('z');
+  expect(moved).not.toHaveBeenCalled();
+});
+
 it('answers a refreshed line prompt only on the replacement socket after Retry', () => {
   const { gameId, socket } = openReturningGame();
   const oldReply = jest.fn();
@@ -1437,7 +1496,7 @@ it('answers a refreshed line prompt only on the replacement socket after Retry',
     for (const pos of markerPositions) addMarker(state.board, pos, 1);
     return { lineId, moveId: 'line-' + lineId, markerPositions };
   });
-  function resume(timeoutMs: number) {
+  function resume(timeoutMs: number, offered = options) {
     replacement.socket.emit('game_state', {
       type: 'game_update',
       data: {
@@ -1453,7 +1512,7 @@ it('answers a refreshed line prompt only on the replacement socket after Retry',
       type: 'line_order',
       prompt: 'Choose a line',
       playerNumber: 1,
-      options,
+      options: offered,
       timeoutMs,
     } satisfies LineOrderChoice);
   }
@@ -1473,6 +1532,11 @@ it('answers a refreshed line prompt only on the replacement socket after Retry',
   });
   expect(screen.queryByRole('option')).not.toBeInTheDocument();
   expect(screen.getByTestId('resign-button')).toBeInTheDocument();
+  expect(reply).not.toHaveBeenCalled();
+
+  // A prompt without any buttons must not trap the player in a modal.
+  act(() => resume(5200, []));
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   expect(reply).not.toHaveBeenCalled();
 
   act(() => resume(5000));
@@ -2273,4 +2337,114 @@ it.each([
   expect(table).toHaveTextContent('Place');
   expect(table).toHaveTextContent('left the game');
   expect(io).toHaveBeenCalledTimes(1);
+});
+
+describe('late room places', () => {
+  function room() {
+    const { socket, game, gameId } = openReturningGame();
+    const end = (second: 2 | 3, left?: 'timeout' | 'resign') => {
+      const { board } = createTestGameState();
+      addMarker(board, { x: 3, y: 2 }, second);
+      return {
+        ...game,
+        board: serializeBoardState(board),
+        gameStatus: 'completed',
+        currentPhase: 'game_over',
+        winner: 1,
+        rulesOptions: { departureProtocol: 'play-on-v1' },
+        moveHistory: left ? [{ type: left, player: 3, moveNumber: 1, to: { x: 0, y: 0 } }] : [],
+      };
+    };
+    const send = (
+      gameState: ReturnType<typeof end> | undefined,
+      reason?: string,
+      hosted = false
+    ) => {
+      const timestamp = new Date().toISOString();
+      act(() => {
+        if (!reason) {
+          socket.emit('game_state', {
+            type: 'game_update',
+            data: { gameId, gameState, validMoves: [] },
+            timestamp,
+          });
+          return;
+        }
+        const gameResult = {
+          reason,
+          winner: 1,
+          finalScore: scorePosition(game),
+          ...(hosted && { finalRanking: { ranks: { 1: 1, 2: 2, 3: 3 }, left: [3] } }),
+        };
+        socket.emit('game_over', {
+          type: 'game_over',
+          data: { gameId, gameState, gameResult },
+          timestamp,
+        });
+      });
+    };
+    return { end, send };
+  }
+
+  function dismiss() {
+    fireEvent.click(within(screen.getByRole('dialog')).getByText('See the board'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  }
+  const table = () => within(screen.getByRole('dialog')).getByRole('table');
+
+  it('shows newly available places after a result without its final board', () => {
+    const { end, send } = room();
+    const calculate = jest.spyOn(ranking, 'rankingForResult');
+    send(undefined, 'game_completed');
+    expect(calculate).not.toHaveBeenCalled();
+    expect(table()).not.toHaveTextContent('Place');
+    dismiss();
+    send(end(2));
+    expect(table()).toHaveTextContent('Place');
+    dismiss();
+    // The dismissal hook and visible table share the same possible tiebreak replay.
+    expect(calculate).toHaveBeenCalledTimes(1);
+    send(end(2));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it.each(['game_completed', 'draw'])(
+    'shows a corrected marker tiebreak once for %s with a winner',
+    (reason) => {
+      const { end, send } = room();
+      send(end(2), reason);
+      expect(within(table()).getAllByRole('row')[2]).toHaveTextContent('TestPlayer2');
+      dismiss();
+      send(end(2));
+      expect(screen.queryByRole('dialog')).toBeNull();
+      send(end(3));
+      expect(within(table()).getAllByRole('row')[2]).toHaveTextContent('TestPlayer3');
+      dismiss();
+      send(end(3), reason);
+      expect(screen.queryByRole('dialog')).toBeNull();
+    }
+  );
+
+  it('shows a restored departure after a timeout announcement', () => {
+    const { end, send } = room();
+    send(end(2), 'timeout');
+    expect(table()).not.toHaveTextContent('Place');
+    dismiss();
+    send(end(2, 'timeout'));
+    expect(table()).toHaveTextContent('ran out of time');
+  });
+
+  it('keeps supplied ranks through marker changes but shows a corrected departure note', () => {
+    const { end, send } = room();
+    send(end(2), 'timeout', true);
+    expect(table()).toHaveTextContent('left the game');
+    dismiss();
+    send(end(3, 'resign'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    send(end(3, 'timeout'));
+    expect(table()).toHaveTextContent('ran out of time');
+    dismiss();
+    send(end(3, 'timeout'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
 });

@@ -9,6 +9,7 @@ import React, {
 } from 'react';
 import { toast } from 'react-hot-toast';
 import { GameIdParamSchema } from '../../shared/validation/schemas';
+import { isValidPosition } from '../../shared/engine/validators/utils';
 import {
   reportClientError,
   isErrorReportingEnabled,
@@ -30,6 +31,7 @@ import {
   GameState,
   Move,
   PlayerChoice,
+  RingEliminationChoice,
   Position,
   GameResult,
   RingStack,
@@ -213,13 +215,67 @@ function isNonBlankId(id: unknown): id is string {
   return typeof id === 'string' && id.trim().length > 0;
 }
 
+// A payment can arrive before the jump appears on the board. Check the
+// offer itself. Older prompts without a cost or move ID allow a manual press.
+function validPayment(
+  option: RingEliminationChoice['options'][number],
+  context: RingEliminationChoice['eliminationContext']
+): boolean {
+  const { moveId, capHeight, totalHeight, ringsToEliminate: cost } = option;
+  if (moveId !== undefined && !isNonBlankId(moveId)) return false;
+  if (!Number.isSafeInteger(capHeight) || capHeight < 1) return false;
+  if (!Number.isSafeInteger(totalHeight) || totalHeight < capHeight) return false;
+  switch (context) {
+    case 'line':
+    case 'recovery':
+      return cost === undefined || cost === 1;
+    case 'territory':
+    case 'forced':
+      return cost === undefined || cost === capHeight;
+    case undefined:
+      return cost === undefined || cost === 1 || cost === capHeight;
+    default:
+      return false;
+  }
+}
+
+// A press identifies a cell. The server looks up the move by ID first,
+// then falls back to x,y. Both lookups must identify just one option.
+function hasDistinctPaymentTargets(
+  options: RingEliminationChoice['options'],
+  board?: BoardState
+): boolean {
+  const ids = new Set<string>();
+  const cells = new Set<string>();
+  for (const { moveId, stackPosition: pos } of options) {
+    if (moveId !== undefined) {
+      if (ids.has(moveId)) return false;
+      ids.add(moveId);
+    }
+    if (board) {
+      const hex = board.type === 'hex8' || board.type === 'hexagonal';
+      if (!hex && pos.z !== undefined) return false;
+      if (!isValidPosition(pos, board.type, board.size)) return false;
+    }
+    // Axial and cube coordinates can refer to the same hex.
+    const key = `${pos.x},${pos.y}`;
+    if (cells.has(key)) return false;
+    cells.add(key);
+  }
+  return true;
+}
+
 // The board highlights and dialog must use the same complete offer. Filtering
 // out a broken alternative could make a different move look compulsory.
-function hasChoiceGeometry(choice: PlayerChoice): boolean {
+function hasUsableOptions(choice: PlayerChoice, board?: BoardState): boolean {
   const point = (p: Position) =>
     Number.isInteger(p?.x) && Number.isInteger(p.y) && (p.z === undefined || Number.isInteger(p.z));
   const points = (list: Position[]) => Array.isArray(list) && list.every(point);
-  if (!Array.isArray(choice.options) || choice.options.some((option) => option == null))
+  if (
+    !Array.isArray(choice.options) ||
+    choice.options.length === 0 ||
+    choice.options.some((option) => option == null)
+  )
     return false;
   switch (choice.type) {
     case 'line_order':
@@ -239,7 +295,11 @@ function hasChoiceGeometry(choice: PlayerChoice): boolean {
           (option.spaces === undefined || points(option.spaces))
       );
     case 'ring_elimination':
-      return choice.options.every((option) => point(option.stackPosition));
+      return (
+        choice.options.every(
+          (option) => point(option.stackPosition) && validPayment(option, choice.eliminationContext)
+        ) && hasDistinctPaymentTargets(choice.options, board)
+      );
     case 'capture_direction':
       return choice.options.every(
         (option) => point(option.targetPosition) && point(option.landingPosition)
@@ -404,7 +464,7 @@ export function GameProvider({
     }
     // Keep the identity for cancellation, but immediately retire every old
     // answer, even if the resend reused its ID in this same render batch.
-    const unavailable = !!choice && !hasChoiceGeometry(choice);
+    const unavailable = !!choice && !hasUsableOptions(choice, activeBoard.current?.board);
     liveChoice.current = choice ? { choice, sending: false, unavailable } : null;
     setPendingChoice(unavailable ? 'unavailable' : choice);
     setChoiceDeadline(!unavailable && choice?.timeoutMs ? Date.now() + choice.timeoutMs : null);

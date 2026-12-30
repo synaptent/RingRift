@@ -492,6 +492,105 @@ describe('presses on the board while a jump is on its way to the server', () => 
     }
   });
 
+  it('cancels both the press and timer until the server repairs the payment terms', () => {
+    jest.useFakeTimers();
+    try {
+      const { game, sent, socket } = jumping();
+      const answered = jest.fn();
+      socket.on('player_choice_response', answered);
+      const offer = (cost: number | string, stackPosition: Position = from) =>
+        act(() => {
+          socket.emit('player_choice_required', {
+            gameId: game.id,
+            id: 'pay',
+            type: 'ring_elimination',
+            eliminationContext: 'line',
+            playerNumber: 1,
+            prompt: 'Pay',
+            options: [
+              {
+                stackPosition,
+                capHeight: 2,
+                totalHeight: 2,
+                moveId: 'pay-1',
+                ringsToEliminate: cost,
+              },
+            ],
+          });
+        });
+      offer(1);
+      act(() => {
+        jest.advanceTimersByTime(100);
+      });
+      offer('1');
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(answered).not.toHaveBeenCalled();
+      press(from);
+      expect(answered).not.toHaveBeenCalled();
+      expect(sent).not.toHaveBeenCalled();
+
+      for (const invalid of [
+        { x: 8, y: 0 },
+        { x: 0, y: 1, z: 0 },
+      ]) {
+        offer(1, invalid);
+        act(() => {
+          jest.advanceTimersByTime(1000);
+        });
+        expect(answered).not.toHaveBeenCalled();
+      }
+
+      offer(1);
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(answered).toHaveBeenCalledTimes(1);
+      expect(answered.mock.calls[0][0].selectedOption.ringsToEliminate).toBe(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('waits for distinct payment targets before sending the second stack on a press', () => {
+    const { game, socket, sent, snapshot } = open({ currentPhase: 'line_processing' }, []);
+    addStack(game.board, from, 1, 2);
+    addStack(game.board, elsewhere, 1, 2);
+    snapshot();
+    const answered = jest.fn();
+    socket.on('player_choice_response', answered);
+    const offer = (secondId: string) =>
+      act(() => {
+        socket.emit('player_choice_required', {
+          gameId: game.id,
+          id: 'pay',
+          type: 'ring_elimination',
+          eliminationContext: 'line',
+          playerNumber: 1,
+          prompt: 'Pay',
+          options: [from, elsewhere].map((stackPosition, index) => ({
+            stackPosition,
+            moveId: index === 0 ? 'one' : secondId,
+            capHeight: 2,
+            totalHeight: 2,
+            ringsToEliminate: 1,
+          })),
+        });
+      });
+    offer('one');
+    press(elsewhere);
+    expect(answered).not.toHaveBeenCalled();
+    offer('two');
+    press(elsewhere);
+    expect(answered).toHaveBeenCalledTimes(1);
+    expect(answered.mock.calls[0][0].selectedOption).toMatchObject({
+      moveId: 'two',
+      stackPosition: elsewhere,
+    });
+    expect(sent).not.toHaveBeenCalled();
+  });
+
   it('answers a decision that the server asks for before it shows the jump', () => {
     const { game, sent, socket } = jumping();
     const answered = jest.fn();
