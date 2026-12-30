@@ -1,5 +1,5 @@
 import { closeGamesWithoutPeople, leaveWaitingGames } from '../services/openGames';
-import { leaderboardPage, rankedPlayers } from '../services/leaderboardPage';
+import { globalLeaderboard, winRatePercent } from '../services/leaderboardPage';
 import { filteredLeaderboard } from '../services/filteredLeaderboard';
 import { readGameSnapshot, replayMetadata } from '../services/replayMetadata';
 import { Router, Response } from 'express';
@@ -474,11 +474,6 @@ router.get(
 
     const recentGames = recentGamesResult.data;
 
-    // Calculate win rate (clamped to [0, 100] and non-negative losses)
-    const winRate =
-      user.gamesPlayed > 0
-        ? Math.min(100, Math.max(0, (user.gamesWon / user.gamesPlayed) * 100))
-        : 0;
     const gamesLost = Math.max(0, user.gamesPlayed - user.gamesWon);
 
     // Get rating history from database (last 30 entries); non-critical on failure
@@ -513,7 +508,7 @@ router.get(
       gamesPlayed: user.gamesPlayed,
       gamesWon: user.gamesWon,
       gamesLost,
-      winRate: Math.round(winRate * 100) / 100,
+      winRate: winRatePercent(user),
       recentGames,
       ratingHistory,
     };
@@ -912,78 +907,24 @@ router.get(
     // If filtering by boardType or timePeriod, we need to query via games
     const hasFilters = (boardType && boardType !== 'all') || dateFilter;
 
-    if (hasFilters) {
-      const result = await withQueryTimeoutStrict(
-        filteredLeaderboard(prisma, { boardType, limit, offset }, dateFilter)
-      );
-      if (!result.success) {
-        throw createError('Leaderboard query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
-      }
-      const { users: usersWithRank, total } = result.data;
-
-      res.json({
-        success: true,
-        data: {
-          users: usersWithRank,
-          filters: {
-            boardType: boardType || 'all',
-            timePeriod: timePeriod || 'all',
-          },
-          pagination: {
-            total,
-            limit,
-            offset,
-            hasMore: offset + limit < total,
-          },
-        },
-      });
-    } else {
-      // No filters - use the simpler query
-      const usersResult = await withQueryTimeoutStrict(
-        prisma.user.findMany(leaderboardPage(limit, offset))
-      );
-
-      if (!usersResult.success) {
-        throw createError('Leaderboard query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
-      }
-
-      const users = usersResult.data;
-
-      const totalResult = await withQueryTimeoutStrict(
-        prisma.user.count({ where: rankedPlayers() })
-      );
-
-      if (!totalResult.success) {
-        throw createError('Leaderboard query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
-      }
-
-      const total = totalResult.data;
-
-      // Add rank to each user
-      const usersWithRank = users.map((user, index) => ({
-        ...user,
-        rank: offset + index + 1,
-        winRate:
-          user.gamesPlayed > 0 ? Math.round((user.gamesWon / user.gamesPlayed) * 10000) / 100 : 0,
-      }));
-
-      res.json({
-        success: true,
-        data: {
-          users: usersWithRank,
-          filters: {
-            boardType: 'all',
-            timePeriod: 'all',
-          },
-          pagination: {
-            total,
-            limit,
-            offset,
-            hasMore: offset + limit < total,
-          },
-        },
-      });
+    const result = await withQueryTimeoutStrict(
+      hasFilters
+        ? filteredLeaderboard(prisma, { boardType, limit, offset }, dateFilter)
+        : globalLeaderboard(prisma, limit, offset)
+    );
+    if (!result.success) {
+      throw createError('Leaderboard query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
     }
+
+    const { users, total } = result.data;
+    res.json({
+      success: true,
+      data: {
+        users,
+        filters: { boardType: boardType || 'all', timePeriod: timePeriod || 'all' },
+        pagination: { total, limit, offset, hasMore: offset + limit < total },
+      },
+    });
   })
 );
 
@@ -1076,12 +1017,6 @@ router.get(
         throw createError('User not found', 404, 'USER_NOT_FOUND');
       }
 
-      // Calculate win rate
-      const winRate =
-        ratingInfo.gamesPlayed > 0
-          ? Math.round((ratingInfo.gamesWon / ratingInfo.gamesPlayed) * 10000) / 100
-          : 0;
-
       res.json({
         success: true,
         data: {
@@ -1091,7 +1026,7 @@ router.get(
           rank: ratingInfo.rank,
           gamesPlayed: ratingInfo.gamesPlayed,
           gamesWon: ratingInfo.gamesWon,
-          winRate,
+          winRate: winRatePercent(ratingInfo),
           isProvisional: ratingInfo.isProvisional,
         },
       });
@@ -1227,9 +1162,6 @@ router.get(
       ratingHistory.push({ date: user.createdAt, rating: user.rating, change: 0 });
     }
 
-    const winRate =
-      user.gamesPlayed > 0 ? Math.round((user.gamesWon / user.gamesPlayed) * 10000) / 100 : 0;
-
     res.json({
       success: true,
       data: {
@@ -1239,7 +1171,7 @@ router.get(
           rating: user.rating,
           gamesPlayed: user.gamesPlayed,
           gamesWon: user.gamesWon,
-          winRate,
+          winRate: winRatePercent(user),
           isProvisional: user.gamesPlayed < 20,
           memberSince: user.createdAt,
         },
@@ -1787,10 +1719,6 @@ router.get(
 
     // Calculate statistics (clamped to valid bounds)
     const losses = Math.max(0, user.gamesPlayed - user.gamesWon);
-    const winRate =
-      user.gamesPlayed > 0
-        ? Math.min(100, Math.max(0, Math.round((user.gamesWon / user.gamesPlayed) * 10000) / 100))
-        : 0;
 
     // Build export data structure
     const exportData = {
@@ -1812,7 +1740,7 @@ router.get(
         gamesPlayed: user.gamesPlayed,
         wins: user.gamesWon,
         losses,
-        winRate,
+        winRate: winRatePercent(user),
       },
       games: formattedGames,
       preferences: {}, // Placeholder for future preferences storage
