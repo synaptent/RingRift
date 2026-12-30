@@ -517,7 +517,7 @@ class UnifiedCheckpointManager:
                             checkpoint_path=str(file_path),
                             epoch=epoch,
                             step=global_step,
-                            metrics=metrics,
+                            metrics=deepcopy(metrics),
                             source="checkpoint_unified",
                         ))
                         # Log errors but don't block on completion

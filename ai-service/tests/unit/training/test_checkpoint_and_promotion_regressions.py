@@ -110,6 +110,27 @@ class TestCheckpointUnifiedRegressions:
         manager.save_checkpoint({"w": [5]}, TrainingProgress(epoch=5), metrics={"loss": 0.4})
         assert UnifiedCheckpointManager(manager.config).get_best_checkpoint().checkpoint_id == first.checkpoint_id
 
+    @pytest.mark.asyncio
+    async def test_checkpoint_observer_gets_its_own_metrics(self, tmp_path):
+        import asyncio
+
+        from app.training import checkpoint_unified
+
+        observed = []
+
+        async def observe(*, metrics, **kwargs):
+            observed.append(metrics.pop("loss"))
+
+        manager = UnifiedCheckpointManager(UnifiedCheckpointConfig(checkpoint_dir=tmp_path))
+        with (
+            patch.object(checkpoint_unified, "HAS_CHECKPOINT_EVENTS", True),
+            patch.object(checkpoint_unified, "emit_checkpoint_saved", observe),
+        ):
+            manager.save_checkpoint({"w": [4]}, TrainingProgress(), metrics={"loss": 0.25})
+            await asyncio.sleep(0)
+        assert observed == [0.25]
+        assert manager.get_latest_checkpoint().metrics == {"loss": 0.25}
+
     def test_synchronous_save_passes_weights_through_without_cloning(self, tmp_path):
         manager = UnifiedCheckpointManager(UnifiedCheckpointConfig(checkpoint_dir=tmp_path))
         weights = {"w": [4]}
