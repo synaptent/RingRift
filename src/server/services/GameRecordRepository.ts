@@ -114,13 +114,19 @@ export function toJsonWithMaps(value: unknown): Prisma.InputJsonValue {
   ) as Prisma.InputJsonValue;
 }
 
-/**
- * Type guard to check if a game has complete record data
- */
+// A stale result alone does not make a game eligible for replay. Keep
+// direct reads and the completed record query on the same set of statuses.
+const completedRecordStatuses: readonly Game['status'][] = ['completed', 'finished', 'abandoned'];
+
 function isCompletedGameRecord(
   game: Prisma.GameGetPayload<object> | null
 ): game is Prisma.GameGetPayload<object> & { finalState: JsonValue; outcome: string } {
-  return game !== null && game.finalState !== null && game.outcome !== null;
+  return (
+    game !== null &&
+    completedRecordStatuses.includes(game.status) &&
+    game.finalState != null &&
+    game.outcome != null
+  );
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -362,7 +368,7 @@ export class GameRecordRepository {
 
   private buildCompletedGamesWhereClause(filter: GameRecordFilter = {}): Prisma.GameWhereInput {
     const where: Prisma.GameWhereInput = {
-      status: { in: ['completed', 'finished', 'abandoned'] },
+      status: { in: [...completedRecordStatuses] },
       finalState: { not: Prisma.AnyNull },
       outcome: { not: null },
     };

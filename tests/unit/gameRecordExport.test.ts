@@ -85,6 +85,66 @@ describe('GameRecordRepository.exportAsJsonl mapping', () => {
     mockUserCreate.mockReset();
   });
 
+  const staleResult = {
+    id: 'old-result',
+    boardType: 'square8',
+    maxPlayers: 2,
+    createdAt: new Date(0),
+    endedAt: new Date(500),
+    player1Id: 'one',
+    player2Id: 'two',
+    player1: { username: 'One', rating: 1200 },
+    player2: { username: 'Two', rating: 1200 },
+    gameState: { result: { winner: 1, reason: 'resignation' } },
+    finalState: { winner: 1 },
+    winnerId: 'one',
+    outcome: 'resignation',
+    moves: [],
+  };
+
+  it.each(['waiting', 'active', 'paused', 'cancelled'])(
+    'ignores old result fields when the game status is %s',
+    async (status) => {
+      mockGameFindUnique.mockResolvedValueOnce({ ...staleResult, status });
+      await expect(gameRecordRepository.getGameRecord(staleResult.id)).resolves.toBeNull();
+    }
+  );
+
+  it.each(['completed', 'finished', 'abandoned'])(
+    'keeps complete %s records accessible by ID and in the list filter',
+    async (status) => {
+      const ending =
+        status === 'abandoned'
+          ? {
+              gameState: { result: { reason: 'abandonment' } },
+              finalState: {},
+              winnerId: null,
+              outcome: 'abandonment',
+            }
+          : {};
+      mockGameFindUnique.mockResolvedValueOnce({ ...staleResult, ...ending, status });
+      await expect(gameRecordRepository.getGameRecord(staleResult.id)).resolves.toMatchObject({
+        id: staleResult.id,
+        outcome: ending.outcome ?? staleResult.outcome,
+      });
+      mockGameFindMany.mockResolvedValueOnce([]);
+      await gameRecordRepository.listGameRecords();
+      expect(mockGameFindMany.mock.calls[0][0].where.status.in).toContain(status);
+    }
+  );
+
+  it.each(['outcome', 'finalState'])(
+    'keeps a terminal row without %s out of replay',
+    async (field) => {
+      mockGameFindUnique.mockResolvedValueOnce({
+        ...staleResult,
+        status: 'finished',
+        [field]: null,
+      });
+      await expect(gameRecordRepository.getGameRecord(staleResult.id)).resolves.toBeNull();
+    }
+  );
+
   it('loads the same ordered moves and selected player fields for all full records only', async () => {
     mockGameFindUnique.mockResolvedValue(null);
     mockGameFindMany.mockResolvedValue([]);
