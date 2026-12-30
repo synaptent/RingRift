@@ -6,6 +6,7 @@
  */
 
 import { apiPath } from '../utils/apiBase';
+import { preventHeldEnter } from '../utils/playbackShortcuts';
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import type { LoadableScenario } from '../sandbox/scenarioTypes';
 import type { BoardType, Move, Position } from '../../shared/types/game';
@@ -261,7 +262,8 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
   // Filters
   const [boardTypeFilter, setBoardTypeFilter] = useState<BoardType | 'all'>('all');
   const [playerCountFilter, setPlayerCountFilter] = useState<number | 'all'>('all');
-  const [sourceFilter, setSourceFilter] = useState<string | 'all'>('all');
+  // The archive treats an empty source as unfiltered. 'all' is a valid source name.
+  const [sourceFilter, setSourceFilter] = useState('');
   const [hasWinnerFilter, setHasWinnerFilter] = useState<boolean | 'all'>('all');
 
   const fieldId = React.useId();
@@ -355,7 +357,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
         });
         if (boardTypeFilter !== 'all') params.set('boardType', boardTypeFilter);
         if (playerCountFilter !== 'all') params.set('numPlayers', String(playerCountFilter));
-        if (sourceFilter !== 'all') params.set('source', sourceFilter);
+        if (sourceFilter) params.set('source', sourceFilter);
         if (hasWinnerFilter !== 'all') params.set('hasWinner', String(hasWinnerFilter));
 
         const data = await readArchive<{ games: SelfPlayGameSummary[] }>(
@@ -592,11 +594,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
 
   // Extract unique sources from games for filter dropdown
   const uniqueSources = Array.from(
-    new Set(
-      [...games.map((g) => g.source), sourceFilter === 'all' ? null : sourceFilter].filter(
-        (s): s is string => Boolean(s)
-      )
-    )
+    new Set([...games.map((g) => g.source), sourceFilter].filter((s): s is string => Boolean(s)))
   );
 
   return (
@@ -722,7 +720,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
             }}
             className="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-600 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
-            <option value="all">All</option>
+            <option value="">All sources</option>
             {uniqueSources.map((src) => (
               <option key={src} value={src}>
                 {src}
@@ -769,6 +767,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
               <>
                 <Button
                   ref={retryRef}
+                  onKeyDown={preventHeldEnter}
                   type="button"
                   variant="secondary"
                   size="sm"
@@ -870,7 +869,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
                 </tr>
               </thead>
               <tbody>
-                {games.map((game) => (
+                {games.map((game, index) => (
                   <tr key={game.gameId} className="border-b border-slate-800 hover:bg-slate-800/50">
                     <td className="py-2 px-2 text-ink">{game.boardType}</td>
                     <td className="py-2 px-2 text-ink">{game.numPlayers}P</td>
@@ -883,11 +882,21 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
                       )}
                     </td>
                     <td className="py-2 px-2 text-slate-400">{game.source || '-'}</td>
-                    <td className="py-2 px-2 text-slate-400">{formatDate(game.createdAt)}</td>
+                    <td className="py-2 px-2 text-slate-400">
+                      {formatDate(game.createdAt)}
+                      <span
+                        id={`${fieldId}-recording-${index}`}
+                        className="block max-w-56 text-xs [overflow-wrap:anywhere]"
+                      >
+                        Game ID {game.gameId}
+                      </span>
+                    </td>
                     <td className="py-2 px-2">
                       <Button
                         type="button"
                         ref={error?.retry === game ? failedLoadRef : null}
+                        aria-describedby={`${fieldId}-recording-${index}`}
+                        onKeyDown={preventHeldEnter}
                         onClick={(event) => handleLoadGame(game, event.currentTarget)}
                         disabled={loadingGame === game.gameId}
                         size="sm"

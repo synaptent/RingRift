@@ -22,7 +22,7 @@ interface Options {
 }
 
 /** How far the pointer travels before a press becomes a drag, in pixels. */
-const DRAG_START_PX = 6;
+export const DRAG_START_PX = 6;
 /** The browser may report a click just after a drag ends. */
 const CLICK_AFTER_DRAG_MS = 60;
 

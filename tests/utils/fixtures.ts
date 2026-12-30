@@ -3,7 +3,9 @@
  * Common test data and helper functions for RingRift tests
  */
 
+import { getEffectiveLineLengthThreshold } from '../../src/shared/engine/rulesConfig';
 import {
+  BOARD_CONFIGS as ENGINE_BOARDS,
   BoardType,
   BoardState,
   GameState,
@@ -31,16 +33,9 @@ export function posStr(x: number, y: number, z?: number): string {
  * Creates a minimal BoardState for testing
  */
 export function createTestBoard(boardType: BoardType = 'square8'): BoardState {
-  // Size semantics: For hex boards, size = bounding box = 2*radius + 1
-  const sizeMap: Record<string, number> = {
-    square8: 8,
-    square19: 19,
-    hex8: 9, // bounding box = 2*4+1 = 9 for radius=4
-    hexagonal: 25, // bounding box = 2*12+1 = 25 for radius=12
-  };
   return {
     type: boardType,
-    size: sizeMap[boardType] ?? 8,
+    size: ENGINE_BOARDS[boardType]?.size ?? 8,
     stacks: new Map(),
     markers: new Map(),
     collapsedSpaces: new Map(),
@@ -79,7 +74,7 @@ export function inferTotalRingsInPlay(
 }
 
 export function getConfiguredTotalRingsInPlay(boardType: BoardType, maxPlayers: number): number {
-  const config = BOARD_CONFIGS[boardType];
+  const config = ENGINE_BOARDS[boardType];
   return (config?.ringsPerPlayer ?? 0) * maxPlayers;
 }
 
@@ -130,39 +125,26 @@ export function createTestGameState(
   };
 }
 
-/**
- * Board type configurations
- */
+// Preserve the fixture API (board name and two-player line length).
+// Engine configs use the geometry as their type and a base line length.
+function boardFixture(type: BoardType) {
+  const board = ENGINE_BOARDS[type];
+  return {
+    type,
+    size: board.size,
+    ringsPerPlayer: board.ringsPerPlayer,
+    minLineLength: getEffectiveLineLengthThreshold(type, 2),
+    adjacencyType: board.movementAdjacency,
+  } as const;
+}
+
 export const BOARD_CONFIGS = {
-  square8: {
-    type: 'square8' as BoardType,
-    size: 8,
-    ringsPerPlayer: 18,
-    minLineLength: 4,
-    adjacencyType: 'moore' as const,
-  },
-  square19: {
-    type: 'square19' as BoardType,
-    size: 19,
-    ringsPerPlayer: 72,
-    minLineLength: 4,
-    adjacencyType: 'moore' as const,
-  },
-  hexagonal: {
-    type: 'hexagonal' as BoardType,
-    size: 25, // bounding box = 2*radius+1 = 25 for radius=12
-    ringsPerPlayer: 96,
-    minLineLength: 4, // Same as other boards
-    adjacencyType: 'hexagonal' as const,
-  },
-  hex8: {
-    type: 'hex8' as BoardType,
-    size: 9,
-    ringsPerPlayer: 18,
-    minLineLength: 4,
-    adjacencyType: 'hexagonal' as const,
-  },
-} as const;
+  square8: boardFixture('square8'),
+  square19: boardFixture('square19'),
+  hexagonal: boardFixture('hexagonal'),
+  hex8: boardFixture('hex8'),
+  square10: boardFixture('square10'),
+} as const satisfies Record<BoardType, ReturnType<typeof boardFixture>>;
 
 /**
  * Common test positions for square boards
@@ -351,8 +333,8 @@ export function assertPositionCollapsed(
 export function getAllBoardPositions(boardType: BoardType, size: number): Position[] {
   const positions: Position[] = [];
 
-  if (boardType === 'hexagonal') {
-    const radius = size - 1;
+  if (ENGINE_BOARDS[boardType].type === 'hexagonal') {
+    const radius = (size - 1) / 2;
     for (let q = -radius; q <= radius; q++) {
       const r1 = Math.max(-radius, -q - radius);
       const r2 = Math.min(radius, -q + radius);

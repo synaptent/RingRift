@@ -1,4 +1,6 @@
 import { Server as SocketIOServer } from 'socket.io';
+import { GameEngine } from '../../src/server/game/GameEngine';
+import { ClockManager } from '../../src/server/game/managers/ClockManager';
 import { GameSession } from '../../src/server/game/GameSession';
 import type { GameResult, GameState } from '../../src/shared/types/game';
 import { GamePersistenceService } from '../../src/server/services/GamePersistenceService';
@@ -158,6 +160,50 @@ describe('GameSession resign and abandonment helpers', () => {
     expect(await session.handleAbandonmentForDisconnectedPlayer(1, false)).toBeNull();
     expect(send).not.toHaveBeenCalled();
     expect(mockFinishGame).not.toHaveBeenCalled();
+  });
+
+  it('saves and broadcasts the same clock shown before the opponent resigned', async () => {
+    jest.useFakeTimers();
+    const io = createMockIo();
+    const { id, players } = createBaseState();
+    const session = new GameSession(
+      id,
+      io,
+      {} as ConstructorParameters<typeof GameSession>[2],
+      new Map()
+    );
+    const engine = new GameEngine(
+      id,
+      'square8',
+      players,
+      { type: 'rapid', initialTime: 600, increment: 10 },
+      false
+    );
+    Object.assign(engine, {
+      clockManager: new ClockManager({ disableTimers: false, onTimeout: jest.fn() }),
+    });
+    Object.assign(session, { gameEngine: engine });
+    try {
+      expect(engine.startGame()).toBe(true);
+      jest.advanceTimersByTime(4200);
+      const shown = session.getGameState().players;
+      expect(shown.map((p) => p.timeRemaining)).toEqual([595800, 600000]);
+      await expect(session.handlePlayerResignationByUserId('p2')).resolves.toMatchObject({
+        winner: 1,
+        reason: 'resignation',
+      });
+      const finalState = expect.objectContaining({ players: shown, gameStatus: 'completed' });
+      expect(mockFinishGame).toHaveBeenCalledWith(id, 'p1', finalState, expect.any(Object));
+      expect(io.emit).toHaveBeenCalledWith(
+        'game_over',
+        expect.objectContaining({
+          data: expect.objectContaining({ gameState: finalState }),
+        })
+      );
+    } finally {
+      engine.stopClocks();
+      jest.useRealTimers();
+    }
   });
 
   it('handlePlayerResignationByUserId routes through GameEngine.resignPlayer and finishGame with resignation', async () => {

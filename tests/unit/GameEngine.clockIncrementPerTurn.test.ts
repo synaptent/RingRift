@@ -4,6 +4,7 @@
  */
 import { GameEngine } from '../../src/server/game/GameEngine';
 import { ClockManager } from '../../src/server/game/managers/ClockManager';
+import { departureRulesForNewGame } from '../../src/shared/engine/departures';
 import type { Player, TimeControl } from '../../src/shared/types/game';
 
 describe('clock increment once per turn', () => {
@@ -22,6 +23,112 @@ describe('clock increment once per turn', () => {
 
   beforeEach(() => jest.useFakeTimers());
   afterEach(() => jest.useRealTimers());
+
+  function timedGame(count = 2, swapRuleEnabled = false) {
+    const seats = Array.from({ length: count }, (_, i) => ({
+      ...players[0],
+      id: 'p' + (i + 1),
+      playerNumber: i + 1,
+    }));
+    const engine = new GameEngine(
+      'finish',
+      'square8',
+      seats,
+      timeControl,
+      false,
+      undefined,
+      undefined,
+      { ...departureRulesForNewGame(count), swapRuleEnabled }
+    );
+    const clocks = new ClockManager({ onTimeout: () => undefined, disableTimers: false });
+    Object.assign(engine, { clockManager: clocks });
+    expect(engine.startGame()).toBe(true);
+    const balances = (liveClocks = true) =>
+      engine.getGameState({ liveClocks }).players.map((p) => p.timeRemaining);
+    return { engine, clocks, balances };
+  }
+
+  it.each(['active resignation', 'opponent resignation', 'abandonment', 'draw'] as const)(
+    'freezes the live clock without an increment on %s',
+    (reason) => {
+      const { engine, clocks, balances } = timedGame();
+      jest.advanceTimersByTime(4200);
+      const before = balances();
+      expect(before).toEqual([595800, 600000]);
+      expect(balances(false)).toEqual([600000, 600000]);
+      const result =
+        reason === 'draw'
+          ? engine.abandonGameAsDraw()
+          : reason === 'abandonment'
+            ? engine.abandonPlayer(2)
+            : engine.resignPlayer(reason === 'active resignation' ? 1 : 2);
+      expect(result.success).toBe(true);
+      expect(clocks.activeTimerCount).toBe(0);
+      expect(balances(false)).toEqual(before);
+      jest.advanceTimersByTime(500);
+      expect(engine.resignPlayer(1).success).toBe(false);
+      expect(balances()).toEqual(before);
+    }
+  );
+
+  it('keeps the active clock running across departures and settles it once on the last exit', async () => {
+    const { engine, clocks, balances } = timedGame(3);
+    jest.advanceTimersByTime(1200);
+    expect((await engine.playOnWithout(2)).success).toBe(true);
+    expect(clocks.hasActiveTimer(1)).toBe(true);
+    jest.advanceTimersByTime(3000);
+    expect(balances()).toEqual([595800, 600000, 600000]);
+    expect((await engine.playOnWithout(3)).gameResult).toMatchObject({
+      winner: 1,
+      reason: 'resignation',
+    });
+    expect(clocks.activeTimerCount).toBe(0);
+    expect(balances(false)).toEqual([595800, 600000, 600000]);
+  });
+
+  it('preserves both colour clocks across an enabled swap and restarts only the continuing seat', async () => {
+    const { engine, clocks, balances } = timedGame(2, true);
+    for (const type of ['place_ring', 'move_stack']) {
+      const move = engine.getValidMoves(1).find((candidate) => candidate.type === type);
+      if (!move) throw new Error('Missing ' + type);
+      jest.advanceTimersByTime(1000);
+      expect((await engine.makeMove(move)).success).toBe(true);
+    }
+    const swap = engine.getValidMoves(2).find((move) => move.type === 'swap_sides');
+    if (!swap) throw new Error('Missing swap after opening turn');
+    jest.advanceTimersByTime(4200);
+    expect(balances()).toEqual([608000, 595800]);
+    expect((await engine.makeMove(swap)).success).toBe(true);
+    expect(engine.getGameState().players.map((p) => p.id)).toEqual(['p2', 'p1']);
+    expect(balances(false)).toEqual([608000, 595800]);
+    expect(clocks.activeTimerCount).toBe(1);
+    expect(clocks.hasActiveTimer(2)).toBe(true);
+    jest.advanceTimersByTime(300);
+    expect(balances()).toEqual([608000, 595500]);
+    engine.stopClocks();
+  });
+
+  it('charges the last departing player only once when leaving on turn', async () => {
+    const { engine, balances, clocks } = timedGame(3);
+    expect((await engine.playOnWithout(3)).success).toBe(true);
+    jest.advanceTimersByTime(4200);
+    expect((await engine.playOnWithout(1)).gameResult).toMatchObject({
+      winner: 2,
+      reason: 'resignation',
+    });
+    expect(clocks.activeTimerCount).toBe(0);
+    expect(balances(false)).toEqual([595800, 600000, 600000]);
+  });
+
+  it('leaves a rejected exit alone and keeps a real timeout at zero', () => {
+    const { engine, balances, clocks } = timedGame();
+    jest.advanceTimersByTime(4200);
+    expect(engine.resignPlayer(99).success).toBe(false);
+    expect(clocks.hasActiveTimer(1)).toBe(true);
+    expect(balances()).toEqual([595800, 600000]);
+    expect(engine.forfeitGame('1').gameResult?.reason).toBe('timeout');
+    expect(balances(false)).toEqual([0, 600000]);
+  });
 
   it.each(['1', 'p1'])('identifies the actual loser on expiry for %s', (loser) => {
     const engine = new GameEngine('expired', 'square8', players, timeControl, false);
