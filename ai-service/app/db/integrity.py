@@ -221,6 +221,23 @@ def _check_integrity_with_interrupt(
 _SIDECARS = ("-wal", "-shm", "-journal")
 
 
+def _has_database_files(path: Path) -> bool:
+    # A dangling link or a lone journal also reserves the name.
+    return any(os.path.lexists(f"{path}{suffix}") for suffix in ("", *_SIDECARS))
+
+
+def _next_archive(db_path: Path) -> Path:
+    """Leave complete and interrupted attempts intact, even within the same second."""
+    prefix = db_path.parent / "corrupted" / f"{db_path.stem}_{datetime.now():%Y%m%d_%H%M%S}"
+    attempt = 0
+    while True:
+        suffix = f"_{attempt}" if attempt else ""
+        backup = Path(f"{prefix}{suffix}.db.corrupted")
+        if not _has_database_files(backup) and not _has_database_files(Path(f"{backup}.rebuilt")):
+            return backup
+        attempt += 1
+
+
 @contextlib.contextmanager
 def _writers_blocked(db_path: Path) -> Iterator[None]:
     """Keep other processes from writing to a database while it is replaced.
@@ -254,6 +271,8 @@ def _archive_with_sidecars(db_path: Path, backup_path: Path) -> None:
     process could open the old name, find a -wal that does not belong to its new
     database, and delete it. An error leaves the originals in place.
     """
+    if _has_database_files(backup_path):
+        raise FileExistsError(backup_path)
     linked: list[tuple[Path, Path]] = []
     try:
         for suffix in (*_SIDECARS, ""):
@@ -278,8 +297,13 @@ def _remove_with_sidecars(db_path: Path) -> None:
         Path(f"{db_path}{suffix}").unlink(missing_ok=True)
 
 
-def _import_dump(dump: bytes, rebuilt_path: Path) -> bool:
+def _import_dump(dump: bytes, rebuilt_path: Path, *, mode: int = 0o600) -> bool:
     """Build a new database from a dump. Leaves nothing behind if that fails."""
+    # Only clean up a database this attempt created. SQLite otherwise opens
+    # an existing file and a failed import would remove the previous recovery.
+    if _has_database_files(rebuilt_path):
+        raise FileExistsError(rebuilt_path)
+    rebuilt_path.touch(mode=mode, exist_ok=False)
     ok = False
     try:
         result = subprocess.run(
@@ -321,14 +345,12 @@ def recover_corrupted_database(
         True if recovery succeeded, False otherwise
     """
     corrupted_dir = db_path.parent / "corrupted"
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    backup_path = corrupted_dir / f"{db_path.stem}_{timestamp}.db.corrupted"
-    # No .db ending, so nothing picks it up as a game database
-    rebuilt_path = Path(f"{backup_path}.rebuilt")
 
     try:
         corrupted_dir.mkdir(parents=True, exist_ok=True)
         with _writers_blocked(db_path):
+            backup_path = _next_archive(db_path)
+            rebuilt_path = Path(f"{backup_path}.rebuilt")
             dump = subprocess.run(
                 ["sqlite3", str(db_path), ".dump"],
                 capture_output=True,
@@ -344,7 +366,8 @@ def recover_corrupted_database(
                 _archive_with_sidecars(db_path, backup_path)
                 return False
 
-            rebuilt = _import_dump(dump.stdout, rebuilt_path)
+            # Keep the source read/write bits, subject to this process's umask.
+            rebuilt = _import_dump(dump.stdout, rebuilt_path, mode=db_path.stat().st_mode & 0o666)
             _archive_with_sidecars(db_path, backup_path)
 
         if not rebuilt:
@@ -445,11 +468,10 @@ def check_and_repair_databases(
             else:
                 # Just move to corrupted directory without recovery attempt
                 corrupted_dir = db_path.parent / "corrupted"
-                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-                backup_path = corrupted_dir / f"{db_path.stem}_{timestamp}.db.corrupted"
                 try:
                     corrupted_dir.mkdir(parents=True, exist_ok=True)
                     with _writers_blocked(db_path):
+                        backup_path = _next_archive(db_path)
                         _archive_with_sidecars(db_path, backup_path)
                     results["failed"] += 1  # Counts as failed since no recovery attempted
                     print(f"{log_prefix} Moved corrupted DB to {backup_path}")

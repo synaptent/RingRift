@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sqlite3
 import subprocess
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -277,3 +279,62 @@ def test_no_game_is_lost_wherever_the_repair_stops(tmp_path: Path) -> None:
             assert stop_at > 6
             return
     pytest.fail("the repair never finished")
+
+
+def _fresh_game(path: Path, name: str) -> None:
+    with contextlib.closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("CREATE TABLE games(id TEXT PRIMARY KEY)")
+        conn.execute("INSERT INTO games VALUES (?)", (name,))
+
+
+@pytest.mark.parametrize("leftover", [".rebuilt", ".rebuilt-journal", "-wal", ""])
+def test_retry_uses_a_different_name_for_a_prior_repair(tmp_path, leftover):
+    source = tmp_path / "games.db"
+    _fresh_game(source, "incoming")
+    source.chmod(0o600)
+    folder = tmp_path / "corrupted"
+    folder.mkdir()
+    existing = folder / f"games_20261230_031500.db.corrupted{leftover}"
+    if leftover in {"", ".rebuilt"}:
+        _fresh_game(existing, "previous")
+    else:
+        existing.write_bytes(b"previous sidecar")
+    original = existing.read_bytes()
+    with patch.object(integrity, "datetime") as clock:
+        clock.now.return_value = datetime(2026, 12, 30, 3, 15)
+        ok = recover_corrupted_database(source)
+    assert existing.exists() and existing.read_bytes() == original
+    assert ok and _games(source) == {"incoming"}
+    assert source.stat().st_mode & 0o777 == 0o600
+    [backup] = [archive for archive in _archives(tmp_path) if archive != existing]
+    assert backup.name != "games_20261230_031500.db.corrupted"
+    assert _games(backup) == {"incoming"}
+
+
+def test_two_archive_only_attempts_in_the_same_second_keep_both_files(tmp_path):
+    source = tmp_path / "games.db"
+    with patch.object(integrity, "datetime") as clock, patch.object(
+        integrity, "check_database_integrity", return_value=(False, "malformed")
+    ):
+        clock.now.return_value = datetime(2026, 12, 30, 3, 15)
+        for name in ("earlier", "later"):
+            _fresh_game(source, name)
+            check_and_repair_databases(tmp_path, auto_repair=False, min_size_bytes=1)
+            assert not source.exists()
+    assert sorted(_games(p).pop() for p in _archives(tmp_path)) == ["earlier", "later"]
+
+
+def test_repair_leaves_a_late_arrival_at_the_rebuild_name_untouched(tmp_path):
+    source = tmp_path / "games.db"
+    _fresh_game(source, "incoming")
+    import_dump = integrity._import_dump
+
+    def arrive_before_import(dump, path, **kwargs):
+        _fresh_game(path, "meanwhile")
+        return import_dump(dump, path, **kwargs)
+
+    with patch.object(integrity, "_import_dump", arrive_before_import):
+        assert not recover_corrupted_database(source)
+    assert _games(source) == {"incoming"}
+    [other] = (tmp_path / "corrupted").glob("*.rebuilt")
+    assert _games(other) == {"meanwhile"}
