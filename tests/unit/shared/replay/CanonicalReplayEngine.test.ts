@@ -2,6 +2,41 @@ import { CanonicalReplayEngine } from '../../../../src/shared/replay';
 import type { Move } from '../../../../src/shared/types/game';
 
 describe('CanonicalReplayEngine', () => {
+  it.each(['square8', 'hex8'] as const)(
+    'owns the submitted %s move before awaiting the adapter',
+    async (boardType) => {
+      const engine = new CanonicalReplayEngine({
+        gameId: 'submitted',
+        boardType,
+        numPlayers: 2,
+        strictReplay: true,
+      });
+      const origin = boardType === 'hex8' ? { x: 0, y: 0, z: 0 } : { x: 0, y: 0 };
+      const move: Move = {
+        id: 'opening',
+        type: 'place_ring',
+        player: 1,
+        placementCount: 1,
+        to: { ...origin },
+        timestamp: new Date(1234),
+        thinkTime: 0,
+        moveNumber: 1,
+      };
+      const pending = engine.applyMove(move);
+      move.id = 'next';
+      move.timestamp.setTime(5678);
+      const result = await pending;
+      expect(result.success).toBe(true);
+      move.to.x = 2;
+      expect(engine.getState().moveHistory[0]).toMatchObject({
+        id: 'opening',
+        to: origin,
+        timestamp: new Date(1234),
+      });
+      expect([...engine.getState().board.stacks.values()].map((s) => s.position)).toEqual([origin]);
+    }
+  );
+
   it('applies a no_placement_action in ring_placement and advances turn', async () => {
     const engine = new CanonicalReplayEngine({
       gameId: 'test-game',

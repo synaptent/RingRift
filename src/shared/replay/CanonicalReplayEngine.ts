@@ -291,11 +291,14 @@ export class CanonicalReplayEngine {
    * The caller must provide explicit moves for every phase transition,
    * exactly as they appear in the recording.
    */
-  async applyMove(move: Move): Promise<ReplayStepResult> {
+  async applyMove(submitted: Move): Promise<ReplayStepResult> {
     this.debugHook?.(`before-applyMove-${this.appliedMoveCount + 1}`, this.currentState);
 
     try {
       if (this.isGameOver()) throw new Error('Cannot replay another action after game over');
+      // The adapter can retain coordinates in the board, and history keeps
+      // the action. Both must refer to the same snapshot of the caller's input.
+      const move = structuredClone(submitted);
       const result: AdapterMoveResult = await this.adapter.processMove(move);
 
       if (!result.success) {
