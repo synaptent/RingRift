@@ -32,6 +32,7 @@ import logging
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
@@ -39,6 +40,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from app.config.cluster_config import get_cluster_nodes
+from app.training.elo_match_layout import PLAYER_COLUMNS, get_participants, match_columns
 from app.utils.sqlite_utils import backup_sqlite
 from app.utils.torch_utils import safe_load_checkpoint
 
@@ -558,54 +560,50 @@ def get_phantom_entries(
     }
 
 
+def _delete_phantom_matches(conn: sqlite3.Connection, ids: set[str]) -> int:
+    """Match decoded participant IDs exactly, scanning the history only once."""
+    columns = match_columns(conn, needs_match_id=False)
+    fields = ["participant_ids"] if "participant_ids" in columns else []
+    for left, right in PLAYER_COLUMNS:
+        if left in columns and right in columns:
+            fields.extend((left, right))
+    if not fields:
+        raise ValueError("match_history has no complete participant list or seat pair")
+
+    def has_phantom(*values: object) -> bool:
+        row = dict(zip(fields, values, strict=True))
+        # Only older rows lack a list. Never fall back to potentially stale
+        # seat columns when a present list is damaged or disagrees with them.
+        if row.get("participant_ids") is not None:
+            row = {"participant_ids": row["participant_ids"]}
+        try:
+            players = get_participants(row)
+        except (ValueError, RecursionError):
+            return False
+        return all(isinstance(p, str) for p in players) and not ids.isdisjoint(players)
+
+    conn.create_function("has_phantom", len(fields), has_phantom)
+    return conn.execute(
+        f"DELETE FROM match_history WHERE has_phantom({', '.join(fields)})"
+    ).rowcount
+
+
 def delete_phantom_entries(db_path: Path, phantoms: list[dict]) -> dict:
     """Delete phantom entries from the database."""
-    conn = sqlite3.connect(db_path)
-
-    deleted = {
-        "participants": 0,
-        "elo_ratings": 0,
-        "match_history": 0,
-    }
-
-    participant_ids = [p["participant_id"] for p in phantoms]
-
+    participant_ids = tuple(dict.fromkeys(p["participant_id"] for p in phantoms))
     if not participant_ids:
-        conn.close()
-        return deleted
+        return {"participants": 0, "elo_ratings": 0, "match_history": 0}
 
-    placeholders = ",".join(["?" for _ in participant_ids])
-
-    # Delete from elo_ratings
-    cursor = conn.execute(
-        f"DELETE FROM elo_ratings WHERE participant_id IN ({placeholders})",
-        participant_ids
-    )
-    deleted["elo_ratings"] = cursor.rowcount
-
-    # Delete from match_history
-    # The participant_ids are stored as JSON array in participant_ids column
-    # We need to delete matches where any phantom participated
-    for pid in participant_ids:
-        # Match entries where this participant was involved
-        # participant_ids is a JSON array like '["model_a", "model_b"]'
-        cursor = conn.execute(
-            "DELETE FROM match_history WHERE participant_ids LIKE ?",
-            (f'%"{pid}"%',)
-        )
-        deleted["match_history"] += cursor.rowcount
-
-    # Delete from participants
-    cursor = conn.execute(
-        f"DELETE FROM participants WHERE participant_id IN ({placeholders})",
-        participant_ids
-    )
-    deleted["participants"] = cursor.rowcount
-
-    conn.commit()
-    conn.close()
-
-    return deleted
+    placeholders = ",".join("?" for _ in participant_ids)
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        ratings = conn.execute(
+            f"DELETE FROM elo_ratings WHERE participant_id IN ({placeholders})", participant_ids
+        ).rowcount
+        matches = _delete_phantom_matches(conn, set(participant_ids))
+        players = conn.execute(
+            f"DELETE FROM participants WHERE participant_id IN ({placeholders})", participant_ids
+        ).rowcount
+    return {"participants": players, "elo_ratings": ratings, "match_history": matches}
 
 
 def backup_database(db_path: Path) -> Path:
