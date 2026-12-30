@@ -17,7 +17,6 @@ Usage:
 """
 from __future__ import annotations
 
-
 import argparse
 import gc
 import os
@@ -33,10 +32,12 @@ import torch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.models import BoardType
+from app.training.export_core import validate_sample_counts
 from app.training.generate_data import (
     generate_dataset,
     generate_dataset_gpu_parallel,
 )
+from app.training.model_factory import get_board_size
 
 
 @dataclass
@@ -108,14 +109,22 @@ class GPUDataGenTester:
                     gpu_batch_size=min(num_games, 10),
                 )
 
-                # Load and validate data
-                data = np.load(output_file, allow_pickle=True)
+                with np.load(output_file, allow_pickle=True) as data:
+                    features = data["features"]
+                    globals_arr = data["globals"]
+                    values = data["values"]
+                    indices = data["policy_indices"]
+                    weights = data["policy_values"]
 
-                features = data["features"]
-                globals_arr = data["globals"]
-                values = data["values"]
-                data["policy_indices"]
-                data["policy_values"]
+                num_samples = validate_sample_counts(
+                    features,
+                    {
+                        "globals": globals_arr,
+                        "values": values,
+                        "policy_indices": indices,
+                        "policy_values": weights,
+                    },
+                )
 
                 issues = []
 
@@ -127,28 +136,24 @@ class GPUDataGenTester:
                 if len(values.shape) != 1:
                     issues.append(f"Values shape should be 1D, got {values.shape}")
 
-                # Check for NaN/Inf
-                if np.any(np.isnan(features)):
-                    issues.append("Features contain NaN")
-                if np.any(np.isinf(features)):
-                    issues.append("Features contain Inf")
-                if np.any(np.isnan(globals_arr)):
-                    issues.append("Globals contain NaN")
-                if np.any(np.isnan(values)):
-                    issues.append("Values contain NaN")
+                for name, array in (("features", features), ("globals", globals_arr), ("values", values)):
+                    if not np.isfinite(array).all():
+                        issues.append(f"{name} contain NaN or Inf")
+
+                for row, (moves, probs) in enumerate(zip(indices, weights, strict=True)):
+                    if len(moves) != len(probs):
+                        issues.append(f"Policy index/weight count mismatch at row {row}")
+                        break
+                    if not np.isfinite(np.asarray(probs, dtype=np.float32)).all():
+                        issues.append(f"Nonfinite policy weight at row {row}")
+                        break
 
                 # Check value range
                 if np.any(values < -1.1) or np.any(values > 1.1):
                     issues.append(f"Values out of range: min={values.min():.3f}, max={values.max():.3f}")
 
-                # Check sample count
-                num_samples = len(values)
                 if num_samples == 0:
                     issues.append("No samples generated")
-
-                # Check consistency
-                if len(features) != len(values):
-                    issues.append(f"Feature/value count mismatch: {len(features)} vs {len(values)}")
 
                 passed = len(issues) == 0
 
@@ -191,8 +196,11 @@ class GPUDataGenTester:
                     gpu_batch_size=min(num_games, 10),
                 )
 
-                data = np.load(output_file, allow_pickle=True)
-                values = data["values"]
+                with np.load(output_file) as data:
+                    values = data["values"]
+
+                if values.ndim != 1:
+                    raise ValueError("Expected a vector of outcomes")
 
                 # Count outcome distribution
                 wins = np.sum(values > 0.5)
@@ -211,7 +219,7 @@ class GPUDataGenTester:
                 # This is a soft check since augmentation complicates the pattern
                 passed = has_variety and total > 0
 
-            except (OSError, RuntimeError, ValueError) as e:
+            except (KeyError, OSError, RuntimeError, ValueError) as e:
                 passed = False
                 wins, losses, draws = 0, 0, 0
                 win_rate, loss_rate = 0, 0
@@ -234,7 +242,8 @@ class GPUDataGenTester:
         board_type: BoardType = BoardType.SQUARE8,
         num_games: int = 5,
     ) -> bool:
-        """Test that data augmentation produces expected multiplier."""
+        """Check consecutive symmetry groups produced for each retained position."""
+        factor = 12 if board_type in (BoardType.HEX8, BoardType.HEXAGONAL) else 8
         self._log(f"\n=== Test: Augmentation (games={num_games}) ===")
         start_time = time.time()
 
@@ -252,28 +261,19 @@ class GPUDataGenTester:
                     gpu_batch_size=num_games,
                 )
 
-                data = np.load(output_file, allow_pickle=True)
-                num_samples = len(data["values"])
+                with np.load(output_file) as data:
+                    values = data["values"]
+                num_samples = values.size
+                # Game lengths vary and unreplayable games can be omitted. Each
+                # retained position contributes one group with the same outcome.
+                passed = values.ndim == 1 and num_samples > 0 and num_samples % factor == 0
+                if passed:
+                    groups = values.reshape(-1, factor)
+                    passed = bool(np.isfinite(groups).all() and (groups == groups[:, :1]).all())
 
-                # Expected augmentation factor:
-                # Square boards: 8x (rotations + reflections)
-                # Hex boards: 12x (D6 symmetry)
-                expected_factor = 12 if board_type == BoardType.HEXAGONAL else 8
-
-                # Each game generates ~50 moves, each augmented 8x = ~400 samples per game
-                # But some moves may fail to extract, so use lower bound
-                min_expected = num_games * 10 * expected_factor  # At least 10 positions per game
-                max_expected = num_games * 60 * expected_factor  # At most 60 positions per game
-
-                in_range = min_expected <= num_samples <= max_expected
-
-                passed = in_range and num_samples > 0
-
-            except (OSError, RuntimeError, ValueError) as e:
+            except (KeyError, OSError, RuntimeError, ValueError) as e:
                 passed = False
                 num_samples = 0
-                min_expected = 0
-                max_expected = 0
                 self._log(f"    Error during augmentation test: {e}")
 
         duration = time.time() - start_time
@@ -281,9 +281,9 @@ class GPUDataGenTester:
         self._add_result(
             "Augmentation",
             passed,
-            f"Samples: {num_samples}, Expected range: [{min_expected}, {max_expected}]",
+            f"Samples: {num_samples}, Expected symmetry group size: {factor}",
             duration,
-            {"num_samples": num_samples, "min_expected": min_expected, "max_expected": max_expected},
+            {"num_samples": num_samples, "expected_factor": factor},
         )
         return passed
 
@@ -394,32 +394,28 @@ class GPUDataGenTester:
                     gpu_batch_size=num_games,
                 )
 
-                # Try to load with training data loader
-                from app.training.data_loader import RingRiftDataset
+                from app.training.datasets import RingRiftDataset
 
-                dataset = RingRiftDataset(output_file)
-
-                # Check we can get samples
+                # The loader deliberately synthesizes demo data for missing files.
+                if not os.path.isfile(output_file):
+                    raise FileNotFoundError("Generator did not write a training archive")
+                dataset = RingRiftDataset(output_file, board_type=board_type)
                 issues = []
-
                 if len(dataset) == 0:
                     issues.append("Dataset is empty")
+                elif not dataset.has_policy:
+                    issues.append("Missing training policy")
                 else:
-                    # Get a batch of samples
-                    sample = dataset[0]
-
-                    # Check sample structure
-                    if not isinstance(sample, tuple) or len(sample) != 4:
-                        issues.append(f"Sample should be tuple of 4, got {type(sample)}")
-                    else:
-                        features, _globals_vec, _policy, value = sample
-
-                        # Convert to tensors for shape check
-                        if hasattr(features, 'shape') and len(features.shape) != 3:
-                            issues.append(f"Features should be 3D (C,H,W), got {features.shape}")
-
-                        if hasattr(value, 'shape') and len(value.shape) != 0:
-                            issues.append(f"Value should be scalar, got shape {value.shape}")
+                    features, globals_vec, value, policy = dataset[0]
+                    size = get_board_size(board_type)
+                    if features.ndim != 3 or features.shape[1:] != (size, size):
+                        issues.append(f"Unexpected features shape: {features.shape}")
+                    if globals_vec.ndim != 1:
+                        issues.append(f"Globals should be a vector, got {globals_vec.shape}")
+                    if value.shape != (1,) or not torch.isfinite(value).all():
+                        issues.append("Expected a single finite value target")
+                    if policy.ndim != 1 or not torch.isfinite(policy).all() or policy.sum() <= 0:
+                        issues.append("Expected a nonempty finite policy vector")
 
                 passed = len(issues) == 0
                 num_samples = len(dataset)
@@ -536,19 +532,21 @@ class GPUDataGenTester:
                         gpu_batch_size=5,
                     )
 
-                    data = np.load(output_file, allow_pickle=True)
-                    features = data["features"]
+                    with np.load(output_file) as data:
+                        features = data["features"]
+                        num_samples = len(data["values"])
 
-                    # Check board size in features
-                    # Features shape: (N, C, H, W)
-                    actual_size = features.shape[-1]
-
+                    valid = (
+                        features.ndim == 4
+                        and features.shape[-2:] == (expected_size, expected_size)
+                        and len(features) == num_samples > 0
+                    )
                     results.append({
                         "board_type": board_type.value,
                         "expected_size": expected_size,
-                        "actual_size": actual_size,
-                        "num_samples": len(data["values"]),
-                        "success": True,
+                        "actual_size": features.shape[-1] if features.ndim else None,
+                        "num_samples": num_samples,
+                        "success": valid,
                     })
 
                 except Exception as e:
