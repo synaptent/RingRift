@@ -3,12 +3,22 @@ export interface WaysToWinProps {
   ringGoal?: number | undefined;
   /** Spaces a player must hold in this game. */
   territoryGoal?: number | undefined;
+  /** The land target of RR-CANON-R064: the goal is enough, whatever the others hold. */
+  territoryAlone?: boolean | undefined;
   /** Set when points win; in classic games rings out win. */
   pointsGoal?: number | undefined;
+  /** Rounds are counted by the real moves that players made (RR-CANON-R174). */
+  realMovesOnly?: boolean | undefined;
 }
 
 /** The three ways to win, with this game's numbers. */
-export function WaysToWin({ ringGoal, territoryGoal, pointsGoal }: WaysToWinProps) {
+export function WaysToWin({
+  ringGoal,
+  territoryGoal,
+  territoryAlone,
+  pointsGoal,
+  realMovesOnly,
+}: WaysToWinProps) {
   const ways = [
     pointsGoal
       ? {
@@ -21,11 +31,13 @@ export function WaysToWin({ ringGoal, territoryGoal, pointsGoal }: WaysToWinProp
         },
     {
       name: 'Territory',
-      text: `Hold ${territoryGoal ? `${territoryGoal} spaces` : 'more than your share of the board'}, and more than everyone else together.`,
+      text: `Hold ${territoryGoal ? `${territoryGoal} spaces` : 'more than your share of the board'}${territoryAlone ? '' : ', and more than everyone else together'}.`,
     },
     {
       name: 'Last one moving',
-      text: 'Be the only player able to place, move or jump for 3 rounds in a row.',
+      text: realMovesOnly
+        ? 'Be the only player who makes real moves for 3 rounds in a row. Placing one ring and losing it on a marker is not one.'
+        : 'Be the only player able to place, move or jump for 3 rounds in a row.',
     },
   ];
   return (

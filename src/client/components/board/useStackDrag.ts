@@ -13,6 +13,8 @@ export interface StackDrag {
 }
 
 interface Options {
+  liveSession: object | undefined;
+  reviewing: boolean;
   drag: StackDrag | undefined;
   selected: Position | undefined;
   onCellClick: ((position: Position) => void) | undefined;
@@ -20,7 +22,7 @@ interface Options {
 }
 
 /** How far the pointer travels before a press becomes a drag, in pixels. */
-const DRAG_START_PX = 6;
+export const DRAG_START_PX = 6;
 /** The browser may report a click just after a drag ends. */
 const CLICK_AFTER_DRAG_MS = 60;
 
@@ -44,15 +46,30 @@ function spaceAt(board: HTMLElement, x: number, y: number): Position | null {
  */
 export function useStackDrag(options: Options) {
   const latest = useRef(options);
+  // A cell can stay mounted through Undo or the return from a recording.
+  // Even empty cells can receive the click of a press begun on the old board.
+  const press = useRef<{ id: number; cancelled: boolean } | null>(null);
   const gesture = useRef<{ cancel: () => void; stop: () => void } | null>(null);
+  // Only the live stack the player carried can skip its trip on arrival.
+  const [dropped, setDropped] = useState<{
+    from: Position;
+    to: Position;
+    player: number;
+    liveSession: object | undefined;
+  } | null>(null);
   useLayoutEffect(() => {
-    if (options.drag?.player !== latest.current.drag?.player) gesture.current?.cancel();
+    const previous = latest.current;
+    const changedBoard =
+      options.liveSession !== previous.liveSession || options.reviewing !== previous.reviewing;
+    if (changedBoard) {
+      if (press.current) press.current.cancelled = true;
+      setDropped(null);
+    }
+    if (changedBoard || options.drag?.player !== previous.drag?.player) gesture.current?.cancel();
     latest.current = options;
   });
 
   const [dragged, setDragged] = useState<Position | null>(null);
-  /** The last completed drop, so that the board need not replay it. */
-  const [dropped, setDropped] = useState<{ from: Position; to: Position } | null>(null);
   const boardRef = useRef<HTMLDivElement>(null);
   const ghostRef = useRef<HTMLDivElement>(null);
   const point = useRef({ x: 0, y: 0 });
@@ -77,7 +94,7 @@ export function useStackDrag(options: Options) {
     if (e.pointerType === 'touch' && !(selected && positionsEqual(selected, from))) return;
 
     gesture.current?.stop();
-    const { pointerId, clientX, clientY } = e;
+    const { pointerId, pointerType, clientX, clientY } = e;
     let moving = false;
     let cancelled = false;
 
@@ -121,37 +138,63 @@ export function useStackDrag(options: Options) {
         positionsEqual(now.selected, from) &&
         now.drag.targets.some((target) => positionsEqual(target, to));
       if (!lands) return now.drag.onMiss(to);
-      setDropped({ from, to });
+      setDropped({ from, to, player: now.drag.player, liveSession: now.liveSession });
       now.onCellClick?.(to);
     };
     const onCancel = (ev: PointerEvent) => {
       if (ev.pointerId === pointerId) stop();
+    };
+    const onNewPress = (ev: PointerEvent) => {
+      if (ev.pointerId === pointerId) stop();
+      // Two fingers can pinch or scroll, never commit a move on release.
+      else if (pointerType === 'touch' && ev.pointerType === 'touch') cancel();
     };
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') cancel();
     };
     // A reused pointer after a missed release belongs to a fresh press.
     const stop = () => {
-      window.removeEventListener('pointerdown', onCancel, true);
+      window.removeEventListener('pointerdown', onNewPress, true);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
       window.removeEventListener('keydown', onKey);
+      window.removeEventListener('blur', cancel);
       gesture.current = null;
       setDragged(null);
     };
-    window.addEventListener('pointerdown', onCancel, true);
+    window.addEventListener('pointerdown', onNewPress, true);
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
     window.addEventListener('keydown', onKey);
+    window.addEventListener('blur', cancel);
     gesture.current = { cancel, stop };
   };
 
-  /** Letting go over the space the stack came from is not a press on it. */
-  const swallowClick = (e: React.MouseEvent) => {
+  // A release can generate both click and dblclick. Stopping the first event
+  // alone would still let the second one confirm a ring placement.
+  const swallowRelease = (e: React.MouseEvent) => {
     if (Date.now() - endedAt.current < CLICK_AFTER_DRAG_MS) e.stopPropagation();
   };
+  const gridEvents = {
+    // A new press can start immediately, even on an empty landing.
+    onPointerDownCapture(e: React.PointerEvent) {
+      if (!e.isPrimary || e.button !== 0) return;
+      endedAt.current = -Infinity;
+      press.current = { id: e.pointerId, cancelled: false };
+    },
+    onPointerUpCapture(e: React.PointerEvent) {
+      if (!press.current || press.current.id !== e.pointerId) return;
+      if (press.current.cancelled) endedAt.current = Date.now();
+      press.current = null;
+    },
+    onPointerCancelCapture(e: React.PointerEvent) {
+      if (press.current?.id === e.pointerId) press.current = null;
+    },
+    onClickCapture: swallowRelease,
+    onDoubleClickCapture: swallowRelease,
+  };
 
-  return { dragged, dropped, setDropped, start, swallowClick, boardRef, ghostRef };
+  return { dragged, dropped, setDropped, start, gridEvents, boardRef, ghostRef };
 }

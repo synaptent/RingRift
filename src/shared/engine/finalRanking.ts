@@ -8,6 +8,7 @@ import {
 } from './aggregates/VictoryAggregate';
 import { countRingsInPlayForPlayer, summarizeBoard } from './core';
 import { departedSeats } from './departures';
+import { endedWithoutRealMove } from './realMoves';
 import {
   NEVER_ELIMINATED,
   compareScores,
@@ -116,7 +117,7 @@ export function finalRanking(
     if (m.type === 'resign' || m.type === 'timeout') leftAt.set(m.player, i);
   });
   if (leaver !== undefined) leftAt.set(leaver, state.moveHistory?.length ?? 0);
-  const handCounts = handRingsCountAsEliminated(state);
+  const handCounts = handRingsCountAsEliminated(state) || endedWithoutRealMove(state);
   const scores = state.players.map((p): RankingScore => {
     const left = leftAt.get(p.playerNumber);
     return {

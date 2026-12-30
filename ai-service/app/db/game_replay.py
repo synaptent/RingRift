@@ -387,6 +387,7 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         journal_mode: str = "WAL",
         *,
         read_only_snapshot: bool = False,
+        read_only: bool = False,
     ):
         """Initialize database connection.
 
@@ -395,6 +396,8 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
             read_only_snapshot: Inspect a closed, immutable copy without migration,
                 WAL checkpoints or synthesizing a missing initial state. Never use
                 on a live database.
+            read_only: Inspect one consistent view, including committed WAL records.
+                Use a short with block on one thread. No setup, upgrades or invented states.
             snapshot_interval: Create snapshots every N moves
             enforce_canonical_history: Enforce canonical move history
             journal_mode: SQLite journal mode ("WAL" or "DELETE").
@@ -402,64 +405,58 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         """
         self._db_path = Path(db_path)
         self._snapshot_interval = snapshot_interval
-        # When True, every recorded move must satisfy the canonical
-        # phase↔MoveType contract encoded in app.rules.history_contract.
-        # This is the default for new DBs so that self‑play/training
-        # pipelines cannot silently write non‑canonical histories.
+        # New games must satisfy app.rules.history_contract by default.
         self._enforce_canonical_history = enforce_canonical_history
-        # Journal mode: WAL for local storage (better concurrency),
-        # DELETE for NFS (avoids file locking issues)
         self._journal_mode = journal_mode.upper()
 
-        self._read_only_snapshot = read_only_snapshot
+        self._reader: sqlite3.Connection | None = None
+        self._read_only_snapshot = read_only_snapshot or read_only
         if read_only_snapshot:
             self._db_path = closed_snapshot_path(self._db_path)
-        else:
+        elif not read_only:
             self._db_path.parent.mkdir(parents=True, exist_ok=True)
-
-        # Track whether database has been closed
         self._closed = False
 
         # Games that get_moves_batch and the iterators left out, with the reason
         self.unreadable_games: dict[str, str] = {}
 
-        # Cache for games table column names (avoids PRAGMA calls on every query)
         self._schema_columns: set[str] | None = None
-        # Cache for game_moves table column names
         self._game_moves_columns: set[str] | None = None
 
-        # Initialize schema
         if read_only_snapshot:
             with self._get_conn() as conn:
                 self._cache_table_columns(conn)
+        elif read_only:
+            from app.utils.sqlite_utils import open_readonly_sqlite
+
+            self._reader = open_readonly_sqlite(self._db_path)
+            try:
+                self._reader.row_factory = sqlite3.Row
+                self._reader.execute("BEGIN")
+                self._find_schema_version(self._reader)
+                self._cache_table_columns(self._reader)
+            except BaseException:
+                self.close()
+                raise
         else:
             self._init_schema()
 
     def __enter__(self) -> GameReplayDB:
-        """Context manager entry - returns self for use in with statements."""
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> bool:
-        """Context manager exit - cleanup on exit.
-
-        Performs WAL checkpoint before closing to prevent unbounded WAL growth.
-        Returns False to propagate any exceptions.
-        """
         del exc_type, exc_val, exc_tb
         self.close()
         return False
 
     def close(self) -> None:
-        """Close the database with proper cleanup.
-
-        Performs WAL checkpoint to flush pending writes and prevent WAL lock issues.
-        Safe to call multiple times.
-        """
+        """Release the read transaction or checkpoint a writer once."""
         if self._closed:
             return
 
-        # Checkpoint WAL before closing to prevent unbounded growth
-        if not self._read_only_snapshot and self._journal_mode == "WAL":
+        if self._reader is not None:
+            self._reader.close()
+        elif not self._read_only_snapshot and self._journal_mode == "WAL":
             try:
                 pages_before, pages_remaining = self.checkpoint_wal()
                 if pages_before > 0:
@@ -473,10 +470,7 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         self._closed = True
 
     def __del__(self) -> None:
-        """Destructor - ensure WAL is checkpointed on garbage collection.
-
-        This is a safety net; prefer explicit close() or context manager usage.
-        """
+        """Fallback only. Use a with block or close the database explicitly."""
         try:
             if not sys.is_finalizing() and not getattr(self, "_closed", True):
                 self.close()
@@ -540,6 +534,9 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         Raises:
             DiskSpaceError: If the disk is full, instead of sqlite3.OperationalError.
         """
+        if self._reader is not None:
+            yield self._reader
+            return
         if self._read_only_snapshot:
             with self._snapshot_conn() as conn:
                 yield conn
@@ -608,12 +605,6 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
                 elif version < SCHEMA_VERSION:
                     logger.info(f"Schema version {version} < {SCHEMA_VERSION}, running migrations")
                     self._run_migrations(conn, version, SCHEMA_VERSION)
-            if version > SCHEMA_VERSION:
-                raise ValueError(
-                    f"Database schema version {version} is newer than "
-                    f"supported version {SCHEMA_VERSION}. Please upgrade the application."
-                )
-
             self._cache_table_columns(conn)
 
     def _find_schema_version(self, conn: sqlite3.Connection) -> int:
@@ -621,7 +612,13 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         has_tables = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('games', 'schema_metadata')"
         ).fetchone()
-        return self._get_schema_version(conn) if has_tables else 0
+        version = self._get_schema_version(conn) if has_tables else 0
+        if version > SCHEMA_VERSION:
+            raise ValueError(
+                f"Database schema version {version} is newer than "
+                f"supported version {SCHEMA_VERSION}. Please upgrade the application."
+            )
+        return version
 
     @staticmethod
     def _create_tables(conn: sqlite3.Connection) -> None:
@@ -1577,51 +1574,12 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
     def get_initial_state(
         self, game_id: str, *, allow_default: bool = True
     ) -> GameState | None:
-        """Get the initial game state.
+        """Read the stored opening. Only missing rows may use legacy defaults.
 
-        Falls back to generating a default initial state from game metadata
-        if the game_initial_state table doesn't exist (e.g., for consolidated DBs).
+        An unreadable opening raises UnreadableInitialStateError. A read-only
+        snapshot or allow_default=False never synthesizes an opening.
         """
-        with self._get_conn() as conn:
-            # Check if game_initial_state table exists
-            has_table = conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='game_initial_state'"
-            ).fetchone() is not None
-
-            if has_table:
-                row = conn.execute(
-                    "SELECT initial_state_json, compressed FROM game_initial_state WHERE game_id = ?",
-                    (game_id,),
-                ).fetchone()
-
-                if row is not None:
-                    json_str = row["initial_state_json"]
-                    if row["compressed"]:
-                        json_str = _decompress_json(json_str)
-                    return _deserialize_state(json_str)
-
-            if self._read_only_snapshot or not allow_default:
-                return None
-
-            # Fallback: generate initial state from game metadata
-            game_meta = conn.execute(
-                "SELECT board_type, num_players FROM games WHERE game_id = ?",
-                (game_id,),
-            ).fetchone()
-
-            if game_meta is None:
-                return None
-
-            # The legacy fallback needs only the board factory, not the training stack.
-            from app.training.initial_state import create_initial_state
-
-            board_type_str = game_meta["board_type"]
-            num_players = game_meta["num_players"]
-
-            # Convert string to BoardType enum
-            board_type = BoardType(board_type_str) if board_type_str else BoardType.SQUARE8
-
-            return create_initial_state(board_type=board_type, num_players=num_players)
+        return self._read_initial_states([game_id], allow_default=allow_default, strict=True)[game_id]
 
     @property
     def _has_move_json_column(self) -> bool:

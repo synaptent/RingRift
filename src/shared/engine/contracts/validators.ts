@@ -171,6 +171,7 @@ export const ZodMoveSchema = z.object({
   placementCount: z.number().int().min(1).optional(),
 
   // Movement specific
+  leaves: z.enum(['top', 'bottom']).optional(),
   stackMoved: ZodRingStackSchema.optional(),
   minimumDistance: z.number().int().min(0).optional(),
   actualDistance: z.number().int().min(0).optional(),
@@ -267,7 +268,7 @@ export function parsePlayerState(data: unknown): ZodPlayerState {
 // Board State Schema & Validators
 // ═══════════════════════════════════════════════════════════════════════════
 
-export const ZodBoardTypeSchema = z.enum(['square8', 'square19', 'hexagonal', 'hex8']);
+export const ZodBoardTypeSchema = z.enum(['square8', 'square10', 'square19', 'hexagonal', 'hex8']);
 
 export const ZodSerializedBoardStateSchema = z.object({
   type: ZodBoardTypeSchema,
@@ -351,6 +352,11 @@ export const ZodSerializedGameStateSchema = z
         scoring: z.enum(['multiplier']).optional(),
         pointsTarget: z.number().int().min(1).max(1000).optional(),
         territoryClaim: z.enum(['keep-a-stack']).optional(),
+        landTarget: z.enum(['alone']).optional(),
+        claimStacks: z.enum(['one-player']).optional(),
+        territoryRules: z.enum(['land-target']).optional(),
+        realMoves: z.enum(['played']).optional(),
+        leaveRing: z.enum(['either']).optional(),
         boardEdges: z.enum(['joined']).optional(),
         territoryJoins: z.enum(['corners']).optional(),
         departureProtocol: z.enum(['r185-v1', 'play-on-v1']).optional(),
@@ -369,6 +375,14 @@ export const ZodSerializedGameStateSchema = z
       .object({
         points: z.array(z.number().int().nonnegative()),
         ringsAtTurnStart: z.number().int().nonnegative(),
+      })
+      .optional(),
+    realMoves: z
+      .object({
+        idle: z.array(z.number().int().min(1).max(4)),
+        solo: z.number().int().min(0).max(4),
+        soloTurns: z.number().int().nonnegative(),
+        turn: z.enum(['real', 'recovery', 'forced', 'lost', 'lost-by-choice']).optional(),
       })
       .optional(),
     victoryThreshold: z.number().int().min(1).optional(),

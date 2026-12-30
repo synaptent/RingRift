@@ -89,6 +89,28 @@ export function HeightBadge({ x, y, n }: { x: number; y: number; n: number }) {
   );
 }
 
+/** In the corner of a chosen stack: the marker or the ring that it will leave on its space. */
+export function LeftBehind({
+  stays,
+  player,
+  mode,
+}: {
+  stays: { rings: readonly number[] } | undefined;
+  player: number;
+  mode?: ColorVisionMode | undefined;
+}) {
+  return (
+    <g transform="translate(-29 29) scale(0.6)">
+      <circle r={33} fill="var(--color-ground)" stroke="var(--color-ink)" strokeWidth={4} />
+      {stays ? (
+        <StackArt rings={stays.rings} mode={mode} showHeight={false} />
+      ) : (
+        <MarkerArt player={player} mode={mode} />
+      )}
+    </g>
+  );
+}
+
 /** What a stack leaves behind: small and low, never mistaken for a ring. */
 export function MarkerArt({
   x = 0,

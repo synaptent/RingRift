@@ -55,7 +55,7 @@ import type {
   PlayerChoiceResponseFor,
 } from '../../shared/types/game';
 import { chooseLineDecisionMove } from '../../shared/engine/lineDecisionChoices';
-import { hasBoardCoordinates, isValidPosition } from '../../shared/engine/validators/utils';
+import { hasInvalidSquareRecoveryCoordinates } from '../../shared/engine/aggregates/RecoveryAggregate';
 import { getValidMoves as getSharedValidMoves } from '../../shared/engine/orchestration/turnOrchestrator';
 import { BoardManager } from './BoardManager';
 import { RuleEngine } from './RuleEngine';
@@ -119,8 +119,7 @@ function generateUUID(...parts: Array<string | number | undefined>): string {
 }
 
 type DepartureResult =
-  | { success: false; gameResult?: never }
-  | { success: true; gameResult: GameResult };
+  { success: false; gameResult?: never } | { success: true; gameResult: GameResult };
 
 /** No gameResult: the game goes on without the player who left. */
 export type PlayOnResult = { success: boolean; gameResult?: GameResult };
@@ -302,7 +301,8 @@ export class GameEngine {
       territoryVictoryThreshold: Math.floor(boardConfig.totalSpaces / 2) + 1,
       territoryVictoryMinimum: computeTerritoryVictoryMinimum(
         boardConfig.totalSpaces,
-        players.length
+        players.length,
+        rulesOptions
       ),
       lpsRoundsRequired: effectiveLpsRoundsRequired,
     };
@@ -385,6 +385,9 @@ export class GameEngine {
     // that traces record the seat/colour transition.
     this.appendHistoryEntry(beforeStateForHistory, fullMove);
     if (!this.recovering) {
+      // R180 keeps the clock with the colour. Charge time spent deciding
+      // before restarting it for the new occupant of the same seat.
+      this.settlePlayerClock(this.gameState.currentPlayer);
       this.clockManager.stopAllTimers();
       this.startPlayerTimer(this.gameState.currentPlayer);
     }
@@ -1024,22 +1027,19 @@ export class GameEngine {
         );
       }
 
+      // A recorded departure can end somebody else's turn. The leaver's own
+      // clock was already settled by recordDeparture, without an increment.
+      const clockOwner = departure ? beforeStateForHistory.currentPlayer : fullMove.player;
+
       // Check for game end - victoryResult is set if game is over
       if (result.victoryResult) {
         // The winning turn may have begun with a capture chain. Saving it as
         // still open would disagree with the replay when the game is reopened.
         this.chainCaptureState = undefined;
 
-        // Game is over - update the player who made the final move's time (for accurate final state)
-        // but don't touch clocks while recovering and always stop all timers on live victory.
         if (!this.recovering) {
-          const elapsed = this.clockManager.stopTimerAndGetElapsed(fullMove.player);
+          this.settlePlayerClock(clockOwner, !departure);
           this.stopClocks();
-          const player = this.gameState.players.find((p) => p.playerNumber === fullMove.player);
-          if (player && elapsed > 0) {
-            const incrementMs = (this.gameState.timeControl?.increment ?? 0) * 1000;
-            player.timeRemaining = Math.max(0, player.timeRemaining - elapsed + incrementMs);
-          }
         }
 
         return {
@@ -1135,14 +1135,7 @@ export class GameEngine {
         const lpsWinner = this.lastPlayerStandingWinnerAtTurnStart();
         // An older recording may go on past a win: see isLastPlayerWithRings.
         if (lpsWinner !== undefined && this.recordedMovesLeft === 0) {
-          const elapsed = this.recovering
-            ? 0
-            : this.clockManager.stopTimerAndGetElapsed(fullMove.player);
-          const mover = this.gameState.players.find((p) => p.playerNumber === fullMove.player);
-          if (mover && elapsed > 0) {
-            const incrementMs = (this.gameState.timeControl?.increment ?? 0) * 1000;
-            mover.timeRemaining = Math.max(0, mover.timeRemaining - elapsed + incrementMs);
-          }
+          if (!this.recovering) this.settlePlayerClock(clockOwner, !departure);
           const { gameResult } = this.endGame(lpsWinner, 'last_player_standing');
           this._lpsState = createLpsTrackingState();
           return {
@@ -1361,16 +1354,9 @@ export class GameEngine {
             !(isDeparture(move.type) && playsOnAfterDeparture(this.gameState)))
         )
           throw new Error('Invalid replay sequence at move ' + (index + 1));
-        // A third square coordinate would collapse a different map key while
-        // still spending the saved recovery payment. Older rows may store null.
-        const { board } = this.gameState;
         if (
           move.type === 'recovery_slide' &&
-          (board.type === 'square8' || board.type === 'square19') &&
-          ![move.from, move.to].every(
-            (pos) =>
-              hasBoardCoordinates(pos, board.type) && isValidPosition(pos, board.type, board.size)
-          )
+          hasInvalidSquareRecoveryCoordinates(this.gameState.board, move)
         ) {
           throw new Error('Invalid recovery coordinates at move ' + (index + 1));
         }
@@ -2064,27 +2050,19 @@ export class GameEngine {
     });
   }
 
-  /**
-   * Stop the current player's timer, update their remaining time (with increment),
-   * and start the next player's timer.
-   */
+  /** Settle elapsed time once. Only a completed turn earns an increment. */
+  private settlePlayerClock(seat: number, completedTurn = false): void {
+    const elapsed = this.clockManager.stopTimerAndGetElapsed(seat);
+    if (elapsed <= 0) return;
+    const player = this.gameState.players.find((p) => p.playerNumber === seat);
+    if (!player) return;
+    const incrementMs = completedTurn ? (this.gameState.timeControl?.increment ?? 0) * 1000 : 0;
+    player.timeRemaining = Math.max(0, player.timeRemaining - elapsed + incrementMs);
+  }
+
   private transitionPlayerTimer(fromPlayer: number, toPlayer: number): void {
-    // Stop the current player's timer and get elapsed time
-    const elapsed = this.clockManager.stopTimerAndGetElapsed(fromPlayer);
-
-    // Update the player's remaining time
-    const player = this.gameState.players.find((p) => p.playerNumber === fromPlayer);
-    if (player && elapsed > 0) {
-      // Deduct elapsed time. The increment (seconds -> ms) is added once per
-      // turn, when play passes to another player: a placement followed by a
-      // movement or decision steps by the same player are one turn, and used
-      // to add the increment at every step.
-      const turnEnded = fromPlayer !== toPlayer;
-      const incrementMs = turnEnded ? (this.gameState.timeControl?.increment ?? 0) * 1000 : 0;
-      player.timeRemaining = Math.max(0, player.timeRemaining - elapsed + incrementMs);
-    }
-
-    // Start the next player's timer
+    // Placement, movement and decision steps by one player form a single turn.
+    this.settlePlayerClock(fromPlayer, fromPlayer !== toPlayer);
     this.startPlayerTimer(toPlayer);
   }
 
@@ -2096,6 +2074,11 @@ export class GameEngine {
     success: true;
     gameResult: GameResult;
   } {
+    // The live view has already shown the time spent. Freeze that same
+    // balance for the final broadcast and save, even if the opponent left.
+    if (!this.recovering && (reason === 'resignation' || reason === 'abandonment')) {
+      this.settlePlayerClock(this.gameState.currentPlayer);
+    }
     this.gameState.gameStatus = 'completed';
     this.gameState.winner = winner;
 
@@ -2158,15 +2141,7 @@ export class GameEngine {
     if (this.gameState.gameStatus === 'active') {
       this.gameState.gameStatus = 'paused';
 
-      // Stop current player's timer and update their remaining time
-      const currentPlayer = this.gameState.currentPlayer;
-      const elapsed = this.clockManager.stopTimerAndGetElapsed(currentPlayer);
-      const player = this.gameState.players.find((p) => p.playerNumber === currentPlayer);
-      if (player && elapsed > 0) {
-        // Deduct elapsed time (no increment on pause - that's only for completing a move)
-        player.timeRemaining = Math.max(0, player.timeRemaining - elapsed);
-      }
-
+      this.settlePlayerClock(this.gameState.currentPlayer);
       return true;
     }
     return false;

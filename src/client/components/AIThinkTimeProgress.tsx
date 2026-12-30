@@ -14,6 +14,7 @@ const LEVEL_6_SECONDS: Readonly<Record<BoardType, number>> = {
   hex8: 8,
   square8: 6,
   hexagonal: 10,
+  square10: 6, // Not measured: the service does not play this board
   square19: 8,
 };
 

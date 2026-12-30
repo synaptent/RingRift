@@ -40,7 +40,7 @@ class BoardGeometry:
     ) -> tuple[Position, ...]:
         neighbors: list[Position] = []
 
-        if board_type in (BoardType.SQUARE8, BoardType.SQUARE19):
+        if board_type in (BoardType.SQUARE8, BoardType.SQUARE10, BoardType.SQUARE19):
             # Use board_size parameter from BOARD_CONFIGS
             for dx in (-1, 0, 1):
                 for dy in (-1, 0, 1):
@@ -79,7 +79,7 @@ class BoardGeometry:
         board_type: BoardType
     ) -> list[tuple[int, int, int]]:
         """Get all valid line-of-sight directions for the board type"""
-        if board_type in (BoardType.SQUARE8, BoardType.SQUARE19):
+        if board_type in (BoardType.SQUARE8, BoardType.SQUARE10, BoardType.SQUARE19):
             directions = []
             for dx in [-1, 0, 1]:
                 for dy in [-1, 0, 1]:
@@ -108,6 +108,10 @@ class BoardGeometry:
             for x in [3, 4]:
                 for y in [3, 4]:
                     center.add(f"{x},{y}")
+
+        elif board_type == BoardType.SQUARE10:
+            # Center 2x2 of 10x10 board
+            center.update(f"{x},{y}" for x in (4, 5) for y in (4, 5))
 
         elif board_type == BoardType.SQUARE19:
             # Center 3x3 of 19x19 board
@@ -144,7 +148,7 @@ class BoardGeometry:
 
         Uses board_size from BOARD_CONFIGS for consistency with canonical spec.
         """
-        if board_type in (BoardType.SQUARE8, BoardType.SQUARE19):
+        if board_type in (BoardType.SQUARE8, BoardType.SQUARE10, BoardType.SQUARE19):
             # Use board_size parameter from BOARD_CONFIGS
             return 0 <= pos.x < board_size and 0 <= pos.y < board_size
         elif board_type in (BoardType.HEX8, BoardType.HEXAGONAL):

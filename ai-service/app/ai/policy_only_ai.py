@@ -25,10 +25,11 @@ import logging
 
 import numpy as np
 
-from ..models import AIConfig, BoardType, GameState, Move
+from ..models import AIConfig, BoardState, BoardType, GameState, Move
 from .base import BaseAI
 from .inference_evidence import record_fallback
 from .neural_net import INVALID_MOVE_INDEX, NeuralNetAI
+from .nnue_move_indices import pos_to_flat_index
 
 logger = logging.getLogger(__name__)
 
@@ -254,21 +255,18 @@ class PolicyOnlyAI(BaseAI):
             record_fallback()
             return np.ones(len(valid_moves))
 
-    def _encode_move_for_nnue(self, move: Move, board: "Board") -> int | None:  # type: ignore
-        """Encode a move to NNUE policy index."""
-        try:
-            # Use the same encoding as the NNUE policy head
-            from .nnue_policy import encode_move_for_policy
-
-            return encode_move_for_policy(move, board)
-        except (ImportError, RuntimeError, ValueError, TypeError, AttributeError):
-            # Fallback: linear move index based on position
-            if hasattr(move, 'to') and move.to is not None:
-                to_pos = move.to
-                if hasattr(to_pos, 'x') and hasattr(to_pos, 'y'):
-                    grid_size = getattr(board, 'size', 8)
-                    return to_pos.x * grid_size + to_pos.y
+    def _encode_move_for_nnue(self, move: Move, board: BoardState) -> int | None:
+        """Return the destination cell for callers of the single-index helper."""
+        target = getattr(move, "to", None)
+        if target is None or not hasattr(target, "x") or not hasattr(target, "y"):
             return None
+        board_type = getattr(board, "type", None) or self.board_type
+        size = getattr(board, "size", None)
+        if size is None:
+            from ..rules.core import BOARD_CONFIGS
+
+            size = BOARD_CONFIGS[board_type].size
+        return pos_to_flat_index(target, size, board_type)
 
     def select_move(self, game_state: GameState) -> Move | None:
         """Select a move based on neural network policy output.

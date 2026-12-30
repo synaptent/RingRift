@@ -12,7 +12,7 @@ from app.models import GamePhase, GameState, GameStatus, Move, MoveType, TurnPoi
 from app.rules.core import count_rings_in_play_for_player, territory_winner
 
 if TYPE_CHECKING:
-    from app.models import Player
+    from app.models import BoardState, Player
     from app.rules.mutable_state import MutableGameState, MutablePlayerState
 
 #: Points that win when ``rulesOptions.pointsTarget`` is not given.
@@ -30,6 +30,20 @@ def uses_multiplier_scoring(state: GameState | MutableGameState) -> bool:
 def keeps_stack(state: GameState | MutableGameState) -> bool:
     """A claim paid with a stack must leave the player another one."""
     return _rules(state).get("territoryClaim") == "keep-a-stack"
+
+
+def one_owner_claims(state: GameState | MutableGameState) -> bool:
+    """A region with stacks of two or more players cannot be claimed (RR-CANON-R147).
+
+    ``territoryRules`` is the older name for this rule and the land target together.
+    """
+    rules = _rules(state)
+    return rules.get("claimStacks") == "one-player" or rules.get("territoryRules") == "land-target"
+
+
+def has_several_owners(board: BoardState, region_keys: set[str]) -> bool:
+    """Whether two or more players control stacks on these spaces. Buried rings do not count."""
+    return len({s.controlling_player for s in board.stacks.values() if s.position.to_key() in region_keys}) > 1
 
 
 def points_target(state: GameState | MutableGameState) -> int:

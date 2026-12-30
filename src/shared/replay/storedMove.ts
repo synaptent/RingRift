@@ -31,6 +31,7 @@ const moveData = z.object({
   from: storedPosition.optional(),
   to: storedPosition.optional(),
   captureTarget: storedPosition.optional(),
+  leaves: z.enum(['top', 'bottom']).optional(),
   // Python historically emits a zero placement count on forced eliminations.
   placementCount: z.number().int().min(0).max(3).optional(),
   placedOnStack: z.boolean().optional(),

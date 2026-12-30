@@ -1,6 +1,8 @@
 import { scoreEnding } from './scoreEnding';
 import type { GameResult, GameState } from '../../shared/types/game';
 import { pointsTarget, usesMultiplierScoring } from '../../shared/engine/multiplierScoring';
+import { usesLandTarget } from '../../shared/engine/core';
+import { countsRealMoves, endedWithoutRealMove } from '../../shared/engine/realMoves';
 import { departedSeats, playsOnAfterDeparture } from '../../shared/engine/departures';
 
 export interface GameResultTextInput {
@@ -9,10 +11,7 @@ export interface GameResultTextInput {
   players: readonly { playerNumber: number; username: string }[];
   /** The seat of the one person at this screen. Absent for watchers and shared screens. */
   you?: number | undefined;
-  gameState?:
-    | (Pick<GameState, 'board' | 'players' | 'victoryThreshold' | 'territoryVictoryMinimum'> &
-        Partial<Pick<GameState, 'rulesOptions' | 'moveHistory' | 'turnPoints'>>)
-    | undefined;
+  gameState?: GameState | undefined;
   lpsRoundsRequired?: number | undefined;
 }
 
@@ -74,6 +73,7 @@ export function describeGameResult({
     );
   }
 
+  const quiet = gameState !== undefined && endedWithoutRealMove(gameState);
   const land = finalScore.territorySpaces[winner] ?? 0;
   const othersLand = total(finalScore.territorySpaces) - land;
   const out = finalScore.ringsEliminated[winner] ?? 0;
@@ -82,7 +82,7 @@ export function describeGameResult({
     case 'ring_elimination': {
       if (gameState && usesMultiplierScoring(gameState)) {
         const scoring = scoreEnding(result, gameState);
-        if (scoring === 'ring_tiebreak') break;
+        if (scoring === 'ring_tiebreak' || quiet) break;
         if (scoring !== 'points') return say('The deciding score could not be confirmed.');
         const seat = gameState.players.findIndex((p) => p.playerNumber === winner);
         const points = gameState.turnPoints?.points[seat];
@@ -102,17 +102,20 @@ export function describeGameResult({
     }
     case 'territory_control': {
       const target = gameState?.territoryVictoryMinimum;
-      if ((target !== undefined && land < target) || land <= othersLand) break;
+      const alone = gameState !== undefined && usesLandTarget(gameState);
+      if ((target !== undefined && land < target) || (!alone && land <= othersLand)) break;
       return say(
         `${who} claimed ${spaces(land)} of territory` +
           (target === undefined ? '' : `, and ${target} wins`) +
-          (two ? '.' : `${target === undefined ? ',' : ' with'} more than everyone else together.`),
+          (two || alone
+            ? '.'
+            : `${target === undefined ? ',' : ' with'} more than everyone else together.`),
         'territory'
       );
     }
     case 'last_player_standing': {
       if (!gameState) return say(`${who} ${youWon ? 'were' : 'was'} the last one able to move.`);
-      if (gameState.board.stacks.size === 0) break;
+      if (quiet || gameState.board.stacks.size === 0) break;
       const ringsLeft = new Set(
         gameState.players.filter((player) => player.ringsInHand > 0).map((p) => p.playerNumber)
       );
@@ -128,6 +131,11 @@ export function describeGameResult({
                 ? 'You have no rings left.'
                 : `Only ${name ?? who} has rings left.`
             : `Nobody else has any rings left.`
+        );
+      }
+      if (countsRealMoves(gameState)) {
+        return say(
+          `For ${lpsRoundsRequired} full rounds, only ${youWon ? 'you' : who === 'The computer' ? 'the computer' : who} made real moves.`
         );
       }
       return say(
@@ -160,9 +168,11 @@ export function describeGameResult({
       );
   }
 
-  // No stacks were left and nobody could place a ring: the scores decide.
+  // No stacks were left and nobody could place a ring, or a full round passed without a real move
+  // (RR-CANON-R174): the scores decide.
   // R185 keeps all territory in the threshold check above. Only players who
   // stayed can win the R173 tiebreak. Older local results omit the ranking.
+  const stuck = quiet ? 'Nobody made a real move for a full round' : 'Nobody could play on';
   const left =
     result.finalRanking?.left ??
     (gameState?.moveHistory
@@ -177,14 +187,14 @@ export function describeGameResult({
   if (land > nextBest) {
     return say(
       left.length
-        ? `Nobody could play on. ${who} claimed ${spaces(land)}, the most among players who stayed.`
-        : `Nobody could play on, so the most territory wins. ${who} claimed ${spaces(land)}.`,
+        ? `${stuck}. ${who} claimed ${spaces(land)}, the most among players who stayed.`
+        : `${stuck}, so the most territory wins. ${who} claimed ${spaces(land)}.`,
       'territory'
     );
   }
   const tied = left.length
-    ? 'Nobody could play on. The lead in territory was tied among players who stayed.'
-    : 'Nobody could play on and territory was level.';
+    ? `${stuck}. The lead in territory was tied among players who stayed.`
+    : `${stuck} and territory was level.`;
   return say(
     `${tied} Rings out come next, then markers, then the tied player who last completed a turn action.`
   );

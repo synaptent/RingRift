@@ -111,6 +111,10 @@ export function formatWay({ direction }: Pick<Move, 'direction'>): string {
   return direction ? ` ${WAY_ARROWS[(direction.y + 1) * 3 + direction.x + 1]}` : '';
 }
 
+/** A stack may leave a ring behind instead of a marker (`rulesOptions.leaveRing`). */
+export const formatLeft = ({ leaves }: Pick<Move, 'leaves'>): string =>
+  leaves ? ` [${leaves}]` : '';
+
 function formatMoveType(move: Move): string {
   if (isLegacyMoveType(move.type)) {
     const normalizedType = normalizeLegacyMoveType(move.type);
@@ -162,7 +166,7 @@ export function formatMove(move: Move, options: MoveNotationOptions = {}): strin
 
   if (normalizedType === 'move_stack') {
     if (fromPos && toPos) {
-      return `${prefix} ${kind} ${fromPos}→${toPos}${formatWay(move)}`;
+      return `${prefix} ${kind} ${fromPos}→${toPos}${formatWay(move)}${formatLeft(move)}`;
     }
     if (toPos) {
       return `${prefix} ${kind} ${toPos}`;
@@ -172,10 +176,10 @@ export function formatMove(move: Move, options: MoveNotationOptions = {}): strin
 
   if (normalizedType === 'overtaking_capture') {
     if (fromPos && targetPos && toPos) {
-      return `${prefix} ${kind} ${fromPos}×${targetPos}→${toPos}${formatWay(move)}`;
+      return `${prefix} ${kind} ${fromPos}×${targetPos}→${toPos}${formatWay(move)}${formatLeft(move)}`;
     }
     if (fromPos && toPos) {
-      return `${prefix} ${kind} ${fromPos}→${toPos}${formatWay(move)}`;
+      return `${prefix} ${kind} ${fromPos}→${toPos}${formatWay(move)}${formatLeft(move)}`;
     }
     return `${prefix} ${kind}`;
   }

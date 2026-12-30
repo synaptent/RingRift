@@ -24,8 +24,9 @@ The turn guide still offers a colour swap or a recovery slide when it is legal.
 Turn off Beginner view to adjust the markings again.
 
 In a regular sandbox game, the board plays a lone ordinary stack move for you.
-If you can still change how many rings you placed, it waits. Choose **Undo**
-to inspect the previous position and play the move yourself.
+It waits if you can still change how many rings you placed or choose what the
+stack leaves behind. Choose **Undo** to inspect the previous position and
+play the move yourself.
 
 ## Replay a game or carry on playing
 

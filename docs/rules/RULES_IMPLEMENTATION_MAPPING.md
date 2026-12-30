@@ -45,6 +45,7 @@ catalogue.
 - **RR-CANON-R180** (optional pie rule / swap sides): TS `src/shared/engine/swapSidesHelpers.ts`; Python `_should_offer_swap_sides` / `_apply_swap_sides` in `ai-service/app/_game_engine_legacy.py`.
 - **RR-CANON-R175, RR-CANON-R176, RR-CANON-R177, RR-CANON-R178, RR-CANON-R179** (turn-material / elimination + ranking algorithm): turn-material and elimination via TS `src/shared/engine/playerStateHelpers.ts` and Python `ai-service/app/rules/core.py`. Ranking: TS `src/shared/engine/rankPlayers.ts` (cascade and places) and `finalRanking.ts` (scores and elimination turns of a finished game); Python `ai-service/app/rules/final_ranking.py`. Used by `GameEngine` (saved as `GameResult.finalRanking`), `RatingService`, the result screen, multiplayer training values (`app/training/export_core.py`) and the tournament runner. Both languages are tested on `tests/fixtures/final-ranking.json`. Remaining limits: `RULES_CANONICAL_SPEC.md` §12.7.
 - **RR-CANON-R063** (points of standard games) and **keep a stack** in RR-CANON-R143: TS `src/shared/engine/multiplierScoring.ts` and `claimLimits.ts`; the rules of a new game in `standardRules.ts`; tests `tests/unit/multiplierScoring.test.ts` and `standardRules.serverGames.test.ts`. Explained in [STANDARD_RULES.md](STANDARD_RULES.md).
+- **Leaving a ring behind** (`rulesOptions.leaveRing = 'either'`, off by default): TS `src/shared/engine/leaveRing.ts`, used by the movement and capture aggregates and the turn orchestrator; Python `app/rules/leave_ring.py`; tests `tests/unit/leaveRing.test.ts`, `ai-service/tests/unit/rules/test_leave_ring.py`, and whole games of both engines with `ai-service/scripts/check_optional_rules_parity.py --leave-ring`. Explained in [STANDARD_RULES.md](STANDARD_RULES.md#an-option-leaving-a-ring-behind).
 - **RR-CANON-R185** (a player leaves a game of three or four): TS `src/shared/engine/departures.ts`; Python `ai-service/app/rules/recorded_departure.py`. A departure is a recorded `resign` or `timeout` move. New games are created with `rulesOptions.departureProtocol: 'play-on-v1'`; games created earlier end as before. The server's `GameEngine.playOnWithout` holds a departure during another player's turn until that turn ends and saves it in the game's internal state. Both languages are tested on `tests/fixtures/departure-games.json` (made by `ai-service/scripts/generate_departure_games.py`).
 - **RR-CANON-R208–R209** (multi-phase line→territory sequencing + chain-capture boundaries): TS orchestrator (`src/shared/engine/orchestration/turnOrchestrator.ts`) + FSM adapter (`src/shared/engine/fsm/FSMAdapter.ts`); Python `ai-service/app/rules/phase_machine.py` and FSM orchestration `ai-service/app/rules/fsm.py`.
 
@@ -490,17 +491,17 @@ Status legend:
 - **Supporting / tests**
   - FAQ-style stalemate tests and invariants under `tests/scenarios/**` and `ai-service/tests/invariants/**`.
 
-**R174 Round without a real move (decided 29 December 2026, not implemented)**
+**R174 Round without a real move (decided 29 December 2026, off by default)**
 
-- **Primary implementation:** none yet, neither in TypeScript nor in Python. The engines still apply R172 by real actions that are available (`lpsTracking.ts`) and R173 only when nobody can act (`VictoryAggregate.ts`).
-- **What an implementation needs:** whether each turn was a real move, a lost single ring or a forced elimination; for a lost single ring, whether a real move was available at the start of the turn; the count of turns in a row without a real move; and a rules option, so that classic games and existing recordings keep R172 and R173 as they are.
-- **Supporting / tests:** none in this repository. The rule was played only in a separate offline test engine.
+- **Switch:** `rulesOptions.realMoves = 'played'`. Games without it keep R172 and R173. `rulesForNewGame(..., { realMoves: true })` in `standardRules.ts` writes it; nothing does so by default.
+- **Primary implementation:** `realMoves.ts`, called by the turn orchestrator at the end of each turn, with the count in `GameState.realMoves`. The ladder is `stalemateLadder` in `VictoryAggregate.ts`, and `lpsTracking.ts` stands aside. In Python: `app/rules/real_moves.py`, for the engine and for the search state in `mutable_state.py`.
+- **Supporting / tests:** `tests/unit/realMoves.test.ts`, `ai-service/tests/unit/rules/test_real_moves.py`, and whole games of both engines with `ai-service/scripts/check_optional_rules_parity.py --real-moves`.
 
-**R064 Land target and R147 At most one player's stacks in a claimed region (decided 29 December 2026, not implemented)**
+**R064 Land target and R147 At most one player's stacks in a claimed region (decided 29 December 2026, off by default)**
 
-- **Primary implementation:** none yet, neither in TypeScript nor in Python. The engines still apply R062 and R142.
-- **What an implementation needs:** a rules option for new games, so that classic games and existing recordings keep R062 and R142; the land target in `VictoryAggregate.ts` without the comparison with all opponents; the test `|RegionColors| ≤ 1` in `territoryDetection.ts`; the points targets that go with it in `standardRules.ts`; and the same in Python.
-- **Supporting / tests:** none in this repository. The rules were played only in a separate offline test engine.
+- **Switches:** `rulesOptions.landTarget = 'alone'` for R064 and `rulesOptions.claimStacks = 'one-player'` for R147. The older `rulesOptions.territoryRules = 'land-target'` still means both. Games without them keep R062 and R142. `rulesForNewGame(..., { landTarget: true, claimStacks: true })` in `standardRules.ts` writes them with their points targets; nothing does so by default.
+- **Primary implementation:** `computeTerritoryVictoryMinimum` and `usesLandTarget` in `core.ts`, `territoryWinner` in `VictoryAggregate.ts`, and `claimLimits.ts` with `canProcessTerritoryRegion` in `TerritoryAggregate.ts`. In Python: `app/rules/core.py`, `app/rules/multiplier_scoring.py`, and the territory generator and mutator.
+- **Supporting / tests:** `tests/unit/landTarget.test.ts`, `ai-service/tests/unit/rules/test_land_target.py`, and whole games of both engines with `ai-service/scripts/check_optional_rules_parity.py`, with `--land-target`, `--claim-stacks` or both.
 
 **R190–R191 No randomness, progress & termination invariant (HC for accounting; NM for strict enforcement of “no randomness” at engine boundary)**
 

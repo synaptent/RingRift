@@ -31,7 +31,7 @@ export function RatingHistoryChart({ history, currentRating, className }: Rating
       return null;
     }
 
-    // Include current rating as the last point
+    // Plot just the recorded entries. The account rating is read separately.
     const dataPoints = [
       ...history.map((h) => ({
         rating: h.rating,
@@ -45,8 +45,10 @@ export function RatingHistoryChart({ history, currentRating, className }: Rating
     }
 
     const ratings = dataPoints.map((d) => d.rating);
-    const minRating = Math.min(...ratings) - 50;
-    const maxRating = Math.max(...ratings) + 50;
+    const low = Math.min(...ratings);
+    const high = Math.max(...ratings);
+    const minRating = low - 50;
+    const maxRating = high + 50;
     const ratingRange = maxRating - minRating || 100;
 
     const innerWidth = CHART_WIDTH - PADDING.left - PADDING.right;
@@ -75,6 +77,8 @@ export function RatingHistoryChart({ history, currentRating, className }: Rating
       points,
       linePath,
       areaPath,
+      low,
+      high,
       minRating,
       maxRating,
       innerHeight,
@@ -105,25 +109,39 @@ export function RatingHistoryChart({ history, currentRating, className }: Rating
       </p>
     );
   }
-  const rawLatestChange = points[points.length - 1]?.change;
+  // The two profile reads can arrive from different moments. A timestamp
+  // tie also gives us no reliable order for changes within that instant.
+  const first = points[0];
+  const last = points[points.length - 1];
+  const tiedFirst = first.date.getTime() === points[1].date.getTime();
+  const tiedLast = last.date.getTime() === points[points.length - 2].date.getTime();
+  const matchesCurrent = last.rating === currentRating;
   const latestChange =
-    typeof rawLatestChange === 'number' && Number.isFinite(rawLatestChange) ? rawLatestChange : 0;
-  const displayedCurrentRating =
-    typeof currentRating === 'number' && Number.isFinite(currentRating) ? currentRating : '—';
+    !tiedLast && matchesCurrent && Number.isFinite(last.change) ? last.change : 0;
+  const chartLabel = [
+    'Rating history.',
+    !tiedFirst && `First ${first.rating}.`,
+    !tiedLast && `Last ${last.rating}.`,
+    `Low ${chartData.low}. High ${chartData.high}.`,
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const displayedCurrentRating = Number.isFinite(currentRating) ? currentRating : '—';
   // Both profiles request recent entries, without a calendar cutoff.
   const dateFormat = new Intl.DateTimeFormat(undefined, {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
   });
-  const firstDate = dateFormat.format(points[0].date);
-  const lastDate = dateFormat.format(points[points.length - 1].date);
+  const firstDate = dateFormat.format(first.date);
+  const lastDate = dateFormat.format(last.date);
 
   return (
     <div className={clsx('bg-slate-900/50 rounded-lg border border-slate-700 p-4', className)}>
-      <div className="flex justify-between items-center mb-3">
+      <div className="flex flex-wrap gap-2 justify-between items-center mb-3">
         <h3 className="text-base font-medium text-ink">Rating History</h3>
         <div className="flex items-center gap-2">
+          <span className="sr-only">Current rating</span>
           <span className="text-lg font-bold text-ink">{displayedCurrentRating}</span>
           {latestChange !== 0 && (
             <span
@@ -139,7 +157,18 @@ export function RatingHistoryChart({ history, currentRating, className }: Rating
         </div>
       </div>
 
-      <svg viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`} className="w-full h-auto">
+      {tiedLast ? (
+        <p className="mb-2 text-sm text-soft">Multiple entries share the latest time.</p>
+      ) : !matchesCurrent ? (
+        <p className="mb-2 text-sm text-soft">Last recorded rating was {last.rating}.</p>
+      ) : null}
+
+      <svg
+        role="img"
+        aria-label={chartLabel}
+        viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
+        className="w-full h-auto"
+      >
         {/* Gradient definition */}
         <defs>
           <linearGradient id="ratingGradient" x1="0" y1="0" x2="0" y2="1">

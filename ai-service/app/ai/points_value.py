@@ -1,4 +1,4 @@
-"""A judgement for games scored by points (AIConfig.race_scoring).
+"""One judgement for games scored by points that every search can ask for.
 
 It knows the points and their target, land, markers, rings and stacks of both
 sides. The weights are log-odds of winning, fitted by logistic regression to

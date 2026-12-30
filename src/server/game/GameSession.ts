@@ -106,9 +106,7 @@ export interface SessionAIDiagnostics {
 }
 
 export type SessionAIMoveTelemetrySource =
-  | AIMoveTelemetrySource
-  | 'legacy_uninstrumented'
-  | 'emergency_first_valid_move';
+  AIMoveTelemetrySource | 'legacy_uninstrumented' | 'emergency_first_valid_move';
 
 export interface SessionAIMoveTelemetry {
   playerNumber: number;
@@ -141,9 +139,7 @@ interface PositionWithOptionalZ {
  */
 interface PlayerMoveData {
   position?:
-    | string
-    | { from?: PositionWithOptionalZ; to: PositionWithOptionalZ }
-    | PositionWithOptionalZ;
+    string | { from?: PositionWithOptionalZ; to: PositionWithOptionalZ } | PositionWithOptionalZ;
   moveType: MoveType;
 }
 
@@ -289,8 +285,7 @@ export class GameSession {
   private aiWatchdogHandle: NodeJS.Timeout | null = null;
   private lastAITurnCheck = 0;
 
-  // Mapping from playerId (UUID) to playerNumber for move replay
-  private playerIdToNumber: Map<string, number> = new Map();
+  private legacySeatMoves: number[] = [];
 
   // Lock callback for protecting concurrent state modifications (provided by GameSessionManager)
   private readonly withLock: <T>(operation: () => Promise<T>) => Promise<T>;
@@ -398,7 +393,6 @@ export class GameSession {
       if (!person) return;
       if (seat === 1) this.aiHostId = person.id;
       players.push(this.createPlayer(person, seat, effectiveRingsPerPlayer, initialTimeMs));
-      this.playerIdToNumber.set(person.id, seat);
     });
 
     if (aiOpponents && aiOpponents.count > 0) {
@@ -569,11 +563,11 @@ export class GameSession {
     let replayedResult: GameResult | undefined;
     // Rebuild before starting clocks or allowing players to submit new moves.
     if (game.moves.length) {
-      const history = game.moves.map((row) => {
-        const move = GamePersistenceService.deserializeMove(row);
-        if (!move.player) move.player = this.playerIdToNumber.get(row.playerId) ?? 0;
-        return move;
-      });
+      const { history, legacySeatMoves } = GamePersistenceService.deserializeSessionMoves(
+        game.moves,
+        players
+      );
+      this.legacySeatMoves = legacySeatMoves;
       replayedResult = await this.gameEngine.recoverMoves(history);
       this.persistedMoveCount = history.length;
       const state = this.gameEngine.getGameState();
@@ -1386,7 +1380,8 @@ export class GameSession {
           this.gameEngine.getInternalStateForPersistence(),
           [...this.localOpponents],
           result.gameResult,
-          ...(this.restartClock ? [this.restartClock] : [])
+          this.restartClock,
+          this.legacySeatMoves
         );
         this.restartClock = undefined;
         this.persistedMoveCount = updatedState.moveHistory.length;

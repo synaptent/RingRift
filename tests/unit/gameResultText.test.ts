@@ -20,6 +20,7 @@ function describeEnd(
     hands?: number[];
     lpsRoundsRequired?: number;
     rulesOptions?: GameState['rulesOptions'];
+    realMoves?: GameState['realMoves'];
   } = {}
 ) {
   const { names = ['You', 'Computer'], rings = [4, 2], land = [3, 1] } = options;
@@ -29,9 +30,11 @@ function describeEnd(
     victoryThreshold: 18,
     territoryVictoryMinimum: 33,
     rulesOptions: options.rulesOptions,
+    realMoves: options.realMoves,
     turnPoints: options.points && { points: options.points, ringsAtTurnStart: 0 },
     players: seats.map((_, i) => player(i + 1, options.hands?.[i])),
     board: {
+      collapsedSpaces: new Map(),
       stacks: new Map((options.stacks ?? [stack(1, 2), stack(2, 1)]).map((s, i) => [`${i},0`, s])),
     },
   } as unknown as GameState;
@@ -90,6 +93,27 @@ describe('describeGameResult', () => {
     }
   });
 
+  it('explains the endings that count real moves', () => {
+    const end = {
+      rulesOptions: { scoring: 'multiplier', pointsTarget: 48, realMoves: 'played' } as const,
+      points: [7, 9],
+      hands: [1, 1],
+    };
+    const quiet = { ...end, realMoves: { idle: [1, 2], solo: 0, soloTurns: 0 } };
+    expect(describeEnd('territory_control', { ...quiet, land: [12, 9] })).toMatchObject({
+      reason:
+        'Nobody made a real move for a full round, so the most territory wins. You claimed 12 spaces.',
+      decidedBy: 'territory',
+    });
+    expect(describeEnd('ring_elimination', { ...quiet, land: [9, 9] }).reason).toMatch(
+      /^Nobody made a real move for a full round and territory was level/
+    );
+    const alone = { ...end, realMoves: { idle: [2], solo: 1, soloTurns: 3 } };
+    expect(describeEnd('last_player_standing', { ...alone, lpsRoundsRequired: 3 }).reason).toBe(
+      'For 3 full rounds, only you made real moves.'
+    );
+  });
+
   it('gives the score and the target for a win on rings', () => {
     expect(describeEnd('ring_elimination', { rings: [19, 6] })).toEqual({
       title: 'You won',
@@ -116,6 +140,18 @@ describe('describeGameResult', () => {
     ).toBe(
       'You claimed 35 spaces of territory, and 33 wins with more than everyone else together.'
     );
+    // With the land target the spaces win alone.
+    expect(
+      describeEnd('territory_control', {
+        names: ['You', 'Computer 2', 'Computer 3'],
+        rings: [0, 0, 0],
+        land: [33, 20, 14],
+        rulesOptions: { territoryRules: 'land-target' },
+      })
+    ).toMatchObject({
+      reason: 'You claimed 33 spaces of territory, and 33 wins.',
+      decidedBy: 'territory',
+    });
   });
 
   it('never claims a target was reached when a blocked game was decided on the scores', () => {

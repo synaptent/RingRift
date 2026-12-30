@@ -15,6 +15,7 @@ import {
   positionsEqual,
   type BoardState,
   type GameState,
+  type Move,
   type Position,
 } from '../../shared/types/game';
 
@@ -56,7 +57,9 @@ export function moveCostsLastStack(
   from: Position,
   to: Position,
   /** Rings put down at `from` that the board does not hold yet. */
-  ringsAdded = 0
+  ringsAdded = 0,
+  /** The ring that stays at `from` instead of a marker. */
+  leaving: Pick<Move, 'leaves'> = {}
 ): LastStackLoss | null {
   const player = state.currentPlayer;
   const board =
@@ -86,8 +89,8 @@ export function moveCostsLastStack(
     .find((space) => board.stacks.has(positionToString(space)));
   return lossAfter(
     target
-      ? applyCaptureSegment(before, { from, target, landing: to, player }).nextState
-      : applySimpleMovement(before, { from, to, player }).nextState
+      ? applyCaptureSegment(before, { from, target, landing: to, player, ...leaving }).nextState
+      : applySimpleMovement(before, { from, to, player, ...leaving }).nextState
   );
 }
 

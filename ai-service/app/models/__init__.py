@@ -8,6 +8,7 @@ the stable import path while keeping torch-heavy helpers lazy.
 """
 
 from .core import (
+    AI_BOARDS,
     AIConfig,
     AIType,
     BoardState,
@@ -33,6 +34,7 @@ from .core import (
     Player,
     Position,
     ProgressSnapshot,
+    RealMoveCount,
     RegionOrderChoiceOption,
     RegionOrderChoiceRequest,
     RegionOrderChoiceResponse,
@@ -43,6 +45,7 @@ from .core import (
     Territory,
     TimeControl,
     TurnPoints,
+    require_ai_board,
 )
 
 # Multi-task learning heads for auxiliary predictions
@@ -96,6 +99,7 @@ def _get_transformer():
     return _transformer_module
 
 __all__ = [
+    "AI_BOARDS",
     "AIConfig",
     "AIType",
     # Multi-task learning
@@ -139,6 +143,7 @@ __all__ = [
     "TransformerConfig",
     "create_default_multitask_config",
     "create_transformer_model",
+    "require_ai_board",
 ]
 
 

@@ -120,6 +120,7 @@ from ..models import (
     RingStack,
 )
 from ..rules.geometry import BoardGeometry
+from ..rules.leave_ring import may_leave_rings
 from ..rules.multiplier_scoring import ring_progress, uses_multiplier_scoring
 from .base import BaseAI
 from .batch_eval import (
@@ -152,6 +153,9 @@ from .numba_eval import (
 )
 from .swap_evaluation import SwapEvaluator, SwapWeights
 from .turn_budget import check_search_cancelled
+
+# AIConfig.race_scoring gives log-odds; the searches expect scores in the hundreds.
+RACE_VALUE_SCALE = 100.0
 
 # Environment flag to enable make/unmake optimization
 # WARNING: When enabled, uses simplified evaluation (fewer heuristic features).
@@ -639,8 +643,10 @@ class HeuristicAI(BaseAI):
 
             # Choose evaluation strategy based on number of moves and flags
             num_moves = len(moves_to_evaluate)
-            # The lightweight states know only the eliminated rings.
-            lightweight = USE_MAKE_UNMAKE and not uses_multiplier_scoring(game_state)
+            # The lightweight states know only the eliminated rings, and that every step leaves a marker.
+            lightweight = USE_MAKE_UNMAKE and not (
+                uses_multiplier_scoring(game_state) or may_leave_rings(game_state)
+            )
             use_batch = (
                 USE_BATCH_EVAL and
                 lightweight and
@@ -1119,6 +1125,13 @@ class HeuristicAI(BaseAI):
                 return -100000.0
             else:
                 return 0.0
+
+        if self.config.race_scoring:
+            from .turn_race import scored_value
+
+            value = scored_value(self, game_state)
+            if value is not None:
+                return RACE_VALUE_SCALE * value
 
         # Delegate to the shared component computation so that the scalar
         # evaluation and the per-feature breakdown remain strictly aligned.

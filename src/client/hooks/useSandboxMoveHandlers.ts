@@ -27,6 +27,8 @@ import { positionToString, positionsEqual } from '../../shared/types/game';
 import type { InvalidMoveReason, AnalyzeInvalidMoveOptions } from './useInvalidMoveFeedback';
 import type { GameState, Move } from '../../shared/types/game';
 import type { ClientSandboxEngine } from '../sandbox/ClientSandboxEngine';
+import { goesBy, type MoveChoice } from '../sandbox/joinedEdgeWays';
+import type { Leaving } from './useRingToLeave';
 
 export interface UseSandboxMoveHandlersOptions {
   sandboxEngine: ClientSandboxEngine | null;
@@ -48,13 +50,13 @@ export interface UseSandboxMoveHandlersOptions {
 }
 
 export interface UseSandboxMoveHandlersReturn {
-  handleRingPlacementClick: (pos: Position) => void;
-  handleChainCaptureClick: (pos: Position) => void;
-  handleFirstClick: (pos: Position) => void;
-  handleTargetClick: (pos: Position) => void;
+  handleRingPlacementClick: (pos: Position, leaving?: Leaving) => void;
+  handleChainCaptureClick: (pos: Position, leaving?: Leaving) => void;
+  handleFirstClick: (pos: Position, leaving?: Leaving) => void;
+  handleTargetClick: (pos: Position, leaving?: Leaving) => void;
 }
 
-const click = (engine: ClientSandboxEngine, pos: Position, way: Position | undefined) =>
+const click = (engine: ClientSandboxEngine, pos: Position, way: MoveChoice | undefined) =>
   way ? engine.handleHumanCellClick(pos, way) : engine.handleHumanCellClick(pos);
 
 export function useSandboxMoveHandlers({
@@ -82,7 +84,7 @@ export function useSandboxMoveHandlers({
   }, [owner]);
 
   const handleRingPlacementClick = useCallback(
-    (pos: Position, way?: Position) => {
+    (pos: Position, way?: MoveChoice) => {
       const engine = owner.engine;
       if (!engine || activeOwner.current !== owner) return;
 
@@ -153,7 +155,7 @@ export function useSandboxMoveHandlers({
                   positionsEqual(m.from, selected) &&
                   m.to &&
                   positionsEqual(m.to, pos) &&
-                  (!way || (m.direction && positionsEqual(m.direction, way)))
+                  goesBy(m, way)
               );
               if (moveFromSelected) await engine.applyCanonicalMove(moveFromSelected);
               if (activeOwner.current !== owner) return;
@@ -217,7 +219,7 @@ export function useSandboxMoveHandlers({
   );
 
   const handleChainCaptureClick = useCallback(
-    (pos: Position, way?: Position) => {
+    (pos: Position, way?: MoveChoice) => {
       const engine = owner.engine;
       if (!engine || activeOwner.current !== owner) return;
 
@@ -271,7 +273,7 @@ export function useSandboxMoveHandlers({
   );
 
   const handleFirstClick = useCallback(
-    (pos: Position, way?: Position) => {
+    (pos: Position, way?: MoveChoice) => {
       const engine = owner.engine;
       if (!engine || activeOwner.current !== owner) return;
 
@@ -354,7 +356,7 @@ export function useSandboxMoveHandlers({
   );
 
   const handleTargetClick = useCallback(
-    (pos: Position, way?: Position) => {
+    (pos: Position, way?: MoveChoice) => {
       const engine = owner.engine;
       if (!engine || !selected || activeOwner.current !== owner) return;
 
@@ -414,18 +416,19 @@ export function useSandboxMoveHandlers({
 
   /** With joined edges, first asks which way to go when two lead to the space. */
   const askingTheWay = useCallback(
-    (play: (pos: Position, way?: Position) => void) => (pos: Position) => {
+    (play: (pos: Position, way?: MoveChoice) => void) => (pos: Position, leaving?: Leaving) => {
       const engine = owner.engine;
       const ways =
         engine && activeOwner.current === owner && engine.getGameState().board.edges
           ? engine.getWaysTo(selected, pos)
           : [];
       if (ways.length === 0) {
-        play(pos);
+        if (leaving?.leaves) play(pos, leaving);
+        else play(pos);
         return;
       }
       void requestRecoveryChoice(ways).then((move) => {
-        if (move) play(pos, move.direction);
+        if (move) play(pos, move.direction && { direction: move.direction });
       });
     },
     [owner, selected, requestRecoveryChoice]

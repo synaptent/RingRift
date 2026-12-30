@@ -401,7 +401,7 @@ class HeuristicEvaluator:
 
         # Territory victory: dual-condition rule (RR-CANON-R062-v2)
         # Get minimum threshold (use new field, fall back to computation for old states)
-        from app.rules.core import BOARD_CONFIGS
+        from app.rules.core import BOARD_CONFIGS, uses_land_target
 
         board_config = BOARD_CONFIGS.get(game_state.board.type)
         total_spaces = board_config.total_spaces if board_config else 64
@@ -421,7 +421,11 @@ class HeuristicEvaluator:
         # Territory needed is the worse of: (1) reaching minimum, (2) exceeding opponents
         territory_needed_for_minimum = territory_minimum - player.territory_spaces
         territory_needed_for_dominance = opponent_territory + 1 - player.territory_spaces
-        territory_needed = max(territory_needed_for_minimum, territory_needed_for_dominance)
+        # The land target (RR-CANON-R064) needs only the minimum.
+        if uses_land_target(game_state.rules_options):
+            territory_needed = territory_needed_for_minimum
+        else:
+            territory_needed = max(territory_needed_for_minimum, territory_needed_for_dominance)
 
         if rings_needed <= 0 or territory_needed <= 0:
             return self.WEIGHT_VICTORY_THRESHOLD_BONUS

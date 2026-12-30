@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from ..models import BoardType
+from ..models import BoardType, require_ai_board
 
 # Type aliases for clarity
 CoordTuple = tuple[int, int, int | None]  # (x, y, z) or (x, y, None)
@@ -310,6 +310,7 @@ class FastGeometry:
             return self._adjacency_hex.get(key, [])
         elif bt == "hex8":
             return self._adjacency_hex8.get(key, [])
+        require_ai_board(board_type)
         return []
 
     def get_all_board_keys(self, board_type: BoardType) -> list[str]:
@@ -329,6 +330,7 @@ class FastGeometry:
             return self._all_keys_hex
         elif board_type == BoardType.HEX8:
             return self._all_keys_hex8
+        require_ai_board(board_type)
         return []
 
     def get_center_positions(self, board_type: BoardType) -> frozenset[str]:
@@ -348,6 +350,7 @@ class FastGeometry:
             return self._center_hex
         elif board_type == BoardType.HEX8:
             return self._center_hex8
+        require_ai_board(board_type)
         return frozenset()
 
     def is_within_bounds_tuple(
@@ -386,6 +389,7 @@ class FastGeometry:
                 and abs(y) <= self.HEX8_RADIUS
                 and abs(z) <= self.HEX8_RADIUS
             )
+        require_ai_board(board_type)
         return False
 
     def key_to_coords(self, key: str) -> CoordTuple:
@@ -429,6 +433,7 @@ class FastGeometry:
             return self.SQUARE_LOS_DIRECTIONS
         elif board_type in (BoardType.HEXAGONAL, BoardType.HEX8):
             return self.HEX_DIRECTIONS
+        require_ai_board(board_type)
         return []
 
     def get_coords(self, key: str, board_type: BoardType) -> CoordTuple:
@@ -449,6 +454,7 @@ class FastGeometry:
             return self._coords_hex.get(key, (0, 0, 0))
         elif board_type == BoardType.HEX8:
             return self._coords_hex8.get(key, (0, 0, 0))
+        require_ai_board(board_type)
         return (0, 0, None)
 
     def offset_key_fast(
@@ -481,6 +487,7 @@ class FastGeometry:
             return self._offset_hex.get(lookup_key)
         elif board_type == BoardType.HEX8:
             return self._offset_hex8.get(lookup_key)
+        require_ai_board(board_type)
         return None
 
     def offset_key(

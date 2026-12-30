@@ -50,9 +50,9 @@ import {
   DECLINE_LABEL,
   describeChain,
   describeClaimCost,
-  describeLandings,
   describeLastTurn,
   areasOnOffer,
+  describePicked,
   getTurnGuide,
   whoIsMissing,
   whyClaimable,
@@ -89,7 +89,7 @@ import {
 } from '../../shared/types/game';
 import { collapsesWholeLine } from '../../shared/engine/lineDecisionChoices';
 import { lineCostsRing, lineRange } from '../utils/lineRewardDisplay';
-import { hasJoinedEdges } from '../../shared/engine/standardRules';
+import { staysOnDevice } from '../../shared/engine/standardRules';
 import { enumerateTerritoryEliminationMoves } from '../../shared/engine';
 import { didCurrentTurnIncludeRecoverySlide } from '../../shared/engine/turnHistory';
 import { useAuth } from '../contexts/AuthContext';
@@ -582,7 +582,7 @@ export const SandboxGameHost: React.FC = () => {
       }
     ) =>
       launch.run(async (signal) => {
-        if (hasJoinedEdges(rules)) return 'local_heuristic' as const;
+        if (staysOnDevice(board, rules)) return 'local_heuristic' as const;
         const levels = scenarioSeats(count, playback, keepSeats).flatMap((kind, i) =>
           kind === 'ai' ? [config.aiDifficulties[i] ?? 4] : []
         );
@@ -763,8 +763,7 @@ export const SandboxGameHost: React.FC = () => {
         if (!engine) return archiveSignal && { error: 'Could not load this recording.' };
         engine.configureOpponents(mode === 'local_heuristic');
         restorePlacedStack(engine);
-        // useSandboxAITracking schedules each live turn. A second timer here
-        // would race the same request or open another consent prompt.
+        // Only useSandboxAITracking schedules live turns, avoiding duplicate consent prompts.
 
         toast.success(`Loaded scenario: ${scenario.name}`);
       } catch (err) {
@@ -914,6 +913,7 @@ export const SandboxGameHost: React.FC = () => {
   const [recentLineHighlights, setRecentLineHighlights] = useState<Position[]>([]);
 
   const {
+    ringToLeave,
     handleCellClick: handleSandboxCellClick,
     pauseAtUndo,
     handleMissedDrop: handleSandboxMissedDrop,
@@ -1324,7 +1324,7 @@ export const SandboxGameHost: React.FC = () => {
     reviewWinner !== undefined &&
     humanSeats?.some((player) => player.playerNumber === reviewWinner) &&
     sandboxGameState.players.some((player) => player.type === 'ai') &&
-    !hasJoinedEdges(sandboxGameState.rulesOptions) &&
+    !staysOnDevice(sandboxGameState.boardType, sandboxGameState.rulesOptions) &&
     sandboxGameState.moveHistory.length > 0;
 
   // Follow the retained board's request without letting a late completion
@@ -1898,6 +1898,7 @@ export const SandboxGameHost: React.FC = () => {
     landings: selected ? validTargets : sandboxCaptureTargets,
     validMoves: allValidMoves,
     canChangeRings: (sandboxEngine?.getPlacementChoice?.()?.counts.length ?? 0) > 1,
+    ringToLeave,
     play: handleSandboxCellClick,
   });
 
@@ -2166,7 +2167,7 @@ export const SandboxGameHost: React.FC = () => {
     boardType: boardTypeValue,
     rulesOptions,
     scoreEnding: finalScoring,
-    squareRankFromBottom: boardTypeValue === 'square8' || boardTypeValue === 'square19',
+    squareRankFromBottom: true, // Only square boards read this
   });
 
   // The optional step the player at the board may turn down right now. Never
@@ -2434,7 +2435,6 @@ export const SandboxGameHost: React.FC = () => {
     }
 
     const isHuman = sandboxCurrentPlayer?.type === 'human';
-    const pickedStack = selected && sandboxGameState.board.stacks.get(positionToString(selected));
     const placement = humanToAct ? (sandboxEngine?.getPlacementChoice?.() ?? null) : null;
     const { topic, ...guideText } = getTurnGuide({
       phase,
@@ -2446,16 +2446,13 @@ export const SandboxGameHost: React.FC = () => {
       linePaymentWaived,
       canPlace: allValidMoves.some((move) => move.type === 'place_ring'),
       canMoveNow: phase !== 'ring_placement' || allValidMoves.some((m) => m.type !== 'place_ring'),
-      picked: selected
-        ? {
-            height: pickedStack?.stackHeight ?? 0,
-            ...describeLandings(sandboxGameState.board, selected, validTargets),
-          }
-        : null,
-      canAddRing:
-        !!pickedStack &&
-        !placement &&
-        placementTargets.some((to) => positionToString(to) === positionToString(selected)),
+      ...describePicked(sandboxGameState, nameOf, {
+        selected,
+        validTargets,
+        placementTargets,
+        placement,
+        ringToLeave: ringToLeave.shown,
+      }),
       mustSlide: allValidMoves.some((move) => move.type === 'recovery_slide'),
       chain: describeChain(allValidMoves, sandboxGameState.board),
       optionalStep,
@@ -2692,6 +2689,7 @@ export const SandboxGameHost: React.FC = () => {
 
         {developerToolsEnabled && (
           <SelfPlayBrowser
+            key={`archive-${session.generation}`}
             isOpen={showSelfPlayBrowser}
             onClose={() => setShowSelfPlayBrowser(false)}
             onSelectGame={handleLoadScenario}
@@ -2889,6 +2887,7 @@ export const SandboxGameHost: React.FC = () => {
                   }}
                   decisionHighlights={boardMarks.highlights}
                   onCellClick={lastStack.press}
+                  ringToLeave={boardMarks.selected && ringToLeave.shown}
                   stackDrag={stackDrag}
                   onCellDoubleClick={handleSandboxCellDoubleClick}
                   onCellContextMenu={handleSandboxCellContextMenu}

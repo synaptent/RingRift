@@ -18,9 +18,15 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <vector>
+
+#if defined(__APPLE__) && !defined(TURN_SEARCH_PLAIN)  // PLAIN: as on Linux, for a comparison
+#define TURN_SEARCH_BLAS 1
+#include <Accelerate/Accelerate.h>
+#endif
 
 typedef uint64_t u64;
 typedef uint8_t u8;
@@ -99,11 +105,12 @@ struct RtTurn {
   float value;  // static, for the player whose turn it was
 };
 
-const int RT_TERMS = 8;
+const int RT_TERMS = 24;  // 8 for the ring race, 16 more for games with points
 struct RtThink {
   float value;  // for the player to move, in log-odds; +-1000 is exact
   int32_t exact, expansions, plan_turns, deepest, root_turns, root_complete, judged, safe;
   int64_t nodes, bytes;  // bytes: memory held by the list and the tree
+  int64_t rated;         // positions the network judged; 0 without one
 };
 
 }  // extern "C"
@@ -1405,6 +1412,35 @@ u64 position_key(const State& s) {
   return h;
 }
 
+// The terms of points_value.py, in its order. That file says what they mean and
+// holds the weights; test_turn_race.py keeps both the same.
+void points_terms(const Config& C, const State& s, float* f) {
+  float v[2][16];
+  int h[2] = {0, 0}, caps[2] = {0, 0}, tall[2] = {0, 0}, own[2] = {0, 0}, under[2] = {0, 0};
+  for (u64 m = s.stacks(); m; m &= m - 1) {
+    int c = low(m), top = s.ctrl[0] >> c & 1 ? 0 : 1, all = s.height[c];
+    int mine = own_rings(s.rings[c], all, top);
+    h[top]++;
+    caps[top] += cap_of(s.rings[c], all);
+    tall[top] = std::max(tall[top], all);
+    own[top] += mine;
+    own[top ^ 1] += all - mine;
+    under[top ^ 1] += all - mine;
+  }
+  float half = (float)C.territory_minimum;
+  for (int p = 0; p < 2; p++) {
+    int pts = s.points[p];
+    if (p == s.cur && !s.completed && s.phase != PLACEMENT && s.phase != FORCED) pts += (s.elim[p] - s.ring_start) * h[p];
+    float won = std::min(1.0f, (float)pts / C.points_target), held = popc(s.coll[p]) / half;
+    float x[16] = {won, won * won, held, held * held, popc(s.mark[p]) / half, (float)s.hand[p] / C.ring_cap,
+                   (float)own[p] / C.ring_cap, s.hand[p] == 0 ? 1.0f : 0.0f, h[p] >= 1 ? 1.0f : 0.0f,
+                   h[p] >= 2 ? 1.0f : 0.0f, h[p] >= 3 ? 1.0f : 0.0f, std::max(0, h[p] - 3) / 4.0f, caps[p] / 10.0f,
+                   tall[p] / 10.0f, under[p] / 10.0f, h[p] == 0 && s.hand[p] == 0 ? 1.0f : 0.0f};
+    std::copy(x, x + 16, v[p]);
+  }
+  for (int i = 0; i < 16; i++) f[i] = v[s.cur][i] - v[s.cur ^ 1][i];
+}
+
 // Static value of a position at the start of a turn, for the player to move:
 // weights times these terms, each the mover's number minus the opponent's.
 void terms(const Config& C, const State& s, float* f) {
@@ -1425,7 +1461,9 @@ void terms(const Config& C, const State& s, float* f) {
   }
   int me = s.cur;
   f[0] = 1.0f;                       // having the move
-  for (int i = 1; i < RT_TERMS; i++) f[i] = v[me][i] - v[me ^ 1][i];
+  for (int i = 1; i < 8; i++) f[i] = v[me][i] - v[me ^ 1][i];
+  for (int i = 8; i < RT_TERMS; i++) f[i] = 0;
+  if (C.points_target) points_terms(C, s, f + 8);
 }
 
 float static_value(const Config& C, const State& s, const float* w) {
@@ -1434,6 +1472,148 @@ float static_value(const Config& C, const State& s, const float* w) {
   for (int i = 0; i < RT_TERMS; i++) x += w[i] * f[i];
   return x;
 }
+
+// ---------------------------------------------------------------- network
+
+// A small network that judges a position at the start of a turn: 12 planes and
+// 18 numbers in, the chance that the player to move wins out, in log-odds. For
+// games with points and two players, on square8 or hex8. The file holds channels, layers,
+// hidden units, then the weights, but not its board: that is the caller's to
+// know. Spaces beyond the edge count as empty. Each layer joins a space with those
+// around it: 3 x 3 rows on square8; on hex8 itself, then `Geometry::ray` order.
+struct Net {
+  enum { PLANES = 12, NUMBERS = 18, CELLS = 64 };
+  int channels, layers, hidden;
+  std::vector<float> w;
+  const float *in, *in_bias, *numbers, *h1, *h1_bias, *h2, *h2_bias;
+  std::vector<const float*> layer, bias;
+  int near[2][CELLS][9];         // square8, hex8
+
+  struct Input { u8 plane[PLANES][CELLS]; float number[NUMBERS]; };
+
+  bool load(const char* path) {
+    FILE* f = std::fopen(path, "rb");
+    if (!f) return false;
+    int32_t head[3] = {0, 0, 0};
+    bool ok = std::fread(head, 4, 3, f) == 3 && head[0] > 0 && head[0] <= 512 && head[1] >= 0 && head[1] <= 64 &&
+              head[2] > 0 && head[2] <= 4096;
+    if (ok) {
+      channels = head[0]; layers = head[1]; hidden = head[2];
+      size_t c = channels, h = hidden, n = 9 * PLANES * c + c + NUMBERS * c + layers * (9 * c * c + c) +
+                                           (2 * c + NUMBERS) * h + h + h + 1;
+      w.resize(n);
+      ok = std::fread(w.data(), 4, n, f) == n && std::fgetc(f) == EOF;
+      const float* p = w.data();
+      auto take = [&](size_t k) { const float* q = p; p += k; return q; };
+      in = take(9 * PLANES * c); in_bias = take(c); numbers = take(NUMBERS * c);
+      for (int i = 0; i < layers; i++) { layer.push_back(take(9 * c * c)); bias.push_back(take(c)); }
+      h1 = take((2 * c + NUMBERS) * h); h1_bias = take(h); h2 = take(h); h2_bias = take(1);
+    }
+    std::fclose(f);
+    for (int c = 0; c < CELLS; c++) for (int k = 0; k < 9; k++) {
+      int x = c % 8 + k % 3 - 1, y = c / 8 + k / 3 - 1;
+      near[0][c][k] = x < 0 || x > 7 || y < 0 || y > 7 ? -1 : y * 8 + x;
+      const Geometry& G = BOARDS.g[1];
+      near[1][c][k] = c >= G.cells || k > G.dirs ? -1 : !k ? c : G.ray[c][k - 1].n ? G.ray[c][k - 1].cell[0] : -1;
+    }
+    return ok;
+  }
+
+  static bool covers(const Config& C) { return C.points_target > 0; }
+
+  static void read(const Config& C, const State& s, Input& f) {
+    std::memset(&f, 0, sizeof f);
+    int me = s.cur, held[2] = {0, 0}, on[2] = {0, 0};
+    for (int c = 0; c < CELLS; c++) for (int p = 0; p < 2; p++) {
+      f.plane[p][c] = s.mark[me ^ p] >> c & 1;
+      f.plane[2 + p][c] = s.coll[me ^ p] >> c & 1;
+    }
+    for (u64 m = s.stacks(); m; m &= m - 1) {
+      int c = low(m), side = s.ctrl[me] >> c & 1 ? 0 : 1, all = s.height[c], cap = cap_of(s.rings[c], all);
+      int mine = own_rings(s.rings[c], all, me), theirs = all - mine;
+      held[side]++; on[0] += mine; on[1] += theirs;
+      f.plane[4 + side][c] = 1;
+      f.plane[6 + side][c] = (u8)std::min(cap, 15);
+      f.plane[8 + side][c] = (u8)std::min(all, 24);
+      f.plane[10][c] = (u8)std::min(mine - (side ? 0 : cap), 15);
+      f.plane[11][c] = (u8)std::min(theirs - (side ? cap : 0), 15);
+    }
+    float rings = (float)C.ring_cap, target = (float)C.points_target, cells = (float)C.g->cells;
+    float half = (float)(C.g->cells / 2 + 1);  // of the land, which wins
+    int used = popc(s.stacks() | s.coll[0] | s.coll[1] | s.mark[0] | s.mark[1]);
+    float x[NUMBERS] = {s.points[me] / target, s.points[me ^ 1] / target, popc(s.coll[me]) / half, popc(s.coll[me ^ 1]) / half,
+                        s.hand[me] / rings, s.hand[me ^ 1] / rings, on[0] / rings, on[1] / rings, held[0] / 8.0f, held[1] / 8.0f,
+                        target / 72, rings / 36, 0.0f, C.keep_stack ? 1.0f : 0.0f, popc(s.mark[me]) / 20.0f, popc(s.mark[me ^ 1]) / 20.0f,
+                        (cells - used) / cells, 1.0f};
+    for (int i = 0; i < NUMBERS; i++) f.number[i] = std::min(x[i], 2.0f);
+  }
+
+  // out = a x b: rows x inner times inner x columns.
+  static void multiply(int rows, int columns, int inner, const float* a, const float* b, float* out) {
+#ifdef TURN_SEARCH_BLAS
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, rows, columns, inner, 1, a, inner, b, columns, 0, out, columns);
+#pragma clang diagnostic pop
+#else
+    std::fill(out, out + (size_t)rows * columns, 0.0f);
+    for (int r = 0; r < rows; r++) for (int i = 0; i < inner; i++) {
+      float v = a[(size_t)r * inner + i];
+      if (v == 0) continue;  // most inputs of the first layer, and many later ones
+      const float* q = b + (size_t)i * columns;
+      float* o = out + (size_t)r * columns;
+      for (int c = 0; c < columns; c++) o[c] += v * q[c];
+    }
+#endif
+  }
+
+  void rate(const Geometry& G, const Input* f, int n, float* out) const {
+    const int (*near)[9] = this->near[G.square ? 0 : 1];
+    static const float SCALE[PLANES] = {1, 1, 1, 1, 1, 1, 1 / 3.0f, 1 / 3.0f, 1 / 6.0f, 1 / 6.0f, 1 / 3.0f, 1 / 3.0f};
+    static thread_local std::vector<float> a, x, y, g, z, h;
+    int c = channels, wide = 2 * c + NUMBERS;
+    size_t cells = (size_t)n * CELLS;
+    a.resize(cells * 9 * std::max(c, (int)PLANES)); x.resize(cells * c); y.resize(cells * c); g.resize((size_t)n * c);
+    float* r = a.data();
+    for (int b = 0; b < n; b++) for (int e = 0; e < CELLS; e++) for (int k = 0; k < 9; k++) for (int p = 0; p < PLANES; p++)
+      *r++ = near[e][k] < 0 ? 0.0f : f[b].plane[p][near[e][k]] * SCALE[p];
+    multiply((int)cells, c, 9 * PLANES, a.data(), in, x.data());
+    z.resize((size_t)n * std::max(wide, (int)NUMBERS));
+    for (int b = 0; b < n; b++) std::copy(f[b].number, f[b].number + NUMBERS, &z[(size_t)b * NUMBERS]);
+    multiply(n, c, NUMBERS, z.data(), numbers, g.data());
+    for (size_t i = 0; i < cells; i++) for (int k = 0; k < c; k++) {
+      float& v = x[i * c + k];
+      v = std::max(0.0f, v + in_bias[k] + g[i / CELLS * c + k]);
+    }
+    for (int l = 0; l < layers; l++) {
+      r = a.data();
+      for (size_t i = 0; i < cells; i++) for (int k = 0; k < 9; k++, r += c) {
+        int from = near[i % CELLS][k];
+        if (from < 0) std::fill(r, r + c, 0.0f);
+        else std::memcpy(r, &x[(i / CELLS * CELLS + from) * c], c * sizeof(float));
+      }
+      multiply((int)cells, c, 9 * c, a.data(), layer[l], y.data());
+      for (size_t i = 0; i < cells; i++) for (int k = 0; k < c; k++) x[i * c + k] += std::max(0.0f, y[i * c + k] + bias[l][k]);
+    }
+    h.resize((size_t)n * hidden);
+    for (int b = 0; b < n; b++) {
+      float* q = &z[(size_t)b * wide];
+      std::fill(q, q + c, 0.0f); std::fill(q + c, q + 2 * c, -1e9f);
+      for (int e = 0; e < G.cells; e++) for (int k = 0; k < c; k++) {
+        float v = x[((size_t)b * CELLS + e) * c + k];
+        q[k] += v / G.cells;
+        q[c + k] = std::max(q[c + k], v);
+      }
+      std::copy(f[b].number, f[b].number + NUMBERS, q + 2 * c);
+    }
+    multiply(n, hidden, wide, z.data(), h1, h.data());
+    for (int b = 0; b < n; b++) {
+      float v = *h2_bias;
+      for (int k = 0; k < hidden; k++) v += std::max(0.0f, h[(size_t)b * hidden + k] + h1_bias[k]) * h2[k];
+      out[b] = v;
+    }
+  }
+};
 
 const float WON = 1000.0f;   // exact, minus the number of turns it takes
 const float LOSING = -5.0f;  // every turn looked at loses, but not all were
@@ -1611,7 +1791,7 @@ struct Packed {
 };
 
 // Memory: a search holds at most MOST_LISTED listed positions (32 bytes, and
-// 8 to 16 for their keys), MOST_NODES tree nodes (48 bytes) and MOST_PACKED
+// 8 to 16 for their keys), MOST_NODES tree nodes (56 bytes) and MOST_PACKED
 // words of positions, about 110 MB in all.
 const size_t MOST_LISTED = 700000;
 const size_t MOST_RELISTED = 100000;
@@ -1631,19 +1811,37 @@ const size_t MOST_PACKED = 6000000;
 //
 // The root's turns are all listed. One is played only after a full search of
 // the opponent's next turn found no win there, if there is such a turn.
+//
+// `style` chooses among five classic ways to spend the time on that tree. All
+// share the lists, the judgement, the proofs and the check of the turn played:
+// BEST_FIRST follows the best line, with a bonus for lines seldom visited.
+// MONTE_CARLO does the same by average chances instead of the best value (UCT).
+// DESCENT follows the best line without a bonus, to the end of the game each time.
+// ALPHA_BETA looks one turn deeper after the other, skipping what cannot matter.
+// GUMBEL shares the time evenly among the root's CANDIDATES best turns, then drops
+// the worse half, and so on until two are left (sequential halving); below the
+// root it visits in proportion to the judgement and the average chances. As
+// Gumbel MuZero (Danihelka et al. 2022), with the judgement in the place of a
+// policy network, and without the noise, which is for training.
+//
+// With a network, the turns of a list that look best by static value (`net_root`
+// at the root, `net_inner` elsewhere) are judged by it instead, and come first.
 struct Player {
+  enum Style { BEST_FIRST, MONTE_CARLO, DESCENT, ALPHA_BETA, GUMBEL };
   struct Node {
     size_t at;                   // the position: in `packed`, or a node of root_turns for the root's turns
     u64 key;
     float value;                 // for the player to move here
+    float total;                 // MONTE_CARLO, GUMBEL: sum of the chances found below, for the player to move here
+    float prior;                 // GUMBEL: the judgement when listed, for the player to move at the parent
     int visits, parent, first, count;
     int16_t depth;
     u8 cur, over, lists;         // player to move, game over, times listed
     bool expanded, whole;        // whole: the children are all the turns there are
     bool judged;                 // root's turns: the opponent's next turn holds no win
   };
-  struct Options { float explore; int64_t inner_nodes; int root_width, width; };
-  enum { KEPT = 5, LISTS = 3, NARROW = 10, ENOUGH = 12 };  // turns kept: KEPT times `width`; lists of one node at most
+  struct Options { float explore; int64_t inner_nodes; int root_width, width, style; const Net* net; int net_root, net_inner; };
+  enum { KEPT = 5, LISTS = 3, NARROW = 10, ENOUGH = 12, CANDIDATES = 16, STAGES = 4 };  // turns kept: KEPT times `width`; lists of one node at most
 
   const Config& C;
   const float* w;
@@ -1656,12 +1854,18 @@ struct Player {
   Turns root_turns;              // kept for the line played
   std::vector<std::pair<float, int> > ranked;
   std::unique_ptr<Guard> guard;
-  int64_t nodes;
+  std::vector<Net::Input> inputs;
+  std::vector<float> rates;
+  int64_t nodes, rated;
+  int picked;                    // ALPHA_BETA: the root's turn chosen by the last look, or -1
+  std::vector<int> field;        // GUMBEL: the root's turns still in the running
+  int stage;                     // GUMBEL: times the field was halved
+  bool cut;                      // ALPHA_BETA: this look ran out of time
   int expansions, deepest, judged, safe, lost;  // lost: root's turns after which the opponent can win at once
 
   Player(const Config& c, const float* weights, Options o, double seconds, u64 seed)
       : C(c), w(weights), opt(o), turns(c, weights, MOST_RELISTED), root_turns(c, weights, MOST_LISTED),
-        nodes(0), expansions(0), deepest(0), judged(0), safe(0), lost(0) {
+        nodes(0), rated(0), picked(-1), stage(0), cut(false), expansions(0), deepest(0), judged(0), safe(0), lost(0) {
     Clock::duration d = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(std::min(seconds, 1e6)));
     until = Clock::now() + d;
     stop = Clock::now() + d / 10 * 8;  // the rest is for judging the turn to play
@@ -1689,12 +1893,37 @@ struct Player {
     else packed.get(tree[i].at, out);
   }
 
+  // The first `most` of `ranked` judged by the network, best first. Finished games keep their value.
+  void rate(const Turns& t, int me, size_t most) {
+    enum { BATCH = 64 };
+    inputs.resize(BATCH); rates.resize(BATCH);
+    State s;
+    std::vector<int> at;
+    std::vector<int> sign;
+    for (size_t k = 0; k <= most; k++) {
+      if (at.size() == BATCH || (k == most && !at.empty())) {
+        opt.net->rate(*C.g, inputs.data(), (int)at.size(), rates.data());
+        rated += at.size();
+        for (size_t i = 0; i < at.size(); i++) ranked[at[i]].first = -sign[i] * std::max(-300.0f, std::min(300.0f, rates[i]));
+        at.clear(); sign.clear();
+        if (clock_now() > until) return;
+      }
+      if (k == most || exact(ranked[k].first)) continue;
+      t.position(ranked[k].second, s);
+      if (s.completed) continue;
+      Net::read(C, s, inputs[at.size()]);
+      at.push_back((int)k); sign.push_back(s.cur == me ? 1 : -1);
+    }
+    std::sort(ranked.begin(), ranked.begin() + most);
+  }
+
   void add_children(int parent, const Turns& t, size_t most) {
     int me = tree[parent].cur;
     ranked.clear();
     for (size_t i = 0; i < t.ends.size(); i++) ranked.push_back(std::make_pair(-t.pool[t.ends[i]].value, t.ends[i]));
     most = std::min(most, ranked.size());
     std::partial_sort(ranked.begin(), ranked.begin() + most, ranked.end());
+    if (opt.net) rate(t, me, std::min(most, (size_t)(parent ? opt.net_inner : opt.net_root)));
     std::vector<std::pair<u64, float> > proved;  // from an earlier, shorter list
     for (int k = 0; k < tree[parent].count; k++) {
       const Node& c = tree[tree[parent].first + k];
@@ -1712,6 +1941,8 @@ struct Player {
       n.over = s.completed;
       n.value = s.cur == me ? -ranked[k].first : ranked[k].first;
       n.visits = n.first = n.count = 0;
+      n.total = 0;
+      n.prior = -ranked[k].first;
       n.parent = parent;
       n.depth = (int16_t)(tree[parent].depth + 1);
       n.lists = 0;
@@ -1750,31 +1981,106 @@ struct Player {
 
   int width(const Node& n) const { return n.parent < 0 ? opt.root_width : opt.width; }
 
+  // ALPHA_BETA brings its values up itself.
   void back_up(int i) {
-    for (; i >= 0; i = tree[i].parent) {
+    int from = i;
+    for (; i >= 0; i = opt.style == ALPHA_BETA ? -1 : tree[i].parent) {
+      refresh(i);
       Node& n = tree[i];
       n.visits++;
-      if (!n.count) continue;
-      float best = -2 * WON;
-      for (int k = 0, in = 0; k < n.count && in < width(n); k++) {
-        float v = child_value(n, tree[n.first + k]);
-        best = std::max(best, v);
-        in += v > -500.0f;
-      }
-      if (best < -500.0f && !n.whole) {  // no proof: turns were left out, so look at more of them
-        best = LOSING;
-        if (n.parent >= 0 && n.lists < LISTS) n.expanded = false;
-      }
-      n.value = best;
+      float p = chance(tree[from].value);
+      n.total += n.cur == tree[from].cur ? p : 1.0f - p;
     }
+  }
+
+  // The node's value from its children's.
+  void refresh(int i) {
+    Node& n = tree[i];
+    if (!n.count) return;
+    float best = -2 * WON;
+    for (int k = 0, in = 0; k < n.count && in < width(n); k++) {
+      float v = child_value(n, tree[n.first + k]);
+      best = std::max(best, v);
+      in += v > -500.0f;
+    }
+    if (best < -500.0f && !n.whole) {  // no proof: turns were left out, so look at more of them
+      best = LOSING;
+      if (n.parent >= 0 && n.lists < LISTS) n.expanded = false;
+    }
+    n.value = best;
   }
 
   static float chance(float v) { return 1.0f / (1.0f + std::exp(-v)); }
 
+  // The mean chance found below a child, for the player to move at n; its static chance before the first visit.
+  static float average(const Node& n, const Node& c, float v) {
+    if (!c.visits) return chance(v);
+    float p = c.total / c.visits;
+    return c.cur == n.cur ? p : 1.0f - p;
+  }
+
   // Most of the root's turns lose at once: then only those known to be safe are searched.
   bool narrow() const { return lost >= NARROW && lost > 4 * safe; }
 
+  // GUMBEL: the judgement and the chances found so far, as one score in log-odds. The more visits, the more the chances weigh.
+  float merit(const Node& n, const Node& c, int most) const {
+    return std::max(-20.0f, std::min(20.0f, c.prior)) + (50.0f + most) * average(n, c, child_value(n, c));
+  }
+
+  int most_visits(const Node& n) const {
+    int most = 0;
+    for (int k = 0; k < n.count; k++) most = std::max(most, tree[n.first + k].visits);
+    return most;
+  }
+
+  // GUMBEL, below the root: the child whose share of the visits is furthest below its share of the merit.
+  int select_by_merit(const Node& n) const {
+    int most = most_visits(n), best = -1, sum = 0;
+    float high = -1e9f, all = 0, top = -1e9f;
+    std::vector<std::pair<int, float> > open;
+    for (int k = 0, in = 0; k < n.count && in < width(n); k++) {
+      const Node& c = tree[n.first + k];
+      float v = child_value(n, c);
+      if (exact(v)) { if (v > 0) return -1; continue; }
+      in++;
+      if (c.over) continue;
+      open.push_back(std::make_pair(n.first + k, merit(n, c, most)));
+      high = std::max(high, open.back().second);
+      sum += c.visits;
+    }
+    for (auto& o : open) all += o.second = std::exp(o.second - high);
+    for (auto& o : open) {
+      float u = o.second / all - tree[o.first].visits / (1.0f + sum);
+      if (u > top) { top = u; best = o.first; }
+    }
+    return best;
+  }
+
+  // GUMBEL, at the root: the least visited of the turns in the running, or -1. `done`: the share of the time used.
+  int select_in_field(float done) {
+    const Node& n = tree[0];
+    if (exact(n.value) && n.value > 0) return -1;
+    int most = most_visits(n);
+    auto out = [&](int i) { return tree[i].over || exact(child_value(n, tree[i])); };
+    auto better = [&](int a, int b) { return merit(n, tree[a], most) > merit(n, tree[b], most); };
+    field.erase(std::remove_if(field.begin(), field.end(), out), field.end());
+    for (; stage < STAGES - 1 && done * STAGES >= stage + 1; stage++) {
+      std::stable_sort(field.begin(), field.end(), better);
+      field.resize(std::min(field.size(), (size_t)(CANDIDATES >> (stage + 1))));
+    }
+    // Lost turns make room for the next at the first stage, and whenever none is left.
+    if (!stage || field.empty())
+      for (int k = 0; k < n.count && field.size() < (size_t)(CANDIDATES >> stage); k++) {
+        int i = n.first + k;
+        if (!out(i) && std::find(field.begin(), field.end(), i) == field.end()) field.push_back(i);
+      }
+    int best = -1;
+    for (int i : field) if (best < 0 || tree[i].visits < tree[best].visits) best = i;
+    return best;
+  }
+
   int select(const Node& n) const {  // a child that is not settled, or -1
+    if (opt.style == GUMBEL && n.parent >= 0) return select_by_merit(n);
     int best = -1;
     bool only_safe = n.parent < 0 && safe && narrow();
     float top = -10, spread = opt.explore * std::sqrt(std::log((float)n.visits + 2.0f));
@@ -1785,7 +2091,7 @@ struct Player {
       if (exact(v)) { if (v > 0) return -1; continue; }
       in++;
       if (c.over) continue;
-      float u = chance(v) + spread / std::sqrt((float)c.visits + 1.0f);
+      float u = (opt.style == MONTE_CARLO ? average(n, c, v) : chance(v)) + spread / std::sqrt((float)c.visits + 1.0f);
       if (u > top) { top = u; best = n.first + k; }
     }
     return best;
@@ -1822,16 +2128,55 @@ struct Player {
   // The best searched turn, or the best static one if none was searched. `only_safe`: judged ones only, or -1.
   int choice(bool only_safe) const {
     const Node& n = tree[0];
-    int best = -1;
+    int best = -1, most = opt.style == GUMBEL ? most_visits(n) : 0;
     float top = -1e9f;
     for (int k = 0; k < n.count; k++) {
       const Node& c = tree[n.first + k];
       if (only_safe && !c.judged) continue;
       float v = child_value(n, c);
       float x = exact(v) ? v * 100 : c.expanded || c.visits ? v : v - 5000.0f;
+      if (!exact(v) && c.visits && (opt.style == MONTE_CARLO || opt.style == DESCENT)) x = c.visits + chance(v);
+      if (!exact(v) && opt.style == GUMBEL && c.visits)
+        x = merit(n, c, most) + (std::find(field.begin(), field.end(), n.first + k) == field.end() ? 0.0f : 5000.0f);
+      if (!exact(v) && n.first + k == picked) x += 5000.0f;
       if (x > top) { top = x; best = n.first + k; }
     }
     return best;
+  }
+
+  // The value of node i for its player, `depth` turns deep; a bound where that is enough.
+  float look(int i, int depth, float low, float high) {
+    if (tree[i].over || exact(tree[i].value) || !depth) return tree[i].value;
+    if (clock_now() > stop || full()) { cut = true; return tree[i].value; }
+    if (!tree[i].expanded) expand(i);
+    if (exact(tree[i].value) || !tree[i].count) return tree[i].value;
+    std::vector<std::pair<float, int> > order;
+    int first = tree[i].first;  // the children stay where they are; the node may move
+    for (int k = 0, in = 0; k < tree[i].count && in < width(tree[i]); k++) {
+      float v = child_value(tree[i], tree[first + k]);
+      order.push_back(std::make_pair(-v, first + k));
+      in += v > -500.0f;
+    }
+    std::stable_sort(order.begin(), order.end());
+    float best = -2 * WON;
+    for (size_t k = 0; k < order.size(); k++) {
+      int c = order[k].second;
+      bool same = tree[c].cur == tree[i].cur;
+      float old = tree[c].value;
+      tree[c].value = same ? look(c, depth - 1, low, high) : look(c, depth - 1, -high, -low);
+      if (cut && !exact(tree[c].value)) { tree[c].value = old; return best > -2 * WON ? best : tree[i].value; }
+      float v = child_value(tree[i], tree[c]);
+      if (i == 0 && tree[c].cur != tree[0].cur && !tree[c].judged && !exact(v) && v > best && k < 8) {
+        judge(c);  // never choose a turn that loses at once
+        v = child_value(tree[0], tree[c]);
+      }
+      if (v > best) { best = v; if (i == 0) picked = c; }
+      low = std::max(low, best);
+      if (low >= high) break;
+    }
+    if (best < -500.0f && !tree[i].whole) refresh(i);
+    else tree[i].value = best;
+    return tree[i].value;
   }
 
   // Returns the node of root_turns that ends the turn to play, or -1: not modelled.
@@ -1864,6 +2209,15 @@ struct Player {
     // Where nearly all turns lose, the safe ones are seldom those of the best
     // static value, so turns drawn from all of them are judged as well.
     int idle = 0;
+    Clock::time_point begun = Clock::now();
+    if (opt.style == ALPHA_BETA) {
+      for (int depth = 2; depth < 40 && !cut && expansions < max_expansions && !exact(tree[0].value); depth++) {
+        int before = expansions + judged;
+        look(0, depth, -2 * WON, 2 * WON);
+        if (expansions + judged == before) break;  // everything within the width is settled
+      }
+      idle = 1000;
+    }
     while (expansions < max_expansions && !full() && idle < 1000 && clock_now() < (narrow() && !safe ? until : stop)) {
       if (narrow() && safe < ENOUGH && (!safe || root_turns.draw(4))) {
         int k = tree[0].first + (int)root_turns.draw(tree[0].count);
@@ -1871,7 +2225,13 @@ struct Player {
         else idle++;
         continue;
       }
-      int i = select(tree[0]);
+      int i;
+      if (opt.style == GUMBEL && !(narrow() && safe)) {
+        float time = std::chrono::duration<float>(clock_now() - begun) / std::chrono::duration<float>(stop - begun);
+        i = select_in_field(std::max(time, (float)expansions / max_expansions));
+      } else {
+        i = select(tree[0]);
+      }
       if (i < 0) break;
       if (tree[i].cur != s.cur && !tree[i].judged && tree[i].visits == (lost >= 5 ? 0 : 1)) {
         judge(i);
@@ -1885,6 +2245,12 @@ struct Player {
       if (tree[i].expanded) { back_up(i); idle++; continue; }  // nothing left to learn there
       idle = 0;
       expand(i);
+      for (int k = 0; opt.style == DESCENT && k < 60 && expansions < max_expansions && !full() && clock_now() < stop; k++) {
+        int next = tree[i].expanded ? select(tree[i]) : i;  // on to the end of the game
+        if (next < 0) break;
+        i = next;
+        if (!tree[i].expanded) expand(i);
+      }
       lost += tree[i].parent == 0 && exact(tree[i].value);
     }
     int best = choice(false);
@@ -1903,6 +2269,7 @@ struct Player {
     out.judged = judged;
     out.safe = safe;
     out.nodes = nodes + guard->nodes;
+    out.rated = rated;
     out.bytes = bytes();
     out.plan_turns = 1;
     for (int i = best; tree[i].count; out.plan_turns++) {
@@ -2175,18 +2542,45 @@ int rt_terms(const RtState* in, float* out) {
   return RT_TERMS;
 }
 
+// A network from a file, for good; null when the file is not one.
+const void* rt_net_load(const char* path) {
+  try {
+    std::unique_ptr<Net> net(new Net());
+    return net->load(path) ? net.release() : nullptr;
+  } catch (...) { return nullptr; }
+}
+
+// The network's judgement of `n` positions of one board at the start of a turn, for the player to move, in log-odds.
+int rt_net_rate(const void* net, const RtState* in, int n, float* out) {
+  try {
+    std::vector<Net::Input> f(n);
+    for (int i = 0; i < n; i++) {
+      Config C;
+      State s;
+      if (!load(in[i], C, s) || s.completed || !Net::covers(C) || in[i].board != in[0].board) return UNSUPPORTED;
+      Net::read(C, s, f[i]);
+    }
+    if (n) ((const Net*)net)->rate(BOARDS.g[in[0].board], f.data(), n, out);
+    return n;
+  } catch (...) { return UNSUPPORTED; }
+}
+
 // Chooses a whole turn for the player to move. Returns the number of steps
 // written to `line`, or -1 when not modelled. `cancelled` may be null; once it
 // is not 0 the search ends, and its turn is not worth playing.
+// `net`: from rt_net_load, or null.
 int rt_think(const RtState* in, double seconds, int max_expansions, uint64_t seed, const float* weights,
-             double explore, int64_t inner_nodes, int root_width, int width, RtMove* line, int room, RtThink* out,
-             RtState* after, const int* cancelled) {
+             double explore, int64_t inner_nodes, int root_width, int width, int style, RtMove* line, int room, RtThink* out,
+             RtState* after, const int* cancelled, const void* net, int net_root, int net_inner) {
   Cancellable scope(cancelled);
   try {
     Config C;
     State s;
     if (!load(*in, C, s) || s.completed) return UNSUPPORTED;
-    Player::Options o = {(float)explore, inner_nodes, root_width, width};
+    if (style < Player::BEST_FIRST || style > Player::GUMBEL) return UNSUPPORTED;
+    Player::Options o = {style == Player::DESCENT ? 0.0f : (float)explore, inner_nodes, root_width, width, style,
+                         (const Net*)net, std::max(0, net_root), std::max(0, net_inner)};
+    if (net && !Net::covers(C)) return UNSUPPORTED;
     std::unique_ptr<Player> player(new Player(C, weights, o, seconds, seed));
     int node = player->think(s, max_expansions, *out);
     if (node < 0) return UNSUPPORTED;

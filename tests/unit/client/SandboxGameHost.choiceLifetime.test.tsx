@@ -1398,6 +1398,45 @@ describe('sandbox choice lifetime across game boundaries', () => {
     }
   });
 
+  it('waits for the ring choice even when all three moves land on the same square', async () => {
+    const game = setup(2, true);
+    const position = game.engine().getGameState();
+    position.currentPhase = 'movement';
+    position.rulesOptions = { ...position.rulesOptions, leaveRing: 'either' };
+    position.board.stacks.set('0,0', {
+      position: { x: 0, y: 0 },
+      rings: [1, 2],
+      controllingPlayer: 1,
+      stackHeight: 2,
+      capHeight: 1,
+    });
+    for (const player of position.players) player.ringsInHand--;
+    for (const key of ['0,1', '1,1', '3,0']) position.board.collapsedSpaces.set(key, 2);
+    position.players[1].territorySpaces = 3;
+    jest.useFakeTimers();
+    await game.restore(false, position);
+    const engine = game.engine();
+    const moves = engine.getValidMoves(1);
+    expect(moves.map((move) => move.leaves)).toEqual([undefined, 'top', 'bottom']);
+    for (const move of moves) {
+      expect(move).toMatchObject({ type: 'move_stack', to: { x: 2, y: 0 } });
+    }
+    await waitForLanding();
+    expect(engine.getGameState().moveHistory).toHaveLength(0);
+    fireEvent.click(getSquareCell(0, 0));
+    fireEvent.contextMenu(getSquareCell(0, 0));
+    fireEvent.contextMenu(getSquareCell(0, 0));
+    await waitForLanding();
+    expect(engine.getGameState().moveHistory).toHaveLength(0);
+    await act(async () => {
+      fireEvent.click(getSquareCell(2, 0));
+    });
+    const after = engine.getGameState();
+    expect(after.moveHistory[0]).toMatchObject({ type: 'move_stack', leaves: 'bottom' });
+    expect(after.board.stacks.get('0,0')?.rings).toEqual([2]);
+    expect(after.board.stacks.get('2,0')?.rings).toEqual([1]);
+  });
+
   it('keeps the landing manual while a different ring count is possible', async () => {
     const game = setup(2, true);
     const position = game.engine().getGameState();

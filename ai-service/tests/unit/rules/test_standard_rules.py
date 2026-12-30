@@ -33,6 +33,31 @@ def test_the_rules_are_written_as_typescript_writes_them():
     assert rules_for_new_game(board, 2, "sudden-death") == {**two, **points, "pointsTarget": 48}
     assert rules_for_new_game(board, 4) == {**more, **points, **keep, "pointsTarget": 24}
     assert rules_for_new_game(board, 2, "classic") == two
+    land, claims = {"landTarget": "alone"}, {"claimStacks": "one-player"}
+    for chosen, written in (
+        ({"land_target": True}, land),
+        ({"claim_stacks": True}, claims),
+        ({"land_target": True, "claim_stacks": True}, {**land, **claims}),
+    ):
+        assert rules_for_new_game(board, 2, **chosen) == rules_for_new_game(board, 2)
+        for players, target in ((3, 30), (4, 27)):
+            assert rules_for_new_game(board, players, **chosen) == {
+                **more, **points, **keep, **written, "pointsTarget": target
+            }
+            assert rules_for_new_game(BoardType.HEX8, players, **chosen) == {
+                **rules_for_new_game(BoardType.HEX8, players), **written
+            }
+            assert rules_for_new_game(board, players, "classic", **chosen) == more
+    for players in (2, 3, 4):
+        assert rules_for_new_game(board, players, real_moves=True) == {
+            **rules_for_new_game(board, players), "realMoves": "played"
+        }
+    assert rules_for_new_game(board, 2, "classic", real_moves=True) == two
+    assert rules_for_new_game(board, 2, leave_ring=True) == {
+        **rules_for_new_game(board, 2), "leaveRing": "either", "pointsTarget": 72
+    }
+    for other, players in ((board, 3), (BoardType.HEX8, 2)):  # not tested there
+        assert rules_for_new_game(other, players, leave_ring=True) == rules_for_new_game(other, players)
     with pytest.raises(ValueError, match="rules must be"):
         rules_for_new_game(board, 2, "new")
 

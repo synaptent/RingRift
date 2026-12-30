@@ -8,6 +8,7 @@ import {
   positionToString,
   type GameStatus,
   type GamePhase,
+  type RulesOptions,
 } from '../types/game';
 import { debugLog, flagEnabled } from '../utils/envFlags';
 import { planeAround, pointOnRay, squareOn } from './joinedEdges';
@@ -141,22 +142,40 @@ export function computeRingEliminationVictoryThreshold(
   return Math.round(ringsPerPlayer * (2 / 3 + (1 / 3) * (numPlayers - 1)));
 }
 
+/** Whether the game has the land target of RR-CANON-R064. `territoryRules` is its older name. */
+export function usesLandTarget({
+  rulesOptions,
+}: {
+  rulesOptions?: RulesOptions | undefined;
+}): boolean {
+  return rulesOptions?.landTarget === 'alone' || rulesOptions?.territoryRules === 'land-target';
+}
+
 /**
  * Calculate the minimum territory spaces required for territory victory.
  * Rule Reference: RR-CANON-R062-v2 – Territory victory threshold (dynamic).
  *
- * The new territory victory rule requires BOTH:
+ * The territory victory rule requires BOTH:
  *   1. Territory >= floor(totalSpaces / numPlayers) + 1 (this function)
  *   2. Territory > sum of all opponent territories (checked at evaluation)
  *
  * This dual-condition rule makes territory victory more achievable in
  * multiplayer games while maintaining balance through the dominance check.
  *
+ * With `landTarget: 'alone'` it is the land target of RR-CANON-R064, more than
+ * 2 / (players + 2) of the board, and condition 2 does not apply.
+ *
  * @param totalSpaces - Total number of spaces on the board
  * @param numPlayers - Number of players in the game
+ * @param rulesOptions - The game's rules
  * @returns Minimum territory spaces required for victory consideration
  */
-export function computeTerritoryVictoryMinimum(totalSpaces: number, numPlayers: number): number {
+export function computeTerritoryVictoryMinimum(
+  totalSpaces: number,
+  numPlayers: number,
+  rulesOptions?: RulesOptions
+): number {
+  if (usesLandTarget({ rulesOptions })) return Math.floor((2 * totalSpaces) / (numPlayers + 2)) + 1;
   return Math.floor(totalSpaces / numPlayers) + 1;
 }
 
@@ -540,6 +559,8 @@ export function hasAnyLegalMoveOrCaptureFromOnBoard(
     maxNonCaptureDistance?: number;
     /** Optional cap on how far beyond the target to search for capture landings. */
     maxCaptureLandingDistance?: number;
+    /** Do not count moves that end on a marker. */
+    sparesMarkers?: boolean;
     /** Enable detailed debug logging for this check */
     debug?: boolean;
   }
@@ -588,7 +609,7 @@ export function hasAnyLegalMoveOrCaptureFromOnBoard(
   const maxNonCapture = Math.max(0, defaultMaxNonCapture);
   if (maxNonCapture >= stack.stackHeight) {
     for (const dir of directions) {
-      for (let step = 1; step <= stack.stackHeight; step++) {
+      for (let step = 1; step <= stack.stackHeight || options?.sparesMarkers; step++) {
         const target: Position =
           dir.z !== undefined
             ? { x: from.x + dir.x * step, y: from.y + dir.y * step, z: fromZ + dir.z * step }
@@ -608,7 +629,8 @@ export function hasAnyLegalMoveOrCaptureFromOnBoard(
           break;
         }
 
-        if (step === stack.stackHeight) {
+        if (step >= stack.stackHeight) {
+          if (options?.sparesMarkers && board.getMarkerOwner?.(target) !== undefined) continue;
           // Empty space or marker at minimum legal distance (RR-CANON-R091/R092).
           if (debug) {
             debugLog(
@@ -849,6 +871,10 @@ export function legacyFingerprintGameState(state: GameState): string {
   if (state.rulesOptions?.scoring && state.turnPoints) {
     const { points, ringsAtTurnStart } = state.turnPoints;
     meta += `:${state.rulesOptions.scoring}:${points.join(',')}:${ringsAtTurnStart}`;
+  }
+  if (state.realMoves) {
+    const { idle, solo, soloTurns, turn } = state.realMoves;
+    meta += `:real:${idle.join(',')}:${solo}:${soloTurns}:${turn ?? ''}`;
   }
 
   if (state.board.edges) meta += `:edges-${state.board.territoryJoins ?? 'sides'}`;

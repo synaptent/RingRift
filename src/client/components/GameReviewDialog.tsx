@@ -56,18 +56,19 @@ function describeStep(move: Move, board: BoardState, nameOf: (player: number) =>
   const path =
     move.from && to ? ` from ${at(move.from)}${via ? ' via ' + at(via) : ''} to ${to}` : '';
   const rings = move.placementCount ?? 1;
+  const left = move.leaves ? ` and left its ${move.leaves} ring behind` : '';
 
   const did = (): string => {
     switch (move.type) {
       case 'place_ring':
         return `placed ${rings === 1 ? 'a ring' : `${rings} rings`} on ${to}`;
       case 'move_stack':
-        return `moved a stack${path}`;
+        return `moved a stack${path}${left}`;
       case 'overtaking_capture':
       case 'continue_capture_segment':
         return move.captureTarget
-          ? `jumped the stack on ${at(move.captureTarget)}${path && `, going${path}`}`
-          : `jumped a stack${path}`;
+          ? `jumped the stack on ${at(move.captureTarget)}${path && `, going${path}`}${left}`
+          : `jumped a stack${path}${left}`;
       case 'process_line':
         return 'made a line';
       case 'choose_line_option':

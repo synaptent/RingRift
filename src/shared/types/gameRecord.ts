@@ -22,6 +22,7 @@ import {
   Move,
   ProgressSnapshot,
   RulesOptions,
+  isSquareBoard,
   positionToString,
   stringToPosition,
 } from './game';
@@ -105,6 +106,8 @@ export interface MoveRecord {
 
   // Capture metadata (when applicable)
   captureTarget?: Position;
+  /** The ring that stayed behind instead of a marker. */
+  leaves?: NonNullable<Move['leaves']>;
 
   // Placement metadata
   placementCount?: number;
@@ -147,6 +150,7 @@ export function moveToMoveRecord(move: Move): MoveRecord {
     ...(move.from !== undefined && { from: move.from }),
     ...(move.to !== undefined && { to: move.to }),
     ...(move.captureTarget !== undefined && { captureTarget: move.captureTarget }),
+    ...(move.leaves && { leaves: move.leaves }),
     ...(move.placementCount !== undefined && { placementCount: move.placementCount }),
     ...(move.placedOnStack !== undefined && { placedOnStack: move.placedOnStack }),
     ...(move.formedLines !== undefined && { formedLines: move.formedLines }),
@@ -391,16 +395,18 @@ export function moveRecordToRRN(record: MoveRecord, boardType: BoardType): strin
     return 'S';
   }
 
+  const left = record.leaves ? `[${record.leaves}]` : '';
+
   if (t === 'move_stack') {
-    return `${posToStr(record.from)}-${posToStr(record.to)}`;
+    return `${posToStr(record.from)}-${posToStr(record.to)}${left}`;
   }
 
   if (t === 'overtaking_capture') {
-    return `${posToStr(record.from)}x${posToStr(record.captureTarget)}-${posToStr(record.to)}`;
+    return `${posToStr(record.from)}x${posToStr(record.captureTarget)}-${posToStr(record.to)}${left}`;
   }
 
   if (t === 'continue_capture_segment') {
-    return `${posToStr(record.from)}x${posToStr(record.captureTarget)}-${posToStr(record.to)}+`;
+    return `${posToStr(record.from)}x${posToStr(record.captureTarget)}-${posToStr(record.to)}${left}+`;
   }
 
   if (t === 'process_line') {
@@ -454,6 +460,7 @@ export function moveRecordToRRN(record: MoveRecord, boardType: BoardType): strin
 export interface ParsedRRNMove {
   moveType: MoveType;
   captureTarget?: Position;
+  leaves?: NonNullable<Move['leaves']>;
   placementCount?: number;
   option?: 1 | 2;
   recoveryOption?: 1 | 2;
@@ -529,7 +536,10 @@ export function parseRRNMove(notation: string, boardType: BoardType): ParsedRRNM
   // A negative cube coordinate also contains a minus sign.
   const recovery = trimmed.startsWith('R');
   const chain = trimmed.endsWith('+');
-  const text = recovery ? trimmed.slice(1).replace(/\/2$/, '') : trimmed.replace(/\+$/, '');
+  const left = /\[(top|bottom)\]\+?$/.exec(trimmed)?.[1] as Move['leaves'];
+  const text = recovery
+    ? trimmed.slice(1).replace(/\/2$/, '')
+    : trimmed.replace(/(?:\[(?:top|bottom)\])?\+?$/, '');
   const endpoints = text.split(/(?<=[\d)])-(?=[a-z(])/);
   if (endpoints.length === 2) {
     const [source, target, ...extra] = endpoints[0].split('x');
@@ -541,6 +551,7 @@ export function parseRRNMove(notation: string, boardType: BoardType): ParsedRRNM
         from,
         to,
         captureTarget: rrnToPosition(target, boardType),
+        ...(left && { leaves: left }),
       };
     }
     if (target === undefined && !chain) {
@@ -551,7 +562,7 @@ export function parseRRNMove(notation: string, boardType: BoardType): ParsedRRNM
           to,
           recoveryOption: trimmed.endsWith('/2') ? 2 : 1,
         };
-      return { moveType: 'move_stack', from, to };
+      return { moveType: 'move_stack', from, to, ...(left && { leaves: left }) };
     }
   }
 
@@ -663,15 +674,10 @@ export const CoordinateUtils = {
   getAllPositions(boardType: BoardType): Position[] {
     const positions: Position[] = [];
 
-    if (boardType === 'square8') {
-      for (let x = 0; x < 8; x++) {
-        for (let y = 0; y < 8; y++) {
-          positions.push({ x, y });
-        }
-      }
-    } else if (boardType === 'square19') {
-      for (let x = 0; x < 19; x++) {
-        for (let y = 0; y < 19; y++) {
+    if (isSquareBoard(boardType)) {
+      const { size } = BOARD_CONFIGS[boardType];
+      for (let x = 0; x < size; x++) {
+        for (let y = 0; y < size; y++) {
           positions.push({ x, y });
         }
       }
@@ -693,10 +699,9 @@ export const CoordinateUtils = {
    * Check if a position is valid for a given board type.
    */
   isValid(pos: Position, boardType: BoardType): boolean {
-    if (boardType === 'square8') {
-      return pos.x >= 0 && pos.x < 8 && pos.y >= 0 && pos.y < 8;
-    } else if (boardType === 'square19') {
-      return pos.x >= 0 && pos.x < 19 && pos.y >= 0 && pos.y < 19;
+    if (isSquareBoard(boardType)) {
+      const { size } = BOARD_CONFIGS[boardType];
+      return pos.x >= 0 && pos.x < size && pos.y >= 0 && pos.y < size;
     } else if (boardType === 'hexagonal' || boardType === 'hex8') {
       // Hexagonal validation using cube coordinates
       const radius = (BOARD_CONFIGS[boardType].size - 1) / 2;

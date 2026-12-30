@@ -11,7 +11,6 @@ Mirrors TypeScript types from src/shared/types/gameRecord.ts
 """
 from __future__ import annotations
 
-
 import re
 from datetime import datetime
 from enum import Enum
@@ -85,6 +84,7 @@ class MoveRecord(BaseModel):
 
     # Capture metadata (when applicable)
     capture_target: Position | None = Field(None, alias="captureTarget")
+    leaves: Literal["top", "bottom"] | None = None
 
     # Placement metadata
     recovery_option: int | None = Field(None, alias="recoveryOption")
@@ -125,6 +125,7 @@ class MoveRecord(BaseModel):
             "from": move.from_pos,
             "to": move.to,
             "captureTarget": move.capture_target,
+            "leaves": move.leaves,
             "placementCount": move.placement_count,
             "recoveryOption": move.recovery_option,
             "recoveryMode": move.recovery_mode,
@@ -340,6 +341,7 @@ def _generate_rrn(record: MoveRecord, board_type: BoardType) -> str:
 
     t = record.type
 
+    left = f"[{record.leaves}]" if record.leaves else ""
     if t == MoveType.PLACE_RING:
         base = f"P{pos_to_str(record.to)}"
         if record.placement_count and record.placement_count > 1:
@@ -353,17 +355,17 @@ def _generate_rrn(record: MoveRecord, board_type: BoardType) -> str:
         return "S"
 
     elif t in (MoveType.MOVE_STACK, MoveType.MOVE_RING):
-        return f"{pos_to_str(record.from_pos)}-{pos_to_str(record.to)}"
+        return f"{pos_to_str(record.from_pos)}-{pos_to_str(record.to)}{left}"
 
     elif t == MoveType.BUILD_STACK:
         return f"{pos_to_str(record.from_pos)}>{pos_to_str(record.to)}"
 
     elif t == MoveType.OVERTAKING_CAPTURE:
-        return f"{pos_to_str(record.from_pos)}x{pos_to_str(record.capture_target)}-{pos_to_str(record.to)}"
+        return f"{pos_to_str(record.from_pos)}x{pos_to_str(record.capture_target)}-{pos_to_str(record.to)}{left}"
 
     elif t == MoveType.CONTINUE_CAPTURE_SEGMENT:
         # Chain capture continuation
-        return f"{pos_to_str(record.from_pos)}x{pos_to_str(record.capture_target)}-{pos_to_str(record.to)}+"
+        return f"{pos_to_str(record.from_pos)}x{pos_to_str(record.capture_target)}-{pos_to_str(record.to)}{left}+"
 
     elif t == MoveType.PROCESS_LINE:
         # Use first marker position from formed line
@@ -464,7 +466,7 @@ def parse_rrn_move(notation: str, board_type: BoardType) -> tuple[MoveType, Posi
     # Only a minus between coordinates is a separator on a hex board.
     recovery = notation.startswith("R")
     chain = notation.endswith("+")
-    text = notation[1:].removesuffix("/2") if recovery else notation.removesuffix("+")
+    text = notation[1:].removesuffix("/2") if recovery else re.sub(r"(\[(top|bottom)\])?\+?$", "", notation)
     endpoints = re.split(r"(?<=[\d)])-(?=[a-z(])", text)
     if len(endpoints) == 2:
         start, end = endpoints

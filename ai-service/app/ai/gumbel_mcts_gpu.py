@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
-from ..models import BoardType, GameState
+from ..models import BoardType, GameState, require_ai_board
 from .gpu_batch import get_device
 from .gpu_batch_state import BatchGameState
 from .gpu_game_types import GamePhase as GPUGamePhase
@@ -91,6 +91,7 @@ class GPUSimulationEngine:
             device: GPU device (auto-detected if None)
             max_simulation_depth: Maximum moves per simulation
         """
+        require_ai_board(board_type)
         self.board_type = board_type
         self.num_players = num_players
         self.device = device or get_device()

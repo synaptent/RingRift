@@ -38,6 +38,7 @@ from app.models import (
     GameState,
     Move,
     Position,
+    require_ai_board,
 )
 from app.rules.geometry import BoardGeometry
 
@@ -1261,6 +1262,7 @@ def get_encoder_for_board_type(
         HexStateEncoder/HexStateEncoderV3 for HEXAGONAL/HEX8 boards, None for square boards
         (square boards use NeuralNetAI directly)
     """
+    require_ai_board(board_type)
     if board_type == BoardType.HEXAGONAL:
         if version.lower() == "v3":
             return HexStateEncoderV3(feature_version=feature_version)

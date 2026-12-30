@@ -492,6 +492,22 @@ describe('getSerializedState', () => {
 });
 
 describe('getLpsTrackingStateForUI', () => {
+  it('shows the player who alone made real moves for two turns or more', () => {
+    const own = { roundIndex: 4 } as Parameters<typeof getLpsTrackingStateForUI>[0];
+    const shown = (soloTurns: number) =>
+      getLpsTrackingStateForUI(own, { idle: [], solo: 2, soloTurns });
+    expect(shown(1)).toMatchObject({
+      consecutiveExclusiveRounds: 0,
+      consecutiveExclusivePlayer: null,
+    });
+    expect(shown(2)).toEqual({
+      roundIndex: 4,
+      consecutiveExclusiveRounds: 2,
+      consecutiveExclusivePlayer: 2,
+      exclusivePlayerForCompletedRound: 2,
+    });
+  });
+
   // The helper reads roundIndex, consecutiveExclusiveRounds, consecutiveExclusivePlayer and
   // exclusivePlayerForCompletedRound; currentRoundActorMask, currentRoundFirstPlayer and tag
   // are extra fields that must not be copied.

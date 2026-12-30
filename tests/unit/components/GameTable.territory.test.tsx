@@ -12,15 +12,22 @@ import {
 import { evaluateVictory } from '../../../src/shared/engine/aggregates/VictoryAggregate';
 import { isPositionOnBoard } from '../../../src/shared/engine/gameNotation';
 import { createInitialGameState } from '../../../src/shared/engine/initialState';
+import type { GameState } from '../../../src/shared/types/game';
 import { addCollapsedSpace, createTestMove, createTestPlayer } from '../../utils/fixtures';
 
-function position(scores: number[], board: 'square8' | 'hex8' = 'square8') {
+function position(
+  scores: number[],
+  board: 'square8' | 'hex8' = 'square8',
+  rules?: GameState['rulesOptions']
+) {
   const state = createInitialGameState(
     'hud',
     board,
     scores.map((_, i) => createTestPlayer(i + 1)),
     { initialTime: 0, increment: 0, type: 'rapid' },
-    false
+    false,
+    undefined,
+    rules
   );
   state.gameStatus = 'active';
   const owners = scores.flatMap((count, i) => Array<number>(count).fill(i + 1));
@@ -73,6 +80,17 @@ describe('territory progress on the game table', () => {
     expect(evaluateVictory(ahead)).toMatchObject({ winner: 1, reason: 'territory_control' });
     rerender(table(ahead));
     expect(territory(1)).toHaveTextContent('23 of 23');
+  });
+
+  it('needs no lead over the others with the land target', () => {
+    const state = position([25, 12, 20], 'square8', { territoryRules: 'land-target' });
+    expect(evaluateVictory(state).isGameOver).toBe(false);
+    render(table(state));
+    expect(territory(1)).toHaveTextContent('25 of 26');
+    expect(territory(3)).toHaveTextContent('20 of 26');
+    expect(
+      evaluateVictory(position([26, 12, 20], 'square8', { territoryRules: 'land-target' }))
+    ).toMatchObject({ winner: 1, reason: 'territory_control' });
   });
 
   it('keeps a departed fourth seat in the combined score on Hex8', () => {

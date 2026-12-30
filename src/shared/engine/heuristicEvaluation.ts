@@ -8,7 +8,12 @@ import type {
   BoardState,
 } from '../types/game';
 import { BOARD_CONFIGS } from '../types/game';
-import { getMovementDirectionsForBoardType, Direction } from './core';
+import {
+  computeTerritoryVictoryMinimum,
+  getMovementDirectionsForBoardType,
+  usesLandTarget,
+  type Direction,
+} from './core';
 
 /**
  * Complete heuristic weight profile matching Python HeuristicAI.
@@ -760,17 +765,21 @@ function victoryProximityBaseForPlayer(state: GameState, playerNumber: number): 
   const boardConfig = BOARD_CONFIGS[state.boardType];
   const totalSpaces = boardConfig?.totalSpaces ?? 64;
   const territoryMinimum =
-    state.territoryVictoryMinimum ?? Math.floor(totalSpaces / state.players.length) + 1;
+    state.territoryVictoryMinimum ??
+    computeTerritoryVictoryMinimum(totalSpaces, state.players.length, state.rulesOptions);
 
   // Calculate opponent territory sum
   const opponentTerritory = state.players
     .filter((p) => p.playerNumber !== playerNumber)
     .reduce((sum, p) => sum + p.territorySpaces, 0);
 
-  // Territory needed is the worse of: (1) reaching minimum, (2) exceeding opponents
+  // Territory needed is the worse of: (1) reaching minimum, (2) exceeding opponents.
+  // The land target (RR-CANON-R064) needs only the first.
   const territoryNeededForMinimum = territoryMinimum - player.territorySpaces;
   const territoryNeededForDominance = opponentTerritory + 1 - player.territorySpaces;
-  const territoryNeeded = Math.max(territoryNeededForMinimum, territoryNeededForDominance);
+  const territoryNeeded = usesLandTarget(state)
+    ? territoryNeededForMinimum
+    : Math.max(territoryNeededForMinimum, territoryNeededForDominance);
 
   if (ringsNeeded <= 0 || territoryNeeded <= 0) {
     return 1000.0;

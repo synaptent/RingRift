@@ -35,11 +35,12 @@ import type {
   RegionOrderChoice,
 } from '../../shared/types/game';
 import { territoryChoiceSpaces } from '../utils/territoryChoiceSpaces';
-import { BOARD_CONFIGS, positionToString } from '../../shared/types/game';
+import { BOARD_CONFIGS, isSquareBoard, positionToString } from '../../shared/types/game';
 import { describeRecordedDecision } from './decisionHistory';
 import {
   computeRingEliminationVictoryThreshold,
   computeTerritoryVictoryMinimum,
+  usesLandTarget,
 } from '../../shared/engine/core';
 import { hasAnyRecoveryMove } from '../../shared/engine/aggregates/RecoveryAggregate';
 import {
@@ -295,6 +296,8 @@ export interface HUDViewModel {
         territory: {
           leader?: { playerNumber: number; percentage: number; spaces: number };
           threshold: number;
+          /** The threshold is enough, whatever the others hold. */
+          alone?: boolean;
         };
         /** Points that win, under the optional scoring rules. */
         points?: { threshold: number };
@@ -697,6 +700,7 @@ function toAIInfoViewModel(player: Player): AIInfoViewModel {
 
 const BOARD_CONFIGS_LOCAL = {
   square8: { ringsPerPlayer: 18 },
+  square10: { ringsPerPlayer: 36 },
   square19: { ringsPerPlayer: 72 },
   hex8: { ringsPerPlayer: 18 },
   hexagonal: { ringsPerPlayer: 96 },
@@ -791,7 +795,7 @@ function getLpsRoundsRequired(gameState: GameState | undefined): number {
  *   on square8 with 2 / 3 / 4 players.
  * - Territory: GameState.territoryVictoryMinimum (RR-CANON-R062-v2), e.g. 33 on
  *   square8 2-player. A territory win also needs more territory than all
- *   opponents combined.
+ *   opponents combined, unless the game has the land target (`alone`, RR-CANON-R064).
  * Territory counts come from board.collapsedSpaces, as in the victory check.
  */
 export function computeVictoryProgress(gameState: GameState): HUDViewModel['victoryProgress'] {
@@ -815,7 +819,11 @@ function victoryProgressFor(
       : computeRingEliminationVictoryThreshold(ringsPerPlayer, numPlayers);
   const territoryThreshold =
     gameState.territoryVictoryMinimum ??
-    computeTerritoryVictoryMinimum(boardConfig?.totalSpaces ?? 64, numPlayers);
+    computeTerritoryVictoryMinimum(
+      boardConfig?.totalSpaces ?? 64,
+      numPlayers,
+      gameState.rulesOptions
+    );
 
   const pct = (value: number, target: number) =>
     target > 0 ? Math.round((value / target) * 100) : 0;
@@ -849,6 +857,7 @@ function victoryProgressFor(
     territory: {
       ...(territoryLeader ? { leader: territoryLeader } : {}),
       threshold: territoryThreshold,
+      ...(usesLandTarget(gameState) && { alone: true }),
     },
     ...(usesMultiplierScoring(gameState) && { points: { threshold: pointsTarget(gameState) } }),
   };
@@ -1679,7 +1688,7 @@ export function toBoardViewModel(
 
   // RR-FIX-2026-01-15: Log and guard against invalid board.size for square boards.
   // If size is 0 or missing, the loop won't generate any cells, causing blank display.
-  if ((board.type === 'square8' || board.type === 'square19') && (!board.size || board.size < 1)) {
+  if (isSquareBoard(board.type) && (!board.size || board.size < 1)) {
     console.error('[toBoardViewModel] Invalid board.size for square board:', {
       boardType: board.type,
       size: board.size,
@@ -1689,7 +1698,7 @@ export function toBoardViewModel(
   }
 
   // Generate all positions based on board type
-  if (board.type === 'square8' || board.type === 'square19') {
+  if (isSquareBoard(board.type)) {
     const size = board.size;
     for (let y = 0; y < size; y++) {
       for (let x = 0; x < size; x++) {
@@ -1724,7 +1733,7 @@ export function toBoardViewModel(
 
   // For square boards, organize into rows
   let rows: CellViewModel[][] | undefined;
-  if (board.type === 'square8' || board.type === 'square19') {
+  if (isSquareBoard(board.type)) {
     rows = [];
     const size = board.size;
     for (let y = 0; y < size; y++) {
