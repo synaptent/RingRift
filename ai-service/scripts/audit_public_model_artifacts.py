@@ -4,12 +4,14 @@
 This is intentionally a small release gate rather than a benchmark. It checks
 that the model file exists, its .sha256 sidecar matches, the checkpoint loads,
 and versioning metadata agrees with the advertised board/player config.
+Use --published to also require the exact public quick-eval release.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -18,6 +20,7 @@ from typing import Any
 from app.utils.torch_utils import compute_model_checksum, safe_load_checkpoint
 
 
+RELEASE_MANIFEST = Path(__file__).resolve().parents[2] / "docs/data/public_model_artifacts.json"
 DEFAULT_ARTIFACTS: dict[str, tuple[str, str, int]] = {
     "hex8_2p": ("models/canonical_hex8_2p.pth", "hex8", 2),
     "square8_2p": ("models/canonical_square8_2p.pth", "square8", 2),
@@ -41,6 +44,7 @@ class ArtifactAudit:
     metadata_ok: bool
     errors: list[str]
     warnings: list[str]
+    published_sha256: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -59,6 +63,25 @@ def _read_sidecar(path: Path) -> str | None:
         return None
     line = path.read_text().strip()
     return line.split()[0] if line else None
+
+
+def _published_checksums() -> dict[str, str]:
+    # The input directory may contain its own manifest. Only trust the checkout.
+    artifacts = json.loads(RELEASE_MANIFEST.read_text(encoding="utf-8"))["artifacts"]
+    checksums = {}
+    for key, (path, board, players) in DEFAULT_ARTIFACTS.items():
+        entry = artifacts[key]
+        digest = entry["sha256"]
+        if (
+            entry["path"] != f"ai-service/{path}"
+            or entry["board_type"] != board
+            or entry["num_players"] != players
+            or not isinstance(digest, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", digest)
+        ):
+            raise ValueError(f"invalid published artifact for {key}")
+        checksums[key] = digest
+    return checksums
 
 
 def _metadata_value(metadata: dict[str, Any], key: str) -> Any:
@@ -86,6 +109,8 @@ def audit_artifact(
     rel_path: str,
     board: str,
     players: int,
+    *,
+    published_sha256: str | None = None,
 ) -> ArtifactAudit:
     path = root / rel_path
     sidecar = Path(f"{path}.sha256")
@@ -97,7 +122,7 @@ def audit_artifact(
     metadata: dict[str, Any] = {}
     state_dict: dict[str, Any] = {}
 
-    if not path.exists():
+    if not path.is_file():
         errors.append(f"missing model file: {path}")
     else:
         file_sha = compute_model_checksum(path)
@@ -111,7 +136,10 @@ def audit_artifact(
             f"checksum mismatch: expected {sidecar_sha}, actual {file_sha}"
         )
 
-    if path.exists():
+    if file_sha and published_sha256 is not None and file_sha != published_sha256:
+        errors.append(f"not the published model: expected {published_sha256}, actual {file_sha}")
+
+    if sidecar_matches and not errors:
         try:
             checkpoint = safe_load_checkpoint(
                 path,
@@ -143,11 +171,11 @@ def audit_artifact(
     model_class = metadata.get("model_class")
     arch = metadata.get("architecture_version")
 
-    metadata_ok = True
-    if board_type != board:
+    metadata_ok = checkpoint_loads
+    if checkpoint_loads and board_type != board:
         metadata_ok = False
         errors.append(f"metadata board_type={board_type!r}, expected {board!r}")
-    if num_players != players:
+    if checkpoint_loads and num_players != players:
         metadata_ok = False
         errors.append(f"metadata num_players={num_players!r}, expected {players!r}")
 
@@ -163,7 +191,7 @@ def audit_artifact(
     return ArtifactAudit(
         config_key=config_key,
         path=rel_path,
-        exists=path.exists(),
+        exists=path.is_file(),
         sidecar_exists=sidecar.exists(),
         file_sha256=file_sha,
         sidecar_sha256=sidecar_sha,
@@ -176,6 +204,7 @@ def audit_artifact(
         metadata_ok=metadata_ok,
         errors=errors,
         warnings=warnings,
+        published_sha256=published_sha256,
     )
 
 
@@ -185,13 +214,25 @@ def main(argv: list[str] | None = None) -> int:
         "--root",
         type=Path,
         default=Path(__file__).resolve().parents[1],
-        help="ai-service root directory",
+        help="directory containing models/ (default: ai-service)",
+    )
+    parser.add_argument(
+        "--published",
+        action="store_true",
+        help="require both files to match the repository's public quick-eval manifest",
     )
     parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
     args = parser.parse_args(argv)
 
+    try:
+        checksums = _published_checksums() if args.published else {}
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        parser.error(f"cannot read public release manifest: {exc}")
+
     audits = [
-        audit_artifact(args.root, key, rel_path, board, players)
+        audit_artifact(
+            args.root, key, rel_path, board, players, published_sha256=checksums.get(key)
+        )
         for key, (rel_path, board, players) in DEFAULT_ARTIFACTS.items()
     ]
 
@@ -207,6 +248,8 @@ def main(argv: list[str] | None = None) -> int:
             status = "OK" if audit.ok else "FAIL"
             print(f"{status} {audit.config_key}: {audit.path}")
             print(f"  sha256: {audit.file_sha256}")
+            if audit.published_sha256:
+                print(f"  published sha256: {audit.published_sha256}")
             print(f"  model:  {audit.model_class} {audit.architecture_version}")
             print(f"  config: {audit.board_type}/{audit.num_players}p")
             for warning in audit.warnings:
