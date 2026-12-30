@@ -27,7 +27,9 @@ export function readHumanSeats(game: Partial<Game>) {
   if (!Number.isInteger(maxPlayers) || maxPlayers < 2 || maxPlayers > seats.length) return;
   const humanIds: string[] = [];
   for (const [index, [id, profileId]] of seats.entries()) {
-    if (id != null && profileId != null && id !== profileId) return;
+    // An omitted ID can come from a profile-only reply. A null ID means
+    // the seat is empty, so a profile still attached to it is inconsistent.
+    if (id !== undefined && profileId != null && id !== profileId) return;
     const player = id ?? profileId;
     if (player == null) continue;
     if (index >= maxPlayers) return;
@@ -46,9 +48,7 @@ export function hasMatchingJoinSeat(game: Partial<Game>, viewerId: string | unde
   const numbered = Object.keys(game).some((key) => /^player[1-4](Id)?$/.test(key));
   if (!numbered) return true;
 
-  // A profile can stand in for an omitted ID. An explicit null ID means
-  // the seat is empty, even when a display profile is still attached.
-  return roster.seats.some(([id, profileId]) => (id === undefined ? profileId : id) === viewerId);
+  return roster.humanIds.includes(viewerId);
 }
 
 export function roomSeats(game: Game, live: readonly Player[] = []) {

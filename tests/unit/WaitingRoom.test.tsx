@@ -127,6 +127,29 @@ it('a failed waiting-room departure never retries as an active resignation', asy
 });
 
 describe('waiting detail integrity', () => {
+  it.each([true, false])(
+    'withdraws the invite on a stale host profile (public %s)',
+    async (allowSpectators) => {
+      const room = { ...details, allowSpectators, player1: { id: 'A', username: 'Host A' } };
+      const legacy = { ...room, inviteCode: 'invite-b' };
+      delete legacy.player1Id;
+      get
+        .mockResolvedValueOnce(room)
+        .mockResolvedValueOnce({ ...room, player1Id: null } as unknown as Game)
+        .mockResolvedValueOnce(legacy);
+      const mounted = render(view([host]));
+      expect(await screen.findByText(/join\/invite-a/)).toBeVisible();
+      mounted.rerender(view([host, guest]));
+      await act(async () => {});
+      expect(screen.queryByText(/join\//)).toBeNull();
+      expect(screen.queryByRole('button', { name: /copy.*invite/i })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(await screen.findByText(/join\/invite-b/)).toBeVisible();
+      expect(get).toHaveBeenCalledTimes(3);
+      expect(leave).not.toHaveBeenCalled();
+    }
+  );
+
   it.each([
     ['active', 'Game in progress'],
     ['paused', 'Game paused'],
@@ -261,6 +284,8 @@ describe('waiting detail integrity', () => {
     ...[1, 5, 2.5, NaN, '3'].map((maxPlayers) => ({ maxPlayers })),
     { allowSpectators: 'false' },
     { allowSpectators: null },
+    { player1Id: null, player1: { id: 'A', username: 'Host A' } },
+    { player2Id: null, player2: { id: 'B', username: 'Guest B' } },
     { player1: { id: 'B', username: 'Guest B' } },
     { player2Id: 'B', player2: { id: 'C', username: 'Other' } },
     { player2Id: '   ' },
@@ -983,7 +1008,7 @@ describe('public waiting room membership', () => {
   it('respects incomplete details and a guest identified only by a profile', async () => {
     get
       .mockResolvedValueOnce(publicRoom)
-      .mockResolvedValueOnce({ ...gone, player3: { id: 'B' } } as Game);
+      .mockResolvedValueOnce({ ...publicRoom, player3: { id: 'B', username: 'Guest B' } });
     render(view([host, guest], 'B'));
     await act(async () => {});
     expect(leaveButton()).toBeEnabled();

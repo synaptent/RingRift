@@ -230,6 +230,45 @@ describe('active lobby pages', () => {
     );
   });
 
+  it.each(['missing row', 'unsafe id', 'unknown status', 'legacy response'])(
+    'keeps unconfirmed Resume links on a mixed active page (%s)',
+    async (problem) => {
+      mockActive.mockResolvedValueOnce(
+        summariesOf([makeSummary('old', 'active'), makeSummary('ended', 'active')])
+      );
+      const { result } = await mount();
+      const legacy = problem === 'legacy response';
+      let unreadable: unknown = null;
+      if (problem === 'unsafe id') unreadable = makeSummary('../old', 'active');
+      if (problem === 'unknown status')
+        unreadable = { ...makeSummary('old', 'active'), status: 'unknown' };
+      const games = [
+        makeSummary('fresh', 'active'),
+        unreadable as GameSummary,
+        makeSummary('ended', 'finished'),
+      ];
+      mockAvailable.mockResolvedValueOnce(listOf([makeGame('old'), makeGame('open')]));
+      mockActive.mockResolvedValueOnce(
+        legacy ? ({ games } as UserGamesResponse) : summariesOf(games)
+      );
+      await act(async () => {
+        await result.current.fetchAvailableGames();
+      });
+      const logs = errorCalls.splice(0);
+      expect(ids(result.current.activeGames)).toEqual(['old', 'fresh']);
+      expect(result.current.activeIncomplete).toBe(true);
+      expect(ids(result.current.availableGames)).toEqual(['open']);
+      expect(logs).toEqual([['Invalid rows in active lobby list']]);
+
+      mockActive.mockResolvedValueOnce(summariesOf([]));
+      await act(async () => {
+        await result.current.fetchAvailableGames();
+      });
+      expect(result.current.activeGames).toEqual([]);
+      expect(result.current.activeIncomplete).toBe(false);
+    }
+  );
+
   it('keeps previously confirmed and newly visible links if an older page fails', async () => {
     mockActive.mockResolvedValueOnce(summariesOf([makeSummary('old', 'active')]));
     const { result } = await mount();

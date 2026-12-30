@@ -98,6 +98,7 @@ function ratedLabel(isRated: unknown) {
 
 function GameCard({
   game,
+  personal,
   checkingSeats,
   onJoin,
   joinDisabled,
@@ -110,6 +111,7 @@ function GameCard({
   currentUserId,
 }: {
   game: Game;
+  personal: boolean;
   checkingSeats: boolean;
   onJoin: (gameId: string) => void;
   joinDisabled: boolean;
@@ -144,7 +146,8 @@ function GameCard({
     </Button>
   );
   const roster = roomSeats(game);
-  if (!roster) {
+  const seated = roster?.humanIds.includes(currentUserId);
+  if (!roster || (personal && !seated)) {
     return (
       <div
         data-testid={`lobby-game-${game.id}`}
@@ -159,7 +162,6 @@ function GameCard({
   }
   const { hostId, humanIds, filled: playerCount } = roster;
   const isCreator = Boolean(currentUserId) && hostId === currentUserId;
-  const seated = humanIds.includes(currentUserId);
   const isFull = playerCount >= game.maxPlayers;
   // Joining can start a rated clock. Keep existing seats and spectating
   // available while the player refreshes an incomplete offer.
@@ -614,6 +616,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
   const currentUserId = user?.id ?? '';
   const {
     availableGames,
+    personalRoomIds = new Set<string>(),
     checkingSeatIds,
     activeGames,
     isLoadingGames,
@@ -995,6 +998,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
   // Resume links and must never be offered as public spectator results.
   const rooms = availableGames.filter((game) => {
     if (game.status === 'waiting') return true;
+    if (personalRoomIds.has(game.id)) return false;
     if (game.status !== 'active' || game.allowSpectators !== true || checkingSeatIds.has(game.id))
       return false;
     const seats = roomSeats(game);
@@ -1605,6 +1609,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                     <GameCard
                       key={game.id}
                       game={game}
+                      personal={personalRoomIds.has(game.id)}
                       checkingSeats={checkingSeatIds.has(game.id)}
                       onJoin={handleJoinGame}
                       joinDisabled={launchDisabled}
