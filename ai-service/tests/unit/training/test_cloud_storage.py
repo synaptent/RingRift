@@ -3,7 +3,7 @@
 import gzip
 import json
 import sys
-from datetime import UTC, datetime, timezone
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -109,7 +109,7 @@ def test_uncertain_upload_retries_the_same_object_before_accepting_more_data(sto
     assert stats["total_samples"] == stats["total_bytes"] == 0
     assert stats["uploaded_files"] == []
     objects.fail_after_write = False
-    monkeypatch.setattr(cloud_storage.datetime, "now", lambda tz: datetime(2026, 12, 31, tzinfo=UTC))
+    monkeypatch.setattr(cloud_storage.datetime, "now", lambda tz: datetime(2026, 12, 31, tzinfo=tz))
     if explicit_retry:
         storage.flush()
     storage.write_line('{"row":1}')

@@ -275,7 +275,11 @@ class _CloudStorage(StorageBackend):
             )
 
         key, payload = self._pending
-        self._put(key, payload)
+        try:
+            self._put(key, payload)
+        except Exception:
+            logger.error("Failed to upload %d samples to %s", len(self._buffer), self._backend)
+            raise
 
         count = len(self._buffer)
         uri = f"{self._scheme}://{self._bucket_name}/{key}"
