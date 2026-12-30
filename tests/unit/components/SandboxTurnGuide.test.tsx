@@ -1,7 +1,10 @@
 import '@testing-library/jest-dom';
 import { render, screen } from '@testing-library/react';
 import { SandboxTurnGuide } from '../../../src/client/components/sandbox/SandboxTurnGuide';
-import { lastTurnScore } from '../../../src/client/components/sandbox/lastTurnScore';
+import {
+  lastTurnScore,
+  toSandboxVictoryViewModel,
+} from '../../../src/client/components/sandbox/lastTurnScore';
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
 import { rulesForNewGame } from '../../../src/shared/engine/standardRules';
 import type { GameState, Move } from '../../../src/shared/types/game';
@@ -127,4 +130,39 @@ it.each(['forced_elimination', 'swap_sides', 'resign'] as const)('skips %s', (ty
   const { live, at } = position();
   live.moveHistory[1].type = type;
   expect(lastTurnScore(live, at)).toBeNull();
+});
+
+it('explains the winning payment only for a confirmed points finish with matching history', () => {
+  const { before, after, at } = position();
+  before.turnPoints = { points: [44, 8], ringsAtTurnStart: 2 };
+  after.turnPoints = { points: [50, 8], ringsAtTurnStart: 0 };
+  after.gameStatus = 'completed';
+  after.currentPhase = 'game_over';
+  after.winner = 1;
+  const result = {
+    winner: 1,
+    reason: 'ring_elimination' as const,
+    finalScore: {
+      ringsEliminated: { 1: 4, 2: 0 },
+      ringsRemaining: { 1: 3, 2: 1 },
+      territorySpaces: { 1: 0, 2: 0 },
+    },
+  };
+  const history = { getStateAtMoveIndex: at };
+  const view = () => toSandboxVictoryViewModel(result, after, { you: 1 }, history);
+  const reason = 'You scored 50 points. The first to 48 wins.';
+  expect(view()?.description).toBe(`${reason} Winning turn: 2 rings out × 3 stacks = 6 points.`);
+  expect(toSandboxVictoryViewModel(result, after, { you: 1 }, null)?.description).toBe(reason);
+  expect(toSandboxVictoryViewModel(result, after, {}, history)?.description).not.toContain(
+    'Winning turn'
+  );
+  for (const other of ['territory_control', 'timeout'] as const) {
+    const different = { ...result, reason: other };
+    const otherView = toSandboxVictoryViewModel(different, after, { you: 1 }, history);
+    expect(otherView?.description).not.toContain('Winning turn');
+  }
+  before.turnPoints.points = [45, 8];
+  expect(view()?.description).toBe(reason);
+  delete before.turnPoints;
+  expect(view()?.description).toBe(reason);
 });

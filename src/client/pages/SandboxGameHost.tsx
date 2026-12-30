@@ -63,6 +63,7 @@ import { SandboxWarnings } from '../components/sandbox/SandboxWarnings';
 import { PracticeNotes } from '../components/sandbox/PracticeNotes';
 import { SandboxResultGuide } from '../components/sandbox/SandboxResultGuide';
 import { SandboxTurnGuide } from '../components/sandbox/SandboxTurnGuide';
+import { toSandboxVictoryViewModel } from '../components/sandbox/lastTurnScore';
 import { OnboardingModal } from '../components/OnboardingModal';
 // Sandbox components for decomposed view
 import { SandboxBoardSection, SandboxGameTools } from '../components/sandbox';
@@ -103,7 +104,6 @@ import { useBoardPlayback, withShownTotals } from '../hooks/useBoardPlayback';
 import {
   toBoardViewModel,
   toSandboxEventLogViewModel,
-  toVictoryViewModel,
   toHUDViewModel,
   deriveBoardDecisionHighlights,
 } from '../adapters/gameViewModels';
@@ -2050,18 +2050,12 @@ export const SandboxGameHost: React.FC = () => {
       })
     : null;
 
-  const sandboxVictoryViewModel = sandboxVictoryResult
-    ? toVictoryViewModel(
-        sandboxVictoryResult,
-        sandboxGameState?.players ?? [],
-        sandboxGameState ?? undefined,
-        {
-          currentUserId: user?.id,
-          you: humanSeat,
-          colorVisionMode,
-        }
-      )
-    : null;
+  const sandboxVictoryViewModel = toSandboxVictoryViewModel(
+    sandboxVictoryResult,
+    sandboxGameState,
+    { currentUserId: user?.id, you: humanSeat, colorVisionMode },
+    isBeginnerMode && !isInReplayMode ? sandboxEngine : null
+  );
 
   // Create unified HUD view model using toHUDViewModel (matches backend host pattern)
   const sandboxLpsTracking = sandboxEngine?.getLpsTrackingState();
