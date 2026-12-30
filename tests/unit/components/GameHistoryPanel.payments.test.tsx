@@ -10,7 +10,11 @@ jest.mock('../../../src/client/services/api', () => ({
   gameApi: { getGameHistory: jest.fn() },
 }));
 
-async function history(boardType: BoardType, data: Record<string, unknown>[]) {
+async function history(
+  boardType: BoardType,
+  data: Record<string, unknown>[],
+  rowType = 'move_stack'
+) {
   const roomState = createTestGameState({ boardType, board: createTestBoard(boardType) });
   jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
     gameId: roomState.id,
@@ -19,7 +23,7 @@ async function history(boardType: BoardType, data: Record<string, unknown>[]) {
       playerId: 'p2',
       playerName: 'Second',
       moveNumber: i + 1,
-      moveType: 'move_stack',
+      moveType: rowType,
       moveData: { player: 2, ...payload, moveNumber: i + 1 },
       timestamp: hosted.startedAt,
     })),
@@ -217,5 +221,96 @@ it('shows the recovery line independently of the path and payment in room histor
   for (const item of unknown) {
     expect(item).toHaveTextContent('Pay 1 from h1');
     expect(item).not.toHaveTextContent(/Line|segment|–/);
+  }
+});
+
+it('hides conflicting payment labels without changing the original room details', async () => {
+  const to = { x: 3, y: 3, z: null };
+  const source = { position: to, capHeight: 3, totalHeight: 4 };
+  const step = { type: 'eliminate_rings_from_stack', to, eliminationFromStack: source };
+  const single = { ...step, eliminatedRings: [{ player: 2, count: 1 }] };
+  const triple = { ...step, eliminatedRings: [{ player: 2, count: 3 }] };
+  const [line, recovery, cap, legacy, ...conflicts] = await history('square8', [
+    { ...single, eliminationContext: 'line' },
+    { ...single, eliminationContext: 'recovery' },
+    { ...triple, eliminationContext: 'territory' },
+    { ...triple, eliminationContext: null, eliminationFromStack: null },
+    { ...triple, eliminationContext: 'line' },
+    { ...triple, eliminationContext: 'recovery' },
+    { ...single, eliminationContext: 'territory' },
+    {
+      ...single,
+      eliminationContext: 'line',
+      eliminationFromStack: { ...source, position: { x: 0, y: 0 } },
+    },
+    {
+      ...triple,
+      eliminationContext: 'territory',
+      eliminationFromStack: { ...source, totalHeight: 2 },
+    },
+  ]);
+  for (const row of conflicts) expect(row).toHaveAccessibleName(/Remove rings/);
+  for (const row of [line, recovery]) expect(row).toHaveAccessibleName(/Remove 1 ring\b/);
+  for (const row of [cap, legacy]) expect(row).toHaveAccessibleName(/Remove 3 rings/);
+  fireEvent.click(conflicts[0]);
+  expect(screen.getByText(/"eliminationContext"/)).toHaveTextContent('"count": 3');
+});
+
+it('recognizes matching axial and cube cells on a Hex8 cap payment', async () => {
+  const entry = {
+    type: 'eliminate_rings_from_stack',
+    to: { x: -2, y: 3, z: -1 },
+    eliminationContext: 'territory',
+    eliminatedRings: [{ player: 2, count: 2 }],
+  };
+  const [match, other] = await history(
+    'hex8',
+    [3, 2].map((y) => ({
+      ...entry,
+      eliminationFromStack: { position: { x: -2, y }, capHeight: 2, totalHeight: 3 },
+    }))
+  );
+  expect(match).toHaveAccessibleName(/Remove 2 rings at h7/);
+  expect(other).toHaveAccessibleName(/Remove rings at h7/);
+});
+
+it('shows legacy room choices inside coarse move rows without changing the stored actions', async () => {
+  const cells = [0, 1, 2, 3].map((x) => ({ x, y: 2, z: null }));
+  const line = { type: 'choose_line_reward', to: cells[0] };
+  const area = { type: 'process_territory_region', to: cells[1] };
+  const region = { spaces: cells.slice(1), controllingPlayer: 1, isDisconnected: true };
+  const [scored, claimed, missing, conflict] = await history('square8', [
+    { ...line, collapsedMarkers: cells },
+    { ...area, disconnectedRegions: [region] },
+    line,
+    { ...area, disconnectedRegions: [{ ...region, spaces: [cells[0]] }] },
+  ]);
+  expect(scored).toHaveAccessibleName(/Line a6–d6 \(legacy\)/);
+  expect(claimed).toHaveAccessibleName(/Territory · b6 \(3 spaces\) \(legacy\)/);
+  expect(missing).toHaveAccessibleName(/Line Reward \(legacy\)/);
+  expect(conflict).toHaveAccessibleName(/Claim Territory \(legacy\)/);
+  for (const row of [missing, conflict]) expect(row).not.toHaveTextContent(/a6|b6|\bto\b/);
+  fireEvent.click(claimed);
+  expect(screen.getByText(/"process_territory_region"/)).not.toHaveTextContent(
+    'choose_territory_option'
+  );
+});
+
+it('does not present anchors as destinations for legacy room choices from the row type', async () => {
+  const to = { x: -2, y: 3, z: -1 };
+  const region = { spaces: [to], controllingPlayer: 2, isDisconnected: true };
+  const [recorded, incomplete, invalid] = await history(
+    'hex8',
+    [
+      { to, disconnectedRegions: [region] },
+      { to },
+      { type: null, to, disconnectedRegions: [region] },
+    ],
+    'process_territory_region'
+  );
+  expect(recorded).toHaveAccessibleName(/Territory · h7 \(1 space\) \(legacy\)/);
+  for (const row of [incomplete, invalid]) {
+    expect(row).toHaveAccessibleName(/Claim Territory \(legacy\)/);
+    expect(row).not.toHaveTextContent(/h7|\bto\b|space/);
   }
 });

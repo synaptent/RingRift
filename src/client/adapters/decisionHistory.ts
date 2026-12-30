@@ -1,5 +1,6 @@
 import type { BoardDecisionHighlightsViewModel } from './gameViewModels';
 import { positionlessMoveLabel } from '../utils/moveTypeLabels';
+import { positionKeys } from '../../shared/engine/positionKeys';
 import { getPathOnBoard } from '../../shared/engine/core';
 import { formatPosition, type MoveNotationOptions } from '../../shared/engine/notation';
 import { hasBoardCoordinates, isValidPosition } from '../../shared/engine/validators/utils';
@@ -30,7 +31,12 @@ export type PaymentMove = Pick<
 
 // Only a full-cap payment can use the old cap height when a history
 // omits the cost. A line or recovery can cost one ring from a taller stack.
-function ringCost(move: PaymentMove, fullCap: boolean): number | undefined {
+export function recordedRingCost(
+  move: PaymentMove,
+  options?: MoveNotationOptions
+): number | undefined {
+  const context = move.type === 'forced_elimination' ? 'forced' : move.eliminationContext;
+  const fullCap = context === 'forced' || context === 'territory';
   const cost = move.eliminatedRings;
   const source = move.eliminationFromStack;
   if (
@@ -39,15 +45,20 @@ function ringCost(move: PaymentMove, fullCap: boolean): number | undefined {
   ) {
     return undefined;
   }
+  if ((context === 'line' || context === 'recovery') && cost && cost[0].count !== 1)
+    return undefined;
   if (
-    fullCap &&
-    source &&
+    source != null &&
     (!move.to ||
       !source.position ||
-      positionToString(source.position) !== positionToString(move.to) ||
+      !positionKeys(move.to, options?.boardType ?? 'square8').includes(
+        positionToString(source.position)
+      ) ||
+      !Number.isSafeInteger(source.capHeight) ||
+      source.capHeight < 1 ||
       !Number.isSafeInteger(source.totalHeight) ||
       source.totalHeight < source.capHeight ||
-      (cost && cost[0].count !== source.capHeight))
+      (fullCap && cost && cost[0].count !== source.capHeight))
   ) {
     return undefined;
   }
@@ -158,7 +169,7 @@ export function describeRecordedPayment(
     case 'eliminate_rings_from_stack':
     case 'forced_elimination': {
       const context = move.type === 'forced_elimination' ? 'forced' : move.eliminationContext;
-      const count = ringCost(move, context === 'forced' || context === 'territory');
+      const count = recordedRingCost(move, notationOptions);
       const target = historyCell(move.to, notationOptions);
       const where = target ? ` from ${target}` : '';
       const rings = count ? `${count} ring${count === 1 ? '' : 's'}` : '';
