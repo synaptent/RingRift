@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { ReplayPanel } from '../../../src/client/components/ReplayPanel';
 import { MoveInfo } from '../../../src/client/components/ReplayPanel/MoveInfo';
 import { gameApi } from '../../../src/client/services/api';
@@ -110,8 +110,12 @@ it.each(['object', 'json'])('shows payments across a swap (%s)', async (encoding
       defaultCollapsed={false}
     />
   );
-  fireEvent.click(await screen.findByText(game.id.slice(0, 8)));
-  await screen.findByTitle(/^Move 164:/);
+  const recording = await screen.findByText(game.id.slice(0, 8));
+  // Flush the mocked history and details together with the 164-move render.
+  await act(async () => {
+    fireEvent.click(recording);
+  });
+  expect(screen.getByTitle(/^Move 164:/)).toBeInTheDocument();
   for (const [step, description] of [
     [
       153,
