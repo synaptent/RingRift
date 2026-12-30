@@ -31,11 +31,14 @@ static void initTables(){static const int SX[8]={1,1,0,-1,-1,-1,0,1},SY[8]={0,1,
 static void setBoard(const char*b,int line=4){HEX=b[0]=='h'||b[0]=='t';HWRAP=b[0]=='t';WRAP=b[0]=='w'||b[0]=='x';KING=b[0]=='w';SZ=atoi(b+1);LL=line;initTables();} // "s5" = 5x5, "h2" = hexagon of radius 2, "t4" = the same with joined edges
 struct Stk{u64 bits;u8 cell,h;};
 static const int MAXS=62;
-struct Rule{int kind,T,rings;const char*name;int ta=0;}; // ta: territory option, 3 = a claim on a normal turn needs two controlled stacks outside the region (so one is left after paying), 1 = a claim needs a stack controlled when the turn began, 2 = no single claimed region above 32 cells // kind 0 ordinary, 1 no point for noncapturing marker landing if no stack at turn end, 2 rings x stacks at turn end
+struct Rule{int kind,T,rings;const char*name;int ta=0;bool real=false;}; // ta: territory option, 3 = a claim on a normal turn needs two controlled stacks outside the region (so one is left after paying), 1 = a claim needs a stack controlled when the turn began, 2 = no single claimed region above 32 cells // kind 0 ordinary, 1 no point for noncapturing marker landing if no stack at turn end, 2 rings x stacks at turn end
 static bool ISLE=true; // also claim islands walled only by claimed cells with no stack inside (live rules allow this; rr5.h missed it when no marker elsewhere revealed them)
 static thread_local Rule RU={0,24,24,"ord24"};
 struct Cnt{int8_t on,t[2],rounds,pl,spent;}; // last-player rounds that start at one seat; t: -1 no turn yet, else had a real action
-struct S{u64 m[2],c[2],occ;u8 n,hand[2],elim[2];int8_t win;u8 how;u8 pl;u8 nc;int16_t pt[2];Cnt ct[2];Stk st[MAXS]; // nc: noncapturing marker landing this turn; xp/xr: exclusive player and rounds; act0: P1 had a real action this round (-1 none yet)
+// What a game counted by the real moves played (RU.real, RR-CANON-R174) keeps: the board at the start of the turn of player lp-1, to tell
+// afterwards what kind of turn it was; idle: who had a turn without a real move since the last one that counts (bits 1, 2); soP, soN: the only player with real moves lately (1, 2; 0 none) and their number. line: this turn collapsed a line (1), claimed territory (2).
+struct Real{u64 sg,mk;u8 lp,ctl,hd,el,oc,fr,rn,line,idle,soP,soN;};
+struct S{u64 m[2],c[2],occ;u8 n,hand[2],elim[2];int8_t win;u8 how;u8 pl;u8 nc;int16_t pt[2];Cnt ct[2];Real rl;Stk st[MAXS]; // nc: noncapturing marker landing this turn; xp/xr: exclusive player and rounds; act0: P1 had a real action this round (-1 none yet)
 
  S&operator=(const S&o){memcpy((void*)this,&o,offsetof(S,st)+o.n*sizeof(Stk));return *this;}
  S(const S&o){*this=o;} S(){memset((void*)this,0,offsetof(S,st));win=-1;hand[0]=hand[1]=RU.rings;}
@@ -129,7 +132,7 @@ template<class CB> struct Turn{int p;CB&cb;HS&hs;Path path;static constexpr bool
      bool dup=false;for(int k=0;k<nd;k++)if(done[k]==r)dup=true;if(dup)continue;if(nd<24)done[nd++]=r;
      S u=s;u64 mk=s.m[0]|s.m[1];u64 bd=nbT(r)&~r&mk;
      for(int i=u.n-1;i>=0;i--)if(r>>u.st[i].cell&1){u.elim[p]+=u.st[i].h;delS(u,i);}
-     u.m[0]&=~(r|bd);u.m[1]&=~(r|bd);u.c[p]|=r|bd;push('R',__builtin_ctzll(r),__builtin_popcountll(r),0);victory(u,p);
+     u.m[0]&=~(r|bd);u.m[1]&=~(r|bd);u.c[p]|=r|bd;u.rl.line|=2;push('R',__builtin_ctzll(r),__builtin_popcountll(r),0);victory(u,p);
      if(u.win>=0){if(fin(u))return true;}else if(pay(u,u))return true;
      path.n--;}}}
   S u=s;return fin(u);}
@@ -161,8 +164,8 @@ template<class CB> struct Turn{int p;CB&cb;HS&hs;Path path;static constexpr bool
  bool lines(const S&s){if(tw&&hopeless(s))return false;u64 m=s.m[p];bool found=false;
   for(int e=0;e<NLD;e++){int d=LD[e],o=OPP(d);u64 mm=m;while(mm){int c=__builtin_ctzll(mm);mm&=mm-1;bool loop=WRAP&&isLoop(m,c,d);if(loop){if(!lowest(c,d))continue;}else if(RL[c][o]&&(m>>RAY[c][o][0]&1))continue;int len=1;while(len<=RL[c][d]&&(m>>RAY[c][d][len-1]&1))len++;if(len<LL)continue;found=true;
     auto cellat=[&](int k){if(WRAP)k&=7;return k?RAY[c][d][k-1]:c;};
-    {S u=s;for(int k=0;k<len;k++){u64 b=BIT(cellat(k));u.m[p]&=~b;u.c[p]|=b;}push('L',c,len,255);victory(u,p);if(u.win>=0){if(fin(u))return true;}else if(ctrl(u,p)){for(int i=0;i<u.n;i++)if(top(u.st[i])==p){S v=u;push('E',u.st[i].cell);elimTop(v,i);victory(v,p);if(v.win>=0){if(fin(v))return true;}else if(!seen(v,3,0))if(lines(v))return true;path.n--;}}else if(!seen(u,3,0))if(lines(u))return true;path.n--;}
-    if(len>LL)for(int st=0;loop?st<8:st+LL<=len;st++){S u=s;for(int k=st;k<st+LL;k++){u64 b=BIT(cellat(k));u.m[p]&=~b;u.c[p]|=b;}push('L',c,len,st);victory(u,p);if(u.win>=0){if(fin(u))return true;}else if(!seen(u,3,0))if(lines(u))return true;path.n--;}
+    {S u=s;for(int k=0;k<len;k++){u64 b=BIT(cellat(k));u.m[p]&=~b;u.c[p]|=b;}u.rl.line|=1;push('L',c,len,255);victory(u,p);if(u.win>=0){if(fin(u))return true;}else if(ctrl(u,p)){for(int i=0;i<u.n;i++)if(top(u.st[i])==p){S v=u;push('E',u.st[i].cell);elimTop(v,i);victory(v,p);if(v.win>=0){if(fin(v))return true;}else if(!seen(v,3,0))if(lines(v))return true;path.n--;}}else if(!seen(u,3,0))if(lines(u))return true;path.n--;}
+    if(len>LL)for(int st=0;loop?st<8:st+LL<=len;st++){S u=s;for(int k=st;k<st+LL;k++){u64 b=BIT(cellat(k));u.m[p]&=~b;u.c[p]|=b;}u.rl.line|=1;push('L',c,len,st);victory(u,p);if(u.win>=0){if(fin(u))return true;}else if(!seen(u,3,0))if(lines(u))return true;path.n--;}
   }}
   if(found)return false;return terr(s);}
  bool terr(const S&s){ // optional claims
@@ -172,7 +175,7 @@ template<class CB> struct Turn{int p;CB&cb;HS&hs;Path path;static constexpr bool
      bool dup=false;for(int k=0;k<nd;k++)if(done[k]==r)dup=true;if(dup)continue;if(nd<24)done[nd++]=r;
      S u=s;u64 mk=s.m[0]|s.m[1];u64 bd=nbT(r)&~r&mk;
      for(int i=u.n-1;i>=0;i--)if(r>>u.st[i].cell&1){u.elim[p]+=u.st[i].h;delS(u,i);}
-     u.m[0]&=~(r|bd);u.m[1]&=~(r|bd);u.c[p]|=r|bd;push('R',__builtin_ctzll(r),__builtin_popcountll(r),0);victory(u,p);
+     u.m[0]&=~(r|bd);u.m[1]&=~(r|bd);u.c[p]|=r|bd;u.rl.line|=2;push('R',__builtin_ctzll(r),__builtin_popcountll(r),0);victory(u,p);
      if(u.win>=0){if(fin(u))return true;}else for(int i=0;i<u.n;i++)if(top(u.st[i])==p){S v=u;push('K',u.st[i].cell);elimCap(v,i);victory(v,p);if(v.win>=0){if(fin(v))return true;}else if(!seen(v,4,0))if(terr(v))return true;path.n--;}
      path.n--;}}}
   if(blocked&&!path.n){for(int i=0;i<s.n;i++)if(top(s.st[i])==p){S v=s;elimCap(v,i);push('F',s.st[i].cell);forced=true;if(fin(v))return true;forced=false;path.n--;}return false;}
@@ -190,8 +193,25 @@ static S parse(const std::string&line){std::istringstream i(line);std::string w,
 // real action (placement, move or jump) available to p at turn start
 static bool realAct(const S&s,int p){for(int i=0;i<s.n;i++)if(top(s.st[i])==p&&hasMove(s,i))return true;if(!s.hand[p])return false;u64 blk=s.c[0]|s.c[1]|s.m[0]|s.m[1]|~VALID;
  for(int c=0;c<64;c++){if(blk>>c&1)continue;S t=s;if(s.occ>>c&1){Stk&k=t.st[findS(t,c)];k.bits|=(u64)p<<k.h;k.h++;if(hasMove(t,findS(t,c)))return true;}else for(int q=1;q<=3&&q<=s.hand[p];q++){S u=s;addStk(u,c,q,p?(BIT(q)-1):0);if(hasMove(u,u.n-1))return true;}}return false;}
+// a real move available to p at turn start: as realAct, but not a single ring that could only be lost on a marker
+static bool realNow(const S&s,int p){for(int i=0;i<s.n;i++)if(top(s.st[i])==p&&hasMove(s,i))return true;if(!s.hand[p])return false;u64 mk=s.m[0]|s.m[1],blk=s.c[0]|s.c[1]|mk|~VALID;
+ for(int c=0;c<64;c++){if(blk>>c&1)continue;if(s.occ>>c&1){S t=s;Stk&k=t.st[findS(t,c)];k.bits|=(u64)p<<k.h;k.h++;if(hasMove(t,findS(t,c)))return true;continue;}
+  for(int q=1;q<=3&&q<=s.hand[p];q++){S u=s;addStk(u,c,q,p?(BIT(q)-1):0);if(q>1?hasMove(u,u.n-1):hasCap(u,u.n-1))return true;}
+  for(int d=0;d<ND;d++)for(int j=0;j<RL[c][d];j++){int q=RAY[c][d][j];if((s.c[0]|s.c[1]|s.occ)>>q&1)break;if(!(mk>>q&1))return true;}}return false;}
+// lpsStart for RU.real: a round without a real move ends the game by the stalemate ladder (how 4), three turns with real moves of one player only win it (how 5)
+static void realStart(S&s){int p=s.pl;Real&c=s.rl;u8 oc=__builtin_popcountll(s.m[0]|s.m[1]|s.c[0]|s.c[1]);u64 a=0;for(int i=0;i<s.n;i++)a+=mix(s.st[i].bits*0x9E3779B97F4A7C15ULL+((u64)s.st[i].cell<<8|s.st[i].h)+0x1234567);u64 mk=mix(mix(mix(mix(s.m[0]+1)^s.m[1]*3)^s.c[0]*5)^s.c[1]*7);
+ if(c.lp!=p+1){if(c.lp){int q=c.lp-1;bool same=a==c.sg;int kd; // 1 real, 2 one ring placed and lost, 3 forced elimination, 4 recovery or pass
+   if(s.hand[q]<c.hd)kd=same&&!c.line&&c.hd-s.hand[q]==1&&s.elim[q]-c.el==1&&oc==c.oc?2:1;
+   else if(!c.ctl)kd=4;else if(c.fr)kd=c.line&2?1:mk==c.mk&&!same?3:4;else kd=1; // a blocked player's claim is a real move
+   if(kd==1){c.idle=0;if(c.soP==q+1)c.soN+=c.soN<100;else c.soP=q+1,c.soN=1;}else{if(kd==3||(kd==2&&c.rn))c.idle=0;else c.idle|=1<<q;if(c.soP==q+1)c.soP=c.soN=0;}}
+  int k=0;for(int i=0;i<s.n;i++)k+=top(s.st[i])==p;c.lp=p+1;c.sg=a;c.oc=oc;c.mk=mk;c.hd=s.hand[p];c.el=s.elim[p];c.ctl=k>0;c.rn=realNow(s,p);c.fr=k>0&&!realAct(s,p);c.line=0;}
+ int in=(ringsOn(s,0)+s.hand[0]>0)+2*(ringsOn(s,1)+s.hand[1]>0),w=in>>p&1?p:1-p; // w: whose turn it is; nobody waits for a player without rings
+ if(c.idle&&in&&!(in&~c.idle)){int t0=__builtin_popcountll(s.c[0]),t1=__builtin_popcountll(s.c[1]),e0=s.elim[0]+s.hand[0],e1=s.elim[1]+s.hand[1],m0=__builtin_popcountll(s.m[0]),m1=__builtin_popcountll(s.m[1]);s.win=t0!=t1?t0<t1:e0!=e1?e0<e1:m0!=m1?m0<m1:1-p;s.how=4;}
+ else if(c.soP==w+1&&c.soN>=3&&realNow(s,w)){s.win=w;s.how=5;}}
+// the end of an input line, "| real IDLE PLAYER TURNS": the game is counted by real moves, with these counts so far
+static void readReal(S&s,const char*rest){const char*q=strstr(rest," | real ");int i,p,n;if(q&&sscanf(q," | real %d %d %d",&i,&p,&n)==3){RU.real=true;s.rl.idle=i;s.rl.soP=p;s.rl.soN=n;}}
 // call at the start of every turn; sets win/how=5 for last player standing after three rounds
-static void lpsStart(S&s){if(s.win>=0)return;int p=s.pl;bool M[2]={ringsOn(s,0)+s.hand[0]>0,ringsOn(s,1)+s.hand[1]>0};if(!M[p])return;bool a=realAct(s,p);
+static void lpsStart(S&s){if(s.win>=0)return;if(RU.real){realStart(s);return;}int p=s.pl;bool M[2]={ringsOn(s,0)+s.hand[0]>0,ringsOn(s,1)+s.hand[1]>0};if(!M[p])return;bool a=realAct(s,p);
  for(int q=0;q<2;q++){Cnt&c=s.ct[q];if(!c.on)continue;if(c.spent){c.on=0;continue;}
   if(q==p){bool x=c.t[0]==1,y=c.t[1]==1;int o=x==y?-1:x?0:1;c.rounds=o<0?0:o==c.pl?c.rounds+(c.rounds<100):1;c.pl=o;c.t[0]=c.t[1]=-1;}
   if(!M[q]){if(c.pl<0||!M[c.pl]||c.t[c.pl]!=-1){c.on=0;continue;}c.t[0]=c.t[1]=-1;c.spent=c.pl==p;continue;}

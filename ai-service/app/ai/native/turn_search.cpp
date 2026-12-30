@@ -96,6 +96,8 @@ struct RtState {
   int32_t rows[MAX_ROWS][6];
   int32_t n_lps;
   RtLps lps[2];  // in the order of the engine's dict
+  // rulesOptions.realMoves and its count: seats as bits, a player or 0, turns, and what the open turn is (TurnKind).
+  int32_t real_moves, real_idle, real_solo, real_solo_turns, real_turn;
 };
 
 // One end-of-turn position of rt_turns; its moves are line[at .. at + length).
@@ -203,6 +205,7 @@ struct Config {
   bool explicit_v2, stack_strike, swap_enabled;
   int points_target;  // rulesOptions.scoring 'multiplier'; 0 without it
   bool keep_stack;    // rulesOptions.territoryClaim 'keep-a-stack'
+  bool real_moves;    // rulesOptions.realMoves 'played'
 };
 
 // Insertion-ordered set of cells: the key order of a Python dict.
@@ -231,6 +234,8 @@ struct State {
   RtLps lps[2];
   u8 n_rows;
   int8_t rows[MAX_ROWS][6];
+  u8 real_idle, real_solo, real_turn;
+  int32_t real_solo_turns;
 
   u64 stacks() const { return ctrl[0] | ctrl[1]; }
   u64 markers() const { return mark[0] | mark[1]; }
@@ -726,11 +731,24 @@ int territory_winner(const Config& C, const State& s) {
   return 0;
 }
 
+// GameEngine._stalemate_winner; false when the Python engine would raise.
+bool finish_by_ladder(State& s, bool hands) {
+  int score[2][3];
+  for (int p = 0; p < 2; p++) {
+    score[p][0] = popc(s.coll[p]);
+    score[p][1] = s.elim[p] + (hands ? s.hand[p] : 0);
+    score[p][2] = popc(s.mark[p]);
+  }
+  for (int k = 0; k < 3; k++) if (score[0][k] != score[1][k]) { finish(s, score[0][k] > score[1][k] ? 1 : 2); return true; }
+  if (!s.last_actor) return false;
+  finish(s, s.last_actor);
+  return true;
+}
+
 // GameEngine._check_victory; false when the Python engine would raise.
 bool check_victory(const Config& C, State& s) {
   if (!C.points_target) for (int p = 0; p < 2; p++) if (s.elim[p] >= C.threshold) { finish(s, p + 1); return true; }
   if (int winner = territory_winner(C, s)) { finish(s, winner); return true; }
-  int land[2] = {popc(s.coll[0]), popc(s.coll[1])};
   if (s.stacks()) {
     if (s.ctrl[0] && s.ctrl[1]) return true;
     // Otherwise the last player with rings still needs three rounds (RR-CANON-R172).
@@ -744,16 +762,7 @@ bool check_victory(const Config& C, State& s) {
     u64 all = C.g->cells == 64 ? ~0ULL : bit(C.g->cells) - 1, open = all & ~s.collapsed();
     for (u64 m = open & ~s.markers(); m; m &= m - 1) if (C.g->near[low(m)] & open) return true;
   }
-  int score[2][3];
-  for (int p = 0; p < 2; p++) {
-    score[p][0] = land[p];
-    score[p][1] = s.elim[p] + (hands ? s.hand[p] : 0);
-    score[p][2] = popc(s.mark[p]);
-  }
-  for (int k = 0; k < 3; k++) if (score[0][k] != score[1][k]) { finish(s, score[0][k] > score[1][k] ? 1 : 2); return true; }
-  if (!s.last_actor) return false;
-  finish(s, s.last_actor);
-  return true;
+  return finish_by_ladder(s, hands);
 }
 
 // GameEngine._update_lps_round_tracking_for_current_player, with
@@ -839,7 +848,9 @@ void end_turn(const Config& C, State& s) {
   int next = has_any_rings(s, s.cur ^ 1) ? s.cur ^ 1 : (has_any_rings(s, s.cur) ? s.cur : -1);
   if (next < 0) return;
   s.cur = (u8)next;
-  if (!C.explicit_v2) { update_lps(C, s); maybe_lps_win(C, s); }
+  if (C.explicit_v2) return;
+  if (!C.real_moves) update_lps(C, s);
+  maybe_lps_win(C, s);
 }
 
 inline bool changed_board(const State& s) { return s.streak_player == s.cur + 1 && s.streak_change; }
@@ -1063,6 +1074,77 @@ void score(const Config& C, State& s, int p, int type) {
   for (int q = 0; q < 2; q++) if (s.points[q] >= C.points_target) { finish(s, q + 1); return; }
 }
 
+// ------------------------------------- real moves (app/rules/real_moves.py)
+
+enum TurnKind { NO_TURN, REAL, RECOVERED, FORCED_TURN, LOST, LOST_BY_CHOICE };
+
+// A single ring placed on the empty cell c could move there without being lost, or capture.
+bool keeps_ring(const Geometry& G, const State& s, int c) {
+  u64 stacks = s.stacks(), coll = s.collapsed(), markers = s.markers();
+  for (int d = 0; d < G.dirs; d++) {
+    const Ray& r = G.ray[c][d];
+    for (int i = 0; i < r.n; i++) {
+      u64 at = bit(r.cell[i]);
+      if (coll & at) break;
+      if (!(stacks & at)) {
+        if (markers & at) continue;
+        return true;
+      }
+      if (cap_of(s.rings[r.cell[i]], s.height[r.cell[i]]) == 1 && i + 1 < r.n && !((stacks | coll) & bit(r.cell[i + 1]))) return true;
+      break;
+    }
+  }
+  return false;
+}
+
+bool has_real_move(const Config& C, const State& s, int p) {
+  if (any_stack_acts(*C.g, s, p)) return true;
+  Moves moves;
+  placements(C, s, p, &moves);
+  for (const RtMove& m : moves) if (m.count > 1 || m.option || keeps_ring(*C.g, s, m.to)) return true;
+  return false;
+}
+
+// turn_after: what the open turn of player p is once m was played.
+int turn_kind(const Config& C, const State& before, const RtMove& m, int p) {
+  int turn = before.real_turn;
+  switch (m.type) {
+    case MOVE_STACK: {
+      if (before.must != m.from || before.height[m.from] != 1 || !(before.markers() & bit(m.to))) return REAL;
+      State start = before;  // of this turn, before the ring was placed
+      set_stack(start, m.from, 0, 0);
+      start.hand[p]++;
+      return has_real_move(C, start, p) ? LOST_BY_CHOICE : LOST;
+    }
+    case OVERTAKING: case CONTINUE_CAPTURE: return REAL;
+    case PROCESS_LINE: case CHOOSE_LINE: return turn == LOST || turn == LOST_BY_CHOICE ? REAL : turn;
+    case CHOOSE_TERRITORY: return turn == RECOVERED ? turn : REAL;
+    case RECOVERY_SLIDE: return RECOVERED;
+    case FORCED_ELIMINATION: return FORCED_TURN;
+  }
+  return turn;
+}
+
+// count_real_moves; false when the Python engine would raise.
+bool count_real_moves(const Config& C, const State& before, const RtMove& m, State& s) {
+  int p = before.cur, me = p + 1, turn = turn_kind(C, before, m, p);
+  if (!s.completed && s.cur == p && s.phase != PLACEMENT) { s.real_turn = (u8)turn; return true; }
+  s.real_turn = NO_TURN;
+  if (turn == REAL) {
+    s.real_solo_turns = s.real_solo == me ? std::min(s.real_solo_turns + 1, C.lps_required) : 1;
+    s.real_solo = (u8)me;
+    s.real_idle = 0;
+  } else {
+    if (s.real_solo == me) s.real_solo = 0, s.real_solo_turns = 0;
+    s.real_idle = turn == FORCED_TURN || turn == LOST_BY_CHOICE ? 0 : (u8)(s.real_idle | 1 << p);
+  }
+  if (s.completed) return true;
+  int playing = (has_any_rings(s, 0) ? 1 : 0) | (has_any_rings(s, 1) ? 2 : 0);
+  if (s.real_idle && playing && !(playing & ~s.real_idle)) return finish_by_ladder(s, true);
+  if (s.real_solo == s.cur + 1 && s.real_solo_turns >= C.lps_required && has_real_move(C, s, s.cur)) finish(s, s.cur + 1);
+  return true;
+}
+
 // GameEngine.apply_move for a move that generate() returned. False when not modelled.
 bool apply(const Config& C, const State& before, const RtMove& m, State& s) {
   const Geometry& G = *C.g;
@@ -1189,7 +1271,7 @@ bool apply(const Config& C, const State& before, const RtMove& m, State& s) {
   if (!s.completed && s.phase == FORCED && has_valid_action(C, s, s.cur)) return false;
   if (C.explicit_v2 && !s.completed && !record_turn(C, before, m, s)) return false;
   if (C.points_target) score(C, s, p, m.type);
-  return true;
+  return !C.real_moves || count_real_moves(C, before, m, s);
 }
 
 // ----------------------------------------------------------------- search
@@ -1409,6 +1491,8 @@ u64 position_key(const State& s) {
     add(v);
   }
   for (int i = 0; i < s.n_rows; i++) for (int k = 0; k < 6; k++) add((u64)(uint8_t)s.rows[i][k] + 7);
+  if (s.real_idle || s.real_solo || s.real_turn)
+    add((u64)s.real_idle | (u64)s.real_solo << 8 | (u64)s.real_turn << 16 | (u64)(uint32_t)s.real_solo_turns << 32);
   return h;
 }
 
@@ -1876,6 +1960,7 @@ struct Player {
   }
 
   bool full() const { return tree.size() >= MOST_NODES || packed.data.size() >= MOST_PACKED; }
+  float held() const { return std::max((float)tree.size() / MOST_NODES, (float)packed.data.size() / MOST_PACKED); }
 
   int64_t bytes() const {
     int64_t n = tree.size() * sizeof(Node) + packed.data.size() * 8 + ranked.capacity() * 8;
@@ -2056,7 +2141,7 @@ struct Player {
     return best;
   }
 
-  // GUMBEL, at the root: the least visited of the turns in the running, or -1. `done`: the share of the time used.
+  // GUMBEL, at the root: the least visited of the turns in the running, or -1. `done`: the share used of the time, or of the memory: the search ends with either.
   int select_in_field(float done) {
     const Node& n = tree[0];
     if (exact(n.value) && n.value > 0) return -1;
@@ -2228,7 +2313,7 @@ struct Player {
       int i;
       if (opt.style == GUMBEL && !(narrow() && safe)) {
         float time = std::chrono::duration<float>(clock_now() - begun) / std::chrono::duration<float>(stop - begun);
-        i = select_in_field(std::max(time, (float)expansions / max_expansions));
+        i = select_in_field(std::max(std::max(time, held()), (float)expansions / max_expansions));
       } else {
         i = select(tree[0]);
       }
@@ -2300,6 +2385,7 @@ bool load(const RtState& in, Config& C, State& s) {
   C.swap_enabled = in.swap_enabled != 0;
   C.points_target = in.points_target;
   C.keep_stack = in.keep_stack != 0;
+  C.real_moves = in.real_moves != 0;
   if (C.explicit_v2 && (C.lps_required < 1 || 2 * C.lps_required + 1 > MAX_ROWS - 1)) return false;
   std::memset(&s, 0, sizeof s);
   s.sorder.clear();
@@ -2363,6 +2449,11 @@ bool load(const RtState& in, Config& C, State& s) {
   if (in.n_rows < 0 || in.n_rows > MAX_ROWS - 1) return false;
   s.n_rows = (u8)in.n_rows;
   for (int i = 0; i < in.n_rows; i++) for (int k = 0; k < 6; k++) s.rows[i][k] = (int8_t)in.rows[i][k];
+  if ((in.real_idle & ~3) || in.real_solo < 0 || in.real_solo > 2 || in.real_turn < NO_TURN || in.real_turn > LOST_BY_CHOICE) return false;
+  s.real_idle = (u8)in.real_idle;
+  s.real_solo = (u8)in.real_solo;
+  s.real_solo_turns = in.real_solo_turns;
+  s.real_turn = (u8)in.real_turn;
   return true;
 }
 
@@ -2400,6 +2491,7 @@ void save(const RtState& like, const State& s, RtState& out) {
   r.n_rows = s.n_rows;
   std::memset(r.rows, 0, sizeof r.rows);
   for (int i = 0; i < s.n_rows; i++) for (int k = 0; k < 6; k++) r.rows[i][k] = s.rows[i][k];
+  r.real_idle = s.real_idle; r.real_solo = s.real_solo; r.real_solo_turns = s.real_solo_turns; r.real_turn = s.real_turn;
   out = r;
 }
 

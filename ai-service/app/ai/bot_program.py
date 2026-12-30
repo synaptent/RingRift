@@ -15,7 +15,10 @@ The steps are looked up among the moves GameEngine allows, so a program cannot
 make an illegal move. A turn that is not found, a program that fails or takes
 too long, and settings it was not made for leave the move to the caller, as
 with TurnRaceAI. A program sees no history: it does not know how many turns
-the other player has been without a real move.
+the other player has been without a real move, except in games that count
+these (rulesOptions.realMoves), where the line ends with "| real 1 2 3":
+player 1 was the last without a real move (3: both were), and only player 2
+has made any, on their last three turns.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ from pathlib import Path
 from ..config.ladder_config import LadderTierConfig
 from ..models import AIConfig, BoardType, GamePhase, GameState, GameStatus, Move
 from ..rules.multiplier_scoring import points_of
+from ..rules.real_moves import counts_real_moves
 from ..utils.paths import MODELS_DIR
 from . import fast_turn_search as fts
 from .turn_budget import active_deadline, check_search_cancelled, search_cancelled
@@ -176,7 +180,10 @@ def _points_text(state: GameState) -> str:
 
 
 def position_line(state: GameState) -> str:
-    return f"P{state.current_player} {_board_text(state)} | {_points_text(state)}"
+    line, count = f"P{state.current_player} {_board_text(state)} | {_points_text(state)}", state.real_moves
+    if not counts_real_moves(state):
+        return line
+    return f"{line} | real {sum(count.idle)} {count.solo} {count.solo_turns}" if count else f"{line} | real 0 0 0"
 
 
 def _sorted_cells(text: str) -> list[str]:

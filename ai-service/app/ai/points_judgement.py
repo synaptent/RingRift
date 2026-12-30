@@ -30,6 +30,23 @@ NEW_LADDER: dict[int, dict] = {
     9: {"whole_turn_ms": 20_000, "whole_turn_bot": "tree"},  # mostly 1 to 2 s a turn
     10: {"whole_turn_ms": 2_000, "whole_turn_style": "gumbel", "whole_turn_net": "turn_net_square8_2p.bin"},
 }
+# The same for two players on hex8, 24 rings each to 60 points, a claim leaves a stack. Levels 3 to 9
+# beat the one below in 67 to 85% of 60 or 80 games, played with rulesOptions.realMoves (29 Dec 2026).
+# DRAFT: level 10 is not shown to be stronger than level 9 (56% [45, 68] of 80).
+NEW_HEX8_LADDER: dict[int, dict] = {
+    3: {"whole_turn_ms": 10_000, "whole_turn_bot": "greedy"},
+    4: {"ai_type": AIType.BRS, "think_time_ms": 1_000, "turn_limit": None},
+    5: {"ai_type": AIType.MINIMAX, "think_time_ms": 1_000, "turn_limit": None},
+    6: {"whole_turn_ms": 15_000, "whole_turn_bot": "styles"},
+    7: {"whole_turn_ms": 1_000, "whole_turn_style": "alpha_beta"},
+    8: {"whole_turn_ms": 1_500, "whole_turn_style": "descent"},
+    9: {"whole_turn_ms": 300, "whole_turn_style": "gumbel", "whole_turn_net": "turn_net_hex8_2p.bin"},
+    10: {"whole_turn_ms": 3_000, "whole_turn_style": "best_first", "whole_turn_net": "turn_net_hex8_2p.bin"},
+}
+# Each board's new ladder and the points it plays to.
+NEW_LADDERS: dict[BoardType, tuple[int, dict[int, dict]]] = {
+    BoardType.SQUARE8: (48, NEW_LADDER), BoardType.HEX8: (60, NEW_HEX8_LADDER),
+}
 
 
 def new_ladder_enabled() -> bool:
@@ -39,9 +56,9 @@ def new_ladder_enabled() -> bool:
 
 def new_ladder_level(board: BoardType, num_players: int, level: int) -> dict | None:
     """The fields of this level in the new ladder, or None: it is off or leaves the level as it is."""
-    if board != BoardType.SQUARE8 or num_players != 2 or not new_ladder_enabled():
+    if board not in NEW_LADDERS or num_players != 2 or not new_ladder_enabled():
         return None
-    return NEW_LADDER.get(level)
+    return NEW_LADDERS[board][1].get(level)
 
 
 def missing_parts(fields: dict) -> list[str]:
@@ -64,7 +81,8 @@ def missing_parts(fields: dict) -> list[str]:
 
 def new_ladder_missing() -> list[str]:
     """The missing parts of every level of the new ladder, for the log at the start."""
-    return [f"level {level}: {part}" for level, fields in NEW_LADDER.items() for part in missing_parts(fields)]
+    return [f"{board.value} level {level}: {part}" for board, (_, ladder) in NEW_LADDERS.items()
+            for level, fields in ladder.items() for part in missing_parts(fields)]
 
 
 def log_missing_parts() -> None:
@@ -75,7 +93,7 @@ def log_missing_parts() -> None:
 
 def _new_ladder_covers(state: GameState) -> bool:
     options = state.rules_options or {}
-    return (_two_player_points(state, BoardType.SQUARE8) and points_target(state) == 48
+    return (_two_player_points(state, *NEW_LADDERS) and points_target(state) == NEW_LADDERS[state.board.type][0]
             and options.get("ringsPerPlayer") == 24 and options.get("territoryClaim") == "keep-a-stack")
 
 
@@ -105,7 +123,7 @@ def points_level(tier: LadderTierConfig, state: GameState) -> LadderTierConfig:
     if tier.difficulty >= 4 and _two_player_points(state, BoardType.SQUARE8, BoardType.HEX8):
         tier = replace(tier, ai_type=AIType.MINIMAX, use_neural_net=False, turn_tactics=False, race_scoring=True)
     if new_ladder_enabled() and _new_ladder_covers(state):
-        tier = replace(tier, **NEW_LADDER.get(tier.difficulty, {}))
+        tier = replace(tier, **NEW_LADDERS[state.board.type][1].get(tier.difficulty, {}))
     return tier
 
 
