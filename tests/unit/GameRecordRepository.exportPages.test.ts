@@ -81,6 +81,51 @@ describe('GameRecordRepository JSONL pagination', () => {
     }
   );
 
+  it.each([
+    ['object snapshot', { lastMoveAt: '2024-01-15T10:05:42.000Z' }, 42000],
+    ['text snapshot', JSON.stringify({ lastMoveAt: '2024-01-15T11:05:42+01:00' }), 42000],
+    ['no move time', {}, 0],
+    ['invalid move time', { lastMoveAt: 'not a date' }, 0],
+    ['local time without a zone', { lastMoveAt: '2024-01-15T10:06:00' }, 0],
+    ['move before start', { lastMoveAt: '2024-01-15T10:00:00Z' }, 0],
+  ] as const)('keeps undated results stable in summaries and JSONL (%s)', async (_, data, ms) => {
+    const startedAt = new Date('2024-01-15T10:05:00Z');
+    const endedAt = new Date(startedAt.getTime() + ms);
+    const game = { ...row('old', null), startedAt, finalState: data };
+    mockFindMany.mockResolvedValue([{ ...game, _count: { moves: 0 } }]);
+
+    const [summary] = await gameRecordRepository.listGameRecords();
+    expect(summary).toMatchObject({ startedAt, endedAt, totalDurationMs: ms });
+    const { value } = await gameRecordRepository.exportAsJsonl().next();
+    expect(JSON.parse(value)).toMatchObject({
+      startedAt: startedAt.toISOString(),
+      endedAt: endedAt.toISOString(),
+      totalDurationMs: ms,
+      metadata: { createdAt: endedAt.toISOString() },
+    });
+  });
+
+  it('keeps an explicit finish after the last move and the original record timestamp', async () => {
+    const endedAt = new Date(52000);
+    const metadata = { createdAt: new Date(61000).toISOString() };
+    mockFindMany.mockResolvedValue([
+      {
+        ...row('timeout', endedAt),
+        finalState: { winner: 1, lastMoveAt: new Date(42000).toISOString() },
+        recordMetadata: metadata,
+        _count: { moves: 0 },
+      },
+    ]);
+    const [summary] = await gameRecordRepository.listGameRecords();
+    expect(summary).toMatchObject({ startedAt: new Date(0), endedAt, totalDurationMs: 52000 });
+    const { value } = await gameRecordRepository.exportAsJsonl().next();
+    expect(JSON.parse(value)).toMatchObject({
+      endedAt: endedAt.toISOString(),
+      totalDurationMs: 52000,
+      metadata,
+    });
+  });
+
   it('stops after a short page even with no limit', async () => {
     mockFindMany.mockResolvedValueOnce([row('old', null)]).mockResolvedValue([]);
     const records = [];
