@@ -70,6 +70,7 @@ function commitPreview(moves: ReturnType<typeof preview>) {
 it.each([
   { repeat: true },
   { isComposing: true },
+  { keyCode: 229 },
   { metaKey: true },
   { ctrlKey: true },
   { altKey: true },
@@ -93,11 +94,14 @@ it('does not confirm the preview behind the controls dialog', () => {
   commitPreview(moves);
 });
 
-it('does not clear a preview on Escape during composition', () => {
-  const moves = preview();
-  fireEvent.keyDown(document.body, { key: 'Escape', isComposing: true });
-  commitPreview(moves);
-});
+it.each([{ isComposing: true }, { keyCode: 229 }])(
+  'does not clear a preview on Escape during composition (%j)',
+  (init) => {
+    const moves = preview();
+    fireEvent.keyDown(document.body, { key: 'Escape', ...init });
+    commitPreview(moves);
+  }
+);
 
 it('still allows a fresh confirmation', () => commitPreview(preview()));
 
@@ -123,7 +127,9 @@ it.each([
   { key: ' ', shiftKey: true },
   { key: 'Enter', altKey: true },
   { key: 'Enter', isComposing: true },
+  { key: 'Enter', keyCode: 229 },
   { key: ' ', isComposing: true },
+  { key: ' ', keyCode: 229 },
 ])('keeps a focused landing pending for %j until a plain press', (init) => {
   const { landing, moves } = previewWithFocusOnLanding();
   expect(fireEvent.keyDown(landing, init)).toBe(false);
@@ -147,11 +153,14 @@ it('ignores a landing activation already handled in capture', () => {
   commitPreview(moves);
 });
 
-it('preserves the placement if Escape is used in composition on the board', () => {
-  const { landing, moves } = previewWithFocusOnLanding();
-  fireEvent.keyDown(landing, { key: 'Escape', isComposing: true });
-  commitPreview(moves);
-});
+it.each([{ isComposing: true }, { keyCode: 229 }])(
+  'preserves the placement if Escape is used in composition on the board (%j)',
+  (init) => {
+    const { landing, moves } = previewWithFocusOnLanding();
+    fireEvent.keyDown(landing, { key: 'Escape', ...init });
+    commitPreview(moves);
+  }
+);
 
 it('cannot play on the board behind Controls if focus returns there', () => {
   const { landing, moves } = previewWithFocusOnLanding();

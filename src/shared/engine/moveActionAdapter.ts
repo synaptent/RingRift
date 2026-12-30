@@ -1,5 +1,6 @@
 import { Move, positionToString } from '../types/game';
 import type { BoardType, Position, Territory, LineInfo } from '../types/game';
+import { storedKey } from './positionKeys';
 import { flagEnabled, debugLog } from '../utils/envFlags';
 import { getRingsToEliminate, type EliminationContext } from './aggregates/EliminationAggregate';
 import { isLegacyMoveType } from './legacy/legacyMoveTypes';
@@ -363,11 +364,8 @@ function normalizeBoardPosKey(pos: Position, boardType?: BoardType): string {
 }
 
 function getStackAtPosition(before: EngineGameState, pos: Position) {
-  const rawKey = positionToString(pos);
-  const direct = before.board.stacks.get(rawKey);
-  if (direct) return direct;
-  const normKey = normalizeBoardPosKey(pos, before.board.type);
-  return normKey !== rawKey ? before.board.stacks.get(normKey) : undefined;
+  const { stacks, type } = before.board;
+  return stacks.get(storedKey(stacks, pos, type));
 }
 
 function canonicalPositionsKey(positions: Position[], boardType?: BoardType): string {

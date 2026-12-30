@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+
+import pytest
 
 from scripts import audit_public_model_artifacts as audit
 
@@ -103,3 +106,64 @@ def test_audit_rejects_checksum_mismatch(monkeypatch, tmp_path: Path) -> None:
 
     assert not result.ok
     assert any("checksum mismatch" in error for error in result.errors)
+    assert not result.checkpoint_loads
+
+
+def test_published_audit_distinguishes_a_local_pair_from_the_release(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    release = json.loads(audit.RELEASE_MANIFEST.read_text())["artifacts"]
+    digests = {}
+    metadata = {}
+    loaded = []
+    for key, (path, _, _) in audit.DEFAULT_ARTIFACTS.items():
+        model = tmp_path / path
+        model.parent.mkdir(exist_ok=True)
+        model.write_bytes(b"synthetic")
+        metadata[model] = release[key]
+        digests[model] = release[key]["sha256"]
+        Path(f"{model}.sha256").write_text(digests[model])
+
+    def load(path, **kwargs):
+        loaded.append(path)
+        return {"_versioning_metadata": metadata[path]}
+
+    monkeypatch.setattr(audit, "compute_model_checksum", digests.__getitem__)
+    monkeypatch.setattr(audit, "safe_load_checkpoint", load)
+    args = ["--root", str(tmp_path), "--json"]
+    assert audit.main([*args, "--published"]) == 0
+    assert all(row["ok"] for row in json.loads(capsys.readouterr().out))
+
+    other = tmp_path / "models/canonical_square8_2p.pth"
+    digests[other] = "a" * 64
+    Path(f"{other}.sha256").write_text(digests[other])
+    assert audit.main(args) == 0  # The local audit still accepts a different checkpoint.
+    capsys.readouterr()
+
+    loaded.clear()
+    assert audit.main([*args, "--published"]) == 1
+    rows = {row["config_key"]: row for row in json.loads(capsys.readouterr().out)}
+    assert rows["hex8_2p"]["ok"]
+    assert rows["square8_2p"]["sidecar_matches"]
+    assert not rows["square8_2p"]["ok"]
+    assert rows["square8_2p"]["published_sha256"] == release["square8_2p"]["sha256"]
+    assert other not in loaded
+
+
+@pytest.mark.parametrize(
+    "change", [None, {"sha256": None}, {"sha256": "bad"}, {"board_type": "hex8"}]
+)
+def test_invalid_release_entry_never_falls_back_to_local_audit(
+    tmp_path: Path, monkeypatch, change
+) -> None:
+    manifest = json.loads(audit.RELEASE_MANIFEST.read_text())
+    if change is None:
+        del manifest["artifacts"]["square8_2p"]
+    else:
+        manifest["artifacts"]["square8_2p"].update(change)
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(manifest))
+    monkeypatch.setattr(audit, "RELEASE_MANIFEST", path)
+    with pytest.raises(SystemExit) as exc:
+        audit.main(["--published", "--root", str(tmp_path)])
+    assert exc.value.code == 2

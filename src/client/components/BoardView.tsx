@@ -637,6 +637,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
       if (
         (activatesCell || e.key === 'Escape') &&
         (e.nativeEvent.isComposing ||
+          e.nativeEvent.keyCode === 229 ||
           e.ctrlKey ||
           e.metaKey ||
           e.altKey ||

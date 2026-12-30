@@ -126,7 +126,7 @@ def rows(database):
 
 @pytest.mark.parametrize("games_at_once", [1, 2])
 @pytest.mark.parametrize("error", [sqlite3.OperationalError("disk I/O error"), TypeError("not JSON")])
-@pytest.mark.parametrize("step", ["__init__", "_store_initial_state", "_store_move", "_store_history_entry", "_finalize_game"])
+@pytest.mark.parametrize("step", ["__init__", "_store_initial_state_conn", "_store_move_conn", "_store_history_entry_conn", "_finalize_game_conn"])
 def test_a_game_that_cannot_be_stored_counts_and_leaves_nothing(tmp_path, monkeypatch, caplog, step, error, games_at_once):
     GameReplayDB(str(tmp_path / "games.db"))
     # Only the third move fails: the later ones could be stored again
@@ -155,7 +155,7 @@ def test_games_that_start_together_find_all_tables(tmp_path, monkeypatch):
 
 
 def test_an_unfinished_game_that_cannot_be_removed_is_reported(tmp_path, monkeypatch, caplog):
-    fail(monkeypatch, "_store_move", sqlite3.OperationalError("disk I/O error"), when=lambda move_number, **_: move_number == 2)
+    fail(monkeypatch, "_store_move_conn", sqlite3.OperationalError("disk I/O error"), when=lambda move_number, **_: move_number == 2)
     fail(monkeypatch, "_delete_game", sqlite3.OperationalError("disk I/O error"))
     rate(tmp_path / "games.db", 2, parallel_games=1, model_path="models/my_network.pth")
     assert sum("is still in the database" in m for m in caplog.messages) == 2

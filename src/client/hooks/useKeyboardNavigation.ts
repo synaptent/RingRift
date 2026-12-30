@@ -342,7 +342,7 @@ export function useGlobalGameShortcuts(shortcuts: GlobalGameShortcuts) {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing) {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) {
         return;
       }
       // Don't trigger shortcuts when typing in an input, textarea, select, or editable element

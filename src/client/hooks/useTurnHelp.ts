@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, type MouseEvent } from 'react';
+import { preventHeldEnter } from '../utils/playbackShortcuts';
 import type { HUDViewModel } from '../adapters/gameViewModels';
 import {
   useTeachingOverlay,
@@ -53,9 +54,12 @@ const RARE_SITUATION_TOPIC: Partial<Record<string, TeachingTopic>> = {
 export function useTurnHelp(
   viewModel: HUDViewModel | null,
   { boardType, numPlayers: seats, aiDifficulty, rulesConcept, scenarioId }: RulesUxHelpContext,
-  isSandbox: boolean
+  isSandbox: boolean,
+  lessonOwner?: object | null
 ) {
-  const { currentTopic, isOpen, showTopic, hideTopic } = useTeachingOverlay();
+  const { currentTopic, isOpen, showTopic, hideTopic, focusRequest } = useTeachingOverlay(
+    viewModel ? lessonOwner : null
+  );
   const phase = viewModel?.phase.phaseKey;
   const numPlayers = seats ?? viewModel?.players.length ?? 2;
   const weirdState = viewModel?.weirdState;
@@ -97,7 +101,6 @@ export function useTurnHelp(
       void sendRulesUxEvent({ type: 'rules_help_repeat', ...event, repeatCount: count });
     }
     // Count each opening once, not each later change to the game.
-     
   }, [isOpen, currentTopic]);
 
   useEffect(() => {
@@ -107,7 +110,6 @@ export function useTurnHelp(
     if (shownForScenario.current.has(key)) return;
     shownForScenario.current.add(key);
     showTopic(help.topic);
-     
   }, [phase, rulesConcept, scenarioId]);
 
   useEffect(() => {
@@ -126,14 +128,13 @@ export function useTurnHelp(
       ...about,
     });
     // One impression per situation.
-     
   }, [situationType, boardType]);
 
   useEffect(() => {
     if (!isOpen) overlayContext.current = null;
   }, [isOpen]);
 
-  const showSituation = useCallback(() => {
+  const showSituation = (event: MouseEvent<HTMLButtonElement>) => {
     const topic = situationType && RARE_SITUATION_TOPIC[situationType];
     if (!topic) return;
     if (boardType) {
@@ -166,20 +167,24 @@ export function useTurnHelp(
         overlaySessionId,
       };
     }
-    showTopic(topic);
-  }, [about, boardType, isSandbox, numPlayers, showTopic, situationType]);
+    showTopic(topic, event);
+  };
 
   return {
     /** A rare rules situation that needs a sentence of its own, if there is one. */
     situation,
     showTopic,
-    showSituation: situation && RARE_SITUATION_TOPIC[situation.type] ? showSituation : undefined,
+    situationButton:
+      situation && RARE_SITUATION_TOPIC[situation.type]
+        ? { onClick: showSituation, onKeyDown: preventHeldEnter }
+        : undefined,
     overlay:
       isOpen && currentTopic
         ? {
             topic: currentTopic,
             isOpen: true,
             onClose: hideTopic,
+            focusRequest,
             weirdStateOverlayContext: overlayContext.current,
             boardType,
             numPlayers,

@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback, useId, type MouseEvent } from 'react';
 import type { BoardType, Move } from '../../shared/types/game';
 import { normalizeLegacyMoveType } from '../../shared/engine/legacy/legacyMoveTypes';
 import { getEffectiveLineLengthThreshold } from '../../shared/engine/rulesConfig';
@@ -15,6 +15,7 @@ import {
   newTeachingFlowId,
   TEACHING_TOPICS_COPY,
 } from '../utils/rulesUxTelemetry';
+import { isPlainKey, isSidebarPlaybackBlocked, preventHeldEnter } from '../utils/playbackShortcuts';
 import { Dialog } from './ui/Dialog';
 
 export type TeachingTopic =
@@ -236,6 +237,8 @@ export interface WeirdStateOverlayContext {
 }
 
 export interface TeachingOverlayProps {
+  /** An explicit keyboard activation, distinct from automatic and pointer help. */
+  focusRequest?: { opener: HTMLButtonElement } | undefined;
   /** The topic to display */
   topic: TeachingTopic;
   /** Whether the overlay is visible */
@@ -285,6 +288,7 @@ export function getTeachingContent(
  * Used during analysis, replay, or when players need help understanding a mechanic.
  */
 export function TeachingOverlay({
+  focusRequest,
   topic,
   isOpen,
   onClose,
@@ -324,6 +328,7 @@ export function TeachingOverlay({
   const hasShownForSessionRef = useRef<string | null>(null);
   const hasDismissedForSessionRef = useRef<string | null>(null);
   const prevIsOpenRef = useRef(false);
+  const titleId = useId();
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
 
   // Reset local teaching-flow state whenever the overlay closes or the topic changes.
@@ -459,19 +464,47 @@ export function TeachingOverlay({
     });
   }
 
-  // Close on Escape key
+  const card = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!isOpen || position === 'center' || !focusRequest) return;
+    if (document.activeElement === focusRequest.opener && !isSidebarPlaybackBlocked()) {
+      closeButtonRef.current?.focus();
+    }
+  }, [focusRequest, isOpen, position]);
+
+  const dismiss = useCallback(() => {
+    // This card is nonmodal. A player can already be back on the board.
+    if (
+      focusRequest &&
+      card.current?.contains(document.activeElement) &&
+      !isSidebarPlaybackBlocked()
+    ) {
+      focusRequest.opener.focus();
+    }
+    onClose();
+  }, [focusRequest, onClose]);
+
   useEffect(() => {
     if (!isOpen || position === 'center') return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
+      // A choice can require an answer even when it leaves Escape unhandled.
+      if (
+        e.key !== 'Escape' ||
+        !isPlainKey(e) ||
+        e.repeat ||
+        e.keyCode === 229 ||
+        isSidebarPlaybackBlocked()
+      ) {
+        return;
       }
+      e.preventDefault();
+      dismiss();
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose, position]);
+  }, [isOpen, dismiss, position]);
 
   if (!isOpen || !content) return null;
 
@@ -480,13 +513,14 @@ export function TeachingOverlay({
   const cardBody = (
     <div className="p-5 sm:p-6">
       <div className="flex items-start justify-between gap-4">
-        <h2 id="teaching-title" className="text-2xl leading-tight font-bold">
+        <h2 id={titleId} className="text-2xl leading-tight font-bold">
           {content.title}
         </h2>
         <button
           ref={closeButtonRef}
           type="button"
-          onClick={onClose}
+          onKeyDown={preventHeldEnter}
+          onClick={dismiss}
           className="-mt-2 -mr-2 grid size-11 shrink-0 place-items-center rounded-full text-soft hover:bg-deep hover:text-ink"
           aria-label="Close"
         >
@@ -515,7 +549,7 @@ export function TeachingOverlay({
       <Dialog
         isOpen={isOpen}
         onClose={onClose}
-        labelledBy="teaching-title"
+        labelledBy={titleId}
         initialFocusRef={closeButtonRef}
         overlayClassName="z-[60] items-center justify-center p-4"
         backdropClassName="bg-black/50 backdrop-blur-sm"
@@ -527,8 +561,13 @@ export function TeachingOverlay({
   }
 
   return (
-    <div className="fixed inset-x-4 bottom-4 z-[60] flex justify-end">
-      <div className={cardClasses} role="dialog" aria-labelledby="teaching-title">
+    <div className="pointer-events-none fixed inset-x-4 bottom-4 z-30 flex justify-end">
+      <div
+        ref={card}
+        className={`pointer-events-auto ${cardClasses}`}
+        role="dialog"
+        aria-labelledby={titleId}
+      >
         {cardBody}
       </div>
     </div>
@@ -538,15 +577,26 @@ export function TeachingOverlay({
 /**
  * Hook to manage teaching overlay state
  */
-export function useTeachingOverlay() {
-  const [currentTopic, setCurrentTopic] = useState<TeachingTopic | null>(null);
+export function useTeachingOverlay(owner?: object | string | null) {
+  const [lesson, setLesson] = useState<{
+    owner: typeof owner;
+    focusRequest: TeachingOverlayProps['focusRequest'];
+    topic: TeachingTopic;
+  } | null>(null);
 
-  const showTopic = (topic: TeachingTopic) => setCurrentTopic(topic);
-  const hideTopic = () => setCurrentTopic(null);
+  // Discard the old card before rendering a different board, even if we later return.
+  if (lesson && lesson.owner !== owner) setLesson(null);
+  const currentTopic = lesson?.topic ?? null;
+  const showTopic = (topic: TeachingTopic, event?: MouseEvent<HTMLButtonElement>) => {
+    const focusRequest = event?.detail === 0 ? { opener: event.currentTarget } : undefined;
+    setLesson({ owner, topic, focusRequest });
+  };
+  const hideTopic = () => setLesson(null);
 
   return {
     currentTopic,
     isOpen: currentTopic !== null,
+    focusRequest: lesson?.focusRequest,
     showTopic,
     hideTopic,
   };

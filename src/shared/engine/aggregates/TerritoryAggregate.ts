@@ -63,7 +63,13 @@ import {
   findDisconnectedRegions as findDisconnectedRegionsShared,
   matchesLegacyIslandLabel,
 } from '../territoryDetection';
-import { didCurrentTurnIncludeRecoverySlide } from '../turnHistory';
+import {
+  deriveTerritoryEliminationContext,
+  getPendingTerritorySelfEliminationRegion,
+} from '../turnHistory';
+import { validateEliminateStack as validateActionPayment } from '../validators/TerritoryValidator';
+import { mutateEliminateStack as applyActionPayment } from '../mutators/TerritoryMutator';
+import { positionKeys, storedKey } from '../positionKeys';
 import { claimLimits, hasSeveralOwners, type ClaimLimits } from '../claimLimits';
 import { getBorderMarkerPositionsForRegion as getSharedBorderMarkerPositions } from '../territoryBorders';
 
@@ -256,36 +262,6 @@ function computeNextMoveNumber(state: GameState): number {
   return 1;
 }
 
-function getPendingTerritorySelfEliminationRegion(
-  state: GameState,
-  player: number
-): Territory | null {
-  const lastMove =
-    state.moveHistory.length > 0 ? state.moveHistory[state.moveHistory.length - 1] : undefined;
-  if (!lastMove || lastMove.player !== player) {
-    return null;
-  }
-
-  const isTerritoryRegionMove =
-    lastMove.type === 'choose_territory_option' || lastMove.type === 'process_territory_region';
-  if (!isTerritoryRegionMove) {
-    return null;
-  }
-
-  const regions = lastMove.disconnectedRegions;
-  if (!regions || regions.length === 0) {
-    return null;
-  }
-  return regions[0] ?? null;
-}
-
-function deriveTerritoryEliminationContext(
-  state: GameState,
-  player: number
-): 'territory' | 'recovery' {
-  return didCurrentTurnIncludeRecoverySlide(state, player) ? 'recovery' : 'territory';
-}
-
 // ═══════════════════════════════════════════════════════════════════════════
 // Detection Functions
 // ═══════════════════════════════════════════════════════════════════════════
@@ -387,6 +363,7 @@ export function validateTerritoryDecision(
       type: 'ELIMINATE_STACK',
       playerId: decision.player,
       stackPosition: decision.stackPosition,
+      eliminationContext: deriveTerritoryEliminationContext(state, decision.player),
     };
     return validateEliminateStack(state, action);
   }
@@ -432,33 +409,7 @@ export function validateEliminateStack(
   state: GameState,
   action: EliminateStackAction
 ): TerritoryValidationResult {
-  // 1. Phase check
-  if (state.currentPhase !== 'territory_processing') {
-    return { valid: false, reason: 'Not in territory processing phase', code: 'INVALID_PHASE' };
-  }
-
-  // 2. Turn check
-  if (action.playerId !== state.currentPlayer) {
-    return { valid: false, reason: 'Not your turn', code: 'NOT_YOUR_TURN' };
-  }
-
-  // 3. Stack existence and ownership
-  const key = positionToString(action.stackPosition);
-  const stack = state.board.stacks.get(key);
-
-  if (!stack) {
-    return { valid: false, reason: 'Stack not found', code: 'STACK_NOT_FOUND' };
-  }
-
-  if (stack.controllingPlayer !== action.playerId) {
-    return { valid: false, reason: 'Stack is not controlled by player', code: 'NOT_YOUR_STACK' };
-  }
-
-  if (stack.stackHeight <= 0) {
-    return { valid: false, reason: 'Stack is empty', code: 'EMPTY_STACK' };
-  }
-
-  return { valid: true };
+  return validateActionPayment(state, action);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -541,8 +492,10 @@ export function matchesTerritoryDecision(
     }
     case 'eliminate_rings_from_stack': {
       if (!move.to) return false;
-      const target = positionToString(move.to);
-      const option = options.find((m) => m.type === move.type && positionToString(m.to) === target);
+      const targets = positionKeys(move.to, state.board.type);
+      const option = options.find(
+        (m) => m.type === move.type && targets.includes(positionToString(m.to))
+      );
       if (!option || (move.eliminationContext ?? 'territory') !== option.eliminationContext)
         return false;
       // Older Python hosts omitted the amount. In that case the board
@@ -846,6 +799,7 @@ export function applyTerritoryDecision(
         type: 'eliminate_rings_from_stack',
         player: decision.player,
         to: decision.stackPosition,
+        eliminationContext: deriveTerritoryEliminationContext(state, decision.player),
         timestamp: new Date(),
         thinkTime: 0,
         moveNumber: computeNextMoveNumber(state),
@@ -1221,78 +1175,11 @@ export function mutateProcessTerritory(
   return newState;
 }
 
-/**
- * Apply stack elimination mutation via action.
- * Per RR-CANON-R022, R122, R145, R100:
- * - 'line': Eliminate exactly ONE ring from the top (any controlled stack is eligible)
- * - 'territory': Eliminate entire cap (any controlled stack eligible, including height-1)
- * - 'forced': Eliminate entire cap (any controlled stack is eligible)
- */
+/** Use the same R113 buried-ring extraction and cap costs as the action engine. */
 export function mutateEliminateStack(state: GameState, action: EliminateStackAction): GameState {
-  const newState = {
-    ...state,
-    board: {
-      ...state.board,
-      stacks: new Map(state.board.stacks),
-      eliminatedRings: { ...state.board.eliminatedRings },
-    },
-    players: state.players.map((p) => ({ ...p })),
-    moveHistory: [...state.moveHistory],
-  } as GameState & {
-    totalRingsEliminated: number;
-    lastMoveAt: Date;
-  };
-
-  const isHex = state.board.type === 'hexagonal' || state.board.type === 'hex8';
-  const primaryKey = positionToString(action.stackPosition);
-  const altKey = isHex ? getHexAltKey(action.stackPosition) : undefined;
-  const resolvedKey = newState.board.stacks.has(primaryKey)
-    ? primaryKey
-    : altKey !== undefined && newState.board.stacks.has(altKey)
-      ? altKey
-      : primaryKey;
-  const stack = newState.board.stacks.get(resolvedKey);
-
-  if (!stack) {
+  const { stacks, type } = state.board;
+  if (!stacks.has(storedKey(stacks, action.stackPosition, type))) {
     throw new Error('TerritoryAggregate: Stack to eliminate not found');
   }
-
-  const capHeight = calculateCapHeight(stack.rings);
-  const topRingOwner = stack.rings[0];
-
-  // Determine how many rings to eliminate based on context (RR-CANON-R022, R122):
-  // - 'line': Eliminate exactly ONE ring (per RR-CANON-R122)
-  // - 'territory' or 'forced' or undefined: Eliminate entire cap (per RR-CANON-R145, R100)
-  const eliminationContext = action.eliminationContext;
-  const ringsToEliminate = eliminationContext === 'line' ? 1 : capHeight;
-
-  // Remove rings from top without mutating input stack in-place
-  const remainingRings = stack.rings.slice(ringsToEliminate);
-
-  if (remainingRings.length === 0) {
-    newState.board.stacks.delete(resolvedKey);
-  } else {
-    newState.board.stacks.set(resolvedKey, {
-      ...stack,
-      rings: remainingRings,
-      stackHeight: remainingRings.length,
-      capHeight: calculateCapHeight(remainingRings),
-      controllingPlayer: remainingRings[0],
-    });
-  }
-
-  // Update elimination counts
-  if (ringsToEliminate > 0) {
-    newState.totalRingsEliminated = (state.totalRingsEliminated || 0) + ringsToEliminate;
-    newState.board.eliminatedRings[topRingOwner] =
-      (newState.board.eliminatedRings[topRingOwner] || 0) + ringsToEliminate;
-
-    const player = newState.players.find((p) => p.playerNumber === topRingOwner);
-    if (player) {
-      player.eliminatedRings += ringsToEliminate;
-    }
-  }
-
-  newState.lastMoveAt = new Date();
-  return newState;
+  return applyActionPayment(state, action);
 }

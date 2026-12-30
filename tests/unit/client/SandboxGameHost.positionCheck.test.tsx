@@ -59,6 +59,7 @@ it.each(['immediate', 'delayed', 'guided', 'move away', 'automatic'])(
 
     const outside = screen.getByRole('button', { name: 'Outside setup' });
     if (!automatic) {
+      expect(screen.getByRole('heading', { level: 1, name: 'Start a game' })).not.toHaveFocus();
       const start = screen.getByRole('button', {
         name: path === 'guided' ? 'Start the guided game' : 'Start game',
       });
@@ -125,7 +126,7 @@ async function pendingLoad() {
     state: original.getSerializedState(),
   } as const;
   const check = jest.mocked(checkOpponents).mockClear();
-  const load = async () => {
+  const load = async (teaching = false) => {
     let finish!: () => void;
     check.mockReturnValueOnce(
       new Promise((resolve) => {
@@ -133,7 +134,11 @@ async function pendingLoad() {
       })
     );
     await act(async () => {
-      modal.mock.calls.at(-1)?.[0].onSelectScenario({ ...card, tags: [] });
+      modal.mock.calls.at(-1)?.[0].onSelectScenario({
+        ...card,
+        tags: [],
+        ...(teaching ? { onboarding: true, rulesConcept: 'capture_basic' } : {}),
+      });
     });
     const call = check.mock.calls.at(-1);
     if (!call?.[4]) throw new Error('Expected an opponent check with cancellation');
@@ -142,6 +147,74 @@ async function pendingLoad() {
   };
   return { original, engine, load, ...(await load()) };
 }
+
+it.each(['board', 'checking', 'result'])(
+  'returns the keyboard to setup when the %s control disappears',
+  async (path) => {
+    jest.useFakeTimers();
+    let pending: Awaited<ReturnType<typeof pendingLoad>>;
+    try {
+      pending = await pendingLoad();
+      if (path !== 'checking') {
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel check' }));
+        await pending.finish();
+      }
+      if (path === 'result') {
+        jest.setSystemTime(Date.now() + 60 * 60 * 1000);
+        await act(async () => jest.advanceTimersByTimeAsync(2000));
+        await screen.findByTestId('victory-modal', {}, { timeout: 5000 });
+      }
+    } finally {
+      jest.useRealTimers();
+    }
+    const user = userEvent.setup();
+    const change = screen.getByRole('button', {
+      name: path === 'result' ? 'Change the game' : /^Change setup$/i,
+    });
+    change.focus();
+    await user.keyboard('{Enter}');
+    const title = await screen.findByRole('heading', { level: 1, name: /start a game/i });
+    expect(title).toHaveFocus();
+    if (path === 'checking') {
+      expect(pending.signal.aborted).toBe(true);
+      await pending.finish();
+      expect(title).toHaveFocus();
+    }
+    await user.keyboard('{Enter}');
+    expect(screen.queryByTestId('board-view')).not.toBeInTheDocument();
+    await user.tab();
+    expect(title).not.toHaveFocus();
+    expect(title.closest('fieldset')).toContainElement(document.activeElement as HTMLElement);
+    const start = screen.getByRole('button', { name: 'Start game' });
+    start.focus();
+    await user.keyboard('{Enter}');
+    const board = await screen.findByTestId('board-view');
+    expect(board).toHaveFocus();
+    await user.keyboard('{Home}');
+    expect(board).toContainElement(document.activeElement as HTMLElement);
+  }
+);
+
+it('ends a loaded game at its own deadline between the previous board’s clock ticks', async () => {
+  jest.useFakeTimers();
+  try {
+    const pending = await pendingLoad();
+    await act(() => jest.advanceTimersByTimeAsync(137));
+    await pending.finish();
+    const loaded = pending.engine();
+    expect(loaded).not.toBe(pending.original);
+    expect(loaded.getGameState()).toMatchObject({ currentPlayer: 1, gameStatus: 'active' });
+    expect(loaded.getGameState().players[0].type).toBe('human');
+    expect(screen.getByTestId('player-clock-1')).toHaveTextContent('15:00');
+    act(() => jest.advanceTimersByTime(15 * 60_000 - 1));
+    expect(loaded.getVictoryResult()).toBeNull();
+    await act(() => jest.advanceTimersByTimeAsync(1));
+    expect(loaded.getVictoryResult()).toMatchObject({ winner: 2, reason: 'timeout' });
+    expect(pending.original.getVictoryResult()).toBeNull();
+  } finally {
+    jest.useRealTimers();
+  }
+});
 
 it('keeps a move played while a position is checking opponents', async () => {
   const game = await pendingLoad();
@@ -256,6 +329,103 @@ async function recordingReady(moves: GameHistoryMove[] = []) {
   const board = () => screen.getByTestId('board-view');
   return { pending, slider, select, board, read, deliver, fail };
 }
+
+it.each(['history', 'recording', 'new position', 'guided position'])(
+  'retires the live lesson when switching to %s',
+  async (destination) => {
+    const { pending, slider, select, deliver, board } = await recordingReady();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel check' }));
+    await pending.finish();
+    const open = () => fireEvent.click(screen.getByTestId('turn-guide-help'));
+    const title = () => {
+      const card = screen.queryByRole('dialog');
+      return card && within(card).getByRole('heading', { level: 2 });
+    };
+    open();
+    expect(title()).toBeVisible();
+
+    if (destination === 'new position' || destination === 'guided position') {
+      const previous = title()?.textContent;
+      const guided = destination === 'guided position';
+      const next = await pending.load(guided);
+      expect(title()).toBeVisible();
+      await next.finish();
+      expect(pending.engine()).not.toBe(pending.original);
+      if (guided) {
+        expect(title()).toBeVisible();
+        expect(title()?.textContent).not.toBe(previous);
+      } else expect(title()).toBeNull();
+      return;
+    }
+    if (destination === 'recording') {
+      await select();
+      expect(title()).toBeVisible();
+      await act(async () => deliver());
+      expect(board()).toHaveAccessibleName(/^Hex 8/);
+    } else {
+      fireEvent.change(slider, { target: { value: '0' } });
+      expect(slider).toHaveValue('0');
+    }
+    expect(title()).toBeNull();
+    fireEvent.click(within(screen.getByTestId('turn-guide')).getByText('Back to the game'));
+    expect(pending.engine()).toBe(pending.original);
+    expect(pending.original.getGameState().currentPhase).toBe('movement');
+    expect(title()).toBeNull();
+    open();
+    expect(title()).toBeVisible();
+  }
+);
+
+it.each(['Escape', 'Enter', 'board', 'pointer', 'automatic', 'controls'])(
+  'handles keyboard focus for a practice lesson (%s)',
+  async (path) => {
+    const user = userEvent.setup();
+    const pending = await pendingLoad();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel check' }));
+    await pending.finish();
+    const button = screen.getByTestId('turn-guide-help');
+    const close = () => within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' });
+    if (path === 'automatic') {
+      const next = await pending.load(true);
+      await next.finish();
+      expect(close()).not.toHaveFocus();
+      return;
+    }
+    if (path === 'pointer') {
+      await user.click(button);
+      expect(close()).not.toHaveFocus();
+      expect(button).toHaveFocus();
+      return;
+    }
+
+    button.focus();
+    await user.keyboard('{Enter}');
+    const dismiss = close();
+    expect(dismiss).toHaveFocus();
+    expect(fireEvent.keyDown(dismiss, { key: 'Enter', repeat: true })).toBe(false);
+    expect(dismiss).toBeVisible();
+    if (path === 'controls') {
+      await user.keyboard('?');
+      const controls = await screen.findByTestId('board-controls-close-button');
+      expect(controls).toHaveFocus();
+      fireEvent.keyDown(controls, { key: 'Escape', isComposing: true });
+      expect(controls).toHaveFocus();
+      expect(dismiss).toBeInTheDocument();
+      await user.keyboard('{Escape}');
+      expect(controls).not.toBeInTheDocument();
+      expect(dismiss).toHaveFocus();
+    }
+    const board = screen.getByTestId('board-view');
+    if (path === 'board') board.focus();
+    await user.keyboard(path === 'Enter' ? '{Enter}' : '{Escape}');
+    expect(dismiss).not.toBeInTheDocument();
+    expect(path === 'board' ? board : button).toHaveFocus();
+    if (path === 'Enter')
+      expect(fireEvent.keyDown(button, { key: 'Enter', repeat: true })).toBe(false);
+    expect(pending.engine()).toBe(pending.original);
+    expect(pending.original.getGameState().moveHistory).toHaveLength(1);
+  }
+);
 
 it.each(['rewind', 'seek again', 'return to live', 'late error'])(
   'keeps local history ahead of a pending recording (%s)',
@@ -427,19 +597,169 @@ async function openRecording() {
   return { pending, board, slider };
 }
 
-it.each(['Exit Replay', 'Escape', 'Step backward', 'scrub', 'Play', 'Pause'])(
+describe.each(['history', 'recording', 'recording over history'])('timeout during %s', (mode) => {
+  const actions = ['See the board', 'Keep reviewing', 'Escape'];
+  it.each(actions)('respects the chosen view after %s', async (action) => {
+    jest.useFakeTimers();
+    try {
+      const { pending, slider, select, deliver, board } = await recordingReady();
+      if (mode !== 'recording') fireEvent.change(slider, { target: { value: '0' } });
+      if (mode !== 'history') {
+        await select();
+        await act(async () => deliver());
+        expect(board()).toHaveAccessibleName(/^Hex 8/);
+      }
+      await pending.finish();
+      expect(screen.getByRole('timer', { name: 'Time left in the live game' })).toBeVisible();
+      jest.setSystemTime(Date.now() + 60 * 60_000);
+      await act(async () => jest.advanceTimersByTimeAsync(2000));
+      const result = await screen.findByTestId('victory-modal', {}, { timeout: 5000 });
+      expect(pending.original.getVictoryResult()).toMatchObject({ winner: 2, reason: 'timeout' });
+      if (action === 'Escape') fireEvent.keyDown(document, { key: 'Escape' });
+      else if (action === 'Keep reviewing')
+        fireEvent.click(within(result).getByRole('button', { name: action }));
+      else {
+        const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+        within(result).getByRole('button', { name: 'See the board' }).focus();
+        await user.keyboard('{Enter}');
+      }
+      expect(result).not.toBeInTheDocument();
+      expect(pending.engine()).toBe(pending.original);
+      expect(pending.original.getGameState().moveHistory).toHaveLength(1);
+      if (action !== 'See the board') {
+        if (mode === 'history') expect(await showHistory()).toHaveValue('0');
+        else expect(board()).toHaveAccessibleName(/^Hex 8/);
+        return;
+      }
+      expect(board()).toHaveAccessibleName(/^8x8/);
+      expect(getSquareCell(3, 4)).toHaveAccessibleName(/Stack height 1, cap 1, player 1/);
+      expect(document.body).not.toHaveFocus();
+      expect(await showHistory()).toHaveValue('1');
+      expect(screen.queryByText('Exit Replay')).toBeNull();
+      const reopen = screen.getByRole('button', { name: 'See the result' });
+      fireEvent.click(reopen);
+      expect(screen.getByTestId('victory-modal')).toBeVisible();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
+
+it.each(['history', 'history with tools closed', 'recording', 'recording over history'])(
+  'takes one fresh Escape from a focused board cell in %s',
+  async (mode) => {
+    const user = userEvent.setup();
+    const { pending, slider, select, deliver, board } = await recordingReady();
+    const recorded = mode.startsWith('recording');
+    if (mode !== 'recording') fireEvent.change(slider, { target: { value: '0' } });
+    if (recorded) {
+      await select();
+      await act(async () => deliver());
+      expect(board()).toHaveAccessibleName(/^Hex 8/);
+    }
+    await pending.finish();
+    if (mode === 'history with tools closed') {
+      const tools = screen.getByTestId('sandbox-advanced-sidebar-panels');
+      tools.removeAttribute('open');
+      fireEvent(tools, new Event('toggle'));
+    }
+    board().focus();
+    await user.keyboard('{Home}');
+    const cells = within(board()).getByRole('grid');
+    expect(cells).toContainElement(document.activeElement as HTMLElement);
+    const first = document.activeElement;
+    await user.keyboard('{ArrowRight}');
+    expect(document.activeElement).not.toBe(first);
+    const cell = document.activeElement as HTMLElement;
+    expect(cells).toContainElement(cell);
+    if (mode === 'recording') {
+      fireEvent.keyDown(cell, { key: '?' });
+      expect(screen.getByTestId('board-controls-overlay')).toBeVisible();
+      await user.keyboard('{Escape}');
+      expect(screen.queryByTestId('board-controls-overlay')).toBeNull();
+      expect(cell).toHaveFocus();
+    }
+    fireEvent.keyDown(cell, { key: 'Escape', altKey: true });
+    fireEvent.keyDown(cell, { key: 'Escape', isComposing: true });
+    fireEvent.keyDown(cell, { key: 'Escape', repeat: true });
+    expect(screen.getByRole('timer', { name: 'Time left in the live game' })).toBeVisible();
+    if (recorded) expect(board()).toHaveAccessibleName(/^Hex 8/);
+    const newer = await pending.load();
+    expect(newer.signal.aborted).toBe(false);
+    cell.focus();
+    await user.keyboard('{Escape}');
+    expect(newer.signal.aborted).toBe(true);
+    await newer.finish();
+    expect(board()).toHaveAccessibleName(/^8x8/);
+    expect(board()).toContainElement(document.activeElement as HTMLElement);
+    if (mode === 'recording over history') {
+      expect(await showHistory()).toHaveValue('0');
+      fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape', repeat: true });
+      expect(await showHistory()).toHaveValue('0');
+      await user.keyboard('{Escape}');
+    }
+    expect(await showHistory()).toHaveValue('1');
+    expect(pending.engine()).toBe(pending.original);
+    expect(pending.original.getGameState().moveHistory).toHaveLength(1);
+  }
+);
+
+it.each(['live', 'rewound', 'tools closed'])(
+  'returns straight to play from a recording (%s)',
+  async (path) => {
+    const user = userEvent.setup();
+    const { pending, slider, select, deliver, board } = await recordingReady();
+    if (path !== 'live') fireEvent.change(slider, { target: { value: '0' } });
+    await select();
+    await pending.finish();
+    await act(async () => deliver());
+    expect(board()).toHaveAccessibleName(/^Hex 8/);
+    if (path === 'tools closed') {
+      const tools = screen.getByTestId('sandbox-advanced-sidebar-panels');
+      tools.removeAttribute('open');
+      fireEvent(tools, new Event('toggle'));
+    }
+    expect(screen.getByRole('timer', { name: 'Time left in the live game' })).toBeVisible();
+    const back = screen.getByRole('button', { name: 'Back to the game' });
+    back.focus();
+    await user.keyboard(path === 'rewound' ? ' ' : '{Enter}');
+    expect(board()).toHaveAccessibleName(/^8x8/);
+    expect(board()).toHaveFocus();
+    expect(screen.queryByLabelText('Playback position')).toBeNull();
+    expect(screen.queryByRole('timer', { name: 'Time left in the live game' })).toBeNull();
+    expect(pending.engine()).toBe(pending.original);
+    expect(pending.engine().getGameState().moveHistory).toHaveLength(1);
+    expect(await showHistory()).toHaveValue('1');
+  }
+);
+
+it('keeps the earlier history frame when only the recording is closed', async () => {
+  const { pending, slider, select, deliver, board } = await recordingReady();
+  fireEvent.change(slider, { target: { value: '0' } });
+  await pending.finish();
+  await select();
+  await act(async () => deliver());
+  expect(board()).toHaveAccessibleName(/^Hex 8/);
+  fireEvent.click(screen.getByRole('button', { name: 'Exit Replay' }));
+  expect(board()).toHaveAccessibleName(/^8x8/);
+  expect(await showHistory()).toHaveValue('0');
+});
+
+it.each(['Back to the game', 'Exit Replay', 'Escape', 'Step backward', 'scrub', 'Play', 'Pause'])(
   'keeps a newer recording choice during a position check (%s)',
   async (action) => {
     const { pending, board, slider } = await openRecording();
     jest.useFakeTimers();
     try {
-      if (action === 'Pause') fireEvent.click(screen.getByLabelText('Play'));
+      if (action === 'Pause' || action === 'Back to the game') {
+        fireEvent.click(screen.getByLabelText('Play'));
+      }
       const next = await pending.load();
       expect(next.signal.aborted).toBe(false);
       if (action === 'Escape') fireEvent.keyDown(window, { key: 'Escape' });
       else if (action === 'scrub') fireEvent.change(slider, { target: { value: '0' } });
       else fireEvent.click(screen.getByRole('button', { name: action }));
-      const exit = action === 'Exit Replay' || action === 'Escape';
+      const exit = action === 'Back to the game' || action === 'Exit Replay' || action === 'Escape';
       if (exit) expect(board()).toHaveAccessibleName(/^8x8/);
       else expect(slider).toHaveValue('0');
       await next.finish();
@@ -1015,6 +1335,71 @@ it.each(['Play', 'Space'])(
       await newer.finish();
       expect(pending.engine().getGameState().currentPhase).toBe('movement');
       expect(slider).not.toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  }
+);
+
+it.each(['history', 'recording', 'live'])(
+  'keeps the %s draft through a timeout and composition Escape',
+  async (mode) => {
+    jest.useFakeTimers();
+    try {
+      const pending = mode === 'recording' ? (await openRecording()).pending : await pendingLoad();
+      if (mode !== 'recording') {
+        if (mode === 'history') {
+          await act(async () => {
+            fireEvent.click(getSquareCell(3, 2));
+          });
+          const slider = await showHistory();
+          fireEvent.change(slider, { target: { value: '1' } });
+          expect(slider).toHaveValue('1');
+        } else {
+          fireEvent.click(screen.getByRole('button', { name: 'Cancel check' }));
+          await showHistory();
+        }
+        await pending.finish();
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'Save this position' }));
+      const name = screen.getByPlaceholderText('My saved game');
+      fireEvent.change(name, { target: { value: 'Before time ran out' } });
+      jest.setSystemTime(Date.now() + 60 * 60_000);
+      await act(async () => jest.advanceTimersByTimeAsync(2000));
+      expect(pending.original.getVictoryResult()?.reason).toBe('timeout');
+      const field = mode === 'history' ? screen.getByLabelText(/Description/) : name;
+      field.focus();
+      fireEvent.compositionStart(field);
+      fireEvent.keyDown(field, { key: 'Escape', isComposing: true });
+      fireEvent.compositionEnd(field);
+      expect(field).toHaveFocus();
+      expect(name).toHaveValue('Before time ran out');
+      expect(screen.queryByTestId('victory-modal')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      const [saved] = loadCustomScenarios();
+      expect(saved).toMatchObject({
+        name: 'Before time ran out',
+        boardType: mode === 'recording' ? 'hex8' : 'square8',
+        state: { currentPlayer: 1, currentPhase: 'movement', gameStatus: 'active' },
+      });
+      expect(saved.state.moveHistory).toHaveLength(1);
+      expect(saved.state.moveHistory[0]).toMatchObject({
+        type: 'place_ring',
+        to: mode === 'recording' ? { x: 0, y: 0, z: 0 } : { x: 3, y: 4 },
+      });
+      const cell = mode === 'recording' ? '0,0,0' : '3,4';
+      expect(Object.keys(saved.state.board.stacks)).toEqual([cell]);
+      expect(saved.state.board.stacks[cell]).toMatchObject({
+        stackHeight: 1,
+        controllingPlayer: 1,
+      });
+      if (mode === 'recording') expect(saved.opening).toBeUndefined();
+      else {
+        expect(saved.opening?.gameId).toBe(saved.state.gameId);
+        expect(saved.opening?.moveHistory).toEqual([]);
+        expect(saved.opening?.board.stacks).toEqual({});
+      }
+      expect(await screen.findByTestId('victory-modal', {}, { timeout: 5000 })).toBeVisible();
     } finally {
       jest.useRealTimers();
     }

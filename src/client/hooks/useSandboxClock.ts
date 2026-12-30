@@ -372,20 +372,12 @@ export function useSandboxClock(
     showingComputer,
   ]);
 
-  // Force re-render every second to update display (without modifying playerTimes)
-  const [, setTick] = useState(0);
-
-  useEffect(() => {
-    if (!clockEnabled || !gameState || gameState.gameStatus !== 'active') {
-      return;
-    }
-
-    const interval = setInterval(() => {
-      setTick((t) => t + 1);
-    }, 1000);
-
-    return () => clearInterval(interval);
-  }, [clockEnabled, gameState?.gameStatus]);
+  const runningPlayer =
+    clockEnabled &&
+    gameState?.gameStatus === 'active' &&
+    !gameState.players.some((p) => p.playerNumber === gameState.currentPlayer && p.type === 'ai')
+      ? gameState.currentPlayer
+      : null;
 
   // Compute display times on-the-fly (don't mutate playerTimes during turn)
   // Start with initial times for all players, then overlay stored times
@@ -411,18 +403,29 @@ export function useSandboxClock(
     if (
       !isNewGame &&
       !isTakenBack &&
-      gameState.gameStatus === 'active' &&
+      runningPlayer !== null &&
       turnStartTimeRef.current !== null &&
-      prevCurrentPlayerRef.current === gameState.currentPlayer &&
-      !gameState.players.some((p) => p.playerNumber === gameState.currentPlayer && p.type === 'ai')
+      prevCurrentPlayerRef.current === runningPlayer
     ) {
-      const currentPlayer = gameState.currentPlayer;
-      const baseTime = playerTimes[currentPlayer] ?? timeControl.initialTimeMs;
+      const baseTime = playerTimes[runningPlayer] ?? timeControl.initialTimeMs;
       const elapsed = Date.now() - turnStartTimeRef.current;
-      displayPlayerTimes[currentPlayer] = Math.max(0, baseTime - elapsed);
-      if (displayPlayerTimes[currentPlayer] === 0) flaggedPlayer = currentPlayer;
+      displayPlayerTimes[runningPlayer] = Math.max(0, baseTime - elapsed);
+      if (displayPlayerTimes[runningPlayer] === 0) flaggedPlayer = runningPlayer;
     }
   }
+
+  // A new turn or a resumed clock can start between display ticks.
+  // Read the start after the turn effects, then wake at most one second later
+  // and shorten the final tick to the actual deadline.
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const started = turnStartTimeRef.current;
+    if (runningPlayer === null || started === null || flaggedPlayer !== null) return;
+    const deadline = started + (playerTimes[runningPlayer] ?? timeControl.initialTimeMs);
+    const delay = Math.max(0, Math.min(1000, deadline - Date.now()));
+    const timer = setTimeout(() => setTick(tick + 1), delay);
+    return () => clearTimeout(timer);
+  }, [runningPlayer, playerTimes, timeControl.initialTimeMs, flaggedPlayer, tick, showingComputer]);
 
   return {
     clockEnabled,

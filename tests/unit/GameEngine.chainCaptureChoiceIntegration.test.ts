@@ -121,10 +121,15 @@ function enumerateChainsFrom(
 ): CaptureSegment[][] {
   const sequences: CaptureSegment[][] = [];
   const boardManager = new BoardManager(boardType);
-  const ruleEngine = new RuleEngine(boardManager as any, boardType as any);
+  const ruleEngine = new RuleEngine(boardManager, boardType);
 
   function dfs(state: GameState, from: Position, path: CaptureSegment[]) {
-    const moves = (ruleEngine as any).getValidCaptures(player, state) as Move[];
+    const moves = ruleEngine.getValidMoves({
+      ...state,
+      currentPhase: 'chain_capture',
+      currentPlayer: player,
+      chainCapturePosition: from,
+    });
     const fromKey = positionToString(from);
     const candidates = moves.filter((m) => m.from && positionToString(m.from) === fromKey);
 

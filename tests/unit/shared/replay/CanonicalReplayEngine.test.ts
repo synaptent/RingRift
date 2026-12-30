@@ -1,9 +1,64 @@
 import { serializeGameState } from '../../../../src/shared/engine/contracts/serialization';
 import { getValidMoves } from '../../../../src/shared/engine/orchestration/turnOrchestrator';
 import { CanonicalReplayEngine } from '../../../../src/shared/replay';
+import { validateMove } from '../../../../src/shared/engine/contracts/validators';
 import type { Move } from '../../../../src/shared/types/game';
 
 describe('CanonicalReplayEngine', () => {
+  it.each([
+    ['square8', true],
+    ['hex8', true],
+    ['square8', false],
+    ['hex8', false],
+  ] as const)(
+    'owns the submitted %s move before awaiting the adapter (native clone %s)',
+    async (boardType, nativeClone) => {
+      const engine = new CanonicalReplayEngine({
+        gameId: 'submitted',
+        boardType,
+        numPlayers: 2,
+        strictReplay: true,
+      });
+      const origin = boardType === 'hex8' ? { x: 0, y: 0, z: 0 } : { x: 0, y: 0 };
+      const move: Move = {
+        id: 'opening',
+        type: 'place_ring',
+        player: 1,
+        placementCount: 1,
+        to: { ...origin },
+        timestamp: new Date(1234),
+        thinkTime: 0,
+        moveNumber: 1,
+      };
+      const clone = Object.getOwnPropertyDescriptor(globalThis, 'structuredClone');
+      try {
+        if (!nativeClone) {
+          Object.defineProperty(globalThis, 'structuredClone', {
+            value: undefined,
+            configurable: true,
+          });
+        }
+        const pending = engine.applyMove(move);
+        move.id = 'next';
+        move.timestamp.setTime(5678);
+        expect(await pending).toMatchObject({ success: true });
+      } finally {
+        if (clone) Object.defineProperty(globalThis, 'structuredClone', clone);
+        else Reflect.deleteProperty(globalThis, 'structuredClone');
+      }
+      move.to.x = 2;
+      const recorded = engine.getState().moveHistory[0];
+      expect(validateMove(recorded)).toMatchObject({ success: true });
+      expect(recorded.timestamp).toBeInstanceOf(Date);
+      expect(recorded).toMatchObject({
+        id: 'opening',
+        to: origin,
+        timestamp: new Date(1234),
+      });
+      expect([...engine.getState().board.stacks.values()].map((s) => s.position)).toEqual([origin]);
+    }
+  );
+
   it('applies a no_placement_action in ring_placement and advances turn', async () => {
     const engine = new CanonicalReplayEngine({
       gameId: 'test-game',
@@ -15,12 +70,15 @@ describe('CanonicalReplayEngine', () => {
       id: 'm1',
       type: 'no_placement_action',
       player: 1,
-      to: { x: 0, y: 0, z: null },
+      to: { x: 0, y: 0 },
       timestamp: new Date(),
       thinkTime: 0,
       moveNumber: 1,
     };
 
+    // Python recordings can add a null z to a two-dimensional sentinel.
+    // Reproduce that wire input separately from the typed Square8 move.
+    Object.assign(move.to, { z: null });
     const result = await engine.applyMove(move);
 
     expect(result.success).toBe(true);

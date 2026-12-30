@@ -171,7 +171,9 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
 
   return (
     <div className="mx-auto max-w-5xl space-y-8 pb-28 sm:pb-6">
-      <h1 className="text-4xl leading-none font-extrabold sm:text-5xl">Start a game</h1>
+      <h1 tabIndex={-1} className="text-4xl leading-none font-extrabold sm:text-5xl">
+        Start a game
+      </h1>
 
       {backendSandboxError && <InlineAlert variant="error">{backendSandboxError}</InlineAlert>}
 
