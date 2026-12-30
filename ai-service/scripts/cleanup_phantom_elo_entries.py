@@ -32,6 +32,7 @@ import logging
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
@@ -39,6 +40,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from app.config.cluster_config import get_cluster_nodes
+from app.coordination.config_key import parse_config_key_tuple
+from app.training.elo_match_layout import PLAYER_COLUMNS, get_participants, match_columns
 from app.utils.sqlite_utils import backup_sqlite
 from app.utils.torch_utils import safe_load_checkpoint
 
@@ -333,7 +336,7 @@ def get_phantom_entries(
     cluster_check: bool = False,
     owc_check: bool = False,
     validate_players: bool = False,
-) -> list[dict]:
+) -> dict[str, list[dict]]:
     """Find all phantom Elo entries (in DB but file doesn't exist or has wrong player count).
 
     Checks:
@@ -343,6 +346,15 @@ def get_phantom_entries(
     3. (Optional) Models on OWC backup drive
     4. (Optional) Player count mismatches in model files
     """
+    clause = ""
+    params: tuple = ()
+    if config_filter is not None:
+        config = parse_config_key_tuple("_".join(config_filter.split()))
+        if config is None:
+            raise ValueError(f"Invalid config {config_filter!r}, expected board_Np (for example square8_2p)")
+        clause = " AND r.board_type = ? AND r.num_players = ?"
+        params = config
+
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
 
@@ -369,17 +381,7 @@ def get_phantom_entries(
         LEFT JOIN elo_ratings r ON p.participant_id = r.participant_id
         WHERE p.model_path IS NOT NULL AND p.model_path != ''
     """
-    params1 = []
-
-    if config_filter:
-        parts = config_filter.replace("_", " ").split()
-        if len(parts) >= 2:
-            board_type = parts[0]
-            num_players = int(parts[1].replace("p", ""))
-            query1 += " AND r.board_type = ? AND r.num_players = ?"
-            params1.extend([board_type, num_players])
-
-    for row in conn.execute(query1, params1).fetchall():
+    for row in conn.execute(query1 + clause, params).fetchall():
         participant_id = row["participant_id"]
         if is_baseline(participant_id):
             continue
@@ -472,17 +474,7 @@ def get_phantom_entries(
         LEFT JOIN participants p ON r.participant_id = p.participant_id
         WHERE p.participant_id IS NULL
     """
-    params2 = []
-
-    if config_filter:
-        parts = config_filter.replace("_", " ").split()
-        if len(parts) >= 2:
-            board_type = parts[0]
-            num_players = int(parts[1].replace("p", ""))
-            query2 += " AND r.board_type = ? AND r.num_players = ?"
-            params2.extend([board_type, num_players])
-
-    for row in conn.execute(query2, params2).fetchall():
+    for row in conn.execute(query2 + clause, params).fetchall():
         participant_id = row["participant_id"]
         if is_baseline(participant_id):
             continue
@@ -558,54 +550,79 @@ def get_phantom_entries(
     }
 
 
-def delete_phantom_entries(db_path: Path, phantoms: list[dict]) -> dict:
-    """Delete phantom entries from the database."""
-    conn = sqlite3.connect(db_path)
+def _delete_phantom_matches(
+    conn: sqlite3.Connection, whole: set[str], scoped: set[tuple[str, str, int]]
+) -> int:
+    """Match decoded participant IDs exactly, scanning the history only once."""
+    columns = match_columns(conn, needs_match_id=False)
+    fields = ["participant_ids"] if "participant_ids" in columns else []
+    for left, right in PLAYER_COLUMNS:
+        if left in columns and right in columns:
+            fields.extend((left, right))
+    if not fields:
+        raise ValueError("match_history has no complete participant list or seat pair")
 
-    deleted = {
-        "participants": 0,
-        "elo_ratings": 0,
-        "match_history": 0,
-    }
+    if scoped:
+        if not {"board_type", "num_players"}.issubset(columns):
+            raise ValueError("match_history cannot distinguish the selected config")
+        fields.extend(("board_type", "num_players"))
 
-    participant_ids = [p["participant_id"] for p in phantoms]
-
-    if not participant_ids:
-        conn.close()
-        return deleted
-
-    placeholders = ",".join(["?" for _ in participant_ids])
-
-    # Delete from elo_ratings
-    cursor = conn.execute(
-        f"DELETE FROM elo_ratings WHERE participant_id IN ({placeholders})",
-        participant_ids
-    )
-    deleted["elo_ratings"] = cursor.rowcount
-
-    # Delete from match_history
-    # The participant_ids are stored as JSON array in participant_ids column
-    # We need to delete matches where any phantom participated
-    for pid in participant_ids:
-        # Match entries where this participant was involved
-        # participant_ids is a JSON array like '["model_a", "model_b"]'
-        cursor = conn.execute(
-            "DELETE FROM match_history WHERE participant_ids LIKE ?",
-            (f'%"{pid}"%',)
+    def has_phantom(*values: object) -> bool:
+        row = dict(zip(fields, values, strict=True))
+        board, count = row.get("board_type"), row.get("num_players")
+        # Only older rows lack a list. Never fall back to potentially stale
+        # seat columns when a present list is damaged or disagrees with them.
+        if row.get("participant_ids") is not None:
+            row = {"participant_ids": row["participant_ids"]}
+        try:
+            players = get_participants(row)
+        except (ValueError, RecursionError):
+            return False
+        return all(isinstance(p, str) for p in players) and any(
+            p in whole or (p, board, count) in scoped for p in players
         )
-        deleted["match_history"] += cursor.rowcount
 
-    # Delete from participants
-    cursor = conn.execute(
-        f"DELETE FROM participants WHERE participant_id IN ({placeholders})",
-        participant_ids
-    )
-    deleted["participants"] = cursor.rowcount
+    conn.create_function("has_phantom", len(fields), has_phantom)
+    return conn.execute(
+        f"DELETE FROM match_history WHERE has_phantom({', '.join(fields)})"
+    ).rowcount
 
-    conn.commit()
-    conn.close()
 
-    return deleted
+def delete_phantom_entries(db_path: Path, phantoms: list[dict]) -> dict:
+    """Apply the preview's exact rating keys, preserving other configurations of a model."""
+    whole: set[str] = set()
+    scoped: set[tuple[str, str, int]] = set()
+    for entry in phantoms:
+        name = entry["participant_id"]
+        board, count = entry.get("board_type"), entry.get("num_players")
+        if board is None and count is None:
+            # ID-only callers and participants without any rating.
+            whole.add(name)
+        elif not board or not count:
+            raise ValueError("Incomplete rating config")
+        else:
+            scoped.add((name, board, count))
+
+    if not whole and not scoped:
+        return {"participants": 0, "elo_ratings": 0, "match_history": 0}
+
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        ratings = conn.executemany(
+            "DELETE FROM elo_ratings WHERE participant_id = ?", [(name,) for name in whole]
+        ).rowcount
+        if scoped:
+            ratings += conn.executemany(
+                "DELETE FROM elo_ratings WHERE participant_id = ? AND board_type = ? AND num_players = ?",
+                scoped,
+            ).rowcount
+        matches = _delete_phantom_matches(conn, whole, scoped)
+        selected = whole | {name for name, _, _ in scoped}
+        players = conn.executemany(
+            """DELETE FROM participants WHERE participant_id = ?
+               AND NOT EXISTS (SELECT 1 FROM elo_ratings WHERE participant_id = participants.participant_id)""",
+            [(name,) for name in selected],
+        ).rowcount
+    return {"participants": players, "elo_ratings": ratings, "match_history": matches}
 
 
 def backup_database(db_path: Path) -> Path:
@@ -629,7 +646,7 @@ def main():
     parser.add_argument(
         "--config",
         type=str,
-        help="Filter by config (e.g., 'square8_2p', 'hex8_4p')"
+        help="Limit ratings and matches to one config (for example square8_2p or hex8_4p)"
     )
     parser.add_argument(
         "--execute",
@@ -674,14 +691,16 @@ def main():
     if args.config:
         logger.info(f"Filtering by config: {args.config}")
 
-    # Find phantom entries
-    results = get_phantom_entries(
-        args.db,
-        config_filter=args.config,
-        cluster_check=args.cluster_check,
-        owc_check=args.owc_check,
-        validate_players=args.validate_players,
-    )
+    try:
+        results = get_phantom_entries(
+            args.db,
+            config_filter=args.config,
+            cluster_check=args.cluster_check,
+            owc_check=args.owc_check,
+            validate_players=args.validate_players,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
 
     phantoms = results["phantoms"]
     recovered = results["recovered"]
