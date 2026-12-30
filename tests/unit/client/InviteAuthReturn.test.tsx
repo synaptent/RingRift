@@ -102,6 +102,14 @@ it.each(['login', 'register'])(
   }
 );
 
+// Flush the in-memory profile lookup and router redirect before waiting
+// for the invitation. A plain render returns on the authentication spinner.
+async function renderRestoredApp(seated = false) {
+  await act(async () => {
+    renderApp(seated);
+  });
+}
+
 async function reloadWithSession(route: string, seated = false) {
   window.history.replaceState(null, '', from);
   const page = renderApp();
@@ -116,7 +124,7 @@ async function reloadWithSession(route: string, seated = false) {
   expect(reads).toEqual([]);
   expect(joins).toEqual([]);
   page.unmount();
-  renderApp(seated);
+  await renderRestoredApp(seated);
 }
 
 it.each(['/login', '/register'])(
@@ -143,7 +151,7 @@ it('reopens an existing seat after login without submitting another join', async
 it('keeps a direct signed-in link to one lookup and one join', async () => {
   window.history.replaceState(null, '', from);
   localStorage.setItem('token', token);
-  renderApp();
+  await renderRestoredApp();
   expect(await screen.findByText('Opened room')).toBeVisible();
   expect(joins).toEqual(['/games/invite/' + code + '/join']);
   expect(reads).toEqual(['/games/invite/' + code]);
@@ -196,7 +204,7 @@ it.each(['remembered', 'sent', 'recovery header', 'registration header'])(
 
     page.unmount();
     localStorage.setItem('token', token);
-    renderApp();
+    await renderRestoredApp();
     expect(await screen.findByText('Join this game as Rowan?')).toBeVisible();
     expect(reads).toEqual(['/games/invite/' + code]);
     expect(joins).toEqual([]);
