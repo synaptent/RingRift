@@ -45,9 +45,9 @@ _BOTS = Path(__file__).resolve().parent / "native" / "bots"  # built by native/b
 _BOARD = {BoardType.SQUARE8: ("s8", 48), BoardType.HEX8: ("h4", 60)}  # name in the programs, points to win
 # Numbers of the styles in styles.cpp: balanced, low risk, builder, breaker, camper, lander.
 STYLES = (0, 1, 5, 6, 12, 14)
-BOTS, BOARDS = ("tree", "greedy", "styles"), frozenset(_BOARD)
-# The tree program: 30,000 trial games a turn, or the best whole turn by its judgement alone.
-_TREE_SETTINGS = {"tree": "w30000,0.3,2,8,4", "greedy": "h100"}
+BOTS, BOARDS = ("tree", "tree_8", "tree_4", "greedy", "styles"), frozenset(_BOARD)
+# The tree program: 30,000, 8 or 4 trial games a turn, or the best whole turn by its judgement alone.
+_TREE_SETTINGS = {"tree": "w30000,0.3,2,8,4", "tree_8": "w8,0.3,2,8,4", "tree_4": "w4,0.3,2,8,4", "greedy": "h100"}
 _MOST_TRIES = 5000  # positions looked at while the steps of one turn are looked up
 
 

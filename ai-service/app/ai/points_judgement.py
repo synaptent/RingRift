@@ -25,13 +25,15 @@ def _easy_rows(*players: str) -> list[tuple[int, dict]]:
 
 # The new ladder for two players on square8, 24 rings each to 48 points, a claim leaves a stack.
 # One row a level, from level 1 up, in the order of strength, each measured against the one below it (games
-# between programs, 28 to 30 Dec 2026, 400 for each easy step; no games against people). A new row should surely
+# between programs, 28 to 30 Dec 2026, 400 for each step up to best reply; no games against people). A new row should surely
 # win more than 60% of its games against the row below, and no more than about 75%. A row is the level of today
 # it starts from and the fields that differ from it. When its program or network file is missing, it plays as
 # that level of today.
 NEW_LADDER: list[tuple[int, dict]] = [
     *_easy_rows("best_of_3", "best_of_6", "quarter", "half"),
     (3, {"whole_turn_ms": 10_000, "whole_turn_bot": "greedy"}),  # the best whole turn, no look ahead
+    (3, {"whole_turn_ms": 10_000, "whole_turn_bot": "tree_4"}),  # the tree search with 4 trial games a turn
+    (3, {"whole_turn_ms": 10_000, "whole_turn_bot": "tree_8"}),
     (4, {"ai_type": AIType.BRS, "think_time_ms": 1_000, "turn_limit": None}),  # best reply search
     (5, {"ai_type": AIType.MINIMAX, "think_time_ms": 1_000, "turn_limit": None}),
     (6, {"whole_turn_ms": 15_000, "whole_turn_bot": "styles"}),  # one of six styles a game, mostly 2 to 3 s a turn
