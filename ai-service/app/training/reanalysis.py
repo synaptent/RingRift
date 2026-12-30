@@ -10,19 +10,17 @@ Benefits:
 4. Reduces need for fresh selfplay generation
 
 Usage:
-    from app.training.reanalysis import ReanalysisEngine, ReanalysisConfig
+    from app.training.reanalysis import ReanalysisEngine, ReanalysisConfig, ReanalyzedDataset
 
     engine = ReanalysisEngine(
         model=current_model,
         config=ReanalysisConfig(batch_size=64),
     )
 
-    # Reanalyze games from archive
-    reanalyzed_data = engine.reanalyze_games(game_paths)
-
-    # Mix with fresh data for training
-    mixed_loader = engine.create_mixed_dataloader(
-        fresh_data=fresh_npz,
+    reanalyzed_path = engine.reanalyze_npz(archive_npz)
+    mixed_data = ReanalyzedDataset(
+        fresh_npz_paths=[fresh_npz],
+        reanalyzed_npz_paths=[reanalyzed_path],
         reanalyzed_ratio=0.3,
     )
 """
@@ -30,7 +28,6 @@ Usage:
 from __future__ import annotations
 
 import contextlib
-import json
 import logging
 import math
 import os
@@ -412,64 +409,13 @@ class ReanalysisEngine:
         board_type: str,
         max_games: int | None = None,
     ) -> list[Path]:
-        """Reanalyze games from JSONL format.
+        """Compatibility entry point. JSONL games have no reanalysis implementation.
 
-        Args:
-            jsonl_path: Path to JSONL file with games
-            output_dir: Directory for output NPZ files
-            encoder: Feature encoder for the board type
-            board_type: Board type string
-            max_games: Maximum games to process
-
-        Returns:
-            List of output NPZ paths
+        The historical method always returned an empty list. Counting matching
+        lines as completed games incorrectly reported work without an output.
         """
-        output_dir = Path(output_dir)
-        output_dir.mkdir(parents=True, exist_ok=True)
-
-        max_games = max_games or self.config.max_games_per_run
-        games_processed = 0
-        output_paths = []
-
-        logger.info(f"[Reanalysis] Processing games from {jsonl_path}")
-
-        with open(jsonl_path) as f:
-            for line in f:
-                if games_processed >= max_games:
-                    break
-
-                line = line.strip()
-                if not line:
-                    continue
-
-                try:
-                    game = json.loads(line)
-
-                    # Skip if doesn't match board type
-                    if game.get("board_type") != board_type:
-                        continue
-
-                    # Skip short/long games
-                    moves = game.get("moves", [])
-                    if len(moves) < self.config.min_game_length:
-                        continue
-                    if len(moves) > self.config.max_game_length:
-                        continue
-
-                    # Extract positions (would need proper implementation)
-                    # This is a placeholder - actual implementation would
-                    # replay the game and extract features at each position
-                    games_processed += 1
-                    self.games_reanalyzed += 1
-
-                except json.JSONDecodeError:
-                    continue
-                except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
-                    logger.debug(f"Error processing game: {e}")
-                    continue
-
-        logger.info(f"[Reanalysis] Processed {games_processed} games")
-        return output_paths
+        logger.warning("JSONL reanalysis is unavailable. No games were processed or written.")
+        return []
 
     def should_reanalyze(self, current_elo: float, last_reanalysis_elo: float) -> bool:
         """Check if reanalysis should be triggered.
@@ -524,6 +470,11 @@ class ReanalysisEngine:
             logger.warning("[Reanalysis] MCTS mode not enabled in config")
             return None
 
+        if max_games is None:
+            max_games = self.config.max_games_per_run
+        if max_games <= 0:
+            return None
+
         try:
             from app.ai.feature_encoder import FeatureEncoder
             from app.ai.tensor_gumbel_tree import GPUGumbelMCTS
@@ -533,7 +484,6 @@ class ReanalysisEngine:
             logger.error(f"[Reanalysis] Missing dependency for MCTS reanalysis: {e}")
             return None
 
-        max_games = max_games or self.config.max_games_per_run
         db_path = Path(db_path)
 
         if not db_path.exists():
@@ -582,16 +532,15 @@ class ReanalysisEngine:
                         continue
 
                     # Skip games outside quality bounds
-                    if len(moves) < self.config.min_game_length:
-                        continue
-                    if len(moves) > self.config.max_game_length:
+                    if not max(1, self.config.min_game_length) <= len(moves) <= self.config.max_game_length:
                         continue
 
                     # Replay game and reanalyze each position
                     game_state = initial_state
-                    game_players: list[int] = []
+                    winner = meta.get("winner")
+                    game_rows = []
                     for move_idx, move in enumerate(moves):
-                        game_players.append(game_state.current_player)
+                        player = game_state.current_player
                         # Encode current position
                         features = encoder.encode(game_state)
                         globals_vec = encoder.encode_globals(game_state, move_idx, len(moves))
@@ -650,31 +599,34 @@ class ReanalysisEngine:
                                     q_value = output.cpu().item()
                             uncertainty = 0.0
 
-                        # Store position data
+                        # A later move may fail. Keep these rows private to the game
+                        # until every move, including the last, has replayed.
+                        outcome = 0.0 if winner is None else (1.0 if player == winner else -1.0)
+                        game_rows.append(
+                            (
+                                features,
+                                globals_vec,
+                                outcome,
+                                np.array(policy_indices, dtype=np.int32),
+                                np.array(policy_values, dtype=np.float32),
+                                q_value,
+                                uncertainty,
+                            )
+                        )
+                        game_state = apply_move(game_state, move)
+
+                    for features, globals_vec, outcome, indices, weights, q_value, uncertainty in game_rows:
                         all_features.append(features)
                         all_globals.append(globals_vec)
-                        # Value from game outcome (will be set from meta)
-                        all_values.append(0.0)  # Placeholder
-                        all_policy_indices.append(np.array(policy_indices, dtype=np.int32))
-                        all_policy_values.append(np.array(policy_values, dtype=np.float32))
+                        all_values.append(outcome)
+                        all_policy_indices.append(indices)
+                        all_policy_values.append(weights)
                         if self.config.capture_q_values:
                             all_q_values.append(q_value)
                         if self.config.capture_uncertainty:
                             all_uncertainty.append(uncertainty)
 
-                        positions_processed += 1
-
-                        # Apply move to advance game state
-                        game_state = apply_move(game_state, move)
-
-                    # Set values based on game outcome using actual active player at each position
-                    winner = meta.get('winner')
-                    if winner is not None:
-                        start_idx = len(all_values) - len(moves)
-                        for i, player_at_pos in enumerate(game_players):
-                            pos_idx = start_idx + i
-                            all_values[pos_idx] = 1.0 if player_at_pos == winner else -1.0
-
+                    positions_processed += len(game_rows)
                     games_processed += 1
 
                     if games_processed % 10 == 0:

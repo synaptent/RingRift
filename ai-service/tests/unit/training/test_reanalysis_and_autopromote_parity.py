@@ -330,8 +330,32 @@ class TestReanalysisParityFixes:
         assert len(outputs) == 1
         assert outputs[0].exists()
 
+    def test_jsonl_placeholder_does_not_report_completed_games(self, tmp_path: Path, caplog) -> None:
+        source = tmp_path / "source.jsonl"
+        source.write_text('{"board_type": "hex8", "moves": ["m0", "m1"]}\n')
+        engine = ReanalysisEngine(
+            model=_LogitPolicyValueNet(),
+            config=ReanalysisConfig(min_game_length=1, cache_dir=str(tmp_path / "cache")),
+            device=torch.device("cpu"),
+        )
+        before = engine.get_stats()
+        assert engine.reanalyze_jsonl_games(source, tmp_path / "out", object(), "hex8") == []
+        assert engine.get_stats() == before
+        assert "JSONL" in caplog.text
+        assert not list(tmp_path.rglob("*.npz"))
+
+    @pytest.mark.parametrize(
+        ("games", "limit", "completed"),
+        [
+            (["game-1"], None, 1),
+            (["bad", "game-1", "bad", "game-2", "bad"], None, 2),
+            (["bad"], None, 0),
+            (["draw", "last-bad"], None, 1),
+            (["game-1"], 0, 0),
+        ],
+    )
     def test_reanalyze_with_mcts_uses_exact_1_indexed_player_and_guards_zero_policy_sum(
-        self, tmp_path: Path
+        self, tmp_path: Path, games: list[str], limit: int | None, completed: int
     ) -> None:
         """reanalyze_with_mcts must assign +1/-1 using actual 1-indexed game_state.current_player and guard sum==0."""
         db_path = tmp_path / "games.db"
@@ -353,14 +377,17 @@ class TestReanalysisParityFixes:
                 return False
 
             def list_games(self, **_kw):
-                return ["game-1"]
+                return games
 
             def load_game(self, _gid):
-                meta = {"winner": 2}
+                meta = {"winner": None if _gid == "draw" else 2}
                 initial_state = SimpleNamespace(current_player=players_sequence[0], idx=0)
-                return meta, initial_state, moves
+                broken = {"bad": ["m0", "fail", "m2"], "last-bad": ["m0", "m1", "fail"]}
+                return meta, initial_state, broken.get(_gid, moves)
 
         def fake_apply_move(state, _move):
+            if _move == "fail":
+                raise ValueError("late replay failure")
             next_idx = state.idx + 1
             next_player = players_sequence[next_idx] if next_idx < len(players_sequence) else 1
             return SimpleNamespace(current_player=next_player, idx=next_idx)
@@ -417,12 +444,26 @@ class TestReanalysisParityFixes:
                 "app.ai.feature_encoder": fake_enc_mod,
             },
         ):
-            res = engine.reanalyze_with_mcts(db_path, out_path, board_type="hex8", num_players=2)
+            out_path.write_bytes(b"previous output")
+            res = engine.reanalyze_with_mcts(
+                db_path, out_path, board_type="hex8", num_players=2, max_games=limit
+            )
+
+        assert engine.games_reanalyzed == completed
+        assert engine.positions_reanalyzed == 3 * completed
+        if not completed:
+            assert res is None
+            assert out_path.read_bytes() == b"previous output"
+            assert engine.last_reanalysis_time == 0.0
+            return
 
         assert res == out_path
         with np.load(out_path, allow_pickle=True) as data:
             # Player 1 lost (-1.0), Player 2 won (+1.0) on moves 1 and 2
-            np.testing.assert_allclose(data["values"], np.array([-1.0, 1.0, 1.0], dtype=np.float32))
+            expected = [0.0] * 3 if "draw" in games else [-1.0, 1.0, 1.0] * completed
+            np.testing.assert_allclose(data["values"], expected)
+            for name in ("features", "globals", "policy_indices", "policy_values", "q_values", "uncertainty"):
+                assert len(data[name]) == 3 * completed
             for pv in data["policy_values"]:
                 assert np.all(np.isfinite(pv))
                 assert pv.sum() == pytest.approx(1.0)
