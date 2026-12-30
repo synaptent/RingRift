@@ -154,6 +154,42 @@ describe('Shared engine lifecycle parity regressions (Wave 31)', () => {
       }
     );
 
+    it.each([3, 4])('checks a row of %i after the final jump of a restored chain', (length) => {
+      const { state, from, to, captureTarget } = rowBeforeStep('square8', 2, 2);
+      const secondTarget = { x: 0, y: 3 };
+      for (const position of [captureTarget, secondTarget]) {
+        state.board.stacks.set(positionToString(position), {
+          position,
+          rings: [2],
+          stackHeight: 1,
+          capHeight: 1,
+          controllingPlayer: 2,
+        });
+      }
+      for (let x = 1; x < length; x++) {
+        state.board.markers.set(`${x},2`, { player: 1, position: { x, y: 2 }, type: 'regular' });
+      }
+      const engine = new GameEngine(state);
+      expect(
+        engine.processAction({ type: 'OVERTAKING_CAPTURE', playerId: 1, from, to, captureTarget })
+          .type
+      ).toBe('ACTION_PROCESSED');
+      expect(engine.getGameState().currentPhase).toBe('chain_capture');
+      const restored = new GameEngine(engine.getGameState());
+      expect(
+        restored.processAction({
+          type: 'CONTINUE_CHAIN',
+          playerId: 1,
+          from: to,
+          to: { x: 0, y: 5 },
+          captureTarget: secondTarget,
+        }).type
+      ).toBe('ACTION_PROCESSED');
+      const next = restored.getGameState();
+      expect(next.currentPhase).toBe(length === 3 ? 'ring_placement' : 'line_processing');
+      expect(next.board.formedLines.map((line) => line.length)).toEqual(length === 3 ? [] : [4]);
+    });
+
     it.each(['top', 'bottom'] as const)(
       'leaving the %s ring does not supply the fourth marker',
       (leaves) => {
