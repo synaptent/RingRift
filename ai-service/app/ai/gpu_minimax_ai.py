@@ -15,7 +15,6 @@ Select via AIType.GPU_MINIMAX in the factory.
 """
 from __future__ import annotations
 
-
 import logging
 import os
 import time
@@ -24,14 +23,16 @@ from typing import TYPE_CHECKING
 import torch
 
 if TYPE_CHECKING:
-    from .gpu_parallel_games import BatchGameState
+    from .gpu_batch_state import BatchGameState
 
 from ..errors import NetworkRequiredError
-from ..models import AIConfig, BoardType, GameState, Move, MoveType
+from ..models import AI_BOARDS, AIConfig, BoardType, GameState, GameStatus, Move, MoveType
+from ..rules.core import get_territory_victory_minimum, get_victory_threshold
 from ..rules.mutable_state import MutableGameState
-from .search_state import RulesSearchState
 from .heuristic_weights import BASE_V1_BALANCED_WEIGHTS, get_weights
 from .minimax_ai import MINIMAX_ZERO_SUM_EVAL, MinimaxAI
+from .search_state import RulesSearchState
+from .turn_budget import check_search_cancelled, decision_expired
 
 logger = logging.getLogger(__name__)
 
@@ -247,6 +248,9 @@ class GPUMinimaxAI(MinimaxAI):
 
         # GPU-accelerated move ordering at root level
         scored_moves = self._gpu_score_root_moves(game_state, valid_moves)
+        check_search_cancelled()
+        if decision_expired():
+            return best_move
 
         # Clear caches for new search
         self.transposition_table.clear()
@@ -310,55 +314,80 @@ class GPUMinimaxAI(MinimaxAI):
 
         return best_move
 
+    def _can_batch(self, state: GameState) -> bool:
+        """The tensor heuristic scores active, classic positions only."""
+        if not self.use_gpu_batch or not self._gpu_available or self.use_nnue or self.config.race_scoring:
+            return False
+        if state.game_status != GameStatus.ACTIVE or state.board_type not in AI_BOARDS:
+            return False
+        if (state.rules_options or {}).keys() - {"swapRuleEnabled"}:
+            return False
+        players = len(state.players)
+        return (
+            state.victory_threshold == get_victory_threshold(state.board_type, players)
+            and state.territory_victory_minimum == get_territory_victory_minimum(state.board_type, players)
+        )
+
+    def _batch_scores(self, states: list[GameState]) -> list[float] | None:
+        """Validate a whole batch before publishing any scores to the search."""
+        if not all(self._can_batch(state) for state in states):
+            return None
+        from .gpu_heuristic import evaluate_positions_batch
+
+        check_search_cancelled()
+        batch = self._create_batch_from_states(states)
+        check_search_cancelled()
+        scores = evaluate_positions_batch(batch, self._get_weights())
+        check_search_cancelled()
+        if scores.shape != (len(states), batch.num_players + 1):
+            raise ValueError("Unexpected batch score dimensions")
+        values = self._to_zero_sum_scores(scores).cpu()
+        if not torch.isfinite(values).all():
+            raise ValueError("Nonfinite minimax batch score")
+        return values.tolist()
+
     def _gpu_score_root_moves(
         self,
         game_state: GameState,
         valid_moves: list[Move],
     ) -> list[tuple[float, Move]]:
-        """Batch-evaluate all root moves on GPU for optimal move ordering.
-
-        Args:
-            game_state: Current game position
-            valid_moves: List of valid moves to score
-
-        Returns:
-            List of (score, move) tuples sorted descending by score
-        """
-        if not self._gpu_available or len(valid_moves) < self.gpu_min_batch:
-            # Fall back to CPU scoring
+        """Order legal children in bounded batches, falling back to normal CPU scoring."""
+        check_search_cancelled()
+        if len(valid_moves) < self.gpu_min_batch or not self._can_batch(game_state):
             return self._score_and_sort_moves(game_state, valid_moves)
 
+        def expired() -> bool:
+            check_search_cancelled()
+            return decision_expired() or (
+                self.time_limit > 0 and time.time() - self.start_time >= self.time_limit
+            )
+
+        scored: list[tuple[float, Move]] = []
+        batch_size = max(1, self.gpu_batch_size)
         try:
-            from .gpu_parallel_games import evaluate_positions_batch
+            for start in range(0, len(valid_moves), batch_size):
+                moves = valid_moves[start : start + batch_size]
+                children = []
+                for move in moves:
+                    if expired():
+                        return sorted(scored, key=lambda pair: pair[0], reverse=True)
+                    children.append(self.rules_engine.apply_move(game_state, move))
 
-            # Generate all child states
-            mutable = RulesSearchState.from_immutable(game_state, self.rules_engine)
-            child_states: list[GameState] = []
-
-            for move in valid_moves:
-                undo = mutable.make_move(move)
-                child_states.append(mutable.to_immutable())
-                mutable.unmake_move(undo)
-
-            # Create batch and evaluate
-            batch = self._create_batch_from_states(child_states)
-            scores_tensor = evaluate_positions_batch(batch, self._get_weights())
-
-            # Convert to zero-sum scores for minimax
-            scores = self._to_zero_sum_scores(scores_tensor).cpu().numpy()
-
-            # Add move-type priority bonuses (same as CPU version)
-            scored_moves: list[tuple[float, Move]] = []
-            for i, move in enumerate(valid_moves):
-                priority_bonus = self._get_move_priority_bonus(move)
-                scored_moves.append((float(scores[i]) + priority_bonus, move))
-
-            scored_moves.sort(key=lambda x: x[0], reverse=True)
-            return scored_moves
-
+                if expired():
+                    return sorted(scored, key=lambda pair: pair[0], reverse=True)
+                scores = self._batch_scores(children)
+                if scores is None:
+                    break
+                scored.extend(
+                    (score + self._get_move_priority_bonus(move), move)
+                    for score, move in zip(scores, moves, strict=True)
+                )
+            else:
+                return sorted(scored, key=lambda pair: pair[0], reverse=True)
         except Exception as e:
+            check_search_cancelled()
             logger.debug(f"GPU root scoring failed, falling back to CPU: {e}")
-            return self._score_and_sort_moves(game_state, valid_moves)
+        return self._score_and_sort_moves(game_state, valid_moves)
 
     def _get_move_priority_bonus(self, move: Move) -> float:
         """Get priority bonus for move ordering (captures first, etc.)."""
@@ -584,50 +613,27 @@ class GPUMinimaxAI(MinimaxAI):
         return score
 
     def _flush_leaf_buffer(self) -> None:
-        """GPU batch-evaluate all buffered leaf positions."""
+        """Evaluate buffered leaves, using one cache path for batch and CPU scores."""
         if not self._leaf_buffer:
             return
 
         try:
-            from .gpu_parallel_games import evaluate_positions_batch
+            check_search_cancelled()
+            try:
+                scores = self._batch_scores([state for state, _ in self._leaf_buffer])
+            except Exception as e:
+                check_search_cancelled()
+                logger.warning(f"GPU batch flush failed: {e}")
+                scores = None
+            if scores is None:
+                scores = []
+                for state, _ in self._leaf_buffer:
+                    check_search_cancelled()
+                    scores.append(self.evaluate_position(state))
 
-            # States are already immutable (stored as GameState in buffer)
-            states = [s for s, _ in self._leaf_buffer]
-            hashes = [h for _, h in self._leaf_buffer]
-
-            # Create batch and evaluate
-            batch = self._create_batch_from_states(states)
-            scores_tensor = evaluate_positions_batch(batch, self._get_weights())
-
-            # Convert to zero-sum scores and store results
-            scores = self._to_zero_sum_scores(scores_tensor).cpu().numpy()
-
-            for i, state_hash in enumerate(hashes):
-                score = float(scores[i])
+            for (_, state_hash), score in zip(self._leaf_buffer, scores, strict=True):
                 self._leaf_results[state_hash] = score
-
-                # Also cache in transposition table
-                self.transposition_table.put(state_hash, {
-                    'score': score,
-                    'depth': 0,
-                    'flag': 'exact'
-                })
-
-            logger.debug(f"GPU batch evaluated {len(self._leaf_buffer)} leaves")
-
-        except Exception as e:
-            logger.warning(f"GPU batch flush failed: {e}")
-            # Fall back: evaluate each state individually with CPU heuristic
-            for state, state_hash in self._leaf_buffer:
-                # States are immutable GameState, use parent's evaluate method
-                score = self.evaluate_position(state)
-                self._leaf_results[state_hash] = score
-                self.transposition_table.put(state_hash, {
-                    'score': score,
-                    'depth': 0,
-                    'flag': 'exact'
-                })
-
+                self.transposition_table.put(state_hash, {"score": score, "depth": 0, "flag": "exact"})
         finally:
             self._leaf_buffer.clear()
 
@@ -639,13 +645,13 @@ class GPUMinimaxAI(MinimaxAI):
 
     def _create_batch_from_states(
         self, states: list[GameState]
-    ) -> "BatchGameState":
+    ) -> BatchGameState:
         """Convert list of GameState to BatchGameState for GPU evaluation.
 
         Efficiently batches multiple CPU game states into a single GPU tensor
         structure for parallel evaluation.
         """
-        from .gpu_parallel_games import BatchGameState
+        from .gpu_batch_state import BatchGameState
 
         if len(states) == 0:
             raise ValueError("Cannot create batch from empty state list")
@@ -678,7 +684,7 @@ class GPUMinimaxAI(MinimaxAI):
     def _copy_state_to_batch(
         self,
         state: GameState,
-        batch: "BatchGameState",
+        batch: BatchGameState,
         idx: int,
         is_hex: bool,
         board_size: int,
