@@ -45,6 +45,8 @@ jest.mock('../../src/client/hooks/useSandboxInteractions', () => ({
 }));
 
 jest.mock('../../src/client/services/api', () => ({
+  GameAccountChangedError: jest.requireActual('../../src/client/services/api')
+    .GameAccountChangedError,
   gameApi: {
     createGame: jest.fn(),
   },
@@ -1799,7 +1801,8 @@ describe('SandboxGameHost', () => {
         isRated: false,
         isPrivate: true,
         aiOpponents: { count: 1, difficulty: [5], mode: 'service' },
-      })
+      }),
+      'user-1'
     );
   });
 

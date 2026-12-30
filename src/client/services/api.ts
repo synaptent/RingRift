@@ -702,6 +702,9 @@ export function gameViewerSession(viewerId: string): number | null {
   return viewerId && token && tokenAccount(token) === viewerId ? id : null;
 }
 
+// A retired viewer must not trigger the offline fallback for a failed game request.
+export class GameAccountChangedError extends Error {}
+
 // Another tab can change accounts before React sees the storage event.
 // Carry the session through the Axios queue, then check it again on both
 // success and failure. A request already sent may have committed.
@@ -713,9 +716,9 @@ async function withGameViewer<T>(
   if (viewerId === undefined) return send(undefined);
 
   const owner = gameViewerSession(viewerId);
-  if (owner === null) throw new Error(changedMessage);
+  if (owner === null) throw new GameAccountChangedError(changedMessage);
   return send(owner).finally(() => {
-    if (gameViewerSession(viewerId) !== owner) throw new Error(changedMessage);
+    if (gameViewerSession(viewerId) !== owner) throw new GameAccountChangedError(changedMessage);
   });
 }
 

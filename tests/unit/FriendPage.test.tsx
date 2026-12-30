@@ -100,13 +100,16 @@ it('preserves the board, private settings and pending lock for the same viewer',
   expect(button).toBeDisabled();
   fireEvent.click(button);
   expect(create).toHaveBeenCalledTimes(1);
-  expect(create).toHaveBeenCalledWith({
-    boardType: 'hex8',
-    isPrivate: true,
-    isRated: false,
-    maxPlayers: 2,
-    timeControl: { type: 'rapid', initialTime: 900, increment: 10 },
-  });
+  expect(create).toHaveBeenCalledWith(
+    {
+      boardType: 'hex8',
+      isPrivate: true,
+      isRated: false,
+      maxPlayers: 2,
+      timeControl: { type: 'rapid', initialTime: 900, increment: 10 },
+    },
+    'first'
+  );
   await current.succeed('own');
   expect(screen.getByText('/game/own')).toBeInTheDocument();
 });
