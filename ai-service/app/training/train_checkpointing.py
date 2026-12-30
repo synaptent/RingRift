@@ -23,15 +23,17 @@ Usage (new code):
 
 Usage (legacy - this module):
     from app.training.train_checkpointing import save_checkpoint
-    save_checkpoint(model, optimizer, epoch, ...)
+    save_checkpoint("epoch_1.pt", model, optimizer, epoch=1)
 """
 
 from __future__ import annotations
 
+import copy
 import logging
 import os
 import threading
 import warnings
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -40,6 +42,7 @@ import torch
 import torch.nn as nn
 
 from app.ai.feature_versions import refuse_weights_of_other_version
+from app.utils.file_utils import atomic_write
 
 # December 2025: Runtime deprecation warning
 warnings.warn(
@@ -67,10 +70,17 @@ class CheckpointState:
     ema_state_dict: dict[str, Any] | None = None
 
 
+def _write_checkpoint(path: Path, state: dict[str, Any]) -> None:
+    # A failed serialization must leave the last usable checkpoint in place.
+    with atomic_write(path, mode="wb") as output:
+        torch.save(state, output)
+
+
 class AsyncCheckpointer:
     """Non-blocking checkpoint saver using background threads.
 
-    Provides 5-10% speedup by writing checkpoints asynchronously.
+    Capture values at submission. Writes to the same path through this
+    instance finish in order, even when other paths are written in parallel.
     """
 
     def __init__(self, max_pending: int = 2):
@@ -79,15 +89,17 @@ class AsyncCheckpointer:
         Args:
             max_pending: Maximum number of pending saves before blocking
         """
+        if max_pending < 1:
+            raise ValueError("max_pending must be at least 1")
         self.max_pending = max_pending
-        self._pending: list[threading.Thread] = []
+        self._pending: dict[threading.Thread, Path] = {}
         self._lock = threading.Lock()
 
     def save_async(
         self,
         state_dict: dict[str, Any],
         path: str,
-        callback: callable | None = None,
+        callback: Callable[[], None] | None = None,
     ) -> None:
         """Save checkpoint asynchronously.
 
@@ -96,45 +108,42 @@ class AsyncCheckpointer:
             path: Path to save checkpoint
             callback: Optional callback after save completes
         """
-        # Clean up completed threads
-        self._cleanup_completed()
+        target = Path(path)
+        target = target.parent.resolve() / target.name
 
-        # If too many pending, wait for one to complete
-        while len(self._pending) >= self.max_pending:
-            self._pending[0].join()
-            self._cleanup_completed()
-
-        def _save():
+        def _save() -> None:
             try:
-                # Create parent directory if needed
-                os.makedirs(os.path.dirname(path), exist_ok=True)
-
-                # Save to temporary file first, then rename (atomic)
-                tmp_path = path + ".tmp"
-                torch.save(state_dict, tmp_path)
-                os.replace(tmp_path, path)
-
+                if previous is not None:
+                    previous.join()
+                _write_checkpoint(target, snapshot)
                 if callback:
                     callback()
-            except Exception as e:
-                logger.error(f"Async checkpoint save failed: {e}")
+            except Exception:
+                logger.exception("Async checkpoint save failed for %s", target)
 
-        thread = threading.Thread(target=_save, daemon=True)
-        thread.start()
-
-        with self._lock:
-            self._pending.append(thread)
-
-    def _cleanup_completed(self) -> None:
-        """Remove completed threads from pending list."""
-        with self._lock:
-            self._pending = [t for t in self._pending if t.is_alive()]
+        while True:
+            with self._lock:
+                self._pending = {t: p for t, p in self._pending.items() if t.is_alive()}
+                if len(self._pending) < self.max_pending:
+                    previous = next((t for t in reversed(self._pending) if self._pending[t] == target), None)
+                    # Module.state_dict() still shares tensor storage with the model.
+                    snapshot = copy.deepcopy(state_dict)
+                    thread = threading.Thread(target=_save, daemon=True)
+                    thread.start()
+                    self._pending[thread] = target
+                    return
+                oldest = next(iter(self._pending))
+            oldest.join()
 
     def wait_all(self) -> None:
-        """Wait for all pending saves to complete."""
-        for thread in self._pending:
+        """Wait for saves already submitted, without losing concurrent additions."""
+        with self._lock:
+            pending = list(self._pending)
+        for thread in pending:
             thread.join()
-        self._pending.clear()
+        with self._lock:
+            for thread in pending:
+                self._pending.pop(thread, None)
 
 
 def save_checkpoint(
@@ -193,8 +202,8 @@ def save_checkpoint(
     if async_checkpointer is not None:
         async_checkpointer.save_async(state_dict, path)
     else:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        torch.save(state_dict, path)
+        # The synchronous API historically followed symlinks.
+        _write_checkpoint(Path(path).resolve(), state_dict)
 
 
 def load_checkpoint(
@@ -219,6 +228,7 @@ def load_checkpoint(
         CheckpointState with loaded values
     """
     from app.utils.torch_utils import safe_load_checkpoint
+
     checkpoint = safe_load_checkpoint(path, map_location=device)
 
     # Load model state
@@ -256,6 +266,23 @@ def load_checkpoint(
     )
 
 
+def _epoch_paths(checkpoint_dir: str, prefix: str) -> list[str]:
+    """Newest first. Match exactly one .pt suffix and a decimal epoch."""
+    if not os.path.isdir(checkpoint_dir):
+        return []
+    checkpoints = []
+    with os.scandir(checkpoint_dir) as entries:
+        for entry in entries:
+            name = entry.name
+            if not name.startswith(prefix) or not name.endswith(".pt"):
+                continue
+            number = name[len(prefix) : -len(".pt")]
+            if number.isdecimal() and entry.is_file():
+                checkpoints.append((int(number), entry.path))
+    checkpoints.sort(key=lambda item: item[0], reverse=True)
+    return [path for _, path in checkpoints]
+
+
 def get_latest_checkpoint(checkpoint_dir: str, prefix: str = "epoch_") -> str | None:
     """Find the latest checkpoint in a directory.
 
@@ -266,26 +293,8 @@ def get_latest_checkpoint(checkpoint_dir: str, prefix: str = "epoch_") -> str | 
     Returns:
         Path to latest checkpoint, or None if not found
     """
-    if not os.path.isdir(checkpoint_dir):
-        return None
-
-    checkpoints = []
-    for f in os.listdir(checkpoint_dir):
-        if f.startswith(prefix) and f.endswith(".pt"):
-            try:
-                # Extract epoch number
-                epoch_str = f[len(prefix) :].replace(".pt", "")
-                epoch = int(epoch_str)
-                checkpoints.append((epoch, os.path.join(checkpoint_dir, f)))
-            except ValueError:
-                continue
-
-    if not checkpoints:
-        return None
-
-    # Return checkpoint with highest epoch
-    checkpoints.sort(key=lambda x: x[0], reverse=True)
-    return checkpoints[0][1]
+    paths = _epoch_paths(checkpoint_dir, prefix)
+    return paths[0] if paths else None
 
 
 def cleanup_old_checkpoints(
@@ -305,28 +314,24 @@ def cleanup_old_checkpoints(
     Returns:
         Number of checkpoints removed
     """
-    if not os.path.isdir(checkpoint_dir):
-        return 0
+    if keep_last < 0:
+        raise ValueError("keep_last cannot be negative")
 
-    checkpoints = []
-    for f in os.listdir(checkpoint_dir):
-        if f.startswith(prefix) and f.endswith(".pt"):
-            try:
-                epoch_str = f[len(prefix) :].replace(".pt", "")
-                epoch = int(epoch_str)
-                checkpoints.append((epoch, os.path.join(checkpoint_dir, f)))
-            except ValueError:
-                continue
-
-    if len(checkpoints) <= keep_last:
-        return 0
-
-    # Sort by epoch, keep last N
-    checkpoints.sort(key=lambda x: x[0], reverse=True)
-    to_remove = checkpoints[keep_last:]
+    # Neither count a link as a separate save nor leave it dangling.
+    files = []
+    protected = set()
+    if keep_best:
+        protected.add(os.path.realpath(os.path.join(checkpoint_dir, "best_model.pt")))
+    for path in _epoch_paths(checkpoint_dir, prefix):
+        if os.path.islink(path):
+            protected.add(os.path.realpath(path))
+        else:
+            files.append(path)
 
     removed = 0
-    for epoch, path in to_remove:
+    for path in files[keep_last:]:
+        if os.path.realpath(path) in protected:
+            continue
         try:
             os.remove(path)
             removed += 1
