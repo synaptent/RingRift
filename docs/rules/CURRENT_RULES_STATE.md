@@ -17,16 +17,16 @@ A central navigation guide for developers to quickly locate all rules-related do
 
 ## Quick Status Summary
 
-| Aspect              | Status                                 | Notes                                                                                                                                            |
-| ------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Rules of a new game | Points and keep a stack on every board | Decided 28 December 2026, some targets provisional: [STANDARD_RULES.md](STANDARD_RULES.md)                                                       |
-| Lost single ring    | On for 3 and 4 players                 | RR-CANON-R174, decided 29 December 2026; an option in a local copy for 2 players: [STANDARD_RULES.md](STANDARD_RULES.md#a-lost-single-ring)      |
-| 3 and 4 players     | Land target and claims on every board  | RR-CANON-R064 and R147, decided 29 December 2026, some points targets provisional: [STANDARD_RULES.md](STANDARD_RULES.md#three-and-four-players) |
-| Rules Engine        | ✅ Fully implemented                   | TS/Python parity verified (core flows)                                                                                                           |
-| Orchestrator        | ✅ 100% rollout in CI                  | All environments use orchestrator adapter                                                                                                        |
-| Known Issues        | ⚠️ Frontend UX gaps                    | See [PASS18_ASSESSMENT_REPORT_PASS3.md](../archive/assessments/PASS18_ASSESSMENT_REPORT_PASS3.md)                                                |
-| Weakest Aspect      | Frontend UX Polish                     | See [WEAKNESS_AND_HARDEST_PROBLEM_REPORT.md](../archive/assessments/WEAKNESS_AND_HARDEST_PROBLEM_REPORT.md) (Pass 18-3)                          |
-| Test Health         | ✅ 2,670 tests passing                 | 0 failing, 176 skipped (orchestrator-conditional + diagnostic)                                                                                   |
+| Aspect              | Status                                 | Notes                                                                                                                                                                                         |
+| ------------------- | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Rules of a new game | Points and keep a stack on every board | Decided 28 December 2026, some targets provisional: [STANDARD_RULES.md](STANDARD_RULES.md)                                                                                                    |
+| Lost single ring    | On for 3 and 4 players                 | RR-CANON-R174, decided 29 December 2026; an option in a local copy for 2 players: [STANDARD_RULES.md](STANDARD_RULES.md#a-lost-single-ring)                                                   |
+| 3 and 4 players     | Land target on every board             | RR-CANON-R064, decided 29 December 2026, points targets provisional. The claim rule RR-CANON-R147 is an option, off by default: [STANDARD_RULES.md](STANDARD_RULES.md#three-and-four-players) |
+| Rules Engine        | ✅ Fully implemented                   | TS/Python parity verified (core flows)                                                                                                                                                        |
+| Orchestrator        | ✅ 100% rollout in CI                  | All environments use orchestrator adapter                                                                                                                                                     |
+| Known Issues        | ⚠️ Frontend UX gaps                    | See [PASS18_ASSESSMENT_REPORT_PASS3.md](../archive/assessments/PASS18_ASSESSMENT_REPORT_PASS3.md)                                                                                             |
+| Weakest Aspect      | Frontend UX Polish                     | See [WEAKNESS_AND_HARDEST_PROBLEM_REPORT.md](../archive/assessments/WEAKNESS_AND_HARDEST_PROBLEM_REPORT.md) (Pass 18-3)                                                                       |
+| Test Health         | ✅ 2,670 tests passing                 | 0 failing, 176 skipped (orchestrator-conditional + diagnostic)                                                                                                                                |
 
 ---
 
