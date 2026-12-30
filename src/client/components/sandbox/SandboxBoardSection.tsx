@@ -109,7 +109,7 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
       replayMove?.type === 'recovery_slide' ||
       replayMove?.type === 'eliminate_rings_from_stack' ||
       replayMove?.type === 'forced_elimination')
-      ? reviewStepHighlights(replayMove, boardState.type)
+      ? reviewStepHighlights(replayMove, boardState.type, boardState.edges === 'joined')
       : isInReplayMode && !isViewingHistory && replayMoves
         ? replayPassHighlights(replayMoves, boardState)
         : undefined;

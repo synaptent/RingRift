@@ -8,6 +8,7 @@ import { SoundProvider } from '../../../src/client/contexts/SoundContext';
 import { AccessibilityProvider } from '../../../src/client/contexts/AccessibilityContext';
 import { SandboxGameHost } from '../../../src/client/pages/SandboxGameHost';
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
+import * as replay from '../../../src/client/components/ReplayPanel';
 import * as board from '../../../src/client/components/sandbox/SandboxBoardSection';
 
 jest.mock('../../../src/client/contexts/AuthContext', () => ({
@@ -99,6 +100,19 @@ describe('the turn after the computer', () => {
     jest.useRealTimers();
     jest.restoreAllMocks();
     localStorage.clear();
+  });
+
+  it('warns when saving the latest position starts the human clock', async () => {
+    jest.spyOn(replay, 'ReplayPanel').mockReturnValue(<div />);
+    const { wait } = await untilComputerMoved();
+    const details = screen.getByTestId('sandbox-advanced-sidebar-panels');
+    if (!details.hasAttribute('open')) {
+      fireEvent.click(screen.getByText('More'));
+      await wait(1);
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Save latest position' }));
+    const dialog = screen.getByRole('dialog', { name: 'Save Game State' });
+    expect(dialog).toHaveAccessibleDescription('Your live game clock is running.');
   });
 
   it('begins, with its clock, once the move has been shown', async () => {

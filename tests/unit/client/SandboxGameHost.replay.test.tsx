@@ -14,6 +14,7 @@ import React from 'react';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
+import { createHistoryEntry } from '../../../src/shared/engine/historyHelpers';
 import { enumerateChooseLineOptionsForLine } from '../../../src/shared/engine/aggregates/LineAggregate';
 import { addMarker, createTestGameState } from '../../utils/fixtures';
 import {
@@ -25,6 +26,7 @@ import {
   reconstructStateAtMoveWithOptions,
 } from '../../../src/shared/engine/replayHelpers';
 import type { GameRecord } from '../../../src/shared/types/gameRecord';
+import { loadCustomScenarios } from '../../../src/client/sandbox/scenarioLoader';
 import hosted from '../../fixtures/hosted-recovery-712.json';
 import type { BoardState, GameResult, GameState, Position } from '../../../src/shared/types/game';
 
@@ -219,10 +221,6 @@ jest.mock('../../../src/client/components/BoardControlsOverlay', () => {
 jest.mock('../../../src/client/components/SelfPlayBrowser', () => ({
   __esModule: true,
   SelfPlayBrowser: () => null,
-}));
-jest.mock('../../../src/client/components/SaveStateDialog', () => ({
-  __esModule: true,
-  SaveStateDialog: () => null,
 }));
 jest.mock('../../../src/client/components/RingPlacementCountDialog', () => ({
   __esModule: true,
@@ -561,11 +559,12 @@ describe('SandboxGameHost - Replay & Autosave', () => {
   });
 
   describe('player panels follow the board being viewed', () => {
-    function openBoard() {
+    function openBoard(rulesOptions?: GameState['rulesOptions']) {
       const opening = createSandboxGameState({ currentPhase: 'ring_placement' });
       opening.board.stacks.clear();
       const live = createSandboxGameState({
         currentPlayer: 2,
+        ...(rulesOptions && { rulesOptions }),
         moveHistory: [
           { type: 'place_ring', player: 1, moveNumber: 1, to: { x: 0, y: 0 } },
         ] as GameState['moveHistory'],
@@ -585,6 +584,48 @@ describe('SandboxGameHost - Replay & Autosave', () => {
       );
       return { live, opening };
     }
+
+    it('keeps practice land and movement rules out of ordinary replay help', () => {
+      const { live } = openBoard({ landTarget: 'alone', realMoves: 'played' });
+      const help = () => screen.getByTestId('victory-conditions-help');
+      expect(help()).toHaveTextContent('Hold 33 spaces.');
+      expect(help()).toHaveTextContent('makes real moves');
+      const record = createSandboxGameState({ id: 'archive', victoryThreshold: 18 });
+      act(() => {
+        replayPanelProps.onStateChange(record);
+        replayPanelProps.onReplayModeChange(true);
+      });
+      expect(help()).toHaveTextContent('Get 18 rings off the board');
+      expect(help()).toHaveTextContent('Hold 33 spaces, and more than everyone else together.');
+      expect(help()).toHaveTextContent('able to place, move or jump');
+      expect(replayPanelProps.hostGame).toBe(live);
+      act(() => {
+        replayPanelProps.onReplayModeChange(false);
+        replayPanelProps.onStateChange(null);
+      });
+      expect(help()).toHaveTextContent('Hold 33 spaces.');
+      expect(help()).toHaveTextContent('makes real moves');
+    });
+
+    it('uses the selected snapshot for each victory rule independently', () => {
+      openBoard();
+      const record = createSandboxGameState({
+        id: 'archive',
+        rulesOptions: { realMoves: 'played' },
+      });
+      act(() => {
+        replayPanelProps.onStateChange(record);
+        replayPanelProps.onReplayModeChange(true);
+      });
+      const help = () => screen.getByTestId('victory-conditions-help');
+      expect(help()).toHaveTextContent('makes real moves');
+      expect(help()).toHaveTextContent('more than everyone else together');
+      act(() => {
+        replayPanelProps.onStateChange({ ...record, rulesOptions: { landTarget: 'alone' } });
+      });
+      expect(help()).toHaveTextContent('able to place, move or jump');
+      expect(help()).toHaveTextContent('Hold 33 spaces.');
+    });
 
     it('shows all recorded seats, scores and the recorded turn without assigning You', () => {
       const { live } = openBoard();
@@ -685,6 +726,59 @@ describe('SandboxGameHost - Replay & Autosave', () => {
     return reconstructStateAtMove(hosted as unknown as GameRecord, n);
   }
 
+  it.each(['complete', 'resumed', 'moves only'])(
+    'keeps the practice log at the selected board with %s history',
+    (source) => {
+      const frames = Array.from({ length: 7 }, (_, i) => recordedAt(i));
+      const live = frames[6];
+      const entries = live.moveHistory.map((move, i) =>
+        createHistoryEntry(frames[i], frames[i + 1], move)
+      );
+      // A resumed game can have entries only for the moves made since loading.
+      live.history = source === 'complete' ? entries : source === 'resumed' ? entries.slice(5) : [];
+      const result: GameResult = {
+        winner: 1,
+        reason: 'resignation',
+        finalScore: { ringsEliminated: {}, territorySpaces: {}, ringsRemaining: {} },
+      };
+      live.gameStatus = 'completed';
+      live.winner = 1;
+      mockSandboxValue = createMockSandboxContext({
+        isConfigured: true,
+        sandboxEngine: {
+          getGameState: () => live,
+          getStateAtMoveIndex: (index: number) => frames[index],
+          canCurrentPlayerSwapSides: () => false,
+          getVictoryResult: () => result,
+          getGameEndExplanation: () => null,
+        },
+      });
+      render(
+        <MemoryRouter>
+          <SandboxGameHost />
+        </MemoryRouter>
+      );
+      const log = () => screen.getByTestId('game-event-log');
+      const seek = (step: number) =>
+        fireEvent.change(screen.getByLabelText('Move scrubber'), {
+          target: { value: String(step) },
+        });
+      expect(log()).toHaveTextContent(/P1 wins/);
+      seek(0);
+      expect(log()).toHaveTextContent('No events yet.');
+      expect(log()).not.toHaveTextContent(/wins|#1/);
+      expect(screen.getByTitle(/^Move 6:/)).toBeEnabled();
+      seek(2);
+      expect(log()).toHaveTextContent(/#2 .*#1 /);
+      expect(log()).not.toHaveTextContent(/#3|#6|wins/);
+      fireEvent.click(screen.getByTitle(/^Move 5:/));
+      expect(log()).toHaveTextContent(/#5 .*swapped colours/);
+      expect(log()).not.toHaveTextContent(/#6|wins/);
+      seek(6);
+      expect(log()).toHaveTextContent(/P1 wins.*#6 .*placed 3 rings.*#1 /);
+    }
+  );
+
   function openRecordedBoard() {
     const sandboxState = createSandboxGameState({
       currentPhase: 'movement',
@@ -763,6 +857,10 @@ describe('SandboxGameHost - Replay & Autosave', () => {
     expect(lastBoardViewProps.onCellClick).toBeUndefined();
     expect(seek(18)).toBeUndefined();
     fireEvent.click(screen.getByTitle(/^Move 131:/));
+    const rows = () => screen.getByTestId('game-event-log').querySelectorAll('li');
+    expect(rows()).toHaveLength(40);
+    expect(rows()[0]).toHaveTextContent(/^#131 /);
+    expect(rows()[39]).toHaveTextContent(/^#92 /);
     expect(lastBoardViewProps.decisionHighlights?.highlights).toEqual([
       { positionKey: '1,1', intensity: 'primary', reviewLabel: 'Forced ring removal' },
     ]);
@@ -771,7 +869,7 @@ describe('SandboxGameHost - Replay & Autosave', () => {
       { positionKey: '7,7', intensity: 'primary', reviewLabel: 'Move ended here' },
     ]);
     expect(seek(1)?.highlights).toEqual([
-      { positionKey: '5,5', intensity: 'primary', reviewLabel: 'Ring placement' },
+      { positionKey: '5,5', intensity: 'primary', reviewLabel: 'Ring placement, 1 ring added' },
     ]);
     expect(seek(0)).toBeUndefined();
     seek(17);
@@ -781,6 +879,7 @@ describe('SandboxGameHost - Replay & Autosave', () => {
     expect(lastBoardViewProps.decisionHighlights).toBeUndefined();
     seek(131);
     expect(seek(16)).toBeUndefined(); // The selected board is missing.
+    expect(rows()[0]).toHaveTextContent(/^#153 /); // The live board is shown instead.
     expect(screen.getByLabelText('Move scrubber')).toBeDisabled();
   });
 
@@ -1286,6 +1385,90 @@ describe('SandboxGameHost - Replay & Autosave', () => {
       expect(lastBoardViewProps.pendingAnimation).toBe(first);
     }
   );
+
+  it('lets the player finish naming a saved position before presenting a timeout', async () => {
+    jest.useFakeTimers();
+    try {
+      const started = recordedAt(1);
+      const ended: GameState = { ...started, gameStatus: 'completed', currentPhase: 'game_over' };
+      const result: GameResult = {
+        winner: 2,
+        reason: 'timeout',
+        finalScore: { ringsEliminated: {}, territorySpaces: {}, ringsRemaining: {} },
+      };
+      let finished = false;
+      mockSandboxValue = createMockSandboxContext({
+        isConfigured: true,
+        sandboxEngine: {
+          getGameState: () => (finished ? ended : started),
+          getVictoryResult: () => (finished ? result : null),
+          getGameEndExplanation: () => null,
+          canCurrentPlayerSwapSides: () => false,
+          getValidLandingPositionsForCurrentPlayer: () => [{ x: 7, y: 7 }],
+          canAdjustPlacement: () => false,
+        },
+      });
+      const page = () => (
+        <MemoryRouter>
+          <SandboxGameHost />
+        </MemoryRouter>
+      );
+      const { rerender } = render(page());
+      fireEvent.click(screen.getByText('Save this position'));
+      const name = screen.getByLabelText(/Name/);
+      fireEvent.change(name, { target: { value: 'Before the clock ran out' } });
+      finished = true;
+      mockSandboxValue = { ...mockSandboxValue, sandboxStateVersion: 1 };
+      rerender(page());
+      await act(() => jest.advanceTimersByTimeAsync(6000));
+      expect(name).toHaveValue('Before the clock ran out');
+      const dialog = screen.getByRole('dialog', { name: 'Save Game State' });
+      expect(dialog).toHaveAccessibleDescription(/live game has ended/i);
+      expect(screen.queryByRole('timer', { name: 'Time left in the live game' })).toBeNull();
+      expect(screen.queryByTestId('victory-modal')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(screen.getByTestId('victory-modal')).toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('shows the completed move when saving mid-slide and never saves a board in transit', () => {
+    const from = recordedAt(1);
+    const arrived = recordedAt(2);
+    let state = from;
+    mockSandboxValue = createMockSandboxContext({
+      isConfigured: true,
+      sandboxEngine: {
+        getGameState: () => state,
+        getVictoryResult: () => null,
+        getGameEndExplanation: () => null,
+        canCurrentPlayerSwapSides: () => false,
+        getValidLandingPositionsForCurrentPlayer: () => [{ x: 7, y: 7 }],
+        canAdjustPlacement: () => false,
+      },
+    });
+    const page = () => (
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
+    const { rerender } = render(page());
+    expect(screen.getByText('Save this position')).toBeEnabled();
+    state = arrived;
+    mockSandboxValue = { ...mockSandboxValue, sandboxStateVersion: 1 };
+    rerender(page());
+    expect(lastBoardViewProps.board.stacks.has('7,7')).toBe(false);
+    const save = screen.getByRole('button', { name: 'Save latest position' });
+    fireEvent.click(save);
+    expect(lastBoardViewProps.board.stacks.has('7,7')).toBe(true);
+    fireEvent.change(screen.getByLabelText(/Name/), { target: { value: 'Arrival' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const [saved] = loadCustomScenarios();
+    expect(Object.keys(saved.state.board.stacks)).toEqual(['7,7']);
+    expect(saved.state.moveHistory.map((move) => move.type)).toEqual(['place_ring', 'move_stack']);
+    expect(screen.getByText('Save this position')).toBeEnabled();
+  });
 
   it('handles autosave failures from ReplayService.storeGame without breaking sandbox UI', async () => {
     const players = createPlayers();

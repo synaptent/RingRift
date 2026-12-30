@@ -55,6 +55,11 @@ it.each([
     expect(await review(game, step, after)).toHaveTextContent(
       'moved a stack from a8 via ' + via + ' to e8.'
     );
+    const route = screen.getByLabelText(/Move passed through here/);
+    expect(route).toHaveAccessibleName(new RegExp('^Cell ' + via + '\\.'));
+    expect(route).toHaveAttribute('data-decision-highlight', 'secondary');
+    fireEvent.click(screen.getByLabelText('Jump to start'));
+    expect(screen.queryByLabelText(/Move passed through here/)).toBeNull();
   }
 );
 
@@ -66,6 +71,7 @@ it('does not infer the shorter route when the direction is absent', async () => 
   if (!step) throw new Error('Missing move');
   const { direction: _absent, ...older } = step;
   expect(await review(game, older)).toHaveTextContent('moved a stack from a8 to g8.');
+  expect(screen.queryByLabelText(/Move passed through here/)).toBeNull();
 });
 
 it.each(['ordinary board', 'unrelated direction', 'one step'] as const)(
@@ -85,5 +91,6 @@ it.each(['ordinary board', 'unrelated direction', 'one step'] as const)(
     const recorded =
       reason === 'unrelated direction' ? { ...step, direction: { x: 0, y: 1 } } : step;
     expect(await review(game, recorded)).not.toHaveTextContent('via');
+    expect(screen.queryByLabelText(/Move passed through here/)).toBeNull();
   }
 );

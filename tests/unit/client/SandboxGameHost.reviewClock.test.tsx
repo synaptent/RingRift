@@ -7,6 +7,8 @@ import { SoundProvider } from '../../../src/client/contexts/SoundContext';
 import { AccessibilityProvider } from '../../../src/client/contexts/AccessibilityContext';
 import { SandboxGameHost } from '../../../src/client/pages/SandboxGameHost';
 import type { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
+import { saveCurrentGameState } from '../../../src/client/sandbox/statePersistence';
+import * as catalog from '../../../src/client/sandbox/scenarioLoader';
 import * as replay from '../../../src/client/components/ReplayPanel';
 import * as board from '../../../src/client/components/sandbox/SandboxBoardSection';
 
@@ -33,6 +35,10 @@ afterEach(() => {
 function secondsOnLiveClock() {
   const clock = screen.getByTestId('player-clock-2');
   expect(clock).toBeVisible();
+  return secondsLeft(clock);
+}
+
+function secondsLeft(clock: HTMLElement) {
   const value = clock.textContent ?? '';
   expect(value).toMatch(/^\d+:\d\d$/);
   const [minutes, seconds] = value.split(':');
@@ -118,6 +124,109 @@ async function open(timed: boolean, renderBoard = false) {
   };
   return { view, engine, slider, watch };
 }
+
+it.each(['live', 'history', 'replay'])(
+  'shows the running game clock while saving a %s position',
+  async (mode) => {
+    const { slider, watch } = await open(true);
+    const before = secondsOnLiveClock();
+    if (mode === 'history') fireEvent.change(slider, { target: { value: '1' } });
+    if (mode === 'replay') watch(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Save this position' }));
+    const dialog = screen.getByRole('dialog', { name: 'Save Game State' });
+    const name = within(dialog).getByLabelText(/Name/);
+    fireEvent.change(name, { target: { value: 'My opening' } });
+    const remaining = () =>
+      within(dialog).getByRole('timer', { name: 'Time left in the live game' });
+    const opened = secondsLeft(remaining());
+    await act(() => jest.advanceTimersByTimeAsync(12_000));
+    expect(name).toHaveValue('My opening');
+    expect(dialog).toHaveAccessibleDescription('The live game clock is running for Player 2.');
+    expect(remaining()).toBeVisible();
+    const elapsed = opened - secondsLeft(remaining());
+    expect(elapsed).toBeGreaterThanOrEqual(11);
+    expect(elapsed).toBeLessThanOrEqual(13);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    if (mode === 'history') {
+      fireEvent.click(within(screen.getByTestId('turn-guide')).getByText('Back to the game'));
+    }
+    if (mode === 'replay') watch(false);
+    expect(before - secondsOnLiveClock()).toBeGreaterThanOrEqual(11);
+  }
+);
+
+it('omits a clock reminder when saving an untimed game', async () => {
+  await open(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Save this position' }));
+  const dialog = screen.getByRole('dialog', { name: 'Save Game State' });
+  expect(within(dialog).queryByRole('timer')).toBeNull();
+  expect(dialog).not.toHaveTextContent(/live game clock/i);
+});
+
+async function browse(timed: boolean) {
+  jest.spyOn(catalog, 'loadCuratedScenarios').mockResolvedValue([]);
+  jest.spyOn(catalog, 'loadVectorScenarios').mockResolvedValue([]);
+  const { watch, engine } = await open(timed);
+  saveCurrentGameState(engine().getGameState(), {
+    name: 'Bridge',
+    opening: engine().getSerializedOpening(),
+  });
+  watch(true);
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Load a position' }));
+  });
+  const dialog = screen.getByRole('dialog', { name: 'Load Scenario' });
+  const search = within(dialog).getByRole('textbox', { name: 'Search scenarios' });
+  fireEvent.change(search, { target: { value: 'bridge' } });
+  return { dialog, search, engine, watch };
+}
+
+it.each([true, false])(
+  'identifies the live clock while browsing positions from a replay (timed = %s)',
+  async (timed) => {
+    const { dialog, search, watch } = await browse(timed);
+    const timer = () => within(dialog).queryByRole('timer', { name: 'Time left in the live game' });
+    const before = timer()?.textContent;
+    await act(() => jest.advanceTimersByTimeAsync(12_000));
+    expect(search).toHaveValue('bridge');
+    if (timed) {
+      expect(dialog).toHaveAccessibleDescription('The live game clock is running for Player 2.');
+      expect(timer()).toBeVisible();
+      expect(timer()?.textContent).not.toBe(before);
+    } else {
+      expect(timer()).toBeNull();
+      expect(dialog).not.toHaveTextContent(/live game clock/i);
+    }
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    watch(false);
+    expect(screen.queryByTestId('victory-modal')).toBeNull();
+  }
+);
+
+it.each(['close', 'load'])('keeps a timeout behind the position picker (%s)', async (action) => {
+  const { dialog, search, engine } = await browse(true);
+  jest.setSystemTime(Date.now() + 16 * 60_000);
+  await act(() => jest.advanceTimersByTimeAsync(2000));
+  expect(engine().getVictoryResult()).toMatchObject({ reason: 'timeout' });
+  expect(screen.queryByTestId('victory-modal')).toBeNull();
+  expect(dialog).toHaveAccessibleDescription(/live game has ended/i);
+  expect(search).toHaveValue('bridge');
+  expect(within(dialog).queryByRole('timer')).toBeNull();
+  if (action === 'load') {
+    const previous = engine();
+    fireEvent.click(within(dialog).getByText(/My Scenarios/));
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Load' }));
+    });
+    expect(engine()).not.toBe(previous);
+    expect(engine().getGameState().gameStatus).toBe('active');
+    expect(dialog).not.toBeInTheDocument();
+    expect(screen.queryByTestId('victory-modal')).toBeNull();
+    return;
+  }
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+  expect(screen.getByTestId('victory-modal')).toBeVisible();
+});
 
 describe.each(['history', 'replay'])('live local game during %s', (mode) => {
   it.each([true, false])('identifies the person still on the clock (timed = %s)', async (timed) => {

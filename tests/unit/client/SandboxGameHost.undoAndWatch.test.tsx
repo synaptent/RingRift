@@ -632,7 +632,8 @@ describe('two computers', () => {
       if (action === 'Pause first') fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
       const position = game.engine().getSerializedState();
       const moves = game.moves();
-      fireEvent.click(within(panel).getByRole('button', { name: 'Save this position' }));
+      fireEvent.click(within(panel).getByRole('button', { name: 'Save latest position' }));
+      expect(game.view().boardState.stacks).toEqual(game.engine().getGameState().board.stacks);
       fireEvent.change(screen.getByPlaceholderText('My saved game'), {
         target: { value: 'Watched move' },
       });
