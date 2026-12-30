@@ -23,10 +23,11 @@ Usage:
         --buffer data/replay_buffer.pkl \
         --batch-size 256
 
-    # Update priorities after training
+    # Update priorities using the tree indices returned by sample()
+    # (the first leaf of a 100000-slot buffer is 99999)
     python scripts/prioritized_replay.py --update \
         --buffer data/replay_buffer.pkl \
-        --indices 0,1,2,3 \
+        --indices 99999,100000,100001,100002 \
         --priorities 0.5,0.2,0.8,0.1
 """
 
@@ -34,7 +35,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import pickle
 import sqlite3
@@ -42,7 +42,7 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -52,6 +52,7 @@ AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 
 # Unified logging setup
 from scripts.lib.logging_config import setup_script_logging
+from scripts.priority_tree import positive_size, priority_for_error, priority_leaf, sample_leaves, set_priorities
 
 logger = setup_script_logging("prioritized_replay")
 
@@ -87,31 +88,11 @@ class SumTree:
     """
 
     def __init__(self, capacity: int):
-        self.capacity = capacity
-        self.tree = np.zeros(2 * capacity - 1)
-        self.data = [None] * capacity
+        self.capacity = positive_size(capacity, "capacity")
+        self.tree = np.zeros(2 * self.capacity - 1)
+        self.data = [None] * self.capacity
         self.write_ptr = 0
         self.n_entries = 0
-
-    def _propagate(self, idx: int, change: float):
-        """Propagate priority change up the tree."""
-        parent = (idx - 1) // 2
-        self.tree[parent] += change
-        if parent != 0:
-            self._propagate(parent, change)
-
-    def _retrieve(self, idx: int, s: float) -> int:
-        """Find leaf node for a given cumulative priority."""
-        left = 2 * idx + 1
-        right = left + 1
-
-        if left >= len(self.tree):
-            return idx
-
-        if s <= self.tree[left]:
-            return self._retrieve(left, s)
-        else:
-            return self._retrieve(right, s - self.tree[left])
 
     def total(self) -> float:
         """Return total priority sum."""
@@ -121,24 +102,22 @@ class SumTree:
         """Add experience with given priority."""
         idx = self.write_ptr + self.capacity - 1
 
+        set_priorities(self.tree, self.capacity, [(idx, priority)])
         self.data[self.write_ptr] = data
-        self.update(idx, priority)
 
         self.write_ptr = (self.write_ptr + 1) % self.capacity
         self.n_entries = min(self.n_entries + 1, self.capacity)
 
     def update(self, idx: int, priority: float):
         """Update priority at given index."""
-        change = priority - self.tree[idx]
-        self.tree[idx] = priority
-        self._propagate(idx, change)
+        set_priorities(self.tree, self.n_entries, [(idx, priority)])
 
     def get(self, s: float) -> tuple[int, float, Any]:
         """Sample leaf by cumulative priority.
 
         Returns (tree_index, priority, data).
         """
-        idx = self._retrieve(0, s)
+        idx = priority_leaf(self.tree, s)
         data_idx = idx - self.capacity + 1
         return idx, self.tree[idx], self.data[data_idx]
 
@@ -162,19 +141,19 @@ class PrioritizedReplayBuffer:
         beta_increment: float = DEFAULT_BETA_INCREMENT,
         epsilon: float = DEFAULT_EPSILON,
     ):
-        self.capacity = capacity
         self.alpha = alpha
         self.beta = beta
         self.beta_increment = beta_increment
         self.epsilon = epsilon
 
         self.tree = SumTree(capacity)
+        self.capacity = self.tree.capacity
         self.max_priority = DEFAULT_MAX_PRIORITY
 
     def add(self, experience: ReplayExperience):
         """Add experience with max priority (will be updated after training)."""
-        priority = self.max_priority ** self.alpha
-        self.tree.add(priority, experience)
+        # max_priority is already in tree units, including in saved buffers.
+        self.tree.add(self.max_priority, experience)
 
     def sample(self, batch_size: int) -> tuple[list[int], list[ReplayExperience], np.ndarray]:
         """Sample batch with priorities.
@@ -182,66 +161,25 @@ class PrioritizedReplayBuffer:
         Returns:
             (indices, experiences, importance_sampling_weights)
         """
-        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size <= 0:
-            raise ValueError(f"batch_size must be a positive integer, got {batch_size!r}")
-        if self.tree.n_entries == 0:
-            raise ValueError("Cannot sample from an empty replay buffer")
-        total_priority = float(self.tree.total())
-        if not math.isfinite(total_priority) or total_priority <= 0.0:
-            raise ValueError(f"Invalid SumTree total priority: {total_priority!r}")
+        indices = sample_leaves(self.tree.tree, self.tree.n_entries, batch_size)
+        experiences = [self.tree.data[index - self.capacity + 1] for index in indices]
+        if any(item is None for item in experiences):
+            raise ValueError("Missing experience at sampled leaf")
 
-        indices = []
-        experiences = []
-        priorities = []
-
-        # Divide priority range into segments for stratified sampling
-        segment = total_priority / batch_size
-
-        # Anneal beta
+        # Divide by the largest importance weight before exponentiating.
         self.beta = min(1.0, self.beta + self.beta_increment)
-
-        for i in range(batch_size):
-            # Sample from segment
-            a = segment * i
-            b = segment * (i + 1)
-            s = np.random.uniform(a, b)
-
-            idx, priority, experience = self.tree.get(s)
-
-            if experience is not None:
-                indices.append(idx)
-                experiences.append(experience)
-                priorities.append(priority)
-
-        if not experiences:
-            return [], [], np.empty(0, dtype=np.float32)
-
-        # Compute importance sampling weights
-        priorities_arr = np.array(priorities, dtype=np.float64) + self.epsilon
-        min_prob = (self.tree.min_priority() + self.epsilon) / (total_priority + self.epsilon)
-        max_weight = (min_prob * self.tree.n_entries) ** (-self.beta)
-
-        probs = priorities_arr / (total_priority + self.epsilon)
-        weights = (probs * self.tree.n_entries) ** (-self.beta)
-        if math.isfinite(max_weight) and max_weight > 0.0:
-            weights = weights / max_weight  # Normalize
-
+        priorities = self.tree.tree[indices] + self.epsilon
+        weights = ((self.tree.min_priority() + self.epsilon) / priorities) ** self.beta
         return indices, experiences, weights.astype(np.float32)
 
     def update_priorities(self, indices: list[int], td_errors: np.ndarray):
         """Update priorities based on TD errors (rejecting non-finite/bool/OOB inputs)."""
-        leaf_start = self.capacity - 1
-        leaf_end = len(self.tree.tree)
-        for idx, error in zip(indices, td_errors, strict=False):
-            if isinstance(idx, bool) or not isinstance(idx, int) or not (leaf_start <= idx < leaf_end):
-                raise ValueError(f"Invalid SumTree leaf index: {idx!r}")
-            if isinstance(error, bool):
-                raise ValueError(f"Boolean TD error is not allowed: {error!r}")
-            err_val = float(error)
-            if not math.isfinite(err_val):
-                raise ValueError(f"Non-finite TD error cannot update SumTree: {error!r}")
-            priority = (abs(err_val) + self.epsilon) ** self.alpha
-            self.tree.update(idx, priority)
+        updates = [
+            (index, priority_for_error(error, self.alpha, self.epsilon))
+            for index, error in zip(indices, td_errors, strict=True)
+        ]
+        set_priorities(self.tree.tree, self.tree.n_entries, updates)
+        for _, priority in updates:
             self.max_priority = max(self.max_priority, priority)
 
     def __len__(self) -> int:
@@ -565,7 +503,7 @@ def main():
     parser.add_argument(
         "--indices",
         type=str,
-        help="Comma-separated indices for update",
+        help="Comma-separated tree indices from sample() for update",
     )
     parser.add_argument(
         "--priorities",

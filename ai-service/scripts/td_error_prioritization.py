@@ -13,15 +13,15 @@ Usage:
 """
 from __future__ import annotations
 
-
 import argparse
 import sys
 from pathlib import Path
-from typing import Optional
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts.priority_tree import positive_size, priority_for_error, sample_leaves, set_priorities
 
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 
@@ -40,14 +40,14 @@ class PrioritizedReplayBuffer:
         beta_increment: float = 0.001,  # Beta annealing
         epsilon: float = 1e-6,  # Small constant for numerical stability
     ):
-        self.capacity = capacity
+        self.capacity = positive_size(capacity, "capacity")
         self.alpha = alpha
         self.beta = beta
         self.beta_increment = beta_increment
         self.epsilon = epsilon
 
         # Sum-tree for efficient priority sampling
-        self.tree_size = 2 * capacity - 1
+        self.tree_size = 2 * self.capacity - 1
         self.tree = np.zeros(self.tree_size, dtype=np.float64)
 
         # Data storage
@@ -55,40 +55,12 @@ class PrioritizedReplayBuffer:
         self.size = 0
         self.max_priority = 1.0
 
-    def _propagate(self, idx: int, change: float) -> None:
-        """Propagate priority change up the tree."""
-        parent = (idx - 1) // 2
-        self.tree[parent] += change
-        if parent > 0:
-            self._propagate(parent, change)
-
-    def _get_leaf(self, value: float) -> int:
-        """Find leaf node for given priority value."""
-        idx = 0
-        while idx < self.capacity - 1:
-            left = 2 * idx + 1
-            right = left + 1
-            if value <= self.tree[left]:
-                idx = left
-            else:
-                value -= self.tree[left]
-                idx = right
-        return idx - (self.capacity - 1)
-
     def add(self, priority: float | None = None) -> int:
         """Add sample with priority, return data index."""
-        if priority is None:
-            priority = self.max_priority
-
-        priority = (priority + self.epsilon) ** self.alpha
-
+        weight = self.max_priority if priority is None else priority_for_error(priority, self.alpha, self.epsilon)
         data_idx = self.data_index
-        tree_idx = data_idx + self.capacity - 1
-
-        # Update tree
-        change = priority - self.tree[tree_idx]
-        self.tree[tree_idx] = priority
-        self._propagate(tree_idx, change)
+        set_priorities(self.tree, self.capacity, [(data_idx + self.capacity - 1, weight)])
+        self.max_priority = max(self.max_priority, weight)
 
         self.data_index = (self.data_index + 1) % self.capacity
         self.size = min(self.size + 1, self.capacity)
@@ -97,13 +69,11 @@ class PrioritizedReplayBuffer:
 
     def update(self, data_idx: int, priority: float) -> None:
         """Update priority for sample."""
-        priority = (priority + self.epsilon) ** self.alpha
-        self.max_priority = max(self.max_priority, priority)
-
-        tree_idx = data_idx + self.capacity - 1
-        change = priority - self.tree[tree_idx]
-        self.tree[tree_idx] = priority
-        self._propagate(tree_idx, change)
+        if isinstance(data_idx, bool) or not isinstance(data_idx, (int, np.integer)) or not 0 <= data_idx < self.size:
+            raise ValueError(f"Invalid replay data index: {data_idx!r}")
+        weight = priority_for_error(priority, self.alpha, self.epsilon)
+        set_priorities(self.tree, self.size, [(int(data_idx) + self.capacity - 1, weight)])
+        self.max_priority = max(self.max_priority, weight)
 
     def sample(self, batch_size: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Sample batch with prioritized sampling.
@@ -113,25 +83,11 @@ class PrioritizedReplayBuffer:
             priorities: Sample priorities
             weights: Importance sampling weights
         """
-        indices = np.zeros(batch_size, dtype=np.int64)
-        priorities = np.zeros(batch_size, dtype=np.float64)
-
-        # Segment the priority range
-        segment = self.tree[0] / batch_size
-
-        for i in range(batch_size):
-            low = segment * i
-            high = segment * (i + 1)
-            value = np.random.uniform(low, high)
-            data_idx = self._get_leaf(value)
-            indices[i] = data_idx
-            priorities[i] = self.tree[data_idx + self.capacity - 1]
-
-        # Importance sampling weights
-        probs = priorities / self.tree[0]
-        np.min(probs)
-        weights = (self.size * probs) ** (-self.beta)
-        weights /= weights.max()  # Normalize
+        leaves = np.asarray(sample_leaves(self.tree, self.size, batch_size), dtype=np.int64)
+        indices = leaves - (self.capacity - 1)
+        priorities = self.tree[leaves]
+        # This buffer normalizes by the largest weight in the sampled batch.
+        weights = (priorities.min() / priorities) ** self.beta
 
         # Anneal beta
         self.beta = min(1.0, self.beta + self.beta_increment)
