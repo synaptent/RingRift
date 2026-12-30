@@ -68,3 +68,17 @@ export function roomSeats(game: Game, live: readonly Player[] = []) {
   const complete = seats.every(([id, profileId]) => id !== undefined || profileId != null);
   return { hostId: game.player1Id ?? game.player1?.id, humanIds, filled, complete };
 }
+
+/** A different roster or offer needs a fresh decision. Ignore display-only profile changes. */
+export function roomSeatKey(game: Game, roster: NonNullable<ReturnType<typeof roomSeats>>) {
+  return JSON.stringify([
+    roster.hostId,
+    roster.humanIds,
+    roster.filled,
+    game.maxPlayers,
+    game.boardType,
+    game.isRated === true,
+    game.timeControl?.initialTime,
+    game.timeControl?.increment,
+  ]);
+}

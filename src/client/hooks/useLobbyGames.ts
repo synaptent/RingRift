@@ -12,7 +12,7 @@ import {
 import { bindSocketSession } from '../services/socketSession';
 import { extractErrorCode } from '../utils/errorReporting';
 import { getSocketBaseUrl } from '../utils/socketBaseUrl';
-import { roomSeats } from '../utils/roomSeats';
+import { roomSeatKey, roomSeats } from '../utils/roomSeats';
 import { storedAccount, tokenAccount } from '../utils/tokenAccount';
 
 const LOBBY_READ_TIMEOUT_MS = 15_000;
@@ -109,6 +109,24 @@ function readRoomCard(game: Game): Game | undefined {
     delete card.inviteCode;
   }
   return card;
+}
+
+// A page can shift between requests. An ID-only row and a profile
+// can still confirm the same offer, but a different guest changes Cancel to Leave.
+function sameWaitingSeat(first: Game, next: Game) {
+  const a = readRoomCard(first);
+  const b = readRoomCard(next);
+  if (
+    !a ||
+    !b ||
+    a.status !== b.status ||
+    a.allowSpectators !== b.allowSpectators ||
+    a.inviteCode !== b.inviteCode
+  )
+    return false;
+  const left = roomSeats(a);
+  const right = roomSeats(b);
+  return left && right && roomSeatKey(a, left) === roomSeatKey(b, right);
 }
 
 type ResumeCard = Omit<GameSummary, 'playerCount' | 'moveCount'> & {
@@ -459,17 +477,39 @@ export function useLobbyGames(userId: string) {
       const { bounded, clear } = lobbyDeadline(controller);
       // Public discovery excludes participants. Fetch the signed-in
       // player's own waiting rooms separately, including private invitations.
+      const personalRows = new Map<string, Game>();
+      const disputed = new Set<string>();
       let ownPartial = false;
       async function readOwn() {
         const first = await bounded(gameApi.getGames({ status: 'waiting', signal }, userId));
-        if (!Array.isArray(first?.games) || !(first.totalPages > 1)) return first;
+        if (!Array.isArray(first?.games)) return first;
+        const { total, totalPages } = first;
+        function remember(rows: Game[]) {
+          for (const game of rows) {
+            if (!usableRoomId(game?.id)) continue;
+            const previous = personalRows.get(game.id);
+            if (!previous) personalRows.set(game.id, game);
+            else if (!sameWaitingSeat(previous, game)) disputed.add(game.id);
+          }
+        }
+        remember(first.games);
+        if (!(totalPages > 1)) {
+          // Older servers can count after reading the rows. Keep usable
+          // seats, but offer Refresh if even a single page lost a room.
+          // Unpaged lists and either empty-page convention are supported.
+          const size = first.games.length;
+          ownPartial =
+            personalRows.size !== size ||
+            (first.page !== undefined && first.page !== 1) ||
+            (total !== undefined && total !== size) ||
+            (totalPages !== undefined && totalPages !== 1 && !(totalPages === 0 && size === 0));
+          return first;
+        }
 
         // getGames translates a one-based page into an offset. Keep the default
         // page size and merge only contiguous pages before applying socket changes.
         const limit = 20;
-        const { total, totalPages } = first;
         const games = first.games.slice();
-        const seen = new Set(games.map((game) => game?.id));
         ownPartial = true;
         if (
           first.page !== 1 ||
@@ -485,16 +525,17 @@ export function useLobbyGames(userId: string) {
             const next = await bounded(
               gameApi.getGames({ status: 'waiting', page, limit, signal }, userId)
             );
+            // Even a rejected continuation can contradict an earlier seat.
+            if (!Array.isArray(next?.games)) return { games };
+            remember(next.games);
             if (
-              next?.page !== page ||
+              next.page !== page ||
               next.total !== total ||
               next.totalPages !== totalPages ||
-              !Array.isArray(next.games) ||
               next.games.length !== Math.min(limit, total - games.length)
             )
               return { games };
-            for (const game of next.games) seen.add(game?.id);
-            if (seen.size !== games.length + next.games.length) return { games };
+            if (personalRows.size !== games.length + next.games.length) return { games };
             games.push(...next.games);
           } catch {
             // A lost page must not hide already confirmed seats.
@@ -530,17 +571,12 @@ export function useLobbyGames(userId: string) {
           console.error('Failed to fetch games:', result.reason);
           continue;
         }
-        const rooms = lobbyRows(result.value, source, (game) => {
-          const card = readRoomCard(game);
-          // A seat can be taken between the public and personal reads.
-          // An unreadable personal copy cannot justify the public Join.
-          if (!card && source === 'own' && usableRoomId(game?.id)) byId.delete(game.id);
-          return card;
-        });
+        const rooms = lobbyRows(result.value, source, readRoomCard);
         if (!rooms || rooms.incomplete) incomplete = true;
         for (const game of rooms?.games ?? []) {
           if (activeRooms.has(game.id)) continue;
           if (!changed.has(game.id)) {
+            if (disputed.has(game.id)) continue;
             // The personal endpoint selects participants only. Keep that
             // distinction until a new list or live update replaces the row.
             if (source === 'own') personal.add(game.id);
@@ -553,6 +589,12 @@ export function useLobbyGames(userId: string) {
             checkStart(game.id);
           }
         }
+      }
+      // Even an unreadable row or rejected personal page can rule out a
+      // public Join. Only confirmed rows can supply a replacement action.
+      // Socket updates are merged separately and still take precedence.
+      for (const id of personalRows.keys()) {
+        if (!personal.has(id)) byId.delete(id);
       }
       for (const id of waitingSeats) {
         if (!changed.has(id)) waitingSeats.delete(id);

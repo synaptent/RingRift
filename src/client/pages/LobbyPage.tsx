@@ -9,8 +9,8 @@ import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useLobbyGames } from '../hooks/useLobbyGames';
 import { gameApi, UnconfirmedGameCreation, UnconfirmedSeatChange } from '../services/api';
 import { storedAccount } from '../utils/tokenAccount';
-import { roomSeats } from '../utils/roomSeats';
-import { useActionFocus } from '../hooks/useActionFocus';
+import { roomSeatKey, roomSeats } from '../utils/roomSeats';
+import { useLobbyFocus } from '../hooks/useLobbyFocus';
 import { BoardType, CreateGameRequest, Game } from '../../shared/types/game';
 import LoadingSpinner from '../components/LoadingSpinner';
 import { Button } from '../components/ui/Button';
@@ -99,6 +99,7 @@ function ratedLabel(isRated: unknown) {
 function GameCard({
   game,
   personal,
+  roomFocus,
   checkingSeats,
   onJoin,
   joinDisabled,
@@ -112,6 +113,7 @@ function GameCard({
 }: {
   game: Game;
   personal: boolean;
+  roomFocus: ReturnType<typeof useLobbyFocus>['roomFocus'];
   checkingSeats: boolean;
   onJoin: (gameId: string) => void;
   joinDisabled: boolean;
@@ -123,11 +125,11 @@ function GameCard({
   leaving: boolean;
   currentUserId: string;
 }) {
-  const { titleRef, trackAction } = useActionFocus();
+  const { titleRef, trackAction } = roomFocus(game.id);
   if (checkingSeats) {
     return (
       <div data-testid={`lobby-game-${game.id}`} className="rounded-xl border p-4">
-        <p role="status">
+        <p role="status" ref={titleRef} tabIndex={-1}>
           {boardNames[game.boardType]} · {leaving ? 'Leaving game…' : 'Updating seats…'}
         </p>
       </div>
@@ -153,7 +155,7 @@ function GameCard({
         data-testid={`lobby-game-${game.id}`}
         className="flex flex-wrap items-center justify-between gap-2 rounded-xl border p-4"
       >
-        <p role="status">
+        <p role="status" ref={titleRef} tabIndex={-1}>
           {boardNames[game.boardType]} · Could not confirm the players in this game.
         </p>
         {refresh}
@@ -169,16 +171,7 @@ function GameCard({
   const termsKnown = typeof game.isRated === 'boolean' && game.timeControl != null;
   // A refresh can turn Join into the last seat or Leave into Cancel.
   // Require a fresh press for a different roster or different game terms.
-  const seatKey = JSON.stringify([
-    hostId,
-    humanIds,
-    playerCount,
-    game.maxPlayers,
-    game.boardType,
-    game.isRated === true,
-    game.timeControl?.initialTime,
-    game.timeControl?.increment,
-  ]);
+  const seatKey = roomSeatKey(game, roster);
 
   return (
     <div
@@ -226,7 +219,7 @@ function GameCard({
         </div>
       </div>
 
-      <div className="flex flex-wrap gap-2">
+      <div ref={trackAction} className="flex flex-wrap gap-2">
         {leaving && <span role="status">Leaving game…</span>}
         {seated && !leaving && (
           <Button ref={recoveryRef} type="button" size="sm" onClick={() => onReturn(game.id)}>
@@ -630,6 +623,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
     refreshActiveGames,
     removeGame,
   } = useLobbyGames(currentUserId);
+  const { roomFocus, warningRef, listHeading } = useLobbyFocus();
   // Refresh disables or removes the focused control. The new action can be in another list.
   const focusTarget = useRef<string | typeof LIST_REFRESH | null>(null);
   const recoveryRef = (id: string | typeof LIST_REFRESH) => (button: HTMLButtonElement | null) => {
@@ -638,8 +632,12 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
     if (document.activeElement === document.body) button.focus();
   };
   React.useLayoutEffect(() => {
-    // Expire an unmatched request after refs attach, before any later socket update.
-    if (!isRefreshingGames) focusTarget.current = null;
+    if (isRefreshingGames) return;
+    // A successful retry removes the warning after disabling its button.
+    if (focusTarget.current === LIST_REFRESH && document.activeElement === document.body) {
+      listHeading.current?.focus();
+    }
+    focusTarget.current = null;
   });
 
   // The seat deadline can fire before either the response or a storage event.
@@ -1479,7 +1477,11 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
         <div className="space-y-6">
           {(updatesPaused || activeIncomplete || roomsIncomplete) && (
             <InlineAlert variant="warning">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div
+                ref={warningRef}
+                tabIndex={-1}
+                className="flex flex-wrap items-center justify-between gap-2"
+              >
                 <div>
                   {updatesPaused && <p>Live updates are paused. Refresh to check for changes.</p>}
                   {activeIncomplete && <p>Your games in progress may be out of date.</p>}
@@ -1511,6 +1513,8 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                 {activeGames.map((game) => (
                   <li
                     key={game.id}
+                    ref={roomFocus(game.id).titleRef}
+                    tabIndex={-1}
                     className="flex flex-wrap items-center justify-between gap-2 py-3"
                   >
                     <div className="text-base text-ink">
@@ -1564,7 +1568,9 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
 
             {/* Games List */}
             <div className="lg:col-span-3">
-              <h2 className="text-2xl font-bold text-ink mb-4">Open Games (Multiplayer)</h2>
+              <h2 ref={listHeading} tabIndex={-1} className="text-2xl font-bold text-ink mb-4">
+                Open Games (Multiplayer)
+              </h2>
               <div className="flex justify-between items-center mb-4">
                 <div className="text-soft text-base">
                   {isLoadingGames
@@ -1610,6 +1616,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                       key={game.id}
                       game={game}
                       personal={personalRoomIds.has(game.id)}
+                      roomFocus={roomFocus}
                       checkingSeats={checkingSeatIds.has(game.id)}
                       onJoin={handleJoinGame}
                       joinDisabled={launchDisabled}

@@ -79,6 +79,47 @@ async function load() {
   await act(async () => {});
   return hook;
 }
+it.each([
+  { reason: 'lost first room', count: 1, games: [], partial: true },
+  { reason: 'short list', count: 2, games: [mine], partial: true },
+  { reason: 'seat just closed', count: 0, games: [mine], partial: true },
+  { reason: 'repeated room', count: 2, games: [mine, mine], partial: true },
+  { reason: 'wrong page', count: 1, games: [mine], partial: true },
+  { reason: 'confirmed single', count: 1, games: [mine], partial: false },
+  { reason: 'confirmed empty', count: 0, games: [], partial: false },
+  { reason: 'unpaged', count: 1, games: [mine], partial: false },
+])(
+  'checks a one-page seat response ($reason) without losing usable links',
+  async ({ reason, count, games, partial }) => {
+    let reads = 0;
+    api.defaults.adapter = async (config) => {
+      const own = config.url === '/games';
+      if (own) reads++;
+      const data = own
+        ? {
+            games,
+            ...(reason === 'unpaged'
+              ? {}
+              : {
+                  pagination: {
+                    total: count,
+                    limit: 20,
+                    offset: reason === 'wrong page' ? 20 : 0,
+                    hasMore: false,
+                  },
+                }),
+          }
+        : { games: config.url === active ? [resume] : [] };
+      return { config, status: 200, statusText: 'OK', headers: {}, data: { success: true, data } };
+    };
+    const { result } = await load();
+    expect(result.current.activeGames.map((g) => g.id)).toEqual(['resume']);
+    expect(result.current.availableGames.map((g) => g.id)).toEqual(games.length ? ['private'] : []);
+    expect(result.current.roomsIncomplete).toBe(partial);
+    expect(reads).toBe(1);
+  }
+);
+
 it('reads signed-in rooms and Resume with a same-account renewal', async () => {
   onRead = () => localStorage.setItem('token', token('first', 2));
   const { result } = await load();
