@@ -257,10 +257,10 @@ from app.training.export_source_policy import (
 )
 from app.training.replay_filter import (
     REPLAY_FILTER_VERSION,
-    UNREADABLE_MOVES,
     filter_marks,
     first_good_copy,
     left_out_report,
+    unreadable_report,
     with_right_board_size,
 )
 from app.training.search_policy import policy_moves, policy_slots
@@ -1271,15 +1271,10 @@ def export_replay_dataset_multi(
             copies_by_key.setdefault(key, []).append(make_copy(db_path, meta, game_move_probs))
 
         if db.unreadable_games:
-            game_id, reason = next(iter(db.unreadable_games.items()))
-            message = (
-                f"{db_path}: {len(db.unreadable_games)} games have moves that can't be read, "
-                f"such as {game_id}: {reason}"
-            )
+            message = unreadable_report(db_path, db.unreadable_games, None if fail_on_orphans else tally)
             if fail_on_orphans:
                 raise MoveDataValidationError(list(db.unreadable_games), message)
             print(f"    WARNING: {message}")
-            tally.failed(db.unreadable_games, UNREADABLE_MOVES)
             games_skipped += len(db.unreadable_games)
 
     for key, copies in list(copies_by_key.items()):
