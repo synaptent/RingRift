@@ -56,6 +56,18 @@ def test_current_records_avoid_legacy_normalization(format_: str) -> None:
     assert stats["legacy_replays_total"] == stats["fallback_replays"] == 0
 
 
+def test_opening_and_continuation_do_not_alias_the_result() -> None:
+    initial, expected, moves = _build_opening_placement_and_movement()
+    after_place = GameEngine.apply_move(initial, moves[0], trace_mode=True)
+    empty = replay_with_legacy_fallback({"initial_state": after_place}, strict=True)
+    assert empty.final_state == after_place
+    assert empty.final_state is not None
+    assert empty.final_state.board is not after_place.board
+    assert empty.final_state.move_history[0] is not after_place.move_history[0]
+    result = replay_with_legacy_fallback({"initial_state": after_place, "moves": moves[1:]}, strict=True)
+    assert result.final_state == expected
+
+
 def test_late_alias_in_iterator_keeps_the_played_prefix() -> None:
     initial, expected, moves = _build_opening_placement_and_movement()
     slide = moves[1].model_dump(mode="json")

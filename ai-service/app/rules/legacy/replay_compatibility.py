@@ -161,7 +161,7 @@ def _opening(record: ReplayRecord, warnings: list[str]) -> GameState:
     from app.rules.legacy.state_normalization import normalize_legacy_state
     from app.training.initial_state import create_initial_state
 
-    initial = record.get("initial_state")
+    initial = copy.deepcopy(record.get("initial_state"))
     if isinstance(initial, GameState):
         return initial
     if initial is not None:
@@ -175,7 +175,7 @@ def _opening(record: ReplayRecord, warnings: list[str]) -> GameState:
             return GameState.model_validate(initial)
         except ValueError:
             warnings.append("Applied legacy state normalization")
-            return GameState.model_validate(normalize_legacy_state(copy.deepcopy(initial)))
+            return GameState.model_validate(normalize_legacy_state(initial))
 
     board = record.get("board_type", "square8")
     count = record.get("num_players", 2)
@@ -233,9 +233,15 @@ def _replay_record(record: ReplayRecord, old_schema: bool, warnings: list[str]) 
     if not isinstance(moves, Iterable) or isinstance(moves, (str, bytes, bytearray, Mapping)):
         raise ValueError("Expected a sequence of moves")
 
+    # Standalone continuations keep the opening's action count. A complete
+    # GameReplayDB record starts its own numbering even for a fork. Pick the
+    # origin once so a later change of row format cannot restart the sequence.
+    offset = len(state.move_history)
     for index, row in enumerate(moves):
+        if index == 0 and isinstance(row, dict) and "move" in row and row.get("moveNumber") == 0:
+            offset = 0
         move = _read_move(row, index, state.current_player, warnings)
-        number = len(state.move_history) + 1
+        number = offset + index + 1
         if move.move_number is None:
             move = move.model_copy(update={"move_number": number})
             if not warnings:
