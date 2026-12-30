@@ -19,10 +19,12 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef } from 'react';
 import type { Position, PlayerChoice, PlayerChoiceResponseFor } from '../../shared/types/game';
 import { positionsEqual, positionToString } from '../../shared/types/game';
+import { hasJoinedEdges } from '../../shared/engine/standardRules';
 import { useSandbox } from '../contexts/SandboxContext';
+import type { ClientSandboxEngine } from '../sandbox/ClientSandboxEngine';
 import { missedDropReason, useInvalidMoveFeedback } from './useInvalidMoveFeedback';
 import { useSandboxAILoop } from './useSandboxAILoop';
 import { useSandboxDecisionHandlers } from './useSandboxDecisionHandlers';
@@ -40,6 +42,8 @@ interface UseSandboxInteractionsOptions {
   >;
   /** Hold the computers, and how long each of their moves stays up. */
   aiPaused?: boolean;
+  /** The host is showing the live board, not a lesson or a dialog. */
+  autoPlay?: boolean;
   aiMinMoveMs?: number;
   /** Resolves once the board has shown that many moves. */
   whenShown?: ((moves: number) => Promise<void>) | undefined;
@@ -52,6 +56,7 @@ export function useSandboxInteractions({
   setValidTargets,
   choiceResolverRef,
   aiPaused = false,
+  autoPlay = false,
   aiMinMoveMs = 0,
   whenShown,
 }: UseSandboxInteractionsOptions) {
@@ -79,7 +84,8 @@ export function useSandboxInteractions({
 
   // A reason belongs to the position it was given for.
   const position = sandboxEngine?.getGameState();
-  const step = position && `${position.moveHistory.length}:${position.currentPhase}`;
+  const step =
+    position && `${position.currentPlayer}:${position.moveHistory.length}:${position.currentPhase}`;
   useEffect(clearInvalidMoveMessage, [step, clearInvalidMoveMessage]);
 
   const ringToLeave = useRingToLeave(position, selected);
@@ -148,6 +154,65 @@ export function useSandboxInteractions({
     sandboxEngine?.clearSelection();
   };
 
+  // Undo creates a new engine. Let the player inspect or play the restored
+  // step themselves, without disabling assistance for the rest of the game.
+  const undone = useRef<{ engine: ClientSandboxEngine; length: number } | null>(null);
+  const pauseAtUndo = (engine: ClientSandboxEngine) => {
+    undone.current = { engine, length: engine.getGameState().moveHistory.length };
+  };
+  const canAdvance =
+    autoPlay &&
+    !aiPaused &&
+    !sandboxPendingChoice &&
+    !ringPlacementCountPrompt &&
+    !recoveryChoicePromptOpen &&
+    !territoryRegionPrompt &&
+    position?.gameStatus === 'active' &&
+    position.players.some((p) => p.playerNumber === position.currentPlayer && p.type === 'human');
+  const timer = useRef<number | undefined>(undefined);
+  const advance = useEffectEvent(async (engine: ClientSandboxEngine, expected: string) => {
+    if (!canAdvance || activeEngine.current !== engine || choiceResolverRef.current) return;
+    const state = engine.getGameState();
+    if (
+      state.gameStatus !== 'active' ||
+      expected !== `${state.currentPlayer}:${state.moveHistory.length}:${state.currentPhase}` ||
+      (undone.current?.engine === engine && undone.current.length === state.moveHistory.length) ||
+      engine.getPlacementChoice?.() ||
+      (state.currentPhase === 'ring_placement' && engine.canCurrentPlayerSwapSides())
+    ) {
+      return;
+    }
+    const moves = engine.getValidMoves(state.currentPlayer);
+    // Count actions, not landing cells: the same landing can leave a marker
+    // or one of the stack's rings. The engine lists each choice separately.
+    if (moves.length !== 1) return;
+    const [move] = moves;
+    const simple =
+      state.currentPhase === 'movement' &&
+      move.type === 'move_stack' &&
+      !move.direction &&
+      !state.board.edges &&
+      !hasJoinedEdges(state.rulesOptions);
+    if (!simple && !move.type.startsWith('no_')) return;
+    applyingForced.current = engine;
+    try {
+      await engine.applyCanonicalMove(move);
+      if (activeEngine.current !== engine) return;
+      clearSelection();
+      bumpSandboxTurn();
+    } catch {
+      if (activeEngine.current === engine) triggerInvalidMove(move.to, 'unknown');
+    } finally {
+      if (applyingForced.current === engine) applyingForced.current = null;
+    }
+  });
+
+  useEffect(() => {
+    if (!canAdvance || !sandboxEngine || !step) return;
+    timer.current = window.setTimeout(() => void advance(sandboxEngine, step), 150);
+    return () => window.clearTimeout(timer.current);
+  }, [canAdvance, sandboxEngine, step]);
+
   /** Holding down on the chosen stack changes what it leaves, also while a press would add a ring. */
   const handleCellContextMenu = (pos: Position) => {
     if (ringToLeave.canChoose && selected && positionsEqual(selected, pos)) ringToLeave.next();
@@ -163,7 +228,10 @@ export function useSandboxInteractions({
     // highlight. Do not turn a double click into the next player's placement.
     if (sandboxPendingChoice && applyingPayment.current === sandboxPendingChoice) return;
 
-    if (applyingForced.current && applyingForced.current === sandboxEngine) return;
+    if (applyingForced.current && applyingForced.current === sandboxEngine) {
+      if (choiceResolverRef.current) handleDecisionClick(pos);
+      return;
+    }
 
     // Check if this is a decision click
     if (handleDecisionClick(pos)) return;
@@ -183,6 +251,11 @@ export function useSandboxInteractions({
     }
 
     const phaseBefore = stateBefore.currentPhase;
+    // A manual landing or pass can start before the timer fires. Do not
+    // race it while the adapter is still waiting for a decision.
+    if (phaseBefore !== 'movement' || validTargets.some((to) => positionsEqual(to, pos))) {
+      window.clearTimeout(timer.current);
+    }
 
     // A saved forced elimination has no waiting resolver. Use the engine's
     // explicit move for the chosen cap, never a normal move or a line payment.
@@ -297,6 +370,7 @@ export function useSandboxInteractions({
         validMoves.length === 1 && validMoves[0].type === 'no_movement_action';
 
       if (validMoves.length === 0 || hasOnlyNoMovementAction) {
+        window.clearTimeout(timer.current);
         // No valid moves in movement phase - apply no_movement_action
         const noMovementAction = hasOnlyNoMovementAction
           ? validMoves[0]
@@ -494,6 +568,7 @@ export function useSandboxInteractions({
   };
 
   return {
+    pauseAtUndo,
     ringToLeave,
     shakingCellKey,
     invalidMoveMessage,
