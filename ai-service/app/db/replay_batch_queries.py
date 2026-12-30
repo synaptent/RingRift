@@ -29,6 +29,12 @@ logger = logging.getLogger("app.db.game_replay")
 _SQL_IN_CHUNK_SIZE = 500
 
 
+def validate_replay_limit(value: int, name: str) -> None:
+    """Only the integer zero explicitly requests an unlimited parity check."""
+    if type(value) is not int or value < 0:
+        raise ValueError(f"{name} must be a non-negative integer (0 = all)")
+
+
 def _iter_chunks(items: list[str], chunk_size: int = _SQL_IN_CHUNK_SIZE):
     """Yield bounded slices to stay under SQLite's variable limit (999 on older builds)."""
     for idx in range(0, len(items), chunk_size):
@@ -73,6 +79,7 @@ class ReplayBatchQueriesMixin:
         Finish the single read before replaying. Never keep a database cursor open
         during the TypeScript subprocess or load game metadata and inline moves.
         """
+        validate_replay_limit(limit, "limit")
         conditions = self._replay_exclusions(exclude_non_canonical=True, exclude_training_excluded=True)
         where = " AND ".join(conditions) or "1=1"
         ids = []

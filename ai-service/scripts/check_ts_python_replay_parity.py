@@ -92,6 +92,7 @@ import contextlib
 
 from app.db.game_replay import GameReplayDB, _compute_state_hash
 from app.db.parity_validator import _find_npx
+from app.db.replay_batch_queries import validate_replay_limit
 from app.game_engine import GameEngine
 from app.models import BoardType, GameState
 from app.rules import global_actions as ga
@@ -1392,6 +1393,8 @@ def trace_game(
     move metadata so rule/phase alignment issues can be inspected without
     re-running the full parity sweep.
     """
+    if max_k is not None:
+        validate_replay_limit(max_k, "max_k")
     db = GameReplayDB(str(db_path), enforce_canonical_history=enforce_canonical_history)
     meta = db.get_game_metadata(game_id)
     if not meta:
@@ -1718,6 +1721,12 @@ def _main(cleanup: contextlib.ExitStack) -> None:
         ),
     )
     args = parser.parse_args()
+    try:
+        validate_replay_limit(args.limit_games_per_db, "--limit-games-per-db")
+        validate_replay_limit(args.trace_max_k, "--trace-max-k")
+    except ValueError as exc:
+        parser.error(str(exc))
+
     mode = args.mode
     enforce_canonical_history = mode == "canonical"
     emit_events = not bool(args.trace_game)
