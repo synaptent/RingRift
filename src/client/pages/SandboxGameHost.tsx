@@ -126,6 +126,7 @@ import { useSandboxLaunch } from '../hooks/useSandboxLaunch';
 import { usePositionCheck, type PositionCheckOptions } from '../hooks/usePositionCheck';
 import { checkOpponents } from '../utils/aiOpponent';
 import { chainPathOf } from '../utils/chainPath';
+import { preventHeldEnter } from '../utils/playbackShortcuts';
 import { sandboxReplayOpponents, sandboxReplayPlayer } from '../sandbox/sandboxReplayPlayers';
 import { continueRecording, useSandboxPersistence } from '../hooks/useSandboxPersistence';
 import { useSandboxEvaluation } from '../hooks/useSandboxEvaluation';
@@ -1870,9 +1871,7 @@ export const SandboxGameHost: React.FC = () => {
     sandboxGameState?.gameStatus === 'active' &&
     canPickStacks(sandboxGameState.currentPhase) &&
     !activePendingChoice &&
-    !sandboxRingPlacementCountPrompt &&
-    sandboxRecoveryChoices.length === 0 &&
-    !sandboxTerritoryRegionPrompt
+    !choosingInDialog
       ? {
           player: sandboxGameState.currentPlayer,
           targets: selected ? validTargets : [],
@@ -2672,6 +2671,7 @@ export const SandboxGameHost: React.FC = () => {
             title="Take back your last move (Ctrl+Z or ⌘Z)"
             disabled={!canUndo}
             onClick={undoLastStep}
+            onKeyDown={preventHeldEnter}
           >
             Undo
           </Button>
