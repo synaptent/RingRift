@@ -133,17 +133,22 @@ def _wal_database(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
+def _closed_wal(db_path: Path) -> None:
+    """Copy an idle test fixture with one committed row still in its WAL."""
+    template = db_path.with_suffix(".template")
+    with contextlib.closing(_wal_database(template)):
+        for suffix in ("", "-wal"):
+            Path(f"{db_path}{suffix}").write_bytes(Path(f"{template}{suffix}").read_bytes())
+
+
 def _archives(tmp_path: Path) -> list[Path]:
-    return sorted((tmp_path / "corrupted").glob("*.db.corrupted"))
+    return sorted((tmp_path / "corrupted").rglob("*.db.corrupted"))
 
 
 def test_recovery_keeps_every_game_and_the_original(tmp_path: Path) -> None:
     db_path = tmp_path / "games.db"
-    writer = _wal_database(db_path)
-    try:
-        assert recover_corrupted_database(db_path) is True
-    finally:
-        writer.close()
+    _closed_wal(db_path)
+    assert recover_corrupted_database(db_path) is True
     assert _games(db_path) == {"old", "new"}
     assert [_games(p) for p in _archives(tmp_path)] == [{"old", "new"}]
     assert not list((tmp_path / "corrupted").glob("*.rebuilt*"))
@@ -214,7 +219,7 @@ def test_a_database_started_meanwhile_is_not_replaced(tmp_path: Path) -> None:
 
 def test_full_disk_while_archiving_leaves_the_original(tmp_path: Path) -> None:
     db_path = tmp_path / "games.db"
-    writer = _wal_database(db_path)
+    _closed_wal(db_path)
     link = os.link
     calls = []
 
@@ -224,13 +229,11 @@ def test_full_disk_while_archiving_leaves_the_original(tmp_path: Path) -> None:
             raise OSError(28, "No space left on device")
         link(src, dst)
 
-    try:
-        with patch("app.db.integrity.os.link", second_link_fails):
-            assert recover_corrupted_database(db_path) is False
-        assert _archives(tmp_path) == []
-        assert _games(db_path) == {"old", "new"}
-    finally:
-        writer.close()
+    with patch("app.db.integrity.os.link", second_link_fails):
+        assert recover_corrupted_database(db_path) is False
+    assert len(calls) == 2
+    assert _archives(tmp_path) == []
+    assert _games(db_path) == {"old", "new"}
 
 
 def _hold_archive_open(archive: Path, sync) -> None:
@@ -300,12 +303,12 @@ def test_no_game_is_lost_wherever_the_repair_stops(tmp_path: Path) -> None:
     class Stopped(BaseException):
         pass
 
-    real_link, real_unlink = os.link, Path.unlink
+    real_link, real_unlink, real_rename = os.link, Path.unlink, Path.rename
     for stop_at in range(1, 50):
         folder = tmp_path / str(stop_at)
         folder.mkdir()
         db_path = folder / "games.db"
-        writer = _wal_database(db_path)
+        _closed_wal(db_path)
         steps = 0
 
         def step(stop_at: int = stop_at) -> None:
@@ -322,23 +325,22 @@ def test_no_game_is_lost_wherever_the_repair_stops(tmp_path: Path) -> None:
             step()
             real_unlink(self, missing_ok=missing_ok)
 
+        def rename(self, target):
+            step()
+            return real_rename(self, target)
+
         try:
-            with patch("app.db.integrity.os.link", link), patch.object(Path, "unlink", unlink):
+            with patch.object(os, "link", link), patch.object(Path, "unlink", unlink), patch.object(
+                Path, "rename", rename
+            ):
                 finished = recover_corrupted_database(db_path)
         except Stopped:
             finished = None
 
-        # A second connection in this process can reuse the writer's open
-        # files. Exercise a real newcomer while the writer still holds its WAL.
-        try:
-            live = _sqlite(
-                db_path, "CREATE TABLE IF NOT EXISTS games (id TEXT PRIMARY KEY); SELECT id FROM games"
-            )
-            archived = [_sqlite(p, "SELECT id FROM games") for p in _archives(folder)]
-            assert live.union(*archived) == {"old", "new"}, f"stopped before step {stop_at}"
-        finally:
-            writer.close()
-        # Closing the last writer can checkpoint or remove sidecars. Check again.
+        live = _sqlite(db_path, "CREATE TABLE IF NOT EXISTS games (id TEXT PRIMARY KEY); SELECT id FROM games")
+        archived = [_sqlite(p, "SELECT id FROM games") for p in _archives(folder)]
+        assert live.union(*archived) == {"old", "new"}, f"stopped before step {stop_at}"
+        # Closing the last reader can checkpoint or remove sidecars. Check again.
         assert _games(db_path) == live
         assert [_games(p) for p in _archives(folder)] == archived
         if finished is not None:
