@@ -449,6 +449,16 @@ class ModelPreservationService:
             )
             return False
 
+        # A lower-ranked copy would be evicted before preserve_checkpoint
+        # returns. A tie still qualifies because the newer copy wins.
+        with self._lock:
+            higher_rated = sum(
+                1 for m in self._archived_for_config(board_type, num_players)
+                if _is_finite_number(m.elo_rating) and float(m.elo_rating) > float(elo_rating)
+            )
+            if higher_rated >= self.config.max_preserved_per_config:
+                return False
+
         logger.info(
             f"Model qualifies for preservation: {checkpoint_path.name} "
             f"(Elo={elo_rating:.0f} >= threshold {elo_threshold:.0f}, games={games_played})"
@@ -568,16 +578,20 @@ class ModelPreservationService:
             logger.error(f"Failed to preserve checkpoint {checkpoint_path}: {e}")
             return None
 
+    def _archived_for_config(self, board_type: str, num_players: int) -> list[PreservedModel]:
+        """Count only existing copies against the archive cap. Caller holds the lock."""
+        return [
+            m for m in self._preserved_models
+            if m.board_type == board_type and m.num_players == num_players
+            and Path(m.preserved_path).is_file()
+        ]
+
     def _cleanup_preserved(self, board_type: str, num_players: int) -> None:
         """Remove oldest preserved models when over limit for a config.
 
         Keeps highest-Elo models, removes oldest by preservation time.
         """
-        # Get models for this config, sorted by Elo (highest finite first)
-        config_models = [
-            m for m in self._preserved_models
-            if m.board_type == board_type and m.num_players == num_players
-        ]
+        config_models = self._archived_for_config(board_type, num_players)
 
         if len(config_models) <= self.config.max_preserved_per_config:
             return
