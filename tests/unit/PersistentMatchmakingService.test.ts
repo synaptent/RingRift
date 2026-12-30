@@ -299,8 +299,8 @@ describe('rated matchmaking', () => {
     }
   );
 
-  it.each(['claim', 'game write', 'committed'])(
-    'distinguishes shutdown during a %s from a lost ticket',
+  it.each(['claim', 'game write', 'commit response', 'lost response'])(
+    'preserves only committed matches if shutdown interrupts the %s',
     async (stage) => {
       const { service, tickets, add, db, ws } = setup();
       await add('a');
@@ -312,23 +312,31 @@ describe('rated matchmaking', () => {
         if (stage === 'game write') await service.shutdown();
         return { id: 'new-game' };
       });
+      const shouldCommit = stage === 'commit response' || stage === 'lost response';
       const committed: string[] = [];
       db.$transaction.mockImplementation(async (write) => {
         const result = await write(db);
         if (result === 'new-game') {
           committed.push(result);
-          if (stage === 'committed') await service.shutdown();
+          if (shouldCommit) await service.shutdown();
+          if (stage === 'lost response') {
+            tickets.findMany.mockResolvedValueOnce([
+              { id: 'id-a', status: 'matched', gameId: result },
+              { id: 'id-b', status: 'matched', gameId: result },
+            ]);
+            throw new Error('commit acknowledgement lost');
+          }
         }
         return result;
       });
 
       await add('b');
-      expect(committed).toEqual(stage === 'committed' ? ['new-game'] : []);
+      expect(committed).toEqual(shouldCommit ? ['new-game'] : []);
       expect(db.game.create).toHaveBeenCalledTimes(stage === 'claim' ? 0 : 1);
       expect(ws.sendToUser.mock.calls.filter(([, event]) => event === 'match-found')).toHaveLength(
-        stage === 'committed' ? 2 : 0
+        shouldCommit ? 2 : 0
       );
-      expect(service.getQueueStats().queueSize).toBe(stage === 'committed' ? 0 : 2);
+      expect(service.getQueueStats().queueSize).toBe(shouldCommit ? 0 : 2);
     }
   );
 
