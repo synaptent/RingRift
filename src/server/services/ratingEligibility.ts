@@ -63,22 +63,47 @@ export function ratedParticipants(
  * the saved result. `ids` are in seat order: only a two-player game can swap
  * seats. Undefined when the result carries no places, which is the case for
  * games that ended before places were recorded.
- * Null when the places do not fit the roster or the winner.
+ * Null for a contradictory record. Keep the rating pending in that case.
  */
 export function seatPlaces(
   ids: readonly string[],
   winnerId: string | null,
-  result: Pick<GameResult, 'finalRanking'> | undefined
+  result: Pick<GameResult, 'finalRanking' | 'winner'> | undefined
 ): Map<string, number> | null | undefined {
-  const ranks = result?.finalRanking?.ranks;
-  if (!ranks || ids.length < 3) return undefined;
-  const places = new Map(ids.map((id, i) => [id, ranks[i + 1]]));
-  const valid = [...places].every(
-    ([id, place]) =>
-      Number.isInteger(place) &&
-      place >= 1 &&
-      place <= ids.length &&
-      (place === 1) === (id === winnerId)
-  );
-  return valid ? places : null;
+  if (ids.length < 3 || result?.finalRanking == null) return undefined;
+
+  const { ranks, left = [] } = result.finalRanking;
+  if (
+    !ranks ||
+    typeof ranks !== 'object' ||
+    Array.isArray(ranks) ||
+    Object.keys(ranks).length !== ids.length
+  )
+    return null;
+  if (result.winner !== undefined && ids[result.winner - 1] !== winnerId) return null;
+
+  // R178: a player's place is one plus the number strictly ahead. This
+  // admits 1,2,2,4 but not 1,2,2,3. Only the winner can be first.
+  const places = ids.map((_, i) => ranks[i + 1]);
+  if (!places.every(Number.isInteger)) return null;
+  for (const [i, place] of places.entries()) {
+    if ((place === 1) !== (ids[i] === winnerId)) return null;
+    if (place !== 1 + places.filter((other) => other < place).length) return null;
+  }
+
+  // R177: simultaneous departures may tie, but always behind everyone who stayed.
+  if (!Array.isArray(left) || new Set(left).size !== left.length) return null;
+  const stayed = places.filter((_, i) => !left.includes(i + 1));
+  if (!stayed.length) return null;
+  const lastRemainingPlace = Math.max(...stayed);
+  for (const seat of left) {
+    if (
+      !Number.isInteger(seat) ||
+      seat < 1 ||
+      seat > ids.length ||
+      places[seat - 1] <= lastRemainingPlace
+    )
+      return null;
+  }
+  return new Map(ids.map((id, i) => [id, places[i]]));
 }

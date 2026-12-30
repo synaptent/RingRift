@@ -203,6 +203,35 @@ describe('ratings', () => {
     expect(db.gameRatingJob.deleteMany).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['a different result winner', { ranks: { 1: 1, 2: 2, 3: 3, 4: 4 } }, 2],
+    ['a fifth seat', { ranks: { 1: 1, 2: 2, 3: 3, 4: 4, 5: 2 } }, 1],
+    ['missing ranks', { left: [4] }, 1],
+    ['a missing second place', { ranks: { 1: 1, 2: 3, 3: 3, 4: 4 } }, 1],
+    ['third after two seconds', { ranks: { 1: 1, 2: 2, 3: 2, 4: 3 } }, 1],
+    ['a departing player above a stayer', { ranks: { 1: 1, 2: 2, 3: 3, 4: 4 }, left: [2] }, 1],
+    ['a departing player tied with a stayer', { ranks: { 1: 1, 2: 2, 3: 3, 4: 3 }, left: [3] }, 1],
+    ['a winner who left', { ranks: { 1: 1, 2: 2, 3: 3, 4: 4 }, left: [1] }, 1],
+    ['an unknown departure', { ranks: { 1: 1, 2: 2, 3: 3, 4: 4 }, left: [5] }, 1],
+  ] as const)('keeps the pending rating without paying for %s', async (_label, ranking, winner) => {
+    const saved = JSON.parse(
+      JSON.stringify({ reason: 'ring_elimination', winner, finalRanking: ranking })
+    );
+    const { changes, db } = await pay(4, 'player1', saved);
+    expect(changes).toEqual([]);
+    expect(db.user.update).not.toHaveBeenCalled();
+    expect(db.ratingHistory.create).not.toHaveBeenCalled();
+    expect(db.gameRatingJob.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('accepts simultaneous departures tied behind all remaining players', async () => {
+    const { changes } = await pay(4, 'player1', {
+      reason: 'resignation',
+      finalRanking: { ranks: { 1: 1, 2: 3, 3: 3, 4: 2 }, left: [2, 3] },
+    });
+    expect(changes).toEqual([16, -11, -11, 5]);
+  });
+
   it('reads places after the result went through JSON', () => {
     const saved = JSON.parse(JSON.stringify({ finalRanking: { ranks: { 1: 3, 2: 1, 3: 2 } } }));
     expect([...seatPlaces(['a', 'b', 'c'], 'b', saved)!]).toEqual([
