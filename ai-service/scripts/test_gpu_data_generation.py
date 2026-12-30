@@ -144,6 +144,9 @@ class GPUDataGenTester:
                     if len(moves) != len(probs):
                         issues.append(f"Policy index/weight count mismatch at row {row}")
                         break
+                    if not np.isfinite(np.asarray(probs, dtype=np.float32)).all():
+                        issues.append(f"Nonfinite policy weight at row {row}")
+                        break
 
                 # Check value range
                 if np.any(values < -1.1) or np.any(values > 1.1):

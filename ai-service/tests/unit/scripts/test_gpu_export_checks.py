@@ -89,11 +89,31 @@ def test_quality_rejects_infinite_globals(exports):
     assert not tester.test_data_quality()
 
 
+def test_late_nonfinite_policy_weight_fails_quality(exports):
+    tester, options = exports
+    weights = np.ones((120, 1), dtype=object)
+    weights[-1, 0] = np.nan
+    options["replace"] = {"policy_values": weights}
+    assert not tester.test_data_quality()
+    assert "row 119" in tester.results[-1].message
+
+
+def test_accepts_aligned_boards(exports):
+    tester, _ = exports
+    assert tester.test_multi_board_types()
+    boards = tester.results[-1].metrics["results"]
+    assert any(row["board_type"] == "square8" for row in boards)
+    assert all(row["success"] and row["num_samples"] == 120 for row in boards)
+
+
 @pytest.mark.parametrize("shape", [(120, 56, 7, 8), (120, 56, 8, 9), (120, 8, 8)])
 def test_wrong_feature_geometry_fails(exports, shape):
     tester, options = exports
     options["replace"] = {"features": np.zeros(shape)}
     assert not tester.test_multi_board_types()
+    rows = tester.results[-1].metrics["results"]
+    square = next(row for row in rows if row["board_type"] == "square8")
+    assert not square["success"] and square["num_samples"] == 120
     assert not tester.test_training_compatibility()
 
 
