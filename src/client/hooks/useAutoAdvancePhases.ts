@@ -1,18 +1,15 @@
 /**
  * @fileoverview useAutoAdvancePhases Hook
  *
- * Automatically advances through game phases when there's only one valid move
- * and it's a "no-action" move type. This prevents the game from getting stuck
- * when a player has no meaningful choices to make.
- *
- * This matches the sandbox behavior where no-action moves are auto-applied
- * without requiring explicit user interaction.
- *
- * @see src/client/hooks/useSandboxInteractions.ts - Source of this pattern
+ * Submit forced passes and verified single landings through the normal
+ * board path. Never infer a forced movement from the selected stack alone.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getValidMoves } from '../../shared/engine/orchestration/turnOrchestrator';
 import { isMoveValidInPhase } from '../../shared/engine/phaseValidation';
+import { moveMatchKey } from '../../shared/engine/serviceMove';
+import { hasJoinedEdges } from '../../shared/engine/standardRules';
 import type { GameState, Move } from '../../shared/types/game';
 import type { SubmitMove } from './useGameActions';
 
@@ -29,14 +26,41 @@ export const NO_ACTION_MOVE_TYPES = [
   'skip_recovery',
 ] as const;
 
+// A stale or filtered offer is not proof of a forced move. Check the whole
+// position, including captures, against the same enumerator used by the host.
+function soleMovement(state: GameState, move: Move): boolean {
+  if (
+    state.currentPhase !== 'movement' ||
+    !move.from ||
+    !move.to ||
+    move.direction ||
+    !state.board?.stacks ||
+    state.board.edges ||
+    hasJoinedEdges(state.rulesOptions) ||
+    move.moveNumber !== state.moveHistory.length + 1 ||
+    !state.players?.some((p) => p.playerNumber === state.currentPlayer && p.type === 'human')
+  ) {
+    return false;
+  }
+  // The enumerator reads the origin from each stack, not its map key.
+  // A partial board cannot establish that this is the only legal landing.
+  for (const stack of state.board.stacks.values()) {
+    if (!stack.position) return false;
+  }
+  const legal = getValidMoves(state);
+  return legal.length === 1 && moveMatchKey(legal[0]) === moveMatchKey(move);
+}
+
 // Keep the confirmation timeout and the automatic send on the same decision.
-export function automaticPass(gameState: GameState | null, validMoves: Move[] | null) {
+export function automaticStep(gameState: GameState | null, validMoves: Move[] | null) {
   const only = validMoves?.length === 1 ? validMoves[0] : undefined;
   const pass =
     gameState?.gameStatus === 'active' &&
     only &&
     only.player === gameState.currentPlayer &&
-    NO_ACTION_MOVE_TYPES.includes(only.type as (typeof NO_ACTION_MOVE_TYPES)[number])
+    (only.type === 'move_stack'
+      ? soleMovement(gameState, only)
+      : NO_ACTION_MOVE_TYPES.includes(only.type as (typeof NO_ACTION_MOVE_TYPES)[number]))
       ? only
       : null;
   // A refresh can replace move IDs. Never replay a pass just because the
@@ -48,23 +72,25 @@ export function automaticPass(gameState: GameState | null, validMoves: Move[] | 
           gameState.currentPlayer,
           gameState.currentPhase,
           gameState.moveHistory.length,
-          pass.type,
+          pass.type === 'move_stack' ? moveMatchKey(pass) : pass.type,
         ])
       : null;
   return { pass, key };
 }
 
+/** Pass-only callers must never mistake a movement for a pass. */
+export function automaticPass(gameState: GameState | null, validMoves: Move[] | null) {
+  if (validMoves?.[0]?.type === 'move_stack') return { pass: null, key: null };
+  return automaticStep(gameState, validMoves);
+}
+
 /**
- * Hook that automatically submits no-action moves when they're the only option.
- *
- * This prevents the game from getting stuck in phases where the player has
- * no valid moves except a pass/skip action. The move is submitted after a
- * brief delay to allow the UI to update and give visual feedback.
+ * Automatically submit a forced step after a short delay for visual feedback.
  *
  * @param gameState - Current game state from backend
  * @param validMoves - Array of valid moves from backend (can be null during loading)
  * @param isMyTurn - Whether it's currently this player's turn
- * @returns An explicit retry only for a failed pass that is still the sole legal move.
+ * @returns An explicit retry only for a failed step that is still the sole legal move.
  * @param submitMove - Function to submit a move to the server
  * @param blocked - A server decision or an outstanding submission owns the turn
  */
@@ -78,7 +104,7 @@ export function useAutoAdvancePhases(
   return usePassControls(gameState, validMoves, isMyTurn, submitMove, blocked).retryPass;
 }
 
-/** The board and the automatic timer can both start the same empty-hand pass. */
+/** A press, a queued landing and the automatic timer share one submission. */
 export function usePassControls(
   gameState: GameState | null,
   validMoves: Move[] | null,
@@ -89,7 +115,10 @@ export function usePassControls(
   const submitted = useRef<{ key: string } | null>(null);
   const [failed, setFailed] = useState<{ key: string } | null>(null);
   const active = gameState?.gameStatus === 'active' && isMyTurn;
-  const { pass, key } = automaticPass(isMyTurn ? gameState : null, validMoves);
+  const { pass, key } = useMemo(
+    () => automaticStep(isMyTurn ? gameState : null, validMoves),
+    [gameState, isMyTurn, validMoves]
+  );
 
   const submitBoardMove = useCallback<SubmitMove>(
     (...args) => {
@@ -138,7 +167,11 @@ export function usePassControls(
           if (submitted.current === failed) send();
         }
       : null;
-  return { retryPass, submitBoardMove };
+  return {
+    retryPass,
+    submitBoardMove,
+    movingAutomatically: pass?.type === 'move_stack' && !blocked,
+  };
 }
 
 export default useAutoAdvancePhases;

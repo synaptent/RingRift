@@ -254,7 +254,7 @@ describe('useAutoAdvancePhases', () => {
     });
 
     it.each(['place_ring', 'move_stack'] as const)(
-      'submits nothing when the single valid move is an ordinary %s',
+      'never infers a forced %s from an isolated offer without a board or source',
       (type) => {
         const { submitMove } = setup({
           gameState: makeState(type === 'place_ring' ? 'ring_placement' : 'movement', 4),
@@ -478,7 +478,7 @@ describe('useAutoAdvancePhases', () => {
         'validMoves has two moves',
         { validMoves: [makeMove('no_movement_action'), makeMove('skip_recovery')] },
       ],
-      ['the single move is an ordinary move', { validMoves: [makeMove('move_stack')] }],
+      ['the movement offer has no source', { validMoves: [makeMove('move_stack')] }],
     ];
 
     // These guards reset the submitted key so reconnecting can retry the position.

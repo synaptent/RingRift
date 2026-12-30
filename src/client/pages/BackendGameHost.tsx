@@ -645,11 +645,10 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     };
 
   // ================== Extracted Hook: Board Handlers ==================
-  // Auto-advance through no-action phases (matching sandbox behavior)
-  const { retryPass, submitBoardMove } = usePassControls(
+  const { retryPass, submitBoardMove, movingAutomatically } = usePassControls(
     gameState,
     validMoves,
-    isMyTurn,
+    isMyTurn && !hasLeft && gameId === routeGameId,
     submitMove,
     !isConnectionActive ||
       !!pendingChoice ||
@@ -1400,6 +1399,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
               isConnected={isConnectionActive}
               isSendingMove={isSendingMove}
               onRetryPass={retryPass}
+              movingAutomatically={movingAutomatically}
               result={turnStatus}
               validMoves={Array.isArray(validMoves) ? validMoves : []}
               pendingChoice={pendingChoice}
