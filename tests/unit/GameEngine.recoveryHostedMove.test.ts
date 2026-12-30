@@ -10,9 +10,15 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { BoardManager } from '../../src/server/game/BoardManager';
 import { GameEngine } from '../../src/server/game/GameEngine';
+import {
+  applyRecoverySlide,
+  validateRecoverySlide,
+  type RecoverySlideMove,
+} from '../../src/shared/engine/aggregates/RecoveryAggregate';
 import { deserializeGameState } from '../../src/shared/engine/contracts/serialization';
 import {
   BOARD_CONFIGS,
+  type GameState,
   type Move,
   type Player,
   type TimeControl,
@@ -34,7 +40,11 @@ function players(): Player[] {
   })) as Player[];
 }
 
-function engineAtRecoveryPosition(boardType: 'square8' | 'square19' = 'square8'): GameEngine {
+const squareBoards = ['square8', 'square10', 'square19'] as const;
+
+function engineAtRecoveryPosition(
+  boardType: (typeof squareBoards)[number] = 'square8'
+): GameEngine {
   const file = path.join(__dirname, '../fixtures/contract-vectors/v2/recovery_action.vectors.json');
   const bundle = JSON.parse(fs.readFileSync(file, 'utf8'));
   const vector = (bundle.vectors ?? bundle).find(
@@ -49,8 +59,7 @@ function engineAtRecoveryPosition(boardType: 'square8' | 'square19' = 'square8')
 
   const engine = new GameEngine('hosted-recovery', boardType, players(), timeControl, false);
   engine.startGame();
-  const engineAny = engine as unknown as { gameState: Record<string, unknown> };
-  const live = engineAny.gameState as Record<string, any>;
+  const live = (engine as unknown as { gameState: GameState }).gameState;
   live.board = loaded.board;
   live.currentPlayer = 1;
   live.currentPhase = 'movement';
@@ -79,7 +88,7 @@ describe('hosted game: human recovery move', () => {
   });
 });
 
-describe.each(['square8', 'square19'] as const)('restoring a %s recovery slide', (boardType) => {
+describe.each(squareBoards)('restoring a %s recovery slide', (boardType) => {
   function replayFixture() {
     const engine = engineAtRecoveryPosition(boardType);
     engine.enableMoveDrivenDecisionPhases();
@@ -92,7 +101,10 @@ describe.each(['square8', 'square19'] as const)('restoring a %s recovery slide',
           m.extractionStacks?.includes('6,5')
       );
     if (!choice?.from) throw new Error('Expected a recovery slide paid from 6,5');
-    return { engine, move: { ...choice, id: '', moveNumber: 1, timestamp: new Date(1) } };
+    return {
+      engine,
+      move: { ...choice, from: choice.from, id: '', moveNumber: 1, timestamp: new Date(1) },
+    };
   }
 
   it.each([undefined, null])('restores a saved square slide with z = %s', async (z) => {
@@ -117,6 +129,40 @@ describe.each(['square8', 'square19'] as const)('restoring a %s recovery slide',
       engine.stopClocks();
     }
   });
+
+  it.each(['line', 'fallback'] as const)(
+    'refuses a third %s destination coordinate before charging a ring',
+    (recoveryMode) => {
+      const { engine, move } = replayFixture();
+      try {
+        const state = engine.getGameState();
+        const from = move.from;
+        if (recoveryMode === 'fallback') {
+          const key = `${from.x},${from.y}`;
+          for (const cell of state.board.markers.keys()) {
+            if (cell !== key) state.board.markers.delete(cell);
+          }
+        }
+        const slide: RecoverySlideMove = {
+          ...move,
+          type: 'recovery_slide',
+          from,
+          recoveryMode,
+          option: 1,
+          extractionStacks: ['6,5'],
+        };
+        expect(validateRecoverySlide(state, slide).valid).toBe(true);
+        const valid = applyRecoverySlide(state, slide).nextState;
+        expect(valid.board.stacks.get('6,5')?.stackHeight).toBe(2);
+        const invalid = { ...slide, to: { ...slide.to, z: 5 } };
+        expect(validateRecoverySlide(state, invalid).valid).toBe(false);
+        expect(() => applyRecoverySlide(state, invalid)).toThrow(/coordinates/);
+        expect(state.board.stacks.get('6,5')?.stackHeight).toBe(3);
+      } finally {
+        engine.stopClocks();
+      }
+    }
+  );
 
   it.each<['from' | 'to', number | string]>([
     ['to', 0],
