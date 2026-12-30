@@ -21,6 +21,11 @@
 
 import { test, expect } from '@playwright/test';
 import {
+  deserializeBoardState,
+  type SerializedBoardState,
+} from '../../src/shared/engine/contracts/serialization';
+import { getValidMoves } from '../../src/shared/engine/orchestration/turnOrchestrator';
+import {
   MultiClientCoordinator,
   createMultiClientCoordinator,
   isGameStateMessage,
@@ -503,7 +508,7 @@ test.describe('Multi-Player Coordination with MultiClientCoordinator', () => {
       }
     });
 
-    test('chain_capture_choice fixture: both players see the shared canonical decision surface', async ({
+    test('chain_capture_choice fixture: both see the chain but only the player on turn gets move targets', async ({
       browser,
     }) => {
       const coordinator = createMultiClientCoordinator(serverUrl);
@@ -542,33 +547,37 @@ test.describe('Multi-Player Coordination with MultiClientCoordinator', () => {
         await coordinator.joinGame('player1', gameId);
         await coordinator.joinGame('player2', gameId);
 
-        // Chain-capture decisions are exposed as canonical Move IDs on the
-        // game_state payload. Both players must observe the same surface.
-        const decisionStates = await coordinator.waitForAll(['player1', 'player2'], {
-          type: 'gameState',
-          predicate: (data) => {
-            const message = data as GameStateUpdateMessage;
-            return (
-              message?.data?.gameState?.currentPhase === 'chain_capture' &&
-              message.data.validMoves.some((move) => move.type === 'continue_capture_segment')
-            );
-          },
-          timeout: 30_000,
+        const [acting, waiting] = await Promise.all([
+          coordinator.waitForPhase('player1', 'chain_capture', 30_000),
+          coordinator.waitForPhase('player2', 'chain_capture', 30_000),
+        ]);
+        const position = waiting.data.gameState;
+        expect(position.currentPlayer).toBe(1);
+        expect(position.chainCapturePosition).toEqual({ x: 3, y: 3 });
+        expect(acting.data.gameState.currentPlayer).toBe(position.currentPlayer);
+        expect(acting.data.gameState.chainCapturePosition).toEqual(position.chainCapturePosition);
+        expect(acting.data.gameState.board).toEqual(position.board);
+        expect(waiting.data.validMoves).toEqual([]);
+
+        // The waiting board must still describe every continuation available to the actor.
+        const continuations = getValidMoves({
+          ...position,
+          board: deserializeBoardState(position.board as unknown as SerializedBoardState),
         });
-
-        const p1State = decisionStates.get('player1') as GameStateUpdateMessage;
-        const p2State = decisionStates.get('player2') as GameStateUpdateMessage;
-        const p1MoveIds = p1State.data.validMoves
-          .filter((move) => move.type === 'continue_capture_segment')
-          .map((move) => move.id)
-          .sort();
-        const p2MoveIds = p2State.data.validMoves
-          .filter((move) => move.type === 'continue_capture_segment')
-          .map((move) => move.id)
-          .sort();
-
-        expect(p1MoveIds.length).toBeGreaterThan(0);
-        expect(p2MoveIds).toEqual(p1MoveIds);
+        expect(continuations.length).toBeGreaterThan(1);
+        expect(acting.data.validMoves).toHaveLength(continuations.length);
+        for (const { id, from, captureTarget, to } of continuations) {
+          expect(acting.data.validMoves).toContainEqual(
+            expect.objectContaining({
+              id,
+              type: 'continue_capture_segment',
+              player: 1,
+              from,
+              captureTarget,
+              to,
+            })
+          );
+        }
       } finally {
         await coordinator.cleanup();
         await context1.close();
