@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import zlib
+from gzip import BadGzipFile
 from typing import Any
 
 from pydantic import ValidationError
@@ -12,6 +14,7 @@ from pydantic import ValidationError
 from app.models import BoardType, GameState, Move
 
 from .replay_serialization import (
+    UnreadableInitialStateError,
     _decompress_json,
     _deserialize_move,
     _deserialize_state,
@@ -30,6 +33,19 @@ def _iter_chunks(items: list[str], chunk_size: int = _SQL_IN_CHUNK_SIZE):
     """Yield bounded slices to stay under SQLite's variable limit (999 on older builds)."""
     for idx in range(0, len(items), chunk_size):
         yield items[idx : idx + chunk_size]
+
+
+def _opening_rows(conn: sqlite3.Connection, table: str, fields: str, ids: list[str]):
+    """Use fixed schema expressions and bind the requested IDs in bounded groups."""
+    for chunk in _iter_chunks(ids):
+        # SQLite may store "7" as an integer. Return the caller's key even when
+        # the table applies numeric affinity or a case-insensitive collation.
+        values = ",".join(["(?)"] * len(chunk))
+        yield from conn.execute(
+            f"WITH requested(id) AS (VALUES {values}) "
+            f"SELECT requested.id, {fields} FROM requested JOIN {table} ON {table}.game_id = requested.id",
+            chunk,
+        )
 
 
 class ReplayBatchQueriesMixin:
@@ -64,85 +80,77 @@ class ReplayBatchQueriesMixin:
         return ids
 
     def get_initial_states_batch(
-        self,
-        game_ids: list[str],
+        self, game_ids: list[str]
     ) -> dict[str, GameState | None]:
-        """Get initial states for multiple games in a single query."""
-        if not game_ids:
-            return {}
+        """Return None for unavailable openings. Report damaged games separately."""
+        return self._read_initial_states(game_ids, allow_default=True, strict=False)
 
-        unique_ids = list(dict.fromkeys(game_ids))
-        results: dict[str, GameState | None] = dict.fromkeys(unique_ids)
+    def _read_initial_states(
+        self, game_ids: list[str], *, allow_default: bool, strict: bool
+    ) -> dict[str, GameState | None]:
+        """Share schema detection, decoding and legacy fallback with single-game reads."""
+        states: dict[str, GameState | None] = dict.fromkeys(game_ids)
+        if not states:
+            return states
+
+        unreadable: dict[str, str] = {}
+
+        def invalid(game_id: str, exc: Exception) -> None:
+            # Don't put the contents of the recording in logs or validation summaries.
+            reason = f"Unreadable initial state for game {game_id} ({type(exc).__name__})"
+            if strict:
+                raise UnreadableInitialStateError(reason) from exc
+            states[game_id] = None
+            unreadable[game_id] = reason
+
         with self._get_conn() as conn:
-            has_table = (
-                conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name='game_initial_state'"
-                ).fetchone()
-                is not None
+            columns = {row[1].lower() for row in conn.execute("PRAGMA table_info(game_initial_state)")}
+            if columns:
+                # Older archives used state_json or omitted the compression flag.
+                payload = "initial_state_json" if "initial_state_json" in columns else "state_json"
+                # Invalid UTF-8 in either TEXT cell would terminate SQLite's
+                # result iterator before we could isolate the affected game.
+                flag = "0"
+                if "compressed" in columns:
+                    flag = (
+                        "CASE WHEN compressed IS NULL OR compressed IN (0, '0') THEN 0 "
+                        "WHEN compressed IN (1, '1') THEN 1 ELSE -1 END"
+                    )
+                fields = f"CAST({payload} AS BLOB), {flag}"
+                for game_id, data, compressed in _opening_rows(conn, "game_initial_state", fields, list(states)):
+                    if states[game_id] is not None or game_id in unreadable:
+                        invalid(game_id, ValueError("Multiple recorded openings"))
+                        continue
+                    try:
+                        if compressed == 1:
+                            data = _decompress_json(data)
+                        elif compressed != 0:
+                            raise ValueError("Unknown opening compression")
+                        states[game_id] = _deserialize_state(data)
+                    except (ValueError, TypeError, BadGzipFile, EOFError, zlib.error, RecursionError) as exc:
+                        invalid(game_id, exc)
+
+            # A damaged row is evidence of an actual opening. Never replace it
+            # with the empty board used for old games with no recorded opening.
+            if allow_default and not getattr(self, "_read_only_snapshot", False):
+                missing = [gid for gid, state in states.items() if state is None and gid not in unreadable]
+                if missing:
+                    from app.training.initial_state import create_initial_state
+
+                    for game_id, board, players in _opening_rows(conn, "games", "board_type, num_players", missing):
+                        try:
+                            board_type = BoardType(board) if board else BoardType.SQUARE8
+                            states[game_id] = create_initial_state(board_type=board_type, num_players=players)
+                        except (ValueError, TypeError) as exc:
+                            invalid(game_id, exc)
+
+        if unreadable:
+            self.unreadable_games.update(unreadable)
+            logger.warning(
+                "%s: left out %d games with unreadable initial states, such as %s",
+                self._db_path, len(unreadable), next(iter(unreadable.values())),
             )
-
-            if has_table:
-                cols = [
-                    row[1]
-                    for row in conn.execute(
-                        "PRAGMA table_info(game_initial_state)"
-                    ).fetchall()
-                ]
-                has_compressed = "compressed" in cols
-                json_col = (
-                    "initial_state_json"
-                    if "initial_state_json" in cols
-                    else "state_json"
-                )
-
-                for chunk in _iter_chunks(unique_ids):
-                    placeholders = ",".join("?" * len(chunk))
-                    if has_compressed:
-                        rows = conn.execute(
-                            f"SELECT game_id, {json_col}, compressed FROM game_initial_state WHERE game_id IN ({placeholders})",
-                            chunk,
-                        ).fetchall()
-                        for row in rows:
-                            json_str = row[json_col]
-                            if row["compressed"]:
-                                json_str = _decompress_json(json_str)
-                            results[row["game_id"]] = _deserialize_state(json_str)
-                    else:
-                        rows = conn.execute(
-                            f"SELECT game_id, {json_col} FROM game_initial_state WHERE game_id IN ({placeholders})",
-                            chunk,
-                        ).fetchall()
-                        for row in rows:
-                            results[row["game_id"]] = _deserialize_state(row[json_col])
-
-            missing = [game_id for game_id, state in results.items() if state is None]
-            if missing and not getattr(self, "_read_only_snapshot", False):
-                from app.training.initial_state import create_initial_state
-
-                for chunk in _iter_chunks(missing):
-                    placeholders = ",".join("?" * len(chunk))
-                    meta_rows = conn.execute(
-                        f"""
-                        SELECT game_id, board_type, num_players
-                        FROM games
-                        WHERE game_id IN ({placeholders})
-                        """,
-                        chunk,
-                    ).fetchall()
-
-                    for row in meta_rows:
-                        board_type_str = row["board_type"]
-                        board_type = (
-                            BoardType(board_type_str)
-                            if board_type_str
-                            else BoardType.SQUARE8
-                        )
-                        results[row["game_id"]] = create_initial_state(
-                            board_type=board_type,
-                            num_players=row["num_players"],
-                        )
-
-        return results
+        return states
 
     def _query_games_to_read(self, filters: dict[str, Any]) -> list[dict]:
         """Query games for an iterator, at most 10,000 unless the filters have a limit.

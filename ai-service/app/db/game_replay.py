@@ -1574,51 +1574,12 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
     def get_initial_state(
         self, game_id: str, *, allow_default: bool = True
     ) -> GameState | None:
-        """Get the initial game state.
+        """Read the stored opening. Only missing rows may use legacy defaults.
 
-        Falls back to generating a default initial state from game metadata
-        if the game_initial_state table doesn't exist (e.g., for consolidated DBs).
+        An unreadable opening raises UnreadableInitialStateError. A read-only
+        snapshot or allow_default=False never synthesizes an opening.
         """
-        with self._get_conn() as conn:
-            # Check if game_initial_state table exists
-            has_table = conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='game_initial_state'"
-            ).fetchone() is not None
-
-            if has_table:
-                row = conn.execute(
-                    "SELECT initial_state_json, compressed FROM game_initial_state WHERE game_id = ?",
-                    (game_id,),
-                ).fetchone()
-
-                if row is not None:
-                    json_str = row["initial_state_json"]
-                    if row["compressed"]:
-                        json_str = _decompress_json(json_str)
-                    return _deserialize_state(json_str)
-
-            if self._read_only_snapshot or not allow_default:
-                return None
-
-            # Fallback: generate initial state from game metadata
-            game_meta = conn.execute(
-                "SELECT board_type, num_players FROM games WHERE game_id = ?",
-                (game_id,),
-            ).fetchone()
-
-            if game_meta is None:
-                return None
-
-            # The legacy fallback needs only the board factory, not the training stack.
-            from app.training.initial_state import create_initial_state
-
-            board_type_str = game_meta["board_type"]
-            num_players = game_meta["num_players"]
-
-            # Convert string to BoardType enum
-            board_type = BoardType(board_type_str) if board_type_str else BoardType.SQUARE8
-
-            return create_initial_state(board_type=board_type, num_players=num_players)
+        return self._read_initial_states([game_id], allow_default=allow_default, strict=True)[game_id]
 
     @property
     def _has_move_json_column(self) -> bool:
