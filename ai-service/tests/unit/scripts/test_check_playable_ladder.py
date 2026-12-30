@@ -37,8 +37,9 @@ def test_opening_requests_and_report_use_the_same_rules(monkeypatch, args):
         standard = "classic" not in args
         rules = state.get("rulesOptions") or {}
         assert (rules.get("scoring") == "multiplier") == standard
-        if standard and len(state["players"]) == 2 and board in {"square8", "hex8"}:
+        if len(state["players"]) == 2:
             assert rules["swapRuleEnabled"] is False
+        if standard and len(state["players"]) == 2 and board in {"square8", "hex8"}:
             assert [p["ringsInHand"] for p in state["players"]] == [24, 24]
             assert rules["pointsTarget"] == (48 if board == "square8" else 60)
         key = board, len(state["players"])

@@ -123,9 +123,9 @@ def main():
     for board_name, players in sorted(targets):
         board = BoardType(board_name)
         state = create_initial_state(board_type=board, num_players=players, rules=args.rules)
-        if args.rules == "standard":
+        if players == 2:
             # An opt-in training swap experiment must not change an ordinary game.
-            state.rules_options = rules_for_new_game(board, players)
+            state.rules_options = rules_for_new_game(board, players, args.rules)
         legal = GameEngine.get_valid_moves(state, 1)
         for level in range(1, 11):
             params = {"board_type": board_name, "num_players": players, "difficulty": level}
