@@ -112,7 +112,8 @@ class TournamentExecutionMixin:
                     config_models[config_key].append((variant, model_path))
 
             games_per_pairing = self.config.cross_nn_games_per_pairing
-            total_games = 0
+            tested: set[tuple[str, int]] = set()
+            errors = 0
 
             for (board, num_players), models in config_models.items():
                 if len(models) < 2:
@@ -188,11 +189,11 @@ class TournamentExecutionMixin:
                         )
                     except Exception as e:
                         logger.warning(f"Failed to load models for {pairing_key}: {e}")
-                        results["pairings"][pairing_key] = {"error": str(e)}
+                        results["pairings"][pairing_key] = {"error": str(e), "games": 0, "draws": 0}
+                        errors += 1
                         continue
 
-                    wins_newer = 0
-                    wins_older = 0
+                    wins_newer = wins_older = completed = 0
 
                     for game_num in range(games_per_pairing):
                         try:
@@ -212,13 +213,15 @@ class TournamentExecutionMixin:
                                 recording_config=recording_config,
                             )
 
-                            winner = game_result.get("winner")
+                            winner = game_result["winner"]  # Only an explicit None is a draw.
                             if winner == newer_player:
                                 wins_newer += 1
                             elif winner is not None:
                                 wins_older += 1
 
-                            total_games += 1
+                            completed += 1
+                            tested.add((board, num_players))
+                            results["games_played"] += 1
                             self._tournament_stats.games_played += 1
 
                             # Record match for Elo update
@@ -239,30 +242,35 @@ class TournamentExecutionMixin:
                                 )
 
                         except Exception as e:
-                            logger.warning(f"Cross-NN game failed: {e}")
+                            errors += 1
+                            logger.warning(f"Cross-NN game or rating update failed: {e}")
 
-                    win_rate_newer = wins_newer / games_per_pairing if games_per_pairing > 0 else 0
-                    # Newer model should win >50% if it's actually better
-                    improvement_validated = win_rate_newer >= 0.5
+                    # A failed game is not a draw. An incomplete pairing may also
+                    # be missing one seat, so report the scores without a verdict.
+                    win_rate_newer = wins_newer / completed if completed else None
+                    improvement_validated = (
+                        win_rate_newer >= 0.5 if completed == games_per_pairing and win_rate_newer is not None else None
+                    )
 
                     results["pairings"][pairing_key] = {
                         "newer_wins": wins_newer,
                         "older_wins": wins_older,
-                        "draws": games_per_pairing - wins_newer - wins_older,
-                        "games": games_per_pairing,
+                        "draws": completed - wins_newer - wins_older,
+                        "games": completed,
                         "newer_win_rate": win_rate_newer,
                         "improvement_validated": improvement_validated,
                     }
 
-                    if not improvement_validated:
+                    if improvement_validated is False:
                         logger.warning(
                             f"Potential regression: {newer_version} only {win_rate_newer:.1%} "
                             f"vs {older_version} in {board}_{num_players}p"
                         )
 
-            results["success"] = True
-            results["games_played"] = total_games
-            results["configs_tested"] = len([k for k, v in config_models.items() if len(v) >= 2])
+            results["configs_tested"] = len(tested)
+            results["success"] = errors == 0
+            if errors:
+                results["error"] = f"Cross-NN tournament had {errors} failed loads, games or rating updates"
 
         except ImportError as e:
             logger.warning(f"Cross-NN tournament dependencies not available: {e}")
