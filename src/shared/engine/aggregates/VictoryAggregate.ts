@@ -72,7 +72,7 @@ import {
   usesLandTarget,
 } from '../core';
 import { departedSeats } from '../departures';
-import { winningRingCount } from '../multiplierScoring';
+import { pointsWinner, usesMultiplierScoring } from '../multiplierScoring';
 import { rankPlayers } from '../rankPlayers';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -396,11 +396,11 @@ function getTerritoryVictoryMinimum(state: GameState): number {
  * board.collapsedSpaces is the authoritative source of territory counts. This avoids relying on
  * potentially stale territorySpaces counters and matches the Python engine's victory check.
  */
-function territoryWinner(state: GameState): VictoryResult | null {
+function territoryWinner(state: GameState, players: Player[]): VictoryResult | null {
   const territoryCounts = countTerritoryByPlayer(state);
   const territoryMinimum = getTerritoryVictoryMinimum(state);
 
-  for (const player of eligiblePlayers(state)) {
+  for (const player of players) {
     const playerTerritory = territoryCounts.get(player.playerNumber) ?? 0;
     if (playerTerritory < territoryMinimum) {
       continue;
@@ -454,22 +454,8 @@ export function evaluateVictory(state: GameState): VictoryResult {
     return { isGameOver: false };
   }
 
-  // 1) Ring-elimination victory: a player reaches GameState.victoryThreshold
-  // (RR-CANON-R061, classic games only). In 2-player games this equals the player's starting ring
-  // supply; in 3–4 player games it scales with player count.
-  const ringWinner = players.find((p) => p.eliminatedRings >= winningRingCount(state));
-  if (ringWinner) {
-    return {
-      isGameOver: true,
-      winner: ringWinner.playerNumber,
-      reason: 'ring_elimination',
-      handCountsAsEliminated: false,
-    };
-  }
-
-  // 2) Territory-control victory (RR-CANON-R171).
-  const landWinner = territoryWinner(state);
-  if (landWinner) return landWinner;
+  const scored = scoreThreshold(state, players);
+  if (scored) return scored;
 
   // 3) The last player with rings still needs three rounds (R172), which the
   // hosts count (lpsTracking.ts). Only the optional explicit-v2 recording rules
@@ -707,22 +693,26 @@ export function checkLastPlayerStanding(state: GameState): VictoryResult | null 
  */
 export function checkScoreThreshold(state: GameState): VictoryResult | null {
   const players = eligiblePlayers(state);
-  if (!players || players.length === 0) {
-    return null;
+  return players?.length ? scoreThreshold(state, players) : null;
+}
+
+// R170–171. Only committed turn points count. Territory precedes points,
+// whereas classic games check eliminated rings first. Both the live turn
+// and a saved board use the same wire reason for points and classic rings.
+function scoreThreshold(state: GameState, players: Player[]): VictoryResult | null {
+  const byPoints = usesMultiplierScoring(state);
+  if (byPoints) {
+    const land = territoryWinner(state, players);
+    if (land) return land;
   }
 
-  // Check ring elimination threshold
-  const ringWinner = players.find((p) => p.eliminatedRings >= winningRingCount(state));
-  if (ringWinner) {
-    return {
-      isGameOver: true,
-      winner: ringWinner.playerNumber,
-      reason: 'ring_elimination',
-      handCountsAsEliminated: false,
-    };
+  const winner = byPoints
+    ? pointsWinner(state)
+    : players.find((p) => p.eliminatedRings >= state.victoryThreshold)?.playerNumber;
+  if (winner !== undefined && players.some((p) => p.playerNumber === winner)) {
+    return { isGameOver: true, winner, reason: 'ring_elimination', handCountsAsEliminated: false };
   }
-
-  return territoryWinner(state);
+  return byPoints ? null : territoryWinner(state, players);
 }
 
 /**

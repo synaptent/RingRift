@@ -22,6 +22,7 @@ import math
 import os
 import random
 import sqlite3
+import zlib
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from contextlib import closing
@@ -590,7 +591,7 @@ def _parse_state(raw: bytes | str, compressed: object) -> GameState | None:
     """Read a stored position, or return None if it can't be read."""
     try:
         return GameState(**json.loads(_decompress_state_json(raw, bool(compressed))))
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, EOFError, zlib.error, ValueError, TypeError, KeyError):
         return None
 
 
@@ -877,7 +878,7 @@ class NNUESQLiteDataset(Dataset):
                 SELECT f.game_id, f.move_number, f.player_perspective, f.features, f.value, f.feature_dim,
                        {optional_cols}
                 FROM game_nnue_features f
-                JOIN games g ON f.game_id = g.game_id
+                JOIN games g ON f.game_id = g.game_id AND f.board_type = g.board_type
                 WHERE f.board_type = ?
                   AND g.num_players = ?
                   AND g.game_status = 'completed'
@@ -894,9 +895,12 @@ class NNUESQLiteDataset(Dataset):
 
             listed = {str(row[0]) for row in conn.execute("SELECT DISTINCT game_id FROM game_nnue_features")}
             eligible_cache: dict[str, bool] = dict.fromkeys(other_rules_games(conn, sorted(listed)), False)
-            count = 0
             for row in cursor:
                 try:
+                    if self.only_games is not None and row['game_id'] not in self.only_games:
+                        continue
+                    if row['move_number'] % self.config.sample_every_n_moves != 0:
+                        continue
                     game_id = str(row['game_id'])
                     eligible = eligible_cache.get(game_id)
                     if eligible is None:
@@ -922,12 +926,6 @@ class NNUESQLiteDataset(Dataset):
                     if len(features) != row['feature_dim']:
                         continue
 
-                    # Apply sampling rate
-                    if row['move_number'] % self.config.sample_every_n_moves != 0:
-                        continue
-                    if self.only_games is not None and row['game_id'] not in self.only_games:
-                        continue
-
                     samples.append(NNUESample(
                         features=features,
                         value=row['value'],
@@ -935,12 +933,11 @@ class NNUESQLiteDataset(Dataset):
                         game_id=row['game_id'],
                         move_number=row['move_number'],
                     ))
-                    count += 1
-                except (OSError, ValueError, KeyError, TypeError):
+                except (OSError, EOFError, zlib.error, ValueError, KeyError, TypeError):
                     continue
 
-        if count > 0:
-            logger.info(f"Loaded {count} cached NNUE features from {db_path}")
+        if samples:
+            logger.info(f"Loaded {len(samples)} cached NNUE features from {db_path}")
             return samples
         return None
 
@@ -1078,51 +1075,46 @@ class NNUESQLiteDataset(Dataset):
             logger.info(f"Using memory-mapped loading for {file_size_mb:.1f}MB cache file")
 
         with safe_load_npz(cache_path, mmap_mode=mmap_mode) as data:
-            features = np.array(data['features'], dtype=np.float32)
-            values = np.array(data['values'], dtype=np.float32)
-            player_numbers = np.array(data['player_numbers'], dtype=np.int32)
-            game_ids = np.array(data['game_ids'], dtype=object)
-            move_numbers = np.array(data['move_numbers'], dtype=np.int32)
+            # Older files may lack these settings. Where present they must
+            # agree even if the caller opted out of checking replay history.
+            for key, expected in (("board_type", self.config.board_type.value), ("num_players", self.config.num_players)):
+                if key in data:
+                    saved = np.asarray(data[key])
+                    if saved.size != 1 or saved.astype(str).item() != str(expected):
+                        raise TrainingExclusion(f"NNUE cache {cache_path} does not match {key}={expected}")
+
+            features = np.asarray(data['features'], dtype=np.float32)
+            values = np.asarray(data['values'], dtype=np.float32)
+            player_numbers = np.asarray(data['player_numbers'], dtype=np.int32)
+            game_ids = np.asarray(data['game_ids'], dtype=object)
+            move_numbers = np.asarray(data['move_numbers'], dtype=np.int32)
             if 'moves_replayed' not in data:
                 logger.warning(
                     "This cache is from before the reader played the moves again, so it may hold only a few "
                     "positions of each game. For all of them, name a new cache file"
                 )
 
-        # For large datasets, store as contiguous arrays for faster access
-        if len(values) > 100000:
-            logger.info("Converting to tensor-backed storage for fast access")
-            self._features_array = np.array(features, dtype=np.float32)
-            self._values_array = np.array(values, dtype=np.float32)
-            self._player_numbers_array = np.array(player_numbers, dtype=np.int32)
-            self._game_ids_array = np.array(game_ids, dtype=object)
-            self._move_numbers_array = np.array(move_numbers, dtype=np.int32)
-            self._use_tensor_cache = True
+        columns = (features, player_numbers, game_ids, move_numbers)
+        if not values.ndim or any(not col.ndim or len(col) != len(values) for col in columns):
+            raise TrainingExclusion(f"NNUE cache {cache_path} has inconsistent row counts")
 
-            # Still create sample objects for metadata access
-            for i in range(len(values)):
-                sample = NNUESample(
-                    features=self._features_array[i],
-                    value=float(self._values_array[i]),
-                    player_number=int(self._player_numbers_array[i]),
-                    game_id=str(self._game_ids_array[i]),
-                    move_number=int(self._move_numbers_array[i]),
-                )
-                self.samples.append(sample)
-        else:
-            self._use_tensor_cache = False
-            for i in range(len(values)):
-                sample = NNUESample(
-                    features=features[i],
-                    value=float(values[i]),
-                    player_number=int(player_numbers[i]),
-                    game_id=str(game_ids[i]),
-                    move_number=int(move_numbers[i]),
-                )
-                self.samples.append(sample)
-
-        if self.max_samples and len(self.samples) > self.max_samples:
-            self.samples = self.samples[:self.max_samples]
+        # Keep metadata and tensor access on the same rows. In particular,
+        # indexing a large cache must stop at len(self), even during iteration.
+        rows: Sequence[int] = range(len(values))
+        if self.only_games is not None:
+            rows = [i for i, game in enumerate(game_ids) if str(game) in self.only_games]
+        if self.max_samples:
+            rows = rows[:self.max_samples]
+        self.samples = [
+            NNUESample(
+                features=features[i] if len(rows) == len(values) else features[i].copy(),
+                value=float(values[i]),
+                player_number=int(player_numbers[i]),
+                game_id=str(game_ids[i]),
+                move_number=int(move_numbers[i]),
+            )
+            for i in rows
+        ]
 
         logger.info(f"Loaded {len(self.samples)} samples from cache")
         self._log_positions_per_game()
@@ -1168,13 +1160,6 @@ class NNUESQLiteDataset(Dataset):
 
     def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
         """Get a single sample as (features, value) tensors."""
-        # Fast path: use cached arrays directly
-        if getattr(self, '_use_tensor_cache', False):
-            features = torch.from_numpy(self._features_array[idx]).float()
-            value = torch.tensor([self._values_array[idx]], dtype=torch.float32)
-            return features, value
-
-        # Standard path
         sample = self.samples[idx]
         features = torch.from_numpy(sample.features).float()
         value = torch.tensor([sample.value], dtype=torch.float32)

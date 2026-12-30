@@ -22,7 +22,6 @@ import { enumerateSimpleMovesForPlayer } from './aggregates/MovementAggregate';
 import { hasAnyPlacementOption } from './aggregates/PlacementAggregate';
 import { isDeparture } from './departures';
 import { LPS_DEFAULT_REQUIRED_ROUNDS } from './lpsTracking';
-import { pointsWinner } from './multiplierScoring';
 import { playerHasMaterial } from './playerStateHelpers';
 
 export const countsRealMoves = (state: { rulesOptions?: RulesOptions | undefined }): boolean =>
@@ -133,7 +132,7 @@ export function roundWithoutRealMove(state: GameState): boolean {
 
 /** Whether the ladder decided the game after such a round, and not points or territory. */
 export const endedWithoutRealMove = (state: GameState): boolean =>
-  roundWithoutRealMove(state) && !checkScoreThreshold(state) && pointsWinner(state) === undefined;
+  roundWithoutRealMove(state) && !checkScoreThreshold(state);
 
 /** The result at the start of a turn, if the count ends the game there. */
 export function realMovesVictory(state: GameState): VictoryResult | undefined {

@@ -140,6 +140,33 @@ python scripts/minimal_alphazero_loop.py \
   --work-dir data/minimal_loop_square8_2p
 ```
 
+### Experimental Square8 preset for one GPU
+
+From the repository root, preview the smaller run without loading weights,
+creating files or starting training:
+
+```bash
+./scripts/run_proven_experiment.sh square8_2p --small --release-root ../ringrift-april --print-only
+```
+
+For a real run, use the separate April release directory described above
+(`--release-root` is relative to the caller). The wrapper checks the Square8
+file against the repository manifest, its sidecar and the quarantine list.
+Use an environment without `aws` on PATH: the historical loop attempts fleet
+heartbeats through that CLI. Remove `--print-only` **on the wrapper** to run
+with these checks. The default output is a new directory at
+`ai-service/data/proven_experiments/small/square8_2p`. For another run, pass
+a new `--work-dir` (absolute or relative to `ai-service/`) to avoid resuming
+an earlier model.
+
+This uses the Square8 v2 network, 32 self-play games per iteration, 64
+simulations for both self-play and evaluation, and a starting batch of 64.
+The fixed learning rate, three-iteration training window and promotion gates
+are unchanged. Evaluation can still take up to 400 games per iteration.
+Inspect `estimated_elo` and `total_promotions` in `metrics.jsonl` across the
+default ten iterations. These are ladder estimates, not independent ratings.
+No consumer-GPU runtime or rising curve has been established for this preset.
+
 ## Critical Hyperparameters
 
 | Parameter                   | Value                     | Why                                                             |

@@ -38,7 +38,9 @@ def _create_nnue_db(
 ) -> Path:
     """Create a synthetic SQLite DB with games, snapshots, and optional cached NNUE features."""
     dim = get_feature_dim(BoardType.SQUARE8)
-    blob = gzip.compress(np.zeros(dim, dtype=np.float32).tobytes())
+    features = np.zeros(dim, dtype=np.float32)
+    features[0] = 1  # The loader treats an all-zero vector as a failed extraction.
+    blob = gzip.compress(features.tobytes())
     with sqlite3.connect(path) as conn:
         conn.execute(
             """
@@ -171,6 +173,51 @@ def test_cached_nnue_features_query_excludes_rating_and_reserved_sources(
     assert sorted(dataset.get_game_ids()) == ["ok_gumbel", "ok_null_source", "ok_selfplay", "ok_whole_turn"]
 
 
+@pytest.mark.parametrize("compressed", [False, True])
+@pytest.mark.parametrize("options_key", ["rulesOptions", "rules_options"])
+def test_unchecked_replay_cannot_mix_joined_boards_into_nnue(
+    tmp_path: Path, compressed: bool, options_key: str
+) -> None:
+    from app.training.initial_state import create_initial_state
+    from app.training.training_rules import OTHER_RULES, training_problem
+
+    # Cached features do not pass through the Python board decoder.
+    openings = {
+        "classic": ({}, {}),
+        "unset": ({"boardEdges": None, "territoryJoins": None}, {"edges": None}),
+        "joined": ({"boardEdges": "joined"}, {}),
+        "corners": ({"territoryJoins": "corners"}, {}),
+        "board_only": ({}, {"edges": "joined"}),
+        "board_corners": ({}, {"territoryJoins": "corners"}),
+        "leave_ring": ({"leaveRing": "either"}, {}),
+    }
+    db = _create_nnue_db(
+        tmp_path / "experimental_rules.db",
+        [(key, "selfplay", None, 0, None) for key in openings],
+        with_cached_features=True,
+    )
+    state = create_initial_state(BoardType.SQUARE8, num_players=2).model_dump(mode="json", by_alias=True)
+    state.pop("rulesOptions", None)
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "CREATE TABLE game_initial_state (game_id TEXT PRIMARY KEY, initial_state_json BLOB, compressed INT)"
+        )
+        for key, (options, board) in openings.items():
+            raw = json.dumps({**state, options_key: options, "board": {**state["board"], **board}})
+            conn.execute(
+                "INSERT INTO game_initial_state VALUES (?, ?, ?)",
+                (key, gzip.compress(raw.encode()) if compressed else raw, int(compressed)),
+            )
+    paths = [str(db)]
+    assert sorted(NNUESQLiteDataset(paths, config=_config()).get_game_ids()) == ["classic", "unset"]
+    assert list_training_games(paths, _config()) == ["classic", "unset"]
+    with sqlite3.connect(db) as conn:
+        for key in openings:
+            # Even a replay previously marked as checked needs the right rules.
+            reason = training_problem(conn, key, marked={key}, allow_unchecked=False)
+            assert reason == (None if key in ("classic", "unset") else OTHER_RULES)
+
+
 @pytest.mark.parametrize("with_cached", [False, True])
 def test_cross_db_reserved_game_id_is_excluded_in_either_order(
     tmp_path: Path, with_cached: bool
@@ -223,3 +270,28 @@ def test_minimal_games_schema_without_source_columns_still_works(tmp_path: Path)
         conn.commit()
     cfg = _config()
     assert list_training_games([str(db)], cfg) == ["legacy_ok"]
+
+
+@pytest.mark.parametrize("problem", ["wrong_board", "truncated", "invalid_deflate"])
+def test_cached_features_skip_only_the_damaged_row(tmp_path: Path, problem: str) -> None:
+    db = _create_nnue_db(
+        tmp_path / "mixed_cache.db",
+        [(name, "selfplay", None, 0, None) for name in ("first", "bad", "last")],
+        with_cached_features=True,
+    )
+    with sqlite3.connect(db) as conn:
+        if problem == "wrong_board":
+            # The cached feature still advertises square8, but its game is hex8.
+            conn.execute("UPDATE games SET board_type = 'hex8' WHERE game_id = 'bad'")
+        else:
+            (blob,) = conn.execute(
+                "SELECT features FROM game_nnue_features WHERE game_id = 'bad'"
+            ).fetchone()
+            # Remove the trailer or set the first DEFLATE block type to reserved.
+            damaged = blob[:-4] if problem == "truncated" else blob[:10] + b"\x07" + blob[11:]
+            conn.execute("UPDATE game_nnue_features SET features = ? WHERE game_id = 'bad'", (damaged,))
+
+    dataset = NNUESQLiteDataset([str(db)], config=_config())
+    assert sorted(dataset.get_game_ids()) == ["first", "last"]
+    selected = NNUESQLiteDataset([str(db)], config=_config(), only_games={"last"})
+    assert selected.get_game_ids() == ["last"]

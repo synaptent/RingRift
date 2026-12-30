@@ -544,6 +544,8 @@ export class GameSession {
 
     this.gameEngine.enableMoveDrivenDecisionPhases();
 
+    // Both completion labels allow the same legacy checkpoints.
+    const completed = game.status === 'completed' || game.status === 'finished';
     let replayedResult: GameResult | undefined;
     // Rebuild before starting clocks or allowing players to submit new moves.
     if (game.moves.length) {
@@ -560,9 +562,7 @@ export class GameSession {
           gameStateSnapshot._checkpoint !== history.length ||
           !matchesCheckpoint(
             gameStateSnapshot,
-            game.status === 'completed'
-              ? asOlderLastPlayerWin(state, gameStateSnapshot.result)
-              : state
+            completed ? asOlderLastPlayerWin(state, gameStateSnapshot.result) : state
           )
         ) {
           throw new Error('Checkpoint does not match replay');
@@ -571,7 +571,7 @@ export class GameSession {
           this.gameEngine.restorePendingLeavers(gameStateSnapshot._internalState.pendingLeavers);
           this.gameEngine.verifyInternalStateAfterReplay(
             gameStateSnapshot._internalState,
-            game.status === 'completed'
+            completed
           );
         }
         this.gameEngine.restorePlayerClocks(gameStateSnapshot.players ?? []);
@@ -638,7 +638,7 @@ export class GameSession {
         : undefined;
     const result = gameStateSnapshot.result ?? replayedResult ?? closed;
     if (result) {
-      if (!['completed', 'abandoned', 'finished'].includes(game.status))
+      if (!completed && game.status !== 'abandoned')
         throw new Error('Terminal result in a live game');
       this.gameEngine.restoreRecordedResult(result, replayedResult, game.status === 'abandoned');
       const final = readGameSnapshot(game.finalState);
