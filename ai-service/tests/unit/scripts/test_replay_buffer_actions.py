@@ -97,7 +97,7 @@ def test_rules_only_board_is_not_implicitly_treated_as_square19(tmp_path):
     assert samples(tmp_path / "synthetic.db", BoardType.SQUARE10, games) == {}
 
 
-def test_unrepresentable_moves_never_become_the_first_placement(tmp_path):
+def test_unrepresentable_moves_never_become_the_first_placement(tmp_path, caplog):
     move = Move(id="a", type=MoveType.MOVE_STACK, player=1, from_pos=Position(x=1, y=0), to=Position(x=2, y=0))
     data = json.loads(_serialize_move(move))
     games = {
@@ -105,6 +105,8 @@ def test_unrepresentable_moves_never_become_the_first_placement(tmp_path):
         "bottom": [(1, json.dumps({**data, "leaves": "bottom"}))],
         "joined": [(1, json.dumps({**data, "direction": {"x": -1, "y": 0}}))],
         "outside": [(1, json.dumps({**data, "to": {"x": 30, "y": 0}}))],
-        "ok": [(1, '{"action_idx":0}')],
+        "unreadable": [(1, "{")],
+        "ok": [(1, json.dumps({**data, "leaves": "top"})), (2, '{"action_idx":0}')],
     }
-    assert samples(tmp_path / "synthetic.db", BoardType.SQUARE8, games) == {("ok", 0): (0, 1.0)}
+    assert samples(tmp_path / "synthetic.db", BoardType.SQUARE8, games) == {("ok", 1): (0, 0.0)}
+    assert "unreadable games=1, unencodable moves=5" in caplog.text

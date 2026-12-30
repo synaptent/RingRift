@@ -369,6 +369,8 @@ def build_buffer_from_database(
 
         cursor = conn.execute(query, params)
         total_experiences = 0
+        unreadable_games = 0
+        unencodable_moves = 0
 
         for row in cursor:
             winner = row["winner"]
@@ -391,8 +393,9 @@ def build_buffer_from_database(
                     move_entries = _stored_actions(move_rows, row_board_type, row_num_players)
                 except (TypeError, ValueError):
                     # Never add a partial game if a stored record is corrupt.
-                    logger.warning("Skipping replay with unreadable moves")
+                    unreadable_games += 1
                     continue
+                unencodable_moves += len(move_rows) - len(move_entries)
             else:
                 try:
                     move_history = json.loads(row["move_history"] or "[]")
@@ -440,7 +443,13 @@ def build_buffer_from_database(
                 break
     finally:
         conn.close()
-    logger.info(f"Built buffer with {len(buffer)} experiences from {max_games} games")
+    if unreadable_games or unencodable_moves:
+        logger.warning(
+            "Skipped game_moves records (unreadable games=%d, unencodable moves=%d)",
+            unreadable_games,
+            unencodable_moves,
+        )
+    logger.info("Built buffer with %d experiences (game limit %d)", len(buffer), max_games)
     return buffer
 
 
