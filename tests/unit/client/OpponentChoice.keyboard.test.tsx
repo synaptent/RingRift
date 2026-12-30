@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom';
-import { fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { HistoryPlaybackPanel } from '../../../src/client/components/HistoryPlaybackPanel';
 import { Dialog } from '../../../src/client/components/ui/Dialog';
 import { useGlobalGameShortcuts } from '../../../src/client/hooks/useKeyboardNavigation';
 import {
@@ -97,6 +98,65 @@ describe('opponent choices over a game', () => {
     await user.keyboard('[Escape]');
     await expect(choice).resolves.toBe(false);
     expect(close).not.toHaveBeenCalled();
+  });
+
+  it.each(['back', 'abort'])(
+    'stops the last history step under an in-page opponent prompt (%s)',
+    async (action) => {
+      jest.useFakeTimers();
+      try {
+        const seek = jest.fn();
+        render(
+          <HistoryPlaybackPanel
+            totalMoves={12}
+            currentMoveIndex={11}
+            isViewingHistory
+            onMoveIndexChange={seek}
+            onExitHistoryView={jest.fn()}
+            onEnterHistoryView={jest.fn()}
+          />
+        );
+        const play = () => fireEvent.click(screen.getByLabelText('Play'));
+        const tick = (ms: number) =>
+          act(() => {
+            jest.advanceTimersByTime(ms);
+          });
+        play();
+        tick(999);
+        const choice = chooseLocalAI('Unavailable', 'Keep board', controller.signal, false);
+        tick(1);
+        expect(seek).not.toHaveBeenCalled();
+        const panel = screen.getByRole('dialog', { name: /Choose/ });
+        expect(panel).toHaveAttribute('aria-modal', 'true');
+        if (action === 'abort') controller.abort();
+        else fireEvent.click(screen.getByText('Keep board'));
+        await expect(choice).resolves.toBe(false);
+        expect(panel).not.toBeInTheDocument();
+        tick(1000);
+        expect(seek).not.toHaveBeenCalled();
+        play();
+        tick(1000);
+        expect(seek).toHaveBeenCalledTimes(1);
+        expect(seek.mock.calls[0][0]).toBe(12);
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+  );
+
+  it('keeps a tap outside the opponent choices off the board without accepting either choice', async () => {
+    const user = userEvent.setup();
+    const { back, local, choice, opener, close } = prompt();
+    const panel = screen.getByRole('dialog', { name: /Choose/ });
+    expect(panel).toHaveClass('fixed', 'inset-0');
+    await user.click(panel);
+    expect(back).toBeVisible();
+    await user.tab({ shift: true });
+    expect(local).toHaveFocus();
+    await user.keyboard('{Escape}');
+    await expect(choice).resolves.toBe(false);
+    expect(close).not.toHaveBeenCalled();
+    expect(opener).toHaveFocus();
   });
 
   it('wraps through all three connection choices even without a result dialog', async () => {

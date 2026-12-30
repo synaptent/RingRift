@@ -26,7 +26,14 @@ jest.mock('../../../src/client/contexts/AuthContext', () => ({
 // Keep the actual router, backend lifecycle, game context and socket adapter.
 function MockRoom({ gameId }: { gameId: string }) {
   useBackendConnectionShell(gameId);
-  const { chatMessages, sendChatMessage, gameState, connectionStatus } = useGame();
+  const {
+    chatMessages,
+    sendChatMessage,
+    gameState,
+    connectionStatus,
+    pendingChoice,
+    respondToChoice,
+  } = useGame();
   const { chatInput, setChatInput } = useBackendChat(chatMessages, sendChatMessage, {
     gameId,
     viewerId: mockViewer ?? undefined,
@@ -41,6 +48,11 @@ function MockRoom({ gameId }: { gameId: string }) {
       <span data-testid="status">
         {connectionStatus} {gameState?.currentPlayer}
       </span>
+      {pendingChoice && (
+        <button onClick={() => respondToChoice(pendingChoice, pendingChoice.options[0])}>
+          {pendingChoice.prompt}
+        </button>
+      )}
       <input aria-label="Draft" value={chatInput} onChange={(e) => setChatInput(e.target.value)} />
       <Link to="/spectate/another">Watch another game</Link>
     </div>
@@ -401,4 +413,92 @@ it('allows sign-out and signing in to watch without a storage event in this tab'
   await waitFor(() => expect(mockOpen).toHaveBeenCalledTimes(2));
   expectCleanFrames('second', 'room');
   expect(screen.queryByRole('alert')).toBeNull();
+});
+
+describe('room decision recipient', () => {
+  function question(playerNumber: number) {
+    return {
+      id: 'reward',
+      gameId: 'room',
+      type: 'line_reward_option',
+      prompt: 'Reward for seat ' + playerNumber,
+      playerNumber,
+      options: ['option_1_collapse_all_and_eliminate', 'option_2_min_collapse_no_elimination'],
+      timeoutMs: 4000,
+    };
+  }
+
+  function deal(socket: EventEmitter) {
+    const frame = snapshot(2);
+    const state = frame.data.gameState;
+    state.players = state.players.map((player) => ({
+      ...player,
+      id: player.playerNumber === 1 ? 'first' : 'second',
+    }));
+    state.currentPhase = 'line_processing';
+    socket.emit('game_state', frame);
+  }
+
+  async function switchSeats() {
+    const { view } = await openRoom('/game/room');
+    viewer('second');
+    const next = transport();
+    view.rerender(route('/game/room'));
+    await waitFor(() => expect(mockOpen).toHaveBeenCalledTimes(2));
+    act(() => {
+      next.emit('connect');
+      deal(next);
+    });
+    expect(screen.getByTestId('status')).toHaveTextContent('connected 2');
+    return next;
+  }
+
+  it('lets the new viewer answer after the previous viewer also played in this room', async () => {
+    const next = await switchSeats();
+    const sent = jest.fn();
+    next.on('player_choice_response', sent);
+    act(() => {
+      next.emit('player_choice_required', question(2));
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Reward for seat 2' }));
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveBeenCalledWith(
+      expect.objectContaining({ playerNumber: 2, choiceId: 'reward' })
+    );
+    expect(screen.queryByRole('button', { name: /Reward for seat/ })).toBeNull();
+  });
+
+  it('drops a prompt for the former viewer without blocking a resumed one', async () => {
+    const next = await switchSeats();
+    act(() => {
+      next.emit('player_choice_required', question(1));
+    });
+    expect(screen.queryByRole('button', { name: /Reward for seat/ })).toBeNull();
+    act(() => {
+      next.emit('player_choice_required', question(2));
+      next.emit('player_choice_required', question(1));
+    });
+    expect(screen.getByRole('button', { name: 'Reward for seat 2' })).toBeVisible();
+  });
+
+  it.each(['spectator', 'AI'])('ignores a retained %s seat after a roster change', async (role) => {
+    const { original } = await openRoom('/game/room');
+    const frame = snapshot(1);
+    const state = frame.data.gameState;
+    state.players[0] = { ...state.players[0], id: 'first', type: role === 'AI' ? 'ai' : 'human' };
+    if (role === 'spectator') state.spectators = ['first'];
+    act(() => {
+      original.emit('game_state', frame);
+      original.emit('player_choice_required', question(1));
+    });
+    expect(screen.queryByRole('button', { name: /Reward for seat/ })).toBeNull();
+  });
+
+  it('does not put an unseated viewer into a pending decision', async () => {
+    const { original } = await openRoom('/spectate/room');
+    act(() => {
+      original.emit('player_choice_required', question(1));
+    });
+    expect(screen.queryByRole('button', { name: /Reward for seat/ })).toBeNull();
+  });
 });

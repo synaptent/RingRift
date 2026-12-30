@@ -10,16 +10,22 @@ jest.mock('../../../src/client/services/api', () => ({
   gameApi: { getGameHistory: jest.fn() },
 }));
 
-async function history(boardType: BoardType, data: Record<string, unknown>[]) {
+async function history(
+  boardType: BoardType,
+  data: Record<string, unknown>[],
+  rowType = 'move_stack',
+  joined = false
+) {
   const roomState = createTestGameState({ boardType, board: createTestBoard(boardType) });
   jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
     gameId: roomState.id,
     totalMoves: data.length,
+    ...(joined && { rulesOptions: { swapRuleEnabled: false, boardEdges: 'joined' as const } }),
     moves: data.map((payload, i) => ({
       playerId: 'p2',
       playerName: 'Second',
       moveNumber: i + 1,
-      moveType: 'move_stack',
+      moveType: rowType,
       moveData: { player: 2, ...payload, moveNumber: i + 1 },
       timestamp: hosted.startedAt,
     })),
@@ -218,4 +224,253 @@ it('shows the recovery line independently of the path and payment in room histor
     expect(item).toHaveTextContent('Pay 1 from h1');
     expect(item).not.toHaveTextContent(/Line|segment|–/);
   }
+});
+
+it('hides conflicting payment labels without changing the original room details', async () => {
+  const to = { x: 3, y: 3, z: null };
+  const source = { position: to, capHeight: 3, totalHeight: 4 };
+  const step = { type: 'eliminate_rings_from_stack', to, eliminationFromStack: source };
+  const single = { ...step, eliminatedRings: [{ player: 2, count: 1 }] };
+  const triple = { ...step, eliminatedRings: [{ player: 2, count: 3 }] };
+  const [line, recovery, cap, legacy, ...conflicts] = await history('square8', [
+    { ...single, eliminationContext: 'line' },
+    { ...single, eliminationContext: 'recovery' },
+    { ...triple, eliminationContext: 'territory' },
+    { ...triple, eliminationContext: null, eliminationFromStack: null },
+    { ...triple, eliminationContext: 'line' },
+    { ...triple, eliminationContext: 'recovery' },
+    { ...single, eliminationContext: 'territory' },
+    {
+      ...single,
+      eliminationContext: 'line',
+      eliminationFromStack: { ...source, position: { x: 0, y: 0 } },
+    },
+    {
+      ...triple,
+      eliminationContext: 'territory',
+      eliminationFromStack: { ...source, totalHeight: 2 },
+    },
+  ]);
+  for (const row of conflicts) expect(row).toHaveAccessibleName(/Remove rings/);
+  for (const row of [line, recovery]) expect(row).toHaveAccessibleName(/Remove 1 ring\b/);
+  for (const row of [cap, legacy]) expect(row).toHaveAccessibleName(/Remove 3 rings/);
+  fireEvent.click(conflicts[0]);
+  expect(screen.getByText(/"eliminationContext"/)).toHaveTextContent('"count": 3');
+});
+
+it('recognizes matching axial and cube cells on a Hex8 cap payment', async () => {
+  const entry = {
+    type: 'eliminate_rings_from_stack',
+    to: { x: -2, y: 3, z: -1 },
+    eliminationContext: 'territory',
+    eliminatedRings: [{ player: 2, count: 2 }],
+  };
+  const [match, other] = await history(
+    'hex8',
+    [3, 2].map((y) => ({
+      ...entry,
+      eliminationFromStack: { position: { x: -2, y }, capHeight: 2, totalHeight: 3 },
+    }))
+  );
+  expect(match).toHaveAccessibleName(/Remove 2 rings at h7/);
+  expect(other).toHaveAccessibleName(/Remove rings at h7/);
+});
+
+it('shows legacy room choices inside coarse move rows without changing the stored actions', async () => {
+  const cells = [0, 1, 2, 3].map((x) => ({ x, y: 2, z: null }));
+  const line = { type: 'choose_line_reward', to: cells[0] };
+  const area = { type: 'process_territory_region', to: cells[1] };
+  const region = { spaces: cells.slice(1), controllingPlayer: 1, isDisconnected: true };
+  const [scored, claimed, missing, conflict] = await history('square8', [
+    { ...line, collapsedMarkers: cells },
+    { ...area, disconnectedRegions: [region] },
+    line,
+    { ...area, disconnectedRegions: [{ ...region, spaces: [cells[0]] }] },
+  ]);
+  expect(scored).toHaveAccessibleName(/Line a6–d6 \(legacy\)/);
+  expect(claimed).toHaveAccessibleName(/Territory · b6 \(3 spaces\) \(legacy\)/);
+  expect(missing).toHaveAccessibleName(/Line Reward \(legacy\)/);
+  expect(conflict).toHaveAccessibleName(/Claim Territory \(legacy\)/);
+  for (const row of [missing, conflict]) expect(row).not.toHaveTextContent(/a6|b6|\bto\b/);
+  fireEvent.click(claimed);
+  expect(screen.getByText(/"process_territory_region"/)).not.toHaveTextContent(
+    'choose_territory_option'
+  );
+});
+
+it('does not present anchors as destinations for legacy room choices from the row type', async () => {
+  const to = { x: -2, y: 3, z: -1 };
+  const region = { spaces: [to], controllingPlayer: 2, isDisconnected: true };
+  const [recorded, incomplete, invalid] = await history(
+    'hex8',
+    [
+      { to, disconnectedRegions: [region] },
+      { to },
+      { type: null, to, disconnectedRegions: [region] },
+    ],
+    'process_territory_region'
+  );
+  expect(recorded).toHaveAccessibleName(/Territory · h7 \(1 space\) \(legacy\)/);
+  for (const row of [incomplete, invalid]) {
+    expect(row).toHaveAccessibleName(/Claim Territory \(legacy\)/);
+    expect(row).not.toHaveTextContent(/h7|\bto\b|space/);
+  }
+});
+
+it('names a recorded marker run without needing a full line, never stray markers', async () => {
+  const positions = [0, 1, 2, 3, 4].map((x) => ({ x, y: 2, z: null }));
+  const step = { type: 'choose_line_reward', to: positions[0] };
+  const [valid, ...partial] = await history('square8', [
+    { ...step, collapsedMarkers: positions.slice(1).reverse() },
+    { ...step, collapsedMarkers: positions.slice(0, 1) },
+    { ...step, collapsedMarkers: positions.slice(1, 3) },
+    { ...step, collapsedMarkers: positions.filter(({ x }) => x !== 2) },
+    {
+      ...step,
+      collapsedMarkers: positions.slice(0, 4),
+      formedLines: [
+        {
+          player: 2,
+          length: 5,
+          direction: { x: 1, y: 0 },
+          positions: [...positions.slice(0, 4), { x: 6, y: 2, z: null }],
+        },
+      ],
+    },
+  ]);
+  expect(valid).toHaveAccessibleName(/Line b6–e6 \(legacy\)/);
+  for (const row of partial) {
+    expect(row).toHaveAccessibleName(/Line Reward \(legacy\)/);
+    expect(row).not.toHaveTextContent(/\b[a-e]6\b/);
+  }
+});
+
+it('keeps price and route when the recorded recovery geometry is incomplete', async () => {
+  const slide = {
+    type: 'recovery_slide',
+    from: { x: 2, y: 2, z: null },
+    to: { x: 3, y: 3, z: null },
+    recoveryMode: 'line',
+    recoveryOption: 1,
+    extractionStacks: ['7,7'],
+  };
+  const column = [1, 2, 3, 4, 5].map((y) => ({ x: 3, y, z: null }));
+  const free = { ...slide, recoveryOption: 2, extractionStacks: [] };
+  const [paid, gap, long, valid] = await history('square8', [
+    { ...slide, collapsePositions: column },
+    { ...slide, collapsePositions: column.filter(({ y }) => y !== 2) },
+    { ...free, collapsePositions: column },
+    { ...free, collapsePositions: column.slice(1).reverse() },
+  ]);
+  expect(paid).toHaveAccessibleName(/Line d7–d3.*Pay 1 from h1/);
+  expect(gap).toHaveAccessibleName(/c6→d5.*Pay 1 from h1/);
+  expect(gap).not.toHaveTextContent(/Line|d7|d4|d3/);
+  expect(long).toHaveAccessibleName(/c6→d5.*Free segment/);
+  expect(long).not.toHaveTextContent(/d7|d3|Pay/);
+  expect(valid).toHaveAccessibleName(/Free segment d6–d3/);
+});
+
+it('keeps both ends in the room row when a jump endpoint was recorded as the target', async () => {
+  const from = { x: 0, y: 1 };
+  const to = { x: 0, y: 6, z: null };
+  const jump = { type: 'overtaking_capture', from, to };
+  const chain = { type: 'continue_capture_segment', from: to, to: from };
+  const [badStart, badEnd, first, second] = await history('square8', [
+    { ...jump, captureTarget: { ...from, z: null } },
+    { ...chain, captureTarget: { ...from } },
+    { ...jump, captureTarget: { x: 0, y: 3 } },
+    { ...chain, captureTarget: { x: 0, y: 3 } },
+  ]);
+  expect(first).toHaveTextContent('from a7 over a5 to a2');
+  expect(second).toHaveTextContent('from a2 over a5 to a7');
+  expect(badStart).toHaveTextContent('from a7 to a2');
+  expect(badEnd).toHaveTextContent('from a2 to a7');
+  fireEvent.click(badStart);
+  expect(screen.getByText(/"captureTarget"/)).toBeInTheDocument();
+});
+
+it.each([
+  ['square8', 'move_stack', 'from f5 to c5'],
+  ['square8', 'overtaking_capture', 'from f5 over d5 to c5'],
+  ['hex8', 'continue_capture_segment', 'from e3 over e5 to e6'],
+] as const)('names which ring stayed on the same %s %s path', async (board, type, path) => {
+  const at = (x: number) => (board === 'hex8' ? { x, y: 0, z: -x } : { x: x + 3, y: 3, z: null });
+  const step = {
+    type,
+    from: at(2),
+    to: at(-1),
+    ...(type !== 'move_stack' && { captureTarget: at(0) }),
+  };
+  const [top, bottom, ordinary] = await history(board, [
+    { ...step, leaves: 'top' },
+    { ...step, leaves: 'bottom' },
+    step,
+  ]);
+  expect(top).toHaveAccessibleName(new RegExp(path + '.*Left the top ring behind'));
+  expect(bottom).toHaveAccessibleName(new RegExp(path + '.*Left the bottom ring behind'));
+  expect(ordinary).not.toHaveTextContent(/ring behind/);
+  fireEvent.click(bottom);
+  expect(screen.getByText(/"leaves"/)).toHaveTextContent('"leaves": "bottom"');
+});
+
+it('omits the recorded ring choice on partial routes, unrelated rows and unknown values', async () => {
+  const step = { type: 'move_stack', from: { x: 2, y: 3 }, to: { x: 6, y: 3 }, leaves: 'top' };
+  const rows = await history('square8', [
+    { ...step, type: 'place_ring' },
+    { ...step, type: 'no_line_action' },
+    { ...step, leaves: 'all' },
+    { ...step, leaves: null },
+    { ...step, from: null },
+    { ...step, type: 'overtaking_capture', to: { x: 9, y: 3 } },
+    { ...step, type: 'continue_capture_segment', to: step.from },
+  ]);
+  expect(rows).toHaveLength(7);
+  for (const row of rows) expect(row).not.toHaveTextContent(/ring behind/);
+});
+
+it('shows the recorded joined route in room history without inferring intermediate cells', async () => {
+  const step = { type: 'move_stack', from: { x: 0, y: 0 }, to: { x: 4, y: 0 } };
+  const west = { x: -1, y: 0, z: null };
+  const [left, right, ...other] = await history(
+    'square8',
+    [
+      { ...step, direction: west },
+      { ...step, direction: { x: 1, y: 0 } },
+      step,
+      { ...step, direction: { x: 0, y: 1 } },
+      { ...step, direction: { x: '1', y: 0 } },
+      { ...step, direction: west, to: { x: 7, y: 0 } },
+      { ...step, direction: west, type: 'overtaking_capture', captureTarget: { x: 6, y: 0 } },
+    ],
+    'move_stack',
+    true
+  );
+  expect(left).toHaveAccessibleName(/from a8 via h8 to e8/);
+  expect(right).toHaveAccessibleName(/from a8 via b8 to e8/);
+  expect(other).toHaveLength(5);
+  for (const row of other) expect(row).not.toHaveTextContent(/via/);
+  expect(other[4]).toHaveTextContent('from a8 over g8 to e8');
+});
+
+it('does not treat an ordinary move as a recorded joined route', async () => {
+  const [row] = await history('square8', [
+    { type: 'move_stack', from: { x: 0, y: 0 }, to: { x: 4, y: 0 }, direction: { x: -1, y: 0 } },
+  ]);
+  expect(row).toHaveTextContent('from a8 to e8');
+  expect(row).not.toHaveTextContent('via');
+});
+
+it('keeps an axial recorded cell in the room history but rejects a contradictory third coordinate', async () => {
+  const from = { x: 0, y: 0 };
+  const to = { x: 0, y: 2, z: null };
+  const jump = { type: 'overtaking_capture', from, to };
+  const [placed, jumped, invalid] = await history('hex8', [
+    { type: 'place_ring', to: from },
+    { ...jump, captureTarget: { x: 0, y: 1 } },
+    { ...jump, captureTarget: { x: 0, y: 1, z: 1 } },
+  ]);
+  expect(placed).toHaveTextContent('to e5');
+  expect(jumped).toHaveAccessibleName(/from e5 over f5 to g5/);
+  expect(invalid).toHaveTextContent('from e5 to g5');
+  expect(invalid).not.toHaveTextContent('over');
 });

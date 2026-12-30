@@ -1,5 +1,9 @@
+import { getLineDirections } from '../../shared/engine/aggregates/LineAggregate';
+import { getEffectiveLineLengthThreshold } from '../../shared/engine/rulesConfig';
+import { coordinateOn } from '../../shared/engine/joinedEdges';
 import type { BoardDecisionHighlightsViewModel } from './gameViewModels';
 import { positionlessMoveLabel } from '../utils/moveTypeLabels';
+import { positionKeys } from '../../shared/engine/positionKeys';
 import { getPathOnBoard } from '../../shared/engine/core';
 import { formatPosition, type MoveNotationOptions } from '../../shared/engine/notation';
 import { hasBoardCoordinates, isValidPosition } from '../../shared/engine/validators/utils';
@@ -30,7 +34,12 @@ export type PaymentMove = Pick<
 
 // Only a full-cap payment can use the old cap height when a history
 // omits the cost. A line or recovery can cost one ring from a taller stack.
-function ringCost(move: PaymentMove, fullCap: boolean): number | undefined {
+export function recordedRingCost(
+  move: PaymentMove,
+  options?: MoveNotationOptions
+): number | undefined {
+  const context = move.type === 'forced_elimination' ? 'forced' : move.eliminationContext;
+  const fullCap = context === 'forced' || context === 'territory';
   const cost = move.eliminatedRings;
   const source = move.eliminationFromStack;
   if (
@@ -39,15 +48,20 @@ function ringCost(move: PaymentMove, fullCap: boolean): number | undefined {
   ) {
     return undefined;
   }
+  if ((context === 'line' || context === 'recovery') && cost && cost[0].count !== 1)
+    return undefined;
   if (
-    fullCap &&
-    source &&
+    source != null &&
     (!move.to ||
       !source.position ||
-      positionToString(source.position) !== positionToString(move.to) ||
+      !positionKeys(move.to, options?.boardType ?? 'square8').includes(
+        positionToString(source.position)
+      ) ||
+      !Number.isSafeInteger(source.capHeight) ||
+      source.capHeight < 1 ||
       !Number.isSafeInteger(source.totalHeight) ||
       source.totalHeight < source.capHeight ||
-      (cost && cost[0].count !== source.capHeight))
+      (fullCap && cost && cost[0].count !== source.capHeight))
   ) {
     return undefined;
   }
@@ -55,21 +69,63 @@ function ringCost(move: PaymentMove, fullCap: boolean): number | undefined {
   return count !== undefined && Number.isSafeInteger(count) && count > 0 ? count : undefined;
 }
 
-function historyCell(pos: Position | undefined, options?: MoveNotationOptions): string {
+// The rendered hex grid uses cube keys. Travel can be recorded as an
+// axial pair, but an explicit third coordinate must agree with the pair.
+function historyPosition(
+  pos: Position | undefined,
+  options?: MoveNotationOptions,
+  allowAxial = false
+): Position | undefined {
   const board = options?.boardType ?? 'square8';
   const size = options?.boardSizeOverride ?? BOARD_CONFIGS[board]?.size;
+  if (
+    allowAxial &&
+    (board === 'hex8' || board === 'hexagonal') &&
+    pos &&
+    pos.z == null &&
+    Number.isInteger(pos.x) &&
+    Number.isInteger(pos.y)
+  ) {
+    pos = { ...pos, z: -pos.x - pos.y };
+  }
   return size && hasBoardCoordinates(pos, board) && isValidPosition(pos, board, size)
-    ? formatPosition(pos, options)
-    : '';
+    ? pos
+    : undefined;
 }
 
-// On a joined board the same endpoints can flip different markers.
-// Name the first intermediate cell, following the player's recorded ray.
-export function viaCell(move: Move, joined: boolean): Position | undefined {
-  if (move.type !== 'move_stack' || !joined || !move.from || !move.to || !move.direction)
+function historyCell(pos: Position | undefined, options?: MoveNotationOptions): string {
+  const cell = historyPosition(pos, options);
+  return cell ? formatPosition(cell, options) : '';
+}
+
+export function recordedMoveCell(pos: Position | undefined, options?: MoveNotationOptions): string {
+  const cell = historyPosition(pos, options, true);
+  return cell ? formatPosition(cell, options) : '';
+}
+
+// The room list can carry unparsed positions, including z: null.
+// A valid direction is still insufficient unless its ray reaches the landing.
+function squareVector(value: unknown): value is Position {
+  return hasBoardCoordinates(value as Position | undefined, 'square8');
+}
+
+export function viaCell(
+  move: { type: string; from?: unknown; to?: unknown; direction?: unknown },
+  joined: boolean
+): Position | undefined {
+  if (!joined || move.type !== 'move_stack') return undefined;
+  const { from, to, direction } = move;
+  const size = BOARD_CONFIGS.square8.size;
+  if (
+    !squareVector(from) ||
+    !squareVector(to) ||
+    !squareVector(direction) ||
+    !isValidPosition(from, 'square8', size) ||
+    !isValidPosition(to, 'square8', size)
+  )
     return undefined;
   try {
-    const route = getPathOnBoard({ edges: 'joined' }, move.from, move.to, move.direction);
+    const route = getPathOnBoard({ edges: 'joined' }, from, to, direction);
     return route.length > 2 ? route[1] : undefined;
   } catch {
     // An incomplete recording cannot establish which path was taken.
@@ -82,14 +138,7 @@ export function viaCell(move: Move, joined: boolean): Position | undefined {
 export function describeRecordedTravel(move: Move, options?: MoveNotationOptions, joined = false) {
   const chain = move.type === 'continue_capture_segment';
   const capture = chain || move.type === 'overtaking_capture';
-  // A log can carry the two axial coordinates of a hex cell. The third
-  // is fixed by the first two, unlike a missing jumped cell.
-  const hex = options?.boardType === 'hex8' || options?.boardType === 'hexagonal';
-  const cell = (pos?: Position) =>
-    historyCell(
-      hex && pos && pos.z == null ? { x: pos.x, y: pos.y, z: -pos.x - pos.y } : pos,
-      options
-    );
+  const cell = (pos?: Position) => recordedMoveCell(pos, options);
   const from = cell(move.from);
   const to = cell(move.to);
   const over = capture && cell(move.captureTarget);
@@ -140,7 +189,19 @@ function recoveryLine(
   )
     return null;
   const names = Array.from(cells, (cell) => historyCell(cell, options));
-  if (!names.includes(to) || names.includes('') || new Set(names).size !== cells.length)
+  if (
+    !names.includes(to) ||
+    names.includes('') ||
+    new Set(names).size !== cells.length ||
+    !isMarkerRun(cells, options)
+  )
+    return null;
+  // R112 allows a longer paid line. A free segment can never exceed the
+  // two-player threshold, even when the recording omits the seat count.
+  if (
+    move.recoveryOption === 2 &&
+    cells.length > getEffectiveLineLengthThreshold(options?.boardType ?? 'square8', 2)
+  )
     return null;
   return { cells, names };
 }
@@ -158,7 +219,7 @@ export function describeRecordedPayment(
     case 'eliminate_rings_from_stack':
     case 'forced_elimination': {
       const context = move.type === 'forced_elimination' ? 'forced' : move.eliminationContext;
-      const count = ringCost(move, context === 'forced' || context === 'territory');
+      const count = recordedRingCost(move, notationOptions);
       const target = historyCell(move.to, notationOptions);
       const where = target ? ` from ${target}` : '';
       const rings = count ? `${count} ring${count === 1 ? '' : 's'}` : '';
@@ -210,6 +271,26 @@ export function describeRecordedPayment(
   }
 }
 
+// The log can lack the player count and edge setting. Accept the shortest
+// multiplayer line and possible joined edges, but never label a gap or bend.
+// Like replay, use the set of cells, regardless of the order they arrived in.
+function isMarkerRun(cells: Position[], options?: MoveNotationOptions): boolean {
+  const board = options?.boardType ?? 'square8';
+  const size = options?.boardSizeOverride ?? BOARD_CONFIGS[board]?.size;
+  if (!size || cells.length > size || cells.length < getEffectiveLineLengthThreshold(board, 3))
+    return false;
+  const coord = coordinateOn(
+    board === 'square8' && size === BOARD_CONFIGS.square8.size ? { edges: 'joined' } : {}
+  );
+  const key = (x: number, y: number) => x + ',' + y;
+  const members = new Set(cells.map(({ x, y }) => key(x, y)));
+  return getLineDirections(board).some(({ x: dx, y: dy }) =>
+    cells.some(({ x, y }) =>
+      cells.every((_, i) => members.has(key(coord(x + i * dx), coord(y + i * dy))))
+    )
+  );
+}
+
 // Two intersecting lines can share move.to. An exact line records its
 // geometry in formedLines. An overlength choice needs the actual collapse.
 type LineMove = Pick<Move, 'type' | 'player' | 'formedLines' | 'collapsedMarkers'>;
@@ -220,7 +301,8 @@ function lineSelection(move: LineMove, options?: MoveNotationOptions): LineSelec
   if (!Array.isArray(cells) || !cells.length) return null;
   if (whole && (!lines || cells.length !== lines[0]?.length)) return null;
   const names = Array.from(cells, (cell) => historyCell(cell, options));
-  if (names.includes('') || new Set(names).size !== names.length) return null;
+  if (names.includes('') || new Set(names).size !== names.length || !isMarkerRun(cells, options))
+    return null;
 
   if (lines != null) {
     const line = lines[0];
@@ -232,8 +314,13 @@ function lineSelection(move: LineMove, options?: MoveNotationOptions): LineSelec
       line.length !== line.positions.length
     )
       return null;
-    const members = new Set(line.positions.map((cell) => historyCell(cell, options)));
-    if (members.has('') || members.size !== line.length || names.some((name) => !members.has(name)))
+    const members = new Set(Array.from(line.positions, (cell) => historyCell(cell, options)));
+    if (
+      members.has('') ||
+      members.size !== line.length ||
+      names.some((name) => !members.has(name)) ||
+      !isMarkerRun(line.positions, options)
+    )
       return null;
   }
 
@@ -252,7 +339,6 @@ function formatCellRun(
   const { cells, names } = selection;
   // Replay compares sets of cells. Compress only consecutive cells on a
   // straight line. For example, g6, h6, a6, b6 crosses a joined edge.
-  if (cells.length === 1) return names[0];
   const ordered = [...cells].sort((a, b) => a.x - b.x || a.y - b.y);
   const [start, next] = ordered;
   const dx = next.x - start.x;
@@ -265,6 +351,40 @@ function formatCellRun(
     return historyCell(start, options) + '–' + historyCell(ordered[ordered.length - 1], options);
   }
   return names.join(', ');
+}
+
+// Legacy territory actions can list losses from several seats. One bad
+// entry makes the total unknown, even if the other entries are usable.
+function territoryLosses(entries: Move['eliminatedRings']): number | undefined {
+  if (!Array.isArray(entries)) return undefined;
+  let total = 0;
+  for (const entry of entries) {
+    if (
+      !Number.isInteger(entry?.player) ||
+      entry.player < 1 ||
+      entry.player > 4 ||
+      !Number.isSafeInteger(entry.count) ||
+      entry.count < 0
+    )
+      return undefined;
+    total += entry.count;
+  }
+  return Number.isSafeInteger(total) ? total : undefined;
+}
+
+export function legacyTerritoryDetails(move: Move): string {
+  const regions = move.claimedTerritory ?? move.disconnectedRegions;
+  const total = territoryLosses(move.eliminatedRings);
+  const parts: string[] = [];
+  if (
+    Array.isArray(regions) &&
+    regions.length &&
+    regions.every((region) => Array.isArray(region?.spaces))
+  ) {
+    parts.push(`${regions.length} region${regions.length === 1 ? '' : 's'}`);
+  }
+  if (total) parts.push(`${total} ring${total === 1 ? '' : 's'} eliminated`);
+  return parts.length ? ` (${parts.join(', ')})` : '';
 }
 
 // The player choosing a region need not own its boundary. Report only
@@ -307,14 +427,19 @@ export function recordedArea(
     : 'chose the ' + size + '-space area containing ' + anchor;
 }
 
-// The last ring may have been taken. Use the recorded target even if
-// its stack is no longer on the board.
-function jumpedCell(move: Move, options: MoveNotationOptions, from: string, to: string) {
-  if (move.type !== 'overtaking_capture' && move.type !== 'continue_capture_segment') return;
-  const target = historyCell(move.captureTarget, options);
-  return move.captureTarget && from && to && target && target !== from && target !== to
-    ? positionToString(move.captureTarget)
-    : undefined;
+// Read the jump from the recording even if it took the last ring.
+// Use the same cells for the sentence, the board and a subsequent pass.
+export function reviewPath(move: Move, options: MoveNotationOptions) {
+  const jump = move.type === 'overtaking_capture' || move.type === 'continue_capture_segment';
+  const travel = jump || move.type === 'move_stack' || move.type === 'place_ring';
+  const start = historyPosition(move.from, options, travel);
+  const end = historyPosition(move.to, options, travel);
+  const target = jump ? historyPosition(move.captureTarget, options, true) : undefined;
+  const crossed =
+    start && end && target && ![start, end].some((p) => p.x === target.x && p.y === target.y)
+      ? target
+      : undefined;
+  return { start, end, crossed };
 }
 
 // On a pass the settled arrow still shows a stack's path, but not the
@@ -328,17 +453,14 @@ export function replayPassHighlights(
   while (i >= 0 && positionlessMoveLabel(moves[i].type) && moves[i].type !== 'swap_sides') i--;
   const last = moves[i];
   if (i === moves.length - 1 || !last?.from) return undefined;
-  const options = { boardType: board.type };
-  const start = historyCell(last.from, options);
-  const end = historyCell(last.to, options);
+  const { start, end, crossed } = reviewPath(last, { boardType: board.type });
   if (!start || !end) return undefined;
-  const crossed = jumpedCell(last, options, start, end);
   if (crossed)
     return {
       choiceKind: 'other',
       highlights: [
         {
-          positionKey: crossed,
+          positionKey: positionToString(crossed),
           intensity: 'secondary',
           reviewLabel: 'Last jump crossed this cell',
         },
@@ -346,8 +468,8 @@ export function replayPassHighlights(
     };
 
   if (last.type !== 'recovery_slide' || last.recoveryMode !== 'fallback') return undefined;
-  const from = positionToString(last.from);
-  const to = positionToString(last.to);
+  const from = positionToString(start);
+  const to = positionToString(end);
   const marker = board.markers.get(to);
   if (from === to || marker?.type !== 'regular' || marker.player !== last.player) return undefined;
   return {
@@ -382,16 +504,15 @@ export function reviewStepHighlights(
       selectedLabel = 'Selected area';
       break;
     default: {
-      const from = historyCell(move.from, options);
-      const to = historyCell(move.to, options);
-      if (move.from && from)
+      const { start, end, crossed } = reviewPath(move, options);
+      if (start)
         highlights.push({
-          positionKey: positionToString(move.from),
+          positionKey: positionToString(start),
           intensity: 'secondary',
           reviewLabel: move.type === 'recovery_slide' ? 'Marker started here' : 'Move started here',
         });
       const via = viaCell(move, joined && boardType === 'square8');
-      if (via && from && to)
+      if (via && start && end)
         highlights.push({
           positionKey: positionToString(via),
           intensity: 'secondary',
@@ -406,14 +527,15 @@ export function reviewStepHighlights(
       }
       if (move.type === 'forced_elimination') selectedLabel = 'Forced ring removal';
       if (move.type === 'eliminate_rings_from_stack') selectedLabel = 'Ring payment';
-      const crossed = jumpedCell(move, options, from, to);
       if (crossed)
         highlights.push({
-          positionKey: crossed,
+          positionKey: positionToString(crossed),
           intensity: 'secondary',
           reviewLabel: 'Jumped over this cell',
         });
       if (move.type === 'recovery_slide') {
+        const from = historyCell(start, options);
+        const to = historyCell(end, options);
         const line = recoveryLine(move, to, options);
         selected = line?.cells;
         selectedLabel = line
@@ -437,7 +559,7 @@ export function reviewStepHighlights(
           }
         }
       }
-      if (!selected && to) selected = [move.to];
+      if (!selected && end) selected = [end];
     }
   }
   for (const cell of selected ?? [])

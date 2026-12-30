@@ -59,8 +59,8 @@ import {
   type OptionalStep,
   LAST_MOVE_GUIDE,
 } from '../components/game/turnGuide';
-import { StatusBanner } from '../components/ui/StatusBanner';
 import { Button } from '../components/ui/Button';
+import { SandboxWarnings } from '../components/sandbox/SandboxWarnings';
 import { PracticeNotes } from '../components/sandbox/PracticeNotes';
 import { SandboxResultGuide } from '../components/sandbox/SandboxResultGuide';
 import { OnboardingModal } from '../components/OnboardingModal';
@@ -136,7 +136,7 @@ import { continueClock, useSandboxClock } from '../hooks/useSandboxClock';
 import { useSandboxAITracking } from '../hooks/useSandboxAITracking';
 import { useSandboxAIServiceStatus } from '../hooks/useSandboxAIServiceStatus';
 import { useSandboxBoardSelection } from '../hooks/useSandboxBoardSelection';
-import { useSandboxGameLifecycle } from '../hooks/useSandboxGameLifecycle';
+import { launchNotices, useSandboxGameLifecycle } from '../hooks/useSandboxGameLifecycle';
 import { useGlobalGameShortcuts } from '../hooks/useKeyboardNavigation';
 import { useSoundOptional } from '../contexts/SoundContext';
 import { AIServiceStatusBanner } from '../components/AIServiceStatusBanner';
@@ -289,7 +289,7 @@ export const SandboxGameHost: React.FC = () => {
     config,
     setConfig,
     isConfigured,
-    backendSandboxError,
+    backendSandboxError: launchIssue,
     setBackendSandboxError,
     sandboxEngine,
     sandboxPendingChoice,
@@ -313,6 +313,7 @@ export const SandboxGameHost: React.FC = () => {
     initLocalSandboxEngine,
     resetSandboxEngine,
   } = useSandbox();
+  const { backendSandboxError, onlineWarning } = launchNotices(launchIssue, user?.id);
 
   // Local-only diagnostics / UX state
   const [isSandboxVictoryModalDismissed, setIsSandboxVictoryModalDismissed] = useState(false);
@@ -2703,35 +2704,13 @@ export const SandboxGameHost: React.FC = () => {
           onAnnouncementSpoken={removeAnnouncement}
         />
 
-        {sandboxStallWarning && (
-          <StatusBanner
-            variant="warning"
-            actions={
-              <>
-                {developerToolsEnabled && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={diagnosticsActions.copyAiTrace}
-                  >
-                    Copy AI trace
-                  </Button>
-                )}
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setSandboxStallWarning(null)}
-                >
-                  Dismiss
-                </Button>
-              </>
-            }
-          >
-            {sandboxStallWarning}
-          </StatusBanner>
-        )}
+        <SandboxWarnings
+          onlineWarning={onlineWarning}
+          onDismissOnline={() => setBackendSandboxError(null)}
+          stallWarning={sandboxStallWarning}
+          onDismissStall={() => setSandboxStallWarning(null)}
+          onCopyTrace={developerToolsEnabled ? diagnosticsActions.copyAiTrace : undefined}
+        />
 
         {/* AI service fallback warning - shown when using local heuristics instead of service */}
         <AIServiceStatusBanner

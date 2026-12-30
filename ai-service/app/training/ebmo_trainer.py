@@ -45,6 +45,7 @@ import torch
 import torch.optim as optim
 from torch.utils.data import DataLoader
 
+from app.ai.feature_versions import refuse_if_version_gets_lost
 from app.utils.torch_utils import get_device, safe_load_checkpoint
 
 from ..ai.ebmo_network import (
@@ -456,17 +457,19 @@ class EBMOTrainer:
         shuffle: bool = True,
     ) -> DataLoader:
         """Create data loader."""
-        paths = data_paths
-        if paths is None and data_dir:
-            paths = [f"{data_dir}/*.npz"]
+        if data_paths is None and data_dir:
+            paths = [f"{glob.escape(str(data_dir))}/*.npz"]
+            location_exists = Path(data_dir).exists()
+        else:
+            paths = data_paths or []
+            location_exists = any(Path(p.replace("*", "")).parent.exists() for p in paths)
 
         # An existing but empty training directory is an error, never a reason to train on
         # synthetic data. Synthetic data is only used when no data location exists at all.
-        has_matching_files = bool(paths and any(glob.glob(p) for p in paths))
-        location_exists = any(Path(p.replace("*", "")).parent.exists() for p in (paths or []))
-        if not has_matching_files and location_exists and shuffle:
+        files = sorted({path for pattern in paths for path in glob.glob(pattern)})
+        if not files and location_exists and shuffle:
             raise FileNotFoundError(f"No EBMO training files match {paths}")
-        if not has_matching_files and not location_exists:
+        if not files and not location_exists:
             logger.warning("[EBMOTrainer] No data found, using synthetic data")
             samples = generate_synthetic_ebmo_data(
                 num_samples=1000,
@@ -498,8 +501,14 @@ class EBMOTrainer:
                 num_workers=0,
             )
 
+        # EBMO checkpoints have no input version. Even a single v4 shard
+        # would train or score the model against a different opponent.
+        for path in files:
+            refuse_if_version_gets_lost(path)
+
         return create_ebmo_dataloader(
-            data_paths=paths,
+            # The loader accepts patterns. Give it just the checked filenames.
+            data_paths=[glob.escape(path) for path in files],
             batch_size=self.config.batch_size,
             num_workers=self.config.num_workers,
             shuffle=shuffle,

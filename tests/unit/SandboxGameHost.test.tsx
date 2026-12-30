@@ -19,12 +19,13 @@ import { recordSandboxAiDiagnostics } from '../../src/client/sandbox/sandboxAiDi
 import type { StoreGameResponse } from '../../src/client/types/replay';
 import { createTestGameState, createTestMove, createTestPlayer } from '../utils/fixtures';
 import { SandboxGameHost } from '../../src/client/pages/SandboxGameHost';
+import { UNCONFIRMED_ONLINE_GAME } from '../../src/client/hooks/useSandboxGameLifecycle';
 import { ClientSandboxEngine } from '../../src/client/sandbox/ClientSandboxEngine';
 import { useSandbox } from '../../src/client/contexts/SandboxContext';
 import { useAuth } from '../../src/client/contexts/AuthContext';
 import { useSandboxInteractions } from '../../src/client/hooks/useSandboxInteractions';
 import { checkOpponents } from '../../src/client/utils/aiOpponent';
-import { gameApi } from '../../src/client/services/api';
+import { gameApi, UnconfirmedGameCreation } from '../../src/client/services/api';
 import { useFirstTimePlayer } from '../../src/client/hooks/useFirstTimePlayer';
 
 jest.mock('../../src/client/utils/aiOpponent', () => ({
@@ -47,6 +48,8 @@ jest.mock('../../src/client/hooks/useSandboxInteractions', () => ({
 jest.mock('../../src/client/services/api', () => ({
   GameAccountChangedError: jest.requireActual('../../src/client/services/api')
     .GameAccountChangedError,
+  UnconfirmedGameCreation: jest.requireActual('../../src/client/services/api')
+    .UnconfirmedGameCreation,
   gameApi: {
     createGame: jest.fn(),
   },
@@ -1061,6 +1064,7 @@ describe('SandboxGameHost', () => {
           view.rerender(host());
         };
         return {
+          refresh,
           reply(ms: number, timestamp: number, gameId = state.id) {
             recordSandboxAiDiagnostics({
               gameId,
@@ -1113,6 +1117,80 @@ describe('SandboxGameHost', () => {
           },
         };
       }
+
+      it.each(['switch', 'sign out and switch', 'return to board', 'setup', 'same account'])(
+        'limits an unconfirmed game to its creator after %s',
+        async (change) => {
+          // Use the real launch handler. The sandbox provider outlives this page.
+          sandboxValue.setBackendSandboxError.mockImplementation((issue: unknown) => {
+            sandboxValue.backendSandboxError = issue;
+          });
+          jest.mocked(gameApi.createGame).mockRejectedValueOnce(new UnconfirmedGameCreation());
+          const setup = () => (
+            <MemoryRouter initialEntries={['/sandbox']}>
+              <SandboxGameHost />
+            </MemoryRouter>
+          );
+          const page = render(setup());
+          await act(async () => {
+            fireEvent.click(screen.getByRole('button', { name: /^(Start game|Launch game)$/i }));
+          });
+          expect(sandboxValue.initLocalSandboxEngine).toHaveBeenCalledTimes(1);
+          const auth = mockedUseAuth();
+          if (!auth.user) throw new Error('Missing test viewer');
+          const other = { ...auth, user: { ...auth.user, id: 'user-2' } };
+          if (change === 'setup') {
+            mockedUseAuth.mockReturnValue(other);
+            page.rerender(setup());
+            expect(screen.queryByText(UNCONFIRMED_ONLINE_GAME)).toBeNull();
+          } else {
+            page.unmount();
+            const board = timedBoard();
+            const engine = sandboxValue.sandboxEngine;
+            const check = () => screen.queryByRole('link', { name: 'Check games in a new tab' });
+            expect(check()).toBeVisible();
+            if (change === 'sign out and switch') {
+              mockedUseAuth.mockReturnValue({ ...auth, user: null });
+              board.refresh();
+              expect(check()).toBeNull();
+            }
+            const renew = change === 'same account';
+            mockedUseAuth.mockReturnValue(renew ? { ...auth, user: { ...auth.user } } : other);
+            if (change === 'return to board') board.returnToBoard();
+            else board.refresh();
+            if (renew) expect(check()).toBeVisible();
+            else {
+              expect(check()).toBeNull();
+              expect(screen.queryByText(UNCONFIRMED_ONLINE_GAME)).toBeNull();
+            }
+            expect(sandboxValue.sandboxEngine).toBe(engine);
+          }
+          expect(gameApi.createGame).toHaveBeenCalledTimes(1);
+          expect(sandboxValue.initLocalSandboxEngine).toHaveBeenCalledTimes(1);
+        }
+      );
+
+      it('hides the online clock link on sign-out', () => {
+        sandboxValue.backendSandboxError = { unconfirmedFor: 'user-1' };
+        mockedUseAuth.mockReturnValue({ ...mockedUseAuth(), user: null });
+        timedBoard();
+        expect(screen.queryByRole('link', { name: 'Check games in a new tab' })).toBeNull();
+      });
+
+      it('keeps a way to check the online clock from local practice', () => {
+        sandboxValue.sandboxStallWarning = 'Still waiting for the local opponent';
+        sandboxValue.backendSandboxError = { unconfirmedFor: 'user-1' };
+        timedBoard();
+        const link = screen.getByRole('link', { name: 'Check games in a new tab' });
+        expect(link).toHaveAttribute('href', '/lobby');
+        expect(link).toHaveAttribute('target', '_blank');
+        expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+        fireEvent.click(screen.getByRole('button', { name: 'Dismiss online game notice' }));
+        expect(sandboxValue.setBackendSandboxError).toHaveBeenCalledWith(null);
+        expect(screen.getByText('Still waiting for the local opponent')).toBeVisible();
+        expect(sandboxValue.setSandboxStallWarning).not.toHaveBeenCalled();
+        expect(gameApi.createGame).not.toHaveBeenCalled();
+      });
 
       describe('wall-clock duration', () => {
         beforeEach(() => {

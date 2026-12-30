@@ -5,7 +5,7 @@ import { toast } from 'react-hot-toast';
 import { SandboxProvider } from '../../../src/client/contexts/SandboxContext';
 import { SandboxGameHost } from '../../../src/client/pages/SandboxGameHost';
 import { checkOpponents } from '../../../src/client/utils/aiOpponent';
-import { gameApi } from '../../../src/client/services/api';
+import { gameApi, UnconfirmedGameCreation } from '../../../src/client/services/api';
 import * as local from '../../../src/client/services/LocalGameStorage';
 
 let mockLoading = false;
@@ -166,5 +166,34 @@ it.each([true, false])(
     expect(await screen.findByTestId('board-view')).toBeVisible();
     expect(ready).toHaveBeenCalledTimes(1);
     expect(gameApi.createGame).not.toHaveBeenCalled();
+  }
+);
+
+it.each(['dismiss', 'reset'])(
+  'keeps the local board but limits online recovery to its creator until %s',
+  async (action) => {
+    jest.mocked(gameApi.createGame).mockRejectedValueOnce(new UnconfirmedGameCreation());
+    const page = render(host());
+    fireEvent.click(start());
+    const board = await screen.findByTestId('board-view');
+    const check = () => screen.queryByRole('link', { name: 'Check games in a new tab' });
+    expect(check()).toBeVisible();
+    mockAccount = 'second';
+    page.rerender(host());
+    expect(check()).toBeNull();
+    expect(screen.getByTestId('board-view')).toBe(board);
+    mockAccount = 'first';
+    page.rerender(host());
+    expect(check()).toBeVisible();
+    if (action === 'reset') {
+      fireEvent.click(screen.getByRole('button', { name: 'Change setup' }));
+      expect(start()).toBeEnabled();
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss online game notice' }));
+      expect(screen.getByTestId('board-view')).toBe(board);
+    }
+    expect(check()).toBeNull();
+    expect(screen.queryByText(/its clock running/i)).toBeNull();
+    expect(gameApi.createGame).toHaveBeenCalledTimes(1);
   }
 );

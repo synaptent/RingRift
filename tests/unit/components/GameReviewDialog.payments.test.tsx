@@ -171,3 +171,35 @@ it('uses the displayed name for a blocked player and keeps the recorded cost', a
   expect(seek(2)).toHaveTextContent('Young was blocked and had to remove 2 rings from b7.');
   expect(seek(3)).toHaveTextContent('You were blocked and had to remove 1 ring from b7.');
 });
+
+it('avoids conflicting payment labels on line and buried-ring steps in review', async () => {
+  const to = { x: 1, y: 1 };
+  const payment: Move = {
+    ...createTestMove(1),
+    type: 'eliminate_rings_from_stack',
+    to,
+    eliminationFromStack: { position: to, capHeight: 3, totalHeight: 4 },
+    eliminatedRings: [{ player: 1, count: 3 }],
+  };
+  const moves: Move[] = [
+    { ...payment, eliminationContext: 'line' },
+    { ...payment, moveNumber: 2, eliminationContext: 'recovery' },
+    {
+      ...payment,
+      moveNumber: 3,
+      eliminationContext: 'recovery',
+      eliminatedRings: [{ player: 1, count: 1 }],
+    },
+  ];
+  render(
+    <GameReviewDialog
+      load={async () => ({ moves, boardAt: () => createTestBoard('square8') })}
+      onBack={jest.fn()}
+      offline
+    />
+  );
+  await screen.findByLabelText('Move scrubber');
+  expect(seek(1)).toHaveTextContent('gave up rings from b7 to score a line');
+  expect(seek(2)).toHaveTextContent('gave up buried rings from b7 to claim territory');
+  expect(seek(3)).toHaveTextContent('gave up 1 buried ring from b7 to claim territory');
+});

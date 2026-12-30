@@ -27,6 +27,7 @@ import { isPlayerEliminated } from '../../shared/engine/aggregates/VictoryAggreg
 import type { GameState, GameResult } from '../../shared/types/game';
 import { departureOf, playsOnAfterDeparture } from '../../shared/engine/departures';
 import type { RulesUxWeirdStateType } from '../../shared/telemetry/rulesUxEvents';
+import { readFinalPlaces } from '../utils/roomResult';
 import { finalPointTable, scoreEnding } from '../utils/scoreEnding';
 import { sendRulesUxEvent } from '../utils/rulesUxTelemetry';
 
@@ -175,7 +176,7 @@ export function useBackendGameStatus(deps: UseBackendGameStatusDeps): UseBackend
     const board = gameState?.id === routeGameId ? gameState : undefined;
     const table = finalPointTable(victoryState, board);
     const score = victoryState.finalScore;
-    const places = victoryState.finalRanking;
+    const places = readFinalPlaces(victoryState, board?.players.length);
     return JSON.stringify([
       score?.ringsEliminated,
       score?.territorySpaces,

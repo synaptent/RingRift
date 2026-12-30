@@ -921,6 +921,89 @@ describe('BackendGameHost (React host behaviour)', () => {
     );
   });
 
+  describe('a finger held over a placement', () => {
+    const to = { x: 3, y: 4 };
+    const touch = () => {
+      fireEvent.touchStart(getSquareCell(to.x, to.y), { touches: [{ clientX: 10, clientY: 10 }] });
+      act(() => jest.advanceTimersByTime(250));
+    };
+    const release = () => {
+      act(() => jest.advanceTimersByTime(300));
+      fireEvent.touchEnd(getSquareCell(to.x, to.y), { touches: [] });
+    };
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      setBackendHostState({ phase: 'ring_placement', validMoves: placementOffer(to, 1) });
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it.each(['turn change', 'reconnect', 'change in counts'])(
+      'requires a new hold after a %s',
+      (change) => {
+        if (change === 'turn change') {
+          mockGameState = { ...createGameState('ring_placement'), currentPlayer: 2 };
+          mockCurrentPlayer = mockPlayers[1];
+          mockValidMoves = placementOffer(to, 1).map((move) => ({ ...move, player: 2 }));
+        }
+        if (change === 'change in counts') mockValidMoves = placementOffer(to, 1, 2);
+        const { rerender } = render(<BackendGameHost gameId="game-123" />);
+        touch();
+        if (change === 'reconnect') {
+          mockConnectionStatus = 'reconnecting';
+          rerender(<BackendGameHost gameId="game-123" />);
+        }
+        setBackendHostState({ phase: 'ring_placement', validMoves: placementOffer(to, 1) });
+        rerender(<BackendGameHost gameId="game-123" />);
+        release();
+        // Browsers may deliver their own touch menu after the hold ends.
+        const menu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+        Object.defineProperty(menu, 'pointerType', { value: 'touch' });
+        fireEvent(getSquareCell(to.x, to.y), menu);
+        expect(mockSubmitMove).not.toHaveBeenCalled();
+        touch();
+        release();
+        expect(mockSubmitMove).toHaveBeenCalledTimes(1);
+        expect(mockSubmitMove).toHaveBeenCalledWith(
+          expect.objectContaining({ type: 'place_ring', to, placementCount: 1 })
+        );
+      }
+    );
+
+    it('does not combine taps across a corrected placement offer', () => {
+      mockValidMoves = placementOffer(to, 1, 2, 3);
+      const { rerender } = render(<BackendGameHost gameId="game-123" />);
+      const tap = () => {
+        const cell = getSquareCell(to.x, to.y);
+        fireEvent.touchStart(cell, { touches: [{ clientX: 10, clientY: 10 }] });
+        fireEvent.touchEnd(cell, { touches: [] });
+      };
+      tap();
+      mockValidMoves = placementOffer(to, 1, 2);
+      rerender(<BackendGameHost gameId="game-123" />);
+      tap();
+      expect(mockSubmitMove).not.toHaveBeenCalled();
+      mockValidMoves = placementOffer(to, 2, 1);
+      rerender(<BackendGameHost gameId="game-123" />);
+      tap();
+      expect(mockSubmitMove).toHaveBeenCalledTimes(1);
+      expect(mockSubmitMove).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'place_ring', to, placementCount: 2 })
+      );
+    });
+
+    it('keeps the hold when the same placement is reissued', () => {
+      const { rerender } = render(<BackendGameHost gameId="game-123" />);
+      touch();
+      mockValidMoves = placementOffer(to, 1).map((move) => ({ ...move, id: 'again' }));
+      rerender(<BackendGameHost gameId="game-123" />);
+      release();
+      expect(mockSubmitMove).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('drops a withdrawn preview before Enter and allows a fresh selection on the same turn', () => {
     const to = { x: 3, y: 4 };
     setBackendHostState({ phase: 'ring_placement', validMoves: placementOffer(to, 1, 2, 3) });
@@ -1091,6 +1174,61 @@ describe('BackendGameHost (React host behaviour)', () => {
       };
       mockFallback = { ...offer };
     }
+
+    describe('paused computer guidance', () => {
+      const prompt = () => screen.getByTestId('turn-guide');
+
+      it('replaces the search message with a choice, then resumes after retry', () => {
+        pauseGame();
+        const view = render(<BackendGameHost gameId="game-123" />);
+        expect(prompt()).not.toHaveTextContent(/is thinking|Player 3 to play/);
+        expect(prompt()).toHaveTextContent('Choose how to continue');
+        expect(screen.queryByTestId('ai-think-time-progress')).toBeNull();
+
+        mockFallbackStatus = 'sending';
+        view.rerender(<BackendGameHost gameId="game-123" />);
+        expect(prompt()).toHaveTextContent('Waiting for confirmation');
+        mockFallbackStatus = 'failed';
+        view.rerender(<BackendGameHost gameId="game-123" />);
+        expect(prompt()).toHaveTextContent('Check your choice');
+
+        mockFallbackStatus = 'idle';
+        mockFallback = null;
+        view.rerender(<BackendGameHost gameId="game-123" />);
+        expect(prompt()).toHaveTextContent('Computer is thinking');
+        expect(screen.getByTestId('ai-think-time-progress')).toBeVisible();
+      });
+
+      it('describes only a retry in a retry-only game', () => {
+        pauseGame();
+        mockFallback = { ...offer, retryOnly: true };
+        render(<BackendGameHost gameId="game-123" />);
+        expect(prompt()).toHaveTextContent('Retry level 7 to continue');
+        expect(screen.queryByRole('button', { name: local })).toBeNull();
+      });
+
+      it('tells the other seats who must choose without offering them a retry', () => {
+        pauseGame();
+        mockFallback = { ...offer, hostId: 'user-2' };
+        render(<BackendGameHost gameId="game-123" />);
+        expect(prompt()).toHaveTextContent('Bob needs to choose');
+        expect(screen.queryByRole('button', { name: retry })).toBeNull();
+      });
+
+      it('never directs a spectator to decide for a missing host', () => {
+        pauseGame(true);
+        render(<BackendGameHost gameId="game-123" />);
+        expect(prompt()).toHaveTextContent('The host needs to choose');
+      });
+
+      it('keeps a previous weak move separate from a pending offer', () => {
+        pauseGame();
+        mockFallback = { playerNumber: 3, aiTier: 7, reason: 'timeout' };
+        render(<BackendGameHost gameId="game-123" />);
+        expect(prompt()).toHaveTextContent('Computer is thinking');
+        expect(screen.queryByRole('button', { name: retry })).toBeNull();
+      });
+    });
 
     it.each(['reconnecting', 'disconnected'] as const)(
       'waits for the active room before offering a level change while %s',

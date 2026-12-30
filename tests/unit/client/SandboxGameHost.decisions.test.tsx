@@ -406,6 +406,7 @@ jest.mock('../../../src/client/hooks/useBoardViewProps', () => ({
 }));
 
 jest.mock('../../../src/client/hooks/useSandboxGameLifecycle', () => ({
+  ...jest.requireActual('../../../src/client/hooks/useSandboxGameLifecycle'),
   __esModule: true,
   useSandboxGameLifecycle: () => ({
     actions: {

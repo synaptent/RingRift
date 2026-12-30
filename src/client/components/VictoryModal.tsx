@@ -1073,7 +1073,7 @@ export function VictoryModal({
                 rematchStatus={rematchStatus}
                 onRematch={onRematch}
                 onCancelRematchCheck={onCancelRematchCheck}
-                onRequestRematch={onRequestRematch}
+                onRequestRematch={availableRematch ? undefined : onRequestRematch}
                 onAcceptRematch={onAcceptRematch}
                 onDeclineRematch={onDeclineRematch}
               />

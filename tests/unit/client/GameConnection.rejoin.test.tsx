@@ -789,6 +789,42 @@ it('accepts a stalemate tiebreak when the terminal board confirms the winning se
   expect(result.current.room.victoryState).toEqual(gameResult);
 });
 
+it.each([timeout, { reason: 'draw' }, { reason: 'abandonment' }])(
+  'ignores a conflicting late winner for $reason without losing matching repeats or corrections',
+  (gameResult) => {
+    const { socket, result, board } = session();
+    const finish = (award: object) =>
+      act(() => {
+        socket.emit('game_over', {
+          type: 'game_over',
+          data: { gameId, gameResult: award },
+          timestamp,
+        });
+      });
+    const position = (winner?: number) =>
+      act(() => {
+        socket.emit('game_state', {
+          ...snapshot,
+          data: { gameId, gameState: { ...ended, winner } },
+        });
+      });
+    finish(gameResult);
+    position(1);
+    expect(result.current.room.gameState).toBe(board);
+    expect(result.current.room.victoryState).toEqual(gameResult);
+    // Older boards omit the winner. Accept the board without forgetting the result.
+    position();
+    const final = result.current.room.gameState;
+    expect(final?.gameStatus).toBe('completed');
+    position(1);
+    expect(result.current.room.gameState).toBe(final);
+    finish({ reason: 'resignation', winner: 1 });
+    position(1);
+    expect(result.current.room.gameState?.winner).toBe(1);
+    expect(result.current.room.victoryState?.winner).toBe(1);
+  }
+);
+
 it('accepts a live resync after a conflicting ending and later result corrections', () => {
   const { socket, result } = session();
   const send = (data: object) =>

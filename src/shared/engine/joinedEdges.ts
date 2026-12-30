@@ -9,6 +9,7 @@
  */
 import type { AdjacencyType, BoardState, BoardType, Position, RulesOptions } from '../types/game';
 import { BOARD_CONFIGS, positionToString } from '../types/game';
+import { hasBoardCoordinates } from './validators/utils';
 
 /** Steps around the board. A ray stops one short of it, before its own start. */
 const LAP = 8;
@@ -50,9 +51,11 @@ export function pointOnRay(
   to: Position,
   direction: Position | undefined
 ): Position | undefined {
-  if (!direction) return undefined;
+  // The direction is part of the move's identity. Check it before doing
+  // arithmetic that could coerce a string or discard a third coordinate.
+  if (!hasBoardCoordinates(direction, 'square8')) return undefined;
   const { x, y } = direction;
-  if (![x, y].every((d) => d === 0 || Math.abs(d) === 1) || (x === 0 && y === 0)) return undefined;
+  if (Math.max(Math.abs(x), Math.abs(y)) !== 1) return undefined;
   for (let step = 1; step < LAP; step++) {
     const point = { x: from.x + x * step, y: from.y + y * step };
     if (wrap(point.x) === to.x && wrap(point.y) === to.y) return point;

@@ -1,9 +1,8 @@
 import { useRef, useEffect } from 'react';
-import { describeRecordedChoice } from '../adapters/decisionHistory';
+import { describeRecordedChoice, recordedMoveCell } from '../adapters/decisionHistory';
 import { formatMoveTypeLabel, positionlessMoveLabel } from '../utils/moveTypeLabels';
 import {
   formatMove,
-  formatPosition,
   formatLeft,
   formatWay,
   MoveNotationOptions,
@@ -94,26 +93,11 @@ function getMoveTypeSymbol(move: Move): string {
   }
 }
 
-function safeFormatPosition(
-  pos: Move['to'] | Move['from'] | Move['captureTarget'],
-  options: MoveNotationOptions
-): string {
-  if (
-    !pos ||
-    typeof pos.x !== 'number' ||
-    typeof pos.y !== 'number' ||
-    !Number.isFinite(pos.x) ||
-    !Number.isFinite(pos.y)
-  ) {
-    return '?';
-  }
-  return formatPosition(pos, options);
-}
-
 /**
  * Format a move into compact notation
  */
 function formatMoveCompact(move: Move, options: MoveNotationOptions): string {
+  const cell = (pos: Move['to'] | undefined) => recordedMoveCell(pos, options) || '?';
   const typeSymbol = getMoveTypeSymbol(move);
   const canonicalType = normalizeLegacyMoveType(move.type);
 
@@ -127,21 +111,22 @@ function formatMoveCompact(move: Move, options: MoveNotationOptions): string {
   switch (canonicalType) {
     case 'place_ring': {
       const count = move.placementCount && move.placementCount > 1 ? `×${move.placementCount}` : '';
-      const pos = safeFormatPosition(move.to, options);
+      const pos = cell(move.to);
       return `${typeSymbol}${pos}${count}`;
     }
     case 'move_stack': {
       if (move.from) {
-        return `${safeFormatPosition(move.from, options)}${typeSymbol}${safeFormatPosition(move.to, options)}${formatWay(move)}${formatLeft(move)}`;
+        return `${cell(move.from)}${typeSymbol}${cell(move.to)}${formatWay(move)}${formatLeft(move)}`;
       }
-      return `${typeSymbol}${safeFormatPosition(move.to, options)}`;
+      return `${typeSymbol}${cell(move.to)}`;
     }
     case 'overtaking_capture':
     case 'continue_capture_segment': {
-      // The landing is never the jumped stack, even in a partial recording.
-      const from = safeFormatPosition(move.from, options);
-      const over = safeFormatPosition(move.captureTarget, options);
-      const to = safeFormatPosition(move.to, options);
+      // A recorded target at either endpoint cannot identify the jumped stack.
+      const from = cell(move.from);
+      const target = cell(move.captureTarget);
+      const to = cell(move.to);
+      const over = target === from || target === to ? '?' : target;
       return `${from}${typeSymbol}${over}→${to}${formatWay(move)}${formatLeft(move)}`;
     }
     case 'process_line':
@@ -193,8 +178,11 @@ function MoveItem({
   // The generic continuation label omits the target and can describe two
   // different jumps with the same endpoints. Keep the row and title in sync.
   const capture = move.type === 'overtaking_capture' || move.type === 'continue_capture_segment';
+  // The generic formatter would turn an invalid cell back into a plausible label.
   const label =
-    choice ?? action ?? (capture ? `${formatMoveTypeLabel(move.type)} ${notation}` : null);
+    choice ??
+    action ??
+    (capture || notation.includes('?') ? `${formatMoveTypeLabel(move.type)} ${notation}` : null);
   const description = label
     ? `P${move.player}: ${label}`
     : (() => {

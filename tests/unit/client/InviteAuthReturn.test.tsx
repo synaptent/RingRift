@@ -46,6 +46,7 @@ function renderApp(seated = false) {
       boardType: 'hex8',
       maxPlayers: 2,
       status: 'waiting',
+      isRated: false,
       allowSpectators: false,
       playerCount: 1,
       players,
