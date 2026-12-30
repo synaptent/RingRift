@@ -1562,14 +1562,14 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         """Get game metadata without loading full state."""
         with self._get_conn() as conn:
             row = conn.execute(
-                "SELECT * FROM games WHERE game_id = ?",
+                f"SELECT {self._metadata_fields} FROM games WHERE game_id = ?",
                 (game_id,),
             ).fetchone()
 
             if row is None:
                 return None
 
-            return dict(row)
+            return self._game_metadata(row)
 
     def get_initial_state(
         self, game_id: str, *, allow_default: bool = True
@@ -1699,9 +1699,9 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         moves: list[Move] = []
         # Guard: games table may not have a 'moves' column (column-based schemas)
         if "moves" in columns:
-            row = conn.execute("SELECT moves FROM games WHERE game_id = ?", (game_id,)).fetchone()
+            row = conn.execute(f"SELECT {self._inline_fields} FROM games WHERE game_id = ?", (game_id,)).fetchone()
             try:
-                moves = _parse_inline_moves(row["moves"] if row else None)
+                moves = _parse_inline_moves(self._inline_value(row) if row else None)
             except ValueError as e:
                 raise UnreadableMovesError(game_id, _short_reason(e)) from e
         if not moves:
@@ -2112,7 +2112,7 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         with self._get_conn() as conn:
             rows = conn.execute(
                 f"""
-                SELECT * FROM games
+                SELECT {self._metadata_fields} FROM games
                 WHERE {where_clause}
                 ORDER BY created_at DESC
                 LIMIT ? OFFSET ?
@@ -2120,7 +2120,7 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
                 [*params, limit, offset],
             ).fetchall()
 
-            return [dict(row) for row in rows]
+            return [self._game_metadata(row) for row in rows]
 
     def iterate_games(
         self,
@@ -2272,7 +2272,7 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         """Get game metadata including player details."""
         with self._get_conn() as conn:
             game_row = conn.execute(
-                "SELECT * FROM games WHERE game_id = ?",
+                f"SELECT {self._metadata_fields} FROM games WHERE game_id = ?",
                 (game_id,),
             ).fetchone()
 
@@ -2290,7 +2290,7 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
                 (game_id,),
             ).fetchall()
 
-            game_dict = dict(game_row)
+            game_dict = self._game_metadata(game_row)
             game_dict["players"] = [
                 {
                     "playerNumber": row["player_number"],

@@ -134,7 +134,7 @@ def read_all_moves(game_id: str, move_jsons: list[str | None], total_moves: int 
         raise UnreadableMovesError(game_id, _short_reason(e)) from e
 
 
-def _parse_inline_moves(text: str | None) -> list[Move]:
+def _parse_inline_moves(text: object) -> list[Move]:
     """Read the games.moves column. Raises ValueError if it holds anything but a list of moves."""
     if text is not None and not isinstance(text, (str, bytes, bytearray)):
         raise ValueError("games.moves must be JSON text")
