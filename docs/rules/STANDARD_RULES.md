@@ -8,7 +8,7 @@
 - **The default games on the small boards** are for two players with ordinary edges: `square8` to 48 points and `hex8`
   to 60, both with 24 rings. The project owner confirmed them on 28 December 2026 after the last test games.
 - **Three and four players**, since the decisions of 29 December 2026, have [a land target of their
-  own](#three-and-four-players), and [a lost single ring](#a-lost-single-ring) is not a real move. On `square8`, `square10` and `hex8`
+  own](#three-and-four-players), and [a lost single ring](#a-lost-single-ring) is not a real move. On every board except `hexagonal`
   they also have [the claim rule](#three-and-four-players). Their points targets and the 18 rings on `hex8` go with these rules.
 - **Two players** play as before. For them a lost single ring is still an option in a local copy.
 - **A tested option, for the practice board only:** [a 10x10 board](#a-tested-option-the-10x10-board).
@@ -21,7 +21,7 @@
 | `square8`, 2, joined sides, corners |    24 |              60 | option, target being tested      |
 | `square8`, 3 / 4                    |    24 |         30 / 27 | decided                          |
 | `square19`, 2                       |    72 |             120 | decided                          |
-| `square19`, 3 / 4                   |    72 |        120 / 96 | target provisional               |
+| `square19`, 3 / 4                   |    72 |       120 / 108 | decided                          |
 | `hex8`, 2                           |    24 |              60 | **default**, decided             |
 | `hex8`, 3 / 4                       |    18 |         36 / 36 | target provisional               |
 | `hexagonal`, 2 / 3 / 4              |    96 | 336 / 240 / 168 | target provisional, being tested |
@@ -35,19 +35,19 @@ A game stores its rules in `rulesOptions`. Without `scoring` it is a classic gam
 training record from before this change is read as before. Clients name a choice (`rulesChoice: { classic, claim }`) and
 the server writes the options; single options from a client are refused.
 
-| `rulesOptions`                   | Meaning                                                                                            | Without it                                      |
-| -------------------------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
-| `scoring: 'multiplier'`          | Points for rings × stacks win, not the number of eliminated rings                                  | Eliminated rings win                            |
-| `pointsTarget: 48`               | Points that win                                                                                    | 36                                              |
-| `territoryClaim: 'keep-a-stack'` | A claim must leave you a stack after paying                                                        | One stack outside is enough                     |
-| `ringsPerPlayer: 24`             | Rings at the start                                                                                 | The classic number                              |
-| `landTarget: 'alone'`            | [Land target](#three-and-four-players) for 3 and 4 players                                         | More land than all others together, too         |
-| `claimStacks: 'one-player'`      | [Stricter claims](#three-and-four-players) for 3 and 4 players on `square8`, `square10` and `hex8` | One player with rings must have no stack inside |
-| `territoryRules: 'land-target'`  | Older name for the two options above together                                                      |                                                 |
-| `realMoves: 'played'`            | [A lost single ring](#a-lost-single-ring) is no real move, and a round without one ends the game   | Rounds count the moves you could make           |
-| `boardEdges: 'joined'`           | Left joins right and top joins bottom                                                              | Edges end the board                             |
-| `territoryJoins: 'corners'`      | With joined edges: territory also connects over corners                                            | Over the 4 sides only                           |
-| `leaveRing: 'either'`            | [A stack may leave a ring](#an-option-leaving-a-ring-behind) instead of a marker                   | Every step leaves a marker                      |
+| `rulesOptions`                   | Meaning                                                                                          | Without it                                      |
+| -------------------------------- | ------------------------------------------------------------------------------------------------ | ----------------------------------------------- |
+| `scoring: 'multiplier'`          | Points for rings × stacks win, not the number of eliminated rings                                | Eliminated rings win                            |
+| `pointsTarget: 48`               | Points that win                                                                                  | 36                                              |
+| `territoryClaim: 'keep-a-stack'` | A claim must leave you a stack after paying                                                      | One stack outside is enough                     |
+| `ringsPerPlayer: 24`             | Rings at the start                                                                               | The classic number                              |
+| `landTarget: 'alone'`            | [Land target](#three-and-four-players) for 3 and 4 players                                       | More land than all others together, too         |
+| `claimStacks: 'one-player'`      | [Stricter claims](#three-and-four-players) for 3 and 4 players, not on `hexagonal`               | One player with rings must have no stack inside |
+| `territoryRules: 'land-target'`  | Older name for the two options above together                                                    |                                                 |
+| `realMoves: 'played'`            | [A lost single ring](#a-lost-single-ring) is no real move, and a round without one ends the game | Rounds count the moves you could make           |
+| `boardEdges: 'joined'`           | Left joins right and top joins bottom                                                            | Edges end the board                             |
+| `territoryJoins: 'corners'`      | With joined edges: territory also connects over corners                                          | Over the 4 sides only                           |
+| `leaveRing: 'either'`            | [A stack may leave a ring](#an-option-leaving-a-ring-behind) instead of a marker                 | Every step leaves a marker                      |
 
 ## Where the rules work
 
@@ -225,7 +225,7 @@ The project owner decided on these two rules on 29 December 2026 (RR-CANON-R064 
 - **The land target**, `rulesOptions.landTarget: 'alone'`, is part of every new game with three or four players, together
   with the rule for a [lost single ring](#a-lost-single-ring).
 - **The claim rule**, `rulesOptions.claimStacks: 'one-player'`, is part of new games with three or four players on
-  **`square8`, `square10` and `hex8`**. On `square19` and `hexagonal` it is still open and off by default.
+  **every board except `hexagonal`**. There it is still open and off by default.
 
 "Classic" keeps the earlier rules. Games saved with the older `territoryRules: 'land-target'` keep both rules.
 
@@ -243,7 +243,7 @@ These points targets go with the rules. No simple formula gives them, so each bo
 | ----------- | -----: | ------------------------- | --------------------- |
 | `square8`   |     24 | 33 / 26 / 22              | 30 / 27               |
 | `hex8`      | 18 (1) | 31 / 25 / 21              | 36 / 36               |
-| `square19`  |     72 | 181 / 145 / 121           | 120 / 96              |
+| `square19`  |     72 | 181 / 145 / 121           | 120 / 108             |
 | `hexagonal` |     96 | 235 / 188 / 157           | 240 / 168 (2)         |
 
 (1) With three and four players only. Two players keep 24 rings and 60 points. (2) The targets from before these rules,
@@ -252,21 +252,26 @@ until better ones are found.
 How games end with these numbers, with and without the claim rule: territory / points / other in percent, from six kinds
 of strong computer player, together with the land target and the rule for a lost single ring:
 
-| Board, players | Points | With the claim rule | Without it   | Pairs of games  |
-| -------------- | -----: | ------------------- | ------------ | --------------- |
-| `square8`, 3   |     30 | 43 / 44 / 14        | 55 / 34 / 11 | 468             |
-| `square8`, 4   |     27 | 37 / 48 / 15        | 59 / 30 / 11 | 468             |
-| `hex8`, 3      |     36 | 38 / 46 / 16        | 45 / 37 / 18 | 468             |
-| `hex8`, 4      |     36 | 31 / 50 / 19        | 49 / 28 / 23 | 468             |
-| `square10`, 3  |     48 | 45 / 39 / 16        | 59 / 28 / 13 | 294             |
-| `square10`, 4  |     42 | 45 / 37 / 18        | 64 / 21 / 16 | 291             |
-| `square19`, 3  |    120 | 46 / 53 / 1         | not tested   | about 120 games |
-| `square19`, 4  |     96 | 29 / 60 / 11        | not tested   | about 120 games |
+| Board, players | Points | With the claim rule | Without it   | Pairs of games |
+| -------------- | -----: | ------------------- | ------------ | -------------- |
+| `square8`, 3   |     30 | 43 / 44 / 14        | 55 / 34 / 11 | 468            |
+| `square8`, 4   |     27 | 37 / 48 / 15        | 59 / 30 / 11 | 468            |
+| `hex8`, 3      |     36 | 38 / 46 / 16        | 45 / 37 / 18 | 468            |
+| `hex8`, 4      |     36 | 31 / 50 / 19        | 49 / 28 / 23 | 468            |
+| `square10`, 3  |     48 | 45 / 39 / 16        | 59 / 28 / 13 | 294            |
+| `square10`, 4  |     42 | 45 / 37 / 18        | 64 / 21 / 16 | 291            |
+| `square19`, 3  |    120 | 46 / 51 / 3         | 77 / 19 / 4  | 63             |
+| `square19`, 4  |    108 | 43 / 49 / 8         | 88 / 6 / 5   | 90             |
 
-The claim rule moves endings from territory to points. It changes the other endings by a few percent at most, up on
-`square8` and `square10` and down on `hex8`. The `square19` rows come from an earlier test with several kinds of player.
+The claim rule moves endings from territory to points. It changes the other endings by a few percent at most, up or down.
+Without it most games on `square19` end by territory.
 
-**Not settled:** whether `square19` and `hexagonal` get the claim rule. On `hex8` no tested target with 24 rings fits three or four players, so they have 18 rings; other endings
+On `square19` with four players and the claim rule, all games together gave 33 / 62 / 5 to 96 points (328 games) and
+49 / 42 / 9 to 108 (264 games), strong players counted 1.5 times. The project owner chose 108. Those 264
+games counted a lost single ring slightly differently; the first 59 with the final wording gave 38 / 56 / 6. There are fewer pairs than on
+the small boards, and the strong players there all come from one search program.
+
+**Not settled:** whether `hexagonal` gets the claim rule, with which rings and points. On `hex8` no tested target with 24 rings fits three or four players, so they have 18 rings; other endings
 then come close to the limit of 20%. The large hexagon has too few games. All these games come from one test program.
 
 ## A tested option: the 10x10 board

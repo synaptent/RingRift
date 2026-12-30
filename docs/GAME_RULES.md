@@ -190,7 +190,7 @@ Without a stack you score nothing. The first to the target wins:
 | ----------- | -------: | -------: | -------: |
 | `square8`   |     `48` |     `30` |     `27` |
 | `hex8`      |     `60` |     `36` |     `36` |
-| `square19`  |    `120` |    `120` |     `96` |
+| `square19`  |    `120` |    `120` |    `108` |
 | `hexagonal` |    `336` |    `240` |    `168` |
 
 Some targets are provisional. [STANDARD_RULES.md](rules/STANDARD_RULES.md)
@@ -214,8 +214,9 @@ or 30 on the small boards, 72, 96 or 120 on `square19`, 96, 128 or 160 on
 ### Territory victory
 
 You win when you own more than 1/2 of the board with two players, 2/5 with three
-or 1/3 with four. It does not matter what the others hold. On `square8`,
-`square10` and `hex8`, with three or four players, a region can be claimed only if at most one player has stacks in it.
+or 1/3 with four. It does not matter what the others hold. With three or
+four players, on every board except `hexagonal`, a region can be claimed only if at most one
+player has stacks in it.
 [Details](rules/STANDARD_RULES.md#three-and-four-players).
 
 In a classic game you need at least `floor(total spaces / players) + 1` spaces and more

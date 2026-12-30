@@ -43,14 +43,14 @@ type Numbers = readonly [rings: number, points: number];
 const STANDARD: Record<BoardType, Record<2 | 3 | 4, Numbers>> = {
   square8: { 2: [24, 48], 3: [24, 30], 4: [24, 27] },
   square10: { 2: [36, 60], 3: [36, 48], 4: [36, 42] }, // A tested option: isPracticeOnlyBoard
-  square19: { 2: [72, 120], 3: [72, 120], 4: [72, 96] },
+  square19: { 2: [72, 120], 3: [72, 120], 4: [72, 108] },
   hex8: { 2: [24, 60], 3: [18, 36], 4: [18, 36] },
   hexagonal: { 2: [96, 336], 3: [96, 240], 4: [96, 168] },
 };
 
-/** Boards on which three and four players have the claim rule R147. On the others it is still open. */
+/** Boards on which three and four players have the claim rule R147. On hexagonal it is still open. */
 export const claimsNeedOneOwner = (boardType: BoardType, numPlayers: number): boolean =>
-  numPlayers > 2 && ['square8', 'square10', 'hex8'].includes(boardType);
+  numPlayers > 2 && boardType !== 'hexagonal';
 
 const JOINED_TARGET = { sides: 40, corners: 60 } as const;
 /** Leaving rings makes more stacks, so points come faster. */

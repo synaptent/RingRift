@@ -63,7 +63,7 @@ Semantics must always match:
 - With two players, and in classic games, Last‑Player‑Standing is determined only by availability of real moves across three consecutive full rounds.
 - **With three or four players (RR-CANON-R174)** it counts the real moves that are played. A single ring placed and lost on a marker is not a real move, and it counts toward ending the game only if the player had no real move. The copy is in 3.3.
 
-- **With three or four players (RR-CANON-R064)** more than 2/5 or 1/3 of the board wins by territory. On `square8`, `square10` and `hex8` a region can also be claimed only if at most one player has stacks in it (RR-CANON-R147). Classic games keep both conditions above.
+- **With three or four players (RR-CANON-R064)** more than 2/5 or 1/3 of the board wins by territory. On every board except `hexagonal` a region can also be claimed only if at most one player has stacks in it (RR-CANON-R147). Classic games keep both conditions above.
 
 **Elimination cost distinctions (RR-CANON-R022)**
 

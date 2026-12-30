@@ -16,12 +16,12 @@ RULES_HELP = "Rules of the games; new games have had 'standard' since 28 Decembe
 _STANDARD: dict[BoardType, tuple[tuple[int, int], tuple[int, int], tuple[int, int]]] = {
     BoardType.SQUARE8: ((24, 48), (24, 30), (24, 27)),
     BoardType.SQUARE10: ((36, 60), (36, 48), (36, 42)),  # A tested option for the practice board
-    BoardType.SQUARE19: ((72, 120), (72, 120), (72, 96)),
+    BoardType.SQUARE19: ((72, 120), (72, 120), (72, 108)),
     BoardType.HEX8: ((24, 60), (18, 36), (18, 36)),
     BoardType.HEXAGONAL: ((96, 336), (96, 240), (96, 168)),
 }
-# Boards on which three and four players have the claim rule RR-CANON-R147. On the others it is still open.
-_ONE_OWNER_CLAIMS = frozenset({BoardType.SQUARE8, BoardType.SQUARE10, BoardType.HEX8})
+# Boards on which three and four players have the claim rule RR-CANON-R147. On HEXAGONAL it is still open.
+_ONE_OWNER_CLAIMS = frozenset(BoardType) - {BoardType.HEXAGONAL}
 
 
 def rules_for_new_game(

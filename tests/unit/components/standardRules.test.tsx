@@ -204,8 +204,8 @@ describe('practice games with the standard rules', () => {
       expect(onChange).toHaveBeenLastCalledWith({ claimStacks: undefined });
       expect(rulesName('square8', 3, { claimStacks: true })).toBeNull();
       expect(rulesName('square8', 3, { claimStacks: false })).toBe('looser claims');
-      expect(rulesName('square19', 3, { claimStacks: true })).toBe('stricter claims');
-      expect(rulesName('square19', 3, { claimStacks: false })).toBeNull();
+      expect(rulesName('hexagonal', 3, { claimStacks: true })).toBe('stricter claims');
+      expect(rulesName('hexagonal', 3, { claimStacks: false })).toBeNull();
       expect(rulesName('square8', 2, { claimStacks: true })).toBeNull();
       expect(rulesName('square8', 3, { classic: true })).toBe('classic rules');
       rerender(picker(2, undefined, true));

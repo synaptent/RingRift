@@ -9,7 +9,7 @@ It is intended to complement the canonical rules in [`RULES_CANONICAL_SPEC.md`](
 - [`archive/RULES_DYNAMIC_VERIFICATION.md`](../../archive/RULES_DYNAMIC_VERIFICATION.md)
 - [`docs/supplementary/RULES_CONSISTENCY_EDGE_CASES.md`](RULES_CONSISTENCY_EDGE_CASES.md)
 
-CLAR-001 to CLAR-003 are **resolved**; CLAR-004 is decided but not yet built. RR-CANON-R064 and R147 (land target and claims with three and four players) are decided and built, R147 as a default on `square8`, `square10` and `hex8` only; they need no clarification. The resolved items are kept as a record of how the rules were settled; the "candidate interpretations", "current implementation" and "questions" parts describe the situation before the decision. They were raised because they were not resolved in Sections 11–12 of [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md) at the time. Each CLAR entry is structured for use by an orchestrator agent to ask the human rules author targeted questions.
+CLAR-001 to CLAR-003 are **resolved**; CLAR-004 is decided but not yet built. RR-CANON-R064 and R147 (land target and claims with three and four players) are decided and built, R147 as a default on every board except `hexagonal`; they need no clarification. The resolved items are kept as a record of how the rules were settled; the "candidate interpretations", "current implementation" and "questions" parts describe the situation before the decision. They were raised because they were not resolved in Sections 11–12 of [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md) at the time. Each CLAR entry is structured for use by an orchestrator agent to ask the human rules author targeted questions.
 
 ## 1. CLAR Items Overview
 

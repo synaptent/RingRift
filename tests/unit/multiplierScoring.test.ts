@@ -360,7 +360,7 @@ describe('the rules of a new game', () => {
       square19: [
         [72, 120],
         [72, 120],
-        [72, 96],
+        [72, 108],
       ],
       hex8: [
         [24, 60],

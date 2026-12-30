@@ -411,7 +411,7 @@ For region `R`, define `RegionColors` = set of players that control at least one
 
 - At least one active player has no stack in `R`.
 
-**Standard games with 3 or 4 players on `square8`, `square10` and `hex8` (RR-CANON-R147):** `|RegionColors| ≤ 1` is needed as well: at most one player may control stacks in `R`.
+**Standard games with 3 or 4 players, on every board except `hexagonal` (RR-CANON-R147):** `|RegionColors| ≤ 1` is needed as well: at most one player may control stacks in `R`.
 
 **Empty regions:** If a region contains no stacks at all (only empty cells and/or markers), then `RegionColors = {}` (empty set). Since the empty set is always a proper subset of any non-empty `ActiveColors` set, an empty region automatically satisfies the color-disconnection criterion. Such regions are fully eligible for processing, subject to physical disconnection (Section 6.1) and the self-elimination prerequisite (Section 6.3).
 
@@ -477,7 +477,7 @@ The game ends immediately if **any** of these is true after a full turn (includi
 
 **Standard games (RR-CANON-R063, R170).** When `P`'s turn is over, `P` scores the rings credited to `P` in that turn × the stacks `P` controls then. No stack and forced elimination score 0. If `P`'s points ≥ `pointsTarget`, `P` wins.
 
-- Targets for 2 / 3 / 4 players: square8 48 / 30 / 27, square19 120 / 120 / 96, hex8 60 / 36 / 36, hexagonal 336 / 240 / 168. Rings: 24, 72, 24 (18 with 3 or 4 players) and 96. Some are provisional ([STANDARD_RULES.md](STANDARD_RULES.md)).
+- Targets for 2 / 3 / 4 players: square8 48 / 30 / 27, square19 120 / 120 / 108, hex8 60 / 36 / 36, hexagonal 336 / 240 / 168. Rings: 24, 72, 24 (18 with 3 or 4 players) and 96. Some are provisional ([STANDARD_RULES.md](STANDARD_RULES.md)).
 
 **Classic games** (without `rulesOptions.scoring`). For player `P`:
 

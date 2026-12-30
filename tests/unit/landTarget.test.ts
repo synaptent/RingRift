@@ -224,7 +224,7 @@ describe('a new game', () => {
         for (const claim of ['keep-a-stack', 'last-stack'] as const) {
           const rules = rulesForNewGame(board, count, { claim });
           expect(rules.landTarget).toBe(count > 2 ? 'alone' : undefined);
-          const usual = count > 2 && ['square8', 'square10', 'hex8'].includes(board);
+          const usual = count > 2 && board !== 'hexagonal';
           expect(rules.claimStacks).toBe(usual ? 'one-player' : undefined);
           const strict = rulesForNewGame(board, count, { claim, claimStacks: true });
           expect(strict).toEqual({ ...rules, ...(count > 2 && CLAIMS) });

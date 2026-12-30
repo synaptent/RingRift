@@ -321,8 +321,8 @@ After lines, inspect the board for **disconnected regions**:
 
 You can only process a disconnected region if you can afford self elimination for it. A region is eligible for processing when it lacks representation from at least one active player (meaning at least one player with rings on the board controls no stack in that region). A player whose only rings are buried counts as active but controls nothing, so they are missing from every region. **Empty regions** (containing no stacks at all, only empty cells and/or markers) automatically lack representation from all players and are thus fully eligible for processing.
 
-**With three or four players on the 8×8, the 10×10 and the small hex
-board** you can claim a region only if **at most one player** has stacks in it (RR-CANON-R147).
+**With three or four players, on every board except the large hexagon,** you
+can claim a region only if **at most one player** has stacks in it (RR-CANON-R147).
 Classic games do not have this limit.
 
 When you process a disconnected region:
@@ -369,7 +369,7 @@ nothing. You win when your points reach the target:
 
 - 8×8: **48** (2p, the default game), **30** (3p), **27** (4p).
 - Hex8: **60** (2p, the default game), **36** (3p and 4p).
-- 19×19: **120** (2p and 3p), **96** (4p).
+- 19×19: **120** (2p and 3p), **108** (4p).
 - Hexagonal: **336** (2p), **240** (3p), **168** (4p).
 
 Some targets are provisional; [STANDARD_RULES.md](STANDARD_RULES.md) says
