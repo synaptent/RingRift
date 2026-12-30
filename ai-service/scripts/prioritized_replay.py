@@ -273,7 +273,10 @@ class PrioritizedReplayBuffer:
             if require_absent:
                 # Linking in the same directory fails atomically if someone else published first.
                 os.link(tmp_name, path)
-                os.unlink(tmp_name)
+                try:
+                    os.unlink(tmp_name)
+                except OSError as error:
+                    logger.warning("Buffer published, could not remove temporary link %s: %s", tmp_name, error)
             else:
                 os.replace(tmp_name, path)
         except Exception:

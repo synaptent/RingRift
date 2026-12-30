@@ -79,6 +79,21 @@ def test_concurrent_publication_wins(db, tmp_path, monkeypatch):
     assert not list(tmp_path.glob(".*.tmp"))
 
 
+def test_cleanup_failure_after_publication_does_not_report_a_failed_build(db, tmp_path, monkeypatch):
+    output = tmp_path / "published.pkl"
+    unlink = replay.os.unlink
+
+    def fail_temp_cleanup(path, *args, **kwargs):
+        if str(path).endswith(".tmp"):
+            raise PermissionError("simulated cleanup error")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(replay.os, "unlink", fail_temp_cleanup)
+        assert build(monkeypatch, db, output) == 0
+    assert len(replay.PrioritizedReplayBuffer.load(output)) == 2
+
+
 @pytest.mark.parametrize(
     ("option", "value"),
     [("--alpha", "-1"), ("--beta", "1.5"), ("--alpha", "inf"), ("--beta", "nan")],
