@@ -16,8 +16,9 @@
  * This module focuses on decision surfaces and GameState-level updates.
  */
 
-import type { GameState, Move, Territory, RingStack } from '../types/game';
+import type { GameState, Move, Territory } from '../types/game';
 import { positionToString } from '../types/game';
+import { storedKey } from './positionKeys';
 import { computeNextMoveNumber } from './sharedDecisionHelpers';
 import { claimLimits } from './claimLimits';
 import {
@@ -26,7 +27,7 @@ import {
 } from './turnHistory';
 import {
   eliminateFromStack,
-  isStackEligibleForElimination,
+  enumerateEligibleStacks,
   getRingsToEliminate,
   calculateCapHeight,
   type EliminationContext,
@@ -424,32 +425,16 @@ export function applyProcessTerritoryRegionDecision(
  *
  * Semantics:
  *
- * - For each eligible stack controlled by `player`, produce one Move with:
+ * - For each eligible stack, produce one Move with:
  *   - `type: 'eliminate_rings_from_stack'`,
  *   - `player: player`,
  *   - `to` set to the stack position, and
  *   - `eliminationFromStack` snapshotting the pre-elimination geometry
  *     (position, capHeight, totalHeight) for parity/debugging.
- * - The exact notion of "eligible" stacks (e.g. whether stacks inside the
- *   processed region are allowed) is parameterised via {@link scope}; see
- *   the design doc for current assumptions and open questions.
- *
- * When no eligible stacks exist, engines must instead eliminate rings from
- * the acting player's hand automatically; that behaviour is host-specific
- * and not modelled as a separate Move.
+ * - A territory payment must come from outside the processed region.
  */
 export interface TerritoryEliminationScope {
-  /**
-   * Optional identifier of the region that was just processed. When
-   * provided, helpers may use this to enforce "must eliminate from outside
-   * the processed region" semantics; when omitted, all stacks controlled by
-   * the player are considered.
-   *
-   * **NOTE:** At the time of writing, the existing backend and sandbox
-   * engines do not consistently distinguish inside-vs-outside behaviour for
-   * self-elimination. This is called out as an open question in
-   * [`P0_TASK_21_SHARED_HELPER_MODULES_DESIGN.md`](P0_TASK_21_SHARED_HELPER_MODULES_DESIGN.md:1).
-   */
+  /** Reserved for compatibility. Region geometry determines exclusions. */
   processedRegionId?: string;
 
   /**
@@ -458,7 +443,9 @@ export interface TerritoryEliminationScope {
    *   entire cap is eliminated. Per RR-CANON-R145.
    * - 'line': Any controlled stack (including height-1 standalone rings) can be
    *   selected; only ONE ring is eliminated. Per RR-CANON-R122.
-   * - 'forced' or undefined: Any controlled stack can be selected; entire cap
+   * - 'recovery': Extract one buried ring from any eligible stack (R114).
+   * - Omitted during territory processing: infer recovery from the current turn.
+   * - 'forced': Any controlled stack can be selected; entire cap
    *   is eliminated. Per RR-CANON-R100.
    */
   eliminationContext?: 'line' | 'territory' | 'forced' | 'recovery';
@@ -482,7 +469,11 @@ export function enumerateTerritoryEliminationMoves(
   scope?: TerritoryEliminationScope
 ): Move[] {
   const board = state.board;
-  const eliminationContext: EliminationContext = scope?.eliminationContext ?? 'territory';
+  const eliminationContext: EliminationContext =
+    scope?.eliminationContext ??
+    (state.currentPhase === 'territory_processing'
+      ? deriveTerritoryEliminationContext(state, player)
+      : 'territory');
 
   // For territory-driven self-elimination (RR-CANON-R145/R114), elimination is
   // only legal as a mandatory follow-up after processing a region. While this
@@ -501,50 +492,17 @@ export function enumerateTerritoryEliminationMoves(
     return [];
   }
 
-  const processedRegionKeySet =
-    processedRegion && processedRegion.spaces.length > 0
-      ? new Set(processedRegion.spaces.map((p) => positionToString(p)))
-      : null;
-
-  const stacks: { key: string; stack: RingStack }[] = [];
-  for (const [key, stack] of board.stacks.entries()) {
-    if (processedRegionKeySet && processedRegionKeySet.has(key)) {
-      continue;
-    }
-
-    // Recovery-context elimination targets need not be controlled by player;
-    // all other contexts require control.
-    if (eliminationContext === 'recovery' || stack.controllingPlayer === player) {
-      stacks.push({ key, stack });
-    }
-  }
-
-  if (stacks.length === 0) {
-    return [];
-  }
-
+  const excluded = processedRegion
+    ? new Set(processedRegion.spaces.map(positionToString))
+    : undefined;
+  const stacks = enumerateEligibleStacks(board, player, eliminationContext, excluded);
   const nextMoveNumber = computeNextMoveNumber(state);
   const moves: Move[] = [];
 
-  for (const { key, stack } of stacks) {
+  for (const stack of stacks) {
+    const key = storedKey(board.stacks, stack.position, board.type);
     const capHeight = calculateCapHeight(stack.rings);
-    if (capHeight <= 0) {
-      continue;
-    }
-
-    // Delegate eligibility check to canonical EliminationAggregate
-    // RR-CANON-R082 / R100 / R122 / R145: Rules handled by isStackEligibleForElimination
-    const eligibility = isStackEligibleForElimination(stack, eliminationContext, player);
-    if (!eligibility.eligible) {
-      continue;
-    }
-
-    // Delegate ring count calculation to canonical EliminationAggregate
     const ringsToEliminate = getRingsToEliminate(stack, eliminationContext);
-
-    // NOTE: scope.processedRegionId is reserved for future variants where
-    // eliminations may be constrained to outside/inside a particular region.
-    // The current engines do not distinguish on that axis, so we ignore it.
     moves.push({
       id: `eliminate-${key}`,
       type: 'eliminate_rings_from_stack',

@@ -30,6 +30,7 @@ import { getMovementDirectionsForBoardType } from '../../shared/engine/core';
 import { getValidMoves as getOrchestratorMoves } from '../../shared/engine/orchestration/turnOrchestrator';
 import { validateMoveWithFSM } from '../../shared/engine/fsm/FSMAdapter';
 import { BoardManager } from './BoardManager';
+import { storedKey } from '../../shared/engine/positionKeys';
 
 /**
  * Backend `RuleEngine` adapter around the shared TS rules engine.
@@ -99,7 +100,7 @@ export class RuleEngine {
       case 'process_territory_region':
         return this.validateTerritoryProcessingMove(move, gameState);
       case 'eliminate_rings_from_stack':
-        // R123 line payments are already checked by the FSM against the eligible stacks.
+        // The FSM already matched the pending line or territory decision and its price.
         if (gameState.currentPhase === 'line_processing') return true;
         return this.validateEliminationMove(move, gameState);
       case 'skip_placement':
@@ -528,51 +529,20 @@ export class RuleEngine {
     return true;
   }
 
-  /**
-   * Validate explicit elimination decision moves ('eliminate_rings_from_stack').
-   *
-   * Currently scoped to the territory_processing phase where the moving
-   * player is required to self-eliminate from one of their controlled
-   * stacks (or hand) after processing a disconnected region. The Move
-   * identifies the target stack via `to`; eliminatedRings, when present,
-   * is treated as diagnostic and checked for consistency with the cap
-   * geometry.
-   */
   private validateEliminationMove(move: Move, gameState: GameState): boolean {
-    if (gameState.currentPhase !== 'territory_processing') {
-      return false;
-    }
+    if (gameState.currentPhase !== 'territory_processing' || !move.to) return false;
+    // R114 takes a buried ring from a stack that can belong to another player.
+    // The FSM matched that ring, so the ordinary controlled-cap check does not apply.
+    if (move.eliminationContext === 'recovery') return true;
 
-    if (move.player !== gameState.currentPlayer) {
-      return false;
-    }
-
-    if (!move.to) {
-      return false;
-    }
-
-    const toKey = positionToString(move.to);
-    const stack = gameState.board.stacks.get(toKey);
-    if (!stack || stack.controllingPlayer !== move.player) {
-      return false;
-    }
-
+    const { stacks, type } = gameState.board;
+    const stack = stacks.get(storedKey(stacks, move.to, type));
+    if (!stack || stack.controllingPlayer !== move.player) return false;
     const capHeight = calculateCapHeight(stack.rings);
-    if (capHeight <= 0) {
-      return false;
-    }
-
-    // Optional diagnostic consistency: when eliminatedRings carries an
-    // entry for the moving player, ensure it does not exceed the current
-    // cap height and is strictly positive.
-    if (move.eliminatedRings && move.eliminatedRings.length > 0) {
-      const entry = move.eliminatedRings.find((e) => e.player === move.player);
-      if (entry && (entry.count <= 0 || entry.count > capHeight)) {
-        return false;
-      }
-    }
-
-    return true;
+    return (
+      capHeight > 0 &&
+      (move.eliminatedRings == null || move.eliminatedRings[0]?.count === capHeight)
+    );
   }
 
   /**
