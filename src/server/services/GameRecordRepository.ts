@@ -244,6 +244,7 @@ export class GameRecordRepository {
     const db = this.getDb();
     const batchSize = 100;
     const where = this.buildCompletedGamesWhereClause(filter);
+    let pageWhere = where;
     let offset = filter.offset ?? 0;
     const hasLimit = typeof filter.limit === 'number';
     let remaining = hasLimit ? (filter.limit as number) : 0;
@@ -256,14 +257,12 @@ export class GameRecordRepository {
       const take = hasLimit ? Math.min(batchSize, remaining) : batchSize;
 
       const games = await db.game.findMany({
-        where,
+        where: pageWhere,
         include: recordInclude,
-        orderBy: [{ endedAt: 'desc' }, { id: 'asc' }],
+        orderBy: [{ endedAt: { sort: 'desc', nulls: 'first' } }, { id: 'asc' }],
         take,
         skip: offset,
       });
-
-      if (games.length === 0) break;
 
       for (const game of games) {
         // Use type guard to verify complete record data
@@ -281,7 +280,22 @@ export class GameRecordRepository {
         }
       }
 
-      offset += games.length;
+      if (games.length < take) break;
+      // New completions shift offsets, and retention can remove the last row.
+      // Seek by both sort values. PostgreSQL sorts undated games first here.
+      const { endedAt, id } = games[games.length - 1];
+      offset = 0;
+      pageWhere = {
+        AND: [
+          where,
+          {
+            OR: [
+              { endedAt, id: { gt: id } },
+              { endedAt: endedAt === null ? { not: null } : { lt: endedAt } },
+            ],
+          },
+        ],
+      };
     }
   }
 
