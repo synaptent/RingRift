@@ -7,6 +7,8 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from .ai.easy_turn import EASY
+from .ai.points_judgement import NEW_LADDERS, new_ladder_enabled
 from .config.ladder_config import LadderTierConfig
 from .models import AI_BOARDS
 
@@ -22,20 +24,21 @@ def checked_board(board_type: str | None, num_players: int | None, difficulty: i
         )
     if num_players is not None and num_players not in (2, 3, 4):
         raise HTTPException(status_code=400, detail="num_players must be 2, 3, or 4")
-    if difficulty is not None and (difficulty < 1 or difficulty > 10):
-        raise HTTPException(status_code=400, detail="difficulty must be between 1 and 10")
+    most = max(len(rows) for _, rows in NEW_LADDERS.values()) if new_ladder_enabled() else 10
+    if difficulty is not None and not 1 <= difficulty <= most:
+        raise HTTPException(status_code=400, detail=f"difficulty must be between 1 and {most}")
     return board
 
 
-def new_ladder_row(tier: LadderTierConfig, fields: dict, whole_turn: str) -> dict[str, Any]:
+def new_ladder_row(level: int, tier: LadderTierConfig, fields: dict, whole_turn: str) -> dict[str, Any]:
     """A level of the new ladder, with all its parts, as it plays the rules that ladder covers.
 
     ``whole_turn`` is the name of the whole-turn player in replies.
     """
     tier, net = replace(tier, **fields), fields.get("whole_turn_net")
-    kind = whole_turn if tier.whole_turn_ms else tier.ai_type.value
+    kind = "easy" if tier.whole_turn_bot in EASY else whole_turn if tier.whole_turn_ms else tier.ai_type.value
     return {
-        "difficulty": tier.difficulty,
+        "difficulty": level,
         "board_type": tier.board_type.value,
         "num_players": tier.num_players,
         "ai_type": kind,
