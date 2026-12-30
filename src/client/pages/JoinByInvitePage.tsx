@@ -236,6 +236,11 @@ function InviteAttempt({
         throw new Error('The invitation changed. Please reopen the link.');
       }
       expectedRoom.current ??= { id, inviteCode: info.inviteCode, boardType, maxPlayers };
+      // A cancelled room can still list the viewer, but has no game to reopen.
+      if (info.status === 'cancelled') {
+        setError('This game was cancelled.');
+        return true;
+      }
       setGameInfo(info);
       if (info.players.some((p) => p.id === userId)) {
         redirect('/game/' + info.id);

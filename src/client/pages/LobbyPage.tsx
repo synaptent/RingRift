@@ -94,6 +94,11 @@ function startingTime(seconds: number) {
   return rest ? minutes + 'm ' + rest + 's' : minutes + 'm';
 }
 
+function ratedLabel(isRated: unknown) {
+  if (typeof isRated !== 'boolean') return 'Rated status unknown';
+  return isRated ? 'Rated' : 'Unrated';
+}
+
 function GameCard({
   game,
   checkingSeats,
@@ -128,6 +133,18 @@ function GameCard({
       </div>
     );
   }
+  const refresh = (
+    <Button
+      ref={recoveryRef}
+      type="button"
+      variant="outline"
+      size="sm"
+      onClick={onRefresh}
+      disabled={leaving}
+    >
+      Refresh games
+    </Button>
+  );
   const roster = roomSeats(game);
   if (!roster) {
     return (
@@ -138,16 +155,7 @@ function GameCard({
         <p role="status">
           {boardNames[game.boardType]} · Could not confirm the players in this game.
         </p>
-        <Button
-          ref={recoveryRef}
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={onRefresh}
-          disabled={leaving}
-        >
-          Refresh games
-        </Button>
+        {refresh}
       </div>
     );
   }
@@ -155,7 +163,10 @@ function GameCard({
   const isCreator = Boolean(currentUserId) && hostId === currentUserId;
   const seated = humanIds.includes(currentUserId);
   const isFull = playerCount >= game.maxPlayers;
-  const canJoin = !seated && !isFull && game.status === 'waiting';
+  // Joining can start a rated clock. Keep existing seats and spectating
+  // available while the player refreshes an incomplete offer.
+  const openSeat = !seated && !isFull && game.status === 'waiting';
+  const termsKnown = typeof game.isRated === 'boolean' && game.timeControl != null;
 
   return (
     <div
@@ -167,8 +178,10 @@ function GameCard({
           <h4 className="font-semibold text-ink break-all">
             {`${game.player1?.username?.trim() || 'Unknown'}'s Game`}
           </h4>
-          {game.isRated && (
-            <span className="rounded-lg bg-ground px-2 py-0.5 text-soft">Rated</span>
+          {game.isRated !== false && (
+            <span className="rounded-lg bg-ground px-2 py-0.5 text-soft">
+              {ratedLabel(game.isRated)}
+            </span>
           )}
           {game.status === 'active' && (
             <span className="rounded-lg bg-ground px-2 py-0.5 text-soft">In Progress</span>
@@ -185,13 +198,15 @@ function GameCard({
           <span className="font-medium text-ink">Board:</span>{' '}
           <span className="text-soft">{boardNames[game.boardType]}</span>
         </div>
-        {game.timeControl && (
+        {game.timeControl ? (
           <div>
             <span className="font-medium text-ink">Time:</span>{' '}
             <span className="text-soft">
               {startingTime(game.timeControl.initialTime)} +{game.timeControl.increment}s
             </span>
           </div>
+        ) : (
+          <div>Clock unavailable</div>
         )}
         <div>
           <span className="font-medium text-ink">Rating:</span>{' '}
@@ -206,11 +221,18 @@ function GameCard({
             Return to game
           </Button>
         )}
-        {canJoin && (
+        {openSeat && !termsKnown && refresh}
+        {openSeat && termsKnown && (
           <Button
+            ref={recoveryRef}
             type="button"
             className="flex-1"
             disabled={joinDisabled || leaving}
+            onKeyDown={(event) => {
+              // Holding the key used to refresh must not also take the seat.
+              if (event.repeat && (event.key === 'Enter' || event.key === ' '))
+                event.preventDefault();
+            }}
             onClick={() => onJoin(game.id)}
           >
             Join Game
@@ -529,7 +551,7 @@ function sortGames(games: Game[], sortBy: SortOption): Game[] {
     case 'board_type':
       return sorted.sort((a, b) => a.boardType.localeCompare(b.boardType));
     case 'rating':
-      return sorted.sort((a, b) => (b.isRated ? 1 : 0) - (a.isRated ? 1 : 0));
+      return sorted.sort((a, b) => Number(b.isRated === true) - Number(a.isRated === true));
     default:
       return sorted;
   }
@@ -1440,7 +1462,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                       {boardNames[game.boardType]} · {game.playerCount} players · {game.moveCount}{' '}
                       actions
                       <div className="text-sm text-soft">
-                        {game.isRated ? 'Rated' : 'Unrated'} · {formatCreatedAt(game.createdAt)}
+                        {ratedLabel(game.isRated)} · {formatCreatedAt(game.createdAt)}
                       </div>
                     </div>
                     <Button

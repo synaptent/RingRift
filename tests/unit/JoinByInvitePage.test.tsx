@@ -92,6 +92,50 @@ it('returns a player already waiting without another join', async () => {
   expect(submit).not.toHaveBeenCalled();
 });
 
+it.each(['initial', 'after a lost reply', 'manual check'])(
+  'stays off the board for a cancelled invitation with a listed seat (%s)',
+  async (stage) => {
+    if (stage !== 'initial') {
+      read.mockResolvedValueOnce(waiting);
+      submit.mockRejectedValueOnce(new Error('Lost reply'));
+    }
+    if (stage === 'manual check') read.mockRejectedValueOnce(new Error('Offline'));
+    read.mockResolvedValue({
+      ...waiting,
+      status: 'cancelled',
+      players: [me],
+      allowSpectators: true,
+    });
+    await act(async () => {
+      show();
+    });
+    if (stage === 'manual check') {
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Check my seat' }));
+      });
+    }
+    expect(screen.queryByText('Board expected')).toBeNull();
+    expect(screen.getByText('This game was cancelled.')).toBeVisible();
+    expect(screen.getByText(/go to (the )?lobby/i)).toBeVisible();
+    expect(
+      screen.queryByRole('button', {
+        name: /check my seat|try again|join this game|spectate|watch this game/i,
+      })
+    ).toBeNull();
+    expect(submit).toHaveBeenCalledTimes(stage === 'initial' ? 0 : 1);
+  }
+);
+
+it.each(['active', 'paused', 'completed', 'finished', 'abandoned'])(
+  'keeps access through an existing seat for a %s game',
+  async (status) => {
+    read.mockResolvedValue({ ...waiting, status, players: [me] });
+    show();
+    expect(await screen.findByText('Board expected')).toBeVisible();
+    expect(submit).not.toHaveBeenCalled();
+  }
+);
+
 describe('invite lifecycle', () => {
   type Lookup = Awaited<ReturnType<typeof gameApi.getGameByInvite>>;
   function pending<T>() {
