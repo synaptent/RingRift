@@ -190,27 +190,28 @@ export function useSandboxInteractions({
     // or one of the stack's rings. The engine lists each choice separately.
     if (moves.length !== 1) return;
     const [move] = moves;
-    const simple =
+    const ordinaryMovement =
       state.currentPhase === 'movement' &&
-      move.type === 'move_stack' &&
       !move.direction &&
       !state.board.edges &&
       !hasJoinedEdges(state.rulesOptions);
-    const continuation =
-      state.currentPhase === 'chain_capture' &&
-      move.type === 'continue_capture_segment' &&
+    const simple = ordinaryMovement && move.type === 'move_stack';
+    // An initial jump can be forced in movement, never in the optional capture phase.
+    const jump =
+      ((ordinaryMovement && move.type === 'overtaking_capture') ||
+        (state.currentPhase === 'chain_capture' && move.type === 'continue_capture_segment')) &&
       move.player === state.currentPlayer &&
       !!move.from &&
       !!move.captureTarget &&
       !!move.to;
-    if (!simple && !continuation && !move.type.startsWith('no_')) return;
+    if (!simple && !jump && !move.type.startsWith('no_')) return;
     applyingForced.current = engine;
     try {
       await engine.applyCanonicalMove(move);
       if (activeEngine.current !== engine) return;
       clearSelection();
       bumpSandboxTurn();
-      if (continuation) maybeRunSandboxAiIfNeeded();
+      if (jump) maybeRunSandboxAiIfNeeded();
     } catch {
       if (activeEngine.current === engine) triggerInvalidMove(move.to, 'unknown');
     } finally {

@@ -13,6 +13,7 @@ import { gameApi } from '../../../src/client/services/api';
 import { checkOpponents } from '../../../src/client/utils/aiOpponent';
 import { MemoryRouter, useNavigate, Route, Routes } from 'react-router-dom';
 import { addCornerClaim } from '../../helpers/territoryChoices';
+import { setUpSoleJump } from '../../helpers/soleJump';
 import { SandboxProvider, useSandbox } from '../../../src/client/contexts/SandboxContext';
 import { SandboxGameHost } from '../../../src/client/pages/SandboxGameHost';
 import * as lifecycle from '../../../src/client/hooks/useSandboxGameLifecycle';
@@ -1441,6 +1442,68 @@ describe('sandbox choice lifetime across game boundaries', () => {
     });
     expect(game.state().sandboxEngine).toBeNull();
     expect(game.state().config).toEqual(prior);
+  });
+
+  it('records the same forced first jump as a manual jump after Undo', async () => {
+    const game = setup(2, true);
+    const state = game.engine().getGameState();
+    const jump = setUpSoleJump(state);
+    jest.useFakeTimers();
+    await game.restore(false, state);
+    expect(game.engine().getValidMoves(1)).toMatchObject([{ type: 'overtaking_capture', ...jump }]);
+    await waitForLanding();
+    const automatic = game.engine().getGameState();
+    const jumps = automatic.moveHistory.filter((m) => m.type === 'overtaking_capture');
+    expect(jumps).toMatchObject([jump]);
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await waitForLanding();
+    expect(game.engine().getGameState().moveHistory).toHaveLength(0);
+    for (const { x, y } of [jump.from, jump.to]) {
+      await act(async () => {
+        fireEvent.click(getSquareCell(x, y));
+      });
+    }
+    await waitForLanding();
+    const manual = game.engine().getGameState();
+    const notation = (moves: Move[]) =>
+      serializeGameNotation({ boardType: 'square8', numPlayers: 2, moves });
+    expect(notation(automatic.moveHistory)).toBe(notation(manual.moveHistory));
+    expect(fingerprintGameState(automatic)).toBe(fingerprintGameState(manual));
+  });
+
+  it('starts a forced jump after placing on an occupied stack', async () => {
+    const game = setup(2, true);
+    const state = game.engine().getGameState();
+    const jump = setUpSoleJump(state);
+    state.currentPhase = 'ring_placement';
+    addStack(state.board, jump.from, 1);
+    state.players[0].ringsInHand++;
+    jest.useFakeTimers();
+    await game.restore(false, state);
+    // Select the occupied stack, then place the one permitted ring on it.
+    for (let i = 0; i < 2; i++) {
+      await act(async () => {
+        fireEvent.click(getSquareCell(0, 0));
+      });
+    }
+    expect(game.engine().getGameState().moveHistory).toMatchObject([{ type: 'place_ring' }]);
+    await act(() => jest.advanceTimersByTimeAsync(2500));
+    expect(game.engine().getGameState().moveHistory[1]).toMatchObject({
+      type: 'overtaking_capture',
+      ...jump,
+    });
+  });
+
+  it('waits when the first jump can leave a ring or a marker', async () => {
+    const game = setup(2, true);
+    const state = game.engine().getGameState();
+    setUpSoleJump(state);
+    state.rulesOptions = { ...state.rulesOptions, leaveRing: 'either' };
+    jest.useFakeTimers();
+    await game.restore(false, state);
+    expect(game.engine().getValidMoves(1).map((m) => m.leaves)).toEqual([undefined, 'top']);
+    await waitForLanding();
+    expect(game.engine().getGameState().moveHistory).toHaveLength(0);
   });
 
   function midChain(game: ReturnType<typeof setup>) {
