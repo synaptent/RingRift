@@ -1,3 +1,6 @@
+import { getLineDirections } from '../../shared/engine/aggregates/LineAggregate';
+import { getEffectiveLineLengthThreshold } from '../../shared/engine/rulesConfig';
+import { coordinateOn } from '../../shared/engine/joinedEdges';
 import type { BoardDecisionHighlightsViewModel } from './gameViewModels';
 import { positionlessMoveLabel } from '../utils/moveTypeLabels';
 import { positionKeys } from '../../shared/engine/positionKeys';
@@ -151,7 +154,19 @@ function recoveryLine(
   )
     return null;
   const names = Array.from(cells, (cell) => historyCell(cell, options));
-  if (!names.includes(to) || names.includes('') || new Set(names).size !== cells.length)
+  if (
+    !names.includes(to) ||
+    names.includes('') ||
+    new Set(names).size !== cells.length ||
+    !isMarkerRun(cells, options)
+  )
+    return null;
+  // R112 allows a longer paid line. A free segment can never exceed the
+  // two-player threshold, even when the recording omits the seat count.
+  if (
+    move.recoveryOption === 2 &&
+    cells.length > getEffectiveLineLengthThreshold(options?.boardType ?? 'square8', 2)
+  )
     return null;
   return { cells, names };
 }
@@ -221,6 +236,26 @@ export function describeRecordedPayment(
   }
 }
 
+// The log can lack the player count and edge setting. Accept the shortest
+// multiplayer line and possible joined edges, but never label a gap or bend.
+// Like replay, use the set of cells, regardless of the order they arrived in.
+function isMarkerRun(cells: Position[], options?: MoveNotationOptions): boolean {
+  const board = options?.boardType ?? 'square8';
+  const size = options?.boardSizeOverride ?? BOARD_CONFIGS[board]?.size;
+  if (!size || cells.length > size || cells.length < getEffectiveLineLengthThreshold(board, 3))
+    return false;
+  const coord = coordinateOn(
+    board === 'square8' && size === BOARD_CONFIGS.square8.size ? { edges: 'joined' } : {}
+  );
+  const key = (x: number, y: number) => x + ',' + y;
+  const members = new Set(cells.map(({ x, y }) => key(x, y)));
+  return getLineDirections(board).some(({ x: dx, y: dy }) =>
+    cells.some(({ x, y }) =>
+      cells.every((_, i) => members.has(key(coord(x + i * dx), coord(y + i * dy))))
+    )
+  );
+}
+
 // Two intersecting lines can share move.to. An exact line records its
 // geometry in formedLines. An overlength choice needs the actual collapse.
 type LineMove = Pick<Move, 'type' | 'player' | 'formedLines' | 'collapsedMarkers'>;
@@ -231,7 +266,8 @@ function lineSelection(move: LineMove, options?: MoveNotationOptions): LineSelec
   if (!Array.isArray(cells) || !cells.length) return null;
   if (whole && (!lines || cells.length !== lines[0]?.length)) return null;
   const names = Array.from(cells, (cell) => historyCell(cell, options));
-  if (names.includes('') || new Set(names).size !== names.length) return null;
+  if (names.includes('') || new Set(names).size !== names.length || !isMarkerRun(cells, options))
+    return null;
 
   if (lines != null) {
     const line = lines[0];
@@ -243,8 +279,13 @@ function lineSelection(move: LineMove, options?: MoveNotationOptions): LineSelec
       line.length !== line.positions.length
     )
       return null;
-    const members = new Set(line.positions.map((cell) => historyCell(cell, options)));
-    if (members.has('') || members.size !== line.length || names.some((name) => !members.has(name)))
+    const members = new Set(Array.from(line.positions, (cell) => historyCell(cell, options)));
+    if (
+      members.has('') ||
+      members.size !== line.length ||
+      names.some((name) => !members.has(name)) ||
+      !isMarkerRun(line.positions, options)
+    )
       return null;
   }
 
@@ -263,7 +304,6 @@ function formatCellRun(
   const { cells, names } = selection;
   // Replay compares sets of cells. Compress only consecutive cells on a
   // straight line. For example, g6, h6, a6, b6 crosses a joined edge.
-  if (cells.length === 1) return names[0];
   const ordered = [...cells].sort((a, b) => a.x - b.x || a.y - b.y);
   const [start, next] = ordered;
   const dx = next.x - start.x;
@@ -276,6 +316,40 @@ function formatCellRun(
     return historyCell(start, options) + '–' + historyCell(ordered[ordered.length - 1], options);
   }
   return names.join(', ');
+}
+
+// Legacy territory actions can list losses from several seats. One bad
+// entry makes the total unknown, even if the other entries are usable.
+function territoryLosses(entries: Move['eliminatedRings']): number | undefined {
+  if (!Array.isArray(entries)) return undefined;
+  let total = 0;
+  for (const entry of entries) {
+    if (
+      !Number.isInteger(entry?.player) ||
+      entry.player < 1 ||
+      entry.player > 4 ||
+      !Number.isSafeInteger(entry.count) ||
+      entry.count < 0
+    )
+      return undefined;
+    total += entry.count;
+  }
+  return Number.isSafeInteger(total) ? total : undefined;
+}
+
+export function legacyTerritoryDetails(move: Move): string {
+  const regions = move.claimedTerritory ?? move.disconnectedRegions;
+  const total = territoryLosses(move.eliminatedRings);
+  const parts: string[] = [];
+  if (
+    Array.isArray(regions) &&
+    regions.length &&
+    regions.every((region) => Array.isArray(region?.spaces))
+  ) {
+    parts.push(`${regions.length} region${regions.length === 1 ? '' : 's'}`);
+  }
+  if (total) parts.push(`${total} ring${total === 1 ? '' : 's'} eliminated`);
+  return parts.length ? ` (${parts.join(', ')})` : '';
 }
 
 // The player choosing a region need not own its boundary. Report only

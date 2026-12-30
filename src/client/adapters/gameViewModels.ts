@@ -36,7 +36,11 @@ import type {
 } from '../../shared/types/game';
 import { territoryChoiceSpaces } from '../utils/territoryChoiceSpaces';
 import { BOARD_CONFIGS, isSquareBoard, positionToString } from '../../shared/types/game';
-import { describeRecordedDecision, describeRecordedTravel } from './decisionHistory';
+import {
+  describeRecordedDecision,
+  describeRecordedTravel,
+  legacyTerritoryDetails,
+} from './decisionHistory';
 import {
   computeRingEliminationVictoryThreshold,
   computeTerritoryVictoryMinimum,
@@ -1491,20 +1495,7 @@ function describeHistoryEntry(
     }
     case 'process_territory_region': {
       const decisionTag = getDecisionTagForMove(action) ?? '';
-      const regionCount =
-        action.claimedTerritory?.length ?? action.disconnectedRegions?.length ?? 0;
-      const eliminatedTotal = (action.eliminatedRings ?? []).reduce(
-        (sum, entry) => sum + entry.count,
-        0
-      );
-      const parts: string[] = [];
-      if (regionCount > 0) {
-        parts.push(`${regionCount} region${regionCount === 1 ? '' : 's'}`);
-      }
-      if (eliminatedTotal > 0) {
-        parts.push(`${eliminatedTotal} ring${eliminatedTotal === 1 ? '' : 's'} eliminated`);
-      }
-      const detail = parts.length > 0 ? ` (${parts.join(', ')})` : '';
+      const detail = legacyTerritoryDetails(action);
       return `${moveLabel} — ${decisionTag}Territory / elimination processing by ${playerLabel}${detail}`;
     }
     case 'skip_placement': {

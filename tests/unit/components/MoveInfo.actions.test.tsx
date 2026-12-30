@@ -113,3 +113,32 @@ it('does not project an invalid cube coordinate onto an occupied hex', () => {
   );
   expect(screen.queryByText(/^over /)).not.toBeInTheDocument();
 });
+
+it.each([1, 6])('omits a jump endpoint recorded as the target on rank %i', (y) => {
+  show('overtaking_capture', {
+    from: { x: 0, y: 1 },
+    to: { x: 0, y: 6 },
+    captureTarget: { x: 0, y, z: null },
+  });
+  expect(screen.getByText('a7')).toBeVisible();
+  expect(screen.getByText('a2')).toBeVisible();
+  expect(screen.queryByText(/^over /)).toBeNull();
+});
+
+it.each([
+  { x: 0, y: 2, z: -2 },
+  { x: 0, y: 2 },
+])('keeps the Hex8 route when the jumped cell repeats the chain jump endpoint %p', (to) => {
+  show(
+    'continue_capture_segment',
+    {
+      from: { x: 0, y: 0, z: 0 },
+      to,
+      captureTarget: { x: 0, y: 2, z: -2 },
+    },
+    'hex8'
+  );
+  expect(screen.getByText('e5')).toBeVisible();
+  expect(screen.getByText('g5')).toBeVisible();
+  expect(screen.queryByText(/^over /)).toBeNull();
+});

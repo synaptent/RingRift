@@ -554,6 +554,50 @@ describe('GameEventLog', () => {
       expect(screen.getByText(/\[Line order\] processed 1 line/)).toBeInTheDocument();
     });
 
+    describe('legacy territory totals', () => {
+      const loss = { player: 2, count: 3 };
+      const area = { spaces: [{ x: 2, y: 3 }], controllingPlayer: 1, isDisconnected: true };
+
+      it.each([
+        { eliminatedRings: { 2: 3 } },
+        { eliminatedRings: [loss, null] },
+        { eliminatedRings: [loss, { player: 3, count: '2' }] },
+        { eliminatedRings: [loss, { player: 3, count: -1 }] },
+        { eliminatedRings: [loss, { player: 3, count: 0.5 }] },
+        { eliminatedRings: [loss, { player: 3, count: Number.MAX_SAFE_INTEGER }] },
+        { eliminatedRings: [loss, { player: 0, count: 1 }] },
+      ])(
+        'keeps the area and nearby moves without reporting a partial loss %#',
+        ({ eliminatedRings }) => {
+          const action = createMove({
+            type: 'process_territory_region',
+            moveNumber: 2,
+            disconnectedRegions: [area],
+            eliminatedRings: eliminatedRings as unknown as NonNullable<Move['eliminatedRings']>,
+          });
+          render(
+            <GameEventLog
+              history={[createHistoryEntry(), createHistoryEntry({ moveNumber: 2, action })]}
+            />
+          );
+          expect(screen.getByText(/#1 — P1 placed/)).toBeInTheDocument();
+          expect(screen.getByText(/Territory \/ elimination processing by P1/)).toHaveTextContent(
+            /\(1 region\)$/
+          );
+        }
+      );
+
+      it('keeps all players’ losses when the region list is incomplete', () => {
+        const action = createMove({
+          type: 'process_territory_region',
+          claimedTerritory: [area, null] as unknown as NonNullable<Move['claimedTerritory']>,
+          eliminatedRings: [loss, { player: 3, count: 0 }, { player: 4, count: 2 }],
+        });
+        render(<GameEventLog history={[createHistoryEntry({ action })]} />);
+        expect(screen.getByRole('listitem')).toHaveTextContent(/by P1 \(5 rings eliminated\)$/);
+      });
+    });
+
     it('formats territory processing moves correctly', () => {
       const history = [
         createHistoryEntry({

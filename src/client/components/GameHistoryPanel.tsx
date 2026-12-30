@@ -236,7 +236,7 @@ function getPositionDescription(
     (type === 'overtaking_capture' || type === 'continue_capture_segment')
   ) {
     const jumped = cellName(moveData.captureTarget, boardType);
-    if (jumped) return `from ${from} over ${jumped} to ${to}`;
+    if (jumped && jumped !== from && jumped !== to) return `from ${from} over ${jumped} to ${to}`;
   }
   return [from && `from ${from}`, to && `to ${to}`].filter(Boolean).join(boardType ? ' ' : ' → ');
 }
@@ -847,18 +847,15 @@ export function GameHistoryPanel({
   // Older histories can omit the seat. Only a replay that opens successfully
   // can recover it from the winning account, including after a swap.
   const result = history?.result;
-  // Keep the move text available without attributing a disputed recording
-  // to somebody who is no longer in this room.
+  // A rejoin can replace a player before the saved result arrives. Keep
+  // the action, but only name accounts still present in the final roster.
   const actorLabel = (move: GameHistoryMove) => {
-    if (
-      !playerError &&
-      (!terminalRoom || !result || roomState?.players.some((p) => p.id === move.playerId))
-    )
+    if (!playerError && (!terminalRoom || roomState?.players.some((p) => p.id === move.playerId)))
       return move.playerName;
     const seat = move.moveData.player;
-    return typeof seat === 'number' && Number.isInteger(seat) && seat >= 1 && seat <= 4
-      ? `Player ${seat}`
-      : 'Player';
+    if (typeof seat !== 'number' || !Number.isInteger(seat) || seat < 1 || seat > 4)
+      return 'Player';
+    return roomState?.players.some((p) => p.playerNumber === seat) ? `Player ${seat}` : 'Player';
   };
   // These external endings can have a final board without a first action.
   const canReplay =

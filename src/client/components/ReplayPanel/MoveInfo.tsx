@@ -27,14 +27,22 @@ function formatMoveType({ moveType, move }: ReplayMoveRecord): string {
   return formatMoveTypeLabel(moveType as MoveType);
 }
 
-function jumpTarget(move: ReplayMoveRecord, options?: MoveNotationOptions): Position | undefined {
+function jumpTarget(
+  move: ReplayMoveRecord,
+  from: Position,
+  to: Position,
+  options?: MoveNotationOptions
+): Position | undefined {
   if (move.moveType !== 'overtaking_capture' && move.moveType !== 'continue_capture_segment') {
     return undefined;
   }
 
   // The history payload may omit the target. The endpoints alone cannot identify it.
   const target = move.move?.captureTarget as Position | undefined;
-  if (!target) return undefined;
+  // The jumped stack must be distinct from both ends. On a hex board
+  // x and y identify the cell even when the recording omits z.
+  if (!target || [from, to].some((end) => end.x === target.x && end.y === target.y))
+    return undefined;
   if (!options) {
     return Number.isInteger(target.x) &&
       Number.isInteger(target.y) &&
@@ -109,7 +117,7 @@ export function MoveInfo({
     move.moveType === 'continue_capture_segment'
       ? move.move?.leaves
       : undefined;
-  const target = fromPos && toPos && jumpTarget(move, notationOptions);
+  const target = fromPos && toPos && jumpTarget(move, fromPos, toPos, notationOptions);
 
   return (
     <div className={`space-y-1 ${className}`}>

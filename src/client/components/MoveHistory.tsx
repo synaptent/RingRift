@@ -138,10 +138,11 @@ function formatMoveCompact(move: Move, options: MoveNotationOptions): string {
     }
     case 'overtaking_capture':
     case 'continue_capture_segment': {
-      // The landing is never the jumped stack, even in a partial recording.
+      // A recorded target at either endpoint cannot identify the jumped stack.
       const from = safeFormatPosition(move.from, options);
-      const over = safeFormatPosition(move.captureTarget, options);
+      const target = safeFormatPosition(move.captureTarget, options);
       const to = safeFormatPosition(move.to, options);
+      const over = target === from || target === to ? '?' : target;
       return `${from}${typeSymbol}${over}→${to}${formatWay(move)}${formatLeft(move)}`;
     }
     case 'process_line':

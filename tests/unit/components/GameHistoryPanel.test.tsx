@@ -2782,6 +2782,39 @@ describe('GameHistoryPanel', () => {
           expect(mockGetGameHistory).toHaveBeenCalledTimes(2);
         });
 
+        it.each([
+          { seat: 1, expected: 'Player 1' },
+          { seat: 3, expected: 'Player' },
+          { seat: undefined, expected: 'Player' },
+        ])(
+          'uses $expected for seat $seat after a roster correction before the result is saved',
+          async ({ seat, expected }) => {
+            const game = room();
+            const view = await showHistory(game);
+            const replacement = { ...game.players[0], id: 'new-owner', username: 'New owner' };
+            const pending = history('Previous owner');
+            if (seat === undefined) delete pending.moves[0].moveData.player;
+            else pending.moves[0].moveData.player = seat;
+            mockGetGameHistory.mockResolvedValueOnce(pending);
+            await act(async () =>
+              view.rerender(panel({ ...game, players: [game.players[1], replacement] }))
+            );
+
+            expect(await screen.findByText('This recording has no final result.')).toBeVisible();
+            expect(screen.queryByText('Previous owner')).toBeNull();
+            expect(screen.queryByTitle('Previous owner')).toBeNull();
+            expect(screen.getByTitle(expected)).toHaveTextContent(expected);
+            expect(screen.queryByTestId('open-replay-button')).toBeNull();
+
+            const corrected = history('New owner');
+            corrected.moves[0].playerId = replacement.id;
+            mockGetGameHistory.mockResolvedValueOnce(corrected);
+            await click(screen.getByRole('button', { name: 'Reload history' }));
+            expect(await screen.findByText('New owner')).toBeVisible();
+            expect(mockGetGameDetails).not.toHaveBeenCalled();
+          }
+        );
+
         it('rejects a stale human account on fresh reads and recovers with the corrected history', async () => {
           const game = room();
           const replacement = { ...game.players[0], id: 'new-owner', username: 'New owner' };
@@ -2830,7 +2863,9 @@ describe('GameHistoryPanel', () => {
           const players = game.players.map((p) =>
             p.playerNumber === 1 ? { ...p, id: 'replacement' } : p
           );
-          mockGetGameHistory.mockResolvedValueOnce(history('Updated player'));
+          const updated = history('Updated player');
+          updated.moves[0].playerId = 'replacement';
+          mockGetGameHistory.mockResolvedValueOnce(updated);
           view.rerender(panel({ ...game, players }));
           expect(signal?.aborted).toBe(true);
           await screen.findByText('Updated player');

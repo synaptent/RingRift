@@ -314,3 +314,75 @@ it('does not present anchors as destinations for legacy room choices from the ro
     expect(row).not.toHaveTextContent(/h7|\bto\b|space/);
   }
 });
+
+it('names a recorded marker run without needing a full line, never stray markers', async () => {
+  const positions = [0, 1, 2, 3, 4].map((x) => ({ x, y: 2, z: null }));
+  const step = { type: 'choose_line_reward', to: positions[0] };
+  const [valid, ...partial] = await history('square8', [
+    { ...step, collapsedMarkers: positions.slice(1).reverse() },
+    { ...step, collapsedMarkers: positions.slice(0, 1) },
+    { ...step, collapsedMarkers: positions.slice(1, 3) },
+    { ...step, collapsedMarkers: positions.filter(({ x }) => x !== 2) },
+    {
+      ...step,
+      collapsedMarkers: positions.slice(0, 4),
+      formedLines: [
+        {
+          player: 2,
+          length: 5,
+          direction: { x: 1, y: 0 },
+          positions: [...positions.slice(0, 4), { x: 6, y: 2, z: null }],
+        },
+      ],
+    },
+  ]);
+  expect(valid).toHaveAccessibleName(/Line b6–e6 \(legacy\)/);
+  for (const row of partial) {
+    expect(row).toHaveAccessibleName(/Line Reward \(legacy\)/);
+    expect(row).not.toHaveTextContent(/\b[a-e]6\b/);
+  }
+});
+
+it('keeps price and route when the recorded recovery geometry is incomplete', async () => {
+  const slide = {
+    type: 'recovery_slide',
+    from: { x: 2, y: 2, z: null },
+    to: { x: 3, y: 3, z: null },
+    recoveryMode: 'line',
+    recoveryOption: 1,
+    extractionStacks: ['7,7'],
+  };
+  const column = [1, 2, 3, 4, 5].map((y) => ({ x: 3, y, z: null }));
+  const free = { ...slide, recoveryOption: 2, extractionStacks: [] };
+  const [paid, gap, long, valid] = await history('square8', [
+    { ...slide, collapsePositions: column },
+    { ...slide, collapsePositions: column.filter(({ y }) => y !== 2) },
+    { ...free, collapsePositions: column },
+    { ...free, collapsePositions: column.slice(1).reverse() },
+  ]);
+  expect(paid).toHaveAccessibleName(/Line d7–d3.*Pay 1 from h1/);
+  expect(gap).toHaveAccessibleName(/c6→d5.*Pay 1 from h1/);
+  expect(gap).not.toHaveTextContent(/Line|d7|d4|d3/);
+  expect(long).toHaveAccessibleName(/c6→d5.*Free segment/);
+  expect(long).not.toHaveTextContent(/d7|d3|Pay/);
+  expect(valid).toHaveAccessibleName(/Free segment d6–d3/);
+});
+
+it('keeps both ends in the room row when a jump endpoint was recorded as the target', async () => {
+  const from = { x: 0, y: 1 };
+  const to = { x: 0, y: 6, z: null };
+  const jump = { type: 'overtaking_capture', from, to };
+  const chain = { type: 'continue_capture_segment', from: to, to: from };
+  const [badStart, badEnd, first, second] = await history('square8', [
+    { ...jump, captureTarget: { ...from, z: null } },
+    { ...chain, captureTarget: { ...from } },
+    { ...jump, captureTarget: { x: 0, y: 3 } },
+    { ...chain, captureTarget: { x: 0, y: 3 } },
+  ]);
+  expect(first).toHaveTextContent('from a7 over a5 to a2');
+  expect(second).toHaveTextContent('from a2 over a5 to a7');
+  expect(badStart).toHaveTextContent('from a7 to a2');
+  expect(badEnd).toHaveTextContent('from a2 to a7');
+  fireEvent.click(badStart);
+  expect(screen.getByText(/"captureTarget"/)).toBeInTheDocument();
+});
