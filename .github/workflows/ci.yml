@@ -950,13 +950,21 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Check strength reporting
+        run: python -m pytest -q tests/scripts/test_strength_summary.py
+
       - name: Run strength regression gate (CI preset)
+        id: strength
         working-directory: ai-service
         run: |
           mkdir -p results
           python scripts/run_strength_regression_gate.py \
             --mode ci \
             --output-json results/ai_strength_regression_gate.json
+
+      - name: Show how many strength games actually ran
+        if: ${{ !cancelled() && steps.strength.outcome != 'skipped' }}
+        run: python scripts/strength_summary.py ai-service/results/ai_strength_regression_gate.json
 
       - name: Upload strength regression gate report
         if: always()
