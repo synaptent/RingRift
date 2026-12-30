@@ -28,6 +28,12 @@ BOARD_CONFIGS: dict[BoardType, BoardConfig] = {
         rings_per_player=18,
         line_length=3,  # 8x8 uses 3-marker lines, larger boards use 4
     ),
+    BoardType.SQUARE10: BoardConfig(
+        size=10,
+        total_spaces=100,
+        rings_per_player=36,
+        line_length=4,
+    ),
     BoardType.SQUARE19: BoardConfig(
         size=19,
         total_spaces=361,
@@ -68,7 +74,7 @@ def get_effective_line_length(board_type: BoardType, num_players: int) -> int:
     - square8 3-4 player: line length = 3
     - hex8 2-player: line length = 4
     - hex8 3-4 player: line length = 3
-    - square19 and hexagonal: line length = 4 (all player counts)
+    - square10, square19 and hexagonal: line length = 4 (all player counts)
     """
     # Per RR-CANON-R120: square8 and hex8 2-player games require line length 4,
     # while 3-4 player games require line length 3.
@@ -76,7 +82,7 @@ def get_effective_line_length(board_type: BoardType, num_players: int) -> int:
         return 4 if num_players == 2 else 3
 
     # For all other configurations, use the base line_length from BOARD_CONFIGS:
-    # - square19: 4
+    # - square10 and square19: 4
     # - hexagonal: 4
     return BOARD_CONFIGS[board_type].line_length
 
@@ -201,8 +207,9 @@ def effective_move_cap(requested: int | None, state: GameState) -> int:
 
 
 def uses_land_target(rules_options: dict | None) -> bool:
-    """Whether a game has the land target of RR-CANON-R064 and the claim rule of R147."""
-    return (rules_options or {}).get("territoryRules") == "land-target"
+    """Whether a game has the land target of RR-CANON-R064. ``territoryRules`` is its older name."""
+    rules = rules_options or {}
+    return rules.get("landTarget") == "alone" or rules.get("territoryRules") == "land-target"
 
 
 def get_territory_victory_minimum(board_type: BoardType, num_players: int, rules_options: dict | None = None) -> int:
@@ -216,7 +223,7 @@ def get_territory_victory_minimum(board_type: BoardType, num_players: int, rules
     This dual-condition rule makes territory victory more achievable in
     multiplayer games while maintaining balance.
 
-    With ``territoryRules: land-target`` it is the land target of RR-CANON-R064, more than
+    With ``landTarget: alone`` it is the land target of RR-CANON-R064, more than
     2 / (players + 2) of the board, which wins alone.
 
     Args:
@@ -302,6 +309,7 @@ def get_rings_per_player(
 
     Per BOARD_CONFIGS:
     - square8: 18
+    - square10: 36
     - square19: 72
     - hex8: 18
     - hexagonal: 96
@@ -321,6 +329,7 @@ def get_board_size(board_type: BoardType) -> int:
 
     Per BOARD_CONFIGS, size = bounding box for hex boards (2*radius + 1):
     - square8: 8
+    - square10: 10
     - square19: 19
     - hex8: 9 (bounding box for radius=4)
     - hexagonal: 25 (bounding box for radius=12)
@@ -336,6 +345,7 @@ def get_total_spaces(board_type: BoardType) -> int:
 
     Per BOARD_CONFIGS:
     - square8: 64
+    - square10: 100
     - square19: 361
     - hex8: 61
     - hexagonal: 469

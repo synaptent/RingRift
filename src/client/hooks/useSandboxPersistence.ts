@@ -24,7 +24,7 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import toast from 'react-hot-toast';
 import type { GameState } from '../../shared/types/game';
-import { hasJoinedEdges } from '../../shared/engine/standardRules';
+import { isKeptOutOfSaves } from '../../shared/engine/standardRules';
 import type { ClientSandboxEngine } from '../sandbox/ClientSandboxEngine';
 import { sandboxReplayPlayer } from '../sandbox/sandboxReplayPlayers';
 import { getReplayService } from '../services/ReplayService';
@@ -375,8 +375,9 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
       }
     }
     if (!autoSaveGames || !victoryResult || recording.status !== 'idle') return;
-    // Saved games do not keep joined edges, so a replay would be wrong.
-    if (hasJoinedEdges(engine.getGameState().rulesOptions)) return;
+    // Saved games do not know every board, so a replay would be wrong.
+    const { boardType, rulesOptions } = engine.getGameState();
+    if (isKeptOutOfSaves(boardType, rulesOptions)) return;
 
     // An older game may still need its local fallback. Complete the write but
     // never publish that result into the next game's controls or refs.

@@ -23,6 +23,7 @@ from app.models import (
     TimeControl,
 )
 from app.rules.core import (
+    BOARD_CONFIGS,
     count_buried_rings,
     infer_total_rings_in_play,
     is_eligible_for_recovery,
@@ -339,6 +340,41 @@ class TestValidateRecoverySlide:
         result = validate_recovery_slide(state, move)
         assert result.valid is False
         assert "eligible" in result.reason.lower()
+
+    @pytest.mark.parametrize("board_type", [BoardType.SQUARE8, BoardType.SQUARE10, BoardType.SQUARE19])
+    @pytest.mark.parametrize("mode", ["line", "fallback"])
+    def test_square_slide_rejects_a_third_coordinate_before_payment(self, board_type, mode):
+        from app.game_engine import GameEngine
+
+        state = create_test_state(board_type)
+        state.board.size = BOARD_CONFIGS[board_type].size
+        if mode == "line":
+            for x in (1, 2, 3):
+                add_marker(state, Position(x=x, y=3), 1)
+        add_marker(state, Position(x=4, y=2), 1)
+        add_stack(state, Position(x=0, y=0), [1, 2])
+        move = Move(
+            id="slide",
+            type=MoveType.RECOVERY_SLIDE,
+            recovery_mode=mode,
+            player=1,
+            from_pos=Position(x=4, y=2),
+            to=Position(x=4, y=3),
+            timestamp=datetime.now(),
+            thinkTime=0,
+            moveNumber=1,
+            extraction_stacks=["0,0"],
+        )
+        assert validate_recovery_slide(state, move).valid
+        replayed = GameEngine.apply_move(state, move, trace_mode=True, recorded_replay=True)
+        assert replayed.board.stacks["0,0"].stack_height == 1
+        before = state.model_dump()
+        invalid = move.model_copy(update={"to": Position(x=4, y=3, z=5)})
+        assert not validate_recovery_slide(state, invalid).valid
+        assert not apply_recovery_slide(state, invalid).success
+        with pytest.raises(ValueError, match="Invalid recovery_slide"):
+            GameEngine.apply_move(state, invalid, trace_mode=True, recorded_replay=True)
+        assert state.model_dump() == before
 
     def test_valid_slide_completing_line(self):
         state = create_test_state()

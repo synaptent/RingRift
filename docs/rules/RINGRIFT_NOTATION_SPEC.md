@@ -2,7 +2,7 @@
 
 Epic tracking: [#107](https://github.com/synaptent/RingRift/issues/107) (§E8 in `docs/planning/PROJECT_IMPROVEMENT_EPICS_2026-07.md`).
 
-**RingRift Game Notation (`RGN`)** is a compact, human-readable, PGN-equivalent plain-text format for sharing, discussing, reviewing, exporting, and importing RingRift games across all board types (`hex8`, `hexagonal`, `square8`, `square19`) and player counts (`2`, `3`, `4`).
+**RingRift Game Notation (`RGN`)** is a compact, human-readable, PGN-equivalent plain-text format for sharing, discussing, reviewing, exporting, and importing RingRift games across all board types (`hex8`, `hexagonal`, `square8`, `square10`, `square19`) and player counts (`2`, `3`, `4`).
 
 ## 1. File Structure
 
@@ -14,11 +14,11 @@ An `.rgn` document (maximum import size: **1 MB**) consists of:
 
 ### Required Header Tags
 
-| Tag       | Values                                                   | Description                          |
-| :-------- | :------------------------------------------------------- | :----------------------------------- |
-| `Format`  | `"RGN/1"`                                                | Format identifier and schema version |
-| `Board`   | `"hex8"` \| `"hexagonal"` \| `"square8"` \| `"square19"` | Canonical board geometry             |
-| `Players` | `"2"` \| `"3"` \| `"4"`                                  | Number of seats                      |
+| Tag       | Values                                                                   | Description                          |
+| :-------- | :----------------------------------------------------------------------- | :----------------------------------- |
+| `Format`  | `"RGN/1"`                                                                | Format identifier and schema version |
+| `Board`   | `"hex8"` \| `"hexagonal"` \| `"square8"` \| `"square10"` \| `"square19"` | Canonical board geometry             |
+| `Players` | `"2"` \| `"3"` \| `"4"`                                                  | Number of seats                      |
 
 ### Optional Header Tags
 
@@ -38,8 +38,11 @@ Other tags are allowed but change nothing, and import lists them. A tag may appe
 | `Scoring`              | `"multiplier"`                               | Points win (RR-CANON-R063). Without it the game is a classic one. Needs `PointsTarget`                                                               |
 | `PointsTarget`         | `"48"`                                       | Points that win, 1 to 1000. Only together with `Scoring`                                                                                             |
 | `TerritoryClaim`       | `"keep-a-stack"`                             | A claim must leave a stack (RR-CANON-R143). Without it the last stack may pay                                                                        |
-| `TerritoryRules`       | `"land-target"`                              | The land target alone wins, and a claimed region has stacks of one player at most (RR-CANON-R064, R147). Off by default                              |
+| `LandTarget`           | `"alone"`                                    | The land target alone wins (RR-CANON-R064). Off by default                                                                                           |
+| `ClaimStacks`          | `"one-player"`                               | A claimed region has stacks of one player at most (RR-CANON-R147). Off by default                                                                    |
+| `TerritoryRules`       | `"land-target"`                              | Older header for `LandTarget` and `ClaimStacks` together. Still read                                                                                 |
 | `RealMoves`            | `"played"`                                   | Rounds are counted by the real moves played, and a lost single ring is none (RR-CANON-R174). Off by default                                          |
+| `LeaveRing`            | `"either"`                                   | A stack may leave its top or bottom ring instead of a marker ([rules](STANDARD_RULES.md#an-option-leaving-a-ring-behind)). Off by default            |
 | `LastPlayerRounds`     | `"2"`                                        | Rounds needed to win as the last player standing, 1 to 10, only if not 3                                                                             |
 | `Termination`          | `"abandoned"`                                | The game was given up. Other values are ignored                                                                                                      |
 | `Result`               | `"1-0"`, `"0-1"`, `"P3"`, `"1/2-1/2"`, `"*"` | Final outcome                                                                                                                                        |
@@ -60,7 +63,7 @@ Coordinates match RingRift's visual board and Game Review labels (`formatPositio
   - `z = -x - y`
   - For `hex8` (`size = 9`, `radius = 4`): center `(0, 0, 0)` is `e5`; files span `a..i`, ranks span `1..9`.
   - For `hexagonal` (`size = 25`, `radius = 12`): center `(0, 0, 0)` is `m13`; files span `a..y`, ranks span `1..25`.
-- **Square boards (`square8`, `square19`):** Chess-style `<file><rank>` with rank `1` at the bottom row (`y = size - 1`), matching `BoardView` and `GameReviewDialog`:
+- **Square boards (`square8`, `square10`, `square19`):** Chess-style `<file><rank>` with rank `1` at the bottom row (`y = size - 1`), matching `BoardView` and `GameReviewDialog`:
   - `file = char('a' + x)` (`x = fileIndex`)
   - `rank = size - y` (`y = size - rank`)
   - For `square8`: `a1` is bottom-left `(0, 7)`, `h8` is top-right `(7, 0)`.
@@ -98,6 +101,9 @@ Each move entry has the form:
 | `no_territory_action`        | `NT`      | _(none)_ — `P1:NT`                                                                                                                          |
 | `resign`                     | `RESIGN`  | _(none)_ — `P2:RESIGN`                                                                                                                      |
 | `timeout`                    | `TIMEOUT` | _(none)_ — `P2:TIMEOUT`                                                                                                                     |
+
+In a game with `[LeaveRing "either"]`, a move or jump that leaves a ring instead of a marker ends with `[top]` or
+`[bottom]`: `P1:M e5-e7[top]`, `P2:CC h9xf6-c4[bottom]`.
 
 ## 4. Strict Lossless Round-Trip Contract
 

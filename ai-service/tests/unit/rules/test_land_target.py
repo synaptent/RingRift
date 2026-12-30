@@ -15,7 +15,10 @@ from app.rules.generators.territory import TerritoryGenerator
 from app.rules.mutable_state import MutableGameState
 from app.training.initial_state import create_initial_state
 
-LAND = {"territoryRules": "land-target"}
+LAND = {"landTarget": "alone"}
+CLAIMS = {"claimStacks": "one-player"}
+BOTH = {**LAND, **CLAIMS}
+OLD = {"territoryRules": "land-target"}  # the older name for both
 BOARDS = [BoardType.SQUARE8, BoardType.HEX8, BoardType.SQUARE19, BoardType.HEXAGONAL]
 
 
@@ -105,15 +108,24 @@ def _claims(inside: list[tuple[int, ...]], rules: dict | None = None, players: i
 
 @pytest.mark.parametrize("players", [3, 4])
 def test_a_claimed_region_has_stacks_of_one_player_at_most(players):
-    assert _claims([], LAND, players) == _claims([], None, players)
-    assert _claims([(2,)], LAND, players) == 1
-    assert _claims([(2,), (2, 2)], LAND, players) == 1
+    assert _claims([], CLAIMS, players) == _claims([], None, players)
+    assert _claims([(2,)], CLAIMS, players) == 1
+    assert _claims([(2,), (2, 2)], CLAIMS, players) == 1
     assert _claims([(2,), (3,)], None, players) == 1
-    assert _claims([(2,), (3,)], LAND, players) == 0
+    assert _claims([(2,), (3,)], CLAIMS, players) == 0
     assert _claims([(2,), (1,)], None, players) == 1
-    assert _claims([(2,), (1,)], LAND, players) == 0
+    assert _claims([(2,), (1,)], CLAIMS, players) == 0
 
 
 def test_buried_rings_do_not_count():
-    assert _claims([(2, 3, 1), (2,)], LAND) == 1
-    assert _claims([(2, 3), (3, 2)], LAND) == 0
+    assert _claims([(2, 3, 1), (2,)], CLAIMS) == 1
+    assert _claims([(2, 3), (3, 2)], CLAIMS) == 0
+
+
+@pytest.mark.parametrize("rules, land, claims", [({}, False, False), (LAND, True, False), (CLAIMS, False, True),
+                                                 (BOTH, True, True), (OLD, True, True)])
+@pytest.mark.parametrize("players", [3, 4])
+def test_each_rule_has_its_own_option(rules, land, claims, players):
+    spaces = [26, 20, 10, 0][:players]
+    assert territory_winner(_with_land(spaces, rules)) == (1 if land else None)
+    assert _claims([(2,), (3,)], rules, players) == (0 if claims else 1)

@@ -9,6 +9,7 @@ from app.board_manager import BoardManager
 from app.models import GamePhase, GameState, Move, MoveType
 from app.rules.capture_chain import validate_capture_segment_on_board_py
 from app.rules.interfaces import Validator
+from app.rules.leave_ring import leaves_legally
 
 _CAPTURE_PHASES = frozenset(
     {
@@ -68,7 +69,7 @@ class CaptureValidator(Validator):
         # Delegate to the canonical capture-chain helper that implements the
         # full geometry and rules check, mirroring TS
         # core.validateCaptureSegmentOnBoard semantics.
-        return validate_capture_segment_on_board_py(
+        return leaves_legally(state, move) and validate_capture_segment_on_board_py(
             state.board.type,
             move.from_pos,
             move.capture_target,

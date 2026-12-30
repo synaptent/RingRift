@@ -14,7 +14,13 @@
  */
 
 import { useMemo, useState, useCallback } from 'react';
-import type { BoardState, GameState, Position, BoardType } from '../../shared/types/game';
+import {
+  isSquareBoard,
+  type BoardState,
+  type GameState,
+  type Position,
+  type BoardType,
+} from '../../shared/types/game';
 import type { BoardViewModel } from '../adapters/gameViewModels';
 import { toBoardViewModel, deriveBoardDecisionHighlights } from '../adapters/gameViewModels';
 import { useAccessibility } from '../contexts/AccessibilityContext';
@@ -184,7 +190,7 @@ export function useBoardViewProps(options: UseBoardViewPropsOptions): BoardViewP
     if (!overlayConfig.showCoordinateLabels) {
       return false;
     }
-    return gameState?.boardType === 'square8' || gameState?.boardType === 'square19';
+    return !!gameState && isSquareBoard(gameState.boardType);
   }, [overlayConfig.showCoordinateLabels, gameState?.boardType]);
 
   // Determine rank from bottom (only for square boards)
@@ -192,7 +198,7 @@ export function useBoardViewProps(options: UseBoardViewPropsOptions): BoardViewP
     if (!overlayConfig.squareRankFromBottom) {
       return false;
     }
-    return gameState?.boardType === 'square8' || gameState?.boardType === 'square19';
+    return !!gameState && isSquareBoard(gameState.boardType);
   }, [overlayConfig.squareRankFromBottom, gameState?.boardType]);
 
   // Return null if no game state

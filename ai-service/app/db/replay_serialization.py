@@ -6,7 +6,7 @@ import gzip
 import json
 import sqlite3
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from app.models import GameState, Move, MoveType, Position
 
@@ -26,7 +26,7 @@ def _serialize_state(state: GameState) -> str:
     return state.model_dump_json(by_alias=True)
 
 
-def _deserialize_state(json_str: str) -> GameState:
+def _deserialize_state(json_str: str | bytes) -> GameState:
     """Deserialize JSON string to GameState."""
     try:
         data = json.loads(json_str)
@@ -54,6 +54,10 @@ def _serialize_move(move: Move) -> str:
     return move.model_dump_json(by_alias=True)
 
 
+class UnreadableInitialStateError(ValueError):
+    """An opening could not be decoded or built from legacy metadata."""
+
+
 class UnreadableMovesError(ValueError):
     """A game has moves that can't be read. It is not a game without moves."""
 
@@ -75,7 +79,23 @@ def _short_reason(error: Exception) -> str:
     return str(error)
 
 
-def _unwrap_move_json(json_str: str) -> str:
+def _unwrap_move_record(outer: object) -> object:
+    """Keep the outer object for normal moves and inconsistent legacy wrappers."""
+    if not isinstance(outer, dict) or "type" in outer or "move_json" not in outer:
+        return outer
+    inner = outer["move_json"]
+    try:
+        move = json.loads(inner) if isinstance(inner, str) else inner
+    except ValueError:
+        return outer
+    if not isinstance(move, dict) or "type" not in move or "player" not in move:
+        return outer
+    if outer.get("move_type") not in (None, move["type"]) or outer.get("player") not in (None, move["player"]):
+        return outer
+    return move
+
+
+def _unwrap_move_json(json_str: str | bytes) -> str | bytes:
     """Return the move inside a second layer of JSON, or the text as it is if there is none.
 
     Some games were stored as {"move_number", "player", "move_type", "move_json": "<move>"}.
@@ -83,18 +103,14 @@ def _unwrap_move_json(json_str: str) -> str:
     """
     try:
         outer = json.loads(json_str)
-        if not isinstance(outer, dict) or "type" in outer or "move_json" not in outer:
-            return json_str
-        inner = outer["move_json"]
-        move = json.loads(inner) if isinstance(inner, str) else inner
-        same = outer.get("move_type") in (None, move["type"]) and outer.get("player") in (None, move["player"])
-    except (ValueError, TypeError, KeyError):
+    except (ValueError, TypeError):
         return json_str
-    return json.dumps(move) if same else json_str
+    move = _unwrap_move_record(outer)
+    return json_str if move is outer else json.dumps(move)
 
 
-def _deserialize_move(json_str: str) -> Move:
-    """Deserialize JSON string to Move."""
+def _deserialize_move(json_str: str | bytes) -> Move:
+    """Deserialize JSON text or UTF-8 bytes to Move."""
     try:
         return Move.model_validate_json(json_str)
     except ValidationError:
@@ -120,6 +136,8 @@ def read_all_moves(game_id: str, move_jsons: list[str | None], total_moves: int 
 
 def _parse_inline_moves(text: str | None) -> list[Move]:
     """Read the games.moves column. Raises ValueError if it holds anything but a list of moves."""
+    if text is not None and not isinstance(text, (str, bytes, bytearray)):
+        raise ValueError("games.moves must be JSON text")
     data = json.loads(text) if text else None
     if isinstance(data, str):  # Encoded twice
         data = json.loads(data)
@@ -127,7 +145,10 @@ def _parse_inline_moves(text: str | None) -> list[Move]:
         return []
     if not isinstance(data, list):
         raise ValueError(f"games.moves holds a {type(data).__name__}, not a list")
-    return [_deserialize_move(move) if isinstance(move, str) else Move.model_validate(move) for move in data]
+    return [
+        _deserialize_move(move) if isinstance(move, str) else Move.model_validate(_unwrap_move_record(move))
+        for move in data
+    ]
 
 
 def _why_no_moves(conn: sqlite3.Connection, game_id: str, game_columns: set[str]) -> str | None:
@@ -143,6 +164,9 @@ def _why_no_moves(conn: sqlite3.Connection, game_id: str, game_columns: set[str]
         if game and game[0]:
             return f"it should have {game[0]} moves, but none are stored"
     return None
+
+
+_coordinate = TypeAdapter(int)
 
 
 def _move_from_columns(row: sqlite3.Row) -> Move | None:
@@ -169,18 +193,17 @@ def _move_from_columns(row: sqlite3.Row) -> Move | None:
     if needs_position and (q is None or r is None):
         return None
 
-    to_pos = (
-        Position(x=q, y=r, z=-(q + r))
-        if q is not None and r is not None
-        else None
-    )
-    move_number = row["move_number"]
-    return Move(
-        id=f"col_{move_number}",
-        type=move_type,
-        player=player,
-        to=to_pos,
-    )
+    try:
+        to_pos = None
+        if q is not None and r is not None:
+            # Legacy SQLite columns may store signed integers as text. Validate
+            # both before doing arithmetic, without truncating fractional values.
+            q = _coordinate.validate_python(q)
+            r = _coordinate.validate_python(r)
+            to_pos = Position(x=q, y=r, z=-(q + r))
+        return Move(id=f"col_{row['move_number']}", type=move_type, player=player, to=to_pos)
+    except ValidationError:
+        return None
 
 
 def _compute_state_hash(state: GameState) -> str:

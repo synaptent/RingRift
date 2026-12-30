@@ -1,4 +1,4 @@
-import type { GameState, Position } from '../types/game';
+import type { GameState, Move, Position } from '../types/game';
 
 import type {
   SimpleMovementParams as AggregateSimpleMovementParams,
@@ -52,6 +52,8 @@ export interface SimpleMovementParams {
    * Default: true.
    */
   leaveDepartureMarker?: boolean;
+  /** The ring that stays at `from` instead of a marker (`rulesOptions.leaveRing`). */
+  leaves?: Move['leaves'];
 }
 
 /**
@@ -71,6 +73,8 @@ export interface CaptureSegmentParams {
   direction?: Position | undefined;
   /** Numeric player index expected to control the attacking stack. */
   player: number;
+  /** The ring that stays at `from` instead of a marker (`rulesOptions.leaveRing`). */
+  leaves?: Move['leaves'];
 }
 
 /**
@@ -105,21 +109,16 @@ export function applySimpleMovement(
   state: GameState,
   params: SimpleMovementParams
 ): MovementApplicationOutcome {
-  const aggregateParams: AggregateSimpleMovementParams =
-    params.leaveDepartureMarker === undefined
-      ? {
-          from: params.from,
-          to: params.to,
-          direction: params.direction,
-          player: params.player,
-        }
-      : {
-          from: params.from,
-          to: params.to,
-          direction: params.direction,
-          player: params.player,
-          leaveDepartureMarker: params.leaveDepartureMarker,
-        };
+  const aggregateParams: AggregateSimpleMovementParams = {
+    from: params.from,
+    to: params.to,
+    direction: params.direction,
+    player: params.player,
+    ...(params.leaveDepartureMarker !== undefined && {
+      leaveDepartureMarker: params.leaveDepartureMarker,
+    }),
+    ...(params.leaves && { leaves: params.leaves }),
+  };
 
   const outcome: AggregateMovementApplicationOutcome = applySimpleMovementAggregate(
     state,
@@ -152,6 +151,7 @@ export function applyCaptureSegment(
     landing: params.landing,
     direction: params.direction,
     player: params.player,
+    ...(params.leaves && { leaves: params.leaves }),
   };
 
   // Snapshot elimination counts before applying the capture so we can

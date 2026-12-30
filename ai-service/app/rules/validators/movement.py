@@ -9,6 +9,7 @@ stack ownership, and path reachability.
 from app.board_manager import BoardManager
 from app.models import BoardType, GamePhase, GameState, Move
 from app.rules.interfaces import Validator
+from app.rules.leave_ring import leaves_legally
 
 _GAME_ENGINE = None
 
@@ -99,4 +100,4 @@ class MovementValidator(Validator):
 
         # Cannot land on existing stack in simple movement; per RR-CANON-R091/R092
         # landing on any marker (own or opponent) is legal and incurs a cap cost.
-        return landing_stack is None
+        return landing_stack is None and leaves_legally(state, move)

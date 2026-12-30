@@ -2,7 +2,7 @@
 """Compare the Python and TypeScript engines on games with optional rules, move by move.
 
 The optional rules are ``scoring: multiplier``, ``pointsTarget``, ``territoryClaim``,
-``territoryRules`` and ``realMoves`` in ``rulesOptions``. The TypeScript engine, the source of truth, plays random games
+``landTarget``, ``claimStacks``, ``realMoves`` and ``leaveRing`` in ``rulesOptions``. The TypeScript engine, the source of truth, plays random games
 (scripts/optional-rules-games.ts). Python replays them and compares, at every position, the
 allowed moves, and after every move the board, points, eliminated rings, phase, player and winner.
 
@@ -42,6 +42,9 @@ BOARDS = (
     ("hex8", 2, 18, 600, 1.0),
     ("hex8", 3, 18, 600, 1.0),
     ("hex8", 4, 18, 600, 1.0),
+    ("square10", 2, 36, 400, 0.5),
+    ("square10", 3, 36, 400, 0.5),
+    ("square10", 4, 36, 400, 0.5),
     ("square19", 2, 72, 250, 0.1),
     ("square19", 3, 72, 250, 0.1),
     ("hexagonal", 2, 96, 250, 0.1),
@@ -93,7 +96,7 @@ def choice(move: Move) -> str:
             key += [move.recovery_mode or "line", move.recovery_option or 1,
                     _squares(move.collapse_positions), sorted(move.extraction_stacks or ())]
         else:
-            key += [_square(move.capture_target), None]
+            key += [_square(move.capture_target), None, *[move.leaves] * bool(move.leaves)]
     cost = ""
     if kind == "eliminate_rings_from_stack":
         rings = [{"player": r["player"], "count": r["count"]} for r in move.eliminated_rings or ()]
@@ -211,16 +214,25 @@ def main() -> int:
     parser.add_argument("--only", default="", help="for example 'hex8 3p'")
     parser.add_argument("--departures", action="store_true", help="games of 3 or 4 in which players leave")
     parser.add_argument("--standard", action="store_true", help="the rules of new games (standardRules.ts)")
-    parser.add_argument("--land-target", action="store_true", help="territoryRules in every game")
+    parser.add_argument("--land-target", action="store_true", help="landTarget in every game")
+    parser.add_argument("--claim-stacks", action="store_true", help="claimStacks in every game")
+    parser.add_argument("--old-land-rules", action="store_true", help="territoryRules, the older name for both")
     parser.add_argument("--real-moves", action="store_true", help="realMoves in every game")
+    parser.add_argument("--leave-ring", action="store_true", help="leaveRing in every game")
     parser.add_argument("--drop", help="control: leave this option out in Python only")
     parser.add_argument("--repo", type=Path, default=REPO, help="another checkout to take the TypeScript engine from")
     parser.add_argument("--save", type=Path, help="write the games for a test")
     args = parser.parse_args()
 
-    extra = {"territoryRules": "land-target"} if args.land_target else {}
+    extra = {"landTarget": "alone"} if args.land_target else {}
+    if args.claim_stacks:
+        extra["claimStacks"] = "one-player"
+    if args.old_land_rules:
+        extra["territoryRules"] = "land-target"
     if args.real_moves:
         extra["realMoves"] = "played"
+    if args.leave_ring:
+        extra["leaveRing"] = "either"
     wanted = list(plans(args.games, args.seed, args.departures, args.only, args.standard, extra))
     count: Counter[str] = Counter()
     ended: Counter[str] = Counter()

@@ -4,6 +4,7 @@ import { positionlessMoveLabel } from '../utils/moveTypeLabels';
 import {
   formatMove,
   formatPosition,
+  formatLeft,
   formatWay,
   MoveNotationOptions,
 } from '../../shared/engine/notation';
@@ -131,14 +132,14 @@ function formatMoveCompact(move: Move, options: MoveNotationOptions): string {
     }
     case 'move_stack': {
       if (move.from) {
-        return `${safeFormatPosition(move.from, options)}${typeSymbol}${safeFormatPosition(move.to, options)}${formatWay(move)}`;
+        return `${safeFormatPosition(move.from, options)}${typeSymbol}${safeFormatPosition(move.to, options)}${formatWay(move)}${formatLeft(move)}`;
       }
       return `${typeSymbol}${safeFormatPosition(move.to, options)}`;
     }
     case 'overtaking_capture':
     case 'continue_capture_segment': {
       if (move.from && move.captureTarget) {
-        return `${safeFormatPosition(move.from, options)}${typeSymbol}${safeFormatPosition(move.captureTarget, options)}→${safeFormatPosition(move.to, options)}${formatWay(move)}`;
+        return `${safeFormatPosition(move.from, options)}${typeSymbol}${safeFormatPosition(move.captureTarget, options)}→${safeFormatPosition(move.to, options)}${formatWay(move)}${formatLeft(move)}`;
       }
       if (move.from) {
         return `${safeFormatPosition(move.from, options)}${typeSymbol}${safeFormatPosition(move.to, options)}`;

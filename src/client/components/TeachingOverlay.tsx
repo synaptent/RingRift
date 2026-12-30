@@ -47,7 +47,7 @@ export interface TeachingRulesContext {
 }
 
 const isKnownBoardType = (value: string) =>
-  ['square8', 'hex8', 'square19', 'hexagonal'].includes(value);
+  ['square8', 'hex8', 'square10', 'square19', 'hexagonal'].includes(value);
 
 function knownLineLength(ctx?: TeachingRulesContext | null): number | null {
   if (
@@ -67,7 +67,7 @@ export function describeLineLengthRequirement(ctx?: TeachingRulesContext | null)
   const n = knownLineLength(ctx);
   return n !== null
     ? `In this game a line is ${n} or more of your markers in a row.`
-    : 'On the small boards a line is 4 or more of your markers with two players, and 3 or more with three or four. On the large boards it is always 4 or more.';
+    : 'On the small boards a line is 4 or more of your markers with two players, and 3 or more with three or four. On the other boards it is always 4 or more.';
 }
 
 /** The choice a longer line gives (RR-CANON-R122), for this game when it is known. */

@@ -153,6 +153,7 @@ describe('SandboxGameHost', () => {
     mockedUseSandbox.mockReturnValue(sandboxValue);
 
     mockedUseSandboxInteractions.mockReturnValue({
+      ringToLeave: { shown: undefined, canChoose: false, now: () => ({}), next: () => {} },
       handleCellClick: jest.fn(),
       handleCellDoubleClick: jest.fn(),
       handleCellContextMenu: jest.fn(),
@@ -717,6 +718,7 @@ describe('SandboxGameHost', () => {
         sandboxValue.sandboxEngine = engine;
         sandboxValue.isConfigured = true;
         mockedUseSandboxInteractions.mockReturnValue({
+          ringToLeave: { shown: undefined, canChoose: false, now: () => ({}), next: () => {} },
           handleCellClick: jest.fn(),
           clearSelection: jest.fn(),
           recoveryChoices: [],

@@ -176,6 +176,158 @@ describe('profile account lifetime', () => {
       });
     });
 
+    it('retries only games while keeping the current edit and rating intact', async () => {
+      const games = gameApi.getUserGames as jest.Mock;
+      games.mockRejectedValueOnce(new Error('offline'));
+      render(page());
+      await advance(0);
+      fireEvent.click(screen.getByText('Edit Profile'));
+      fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'Draft' } });
+      const retry = screen.getByRole('button', { name: 'Retry games' });
+      retry.focus();
+      fireEvent.click(retry);
+      await advance(0);
+      expect(screen.getByRole('heading', { name: 'Recent Games' })).toHaveFocus();
+      expect(screen.getByLabelText('Username')).toHaveValue('Draft');
+      expect(screen.getByText('View Game')).toHaveAttribute('href', '/game/game-user-1');
+      expect(screen.getByText('Stats by Board')).toBeVisible();
+      expect(screen.queryByText('Could not load games')).not.toBeInTheDocument();
+      expect(games).toHaveBeenCalledTimes(2);
+      expect(games.mock.calls[1][1].signal).not.toBe(gamesSignal());
+      expect(authApi.getProfile).toHaveBeenCalledTimes(1);
+      expect(userApi.getStats).toHaveBeenCalledTimes(1);
+      expect(authApi.updateProfile).not.toHaveBeenCalled();
+    });
+
+    it('retries only ratings and rejects a partial chart before recovery', async () => {
+      const ratings = userApi.getStats as jest.Mock;
+      ratings
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce({ stats: { ratingHistory: [{ date: 'bad' }] } });
+      render(page());
+      await advance(0);
+      const retry = () => screen.getByRole('button', { name: 'Retry rating history' });
+      fireEvent.click(retry());
+      await advance(0);
+      expect(screen.getByText('Could not load rating history')).toBeVisible();
+      retry().focus();
+      fireEvent.click(retry());
+      await advance(0);
+      expect(screen.getByText('No rating history yet')).toBeVisible();
+      expect(screen.getByRole('group', { name: 'Rating history' })).toHaveFocus();
+      expect(screen.queryByText('Retry rating history')).not.toBeInTheDocument();
+      expect(ratings).toHaveBeenCalledTimes(3);
+      expect(gameApi.getUserGames).toHaveBeenCalledTimes(1);
+      expect(authApi.getProfile).toHaveBeenCalledTimes(1);
+    });
+
+    it('aborts optional retries on account replacement and ignores both late responses', async () => {
+      const ratings = userApi.getStats as jest.Mock;
+      const games = gameApi.getUserGames as jest.Mock;
+      for (const method of [ratings, games]) method.mockRejectedValueOnce(new Error('offline'));
+      const oldGames = delay(games);
+      const oldRatings = delay(ratings);
+      const view = render(page());
+      await advance(0);
+      fireEvent.click(screen.getByText('Retry rating history'));
+      fireEvent.click(screen.getByText('Retry games'));
+      expect(screen.getByText('Loading recent games…')).toBeVisible();
+      expect(screen.getByText('Loading rating history…')).toBeVisible();
+      expect(screen.queryByText('Retry games')).not.toBeInTheDocument();
+      setAccount(second);
+      view.rerender(page());
+      await advance(0);
+      expect(games.mock.calls[1][1].signal.aborted).toBe(true);
+      expect(ratings.mock.calls[1][0].aborted).toBe(true);
+      await act(async () => {
+        oldGames.reject(new Error('late'));
+        oldRatings.reject(new Error('late'));
+      });
+      expect(screen.getByText('View Game')).toHaveAttribute('href', '/game/game-user-2');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('bounds a stuck games retry and keeps the retry available', async () => {
+      const games = gameApi.getUserGames as jest.Mock;
+      games.mockResolvedValueOnce({ games: [null] });
+      delay(games);
+      render(page());
+      await advance(0);
+      fireEvent.click(screen.getByText('Retry games'));
+      await advance(15_000);
+      expect(games.mock.calls[1][1].signal.aborted).toBe(true);
+      expect(screen.getByText('Retry games')).toBeEnabled();
+      expect(games).toHaveBeenCalledTimes(2);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it.each(['ratings', 'games', 'both'])(
+      'opens the account immediately while %s are loading',
+      async (stalled) => {
+        if (stalled !== 'games') delay(userApi.getStats as jest.Mock);
+        if (stalled !== 'ratings') delay(gameApi.getUserGames as jest.Mock);
+        render(page());
+        await advance(0);
+        expect(screen.getByRole('heading', { name: 'TestUser' })).toBeVisible();
+        expect(screen.getByText('Edit Profile')).toBeEnabled();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(screen.queryByText('No games played yet')).not.toBeInTheDocument();
+        expect(screen.queryAllByText('View Game')).toHaveLength(stalled === 'ratings' ? 1 : 0);
+        if (stalled !== 'ratings') {
+          expect(screen.getByText('Loading recent games…')).toBeVisible();
+          expect(screen.queryByText('Locked')).not.toBeInTheDocument();
+          expect(screen.queryByText('Play games to unlock achievements!')).not.toBeInTheDocument();
+        }
+        expect(
+          screen.getByText(
+            stalled === 'games' ? 'No rating history yet' : 'Loading rating history…'
+          )
+        ).toBeVisible();
+      }
+    );
+
+    it('loads games during an edit without resetting the draft or waiting for ratings', async () => {
+      let finish!: () => void;
+      (gameApi.getUserGames as jest.Mock).mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = () => resolve({ games: [createMockGame({ outcome: 'timeout' })] });
+        })
+      );
+      delay(userApi.getStats as jest.Mock);
+      render(page());
+      await advance(0);
+      fireEvent.click(screen.getByText('Edit Profile'));
+      const username = screen.getByLabelText('Username');
+      username.focus();
+      fireEvent.change(username, { target: { value: 'Draft' } });
+      await act(async () => finish());
+      expect(screen.getByText('View Game')).toHaveAttribute('href', '/game/game-1');
+      expect(screen.getByText('Timeout')).toBeVisible();
+      expect(screen.getByText('Stats by Board')).toBeVisible();
+      expect(screen.queryByText('Loading recent games…')).not.toBeInTheDocument();
+      expect(username).toHaveFocus();
+      expect(username).toHaveValue('Draft');
+      await advance(15_000);
+      expect(username).toHaveValue('Draft');
+      expect(gameApi.getUserGames).toHaveBeenCalledTimes(1);
+      expect(authApi.getProfile).toHaveBeenCalledTimes(1);
+      expect(authApi.updateProfile).not.toHaveBeenCalled();
+    });
+
+    it('rejects a mismatched profile without waiting for either optional request', async () => {
+      (authApi.getProfile as jest.Mock).mockResolvedValueOnce(second);
+      delay(gameApi.getUserGames as jest.Mock);
+      delay(userApi.getStats as jest.Mock);
+      render(page());
+      await advance(0);
+      expect(screen.getByRole('alert')).toHaveTextContent('Failed to load profile data');
+      expect(screen.queryByText('SecondUser')).not.toBeInTheDocument();
+      expect(gamesSignal().aborted).toBe(true);
+      expect(statsSignal().aborted).toBe(true);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
     it.each(['ratings', 'games', 'both'])('renders the profile when %s stall', async (stalled) => {
       if (stalled !== 'games') delay(userApi.getStats as jest.Mock);
       if (stalled !== 'ratings') delay(gameApi.getUserGames as jest.Mock);
@@ -406,6 +558,52 @@ describe('ProfilePage games request outcomes', () => {
     mockUseAuth.mockReturnValue({ user: createMockUser() });
     (authApi.getProfile as jest.Mock).mockResolvedValue(createMockUser());
     (userApi.getStats as jest.Mock).mockResolvedValue({ stats: { ratingHistory: [] } });
+  });
+
+  it.each([
+    ['timeout', 'Timeout'],
+    ['territory_control', 'Territory Control'],
+    ['ring_elimination', 'Points or ring elimination'],
+  ])('explains a defeat from the recorded outcome %s alone', async (outcome, label) => {
+    (gameApi.getUserGames as jest.Mock).mockResolvedValue({
+      games: [createMockGame({ winnerId: 'user-2', outcome })],
+    });
+    renderPage();
+    await screen.findByText('Defeat');
+    expect(screen.getByText(label)).toBeVisible();
+  });
+
+  it('uses the recorded outcome while preserving a structural tiebreak', async () => {
+    (gameApi.getUserGames as jest.Mock).mockResolvedValue({
+      games: [
+        createMockGame({ id: 'timed-out', outcome: 'timeout' }, 'resignation'),
+        createMockGame({ id: 'structural', outcome: 'draw' }, 'game_completed'),
+        createMockGame({ id: 'old-win', outcome: 'draw' }),
+      ],
+    });
+    renderPage();
+    await screen.findByText('Structural Stalemate');
+    expect(screen.getByText('Timeout')).toBeVisible();
+    expect(screen.queryByText('Resignation')).not.toBeInTheDocument();
+    expect(screen.queryByText('Draw')).not.toBeInTheDocument();
+  });
+
+  it('distinguishes recent games on the same day before following View Game', async () => {
+    const shared = 'a'.repeat(63);
+    const ids = [shared + '1', shared + '2', 'bbbbbbbb-3333'];
+    (gameApi.getUserGames as jest.Mock).mockResolvedValue({
+      games: ids.map((id) => createMockGame({ id, createdAt: '2026-01-01T12:00:00Z' })),
+    });
+
+    renderPage();
+    const links = await screen.findAllByRole('link', { name: 'View Game' });
+    expect(links).toHaveLength(ids.length);
+    ids.forEach((id, index) => {
+      const label = 'Game ID ' + (index === 2 ? 'bbbbbbbb…' : id);
+      expect(screen.getByText(label)).toHaveAttribute('title', id);
+      expect(links[index]).toHaveAccessibleDescription(new RegExp('Victory.*' + label + '$'));
+      expect(links[index]).toHaveAttribute('href', '/game/' + id);
+    });
   });
 
   it('counts an unavailable result as played without inventing a draw, loss or win rate', async () => {

@@ -170,3 +170,90 @@ it('opens a game that was saved with the pictures, and saves it without them', a
   expect(game.gameState.length).toBeLessThan(older);
   expect((await play(later)).gameStatus).toBe('completed');
 });
+
+// The original account keys do not swap. Older rows may rely on those keys
+// instead of duplicating the colour number in the JSON move payload.
+it.each([false, true])(
+  'keeps legacy seats across restarts and new turns, swap %s',
+  async (swap) => {
+    const game = database();
+    const header = JSON.stringify({ rulesOptions: { swapRuleEnabled: swap } });
+    game.gameState = header;
+    const first = await open();
+    for (let n = 0; n < 8 && first.getGameState().currentPlayer === 1; n++) await play(first, 1);
+    expect(first.getGameState().currentPlayer).toBe(2);
+    if (swap) {
+      const action = first.getValidMoves(2).find((move) => move.type === 'swap_sides');
+      if (!action) throw new Error('Missing swap');
+      await first.handlePlayerMoveById({ userId: 'p2' } as never, action.id);
+    }
+    const original = await play(first, 5);
+    first.terminate();
+    game.gameState = header;
+    const expected = original.moveHistory.map((move) => move.player);
+    for (const [i, row] of game.moves.entries()) {
+      const { player, ...data } = row.moveData as Record<string, unknown>;
+      expect(player).toBe(expected[i]);
+      if (i === 1) continue; // A mixed prefix includes an explicitly numbered row.
+      row.moveData = i % 2 === 0 ? JSON.stringify(data) : (data as Row['moveData']);
+    }
+    const prefix = json(game.moves);
+    const last = game.moves[game.moves.length - 1];
+    const owner = last.playerId;
+    last.playerId = 'unknown';
+    await expect(open()).rejects.toThrow('Invalid replay player at move ' + last.moveNumber);
+    last.playerId = owner;
+    const second = await open();
+    const restored = second.getGameState();
+    expect(restored.moveHistory.map((move) => move.player)).toEqual(expected);
+    expect(hashGameStateSHA256(restored)).toBe(hashGameStateSHA256(original));
+    const after = await play(second, 1);
+    second.terminate();
+    expect(json(game.moves.slice(0, prefix.length))).toEqual(prefix);
+    const again = await open();
+    expect(hashGameStateSHA256(again.getGameState())).toBe(hashGameStateSHA256(after));
+    const next = await play(again);
+    expect(next.gameStatus).toBe('completed');
+    again.terminate();
+    expect(hashGameStateSHA256((await open()).getGameState())).toBe(hashGameStateSHA256(next));
+    const record = await new GameRecordRepository().getGameRecord('g');
+    expect(record?.moves.map((move) => move.player)).toEqual(
+      next.moveHistory.map((move) => move.player)
+    );
+
+    // Neither the explicit row in the prefix nor the first new row may lose its seat.
+    for (const i of [1, prefix.length]) {
+      const row = game.moves[i];
+      const saved = row.moveData;
+      const { player: _player, ...data } = saved as Record<string, unknown>;
+      row.moveData = data as Row['moveData'];
+      await expect(open()).rejects.toThrow('Inconsistent hosted checkpoint at move ' + (i + 1));
+      row.moveData = saved;
+    }
+    const checkpoint = game.gameState;
+    const { moveHistory: _mirror, ...rest } = JSON.parse(checkpoint);
+    game.gameState = JSON.stringify(rest);
+    await expect(open()).rejects.toThrow('Invalid legacy seat list');
+    game.gameState = checkpoint;
+    const row = game.moves[0];
+    row.playerId = 'p2';
+    await expect(open()).rejects.toThrow('Inconsistent hosted checkpoint at move 1');
+    row.playerId = 'p1';
+    const originalData = JSON.parse(row.moveData as string);
+    row.moveData = { ...originalData, player: null };
+    await expect(open()).rejects.toThrow('Inconsistent hosted checkpoint at move 1');
+    row.moveData = { ...originalData, thinkTime: 987654 };
+    await expect(open()).rejects.toThrow('Inconsistent hosted checkpoint at move 1');
+  }
+);
+
+it.each([0, null, false, ''])('does not infer a seat over an explicit %p', async (player) => {
+  const game = database();
+  const first = await open();
+  await play(first, 1);
+  first.terminate();
+  game.gameState = '{}';
+  const row = game.moves[0];
+  row.moveData = { ...(row.moveData as object), player };
+  await expect(open()).rejects.toThrow(/player|replay/i);
+});

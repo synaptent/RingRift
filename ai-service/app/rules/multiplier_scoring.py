@@ -9,7 +9,7 @@ import math
 from typing import TYPE_CHECKING
 
 from app.models import GamePhase, GameState, GameStatus, Move, MoveType, TurnPoints
-from app.rules.core import count_rings_in_play_for_player, territory_winner, uses_land_target
+from app.rules.core import count_rings_in_play_for_player, territory_winner
 
 if TYPE_CHECKING:
     from app.models import BoardState, Player
@@ -33,8 +33,12 @@ def keeps_stack(state: GameState | MutableGameState) -> bool:
 
 
 def one_owner_claims(state: GameState | MutableGameState) -> bool:
-    """A region with stacks of two or more players cannot be claimed (RR-CANON-R147)."""
-    return uses_land_target(_rules(state))
+    """A region with stacks of two or more players cannot be claimed (RR-CANON-R147).
+
+    ``territoryRules`` is the older name for this rule and the land target together.
+    """
+    rules = _rules(state)
+    return rules.get("claimStacks") == "one-player" or rules.get("territoryRules") == "land-target"
 
 
 def has_several_owners(board: BoardState, region_keys: set[str]) -> bool:

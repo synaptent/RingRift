@@ -142,10 +142,6 @@ export function realMovesVictory(state: GameState): VictoryResult | undefined {
   const { solo, soloTurns } = state.realMoves;
   if (solo !== state.currentPlayer || soloTurns < roundsNeeded(state) || !hasRealMove(state, solo))
     return undefined;
-  return {
-    isGameOver: true,
-    winner: solo,
-    reason: 'last_player_standing',
-    handCountsAsEliminated: false,
-  };
+  // Without handCountsAsEliminated, which would name this a step of the stalemate ladder.
+  return { isGameOver: true, winner: solo, reason: 'last_player_standing' };
 }

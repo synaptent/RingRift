@@ -263,6 +263,8 @@ Four versions of the game exist, offering different strategic landscapes while s
 - **19×19 Full Version**: The original, larger square grid (361 spaces) offering maximum tactical complexity. Uses 72 rings per player.
 - **Hexagonal Version**: A regular hexagonal grid with 13 spaces per side (469 total spaces), providing the deepest strategic landscape and the fullest realization of the design vision. Uses 96 rings per player.
 
+A **10×10 board** (100 spaces) is a tested option on the practice board, and no default. It uses 36 rings per player, needs 4 markers for a line with any number of players, and is won with 60, 48 or 42 points with two, three or four players. Everything said here about square grids applies to it. See [STANDARD_RULES.md](STANDARD_RULES.md#a-tested-option-the-10x10-board).
+
 ### Standard and Classic Rules
 
 Since 28 December 2026 a new game uses the **standard rules**, and this document describes them:

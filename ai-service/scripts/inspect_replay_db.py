@@ -3,13 +3,13 @@
 inspect_replay_db.py
 =====================
 
-Lightweight CLI for inspecting GameReplayDB SQLite databases.
+Inspect one read-only view of a GameReplayDB SQLite database, including committed WAL games.
 
 Features:
 - List games with filters (board type, players, winner, termination, source, move count).
 - Show aggregated DB stats (total games/moves, counts by board/status/termination).
 - Classify structural recording quality per game (good / mid_snapshot / internal_inconsistent)
-  using the same logic as cleanup_useless_replay_dbs.py.
+  using the same logic as cleanup_useless_replay_dbs.py. Missing initial states are invalid.
 
 Usage (from ai-service/):
 
@@ -29,9 +29,10 @@ import argparse
 import json
 import os
 import sqlite3
-from typing import Any, Optional
+from typing import Any
 
-from app.db.game_replay import BoardType, GameReplayDB
+from app.db.game_replay import GameReplayDB
+from app.models import BoardType
 
 try:
     # Reuse the existing structural classifier for consistency with cleanup_useless_replay_dbs.
@@ -40,19 +41,7 @@ except (ImportError, ModuleNotFoundError):  # pragma: no cover - defensive fallb
     classify_game_structure = None  # type: ignore[assignment]
 
 
-def _parse_board_type(name: str | None) -> BoardType | None:
-    if not name:
-        return None
-    name = name.lower()
-    try:
-        return BoardType(name)
-    except ValueError:
-        raise SystemExit(f"Unknown board type: {name!r} (expected square8|square19|hex8|hexagonal)")
-
-
-def _print_stats(db: GameReplayDB) -> None:
-    stats = db.get_stats()
-
+def _print_stats(stats: dict[str, Any]) -> None:
     print("=== GameReplayDB Stats ===")
     print(f"Schema version: {stats.get('schema_version', '?')}")
     print(f"Total games:   {stats.get('total_games', 0)}")
@@ -125,8 +114,16 @@ def _print_games_table(games: list[dict[str, Any]]) -> None:
 
 
 def main() -> None:
+    try:
+        _inspect()
+    except (sqlite3.Error, ValueError) as exc:
+        raise SystemExit(f"Cannot inspect replay database. {exc}") from exc
+
+
+def _inspect() -> None:
     parser = argparse.ArgumentParser(
-        description="Inspect a GameReplayDB SQLite database (games.db or selfplay.db).",
+        description="Inspect a GameReplayDB SQLite database without migrating it.",
+        epilog="Large inspections can delay writers or WAL checkpoints. Keep --limit small on a busy database.",
     )
     parser.add_argument(
         "--db",
@@ -137,7 +134,7 @@ def main() -> None:
     parser.add_argument(
         "--board-type",
         type=str,
-        choices=["square8", "square19", "hexagonal"],
+        choices=[board.value for board in BoardType],
         help="Filter by board type.",
     )
     parser.add_argument(
@@ -186,7 +183,7 @@ def main() -> None:
     parser.add_argument(
         "--stats",
         action="store_true",
-        help="Print aggregated database stats before listing games.",
+        help="Include database-wide totals before the listing or under stats in JSON.",
     )
     parser.add_argument(
         "--classify-structure",
@@ -208,15 +205,8 @@ def main() -> None:
     if not os.path.exists(db_path):
         raise SystemExit(f"Database not found: {db_path}")
 
-    db = GameReplayDB(db_path)
-
-    if args.stats:
-        _print_stats(db)
-
-    board_type = _parse_board_type(args.board_type)
-
     filters: dict[str, Any] = {
-        "board_type": board_type,
+        "board_type": BoardType(args.board_type) if args.board_type else None,
         "num_players": args.num_players,
         "winner": args.winner,
         "termination_reason": args.termination_reason,
@@ -227,41 +217,41 @@ def main() -> None:
         "offset": args.offset,
     }
 
-    games = db.query_games(**filters)
+    with GameReplayDB(db_path, read_only=True) as db:
+        stats = db.get_stats() if args.stats else None
+        if stats is not None:
+            for group in ("games_by_board_type", "games_by_status", "games_by_termination"):
+                if any(not isinstance(key, str) for key in stats[group]):
+                    raise ValueError(f"Missing or invalid category in {group}")
+        games = db.query_games(**filters)
 
-    structure_by_game: dict[str, str] = {}
-    if args.classify_structure and classify_game_structure is not None:
-        for meta in games:
-            game_id = meta.get("game_id")
-            if not game_id:
-                continue
-            try:
-                structure, _reason = classify_game_structure(db, game_id)  # type: ignore[operator]
-            except (sqlite3.Error, ValueError, KeyError, TypeError):  # pragma: no cover - defensive
-                structure = "error"
-            structure_by_game[game_id] = structure
+        structure_by_game: dict[str, str] = {}
+        if args.classify_structure and classify_game_structure is not None:
+            for meta in games:
+                game_id = meta.get("game_id")
+                if not game_id:
+                    continue
+                try:
+                    structure, _reason = classify_game_structure(db, game_id)  # type: ignore[operator]
+                except (sqlite3.Error, ValueError, KeyError, TypeError):  # pragma: no cover - defensive
+                    structure = "error"
+                structure_by_game[game_id] = structure
 
     if args.json:
         payload: dict[str, Any] = {
             "db_path": os.path.abspath(db_path),
-            "filters": {
-                "board_type": args.board_type,
-                "num_players": args.num_players,
-                "winner": args.winner,
-                "termination_reason": args.termination_reason,
-                "source": args.source,
-                "min_moves": args.min_moves,
-                "max_moves": args.max_moves,
-                "limit": args.limit,
-                "offset": args.offset,
-            },
+            "filters": filters,
             "total_listed": len(games),
             "games": games,
         }
+        if stats is not None:
+            payload["stats"] = stats
         if structure_by_game:
             payload["structure"] = structure_by_game
         print(json.dumps(payload, indent=2, sort_keys=True))
     else:
+        if stats is not None:
+            _print_stats(stats)
         _print_games_table(games)
         if structure_by_game:
             print("\nStructural classification (per game_id):")

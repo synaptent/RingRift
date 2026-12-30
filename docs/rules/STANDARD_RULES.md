@@ -11,7 +11,7 @@
   is not a real move, and a full round without a real move ends the game.
 - **Also decided that day, not yet in the game:** [a land target of its own and a stricter claim](#decided-not-yet-in-the-game-three-and-four-players)
   for three and four players. With two players they change nothing.
-- **A tested option, not yet in the game:** [a 10x10 board](#a-tested-option-the-10x10-board).
+- **A tested option, for the practice board only:** [a 10x10 board](#a-tested-option-the-10x10-board).
 - **"Classic"** is the whole set of earlier rules, with 18 rings on the small boards and without points.
 
 | Board, players                      | Rings | Points that win | State                            |
@@ -40,8 +40,11 @@ the server writes the options; single options from a client are refused.
 | `pointsTarget: 48`               | Points that win                                                                                                              | 36                                    |
 | `territoryClaim: 'keep-a-stack'` | A claim must leave you a stack after paying                                                                                  | One stack outside is enough           |
 | `ringsPerPlayer: 24`             | Rings at the start                                                                                                           | The classic number                    |
-| `territoryRules: 'land-target'`  | [Land target and claims](#decided-not-yet-in-the-game-three-and-four-players) for 3 and 4 players                            | The rules of today                    |
+| `landTarget: 'alone'`            | [Land target](#decided-not-yet-in-the-game-three-and-four-players) for 3 and 4 players                                       | More land than all others together    |
+| `claimStacks: 'one-player'`      | [Stricter claims](#decided-not-yet-in-the-game-three-and-four-players) for 3 and 4 players                                   | The rule of today                     |
+| `territoryRules: 'land-target'`  | Older name for the two options above together                                                                                |                                       |
 | `realMoves: 'played'`            | [A lost single ring](#decided-not-yet-in-the-game-a-lost-single-ring) is no real move, and a round without one ends the game | Rounds count the moves you could make |
+| `leaveRing: 'either'`            | [A stack may leave a ring](#an-option-leaving-a-ring-behind) instead of a marker                                             | Every step leaves a marker            |
 | `boardEdges: 'joined'`           | Left joins right and top joins bottom                                                                                        | Edges end the board                   |
 | `territoryJoins: 'corners'`      | With joined edges: territory also connects over corners                                                                      | Over the 4 sides only                 |
 
@@ -57,9 +60,9 @@ the server writes the options; single options from a client are refused.
 | Other self-play, published levels    | classic only                    | no           |
 | Training of networks                 | classic only                    | no           |
 
-The two decided rules for three and four players, and the one for a lost single ring, work in the shared engine, the text
-notation, the Python rules and the hand-written judgement of the computer players. The practice board of a local copy offers them when it is started with
-`VITE_TRIAL_RULES=1`. Online games refuse them.
+The two decided rules for three and four players, the one for a lost single ring and the option to leave a ring work in the
+shared engine, the text notation, the Python rules and the hand-written judgement of the computer players. The practice
+board of a local copy offers them when it is started with `VITE_TRIAL_RULES=1`. Online games refuse them.
 
 The strength levels of the computer opponents were measured with the classic rules, and their networks were trained on them.
 With the standard rules they play legal moves, but their strength is not known.
@@ -208,8 +211,9 @@ between two players, 30% ended in other ways than territory or points without th
 ## Decided, not yet in the game: three and four players
 
 The project owner made these two rules official on 29 December 2026, for every board, to stay unless test games speak
-against them (RR-CANON-R064 and R147). Both engines know them as one option, `rulesOptions.territoryRules: 'land-target'`,
-which no new game gets yet. "Classic" keeps the earlier rules.
+against them (RR-CANON-R064 and R147). Each has its own option, so that either can be played without the other:
+`rulesOptions.landTarget: 'alone'` and `rulesOptions.claimStacks: 'one-player'`. No new game gets them yet. "Classic" keeps
+the earlier rules. Games saved with the older `territoryRules: 'land-target'` keep both rules.
 
 1. **Land target:** you win when you own **more than 2 / (players + 2) of the board**: 1/2 with two players, 2/5 with three,
    1/3 with four. You no longer need more than all others together.
@@ -219,7 +223,8 @@ which no new game gets yet. "Classic" keeps the earlier rules.
 **With two players both change nothing.** In 264 pairs of computer games (`square8` to 48 and `hex8` to 60) every game
 was the same with and without them.
 
-These points targets go with the two rules. They are provisional and may be used only together with them:
+These points targets go with the two rules. They are provisional and were **tested only with both rules on**. A game with one
+of the rules gets the same number of points, but nobody has tested how such games end:
 
 | Board       |  Rings | Spaces, 2 / 3 / 4 players | Points, 3 / 4 players | Endings with 3 players | Endings with 4 players |
 | ----------- | -----: | ------------------------- | --------------------- | ---------------------- | ---------------------- |
@@ -232,23 +237,67 @@ Endings are territory / points / other in percent, 264 games each, from several 
 counted more, together with the rule for a lost single ring. (1) About 120
 games so far; with four players territory is just below the aim of 30%. (2) With three and four players only. Two players
 keep 24 rings and 60 points. (3) The endings with four players are those of a target of 24. The project owner chose 27.
-Only the numbers of `square8` are in `standardRules.ts`; with the option the other boards still play to their present targets.
+Only the numbers of `square8` are in `standardRules.ts`; with the options the other boards still play to their present targets.
 
 **Not settled:** on `hex8` no tested target with 24 rings fits three or four players, so it needs 18 rings; other endings
 then come close to the limit of 20%. The large hexagon has too few games. All these games come from one test program.
 
 ## A tested option: the 10x10 board
 
-The project owner agreed on 29 December 2026 to list it. The game does not have this board yet.
+The project owner agreed on 29 December 2026 to offer it as an option, with these numbers. The practice board has it (`square10`), marked as still being tested. It is no default anywhere.
 
 | Players | Rings | Spaces | Points | Endings     | State                                                                       |
 | ------- | ----: | -----: | -----: | ----------- | --------------------------------------------------------------------------- |
 | 2       |    36 |     51 |     60 | 46 / 50 / 4 | 290 games, several kinds of player. To 72: 64 / 27 / 9, to 84: 60 / 12 / 28 |
-| 3       |    36 |     41 |     42 | 38 / 57 / 5 | 264 games, several kinds of player, tested with 40 spaces                   |
-| 4       |    36 |     34 |     36 | 39 / 56 / 5 | 264 games, several kinds of player                                          |
+| 3       |    36 |     41 |     48 |             | To 42: 38 / 57 / 5 in 264 games, several kinds of player, with 40 spaces    |
+| 4       |    36 |     34 |     42 |             | To 36: 39 / 56 / 5 in 264 games, several kinds of player                    |
 
 100 spaces, moves in 8 directions, territory joined in 4. A line needs 4 markers with any number of players. A claim must
-leave you a stack, and the decided rules above apply.
+leave you a stack, and the test games were played with the decided rules above.
+
+**The targets for three and four players belong together with the [land target and claim rule](#decided-not-yet-in-the-game-three-and-four-players)
+and the [lost single ring](#decided-not-yet-in-the-game-a-lost-single-ring).** Those are still switched off here too. Until they are on, a game on this board needs 51 / 34 / 26
+spaces, with three or four players also more than all others together.
+
+**What does not know this board:** online games, matchmaking and saved games (the database would need a new board type), the AI service
+with its levels, every network (they need their own board encoding), the GPU engine and training. Each refuses it with a message. On the practice
+board only the simple computer in the browser plays it, and games are not saved. Text notation works.
+
+## An option: leaving a ring behind
+
+Not in the game yet, and switched off: `rulesOptions.leaveRing: 'either'`. `rulesForNewGame` writes it only for `square8`
+with two players and normal edges, with 24 rings each and **72 points** to win. No target has been found for other boards.
+
+When a stack of **two or more rings** moves or jumps, it leaves one of these on the space it goes from:
+
+- its marker, as always,
+- its **top ring**, or
+- its **bottom ring**.
+
+A ring that stays is a stack of one for the player of its colour. No marker is left then.
+
+| Question                                   | Answer                                                                                                         |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| How far does it go, and what may it jump?  | As the stack stood before the step, with all its rings and its whole cap                                       |
+| All rings have one colour                  | Both ends are the same, so there is one choice, written `top`                                                  |
+| Another player's ring is on top after that | The stack is theirs, and your jumps end                                                                        |
+| It lands on a marker                       | The ring that is on top then is eliminated. It counts for the player who moved, also if it is another player's |
+| A chain of jumps                           | Each jump chooses again and starts with a marker                                                               |
+| A single ring                              | Always leaves a marker                                                                                         |
+| With joined edges                          | Not possible: a stack could go round for ever                                                                  |
+
+The choice is part of the move (`Move.leaves`, `'top'` or `'bottom'`). On the practice board, pressing the chosen stack goes
+from marker to top ring to bottom ring and back. While a press still adds a ring, holding down on the stack does the
+same. Holding Shift (top) or Option/Alt (bottom) while pressing the landing chooses for that step.
+
+Limits: the computer opponent on the practice board is the simple one that runs on the device. It plays only legal moves
+and sometimes leaves a ring on a move or a first jump, but it looks no further than one step and was not tuned for this
+rule. The networks and the fast searches do not know the option.
+
+**Not proven: that every game ends.** The proof in RR-CANON-R191 needs a marker from every step, and a step that leaves a ring
+has none. A small search looked for positions that repeat within a chain of jumps, on boards from 4x4 to 8x8 with one stack
+of up to 10, 7, 4 or 3 rings (4x4, 5x5, 7x7, 8x8) and in smaller cases with two and three stacks. It found none. That is
+evidence, not a proof.
 
 ## Joined edges
 

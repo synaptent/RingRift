@@ -57,6 +57,20 @@ describe('HomePage recent games and welcome banner', () => {
     localStorage.clear();
   });
 
+  it('distinguishes recent games with otherwise identical link names', async () => {
+    const ids = ['practice', 'practice-' + 'a'.repeat(55), 'bbbbbbbb-3333'];
+    getUserGames.mockResolvedValue(reply(ids.map(makeGame)));
+    renderPage();
+    const links = await screen.findAllByRole('link', { name: /10 moves/ });
+    expect(links).toHaveLength(ids.length);
+    ids.forEach((id, index) => {
+      const label = 'Game ID ' + (index === 2 ? 'bbbbbbbb…' : id);
+      expect(links[index]).toHaveAccessibleName(new RegExp('10 moves.*' + label));
+      expect(links[index]).toHaveAttribute('href', '/game/' + id);
+      expect(screen.getByText(label)).toHaveAttribute('title', id);
+    });
+  });
+
   it('keeps a game link when its result is unavailable without showing a draw', async () => {
     getUserGames.mockResolvedValue(
       reply([{ ...makeGame('unknown'), winnerId: null, outcomeAvailable: false }])
@@ -196,6 +210,54 @@ describe('HomePage recent games and welcome banner', () => {
       mockAuth.user = first;
     });
 
+    it('cancels pending history on account replacement, sign-out and leaving Home', async () => {
+      const previous = pending();
+      const replacement = pending();
+      const final = pending();
+      const view = renderPage();
+      const originalSignal = getUserGames.mock.calls[0][1].signal;
+      mockAuth.user = second;
+      view.rerender(page());
+      const newSignal = getUserGames.mock.calls[1][1].signal;
+      expect(originalSignal?.aborted).toBe(true);
+      expect(newSignal?.aborted).toBe(false);
+
+      mockAuth.user = null;
+      view.rerender(page());
+      expect(newSignal.aborted).toBe(true);
+      mockAuth.user = first;
+      view.rerender(page());
+      await act(async () => {
+        previous.resolve(reply([makeGame('previous')]));
+        replacement.resolve(reply([]));
+      });
+      expect(screen.queryByText('Recent games')).not.toBeInTheDocument();
+      expect(screen.queryByLabelText(BANNER)).not.toBeInTheDocument();
+      const lastSignal = getUserGames.mock.calls[2][1].signal;
+      expect(lastSignal.aborted).toBe(false);
+      view.unmount();
+      expect(lastSignal.aborted).toBe(true);
+      await act(async () => final.reject(new Error('late failure')));
+    });
+
+    it('cancels pending history after 15 seconds and ignores a late empty response', async () => {
+      jest.useFakeTimers();
+      try {
+        const request = pending();
+        renderPage();
+        const signal = getUserGames.mock.calls[0][1].signal;
+        await act(async () => jest.advanceTimersByTimeAsync(14_999));
+        expect(signal?.aborted).toBe(false);
+        await act(async () => jest.advanceTimersByTimeAsync(1));
+        expect(signal.aborted).toBe(true);
+        await act(async () => request.resolve(reply([])));
+        expect(screen.queryByLabelText(BANNER)).not.toBeInTheDocument();
+        expect(getUserGames).toHaveBeenCalledTimes(1);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it('removes loaded game links immediately when the account changes', async () => {
       getUserGames.mockResolvedValueOnce(reply([makeGame('old')]));
       const request = pending();
@@ -205,7 +267,11 @@ describe('HomePage recent games and welcome banner', () => {
       view.rerender(page());
       expect(screen.queryByText('Recent games')).not.toBeInTheDocument();
       expect(screen.queryByLabelText(BANNER)).not.toBeInTheDocument();
-      expect(getUserGames).toHaveBeenLastCalledWith(second.id, { limit: 5, status: 'completed' });
+      expect(getUserGames).toHaveBeenLastCalledWith(second.id, {
+        limit: 5,
+        status: 'completed',
+        signal: expect.any(AbortSignal),
+      });
       await act(async () => request.resolve(reply([])));
       expect(screen.getByLabelText(BANNER)).toBeInTheDocument();
     });

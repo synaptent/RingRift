@@ -14,6 +14,7 @@ from app.ai.nnue_policy import NNUEPolicyDataset, NNUEPolicyDatasetConfig
 from app.db import GameReplayDB
 from app.db.parity_validator import validate_database_python_only, validate_game_against_ts_hashes
 from app.db.replay_serialization import UnreadableMovesError
+from app.db.replay_validation import ReplayIntegrityError
 from app.db.validation import validate_game
 from app.game_engine import GameEngine
 from app.models import BoardType
@@ -99,6 +100,183 @@ def test_database_without_move_json(tmp_path):
     db.close()
 
 
+@pytest.mark.parametrize("encoded", [False, True])
+def test_legacy_columns_decode_integers_before_cube_arithmetic(tmp_path, encoded):
+    path = _make_db(tmp_path / "legacy.db", "a")
+    _drop_move_json(path)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        q, r = ("-2", "1") if encoded else (-2, 1)
+        conn.execute("UPDATE game_moves SET position_q = ?, position_r = ?", (q, r))
+
+    with GameReplayDB(str(path), read_only_snapshot=True) as db:
+        moves = db.get_moves("a")
+        assert len(moves) == 8
+        assert moves[0].to.to_key() == "-2,1,1"
+        assert db.get_moves_batch(["a"]) == {"a": moves}
+        assert db.get_moves("a", 1, 3) == moves[1:3]
+
+
+@pytest.mark.parametrize(
+    "damage",
+    ["position_q = 'broken'", "position_r = 1.25", "player = 'broken'"],
+)
+def test_bad_column_move_only_excludes_its_own_game(tmp_path, damage):
+    path = _make_db(tmp_path / "legacy.db")
+    _drop_move_json(path)
+    _run_sql(
+        path,
+        "UPDATE game_moves SET position_q = 1, position_r = -2",
+        f"UPDATE game_moves SET {damage} WHERE game_id = 'b' AND move_number = 3",
+    )
+    with GameReplayDB(str(path), read_only_snapshot=True) as db:
+        batch = db.get_moves_batch(["a", "b", "c"])
+        assert set(batch) == {"a", "c"}
+        assert len(batch["a"]) == len(batch["c"]) == 8
+        assert set(db.unreadable_games) == {"b"}
+        assert "move 3" in db.unreadable_games["b"]
+        with pytest.raises(UnreadableMovesError, match=r"game b.*move 3"):
+            db.get_moves("b")
+        assert len(db.get_moves("b", end=3)) == 3
+        for iterator in (db.iterate_games, db.iterate_games_with_probs):
+            assert {game["game_id"] for game, *_ in iterator()} == {"a", "c"}
+
+
+@pytest.mark.parametrize("layout", ["normalized", "inline"])
+def test_snapshot_without_policy_column_returns_games_without_probabilities(tmp_path, layout):
+    path = _make_db(tmp_path / "legacy.db", "a")
+    if layout == "inline":
+        _run_sql(
+            path,
+            "ALTER TABLE games ADD COLUMN moves",
+            "UPDATE games SET moves = (SELECT json_group_array(move_json) FROM "
+            "(SELECT move_json FROM game_moves ORDER BY move_number))",
+            "DROP TRIGGER enforce_moves_on_insert",
+            "DROP TABLE game_moves",
+        )
+    else:
+        _run_sql(path, "ALTER TABLE game_moves DROP COLUMN move_probs")
+
+    with GameReplayDB(str(path), read_only_snapshot=True) as db:
+        (game,) = db.iterate_games_with_probs()
+        assert game[0]["game_id"] == "a"
+        assert game[2] == db.get_moves("a")
+        assert len(game[2]) == 8
+        assert game[3] == {}
+
+
+@pytest.mark.parametrize(("kind", "requested", "alias"), [
+    ("INTEGER", "007", "7"),
+    ("TEXT COLLATE NOCASE", "MIXED", "mixed"),
+])
+@pytest.mark.parametrize("layout", ["json", "columns", "inline"])
+def test_batch_moves_keep_the_callers_game_id(tmp_path, kind, requested, alias, layout):
+    path = _make_db(tmp_path / "alias.db", [requested])
+    if layout == "inline":
+        _run_sql(
+            path,
+            "ALTER TABLE games RENAME TO original",
+            f"CREATE TABLE games (game_id {kind} PRIMARY KEY, moves TEXT, total_moves INTEGER)",
+            f"INSERT INTO games SELECT '{alias}', json_group_array(move_json), 8 FROM "
+            "(SELECT move_json FROM game_moves ORDER BY move_number)",
+            "DROP TABLE game_moves",
+        )
+    else:
+        fields = "move_json" if layout == "json" else "move_type, player, position_q, position_r"
+        values = "move_json" if layout == "json" else "move_type, player, 1, -2"
+        _run_sql(
+            path,
+            "ALTER TABLE game_moves RENAME TO original",
+            f"CREATE TABLE game_moves (game_id {kind}, move_number INTEGER, {fields}, move_probs TEXT)",
+            f"INSERT INTO game_moves SELECT '{alias}', move_number, {values}, NULL "
+            "FROM original ORDER BY move_number DESC",
+            "CREATE INDEX by_game ON game_moves(game_id, move_number)",
+            "UPDATE game_moves SET move_probs = json_object('p', 1.0) WHERE move_number = 3",
+        )
+
+    with GameReplayDB(str(path), read_only_snapshot=True) as db:
+        one = db.get_moves(requested)
+        assert len(one) == 8
+        keys = [requested, alias, requested]
+        assert db.get_moves_batch(keys) == {requested: one, alias: one}
+        assert not db.unreadable_games
+        if layout != "inline":
+            policy = {3: {"p": 1.0}}
+            assert db.get_move_probs_batch(keys) == {requested: policy, alias: policy}
+            (game,) = db.iterate_games_with_probs()
+            assert game[0]["game_id"] == requested
+            assert game[2:] == (one, policy)
+
+
+def test_policy_lookup_and_errors_follow_the_requested_game_id(tmp_path):
+    path = _make_db(tmp_path / "legacy.db", ["007"])
+    _run_sql(
+        path,
+        "ALTER TABLE game_moves RENAME TO original",
+        "CREATE TABLE game_moves (game_id INTEGER, move_number INTEGER, move_json TEXT, move_probs TEXT)",
+        "INSERT INTO game_moves SELECT game_id, move_number, move_json, json_object('p', 1.0) FROM original",
+        "DELETE FROM game_moves WHERE move_number = 2",
+    )
+    with (
+        GameReplayDB(str(path), read_only_snapshot=True) as db,
+        pytest.raises(ValueError, match="game 007: Non-contiguous move numbers"),
+    ):
+        db.get_move_probs_batch(["007"])
+
+
+@pytest.mark.parametrize("mode", ["read_only_snapshot", "read_only", "ordinary"])
+def test_invalid_move_text_does_not_abort_the_batch(tmp_path, mode):
+    path = _make_db(tmp_path / "damaged.db")
+    _run_sql(path, "UPDATE game_moves SET move_json=CAST(X'ff' AS TEXT) WHERE game_id='b' AND move_number=3")
+    options = {} if mode == "ordinary" else {mode: True}
+    with GameReplayDB(str(path), **options) as db:
+        assert set(db.get_moves_batch(["a", "b", "c"])) == {"a", "c"}
+        assert set(db.unreadable_games) == {"b"}
+        assert len(db.get_moves("b", end=3)) == 3
+        with pytest.raises(UnreadableMovesError, match="game b"):
+            db.get_moves("b")
+        assert db.get_state_at_move("b", 2) is not None
+        with pytest.raises(ReplayIntegrityError, match="Unreadable move 4"):
+            db.get_state_at_move("b", 3)
+        for iterator in (db.iterate_games, db.iterate_games_with_probs):
+            assert {game["game_id"] for game, *_ in iterator()} == {"a", "c"}
+
+
+def test_valid_utf16_database_still_reads_unicode_move_ids(tmp_path):
+    path = tmp_path / "utf16.db"
+    _run_sql(path, "PRAGMA encoding='UTF-16le'", "CREATE TABLE keep_encoding (id INTEGER)")
+    _make_db(path, "a")
+    assert _run_sql(path, "PRAGMA encoding") == [("UTF-16le",)]
+    _run_sql(path, """UPDATE game_moves SET move_json=json_set(move_json, '$.id', '白♟') WHERE move_number=0""")
+    with GameReplayDB(str(path), read_only_snapshot=True) as db:
+        assert db.get_moves("a")[0].id == "白♟"
+        assert db.get_moves_batch(["a"])["a"][0].id == "白♟"
+
+
+def test_snapshot_still_rejects_malformed_stored_probabilities(tmp_path):
+    path = _make_db(tmp_path / "bad-policy.db", "a")
+    _run_sql(path, "UPDATE game_moves SET move_probs = '{' WHERE move_number = 2")
+    with (
+        GameReplayDB(str(path), read_only_snapshot=True) as db,
+        pytest.raises(ValueError, match="game a: Malformed move_probs"),
+    ):
+        list(db.iterate_games_with_probs())
+
+
+def test_non_json_sqlite_value_does_not_stop_inline_batch(tmp_path):
+    path = _make_db(tmp_path / "legacy.db")
+    _run_sql(
+        path,
+        "ALTER TABLE games ADD COLUMN moves",
+        "DELETE FROM game_moves WHERE game_id = 'b'",
+        "UPDATE games SET moves = 7 WHERE game_id = 'b'",
+    )
+    with GameReplayDB(str(path), read_only_snapshot=True) as db:
+        assert set(db.get_moves_batch(["a", "b", "c"])) == {"a", "c"}
+        assert set(db.unreadable_games) == {"b"}
+        with pytest.raises(UnreadableMovesError, match="game b"):
+            db.get_moves("b")
+
+
 def test_database_with_neither_move_json_nor_positions(tmp_path):
     path = _make_db(tmp_path / "games.db")
     _drop_move_json(path)
@@ -133,6 +311,10 @@ def test_second_layer_of_json_is_read(tmp_path, inner):
         (lambda moves: json.dumps(moves), True),
         (lambda moves: json.dumps([json.dumps(move) for move in moves]), True),
         (lambda moves: json.dumps(json.dumps(moves)), True),
+        (lambda moves: json.dumps([{"move_json": move} for move in moves]), True),
+        (lambda moves: json.dumps([{"move_json": json.dumps(move)} for move in moves]), True),
+        (lambda moves: json.dumps([{"player": 9, "move_json": move} for move in moves]), False),
+        (lambda moves: json.dumps([{"move_type": "other", "move_json": move} for move in moves]), False),
         (lambda moves: json.dumps(moves)[:300], False),
         (lambda moves: json.dumps({"moves": moves}), False),
         (lambda moves: "[1,2]", False),

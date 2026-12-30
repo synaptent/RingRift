@@ -67,6 +67,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
 - **[RR-CANON-R001] Board type configuration.**
   - For each `BoardType ∈ { square8, square19, hex8, hexagonal }`, define:
     - `size`, `totalSpaces`, `ringsPerPlayer`, `lineLength`, `movementAdjacency`, `lineAdjacency`, `territoryAdjacency`, `boardGeometry` exactly as in the table in the Compact Spec (§1.1).
+  - **A tested option, not a default board:** `square10`, 10×10 with 100 spaces, 36 rings per player and line length 4 for any number of players. Movement and lines go in 8 directions, Territory connects in 4. It exists on the practice board only: [STANDARD_RULES](docs/rules/STANDARD_RULES.md#a-tested-option-the-10x10-board).
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §1.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§1.2.1, 16.10.
 
 - **[RR-CANON-R002] Coordinate systems.**
@@ -251,12 +252,12 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §1.4, §7.2; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§13.2, 16.2.
 
 - **[RR-CANON-R064] Land target (decided, off by default).**
-  - **Status:** decided by the project owner on 29 December 2026 as an official rule for every board, to stay unless test games speak against it. Both engines apply it, together with RR-CANON-R147, to a game with `rulesOptions.territoryRules = 'land-target'`. No new game gets that option by default yet. Every game without it, so also every classic game, follows RR-CANON-R062.
+  - **Status:** decided by the project owner on 29 December 2026 as an official rule for every board, to stay unless test games speak against it. Both engines apply it to a game with `rulesOptions.landTarget = 'alone'`, or with the older `rulesOptions.territoryRules = 'land-target'`, which means RR-CANON-R147 as well. No new game gets that option by default yet. Every game without it, so also every classic game, follows RR-CANON-R062.
   - A player wins by Territory by owning **more than 2 / (players + 2) of all spaces**: more than 1/2 with two players, 2/5 with three, 1/3 with four. In numbers: `floor(2 × totalSpaces / (numPlayers + 2)) + 1`.
   - **Nothing else is needed.** Condition 2 of RR-CANON-R062 (more than all opponents together) is dropped.
   - **Two players:** nothing changes. The number is the same, and more than half of the board is always more than the opponent has.
   - Spaces needed with 2 / 3 / 4 players: `square8` 33 / 26 / 22, `hex8` 31 / 25 / 21, `square19` 181 / 145 / 121, `hexagonal` 235 / 188 / 157.
-  - It belongs together with RR-CANON-R147 and with its own points targets for three and four players, which are provisional: [STANDARD_RULES](docs/rules/STANDARD_RULES.md#decided-not-yet-in-the-game-three-and-four-players).
+  - It can be switched on without RR-CANON-R147. Its points targets for three and four players are provisional and were tested only with both rules on: [STANDARD_RULES](docs/rules/STANDARD_RULES.md#decided-not-yet-in-the-game-three-and-four-players).
 
 - **[RR-CANON-R063] Points: rings times stacks (standard games).**
   - Every new game is a standard game unless the players choose otherwise. It stores `rulesOptions.scoring = 'multiplier'` and `rulesOptions.pointsTarget`.
@@ -847,7 +848,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
     - 3 for `square8` in 3-4 player games.
     - 4 for `hex8` in 2-player games.
     - 3 for `hex8` in 3-4 player games.
-    - 4 for `square19` and `hexagonal` (all player counts).
+    - 4 for `square10`, `square19` and `hexagonal` (all player counts).
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §5.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§11.1, 15.3, 16.3, 16.9.4.3.
 
 - **[RR-CANON-R121] Line processing order.**
@@ -964,7 +965,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §6.2; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§12.1–12.2, 15.4 Q10, Q15.
 
 - **[RR-CANON-R147] At most one player's stacks in a claimed region (decided, off by default).**
-  - **Status:** decided by the project owner on 29 December 2026 as an official rule for every board, to stay unless test games speak against it. Both engines apply it, together with RR-CANON-R064, to a game with `rulesOptions.territoryRules = 'land-target'`. No new game gets that option by default yet. In every game without it, so also in every classic game, RR-CANON-R142 alone decides.
+  - **Status:** decided by the project owner on 29 December 2026 as an official rule for every board, to stay unless test games speak against it. Both engines apply it to a game with `rulesOptions.claimStacks = 'one-player'`, or with the older `rulesOptions.territoryRules = 'land-target'`, which means RR-CANON-R064 as well. No new game gets that option by default yet. In every game without it, so also in every classic game, RR-CANON-R142 alone decides.
   - A region R may be claimed only if, besides RR-CANON-R141 and R142, **at most one player controls stacks in R** (`|RegionColors| ≤ 1`). It may be any player, also the one who claims. Markers and buried rings in R do not count.
   - It also applies to claims in a recovery action.
   - **Two players:** nothing changes. A region with stacks of both players never meets RR-CANON-R142.
@@ -1228,6 +1229,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - Two actions can leave S unchanged. A **placement** does, but it uses up rings in hand, which are never refilled, and it is always followed by a movement or capture in the same turn. A **free recovery line** (Option 2) turns markers into the same number of collapsed spaces without eliminating a ring; it still raises C, which never falls.
   - A **departure** (RR-CANON-R185) takes rings off without eliminating them, so it leaves S unchanged. It can happen at most once per player.
   - So `S + C` strictly increases on every board-changing action except a placement or a departure. It is bounded above by `2 * totalSpaces + totalRingsInPlay`, so only finitely many such actions are possible. Turns on which nobody can change the board lead to the global stalemate (RR-CANON-R173) or a last-player-standing win (RR-CANON-R172), so every legal game terminates in finite time.
+  - **Not covered: the option to leave a ring behind** (`rulesOptions.leaveRing`, off by default). A step that leaves a ring leaves no marker, so S stays the same. If it lands on a marker, E still rises. If it lands on an empty space, nothing in this proof rises. Whether every game with that option ends is not proven: [STANDARD_RULES](docs/rules/STANDARD_RULES.md#an-option-leaving-a-ring-behind).
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §9; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §13.5.
 
 ---
@@ -1236,7 +1238,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
 
 > Private replay qualification uses the explicit-v2 protocol to test RR-CANON-R075, R172 and R204. A cycle can begin at any seat. Evaluate the completed cycle after its last required action, counting a real action actually taken in each qualifying round. Record an empty territory step before a forced elimination. An optional r185-v1 recording applies a departure when it takes effect. It ends the game as soon as only one player has rings, which RR-CANON-R185 does not. A departure or a swap restarts the three-round observation. Public play and older recordings keep their existing behavior.
 
-The canonical ruleset is **parameterized** by board type: the board-type configuration (RR-CANON-R001) encodes all standard variants. Players may also choose **sudden death** claims (RR-CANON-R143), joined edges on `square8` ([STANDARD_RULES](docs/rules/STANDARD_RULES.md)) or a **classic** game (RR-CANON-R063). The one optional rule that is not part of a preset is the pie rule:
+The canonical ruleset is **parameterized** by board type: the board-type configuration (RR-CANON-R001) encodes all standard variants. Players may also choose **sudden death** claims (RR-CANON-R143), joined edges on `square8` ([STANDARD_RULES](docs/rules/STANDARD_RULES.md)) or a **classic** game (RR-CANON-R063). An option that is off by default lets a stack leave its top or bottom ring instead of a marker when it moves or jumps (`rulesOptions.leaveRing`, [STANDARD_RULES](docs/rules/STANDARD_RULES.md#an-option-leaving-a-ring-behind)); without it RR-CANON-R092 and R102 apply as written. The one optional rule that is not part of a preset is the pie rule:
 
 - **[RR-CANON-R180] Pie rule (swap sides).**
   - Optional, 2-player games only, **off by default** (`rulesOptions.swapRuleEnabled`).

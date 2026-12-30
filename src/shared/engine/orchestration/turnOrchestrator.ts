@@ -111,6 +111,7 @@ import {
   getTerritoryCount,
 } from '../aggregates/VictoryAggregate';
 import { pointsWinner, usesMultiplierScoring, withTurnPoints } from '../multiplierScoring';
+import { leavesLegally, withRingsToLeave } from '../leaveRing';
 import { countsRealMoves, realMovesVictory, withRealMoves } from '../realMoves';
 import { startsNextTurn } from '../turnStartLps';
 import { claimLimits } from '../claimLimits';
@@ -706,7 +707,7 @@ function createChainCaptureDecision(state: GameState, continuations: Move[]): Pe
   return {
     type: 'chain_capture',
     player: state.currentPlayer,
-    options: continuations,
+    options: withRingsToLeave(state, continuations),
     context: {
       description: 'Continue the capture chain',
     },
@@ -1766,6 +1767,7 @@ function applyMoveWithChainInfo(
         to: move.to,
         direction: move.direction,
         player: move.player,
+        ...(move.leaves && { leaves: move.leaves }),
       });
       // Update mustMoveFromStackKey to track the landing position when the
       // move originated from the must-move stack. This matches Python's
@@ -1880,6 +1882,7 @@ function applyMoveWithChainInfo(
         landing: move.to,
         direction: move.direction,
         player: move.player,
+        ...(move.leaves && { leaves: move.leaves }),
       });
       // Update mustMoveFromStackKey to track the landing position when the
       // move originated from the must-move stack. This matches Python's
@@ -3108,6 +3111,9 @@ export async function processTurnAsync(
  * This function may be removed in a future release.
  */
 export function validateMove(state: GameState, move: Move): { valid: boolean; reason?: string } {
+  if (!leavesLegally(state, move)) {
+    return { valid: false, reason: 'This stack cannot leave that ring' };
+  }
   if (isLegacyMoveType(move.type)) {
     return {
       valid: false,
@@ -3201,6 +3207,11 @@ export function validateMove(state: GameState, move: Move): { valid: boolean; re
  *   canonical history (RR-CANON-R075/R076).
  */
 export function getValidMoves(state: GameState): Move[] {
+  return withRingsToLeave(state, movesWithMarkers(state));
+}
+
+/** The valid moves of a stack that leaves a marker, as it always does without `rulesOptions.leaveRing`. */
+function movesWithMarkers(state: GameState): Move[] {
   const player = state.currentPlayer;
   const phase = state.currentPhase;
   const moveNumber = state.moveHistory.length + 1;

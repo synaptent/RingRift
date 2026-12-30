@@ -22,7 +22,7 @@ import {
   PlayerRecordInfo,
   gameRecordToJsonlLine,
 } from '../../shared/types/gameRecord';
-import { verifyHostedHistory } from './hostedHistory';
+import { replaySeat, verifyHostedHistory } from './hostedHistory';
 import { readStoredMove } from '../../shared/replay/storedMove';
 import {
   readGameSnapshot,
@@ -409,14 +409,13 @@ export class GameRecordRepository {
     const ids = [game.player1Id, game.player2Id, game.player3Id, game.player4Id];
     // Foreign keys refer to the original identities even after a pie-rule swap.
     let swapped = false;
-    const currentSeat = (id?: string | null) => {
-      if (!id) return undefined;
-      const index = ids.indexOf(id);
-      if (index < 0) return undefined;
-      return swapped && index < 2 ? 2 - index : index + 1;
-    };
     const moves: MoveRecord[] = game.moves.map((move, i) => {
-      const record = readStoredMove(move, i + 1, game.maxPlayers, currentSeat(move.playerId));
+      const record = readStoredMove(
+        move,
+        i + 1,
+        game.maxPlayers,
+        replaySeat(ids, move.playerId, swapped)
+      );
       if (record.type === 'swap_sides') swapped = true;
       return record;
     });
@@ -424,7 +423,7 @@ export class GameRecordRepository {
     const byName = game.winner ? players.filter((p) => p.username === game.winner?.username) : [];
     const winnerIndex =
       ('result' in inputs ? inputs.result?.winner : undefined) ??
-      currentSeat(game.winnerId) ??
+      replaySeat(ids, game.winnerId, swapped) ??
       (byName.length === 1
         ? swapped
           ? 3 - byName[0].playerNumber

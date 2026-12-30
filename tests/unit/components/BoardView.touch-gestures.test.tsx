@@ -153,9 +153,10 @@ describe('BoardView Touch Gestures', () => {
     });
   });
 
-  describe.each(['square8', 'hex8'] as const)('%s long press with a native menu', (boardType) => {
+  describe.each(['square8', 'hex8'] as const)('%s touch gestures', (boardType) => {
     function setup() {
       const press = jest.fn();
+      const doubleClick = jest.fn();
       const menu = jest.fn();
       const click = jest.fn();
       const { container } = render(
@@ -167,14 +168,184 @@ describe('BoardView Touch Gestures', () => {
             size: boardType === 'hex8' ? 9 : 8,
           }}
           onCellLongPress={press}
+          onCellDoubleClick={doubleClick}
           onCellContextMenu={menu}
           onCellClick={click}
         />
       );
       const [cell, other] = Array.from(container.querySelectorAll('button[data-x]'));
       fireEvent(cell, createTouchEvent('touchstart', cell));
-      return { cell, other, press, menu, click };
+      return { cell, other, press, menu, click, doubleClick };
     }
+
+    function nativeTouch(cell: Element, type: 'contextmenu' | 'click' | 'dblclick') {
+      const event = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        detail: type === 'dblclick' ? 2 : 1,
+      });
+      if (type === 'contextmenu') {
+        Object.defineProperty(event, 'pointerType', { value: 'touch' });
+      } else {
+        Object.defineProperty(event, 'sourceCapabilities', { value: { firesTouchEvents: true } });
+      }
+      fireEvent(cell, event);
+    }
+
+    const interruptions: [string, (cell: Element, other: Element) => void][] = [
+      ['touch cancellation', (cell) => fireEvent.touchCancel(cell)],
+      [
+        'scrolling',
+        (cell) => {
+          fireEvent(cell, createTouchEvent('touchmove', cell, { clientY: 180 }));
+          fireEvent.touchEnd(cell);
+        },
+      ],
+      [
+        'a pinch',
+        (cell, other) => {
+          const fingers = [createTouch(cell), createTouch(other, { identifier: 1 })];
+          fireEvent.touchStart(other, { touches: fingers });
+          fireEvent.touchEnd(other, { touches: [fingers[0]] });
+          fireEvent.touchEnd(cell);
+        },
+      ],
+      [
+        'an off-board contact',
+        (cell) => {
+          // A second finger can start outside the board and only show up at release.
+          fireEvent.touchEnd(cell, { touches: [createTouch(document.body, { identifier: 1 })] });
+        },
+      ],
+      [
+        'window blur',
+        (cell) => {
+          fireEvent.blur(window);
+          fireEvent.focus(window);
+          fireEvent.touchEnd(cell);
+        },
+      ],
+    ];
+
+    it.each(interruptions)('ignores native touch actions after %s', (_, interrupt) => {
+      const { cell, other, press, menu, click, doubleClick } = setup();
+      interrupt(cell, other);
+      nativeTouch(cell, 'contextmenu');
+      nativeTouch(cell, 'click');
+      nativeTouch(cell, 'dblclick');
+      expect([press, menu, click, doubleClick].map((handler) => handler.mock.calls.length)).toEqual(
+        [0, 0, 0, 0]
+      );
+
+      fireEvent.contextMenu(cell, { button: 2 });
+      fireEvent.click(cell, { detail: 0 });
+      fireEvent.doubleClick(cell, { detail: 2 });
+      expect(menu).toHaveBeenCalledTimes(1);
+      expect(click).toHaveBeenCalledTimes(1);
+      expect(doubleClick).toHaveBeenCalledTimes(1);
+      fireEvent(cell, createTouchEvent('touchstart', cell));
+      fireEvent.touchEnd(cell);
+      nativeTouch(cell, 'click');
+      expect(click).toHaveBeenCalledTimes(2);
+    });
+
+    function clickOnly() {
+      const click = jest.fn();
+      const { container } = render(
+        <BoardView
+          boardType={boardType}
+          board={{
+            ...createEmptyBoardState(),
+            type: boardType,
+            size: boardType === 'hex8' ? 9 : 8,
+          }}
+          onCellClick={click}
+        />
+      );
+      const cell = container.querySelector('button[data-x]');
+      if (!cell) throw new Error('Missing cell');
+      return { click, cell };
+    }
+
+    it('leaves both rapid taps to the browser on click-only boards', () => {
+      const { cell, click } = clickOnly();
+      for (let i = 0; i < 2; i++) {
+        fireEvent(cell, createTouchEvent('touchstart', cell));
+        if (fireEvent(cell, createTouchEvent('touchend', cell))) nativeTouch(cell, 'click');
+      }
+      expect(click).toHaveBeenCalledTimes(2);
+    });
+
+    it('handles a double tap once even with a late native double click', () => {
+      const { cell, click, doubleClick } = setup();
+      fireEvent.touchEnd(cell);
+      nativeTouch(cell, 'click');
+      fireEvent(cell, createTouchEvent('touchstart', cell));
+      fireEvent.touchEnd(cell);
+      nativeTouch(cell, 'dblclick');
+      expect(doubleClick).toHaveBeenCalledTimes(1);
+      expect(click).toHaveBeenCalledTimes(1);
+      fireEvent.doubleClick(cell, { detail: 2 });
+      expect(doubleClick).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([0, LONG_PRESS_DELAY_MS])(
+      'protects click-only boards on blur after %i ms but allows a slow tap',
+      (delay) => {
+        const { cell, click } = clickOnly();
+        fireEvent(cell, createTouchEvent('touchstart', cell));
+        act(() => {
+          jest.advanceTimersByTime(delay);
+        });
+        fireEvent.blur(window);
+        fireEvent.touchEnd(cell);
+        nativeTouch(cell, 'click');
+        expect(click).not.toHaveBeenCalled();
+
+        fireEvent(cell, createTouchEvent('touchstart', cell));
+        act(() => {
+          jest.advanceTimersByTime(LONG_PRESS_DELAY_MS);
+        });
+        fireEvent.touchEnd(cell);
+        nativeTouch(cell, 'click');
+        expect(click).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it('allows a tap with a slight wobble', () => {
+      const { cell, click } = setup();
+      fireEvent(cell, createTouchEvent('touchmove', cell, { clientX: 101 }));
+      fireEvent.touchEnd(cell);
+      nativeTouch(cell, 'click');
+      expect(click).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(interruptions)('does not join taps across %s', (_, interrupt) => {
+      const { cell, other, doubleClick } = setup();
+      const start = () => fireEvent(cell, createTouchEvent('touchstart', cell));
+      const end = () => fireEvent(cell, createTouchEvent('touchend', cell));
+      end();
+      fireEvent.click(cell, { detail: 1 });
+      start();
+      interrupt(cell, other);
+      expect(doubleClick).not.toHaveBeenCalled();
+
+      start();
+      end();
+      expect(doubleClick).not.toHaveBeenCalled();
+      start();
+      end();
+      expect(doubleClick).toHaveBeenCalledTimes(1);
+    });
+
+    it('cancels a held finger when the window loses focus', () => {
+      const { press } = setup();
+      fireEvent.blur(window);
+      act(() => {
+        jest.advanceTimersByTime(LONG_PRESS_DELAY_MS);
+      });
+      expect(press).not.toHaveBeenCalled();
+    });
 
     it.each([400, 600])('handles the gesture once with contextmenu at %i ms', (elapsed) => {
       const { cell, press, menu } = setup();
@@ -191,22 +362,17 @@ describe('BoardView Touch Gestures', () => {
     });
 
     it('ignores the touch follow-up after release but keeps mouse, keyboard and new touches', () => {
-      const { cell, other, press, menu, click } = setup();
+      const { cell, other, press, menu, click, doubleClick } = setup();
       act(() => {
         jest.advanceTimersByTime(LONG_PRESS_DELAY_MS);
       });
       fireEvent.contextMenu(other);
       expect(menu).toHaveBeenCalledTimes(1);
       fireEvent(cell, createTouchEvent('touchend', cell));
-      for (const type of ['contextmenu', 'click']) {
-        const event = new MouseEvent(type, { bubbles: true, cancelable: true, detail: 1 });
-        if (type === 'contextmenu') {
-          Object.defineProperty(event, 'pointerType', { value: 'touch' });
-        } else {
-          Object.defineProperty(event, 'sourceCapabilities', { value: { firesTouchEvents: true } });
-        }
-        fireEvent(cell, event);
-      }
+      nativeTouch(cell, 'contextmenu');
+      nativeTouch(cell, 'click');
+      nativeTouch(cell, 'dblclick');
+      expect(doubleClick).not.toHaveBeenCalled();
       expect(menu).toHaveBeenCalledTimes(1);
       expect(click).not.toHaveBeenCalled();
       fireEvent.contextMenu(cell, { button: 2 });

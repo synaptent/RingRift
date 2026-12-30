@@ -88,23 +88,37 @@ export function vectorToScenario(vector: ContractTestVector): LoadableScenario {
 // Bound the full response even if the transport ignores cancellation.
 const CATALOG_TIMEOUT_MS = 8_000;
 
-async function readCatalog<T>(url: string): Promise<T> {
+export interface ScenarioCatalogRequest {
+  signal: AbortSignal;
+  bundles: Map<string, LoadableScenario[]>;
+}
+
+async function readCatalog<T>(url: string, owner?: AbortSignal): Promise<T> {
   const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      reject(new Error('Scenario download timed out.'));
-      controller.abort();
-    }, CATALOG_TIMEOUT_MS);
+  const abort = () => controller.abort();
+  const interrupted = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener(
+      'abort',
+      () => {
+        reject(
+          new Error(owner?.aborted ? 'Scenario picker closed.' : 'Scenario download timed out.')
+        );
+      },
+      { once: true }
+    );
   });
+  const timer = setTimeout(abort, CATALOG_TIMEOUT_MS);
+  owner?.addEventListener('abort', abort, { once: true });
   try {
     const download = fetch(url, { signal: controller.signal }).then((response) => {
+      if (controller.signal.aborted) throw new Error('Scenario download cancelled.');
       if (!response.ok) throw new Error(`Scenario download failed (${response.status}).`);
       return response.json() as Promise<T>;
     });
     void download.catch(() => undefined);
-    return await Promise.race([download, deadline]);
+    return await Promise.race([download, interrupted]);
   } finally {
+    owner?.removeEventListener('abort', abort);
     clearTimeout(timer);
   }
 }
@@ -113,16 +127,23 @@ async function readCatalog<T>(url: string): Promise<T> {
  * Load scenario bundles from vector files.
  * Fetches from /scenarios/vectors/ directory.
  *
- * @returns Array of loadable scenarios from all vector files
+ * Pass a copy of this picker's last successful files to retry a partial download.
+ * Other callers always start with an empty catalog.
  */
-export async function loadVectorScenarios(onIssue?: () => void): Promise<LoadableScenario[]> {
-  const scenarios: LoadableScenario[] = [];
-
+export async function loadVectorScenarios(
+  onIssue?: () => void,
+  request?: ScenarioCatalogRequest
+): Promise<LoadableScenario[]> {
+  if (request?.signal.aborted) return [];
+  const bundles = request?.bundles ?? new Map<string, LoadableScenario[]>();
   // Start the fixed set together so delays do not add up. Settled results
   // are in catalog order even if a later file arrives first.
   const files = await Promise.allSettled(
-    VECTOR_FILES.map((filename) => readCatalog<VectorBundle>(`/scenarios/vectors/${filename}`))
+    VECTOR_FILES.map((filename) =>
+      readCatalog<VectorBundle>(`/scenarios/vectors/${filename}`, request?.signal)
+    )
   );
+  if (request?.signal.aborted) return [];
   for (const [index, file] of files.entries()) {
     const filename = VECTOR_FILES[index];
     if (file.status === 'rejected') {
@@ -137,6 +158,7 @@ export async function loadVectorScenarios(onIssue?: () => void): Promise<Loadabl
       continue;
     }
 
+    const scenarios: LoadableScenario[] = [];
     let skipped = 0;
     for (const vector of bundle.vectors) {
       // Check the fields used by conversion, search and rendering here.
@@ -161,10 +183,13 @@ export async function loadVectorScenarios(onIssue?: () => void): Promise<Loadabl
     if (skipped) {
       onIssue?.();
       console.warn(`Skipped ${skipped} invalid vectors in ${filename}`);
+      if (!scenarios.length) continue;
     }
+    // A valid empty file clears its old cards. IDs may repeat across files.
+    bundles.set(filename, scenarios);
   }
 
-  return scenarios;
+  return VECTOR_FILES.flatMap((file) => bundles.get(file) ?? []);
 }
 
 /**
@@ -173,9 +198,17 @@ export async function loadVectorScenarios(onIssue?: () => void): Promise<Loadabl
  *
  * @returns Array of curated scenarios
  */
-export async function loadCuratedScenarios(onIssue?: () => void): Promise<LoadableScenario[]> {
+export async function loadCuratedScenarios(
+  onIssue?: () => void,
+  request?: ScenarioCatalogRequest
+): Promise<LoadableScenario[]> {
   try {
-    const bundle = await readCatalog<CuratedScenarioBundle>('/scenarios/curated.json');
+    if (request?.signal.aborted) return [];
+    const bundle = await readCatalog<CuratedScenarioBundle>(
+      '/scenarios/curated.json',
+      request?.signal
+    );
+    if (request?.signal.aborted) return [];
     if (!Array.isArray(bundle?.scenarios)) {
       onIssue?.();
       console.warn('Curated scenario list is missing or invalid');
@@ -206,6 +239,7 @@ export async function loadCuratedScenarios(onIssue?: () => void): Promise<Loadab
       };
     });
   } catch (err) {
+    if (request?.signal.aborted) return [];
     onIssue?.();
     console.warn('Failed to load curated scenarios', err);
     return [];

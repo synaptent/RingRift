@@ -2,7 +2,6 @@
 # Repair or remove them; never add a line. Form: file module[:name]
 app/ai/gpu_minimax_ai.py app.ai.gpu_parallel_games:evaluate_positions_batch
 app/ai/neural_net/architecture_registry.py app.training.encoding:HexStateEncoderV3Lite
-app/ai/policy_only_ai.py app.ai.nnue_policy:encode_move_for_policy
 app/ai/unified_factory.py app.training.game_gauntlet:get_ai_for_gauntlet
 app/coordination/comprehensive_model_scan_daemon.py app.training.evaluation_status:get_evaluation_status_tracker
 app/coordination/coordination_bootstrap.py app.coordination.multi_provider_orchestrator:get_multi_provider_orchestrator
@@ -39,7 +38,6 @@ app/distributed/event_helpers.py app.coordination.event_router:emit_elo_updated
 app/distributed/event_helpers.py app.coordination.event_router:emit_error
 app/distributed/sync_coordinator.py app.coordination.event_router:emit_sync_stalled
 app/distributed/sync_orchestrator.py app.training.registry_sync_manager:get_registry_sync_manager
-app/models/loader.py app.ai.nnue_policy:PolicyNetwork
 app/models/owc_discovery.py app.training.evaluation_status:get_evaluation_status_tracker
 app/rules/legacy/replay_compatibility.py app.rules:replay_game_canonical
 app/tournament/orchestrator.py app.coordination.event_router:emit_elo_updated

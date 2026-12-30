@@ -142,9 +142,13 @@ export function computeRingEliminationVictoryThreshold(
   return Math.round(ringsPerPlayer * (2 / 3 + (1 / 3) * (numPlayers - 1)));
 }
 
-/** Whether the game has the land target of RR-CANON-R064 and the claim rule of R147. */
-export function usesLandTarget(state: { rulesOptions?: RulesOptions | undefined }): boolean {
-  return state.rulesOptions?.territoryRules === 'land-target';
+/** Whether the game has the land target of RR-CANON-R064. `territoryRules` is its older name. */
+export function usesLandTarget({
+  rulesOptions,
+}: {
+  rulesOptions?: RulesOptions | undefined;
+}): boolean {
+  return rulesOptions?.landTarget === 'alone' || rulesOptions?.territoryRules === 'land-target';
 }
 
 /**
@@ -158,7 +162,7 @@ export function usesLandTarget(state: { rulesOptions?: RulesOptions | undefined 
  * This dual-condition rule makes territory victory more achievable in
  * multiplayer games while maintaining balance through the dominance check.
  *
- * With `territoryRules: 'land-target'` it is the land target of RR-CANON-R064, more than
+ * With `landTarget: 'alone'` it is the land target of RR-CANON-R064, more than
  * 2 / (players + 2) of the board, and condition 2 does not apply.
  *
  * @param totalSpaces - Total number of spaces on the board

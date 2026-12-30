@@ -1,7 +1,7 @@
 import type { FinalRanking } from '../engine/rankPlayers';
 import type { RulesChoice } from '../engine/standardRules';
 
-export type BoardType = 'square8' | 'square19' | 'hex8' | 'hexagonal';
+export type BoardType = 'square8' | 'square10' | 'square19' | 'hex8' | 'hexagonal';
 /**
  * High-level game phases for the RingRift turn engine.
  *
@@ -265,16 +265,25 @@ export interface RulesOptions {
    * it, so one is left after paying. A claim in a recovery turn is not limited.
    */
   territoryClaim?: 'keep-a-stack';
+  /** 'alone' (RR-CANON-R064, off by default): more than 2 / (players + 2) of the board wins alone. */
+  landTarget?: 'alone';
   /**
-   * 'land-target' (RR-CANON-R064 and R147, off by default): more than 2 / (players + 2) of the
-   * board wins alone, and only a region with at most one player's stacks can be claimed.
+   * 'one-player' (RR-CANON-R147, off by default): only a region with at most one player's stacks
+   * can be claimed.
    */
+  claimStacks?: 'one-player';
+  /** The older name for `landTarget` and `claimStacks` together. Games that have it keep both. */
   territoryRules?: 'land-target';
   /**
    * 'played' (RR-CANON-R174, off by default): rounds are counted by the real moves players made,
    * and placing one ring and losing it on a marker is none. See engine/realMoves.ts.
    */
   realMoves?: 'played';
+  /**
+   * 'either' (off by default): a stack of two or more that moves or jumps may leave its top or its
+   * bottom ring behind instead of a marker (`Move.leaves`). See engine/leaveRing.ts.
+   */
+  leaveRing?: 'either';
   /** 'joined': left joins right and top joins bottom. Square8 only; also off by default. */
   boardEdges?: 'joined';
   /** With joined edges: territory also connects over corners, not only over sides. */
@@ -515,6 +524,8 @@ export interface Move {
   placementCount?: number;
 
   // Movement specific
+  /** With `rulesOptions.leaveRing`: the ring that stays at `from` instead of a marker. */
+  leaves?: 'top' | 'bottom';
   /** Snapshot of the moved stack before movement (for diagnostics/parity). */
   stackMoved?: RingStack;
   /** Required distance for the move (usually the pre-move stack height). */
@@ -955,7 +966,7 @@ export interface GameState {
    * Victory requires BOTH:
    *   1. Territory >= floor(totalSpaces / numPlayers) + 1 (this field)
    *   2. Territory > sum of all opponent territories
-   * With `rulesOptions.territoryRules` it is the land target of RR-CANON-R064, which needs only 1.
+   * With `rulesOptions.landTarget` it is the land target of RR-CANON-R064, which needs only 1.
    * Optional for backward compatibility with old game states.
    */
   territoryVictoryMinimum?: number;
@@ -1100,6 +1111,16 @@ export const BOARD_CONFIGS = {
     territoryAdjacency: 'von_neumann' as AdjacencyType, // 4-direction territory
     type: 'square' as const,
   },
+  square10: {
+    size: 10, // A tested option, not a default board (docs/rules/STANDARD_RULES.md)
+    totalSpaces: 100,
+    ringsPerPlayer: 36,
+    lineLength: 4, // With any number of players
+    movementAdjacency: 'moore' as AdjacencyType, // 8-direction movement
+    lineAdjacency: 'moore' as AdjacencyType, // 8-direction line formation
+    territoryAdjacency: 'von_neumann' as AdjacencyType, // 4-direction territory
+    type: 'square' as const,
+  },
   square19: {
     size: 19,
     totalSpaces: 361,
@@ -1133,6 +1154,10 @@ export const BOARD_CONFIGS = {
 } as const;
 
 export type BoardConfig = (typeof BOARD_CONFIGS)[keyof typeof BOARD_CONFIGS];
+
+/** Whether the board has square spaces, whatever its size. */
+export const isSquareBoard = (boardType: BoardType): boolean =>
+  BOARD_CONFIGS[boardType]?.type === 'square';
 
 // --- Player choice system types ---
 

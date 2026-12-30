@@ -1,4 +1,4 @@
-import { GameState, Move, Position } from '../types/game';
+import { GameState, isSquareBoard, Move, Position } from '../types/game';
 
 /**
  * Shared local move-selection policy used by both the backend AI fallback
@@ -82,7 +82,7 @@ function getCenterPositions(gameState: GameState): Set<string> {
   const size = gameState.board.size;
   const centers = new Set<string>();
 
-  if (gameState.board.type === 'square8' || gameState.board.type === 'square19') {
+  if (isSquareBoard(gameState.board.type)) {
     // For square boards, center is the middle positions
     const mid = Math.floor(size / 2);
     if (size % 2 === 0) {

@@ -39,8 +39,9 @@
  */
 
 import type { GameState, BoardState, Position, Move, LineInfo, RingStack } from '../../types/game';
-import { positionToString, stringToPosition } from '../../types/game';
+import { isSquareBoard, positionToString, stringToPosition } from '../../types/game';
 
+import { hasBoardCoordinates } from '../validators/utils';
 import { getEffectiveLineLengthThreshold } from '../rulesConfig';
 import { isEligibleForRecovery, countBuriedRings } from '../playerStateHelpers';
 import { calculateCapHeight } from '../core';
@@ -476,6 +477,23 @@ export function calculateRecoveryCost(option: RecoveryOption): number {
 // ===============================================================================
 
 /**
+ * Square adjacency ignores z, but the board maps use it in their keys. Check
+ * before paying for the slide. Old square records can have an explicit null.
+ * Hex records support both axial and cube coordinates.
+ */
+export function hasInvalidSquareRecoveryCoordinates(
+  board: BoardState,
+  move: Pick<Move, 'from' | 'to'>
+): boolean {
+  return (
+    isSquareBoard(board.type) &&
+    [move.from, move.to].some(
+      (pos) => !hasBoardCoordinates(pos, board.type) || !isValidPosition(pos, board)
+    )
+  );
+}
+
+/**
  * Validate a recovery slide move.
  *
  * @param state - Current game state
@@ -496,6 +514,14 @@ export function validateRecoverySlide(
       valid: false,
       reason: 'Player is not eligible for recovery action',
       code: 'RECOVERY_NOT_ELIGIBLE',
+    };
+  }
+
+  if (hasInvalidSquareRecoveryCoordinates(state.board, move)) {
+    return {
+      valid: false,
+      reason: 'Invalid recovery coordinates',
+      code: 'RECOVERY_INVALID_COORDINATES',
     };
   }
 
@@ -840,6 +866,10 @@ export function applyRecoverySlide(
   move: RecoverySlideMove
 ): RecoveryApplicationOutcome {
   const { player, from, to, option, collapsePositions, extractionStacks, recoveryMode } = move;
+
+  if (hasInvalidSquareRecoveryCoordinates(state.board, move)) {
+    throw new Error('Invalid recovery coordinates');
+  }
 
   // Clone state for mutation
   const nextState = cloneGameState(state);
