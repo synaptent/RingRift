@@ -36,6 +36,9 @@ NEW_LADDER: list[tuple[int, dict]] = [
     (3, {"whole_turn_ms": 10_000, "whole_turn_bot": "tree_8"}),
     (4, {"ai_type": AIType.BRS, "think_time_ms": 1_000, "turn_limit": None}),  # best reply search
     (5, {"ai_type": AIType.MINIMAX, "think_time_ms": 1_000, "turn_limit": None}),
+    # The two players around it, each in half of the turns, drawn turn by turn.
+    (5, {"ai_type": AIType.MINIMAX, "think_time_ms": 1_000, "turn_limit": None,
+         "whole_turn_ms": 15_000, "whole_turn_bot": "styles", "whole_turn_share": 0.5}),
     (6, {"whole_turn_ms": 15_000, "whole_turn_bot": "styles"}),  # one of six styles a game, mostly 2 to 3 s a turn
     (7, {"whole_turn_ms": 500, "whole_turn_style": "alpha_beta"}),
     (8, {"whole_turn_ms": 1_000, "whole_turn_style": "descent"}),

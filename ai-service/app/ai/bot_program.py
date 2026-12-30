@@ -144,6 +144,15 @@ def bot_player(name: str, player_number: int, config: AIConfig, state: GameState
     return BotProgramAI(player_number, config, command=command, rules=rules, cwd=str(_BOTS))
 
 
+def takes_turn(tier: LadderTierConfig, state: GameState) -> bool:
+    """Whether the whole-turn player of a level plays this turn. All steps of a turn, and a repeated request, get the same answer."""
+    if tier.whole_turn_share >= 1:
+        return True
+    others = (m for m in reversed(state.move_history) if m.player != state.current_player)
+    last = next(others, None)  # the step before this turn
+    return zlib.crc32(f"{state.id}|{last and last.move_number}|{last and last.id}".encode()) % 1000 < 1000 * tier.whole_turn_share
+
+
 def level_player(tier: LadderTierConfig, player_number: int, state: GameState) -> TurnRaceAI | None:
     """The whole-turn player of a level: its bot program or its search. None where the program knows no such board."""
     config = AIConfig(difficulty=tier.difficulty, think_time=tier.whole_turn_ms, randomness=0.0, num_players=2)

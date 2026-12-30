@@ -52,7 +52,7 @@ def new_ladder_row(level: int, tier: LadderTierConfig, fields: dict, whole_turn:
         "overridden": False,
         "rules": new_ladder_rules(tier.board_type),
         "artifacts": {"new_ladder": {
-            "player": tier.whole_turn_bot or (tier.whole_turn_style if tier.whole_turn_ms else kind),
+            "player": f"{tier.ai_type.value}_or_{tier.whole_turn_bot}" if tier.whole_turn_share < 1 else tier.whole_turn_bot or (tier.whole_turn_style if tier.whole_turn_ms else kind),
             "missing": [],
         }},
     }

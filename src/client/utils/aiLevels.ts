@@ -110,6 +110,10 @@ const PLAYERS: Record<string, [name: string, what: string]> = {
   tree_8: ['Eager', 'Tries out eight ways the game could go on.'],
   brs: ['Challenging', 'Looks ahead at your strongest reply.'],
   minimax: ['Tough', 'Looks several steps ahead.'],
+  minimax_or_styles: [
+    'Changeable',
+    'Looks several steps ahead in half of its turns and plays one of six styles in the others.',
+  ],
   styles: ['Many faces', 'Plays each game in one of six styles.'],
   alpha_beta: ['Expert', 'Compares whole turns and your answers to them.'],
   descent: ['Strong Expert', 'Follows the most promising turns further than the others.'],

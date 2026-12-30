@@ -1659,11 +1659,11 @@ async def _whole_turn_move(
 
     It thinks once a turn and keeps its plan for the later steps in the AI cache.
     """
-    from .ai.bot_program import level_player
+    from .ai.bot_program import level_player, takes_turn
 
     state, player, level = request.game_state, request.player_number, request.difficulty
     think_ms, net = tier.whole_turn_ms, tier.whole_turn_net
-    if state.game_status != GameStatus.ACTIVE or state.current_player != player:
+    if state.game_status != GameStatus.ACTIVE or state.current_player != player or not takes_turn(tier, state):
         return None
     started = time.time()
     # Without the seed: a step finds its turn's plan by the position, whatever seed it comes with.
