@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import math
+from types import SimpleNamespace
 
 import pytest
 
@@ -116,6 +118,81 @@ def test_swapped_seats_share_the_same_seed():
     assert gauntlet._block_interval([1.0, 1.0], 2, 0) == (0.0, 1.0)
     assert gauntlet._block_interval([1.0, 0.0]*200, 2, 0)[0] < 0.5
     assert gauntlet._block_interval([1.0, 1.0]*200, 2, 0)[0] > 0.5
+
+
+@pytest.mark.parametrize("sidecar_on", ["target", "alias"])
+def test_declared_checksum_must_match_before_play(tmp_path, sidecar_on):
+    target = tmp_path / "net.pth"
+    target.write_bytes(b"synthetic")
+    alias = tmp_path / "alias.pth"
+    alias.symlink_to(target)
+    model = gauntlet.Participant("candidate", "model", str(alias))
+    digest = gauntlet.checkpoint_digest(target)
+    assert gauntlet._checkpoint_identities([model]) == {"candidate": digest}
+    sidecar = (alias if sidecar_on == "alias" else target).with_suffix(".pth.sha256")
+    sidecar.write_text("0" * 64)
+    with pytest.raises(SystemExit, match="checksum"):
+        gauntlet._checkpoint_identities([model])
+    sidecar.write_text(digest)
+    assert gauntlet._checkpoint_identities([model]) == {"candidate": digest}
+    with pytest.raises(RuntimeError, match="changed before"):
+        gauntlet.run_pair(
+            model, gauntlet.Participant("anchor", "heuristic"),
+            games=2, budget=1, seed_base=42, identities={"candidate": "0" * 64},
+        )
+
+
+@pytest.mark.parametrize("case", ["missing", "stale", "replacement", "valid"])
+def test_only_score_the_network_recorded_in_the_report(tmp_path, monkeypatch, case):
+    path = tmp_path / "candidate.pth"
+    path.write_bytes(b"original")
+    digest = gauntlet.checkpoint_digest(path)
+    net = SimpleNamespace(loaded_checkpoint_path=str(path), loaded_checkpoint_sha256=digest)
+    if case == "missing":
+        del net.loaded_checkpoint_sha256
+    elif case == "stale":
+        net.loaded_checkpoint_sha256 = "0" * 64
+
+    move = SimpleNamespace(model_dump=lambda **kwargs: {})
+    ai = SimpleNamespace(neural_net=net, select_move=lambda state: move)
+    monkeypatch.setattr(gauntlet, "_make_ai", lambda *args, **kwargs: ai)
+
+    def step(selected):
+        if case == "replacement":
+            path.write_bytes(b"replacement")
+        terminal = SimpleNamespace(game_status=gauntlet.GameStatus.COMPLETED, winner=1)
+        return terminal, 0, True, {}
+
+    env = SimpleNamespace(
+        num_players=2,
+        reset=lambda seed: SimpleNamespace(game_status=gauntlet.GameStatus.ACTIVE, current_player=1),
+        legal_moves=lambda: [move],
+        step=step,
+    )
+    monkeypatch.setattr(gauntlet.loop, "_make_env", lambda: env)
+    output = tmp_path / "report.json"
+    args = [
+        "--model", f"candidate={path}", "--baseline", "anchor=heuristic",
+        "--games", "2", "--output", str(output),
+    ]
+    if case != "valid":
+        message = "changed during" if case == "replacement" else "Unexpected model"
+        with pytest.raises(RuntimeError, match=message):
+            gauntlet.main(args)
+        assert not output.exists()
+        return
+
+    assert gauntlet.main(args) == 0
+    report = json.loads(output.read_text())
+    assert report["checkpoint_sha256"] == {"candidate": digest}
+    assert report["pair_results"][0]["games_played"] == 2
+    assert gauntlet.main([*args, "--resume"]) == 0
+    report["schema_version"] = 2
+    original = json.dumps(report)
+    output.write_text(original)
+    with pytest.raises(SystemExit, match="path-only"):
+        gauntlet.main([*args, "--resume"])
+    assert output.read_text() == original
 
 
 def test_legal_choice_ignores_ids_but_never_substitutes_a_random_move():
