@@ -6,7 +6,9 @@
  */
 
 import { useState, useRef } from 'react';
-import { render, screen, act, waitFor } from '@testing-library/react';
+import { BoardView } from '../../../src/client/components/BoardView';
+import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
+import { render, screen, act, waitFor, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { useSandboxInteractions } from '../../../src/client/hooks/useSandboxInteractions';
 import * as SandboxContextModule from '../../../src/client/contexts/SandboxContext';
@@ -134,7 +136,13 @@ function TestHarness({ engine, contextOverrides }: HarnessProps) {
       <button data-testid="click-2-2" onClick={() => handleCellClick(pos(2, 2))}>
         Click 2,2
       </button>
-      <button data-testid="dblclick-0-0" onClick={() => handleCellDoubleClick(pos(0, 0))}>
+      <button
+        data-testid="dblclick-0-0"
+        onClick={() => {
+          if (!handleCellDoubleClick) throw new Error('Expected the placement shortcut');
+          handleCellDoubleClick(pos(0, 0));
+        }}
+      >
         DblClick 0,0
       </button>
       <button data-testid="contextmenu-0-0" onClick={() => handleCellContextMenu(pos(0, 0))}>
@@ -205,6 +213,135 @@ describe('useSandboxInteractions', () => {
 
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  it.each([
+    ['square8', 'first click'],
+    ['hex8', 'first click'],
+    ['square8', 'double tap'],
+    ['hex8', 'double tap'],
+    ['square8', 'long press'],
+    ['hex8', 'long press'],
+  ] as const)(
+    'keeps the opening placement editable until movement on %s after a %s',
+    async (boardType, gesture) => {
+      const engine = new ClientSandboxEngine({
+        config: { boardType, numPlayers: 2, playerKinds: ['human', 'human'] },
+        interactionHandler: { requestChoice: jest.fn() },
+      });
+      (SandboxContextModule.useSandbox as jest.Mock).mockReturnValue(
+        createMockSandboxContext(engine)
+      );
+      function Opening() {
+        const [selected, setSelected] = useState<Position>();
+        const [validTargets, setValidTargets] = useState<Position[]>([]);
+        const {
+          handleCellClick,
+          handleCellDoubleClick,
+          handleCellContextMenu,
+          ringPlacementCountPrompt,
+          confirmRingPlacementCountPrompt,
+        } = useSandboxInteractions({
+          selected,
+          setSelected,
+          validTargets,
+          setValidTargets,
+          choiceResolverRef: useRef(null),
+        });
+        return (
+          <>
+            {ringPlacementCountPrompt && (
+              <button onClick={() => confirmRingPlacementCountPrompt(2)}>Place two</button>
+            )}
+            <BoardView
+              boardType={boardType}
+              board={engine.getGameState().board}
+              selectedPosition={selected}
+              validTargets={validTargets}
+              onCellClick={handleCellClick}
+              onCellDoubleClick={handleCellDoubleClick}
+              onCellContextMenu={handleCellContextMenu}
+            />
+          </>
+        );
+      }
+      const { container } = render(<Opening />);
+      const centre = boardType === 'square8' ? 3 : 0;
+      const hand = engine.getGameState().players[0].ringsInHand;
+      function touchStack() {
+        const cell = container.querySelector(`button[data-x="${centre}"][data-y="${centre}"]`);
+        if (!cell) throw new Error('Missing opening cell');
+        const touch = { identifier: 0, target: cell, clientX: 100, clientY: 100 };
+        fireEvent.touchStart(cell, { touches: [touch], changedTouches: [touch] });
+        return {
+          cell,
+          release: () => fireEvent.touchEnd(cell, { touches: [], changedTouches: [touch] }),
+        };
+      }
+
+      if (gesture === 'long press') {
+        const { release } = touchStack();
+        act(() => {
+          jest.advanceTimersByTime(550);
+        });
+        release();
+        await act(async () => {
+          fireEvent.click(screen.getByText('Place two'));
+        });
+        expect(engine.getGameState().moveHistory).toMatchObject([
+          { type: 'place_ring', placementCount: 2 },
+        ]);
+      }
+      for (const count of gesture === 'long press' ? [3] : [1, 2, 3]) {
+        await act(async () => {
+          const { cell, release } = touchStack();
+          // A phone can deliver the first click immediately or wait for the double tap.
+          if (release() && (gesture !== 'double tap' || count > 1)) {
+            fireEvent.click(cell, { detail: count });
+          }
+          jest.advanceTimersByTime(80);
+        });
+        if (gesture === 'double tap' && count === 1) {
+          expect(engine.getGameState().moveHistory).toHaveLength(0);
+          continue;
+        }
+        expect(engine.getGameState().moveHistory.map((m) => [m.type, m.placementCount])).toEqual([
+          ['place_ring', count],
+        ]);
+        expect(engine.getGameState().players[0].ringsInHand).toBe(hand - count);
+      }
+      const origin = engine.getGameState().moveHistory[0].to;
+      if (!origin) throw new Error('Missing placement');
+      const [landing] = engine.getValidLandingPositionsForCurrentPlayer(origin);
+      const target = container.querySelector(
+        `button[data-x="${landing.x}"][data-y="${landing.y}"]`
+      );
+      if (!target) throw new Error('Missing landing');
+      await act(async () => {
+        fireEvent.click(target);
+      });
+      expect(engine.getGameState().moveHistory.slice(0, 2)).toMatchObject([
+        { type: 'place_ring', placementCount: 3 },
+        { type: 'move_stack', from: origin, to: landing },
+      ]);
+      expect(engine.canAdjustPlacement(origin)).toBe(false);
+    }
+  );
+
+  it('does not offer an opening placement edit to a bot or on an occupied stack', async () => {
+    const engine = new ClientSandboxEngine({
+      config: { boardType: 'square8', numPlayers: 2, playerKinds: ['ai', 'human'] },
+      interactionHandler: { requestChoice: jest.fn() },
+    });
+    const cell = pos(3, 3);
+    expect(await engine.tryPlaceRings(cell, 2)).toBe(true);
+    expect(engine.canAdjustPlacement(cell)).toBe(false);
+    const [landing] = engine.getValidLandingPositionsForCurrentPlayer(cell);
+    await engine.handleHumanCellClick(landing);
+    expect(engine.getGameState().currentPlayer).toBe(2);
+    expect(await engine.tryPlaceRings(landing, 2)).toBe(false);
+    expect(await engine.tryPlaceRings(landing, 1)).toBe(true);
+    expect(engine.canAdjustPlacement(landing)).toBe(false);
   });
 
   describe('handleCellClick', () => {

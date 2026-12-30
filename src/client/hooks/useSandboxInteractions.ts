@@ -644,7 +644,11 @@ export function useSandboxInteractions({
     invalidMoveMessage,
     handleCellClick,
     handleMissedDrop,
-    handleCellDoubleClick,
+    // The opening tap already placed one ring. Let subsequent taps reach
+    // the ordinary placement editor instead of consuming the second tap
+    // with the shortcut that only works before placement.
+    handleCellDoubleClick:
+      selected && sandboxEngine?.canAdjustPlacement?.(selected) ? undefined : handleCellDoubleClick,
     handleCellContextMenu,
     maybeRunSandboxAiIfNeeded,
     runSandboxAiTurnLoop,
