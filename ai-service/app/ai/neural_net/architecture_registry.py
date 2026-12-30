@@ -23,7 +23,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, Type
+from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 from app.ai.feature_versions import uses_corrected_threat
 
@@ -237,6 +237,10 @@ def get_expected_channels_from_model(model: "nn.Module") -> Optional[int]:
         The number of input channels expected, or None if not detectable
     """
     try:
+        # V5-heavy appends geometry inside forward(), before conv1.
+        if getattr(model, "geometry_encoder", None) is not None and hasattr(model, "base_in_channels"):
+            return int(model.base_in_channels)
+
         # Check common layer names for the first convolution
         for name, param in model.named_parameters():
             if any(key in name for key in ('conv1.weight', 'initial_conv.weight')):
@@ -269,109 +273,94 @@ def get_architecture_spec(channels: int) -> Optional[ArchitectureSpec]:
     return ARCHITECTURE_REGISTRY.get(channels)
 
 
-def get_encoder_class_for_channels(channels: int) -> Optional[Type[Any]]:
+def get_encoder_class_for_channels(channels: int) -> type[Any] | None:
+    """Return only encoders that actually produce the requested width.
+
+    The 36/44-plane Lite specs describe old checkpoints. Neither has a
+    matching encoder here. Substituting a 40-plane encoder breaks inference.
     """
-    Get the encoder class for a given channel count.
-
-    Args:
-        channels: Number of input channels
-
-    Returns:
-        The encoder class, or None if not found
-    """
-    spec = get_architecture_spec(channels)
-    if spec is None:
-        logger.warning(f"No architecture spec for {channels} channels")
-        return None
-
-    # Import the encoder class dynamically
     try:
-        if spec.encoder_name == "HexStateEncoder":
-            from app.training.encoding import HexStateEncoder
-            return HexStateEncoder
-        elif spec.encoder_name == "HexStateEncoderV3":
-            from app.training.encoding import HexStateEncoderV3
-            return HexStateEncoderV3
-        elif spec.encoder_name == "SquareStateEncoder":
-            from app.training.encoding import SquareStateEncoder
-            return SquareStateEncoder
-        elif spec.encoder_name == "HexStateEncoderV3Lite":
-            # Lite variant may fall back to base encoder
-            try:
-                from app.training.encoding import HexStateEncoderV3Lite
-                return HexStateEncoderV3Lite
-            except ImportError:
-                from app.training.encoding import HexStateEncoder
-                return HexStateEncoder
-        else:
-            logger.warning(f"Unknown encoder name: {spec.encoder_name}")
-            return None
+        from app.training.encoding import HexStateEncoder, HexStateEncoderV3, SquareStateEncoder
     except ImportError as e:
-        logger.error(f"Failed to import encoder {spec.encoder_name}: {e}")
+        logger.error(f"Failed to import encoders: {e}")
         return None
+
+    return {
+        HEX_V2_SPEC.expected_channels: HexStateEncoder,
+        HEX_V3_FAMILY_SPEC.expected_channels: HexStateEncoderV3,
+        SQUARE_FAMILY_SPEC.expected_channels: SquareStateEncoder,
+    }.get(channels)
+
+
+def _build_encoder(
+    model: nn.Module,
+    channels: int,
+    *,
+    board_type: str | None = None,
+    board_size: int | None = None,
+    policy_size: int | None = None,
+) -> Any:
+    """Resolve the final geometry before building masks and action indices."""
+    from app.models import BoardType
+
+    from .constants import BOARD_POLICY_SIZES, BOARD_SPATIAL_SIZES
+
+    encoder_class = get_encoder_class_for_channels(channels)
+    if encoder_class is None:
+        raise ValueError(f"No encoder found for {channels}-channel model")
+
+    square = channels == SQUARE_FAMILY_SPEC.expected_channels
+    spec = _CLASS_NAME_TO_SPEC.get(type(model).__name__)
+    if spec and (spec.encoder_name == SQUARE_FAMILY_SPEC.encoder_name) != square:
+        raise ValueError(f"{channels}-channel encoder incompatible with {type(model).__name__}")
+
+    if board_type is not None:
+        key = board_type.strip().lower()
+        board = BoardType.HEXAGONAL if key == "hex" else BoardType(key)
+        size = BOARD_SPATIAL_SIZES.get(board)
+        if size is None or (board_size is not None and board_size != size):
+            raise ValueError(f"Incompatible board type {board_type} and size {board_size}")
+    else:
+        size = board_size
+        if size is None:
+            size = int(getattr(model, "board_size", 8 if square else 25))
+        board = next((b for b, n in BOARD_SPATIAL_SIZES.items() if n == size), None)
+        if board is None:
+            raise ValueError(f"Unsupported board size {size}")
+
+    if (board in (BoardType.SQUARE8, BoardType.SQUARE19)) != square:
+        raise ValueError(f"Board {board.value} incompatible with {channels}-channel encoder")
+
+    trained = getattr(model, "feature_version", None)
+    default_version = 1 if channels == HEX_V2_SPEC.expected_channels else 2
+    feature_version = trained if uses_corrected_threat(trained) else default_version
+    if square:
+        return encoder_class(board_type=board, board_size=size, feature_version=feature_version)
+    if policy_size is not None and policy_size <= 0:
+        raise ValueError("Expected a positive policy size")
+    return encoder_class(
+        board_size=size,
+        policy_size=BOARD_POLICY_SIZES[board] if policy_size is None else policy_size,
+        feature_version=feature_version,
+    )
 
 
 def get_encoder_for_model(model: "nn.Module") -> Optional[Any]:
-    """
-    Get an instantiated encoder appropriate for a loaded model.
-
-    This is a convenience function that detects the model's channel count
-    and returns an appropriate encoder instance.
-
-    Args:
-        model: A loaded PyTorch neural network model
-
-    Returns:
-        An encoder instance, or None if not determinable
-    """
-    class_name = model.__class__.__name__
-    spec = _CLASS_NAME_TO_SPEC.get(class_name)
-
-    if spec is None:
-        channels = get_expected_channels_from_model(model)
-        if channels is None:
-            logger.warning("Could not detect model channels, using default encoder")
-            return None
-        spec = get_architecture_spec(channels)
-        if spec is None:
-            return None
-
-    encoder_class = get_encoder_class_for_channels(spec.expected_channels)
-    if encoder_class is None:
+    """Look up an encoder using the model's external input planes when available."""
+    channels = get_expected_channels_from_model(model)
+    spec = _CLASS_NAME_TO_SPEC.get(type(model).__name__)
+    # Keep the class-only hint for an unconfigured v5-heavy constructor.
+    # The strict path below still requires an actual supported input width.
+    if spec and (
+        channels is None or (channels == 14 and spec.version == ArchitectureVersion.V5_HEAVY)
+    ):
+        channels = spec.expected_channels
+    if channels is None:
         return None
-
-    trained = getattr(model, "feature_version", None)
-    feature_version = trained if uses_corrected_threat(trained) else 2
     try:
-        if spec.encoder_name == "SquareStateEncoder":
-            from app.models import BoardType
-
-            board_size = int(getattr(model, "board_size", 8))
-            board_type = BoardType.SQUARE19 if board_size == 19 else BoardType.SQUARE8
-            return encoder_class(
-                board_type=board_type,
-                board_size=board_size,
-                feature_version=feature_version,
-            )
-        if spec.encoder_name in {
-            "HexStateEncoder",
-            "HexStateEncoderV3",
-            "HexStateEncoderV3Lite",
-        }:
-            from app.ai.neural_net import POLICY_SIZE_HEX8, P_HEX
-
-            board_size = int(getattr(model, "board_size", 25))
-            policy_size = POLICY_SIZE_HEX8 if board_size == 9 else P_HEX
-            kwargs: dict[str, Any] = {
-                "board_size": board_size,
-                "policy_size": policy_size,
-            }
-            if spec.expected_channels == 64 or uses_corrected_threat(feature_version):
-                kwargs["feature_version"] = feature_version
-            return encoder_class(**kwargs)
-        return encoder_class()
-    except Exception as e:
-        logger.error(f"Failed to instantiate encoder: {e}")
+        return _build_encoder(model, channels)
+    except (ValueError, TypeError) as e:
+        logger.warning(f"Failed to instantiate encoder: {e}")
         return None
 
 
@@ -445,56 +434,9 @@ def get_validated_encoder(
             "Model may have non-standard architecture."
         )
 
-    encoder = get_encoder_for_model(model)
-    if encoder is None:
-        raise ValueError(
-            f"No encoder found for {channels}-channel model. "
-            f"Supported: {list(CHANNEL_TO_ENCODER_NAME.keys())}"
-        )
-
-    # Apply board-specific parameters if provided
-    if board_type is not None and hasattr(encoder, 'board_type'):
-        from app.models import BoardType
-
-        resolved_bt = board_type
-        if isinstance(board_type, str):
-            bt_key = board_type.strip().lower()
-            bt_map = {
-                "square8": BoardType.SQUARE8,
-                "square19": BoardType.SQUARE19,
-                "hex8": BoardType.HEX8,
-                "hex": BoardType.HEXAGONAL,
-                "hexagonal": BoardType.HEXAGONAL,
-            }
-            if bt_key in bt_map:
-                resolved_bt = bt_map[bt_key]
-        encoder.board_type = resolved_bt
-        if board_size is None:
-            bt_to_size = {
-                BoardType.SQUARE8: 8,
-                BoardType.SQUARE19: 19,
-                BoardType.HEX8: 9,
-                BoardType.HEXAGONAL: 25,
-            }
-            if resolved_bt in bt_to_size:
-                board_size = bt_to_size[resolved_bt]
-
-    if board_size is not None and hasattr(encoder, 'board_size'):
-        encoder.board_size = board_size
-        if board_type is None and hasattr(encoder, 'board_type'):
-            from app.models import BoardType
-
-            if encoder.__class__.__name__ == "SquareStateEncoder":
-                encoder.board_type = (
-                    BoardType.SQUARE19 if board_size == 19 else BoardType.SQUARE8
-                )
-        if policy_size is None and hasattr(encoder, 'policy_size') and "Hex" in encoder.__class__.__name__:
-            from app.ai.neural_net import POLICY_SIZE_HEX8, P_HEX
-
-            encoder.policy_size = POLICY_SIZE_HEX8 if board_size == 9 else P_HEX
-
-    if policy_size is not None and hasattr(encoder, 'policy_size'):
-        encoder.policy_size = policy_size
+    encoder = _build_encoder(
+        model, channels, board_type=board_type, board_size=board_size, policy_size=policy_size,
+    )
 
     # Mandatory validation — raise if channels don't match
     is_valid, error = validate_encoder_model_match(encoder, model)
