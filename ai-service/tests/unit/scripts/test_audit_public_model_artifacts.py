@@ -132,7 +132,13 @@ def test_published_audit_distinguishes_a_local_pair_from_the_release(
     monkeypatch.setattr(audit, "safe_load_checkpoint", load)
     args = ["--root", str(tmp_path), "--json"]
     assert audit.main([*args, "--published"]) == 0
-    assert all(row["ok"] for row in json.loads(capsys.readouterr().out))
+    rows = {row["config_key"]: row for row in json.loads(capsys.readouterr().out)}
+    assert rows["hex8_2p"]["ok"] and rows["hex8_2p"]["quarantined"] is True
+    assert rows["square8_2p"]["ok"] and rows["square8_2p"]["quarantined"] is False
+    assert audit.main(["--root", str(tmp_path), "--published"]) == 0
+    report = capsys.readouterr().out
+    assert "OK (quarantined) hex8_2p" in report
+    assert "OK square8_2p" in report
 
     other = tmp_path / "models/canonical_square8_2p.pth"
     digests[other] = "a" * 64
@@ -148,6 +154,27 @@ def test_published_audit_distinguishes_a_local_pair_from_the_release(
     assert not rows["square8_2p"]["ok"]
     assert rows["square8_2p"]["published_sha256"] == release["square8_2p"]["sha256"]
     assert other not in loaded
+
+
+def test_quarantine_follows_file_bytes_not_filename_or_sidecar(tmp_path, monkeypatch) -> None:
+    model = tmp_path / "model.pth"
+    model.write_bytes(b"replacement")
+    sidecar = Path(f"{model}.sha256")
+    sidecar.write_text("old")
+    monkeypatch.setattr(audit, "QUARANTINED", {"old"})
+    monkeypatch.setattr(audit, "compute_model_checksum", lambda _: "new")
+    monkeypatch.setattr(audit, "safe_load_checkpoint", lambda *a, **kw: pytest.fail("unexpected load"))
+    result = audit.audit_artifact(tmp_path, "hex8_2p", model.name, "hex8", 2)
+    assert not result.ok
+    assert result.quarantined is False
+    monkeypatch.setattr(audit, "compute_model_checksum", lambda _: "old")
+    sidecar.write_text("new")
+    result = audit.audit_artifact(tmp_path, "hex8_2p", model.name, "hex8", 2)
+    assert not result.ok
+    assert result.quarantined is True
+    missing = audit.audit_artifact(tmp_path, "hex8_2p", "absent.pth", "hex8", 2)
+    assert not missing.ok
+    assert missing.quarantined is None
 
 
 @pytest.mark.parametrize(

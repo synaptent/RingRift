@@ -43,8 +43,16 @@ PYTHONPATH=. python scripts/audit_public_model_artifacts.py --published --root /
 
 For each model the audit compares the file with its sidecar and the
 [checked-in release manifest](data/public_model_artifacts.json) before loading
-it on CPU to check its board and player count. Look for `OK` on both models.
-Omit `--published` to audit local models without claiming release identity.
+it on CPU to check its board and player count. Omit `--published` to audit local
+models without claiming release identity.
+
+`OK` means the file passed these checks, not that it is suitable for play.
+Expect `OK (quarantined)` for the April Hex8 file: its value head saturated
+even in won positions. The [quarantine list](../ai-service/app/ai/serving_checkpoint.py)
+identifies the file by its contents, not its name. The service, game review and
+[anchor gauntlet](../ai-service/scripts/run_anchor_gauntlet.py) exclude it.
+With `--json`, read `quarantined` separately from `ok`; a missing file has no
+known quarantine status (`null`).
 
 ## Exact Training Command
 
