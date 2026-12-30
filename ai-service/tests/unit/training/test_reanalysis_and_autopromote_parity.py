@@ -185,6 +185,112 @@ class TestReanalysisParityFixes:
         with pytest.raises(IndexError):
             _ = empty_ds[0]
 
+    @pytest.mark.parametrize("fresh", [True, False])
+    @pytest.mark.parametrize("bad", ["missing_values", "short_values", "short_globals", "scalar_features"])
+    def test_bad_shard_cannot_shift_other_positions(self, tmp_path: Path, bad: str, fresh: bool) -> None:
+        paths = []
+        for n in (1, 2, 3):
+            arrays = {
+                "features": np.array([[n]]),
+                "globals": np.full((1, 8), n * 10),
+                "values": np.array([n / 4]),
+            }
+            if n == 2:
+                if bad == "missing_values":
+                    del arrays["values"]
+                elif bad == "short_values":
+                    arrays["values"] = np.zeros(0)
+                elif bad == "short_globals":
+                    arrays["globals"] = np.zeros((0, 8))
+                else:
+                    arrays["features"] = np.array(2)
+            path = tmp_path / f"experimental_rows_{n}.npz"
+            np.savez(path, **arrays)
+            paths.append(path)
+        data = ReanalyzedDataset(paths if fresh else [], [] if fresh else paths)
+        assert len(data) == 2
+        for i, original in enumerate((1, 3)):
+            features, globals_vec, value = data[i]
+            assert (features.item(), globals_vec[0].item(), value.item()) == (
+                original, original * 10, original / 4
+            )
+
+    def test_old_broadcast_matrix_is_not_a_scalar_target_per_position(self, tmp_path: Path) -> None:
+        path = tmp_path / "experimental_cross_product.npz"
+        np.savez(path, features=np.ones((3, 4)), values=np.eye(3))
+        assert len(ReanalyzedDataset([path], [])) == 0
+        engine = ReanalysisEngine(
+            _LogitPolicyValueNet(), ReanalysisConfig(cache_dir=str(tmp_path)), torch.device("cpu")
+        )
+        with pytest.raises(ValueError, match="values"):
+            engine.reanalyze_npz(path)
+
+    def test_dataset_mixes_column_and_flat_targets_without_changing_rows(self, tmp_path: Path) -> None:
+        first = tmp_path / "experimental_one.npz"
+        last = tmp_path / "experimental_two.npz"
+        np.savez(first, features=np.array([[1], [2]]), values=np.array([[0.1], [0.2]]))
+        np.savez(last, features=np.array([[3]]), values=np.array([0.3]))
+        data = ReanalyzedDataset([first, last], [])
+        assert len(data) == 3
+        for i in range(3):
+            features, _, value = data[i]
+            assert value.ndim == 0
+            assert value.item() == pytest.approx(features.item() / 10)
+
+    def test_reanalysis_blends_each_column_value_only_with_its_position(self, tmp_path: Path) -> None:
+        path = tmp_path / "experimental_column.npz"
+        np.savez(
+            path, features=np.arange(12).reshape(3, 4), values=np.array([[0.2], [-0.2], [1.0]]),
+            values_mp=np.eye(3), num_players=np.array(3),
+        )
+        engine = ReanalysisEngine(
+            _LogitPolicyValueNet(),
+            ReanalysisConfig(batch_size=2, value_blend_ratio=0.5, cache_dir=str(tmp_path)),
+            torch.device("cpu"),
+        )
+        with np.load(engine.reanalyze_npz(path), allow_pickle=False) as output:
+            np.testing.assert_allclose(output["values"], [0.4, 0.2, 0.8], atol=1e-6)
+            np.testing.assert_equal(output["globals"], np.zeros((3, 8)))
+            np.testing.assert_equal(output["values_mp"], np.eye(3))
+            assert output["num_players"].item() == 3
+
+    @pytest.mark.parametrize("field", [
+        "values", "globals", "move_numbers", "total_game_moves", "phases", "policy_indices",
+        "policy_values", "values_mp", "num_players",
+    ])
+    def test_reanalysis_rejects_wrong_row_count_before_saving(self, tmp_path: Path, field: str) -> None:
+        path = tmp_path / "experimental_short.npz"
+        output = tmp_path / "previous.npz"
+        arrays = {"features": np.ones((3, 4)), "values": np.zeros(3)}
+        arrays[field] = np.zeros((2, 4)) if field in ("policy_indices", "policy_values") else np.zeros(2)
+        np.savez(path, **arrays)
+        output.write_bytes(b"previous export")
+        engine = ReanalysisEngine(
+            _LogitPolicyValueNet(), ReanalysisConfig(cache_dir=str(tmp_path)), torch.device("cpu")
+        )
+        with pytest.raises(ValueError, match=field):
+            engine.reanalyze_npz(path, output)
+        assert output.read_bytes() == b"previous export"
+        assert engine.positions_reanalyzed == 0
+
+    @pytest.mark.parametrize("head", ["values", "policy", "wrong_axis"])
+    def test_short_model_batch_cannot_label_other_rows(self, tmp_path: Path, head: str) -> None:
+        class ShortBatch(_LogitPolicyValueNet):
+            def forward(self, features):
+                values, policy = super().forward(features)
+                if head == "wrong_axis":
+                    return values.reshape(1, -1, 1), policy
+                return (values[:1], policy) if head == "values" else (values, policy[:1])
+
+        path = tmp_path / "experimental_batch.npz"
+        np.savez(path, features=np.ones((3, 4)), values=np.zeros(3), policy_values=np.eye(3, 4))
+        engine = ReanalysisEngine(
+            ShortBatch(), ReanalysisConfig(cache_dir=str(tmp_path)), torch.device("cpu")
+        )
+        with pytest.raises(ValueError, match="batch"):
+            engine.reanalyze_npz(path)
+        assert not (tmp_path / "experimental_batch_reanalyzed.npz").exists()
+
     def test_reanalysis_config_validation_and_should_reanalyze_nan_guard(
         self, tmp_path: Path
     ) -> None:

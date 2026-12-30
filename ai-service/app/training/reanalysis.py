@@ -45,6 +45,7 @@ from typing import Any
 import numpy as np
 
 from app.ai.feature_versions import refuse_if_version_gets_lost
+from app.training.export_core import validate_sample_counts
 from app.utils.numpy_utils import safe_load_npz
 
 logger = logging.getLogger(__name__)
@@ -79,6 +80,24 @@ def _atomic_savez_compressed(output_path: Path, **arrays: Any) -> None:
     except (OSError, ValueError, RuntimeError, TypeError):
         tmp_path.unlink(missing_ok=True)
         raise
+
+
+def _position_arrays(
+    data: Any, **extra: np.ndarray | None
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Read a whole shard before adding any of its arrays to a dataset."""
+    features = data["features"]
+    globals_vec = data.get("globals")
+    values = data["values"]
+    n = validate_sample_counts(features, {"values": values}, {"globals": globals_vec, **extra})
+    if globals_vec is None:
+        globals_vec = np.zeros((n, 8))
+    # A column plus a flat prediction vector broadcasts to an N by N matrix.
+    if values.shape == (n, 1):
+        values = values[:, 0]
+    if values.ndim != 1:
+        raise ValueError("Expected one scalar per position in values, with extra seats in values_mp")
+    return features, globals_vec, values
 
 
 def _as_ragged_object_array(items: list[np.ndarray]) -> np.ndarray:
@@ -215,20 +234,30 @@ class ReanalysisEngine:
         refuse_if_version_gets_lost(npz_path)
 
         with safe_load_npz(npz_path) as data:
-            features = data["features"]
-            globals_vec = data["globals"] if "globals" in data else np.zeros((len(features), 8))
-            values = data["values"]
             policy_indices = data.get("policy_indices")
             policy_values = data.get("policy_values")
-            move_numbers = data["move_numbers"] if "move_numbers" in data else np.zeros(len(features))
-            total_game_moves = (
-                data["total_game_moves"] if "total_game_moves" in data else np.zeros(len(features))
-            )
+            move_numbers = data.get("move_numbers")
+            total_game_moves = data.get("total_game_moves")
             phases = data.get("phases")
             values_mp = data.get("values_mp")
             num_players = data.get("num_players")
+            features, globals_vec, values = _position_arrays(
+                data,
+                policy_indices=policy_indices,
+                policy_values=policy_values,
+                move_numbers=move_numbers,
+                total_game_moves=total_game_moves,
+                phases=phases,
+                values_mp=values_mp,
+                # Older exports also use a single player count for the file.
+                num_players=num_players if num_players is not None and num_players.size != 1 else None,
+            )
 
         n_samples = len(features)
+        if move_numbers is None:
+            move_numbers = np.zeros(n_samples)
+        if total_game_moves is None:
+            total_game_moves = np.zeros(n_samples)
         logger.info(f"[Reanalysis] Processing {n_samples} positions")
 
         # Reanalyze in batches
@@ -271,17 +300,23 @@ class ReanalysisEngine:
                 # Store reanalyzed values
                 # Handle multi-player value heads: take player 0's value (current player perspective)
                 values_np = batch_values.cpu().numpy()
+                if values_np.ndim and len(values_np) != end_idx - start_idx:
+                    raise ValueError("Wrong number of value predictions in batch")
                 if values_np.ndim == 2 and values_np.shape[1] > 1:
                     # Multi-player value head (shape: batch x num_players)
                     # Use player 0's value since training data is from current player's perspective
                     values_np = values_np[:, 0]
                 else:
                     values_np = values_np.reshape(-1)
+                if len(values_np) != end_idx - start_idx:
+                    raise ValueError("Expected a scalar value for each position in batch")
                 new_values[start_idx:end_idx] = values_np
 
                 # Store reanalyzed policies
-                if batch_policies is not None:
+                if policy_values is not None and batch_policies is not None:
                     policies_np = batch_policies.cpu().numpy()
+                    if policies_np.ndim < 2 or len(policies_np) != end_idx - start_idx:
+                        raise ValueError("Wrong number of policy predictions in batch")
                     for i, policy in enumerate(policies_np):
                         new_policies[start_idx + i] = policy
 
@@ -302,7 +337,7 @@ class ReanalysisEngine:
             policy_blend = self.config.policy_blend_ratio
             blended_list: list[np.ndarray] = []
             for i in range(n_samples):
-                if new_policies[i] is not None and i < len(policy_values):
+                if new_policies[i] is not None:
                     old_policy = np.asarray(policy_values[i], dtype=np.float32)
                     new_prob = _to_probability_distribution(new_policies[i])
                     if (
@@ -321,11 +356,7 @@ class ReanalysisEngine:
                     else:
                         blended_list.append(old_policy)
                 else:
-                    blended_list.append(
-                        np.asarray(policy_values[i], dtype=np.float32)
-                        if i < len(policy_values)
-                        else np.array([], dtype=np.float32)
-                    )
+                    blended_list.append(np.asarray(policy_values[i], dtype=np.float32))
 
             # Preserve dense 2D numeric policy array when input was dense and shapes match
             if (
@@ -738,12 +769,10 @@ class ReanalyzedDataset(Dataset):
                 continue
             try:
                 with safe_load_npz(path) as data:
-                    feats = data["features"]
-                    all_features.append(feats)
-                    all_globals.append(
-                        data["globals"] if "globals" in data else np.zeros((len(feats), 8))
-                    )
-                    all_values.append(data["values"])
+                    feats, globals_vec, values = _position_arrays(data)
+                all_features.append(feats)
+                all_globals.append(globals_vec)
+                all_values.append(values)
             except (
                 OSError,
                 ValueError,
