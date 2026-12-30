@@ -56,7 +56,7 @@ There are four standard boards:
 
 - **Hex8** (small hex, radius 4; 5 cells per side, 9 across the middle)
   - 61 spaces.
-  - Each player has **24 rings** with two players, **18** with three or four.
+  - Each player has **24 rings** with two players, **15** with three or four.
   - Territory victory: **31** (2p), **25** (3p), **21** (4p) spaces.
   - Lines: **4+** markers (2-player) or **3+** markers (3–4 player).
 
@@ -368,7 +368,7 @@ you control**. Three rings and four stacks score 12. Without a stack you score
 nothing. You win when your points reach the target:
 
 - 8×8: **48** (2p, the default game), **30** (3p), **27** (4p).
-- Hex8: **60** (2p, the default game), **36** (3p and 4p).
+- Hex8: **60** (2p, the default game), **30** (3p), **29** (4p).
 - 19×19: **120** (2p and 3p), **108** (4p).
 - Hexagonal: **336** (2p), **240** (3p), **168** (4p).
 
@@ -411,7 +411,7 @@ You win when you own **more than 2 / (players + 2) of the board**: more than
 the others hold (RR-CANON-R064). In spaces:
 
 - 8×8 (64 spaces): 33 (2p), 26 (3p), 22 (4p)
-- Hex8 (61 spaces): 31 (2p), 25 (3p), 21 (4p)
+- Hex8 (61 spaces): 31 (2p), 21 (3p), 17 (4p). With three or four players it has its own numbers, below the formula.
 - 19×19 (361 spaces): 181 (2p), 145 (3p), 121 (4p)
 - Hexagonal (469 spaces): 235 (2p), 188 (3p), 157 (4p)
 

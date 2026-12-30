@@ -531,6 +531,7 @@ function sameTerritoryRules(a: GameState, b: GameState): boolean {
   const keys = [
     'territoryClaim',
     'landTarget',
+    'landSpaces',
     'claimStacks',
     'territoryRules',
     'realMoves',

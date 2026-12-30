@@ -21,6 +21,8 @@ Choose a board and give each player the matching ring supply:
 | `square19`  |  `361` |             `72` | `4`                                |
 | `hexagonal` |  `469` |             `96` | `4`                                |
 
+With three or four players, `hex8` starts with `15` rings each.
+
 The default game is for two players on a small board: `square8` to `48` points or
 `hex8` to `60`.
 
@@ -189,7 +191,7 @@ Without a stack you score nothing. The first to the target wins:
 | Board       | 2-Player | 3-Player | 4-Player |
 | ----------- | -------: | -------: | -------: |
 | `square8`   |     `48` |     `30` |     `27` |
-| `hex8`      |     `60` |     `36` |     `36` |
+| `hex8`      |     `60` |     `30` |     `29` |
 | `square19`  |    `120` |    `120` |    `108` |
 | `hexagonal` |    `336` |    `240` |    `168` |
 
@@ -214,8 +216,8 @@ or 30 on the small boards, 72, 96 or 120 on `square19`, 96, 128 or 160 on
 ### Territory victory
 
 You win when you own more than 1/2 of the board with two players, 2/5 with three
-or 1/3 with four. It does not matter what the others hold. With three or
-four players, on every board except `hexagonal`, a region can be claimed only if at most one
+or 1/3 with four. On `hex8` three players need 21 spaces and four need 17. It does not
+matter what the others hold. With three or four players, on every board except `hexagonal`, a region can be claimed only if at most one
 player has stacks in it.
 [Details](rules/STANDARD_RULES.md#three-and-four-players).
 

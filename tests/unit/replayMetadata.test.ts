@@ -104,6 +104,14 @@ describe('replayMetadata: rules options', () => {
     });
     expect(meta({ landTarget: 'alone' }).rulesOptions).toEqual({ landTarget: 'alone' });
     expect(meta({ landTarget: 'other' }).rulesOptions).toBeUndefined();
+    expect(meta({ landTarget: 'alone', landSpaces: 21 }).rulesOptions).toEqual({
+      landTarget: 'alone',
+      landSpaces: 21,
+    });
+    expect(meta({ landTarget: 'alone', landSpaces: '21' }).rulesOptions).toEqual({
+      landTarget: 'alone',
+    });
+    expect(meta({ landSpaces: 21 }).rulesOptions).toBeUndefined();
     expect(meta({ claimStacks: 'one-player' }).rulesOptions).toEqual({ claimStacks: 'one-player' });
     expect(meta({ claimStacks: 'other' }).rulesOptions).toBeUndefined();
     expect(meta({ territoryRules: 'other' }).rulesOptions).toBeUndefined();

@@ -267,6 +267,8 @@ export interface RulesOptions {
   territoryClaim?: 'keep-a-stack';
   /** 'alone' (RR-CANON-R064, new games of three and four): more than 2 / (players + 2) of the board wins alone. */
   landTarget?: 'alone';
+  /** With the land target: the spaces that win, on a board where test games chose another number. */
+  landSpaces?: number;
   /**
    * 'one-player' (RR-CANON-R147, off by default): only a region with at most one player's stacks
    * can be claimed.

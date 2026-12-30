@@ -31,8 +31,11 @@ export interface RulesChoice {
   leaveRing?: boolean | undefined;
 }
 
-/** The rings each player starts with, and the points that win. */
-type Numbers = readonly [rings: number, points: number];
+/**
+ * The rings each player starts with, and the points that win. For three and four players also the
+ * spaces that win, where test games chose another number than RR-CANON-R064's formula.
+ */
+type Numbers = readonly [rings: number, points: number, spaces?: number];
 
 /**
  * Three or four players win by territory with fewer spaces, so they do not need more points than two.
@@ -44,7 +47,7 @@ const STANDARD: Record<BoardType, Record<2 | 3 | 4, Numbers>> = {
   square8: { 2: [24, 48], 3: [24, 30], 4: [24, 27] },
   square10: { 2: [36, 60], 3: [36, 48], 4: [36, 42] }, // A tested option: isPracticeOnlyBoard
   square19: { 2: [72, 120], 3: [72, 120], 4: [72, 108] },
-  hex8: { 2: [24, 60], 3: [18, 36], 4: [18, 36] },
+  hex8: { 2: [24, 60], 3: [15, 30, 21], 4: [15, 29, 17] },
   hexagonal: { 2: [96, 336], 3: [96, 240], 4: [96, 168] },
 };
 
@@ -74,7 +77,7 @@ export function rulesForNewGame(
     numPlayers === 2 ? { swapRuleEnabled: false } : { ...departureRulesForNewGame(numPlayers) };
   if (classic) return base;
   const several = numPlayers > 2;
-  const [rings, points] = STANDARD[boardType][several ? (numPlayers === 3 ? 3 : 4) : 2];
+  const [rings, points, spaces] = STANDARD[boardType][several ? (numPlayers === 3 ? 3 : 4) : 2];
   const oneOwner = claimStacks ?? claimsNeedOneOwner(boardType, numPlayers);
   const joined = edges && canJoinEdges(boardType, numPlayers) ? edges : undefined;
   const leaves = leaveRing && canLeaveRings(boardType, numPlayers, joined);
@@ -85,6 +88,7 @@ export function rulesForNewGame(
     pointsTarget: joined ? JOINED_TARGET[joined] : leaves ? LEAVE_RING_TARGET : points,
     ...(claim !== 'last-stack' && { territoryClaim: 'keep-a-stack' }),
     ...(several && { landTarget: 'alone' }),
+    ...(spaces && { landSpaces: spaces }),
     ...(several && oneOwner && { claimStacks: 'one-player' }),
     ...((several || realMoves) && { realMoves: 'played' }),
     ...(leaves && { leaveRing: 'either' }),

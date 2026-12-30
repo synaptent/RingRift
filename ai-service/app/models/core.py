@@ -531,9 +531,10 @@ class GameState(BaseModel):
         ):
             if options.get(name) not in (None, known):
                 raise ValueError(f"Unknown rulesOptions.{name}: {options[name]!r}")
-        target = options.get("pointsTarget")
-        if target is not None and (type(target) is not int or not 1 <= target <= 1000):
-            raise ValueError(f"rulesOptions.pointsTarget must be a whole number from 1 to 1000, got {target!r}")
+        for name in ("pointsTarget", "landSpaces"):
+            target = options.get(name)
+            if target is not None and (type(target) is not int or not 1 <= target <= 1000):
+                raise ValueError(f"rulesOptions.{name} must be a whole number from 1 to 1000, got {target!r}")
         if self.turn_points and len(self.turn_points.points) != len(self.players):
             raise ValueError("turnPoints needs one number for each player")
         return self

@@ -210,6 +210,7 @@ describe('Game lifecycle routes safety regressions', () => {
           { pointsTarget: 36 },
           { territoryClaim: 'keep-a-stack' },
           { landTarget: 'alone' },
+          { landSpaces: 21 },
           { claimStacks: 'one-player' },
           { territoryRules: 'land-target' },
           { realMoves: 'played' },

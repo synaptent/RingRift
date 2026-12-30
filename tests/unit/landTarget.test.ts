@@ -88,10 +88,47 @@ describe('the land target', () => {
       [181, 121, 91],
       [235, 157, 118],
     ]);
+    const own = (rules: RulesOptions) => computeTerritoryVictoryMinimum(61, 3, rules);
+    expect(own({ ...LAND, landSpaces: 21 })).toBe(21);
+    expect(own({ ...OLD, landSpaces: 21 })).toBe(21);
+    expect(own({ landSpaces: 5 })).toBe(21); // the classic number: not without the land target
     for (const board of BOARDS) {
       expect(start(board, 3, LAND).territoryVictoryMinimum).toBe(
         computeTerritoryVictoryMinimum(BOARD_CONFIGS[board].totalSpaces, 3, LAND)
       );
+    }
+  });
+
+  it('on hex8 is 21 spaces with three players and 17 with four, in new games only', () => {
+    for (const [count, spaces] of [
+      [3, 21],
+      [4, 17],
+    ]) {
+      const rules = rulesForNewGame('hex8', count);
+      expect(rules.landSpaces).toBe(spaces);
+      const { landSpaces: _, ...before } = rules;
+      expect(start('hex8', count, before).territoryVictoryMinimum).toBe(count === 3 ? 25 : 21);
+      for (const own of [spaces - 1, spaces]) {
+        const state = start('hex8', count, rules);
+        expect(state.territoryVictoryMinimum).toBe(spaces);
+        const cells = [];
+        for (let x = -4; x <= 4; x++) {
+          for (let y = Math.max(-4, -4 - x); y <= Math.min(4, 4 - x); y++)
+            cells.push(`${x},${y},${-x - y}`);
+        }
+        // Player 2 owns the spaces, and the others together own more.
+        cells.slice(0, own).forEach((cell) => state.board.collapsedSpaces.set(cell, 2));
+        cells.slice(own, own + 14).forEach((cell) => state.board.collapsedSpaces.set(cell, 1));
+        cells.slice(own + 14, own + 24).forEach((c) => state.board.collapsedSpaces.set(c, 3));
+        expect(checkScoreThreshold(state)?.winner).toBe(own === spaces ? 2 : undefined);
+      }
+    }
+    for (const board of BOARDS) {
+      for (const count of [2, 3, 4]) {
+        const has = board === 'hex8' && count > 2;
+        expect('landSpaces' in rulesForNewGame(board, count)).toBe(has);
+        expect('landSpaces' in rulesForNewGame(board, count, { classic: true })).toBe(false);
+      }
     }
   });
 
@@ -245,6 +282,7 @@ describe('a new game', () => {
 
   it.each([
     [LAND, ['[LandTarget "alone"]'], 22],
+    [{ ...LAND, landSpaces: 19 }, ['[LandTarget "alone"]', '[LandSpaces "19"]'], 19],
     [CLAIMS, ['[ClaimStacks "one-player"]'], 17],
     [{ ...LAND, ...CLAIMS }, ['[LandTarget "alone"]', '[ClaimStacks "one-player"]'], 22],
     [OLD, ['[TerritoryRules "land-target"]'], 22],
@@ -261,7 +299,7 @@ describe('a new game', () => {
       moves: [],
       rulesOptions,
     });
-    expect(text.match(/\[(LandTarget|ClaimStacks|TerritoryRules) .*/g)).toEqual(lines);
+    expect(text.match(/\[(LandTarget|LandSpaces|ClaimStacks|TerritoryRules) .*/g)).toEqual(lines);
     const { finalState } = replayGameNotation(text);
     expect(finalState.rulesOptions).toEqual(rulesOptions);
     expect(finalState.territoryVictoryMinimum).toBe(spaces);
@@ -279,5 +317,18 @@ describe('a new game', () => {
       const other = { ...saved, rulesOptions: { ...saved.rulesOptions, [name]: 'other' } };
       expect(ZodSerializedGameStateSchema.safeParse(other).success).toBe(false);
     }
+  });
+
+  it('refuses a number of spaces without the land target in its notation', () => {
+    const text = serializeGameNotation({
+      boardType: 'hex8',
+      numPlayers: 3,
+      moves: [],
+      rulesOptions: rulesForNewGame('hex8', 3),
+    });
+    expect(text).toContain('[LandSpaces "21"]');
+    expect(() => replayGameNotation(text.replace('[LandTarget "alone"]\n', ''))).toThrow(
+      'LandSpaces needs LandTarget'
+    );
   });
 });

@@ -374,6 +374,7 @@ const createGameFields = z.object({
       pointsTarget: z.number().int().min(1).max(1000).optional(),
       territoryClaim: z.enum(['keep-a-stack']).optional(),
       landTarget: z.enum(['alone']).optional(),
+      landSpaces: z.number().int().min(1).max(1000).optional(),
       claimStacks: z.enum(['one-player']).optional(),
       territoryRules: z.enum(['land-target']).optional(),
       realMoves: z.enum(['played']).optional(),

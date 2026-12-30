@@ -156,9 +156,9 @@ describe('practice games with the standard rules', () => {
     rerender(picker(4, 'square8'));
     says(/27 points win/);
     rerender(picker(4, 'hex8'));
-    says('Each player has 18 rings.');
-    says(/36 points win/);
-    says('21 spaces win, whatever the others hold.');
+    says('Each player has 15 rings.');
+    says(/29 points win/);
+    says('17 spaces win, whatever the others hold.');
     expect(rulesName('hex8', 4)).toBeNull();
     for (const [players, value] of [
       [2, undefined],

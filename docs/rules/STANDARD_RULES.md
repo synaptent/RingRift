@@ -9,7 +9,8 @@
   to 60, both with 24 rings. The project owner confirmed them on 28 December 2026 after the last test games.
 - **Three and four players**, since the decisions of 29 December 2026, have [a land target of their
   own](#three-and-four-players), and [a lost single ring](#a-lost-single-ring) is not a real move. On every board except `hexagonal`
-  they also have [the claim rule](#three-and-four-players). Their points targets and the 18 rings on `hex8` go with these rules.
+  they also have [the claim rule](#three-and-four-players). Their points targets go with these rules. On `hex8` they have
+  15 rings and [their own land target](#hex8-with-three-and-four-players), decided on 30 December 2026.
 - **Two players** play as before. For them a lost single ring is still an option in a local copy.
 - **A tested option, for the practice board only:** [a 10x10 board](#a-tested-option-the-10x10-board).
 - **"Classic"** is the whole set of earlier rules, with 18 rings on the small boards and without points.
@@ -23,7 +24,7 @@
 | `square19`, 2                       |    72 |             120 | decided                          |
 | `square19`, 3 / 4                   |    72 |       120 / 108 | decided                          |
 | `hex8`, 2                           |    24 |              60 | **default**, decided             |
-| `hex8`, 3 / 4                       |    18 |         36 / 36 | target provisional               |
+| `hex8`, 3 / 4                       |    15 |         30 / 29 | decided                          |
 | `hexagonal`, 2 / 3 / 4              |    96 | 336 / 240 / 168 | target provisional, being tested |
 
 Provisional means that the target may still move after more test games.
@@ -42,6 +43,7 @@ the server writes the options; single options from a client are refused.
 | `territoryClaim: 'keep-a-stack'` | A claim must leave you a stack after paying                                                      | One stack outside is enough                     |
 | `ringsPerPlayer: 24`             | Rings at the start                                                                               | The classic number                              |
 | `landTarget: 'alone'`            | [Land target](#three-and-four-players) for 3 and 4 players                                       | More land than all others together, too         |
+| `landSpaces: 21`                 | With the land target: the spaces that win, on [`hex8`](#hex8-with-three-and-four-players)        | The formula of the land target                  |
 | `claimStacks: 'one-player'`      | [Stricter claims](#three-and-four-players) for 3 and 4 players, not on `hexagonal`               | One player with rings must have no stack inside |
 | `territoryRules: 'land-target'`  | Older name for the two options above together                                                    |                                                 |
 | `realMoves: 'played'`            | [A lost single ring](#a-lost-single-ring) is no real move, and a round without one ends the game | Rounds count the moves you could make           |
@@ -230,7 +232,7 @@ The project owner decided on these two rules on 29 December 2026 (RR-CANON-R064 
 "Classic" keeps the earlier rules. Games saved with the older `territoryRules: 'land-target'` keep both rules.
 
 1. **Land target:** you win when you own **more than 2 / (players + 2) of the board**: 1/2 with two players, 2/5 with three,
-   1/3 with four. You no longer need more than all others together.
+   1/3 with four. You no longer need more than all others together. On `hex8` three players need 21 spaces and four need 17.
 2. **Claims:** a region can be claimed only if **at most one player has stacks in it**. Without it, it is enough that one
    player with rings on the board has none in it.
 
@@ -242,11 +244,11 @@ These points targets go with the rules. No simple formula gives them, so each bo
 | Board       |  Rings | Spaces, 2 / 3 / 4 players | Points, 3 / 4 players |
 | ----------- | -----: | ------------------------- | --------------------- |
 | `square8`   |     24 | 33 / 26 / 22              | 30 / 27               |
-| `hex8`      | 18 (1) | 31 / 25 / 21              | 36 / 36               |
+| `hex8`      | 15 (1) | 31 / 21 / 17 (1)          | 30 / 29               |
 | `square19`  |     72 | 181 / 145 / 121           | 120 / 108             |
 | `hexagonal` |     96 | 235 / 188 / 157           | 240 / 168 (2)         |
 
-(1) With three and four players only. Two players keep 24 rings and 60 points. (2) The targets from before these rules,
+(1) [Its own numbers](#hex8-with-three-and-four-players) with three and four players. Two players keep 24 rings and 60 points. (2) The targets from before these rules,
 until better ones are found.
 
 How games end with these numbers, with and without the claim rule: territory / points / other in percent, from six kinds
@@ -257,12 +259,14 @@ program, and none of them is a learning bot:
 | -------------- | -----: | ------------------- | ------------ | -------------- |
 | `square8`, 3   |     30 | 43 / 44 / 14        | 55 / 34 / 11 | 468            |
 | `square8`, 4   |     27 | 37 / 48 / 15        | 59 / 30 / 11 | 468            |
-| `hex8`, 3      |     36 | 38 / 46 / 16        | 45 / 37 / 18 | 468            |
-| `hex8`, 4      |     36 | 31 / 50 / 19        | 49 / 28 / 23 | 468            |
+| `hex8`, 3 (1)  |     36 | 38 / 46 / 16        | 45 / 37 / 18 | 468            |
+| `hex8`, 4 (1)  |     36 | 31 / 50 / 19        | 49 / 28 / 23 | 468            |
 | `square10`, 3  |     48 | 45 / 39 / 16        | 59 / 28 / 13 | 294            |
 | `square10`, 4  |     42 | 45 / 37 / 18        | 64 / 21 / 16 | 291            |
 | `square19`, 3  |    120 | 46 / 51 / 3         | 77 / 19 / 4  | 63             |
 | `square19`, 4  |    108 | 43 / 49 / 8         | 88 / 6 / 5   | 90             |
+
+(1) With the numbers of 29 December: 18 rings, and 25 or 21 spaces.
 
 The claim rule moves endings from territory to points. It changes the other endings by a few percent at most, up or down.
 Without it most games on `square19` end by territory.
@@ -272,8 +276,25 @@ On `square19` with four players and the claim rule, all games together gave 33 /
 lost single ring slightly differently; the first 59 with the final wording gave 38 / 56 / 6. There are fewer pairs than on
 the small boards. The six kinds played different numbers of games there, so the results are averaged by kind.
 
-**Not settled:** whether `hexagonal` gets the claim rule, with which rings and points. On `hex8` no tested target with 24 rings fits three or four players, so they have 18 rings; other endings
-then come close to the limit of 20%. The large hexagon has too few games. All these games come from one test program.
+**Not settled:** whether `hexagonal` gets the claim rule, with which rings and points. The large hexagon has too few games.
+All the games in the table come from one test program.
+
+### Hex8 with three and four players
+
+With the numbers of 29 December, 18 rings and 36 points, other endings came close to the limit of 20%. On 30 December 2026
+the project owner decided that settings which test best, also with the learning bot, become the default. On `hex8` these are:
+
+| Players | Rings | Spaces | Points | All kinds of player | Strong players | Strongest players | Learning bot against itself |
+| ------- | ----: | -----: | -----: | ------------------- | -------------- | ----------------- | --------------------------- |
+| 3       |    15 |     21 |     30 | 56 / 37 / 7 (396)   | 56 / 41 / 3    | 49 / 48 / 4       | 44 / 52 / 4                 |
+| 4       |    15 |     17 |     29 | 55 / 39 / 6 (468)   | 38 / 54 / 8    | 49 / 43 / 8       | 33 / 62 / 4                 |
+
+Endings are territory / points / other in percent, with the number of games in brackets. All kinds of player include casual ones,
+and strong ones count 1.5 times. The strong column has 108 games a row, the strongest 36 with three players and 108 with four.
+The learning bot was trained for three and four players. With four it ends slightly more games by points than the aim of 60%.
+
+The formula of the land target would give 25 and 21 spaces. A new `hex8` game therefore stores its own number in
+`rulesOptions.landSpaces`. A game started before keeps the numbers it was started with.
 
 ## A tested option: the 10x10 board
 

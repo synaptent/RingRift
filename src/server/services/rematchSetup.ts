@@ -42,6 +42,7 @@ export function rematchSetup(original: {
     scoring,
     pointsTarget,
     territoryClaim,
+    landSpaces,
     ...laterRules
   } = CreateGameSchema.shape.rulesOptions.parse(saved.rulesOptions) ?? {};
   // A game from before these settings has none of them and stays as it was. Any other set than the
@@ -67,6 +68,7 @@ export function rematchSetup(original: {
     ...(pointsTarget !== undefined && { pointsTarget }),
     ...(territoryClaim && { territoryClaim }),
     ...laterRules,
+    ...(laterRules.landTarget && landSpaces !== undefined && { landSpaces }),
     ...departureRulesForNewGame(original.maxPlayers),
   };
   return {

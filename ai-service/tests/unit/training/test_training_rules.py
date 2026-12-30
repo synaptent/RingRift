@@ -74,6 +74,7 @@ def database(tmp_path, games):
     ({"scoring": "multiplier"}, ["scoring"]),
     ({"territoryClaim": "keep-a-stack"}, ["territoryClaim"]),
     ({"landTarget": "alone"}, ["landTarget"]),
+    ({"landTarget": "alone", "landSpaces": 21}, ["landTarget", "landSpaces"]),
     ({"claimStacks": "one-player"}, ["claimStacks"]),
     ({"territoryRules": "land-target"}, ["territoryRules"]),
     ({"realMoves": "played"}, ["realMoves"]),

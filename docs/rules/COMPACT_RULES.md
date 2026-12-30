@@ -477,7 +477,7 @@ The game ends immediately if **any** of these is true after a full turn (includi
 
 **Standard games (RR-CANON-R063, R170).** When `P`'s turn is over, `P` scores the rings credited to `P` in that turn × the stacks `P` controls then. No stack and forced elimination score 0. If `P`'s points ≥ `pointsTarget`, `P` wins.
 
-- Targets for 2 / 3 / 4 players: square8 48 / 30 / 27, square19 120 / 120 / 108, hex8 60 / 36 / 36, hexagonal 336 / 240 / 168. Rings: 24, 72, 24 (18 with 3 or 4 players) and 96. Some are provisional ([STANDARD_RULES.md](STANDARD_RULES.md)).
+- Targets for 2 / 3 / 4 players: square8 48 / 30 / 27, square19 120 / 120 / 108, hex8 60 / 30 / 29, hexagonal 336 / 240 / 168. Rings: 24, 72, 24 (15 with 3 or 4 players) and 96. Some are provisional ([STANDARD_RULES.md](STANDARD_RULES.md)).
 
 **Classic games** (without `rulesOptions.scoring`). For player `P`:
 
@@ -495,7 +495,7 @@ The game ends immediately if **any** of these is true after a full turn (includi
 
 ### 7.2 Territory-control victory (RR-CANON-R062-v2, R064)
 
-**Standard games with 3 or 4 players (RR-CANON-R064):** `P` wins with `territorySpaces[P] >= floor(2 * totalSpaces / (numPlayers + 2)) + 1`. Nothing else is needed.
+**Standard games with 3 or 4 players (RR-CANON-R064):** `P` wins with `territorySpaces[P] >= floor(2 * totalSpaces / (numPlayers + 2)) + 1`, or on hex8 with 21 spaces (3 players) or 17 (4 players), which such a game stores in `rulesOptions.landSpaces`. Nothing else is needed.
 
 **Classic games, and every game of two** (with two players both rules are the same):
 

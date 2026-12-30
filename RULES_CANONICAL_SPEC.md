@@ -96,7 +96,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - Each player P has a fixed personal supply of rings of P's **own colour**. Standard games (RR-CANON-R063) use:
     - `square8`: 24 rings.
     - `square19`: 72 rings.
-    - `hex8`: 24 rings with two players, 18 with three or four.
+    - `hex8`: 24 rings with two players, 15 with three or four.
     - `hexagonal`: 96 rings.
   - Classic games use 18 rings on `square8` and `hex8` with any number of players. The table in the Compact Spec (§1.1) lists these classic values. A game that differs from them stores its number in `rulesOptions.ringsPerPlayer`.
   - At all times, the total number of rings of P's colour that are **in play** (on the board in any stack, regardless of which player currently controls those stacks, plus in P's hand) must be ≤ this `ringsPerPlayer` value for the chosen board type.
@@ -254,9 +254,10 @@ The canonical rules here are binding whenever the two source documents diverge. 
 - **[RR-CANON-R064] Land target (standard games).**
   - **Status:** decided by the project owner on 29 December 2026 as an official rule for every board, to stay unless test games speak against it. Every new standard game with three or four players has it: `rulesOptions.landTarget = 'alone'`. The older `rulesOptions.territoryRules = 'land-target'` means this rule and RR-CANON-R147. Every game without either option, so also every classic game, follows RR-CANON-R062.
   - A player wins by Territory by owning **more than 2 / (players + 2) of all spaces**: more than 1/2 with two players, 2/5 with three, 1/3 with four. In numbers: `floor(2 × totalSpaces / (numPlayers + 2)) + 1`.
+  - **`hex8` has its own numbers** since 30 December 2026: **21 spaces** with three players and **17** with four, chosen with its rings and points in test games. A game that differs from the formula stores its number in `rulesOptions.landSpaces`. A game without it follows the formula.
   - **Nothing else is needed.** Condition 2 of RR-CANON-R062 (more than all opponents together) is dropped.
   - **Two players:** nothing changes. The number is the same, and more than half of the board is always more than the opponent has.
-  - Spaces needed with 2 / 3 / 4 players: `square8` 33 / 26 / 22, `hex8` 31 / 25 / 21, `square19` 181 / 145 / 121, `hexagonal` 235 / 188 / 157.
+  - Spaces needed with 2 / 3 / 4 players: `square8` 33 / 26 / 22, `hex8` 31 / 21 / 17, `square19` 181 / 145 / 121, `hexagonal` 235 / 188 / 157.
   - It has its own points targets for three and four players (RR-CANON-R063). How games end with and without RR-CANON-R147: [STANDARD_RULES](docs/rules/STANDARD_RULES.md#three-and-four-players).
 
 - **[RR-CANON-R063] Points: rings times stacks (standard games).**
@@ -276,7 +277,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
     | `hex8`                                                                   |    24 |     60 | keep a stack           | default       |
     | `hexagonal`                                                              |    96 |    336 | keep a stack           | claim decided |
 
-  - With three / four players the target is 30 / 27 on `square8`, 120 / 108 on `square19`, 36 / 36 on `hex8` and 240 / 168 on `hexagonal`, with the rings of RR-CANON-R020. These games also have RR-CANON-R064 and R174, and R147 on every board except `hexagonal`. The numbers on the two hex boards are provisional.
+  - With three / four players the target is 30 / 27 on `square8`, 120 / 108 on `square19`, 30 / 29 on `hex8` and 240 / 168 on `hexagonal`, with the rings of RR-CANON-R020. These games also have RR-CANON-R064 and R174, and R147 on every board except `hexagonal`. The numbers on `hexagonal` are provisional.
   - The table's source is `src/shared/engine/standardRules.ts`. A game keeps the numbers it was started with.
   - References: [`docs/rules/STANDARD_RULES.md`](docs/rules/STANDARD_RULES.md); [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §7.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §13.1.
 

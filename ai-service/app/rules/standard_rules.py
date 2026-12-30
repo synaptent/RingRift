@@ -12,12 +12,13 @@ from app.models import BoardType
 RULES_CHOICES = ("classic", "standard", "sudden-death")
 RULES_HELP = "Rules of the games; new games have had 'standard' since 28 December 2026 (default: classic)"
 
-# (rings for each player, points that win) with two, three and four players
-_STANDARD: dict[BoardType, tuple[tuple[int, int], tuple[int, int], tuple[int, int]]] = {
+# (rings for each player, points that win) with two, three and four players, and the spaces that win
+# where test games chose another number than the formula of RR-CANON-R064
+_STANDARD: dict[BoardType, tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]] = {
     BoardType.SQUARE8: ((24, 48), (24, 30), (24, 27)),
     BoardType.SQUARE10: ((36, 60), (36, 48), (36, 42)),  # A tested option for the practice board
     BoardType.SQUARE19: ((72, 120), (72, 120), (72, 108)),
-    BoardType.HEX8: ((24, 60), (18, 36), (18, 36)),
+    BoardType.HEX8: ((24, 60), (15, 30, 21), (15, 29, 17)),
     BoardType.HEXAGONAL: ((96, 336), (96, 240), (96, 168)),
 }
 # Boards on which three and four players have the claim rule RR-CANON-R147. On HEXAGONAL it is still open.
@@ -47,12 +48,14 @@ def rules_for_new_game(
     )
     if rules == "classic":
         return options
-    rings, points = _STANDARD[board_type][num_players - 2]
+    rings, points, *spaces = _STANDARD[board_type][num_players - 2]
     options.update(ringsPerPlayer=rings, scoring="multiplier", pointsTarget=points)
     if rules == "standard":
         options["territoryClaim"] = "keep-a-stack"
     if num_players > 2:
         options["landTarget"] = "alone"
+        if spaces:
+            options["landSpaces"] = spaces[0]
         if board_type in _ONE_OWNER_CLAIMS if claim_stacks is None else claim_stacks:
             options["claimStacks"] = "one-player"
     if real_moves or num_players > 2:

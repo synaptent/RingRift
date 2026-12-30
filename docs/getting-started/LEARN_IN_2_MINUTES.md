@@ -61,11 +61,11 @@ BEFORE                    AFTER
 
 ## Victory (Pick One)
 
-| Path                  | What You Need                                                                                                     |
-| --------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| **Points**            | Each turn scores the rings you eliminated × the stacks you control when it ends (48 wins on 8×8 2-player)         |
-| **Territory Control** | Own more than half the board with two players, 2/5 with three, 1/3 with four (33 on 8×8 2-player, then 26 and 22) |
-| **Last Standing**     | Be the only player able to place, move or capture for three rounds in a row                                       |
+| Path                  | What You Need                                                                                                                                                |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Points**            | Each turn scores the rings you eliminated × the stacks you control when it ends (48 wins on 8×8 2-player)                                                    |
+| **Territory Control** | Own more than half the board with two players, 2/5 with three, 1/3 with four (33 on 8×8 2-player, then 26 and 22). Hex8 with 3 or 4 players: 21 or 17 spaces |
+| **Last Standing**     | Be the only player able to place, move or capture for three rounds in a row                                                                                  |
 
 With three or four players, on every board except the large hexagon, you can claim an area only if at most one player has stacks in it ([details](../rules/STANDARD_RULES.md#three-and-four-players)).
 

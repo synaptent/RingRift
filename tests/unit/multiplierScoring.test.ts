@@ -364,8 +364,8 @@ describe('the rules of a new game', () => {
       ],
       hex8: [
         [24, 60],
-        [18, 36],
-        [18, 36],
+        [15, 30],
+        [15, 29],
       ],
       hexagonal: [
         [96, 336],

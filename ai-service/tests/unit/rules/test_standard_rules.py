@@ -19,11 +19,9 @@ BOARDS = [(board, players) for board in BoardType for players in (2, 3, 4)]
 
 
 def test_rings_and_targets_are_those_of_typescript():
-    rows = re.findall(
-        r"(\w+): \{ 2: \[(\d+), (\d+)\], 3: \[(\d+), (\d+)\], 4: \[(\d+), (\d+)\] \}", TYPESCRIPT.read_text()
-    )
-    numbers = {BoardType(board): tuple(map(int, row)) for board, *row in rows}
-    assert {board: (row[:2], row[2:4], row[4:]) for board, row in numbers.items()} == _STANDARD
+    rows = re.findall(r"(\w+): \{ 2: \[(.+?)\], 3: \[(.+?)\], 4: \[(.+?)\] \}", TYPESCRIPT.read_text())
+    numbers = {BoardType(board): tuple(tuple(map(int, cell.split(", "))) for cell in row) for board, *row in rows}
+    assert numbers == _STANDARD
 
 
 def test_the_rules_are_written_as_typescript_writes_them():
@@ -37,7 +35,7 @@ def test_the_rules_are_written_as_typescript_writes_them():
     assert rules_for_new_game(board, 2, "sudden-death") == {**two, **points, "pointsTarget": 48}
     assert rules_for_new_game(board, 4) == {**more, **points, **keep, **since, "pointsTarget": 27}
     assert rules_for_new_game(BoardType.HEX8, 3, "sudden-death") == {
-        **more, **points, **since, "ringsPerPlayer": 18, "pointsTarget": 36
+        **more, **points, **since, "ringsPerPlayer": 15, "pointsTarget": 30, "landSpaces": 21
     }
     assert rules_for_new_game(board, 2, "classic") == two
     assert rules_for_new_game(board, 3, "classic") == more

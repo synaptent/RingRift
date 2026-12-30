@@ -259,7 +259,7 @@ RingRift is an abstract strategy board game where 2-4 players compete for territ
 Four versions of the game exist, offering different strategic landscapes while sharing core mechanics:
 
 - **8×8 Simplified Version**: A smaller square grid (64 spaces) for faster games and easier learning. Uses 24 rings per player.
-- **Hex8 Version**: A small hex grid (61 spaces; radius 4) that parallels 8×8 in scale while using hex geometry. Uses the same ring supply as 8×8 with two players, 18 rings with three or four, and the 8×8 line-length thresholds (4 in 2-player, 3 in 3–4 player games).
+- **Hex8 Version**: A small hex grid (61 spaces; radius 4) that parallels 8×8 in scale while using hex geometry. Uses the same ring supply as 8×8 with two players, 15 rings with three or four, and the 8×8 line-length thresholds (4 in 2-player, 3 in 3–4 player games).
 - **19×19 Full Version**: The original, larger square grid (361 spaces) offering maximum tactical complexity. Uses 72 rings per player.
 - **Hexagonal Version**: A regular hexagonal grid with 13 spaces per side (469 total spaces), providing the deepest strategic landscape and the fullest realization of the design vision. Uses 96 rings per player.
 
@@ -293,7 +293,7 @@ The game's rich strategic depth, tension and drama emerge from the interplay bet
 > - Sections marked "Small-Board Versions" apply to 8×8 and Hex8.
 > - Sections marked "19×19 / Hexagonal Versions" apply to those two large-format versions.
 > - Sections marked "8×8 Version", "Hex8 Version", "19×19 Version", or "Hexagonal Version" are specific.
-> - Hex8 uses hex adjacency with 8×8-scale parameters (24 rings, 18 with 3–4 players; line length 4 in 2-player, 3 in 3–4 player games).
+> - Hex8 uses hex adjacency with 8×8-scale parameters (24 rings, 15 with 3–4 players; line length 4 in 2-player, 3 in 3–4 player games).
 > - For player count variations, see [Section 13](#13-victory-conditions-all-versions).
 > - For a detailed comparison, see [Section 16.10](#1610-comparing-the-four-editions).
 
@@ -1504,7 +1504,7 @@ RingRift offers three distinct paths to victory, with clear resolution mechanics
 | Board     | 2 players | 3 players | 4 players |
 | --------- | --------: | --------: | --------: |
 | 8×8       |        48 |        30 |        27 |
-| Hex8      |        60 |        36 |        36 |
+| Hex8      |        60 |        30 |        29 |
 | 19×19     |       120 |       120 |       108 |
 | Hexagonal |       336 |       240 |       168 |
 
@@ -1544,9 +1544,11 @@ Note: The threshold formula `round((2/3) × ringsPerPlayer + (1/3) × opponentsC
 | Board              | 2 players | 3 players | 4 players |
 | ------------------ | --------: | --------: | --------: |
 | 8×8 (64 spaces)    |        33 |        26 |        22 |
-| Hex8 (61 spaces)   |        31 |        25 |        21 |
+| Hex8 (61 spaces)   |        31 |        21 |        17 |
 | 19×19 (361 spaces) |       181 |       145 |       121 |
 | Hexagonal (469)    |       235 |       188 |       157 |
+
+Hex8 has its own numbers with three and four players, below the formula. They were chosen in test games together with its rings and points.
 
 Two players cannot reach it together: only the player on turn gains spaces, and the game ends at once.
 
@@ -2196,9 +2198,9 @@ A19: Yes, RingRift can be played with 2, 3, or 4 players, though 3 players is th
 
 • 2 Players: The game retains most core mechanics but loses some of the alliance dynamics. Each player uses 72 rings in the 19×19 version and 24 rings in the 8×8/hex8 version. The points target is 120 for 19×19, 48 for 8×8 and 60 for hex8.
 
-• 3 Players: This is the preferred player count, using 72 rings per player in the 19×19 version (24 on 8×8, 18 on hex8). The points target is 120 for 19×19, 30 for 8×8 and 36 for hex8.
+• 3 Players: This is the preferred player count, using 72 rings per player in the 19×19 version (24 on 8×8, 15 on hex8). The points target is 120 for 19×19, 30 for 8×8 and 30 for hex8.
 
-• 4 Players: The 19×19 version can accommodate 4 players, each using 72 rings (288 total). The points target is 108 for 19×19, 27 for 8×8 and 36 for hex8. Four-player games create the richest alliance dynamics and strategic depth, but with longer playtimes.
+• 4 Players: The 19×19 version can accommodate 4 players, each using 72 rings (288 total). The points target is 108 for 19×19, 27 for 8×8 and 29 for hex8, where each player has 15 rings. Four-player games create the richest alliance dynamics and strategic depth, but with longer playtimes.
 
 Regardless of player count, the core mechanics remain the same, and victory can also be achieved through territory control (Section 13.2) or by Last Player Standing (Section 13.3).
 
@@ -2218,7 +2220,7 @@ A21: The points targets are in the table of Section 13.1. With more players the 
 • **19×19 (72 rings/player):** 72 (2p), 96 (3p), 120 (4p) rings
 • **Hexagonal (96 rings/player):** 96 (2p), 128 (3p), 160 (4p) rings
 
-Additionally, a player can win by territory: more than 2 / (players + 2) of the board (Section 13.2).
+Additionally, a player can win by territory: more than 2 / (players + 2) of the board, or on hex8 with three or four players 21 or 17 spaces (Section 13.2).
 
 If no player reaches these thresholds, victory can be achieved by Last Player Standing (Section 13.3). In case of a stalemate, the tiebreaker sequence remains: most collapsed spaces, most eliminated rings, most remaining markers, then the tied player who most recently completed a turn action.
 
@@ -2662,7 +2664,7 @@ Hex8 Version:
 • Regular hex board with radius 4 (61 spaces).
 • 6-direction hex adjacency for movement, line formation, and territory connectivity.
 • Line formation requires **3+** markers in 3–4 player games, **4+** markers in 2-player games.
-• 24 rings per player with two players, 18 with three or four. The points targets are in Section 13.1.
+• 24 rings per player with two players, 15 with three or four. The points targets are in Section 13.1.
 • Unified minimum-distance movement and capture landing rules (same as full boards).
 • Faster pacing than full Hexagonal while preserving hex geometry.
 

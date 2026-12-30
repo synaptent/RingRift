@@ -54,6 +54,8 @@ export interface NotationHeaders {
   claimKeepsStack?: boolean;
   /** More than 2 / (players + 2) of the board wins alone (RR-CANON-R064). */
   landTarget?: boolean;
+  /** With the land target: the spaces that win, where the game stores another number. */
+  landSpaces?: number;
   /** Only a region with at most one player's stacks can be claimed (RR-CANON-R147). */
   claimStacks?: boolean;
   /** The older header for both of these rules. */
@@ -466,7 +468,10 @@ export function serializeGameNotation(input: SerializeGameNotationInput): string
     );
   }
   if (rules?.territoryClaim === 'keep-a-stack') lines.push('[TerritoryClaim "keep-a-stack"]');
-  if (rules?.landTarget === 'alone') lines.push('[LandTarget "alone"]');
+  if (rules?.landTarget === 'alone') {
+    lines.push('[LandTarget "alone"]');
+    if (rules.landSpaces !== undefined) lines.push(`[LandSpaces "${rules.landSpaces}"]`);
+  }
   if (rules?.claimStacks === 'one-player') lines.push('[ClaimStacks "one-player"]');
   if (rules?.territoryRules === 'land-target') lines.push('[TerritoryRules "land-target"]');
   if (countsRealMoves({ rulesOptions: rules })) lines.push('[RealMoves "played"]');
@@ -782,6 +787,7 @@ const KNOWN_HEADERS = new Set([
   'PointsTarget',
   'TerritoryClaim',
   'LandTarget',
+  'LandSpaces',
   'ClaimStacks',
   'TerritoryRules',
   'RealMoves',
@@ -981,6 +987,13 @@ export function parseGameNotation(text: string): ParsedGameNotation {
   }
   const claim = strict('TerritoryClaim', /^keep-a-stack$/, 'keep-a-stack');
   const landTarget = strict('LandTarget', /^alone$/, 'alone');
+  const landSpaces = strict('LandSpaces', /^(?:[1-9]\d{0,2}|1000)$/, '1 to 1000');
+  if (landSpaces && !landTarget) {
+    throw new NotationParseError(
+      'LandSpaces needs LandTarget',
+      headerMap.get('LandSpaces')?.line ?? 1
+    );
+  }
   const claimStacks = strict('ClaimStacks', /^one-player$/, 'one-player');
   const territoryRules = strict('TerritoryRules', /^land-target$/, 'land-target');
   const realMoves = strict('RealMoves', /^played$/, 'played');
@@ -1001,6 +1014,7 @@ export function parseGameNotation(text: string): ParsedGameNotation {
     ...(scoring ? { multiplierScoring: true, pointsTarget: Number(target) } : {}),
     ...(claim ? { claimKeepsStack: true } : {}),
     ...(landTarget ? { landTarget: true } : {}),
+    ...(landSpaces ? { landSpaces: Number(landSpaces) } : {}),
     ...(claimStacks ? { claimStacks: true } : {}),
     ...(territoryRules ? { landTargetAndClaims: true } : {}),
     ...(realMoves ? { realMoves: true } : {}),
@@ -1150,6 +1164,7 @@ function rulesFromHeaders(headers: NotationHeaders): RulesOptions | undefined {
     }),
     ...(headers.claimKeepsStack && { territoryClaim: 'keep-a-stack' as const }),
     ...(headers.landTarget && { landTarget: 'alone' as const }),
+    ...(headers.landSpaces !== undefined && { landSpaces: headers.landSpaces }),
     ...(headers.claimStacks && { claimStacks: 'one-player' as const }),
     ...(headers.landTargetAndClaims && { territoryRules: 'land-target' as const }),
     ...(headers.realMoves && { realMoves: 'played' as const }),
