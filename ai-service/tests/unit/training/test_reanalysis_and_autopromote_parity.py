@@ -311,6 +311,60 @@ class TestReanalysisParityFixes:
         assert engine.should_reanalyze(1600.0, float("nan")) is False
         assert engine.should_reanalyze(float("inf"), 1500.0) is False
 
+    @pytest.mark.parametrize("collision", ["same_stem", "later_input", "alias", "missing"])
+    def test_batch_keeps_each_shard_separate(self, tmp_path: Path, collision: str) -> None:
+        first = tmp_path / "game.npz"
+        out = tmp_path / "out"
+        out.mkdir()
+        usual = out / "game_reanalyzed.npz"
+        second = out / "game.npz" if collision == "same_stem" else usual
+        sources = [first, second]
+        if collision == "alias":
+            link = tmp_path / "alias.npz"
+            link.symlink_to(second)
+            sources[1] = link
+
+        originals = {}
+        for i, path in enumerate(sources, start=1):
+            if i == 2 and collision == "missing":
+                continue
+            np.savez_compressed(
+                path,
+                features=np.full((1, 4), i, dtype=np.float32),
+                values=np.zeros(1, dtype=np.float32),
+            )
+            originals[path] = path.read_bytes()
+
+        with patch("app.training.reanalysis.get_device", return_value=torch.device("cpu")):
+            outputs = reanalyze_training_data(_LogitPolicyValueNet(), sources, out)
+
+        assert len(outputs) == len(set(outputs)) == len(originals)
+        if collision == "same_stem":
+            assert outputs == [usual, out / "game_2_reanalyzed.npz"]
+        if collision == "missing":
+            assert not usual.exists()
+        for i, (path, output) in enumerate(zip(originals, outputs, strict=True), start=1):
+            assert path.read_bytes() == originals[path]
+            with np.load(output) as data:
+                np.testing.assert_array_equal(data["features"], np.full((1, 4), i))
+                np.testing.assert_allclose(data["values"], [0.42])
+
+    def test_batch_keeps_previous_outputs_and_skips_broken_links(self, tmp_path: Path) -> None:
+        source = tmp_path / "game.npz"
+        np.savez_compressed(source, features=np.ones((1, 4)), values=np.zeros(1))
+        previous = tmp_path / "game_reanalyzed.npz"
+        previous.write_bytes(b"old result")
+        dangling = tmp_path / "game_2_reanalyzed.npz"
+        dangling.symlink_to(tmp_path / "missing.npz")
+
+        with patch("app.training.reanalysis.get_device", return_value=torch.device("cpu")):
+            outputs = reanalyze_training_data(_LogitPolicyValueNet(), [source], tmp_path)
+
+        assert previous.read_bytes() == b"old result"
+        assert dangling.is_symlink()
+        assert outputs == [tmp_path / "game_3_reanalyzed.npz"]
+        assert outputs[0].is_file()
+
     def test_reanalyze_training_data_accepts_str_paths(self, tmp_path: Path) -> None:
         """reanalyze_training_data must accept string paths in npz_paths."""
         npz_path = tmp_path / "in.npz"

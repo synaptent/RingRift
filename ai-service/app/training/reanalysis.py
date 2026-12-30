@@ -854,23 +854,45 @@ def reanalyze_training_data(
     Args:
         model: Model for reanalysis
         npz_paths: List of input NPZ paths
-        output_dir: Output directory for reanalyzed files
+        output_dir: Output directory for reanalyzed files (one writer at a time)
         batch_size: Batch size for inference
 
     Returns:
-        List of output NPZ paths
+        Successful outputs in input order. Use <stem>_reanalyzed.npz when free,
+        then <stem>_2_reanalyzed.npz, etc. Existing outputs are retained.
     """
     engine = create_reanalysis_engine(model, batch_size=batch_size)
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    output_paths = []
-    for raw_npz_path in npz_paths:
-        npz_path = Path(raw_npz_path)
+    # An earlier output must never become a later input, even when the
+    # requested source was missing or reached through a directory symlink.
+    inputs: list[Path] = []
+    reserved: set[str] = set()
+    for raw_path in npz_paths:
         try:
-            output_path = output_dir / f"{npz_path.stem}_reanalyzed.npz"
-            engine.reanalyze_npz(npz_path, output_path)
-            output_paths.append(output_path)
+            path = Path(raw_path)
+            reserved.add(os.path.realpath(path).casefold())
+            if not path.is_file():
+                raise FileNotFoundError("Expected an existing NPZ file")
+            inputs.append(path)
+        except (OSError, TypeError, ValueError) as e:
+            logger.error("Failed to reanalyze %s: %s", raw_path, e)
+
+    output_paths = []
+    next_number: dict[str, int] = {}
+    for npz_path in inputs:
+        try:
+            stem = npz_path.stem
+            number = next_number.get(stem, 1)
+            while True:
+                suffix = "" if number == 1 else f"_{number}"
+                output_path = output_dir / f"{stem}{suffix}_reanalyzed.npz"
+                if not os.path.lexists(output_path) and os.path.realpath(output_path).casefold() not in reserved:
+                    break
+                number += 1
+            output_paths.append(engine.reanalyze_npz(npz_path, output_path))
+            next_number[stem] = number + 1
         except (
             OSError,
             ValueError,
