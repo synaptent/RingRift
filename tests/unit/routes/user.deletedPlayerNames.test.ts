@@ -2,12 +2,19 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import request from 'supertest';
 import { useLoopbackApp } from '../../helpers/loopbackApp';
 
+const mockSeatPlayers = jest.fn();
 const mockUserFindUnique = jest.fn();
 const mockGameFindMany = jest.fn();
 
 jest.mock('../../../src/server/database/connection', () => ({
   getDatabaseClient: () => ({
-    user: { findUnique: mockUserFindUnique },
+    $transaction(read: (tx: unknown) => unknown) {
+      return read(this);
+    },
+    user: {
+      findUnique: mockUserFindUnique,
+      findMany: mockSeatPlayers,
+    },
     game: { findMany: mockGameFindMany, count: async () => 1 },
   }),
   withQueryTimeoutStrict: async (promise: Promise<unknown>) => ({
@@ -47,6 +54,7 @@ describe('Names of deleted players in game lists', () => {
   });
 
   beforeEach(() => {
+    mockSeatPlayers.mockResolvedValue([firstDeleted, secondDeleted, alice]);
     mockUserFindUnique.mockResolvedValue({
       ...alice,
       rating: 1450,
@@ -62,6 +70,10 @@ describe('Names of deleted players in game lists', () => {
         gameState: {},
         endedAt: new Date('2026-02-01T00:00:00Z'),
         maxPlayers: 4,
+        player1Id: alice.id,
+        player2Id: firstDeleted.id,
+        player3Id: null,
+        player4Id: secondDeleted.id,
         player1: alice,
         player2: firstDeleted,
         player3: null,

@@ -3,7 +3,7 @@ import { leaderboardPage, rankedPlayers } from '../services/leaderboardPage';
 import { filteredLeaderboard } from '../services/filteredLeaderboard';
 import { readGameSnapshot, replayMetadata } from '../services/replayMetadata';
 import { Router, Response } from 'express';
-import { Prisma, GameStatus as PrismaGameStatus } from '@prisma/client';
+import { GameStatus as PrismaGameStatus } from '@prisma/client';
 import {
   getDatabaseClient,
   TransactionClient,
@@ -45,6 +45,7 @@ import { config } from '../config';
 import { routeParam } from '../utils/routeParam';
 import type { WebSocketServer } from '../websocket/server';
 import { toGameReply } from './game/gameReply';
+import { playerGamePage } from './game/playerGames';
 import { announceWaitingLeave } from './game/announceWaitingLeave';
 import { refreshSeatsBestEffort } from './game/seatRefresh';
 
@@ -532,7 +533,7 @@ router.get(
  *     summary: Get user's game history
  *     description: |
  *       Returns a paginated list of games the authenticated user has participated in.
- *       Can be filtered by game status.
+ *       Filter by status, board and seat count. Completed includes older finished games.
  *     tags: [Users]
  *     security:
  *       - bearerAuth: []
@@ -543,6 +544,19 @@ router.get(
  *           type: string
  *           enum: [waiting, active, completed, abandoned, paused]
  *         description: Filter by game status
+ *       - in: query
+ *         name: boardType
+ *         schema:
+ *           type: string
+ *           enum: [square8, square19, hex8, hexagonal]
+ *         description: Filter by board
+ *       - in: query
+ *         name: maxPlayers
+ *         schema:
+ *           type: integer
+ *           minimum: 2
+ *           maximum: 4
+ *         description: Filter by the configured number of seats
  *       - in: query
  *         name: limit
  *         schema:
@@ -600,69 +614,21 @@ router.get(
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const userId = getAuthUserId(req);
 
-    const { status, limit, offset } = getValidatedQuery<GameListingQueryInput>(req);
+    const query = getValidatedQuery<GameListingQueryInput>(req);
 
     const prisma = getDatabaseClient();
     if (!prisma) {
       throw createError('Database not available', 500, 'DATABASE_UNAVAILABLE');
     }
 
-    const whereClause: Prisma.GameWhereInput = {
-      OR: [
-        { player1Id: userId },
-        { player2Id: userId },
-        { player3Id: userId },
-        { player4Id: userId },
-      ],
-    };
-
-    if (status === PrismaGameStatus.completed) {
-      whereClause.status = { in: [PrismaGameStatus.completed, PrismaGameStatus.finished] };
-    } else if (status) {
-      whereClause.status = status;
-    }
-
-    const gamesResult = await withQueryTimeoutStrict(
-      prisma.game.findMany({
-        where: whereClause,
-        include: {
-          player1: { select: { id: true, username: true, rating: true } },
-          player2: { select: { id: true, username: true, rating: true } },
-          player3: { select: { id: true, username: true, rating: true } },
-          player4: { select: { id: true, username: true, rating: true } },
-        },
-        orderBy: { createdAt: 'desc' },
-        take: limit,
-        skip: offset,
-      })
-    );
+    const gamesResult = await withQueryTimeoutStrict(playerGamePage(prisma, userId, query));
 
     if (!gamesResult.success) {
       throw createError('Database query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
     }
 
-    const games = gamesResult.data.map(toGameReply);
-
-    const totalResult = await withQueryTimeoutStrict(prisma.game.count({ where: whereClause }));
-
-    if (!totalResult.success) {
-      throw createError('Database query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
-    }
-
-    const total = totalResult.data;
-
-    res.json({
-      success: true,
-      data: {
-        games,
-        pagination: {
-          total,
-          limit,
-          offset,
-          hasMore: offset + limit < total,
-        },
-      },
-    });
+    const { games, pagination } = gamesResult.data;
+    res.json({ success: true, data: { games: games.map(toGameReply), pagination } });
   })
 );
 
