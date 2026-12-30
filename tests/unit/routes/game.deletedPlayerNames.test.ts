@@ -2,6 +2,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import request from 'supertest';
 import { useLoopbackApp } from '../../helpers/loopbackApp';
 
+const mockSeatPlayers = jest.fn();
 const mockFindUnique = jest.fn();
 const mockFindMany = jest.fn();
 const mockUpdate = jest.fn();
@@ -9,6 +10,10 @@ const mockMoves = jest.fn();
 
 jest.mock('../../../src/server/database/connection', () => ({
   getDatabaseClient: () => ({
+    $transaction(read: (tx: unknown) => unknown) {
+      return read(this);
+    },
+    user: { findMany: mockSeatPlayers },
     game: {
       findUnique: mockFindUnique,
       findMany: mockFindMany,
@@ -107,6 +112,7 @@ describe('Names of deleted players in games', () => {
   });
 
   beforeEach(() => {
+    mockSeatPlayers.mockResolvedValue([secondDeleted, alice, firstDeleted]);
     user = alice;
     setWebSocketServer(null);
     mockUpdate.mockReset();
