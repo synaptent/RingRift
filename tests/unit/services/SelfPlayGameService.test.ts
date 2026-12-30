@@ -799,14 +799,53 @@ describe('SelfPlayGameService', () => {
 
 describe('strict self-play import and fixture curation', () => {
   const { detail, final } = selfPlayFixture();
-  it.each([null, 'unknown', 'last_player_standing', 'max_moves_reached', 'timeout'])(
-    'refuses an unsupported or inconsistent reason %s',
-    (terminationReason) => {
-      expect(() => verifiedSelfPlayRecord({ ...detail, terminationReason }, final)).toThrow(
-        'termination reason'
-      );
+  it.each([
+    [2, 'elimination', 'ring_elimination'],
+    [2, 'status:completed:elimination', 'ring_elimination'],
+    [2, 'status:completed:ring_elimination', 'ring_elimination'],
+    [3, 'lps', 'last_player_standing'],
+    [3, 'status:completed:lps', 'last_player_standing'],
+    [4, 'status:completed:territory', 'territory_control'],
+  ] as const)(
+    'verifies a %ip replay labeled %s without rewriting its source',
+    (n, label, outcome) => {
+      const { detail } = selfPlayFixture(n);
+      const source = { ...detail, completed: true, terminationReason: label };
+      const service = new SelfPlayGameService();
+      jest.spyOn(service, 'getGame').mockReturnValue(source);
+      const state = service.getStateAtMove('test', source.gameId, source.totalMoves);
+      const record = verifiedSelfPlayRecord(source, state);
+      expect(record.outcome).toBe(outcome);
+      expect(record.winner).toBe(source.winner);
+      expect(record.metadata.eligibleForTraining).toBe(false);
+      expect(source.terminationReason).toBe(label);
     }
   );
+
+  it('cannot curate an explicitly unfinished game even with a last-move timestamp', () => {
+    expect(() => verifiedSelfPlayRecord({ ...detail, completed: false }, final)).toThrow(
+      'terminal result'
+    );
+  });
+
+  it.each([
+    null,
+    'unknown',
+    'last_player_standing',
+    'max_moves_reached',
+    'timeout',
+    'lps',
+    'status:completed:lps',
+    'status:completed:territory',
+    'status:completed:timeout',
+    'status:active:elimination',
+    'status:completed:elimination:extra',
+    'status:completed:stalemate',
+  ])('refuses an unsupported or inconsistent reason %s', (terminationReason) => {
+    expect(() => verifiedSelfPlayRecord({ ...detail, terminationReason }, final)).toThrow(
+      'termination reason'
+    );
+  });
 
   it('rejects invalid source scores and mismatched winners', () => {
     const players = detail.players.map((p) => ({ ...p, finalEliminatedRings: 99 }));
