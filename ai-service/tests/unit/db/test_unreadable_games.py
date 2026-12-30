@@ -528,7 +528,7 @@ def test_policy_one_invalid_text_cell_does_not_drop_healthy_games(tmp_path, num_
     assert dataset.unreadable_games.keys() == {"b"}
 
 
-@pytest.mark.parametrize(("num_workers", "limit"), [(1, None), (2, None), (1, 1)])
+@pytest.mark.parametrize(("num_workers", "limit"), [(1, None), (2, None), (1, 1), (2, 1)])
 def test_policy_discards_the_prefix_if_replay_fails_later(tmp_path, num_workers, limit):
     path = _make_db(tmp_path / "legacy_actions.db", "ab")
     _run_sql(
@@ -543,8 +543,10 @@ def test_policy_discards_the_prefix_if_replay_fails_later(tmp_path, num_workers,
     config = NNUEPolicyDatasetConfig(sample_every_n_moves=1, min_game_length=1, allow_unchecked_games=True)
     dataset = NNUEPolicyDataset([str(path)], config, num_workers=num_workers, max_samples=limit)
     assert {sample.game_id for sample in dataset.samples} == {"b"}
-    assert dataset.unreadable_games.keys() == {"a"}
-    assert "move 4" in dataset.unreadable_games["a"]
+    # A capped parallel run can finish before the worker reading "a" returns.
+    if not limit or num_workers == 1 or dataset.unreadable_games:
+        assert dataset.unreadable_games.keys() == {"a"}
+        assert "move 4" in dataset.unreadable_games["a"]
     if limit:
         assert len(dataset) == limit
 
@@ -591,6 +593,61 @@ def test_policy_workers_keep_the_same_decisions_and_visit_targets(tmp_path):
     assert left.keys() == right.keys() == expected
     for key in expected:
         assert all(a.equal(b) for a, b in zip(left[key], right[key], strict=True))
+
+
+def test_named_search_targets_keep_distinct_placements_and_explicit_exclusions(tmp_path):
+    from app.training.search_policy import search_key
+
+    state = create_initial_state(BoardType.SQUARE8, num_players=2)
+    one, two = GameEngine.get_valid_moves(state, 1)[:2]
+    assert one.to == two.to and (one.placement_count, two.placement_count) == (1, 2)
+    target = {search_key(one): 1, search_key(two): 3}
+    action = two.model_dump(mode="json", by_alias=True)
+    path = tmp_path / "legacy_policy.jsonl"
+    games = [
+        {"game_id": name, "board_type": "square8", "num_players": 2, "game_status": "completed",
+         "winner": 1, "moves": [{**action, "mcts_policy": target, "policy_target": enabled}]}
+        for name, enabled in [("searched", True), ("unsearched", False)]
+    ]
+    path.write_text("".join(json.dumps(game) + "\n" for game in games))
+    config = NNUEPolicyDatasetConfig(sample_every_n_moves=1, min_game_length=1, allow_unchecked_games=True)
+    dataset = NNUEPolicyDataset([], config, num_workers=1, jsonl_paths=[str(path)])
+    assert [sample.game_id for sample in dataset.samples] == ["searched"]
+    assert dataset.samples[0].target_move_idx == 1
+    assert dataset.samples[0].mcts_visit_distribution[:2].tolist() == [0.25, 0.75]
+
+
+def test_policy_replays_without_sampling_unsearched_or_corrupt_targets(tmp_path):
+    path = _make_db(tmp_path / "legacy_targets.db", "a")
+    _run_sql(
+        path,
+        "DROP TRIGGER enforce_moves_on_complete",
+        "UPDATE games SET game_status = 'completed', winner = 1",
+        "UPDATE game_moves SET move_json = json_set(move_json, '$.policy_target', json('false')) WHERE move_number=0",
+        "UPDATE game_moves SET move_json = json_set(move_json, '$.mctsPolicy', json_object('0', -2, '1', 3)) "
+        "WHERE move_number=1",
+    )
+    config = NNUEPolicyDatasetConfig(sample_every_n_moves=1, min_game_length=1, allow_unchecked_games=True)
+    dataset = NNUEPolicyDataset([str(path)], config, num_workers=1)
+    assert [sample.move_number for sample in dataset.samples] == [4, 5]
+
+
+def test_policy_keeps_marker_top_and_bottom_distinct_at_the_same_destination():
+    from app.ai.nnue_policy import _find_move_index_static, _visit_distribution
+    from app.models import Move, MoveType, Position
+    from app.training.search_policy import search_key
+
+    move = Move(id="decision", type=MoveType.MOVE_STACK, player=1, from_pos=Position(x=0, y=0), to=Position(x=0, y=2))
+    choices = [move.model_copy(update={"leaves": value}) for value in (None, "top", "bottom")]
+    assert [_find_move_index_static(action, choices) for action in choices] == [0, 1, 2]
+    visits = {search_key(choices[2]): 2, search_key(choices[0]): 1, search_key(choices[1]): 1}
+    assert _visit_distribution({"mcts_policy": visits}, 4, choices).tolist() == [0.25, 0.25, 0.5, 0.0]
+    with pytest.raises(ValueError, match="ambiguous"):
+        _visit_distribution({"mcts_policy": {search_key(choices[0]): 1}}, 4, choices)
+    clipped = _visit_distribution({"mcts_policy": {"0": 1, "2": 3}}, 2, choices)
+    assert clipped.tolist() == [1.0, 0.0]
+    with pytest.raises(ValueError, match="unknown"):
+        _visit_distribution({"mcts_policy": {"0": 1, "3": 3}}, 2, choices)
 
 
 def test_cnn_distillation_leaves_it_out(damaged, caplog):

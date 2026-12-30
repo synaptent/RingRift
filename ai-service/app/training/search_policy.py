@@ -117,11 +117,14 @@ def policy_moves(state: GameState) -> list[Move]:
     return [GameEngine.synthesize_bookkeeping_move(requirement, state)]
 
 
-def policy_slots(choices: Iterable[tuple[Move, int]]) -> dict[tuple[str, int | None], int]:
+def policy_slots(
+    choices: Iterable[tuple[Move, int]], *, current_names: bool = False
+) -> dict[tuple[str, int | None], int]:
     """Index the legal moves before the turn, keeping legacy names only if unique.
 
     A historical SQLite move repr supplies the placement count separately.
     Never use the played move's count to infer the alternative moves.
+    Omit legacy aliases when a distribution explicitly identifies the current writer.
     """
     from app.ai.mcts_tree import policy_move_key
     from app.training.mcts_labeling import build_move_key
@@ -129,10 +132,12 @@ def policy_slots(choices: Iterable[tuple[Move, int]]) -> dict[tuple[str, int | N
     slots: dict[tuple[str, int | None], int] = {}
     ambiguous: set[tuple[str, int | None]] = set()
     for move, slot in choices:
-        short = build_move_key(move)
-        current = search_key(move)
-        shifted = policy_move_key(move, shifted_fields=True)
-        for key in ((current, None), (shifted, None), (short, None), (short, move.placement_count)):
+        keys: list[tuple[str, int | None]] = [(search_key(move), None)]
+        if not current_names:
+            short = build_move_key(move)
+            shifted = policy_move_key(move, shifted_fields=True)
+            keys.extend(((shifted, None), (short, None), (short, move.placement_count)))
+        for key in keys:
             if slots.setdefault(key, slot) != slot:
                 ambiguous.add(key)
     for key in ambiguous:

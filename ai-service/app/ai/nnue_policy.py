@@ -1523,6 +1523,15 @@ def _find_move_index_static(played_move, legal_moves: list) -> int:
 
         if played_type != legal_type:
             continue
+        # One cell can offer three placements or different rings to leave.
+        if (
+            played_type == "place_ring"
+            and getattr(played_move, "placement_count", None) is not None
+            and played_move.placement_count != getattr(legal, "placement_count", None)
+        ):
+            continue
+        if getattr(played_move, "leaves", None) != getattr(legal, "leaves", None):
+            continue
         if played_from is not None and legal_from is not None:
             if played_from.x != legal_from.x or played_from.y != legal_from.y:
                 continue
@@ -1602,19 +1611,39 @@ class NNUEPolicyDatasetConfig:
     allow_unchecked_games: bool = False
 
 
-def _visit_distribution(move: dict, limit: int) -> np.ndarray | None:
-    """Keep the recorded probabilities for the legal move slots the policy can encode."""
-    visits = move.get("mcts_policy") or move.get("mctsPolicy")
-    if not visits or not isinstance(visits, dict):
+def _visit_distribution(move: dict, limit: int, legal: list[Move]) -> np.ndarray | None:
+    """Read legacy list indices or the search writer's unambiguous action names."""
+    from app.training.export_core import merge_policy_targets, positive_policy_weights
+    from app.training.search_policy import policy_slots, search_key
+
+    fields = [move[key] for key in ("mcts_policy", "mctsPolicy") if key in move]
+    if len(fields) > 1:
+        raise ValueError("multiple search targets")
+    if not fields or fields[0] is None or fields[0] == {}:
         return None
+
+    slots = None
+    indices, weights = [], []
+    for key, probability in positive_policy_weights(fields[0]):
+        if key.isascii() and key.isdecimal():
+            index = int(key)
+        else:
+            if slots is None:
+                # Old writers collapsed leaving a marker and leaving a ring into
+                # one name. Only an explicit ring key rules that format out.
+                current = any(m.leaves and search_key(m) in fields[0] for m in legal)
+                slots = policy_slots(
+                    ((candidate, i) for i, candidate in enumerate(legal)), current_names=current
+                )
+            index = slots.get((key, None), -1)
+        if not 0 <= index < len(legal):
+            raise ValueError("unknown or ambiguous search action")
+        if index < limit:
+            indices.append(index)
+            weights.append(probability)
+    kept, normalized = merge_policy_targets(indices, weights)
     distribution = np.zeros(limit, dtype=np.float32)
-    for key, probability in visits.items():
-        index = int(key)
-        if 0 <= index < limit:
-            distribution[index] = float(probability)
-    total = distribution.sum()
-    if total > 0:
-        distribution /= total
+    distribution[kept] = normalized
     return distribution
 
 
@@ -1639,12 +1668,14 @@ def _database_sample(
 
     limit = config.max_moves_per_position
     try:
+        raw = json.loads(_unwrap_move_json(row["move_json"]))
+        if not raw.get("policy_target", True):
+            return None
         legal = engine.get_valid_moves(state, player)
         index = _find_move_index_static(played_move, legal)
         if not 0 <= index < limit:
             return None
         origins, targets, mask = _encode_legal_moves_static(legal, board_size, limit, config.board_type)
-        raw = json.loads(_unwrap_move_json(row["move_json"]))
         return NNUEPolicySample(
             features=extract_features_from_gamestate(state, player),
             value=1.0 if won else (-1.0 if winner else 0.0),
@@ -1656,7 +1687,7 @@ def _database_sample(
             game_id=game_id,
             move_number=number,
             sample_weight=weight,
-            mcts_visit_distribution=_visit_distribution(raw, limit),
+            mcts_visit_distribution=_visit_distribution(raw, limit, legal),
         )
     except (TypeError, ValueError, AttributeError, KeyError, OverflowError) as exc:
         logger.debug("Failed to encode %s:%s: %s", game_id, number, exc)
@@ -1974,7 +2005,7 @@ class NNUEPolicyDataset(Dataset):
                             value = -1.0
 
                         # Apply filters
-                        skip_sample = False
+                        skip_sample = not move_dict.get("policy_target", True)
                         if (self.config.distill_from_winners and not is_winner) or (value == 0.0 and not self.config.include_draws) or move_number < self.config.min_move_number or move_number > self.config.max_move_number:
                             skip_sample = True
 
@@ -2004,7 +2035,7 @@ class NNUEPolicyDataset(Dataset):
                                                 sample_weight *= self.config.winner_weight_boost
 
                                             mcts_visit_dist = _visit_distribution(
-                                                move_dict, self.config.max_moves_per_position
+                                                move_dict, self.config.max_moves_per_position, legal_moves
                                             )
 
                                             sample = NNUEPolicySample(
@@ -2177,6 +2208,8 @@ class NNUEPolicyDataset(Dataset):
             from_pos=from_pos,
             to=to_pos,
             capture_target=capture_target,
+            placement_count=move_dict.get("placement_count", move_dict.get("placementCount")),
+            leaves=move_dict.get("leaves"),
             timestamp=move_dict.get("timestamp", datetime.now()),
             think_time=move_dict.get("think_time", move_dict.get("thinkTime", 0)),
             move_number=move_dict.get("move_number", move_dict.get("moveNumber", move_number + 1)),
