@@ -1,11 +1,46 @@
 import { isDeparture } from '../../../shared/engine/departures';
 import { scoreOfTurn, usesMultiplierScoring } from '../../../shared/engine/multiplierScoring';
-import type { GameState } from '../../../shared/types/game';
+import type { GameResult, GameState } from '../../../shared/types/game';
+import { toVictoryViewModel, type ToVictoryViewModelOptions } from '../../adapters/gameViewModels';
+import type { ClientSandboxEngine } from '../../sandbox/ClientSandboxEngine';
 import { recordedPoints } from '../../utils/boardScores';
 
 function total(state: GameState, seat: number) {
-  const index = state.players.findIndex((p) => p.playerNumber === seat && p.type === 'human');
+  const index = state.players.findIndex((p) => p.playerNumber === seat);
   return recordedPoints(state)?.[index];
+}
+
+/** Only explain a gain if the recorded change agrees with the board that earned it. */
+function turnGain(before: GameState | null, after: GameState, seat: number) {
+  const last = after.moveHistory[after.moveHistory.length - 1];
+  if (
+    !last ||
+    last.player !== seat ||
+    last.type === 'forced_elimination' ||
+    last.type === 'swap_sides' ||
+    isDeparture(last.type) ||
+    !before?.turnPoints ||
+    before.gameStatus !== 'active' ||
+    before.id !== after.id ||
+    before.moveHistory.length !== after.moveHistory.length - 1 ||
+    before.currentPlayer !== seat ||
+    !usesMultiplierScoring(before) ||
+    !usesMultiplierScoring(after)
+  )
+    return null;
+
+  const was = total(before, seat);
+  const now = total(after, seat);
+  if (was === undefined || now === undefined || now <= was) return null;
+  const target = after.rulesOptions?.pointsTarget;
+  if (target !== before.rulesOptions?.pointsTarget || (target !== undefined && was >= target))
+    return null;
+  // The final action can itself cost rings. The preceding snapshot still has
+  // the mover's starting count; the next one has already reset it.
+  const { rings, stacks, points } = scoreOfTurn({ ...after, turnPoints: before.turnPoints }, seat);
+  if (points !== now - was) return null;
+  const count = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  return `${count(rings, 'ring')} out × ${count(stacks, 'stack')} = ${count(points, 'point')}.`;
 }
 
 /** Explain the human's last gain when play returns, before they start a new turn. */
@@ -15,6 +50,7 @@ export function lastTurnScore(state: GameState, at: (step: number) => GameState 
   if (
     !current ||
     state.players.length !== 2 ||
+    !state.players.some((p) => p.playerNumber === seat && p.type === 'human') ||
     state.gameStatus !== 'active' ||
     state.currentPhase !== 'ring_placement' ||
     !usesMultiplierScoring(state)
@@ -29,29 +65,42 @@ export function lastTurnScore(state: GameState, at: (step: number) => GameState 
     if (move.player === seat) break;
     end--;
   }
-  if (!end || end === moves.length || moves[end - 1].type === 'forced_elimination') return null;
+  if (!end || end === moves.length) return null;
 
-  const before = at(end - 1);
   const after = at(end);
   if (
-    !before?.turnPoints ||
     !after ||
-    before.moveHistory.length !== end - 1 ||
     after.moveHistory.length !== end ||
-    before.currentPlayer !== seat ||
     after.currentPlayer === seat ||
-    !usesMultiplierScoring(before) ||
-    !usesMultiplierScoring(after)
+    total(after, seat) !== current
   )
     return null;
+  const gain = turnGain(at(end - 1), after, seat);
+  return gain && `Your last turn: ${gain}`;
+}
 
-  // The final action can itself cost rings. The preceding snapshot still has
-  // the mover's starting count; the next one has already reset it for the AI.
-  const was = total(before, seat);
-  if (was === undefined || current <= was || total(after, seat) !== current) return null;
-  const { rings, stacks, points } = scoreOfTurn({ ...after, turnPoints: before.turnPoints }, seat);
-  if (points !== current - was) return null;
+/** The result dialog and the guide over the final board share this explanation. */
+export function toSandboxVictoryViewModel(
+  result: GameResult | null,
+  state: GameState | null,
+  options: ToVictoryViewModelOptions,
+  history: Pick<ClientSandboxEngine, 'getStateAtMoveIndex'> | null
+) {
+  if (!result) return null;
+  const view = toVictoryViewModel(result, state?.players ?? [], state ?? undefined, options);
+  if (
+    !history ||
+    options.you === undefined ||
+    view?.decidedBy !== 'points' ||
+    !state?.moveHistory.length ||
+    state.players.length !== 2 ||
+    state.gameStatus !== 'completed' ||
+    state.winner === undefined ||
+    state.winner !== result.winner
+  )
+    return view;
 
-  const count = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
-  return `Your last turn: ${count(rings, 'ring')} out × ${count(stacks, 'stack')} = ${count(points, 'point')}.`;
+  const before = history.getStateAtMoveIndex(state.moveHistory.length - 1);
+  const gain = turnGain(before, state, state.winner);
+  return gain ? { ...view, description: `${view.description} Winning turn: ${gain}` } : view;
 }
