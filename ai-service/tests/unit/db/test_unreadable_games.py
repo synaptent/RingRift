@@ -567,6 +567,32 @@ def test_policy_preserves_wrapped_search_targets(tmp_path, encoding):
     assert dataset.samples[0].mcts_visit_distribution[:2].tolist() == [0.75, 0.25]
 
 
+def test_policy_workers_keep_the_same_decisions_and_visit_targets(tmp_path):
+    path = _make_db(tmp_path / "legacy_workers.db", "ab")
+    _run_sql(
+        path,
+        "DROP TRIGGER enforce_moves_on_complete",
+        "UPDATE games SET game_status = 'completed', winner = 1",
+        "UPDATE game_moves SET move_json = json_object('move_json', json_set(move_json, "
+        "'$.mcts_policy', json_object('0', 3, '1', 1))) WHERE move_number = 0",
+    )
+    config = NNUEPolicyDatasetConfig(
+        sample_every_n_moves=1, min_game_length=1, allow_unchecked_games=True, winner_weight_boost=2,
+    )
+    serial, parallel = [NNUEPolicyDataset([str(path)], config, num_workers=n) for n in (1, 2)]
+    assert serial.unreadable_games == parallel.unreadable_games == {}
+    expected = {(game, number) for game in "ab" for number in (0, 1, 4, 5)}
+
+    def by_position(dataset):
+        return {(sample.game_id, sample.move_number): dataset[i] for i, sample in enumerate(dataset.samples)}
+
+    left, right = by_position(serial), by_position(parallel)
+    assert right["a", 0][-1][:2].tolist() == [0.75, 0.25]
+    assert left.keys() == right.keys() == expected
+    for key in expected:
+        assert all(a.equal(b) for a, b in zip(left[key], right[key], strict=True))
+
+
 def test_cnn_distillation_leaves_it_out(damaged, caplog):
     _run_sql(
         damaged,

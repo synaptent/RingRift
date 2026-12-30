@@ -1380,15 +1380,7 @@ def _process_game_batch(
 
     # Reconstruct config from dict
     board_type = BoardType(config_dict['board_type'])
-    sample_every_n = config_dict['sample_every_n_moves']
-    max_moves = config_dict['max_moves_per_position']
-    include_draws = config_dict['include_draws']
-    distill_from_winners = config_dict['distill_from_winners']
-    winner_weight_boost = config_dict['winner_weight_boost']
-    weight_by_game_length = config_dict.get('weight_by_game_length', True)
-    game_length_weight_cap = config_dict.get('game_length_weight_cap', 50)
-    min_move_number = config_dict.get('min_move_number', 0)
-    max_move_number = config_dict.get('max_move_number', 999999)
+    config = NNUEPolicyDatasetConfig(**{**config_dict, "board_type": board_type})
 
     samples = []
     unreadable_games: dict[str, str] = {}
@@ -1479,67 +1471,25 @@ def _process_game_batch(
             for move_row, played_move in zip(move_rows, moves, strict=True):
                 move_number = move_row['move_number']
 
-                if move_number % sample_every_n == 0:
-                    current_player = state.current_player or 1
-                    is_winner = winner == current_player
-
-                    if is_winner:
-                        value = 1.0
-                    elif winner is None or winner == 0:
-                        value = 0.0
-                    else:
-                        value = -1.0
-
-                    # Filtering
-                    should_include = True
-                    if (distill_from_winners and not is_winner) or (value == 0.0 and not include_draws):
-                        should_include = False
-                    elif move_number < min_move_number or move_number > max_move_number:
-                        should_include = False  # Curriculum: filter by move range
-
-                    if should_include:
-                        try:
-                            legal_moves = engine.get_valid_moves(state, current_player)
-                            if legal_moves:
-                                # Find move index
-                                target_idx = _find_move_index_static(played_move, legal_moves)
-
-                                # Skip if target is beyond max_moves encoding limit
-                                if target_idx >= 0 and target_idx < max_moves:
-                                    features = extract_features_from_gamestate(state, current_player)
-                                    from_indices, to_indices, move_mask = _encode_legal_moves_static(
-                                        legal_moves, board_size, max_moves, board_type
-                                    )
-
-                                    # Calculate sample weight
-                                    sample_weight = 1.0
-
-                                    # Apply game length weight (longer games = more signal)
-                                    if weight_by_game_length and game_length_weight_cap > 0:
-                                        sample_weight *= min(1.0, game_length / game_length_weight_cap)
-
-                                    # Apply winner weight boost
-                                    if is_winner and winner_weight_boost > 1.0:
-                                        sample_weight *= winner_weight_boost
-
-                                    # Store as dict for pickling
-                                    game_samples.append({
-                                        'features': features.tolist(),
-                                        'value': value,
-                                        'from_indices': from_indices.tolist(),
-                                        'to_indices': to_indices.tolist(),
-                                        'move_mask': move_mask.tolist(),
-                                        'target_move_idx': target_idx,
-                                        'player_number': current_player,
-                                        'game_id': game_id,
-                                        'move_number': move_number,
-                                        'sample_weight': sample_weight,
-                                    })
-                        except (TypeError, ValueError, AttributeError):
-                            # TypeError: invalid data in feature extraction
-                            # ValueError: invalid move or feature values
-                            # AttributeError: missing state/move attributes
-                            pass
+                sample = _database_sample(
+                    engine, state, played_move, move_row, config, board_size,
+                    game_id=game_id, winner=winner, game_length=game_length,
+                )
+                if sample is not None:
+                    visits = sample.mcts_visit_distribution
+                    game_samples.append({
+                        'features': sample.features.tolist(),
+                        'value': sample.value,
+                        'from_indices': sample.from_indices.tolist(),
+                        'to_indices': sample.to_indices.tolist(),
+                        'move_mask': sample.move_mask.tolist(),
+                        'target_move_idx': sample.target_move_idx,
+                        'player_number': sample.player_number,
+                        'game_id': game_id,
+                        'move_number': move_number,
+                        'sample_weight': sample.sample_weight,
+                        'mcts_visit_distribution': visits.tolist() if visits is not None else None,
+                    })
 
                 # Advance state
                 try:
@@ -1650,6 +1600,67 @@ class NNUEPolicyDatasetConfig:
     # Only a person should set this: also use games that don't pass the replay check, and
     # JSONL files, whose games can't be checked
     allow_unchecked_games: bool = False
+
+
+def _visit_distribution(move: dict, limit: int) -> np.ndarray | None:
+    """Keep the recorded probabilities for the legal move slots the policy can encode."""
+    visits = move.get("mcts_policy") or move.get("mctsPolicy")
+    if not visits or not isinstance(visits, dict):
+        return None
+    distribution = np.zeros(limit, dtype=np.float32)
+    for key, probability in visits.items():
+        index = int(key)
+        if 0 <= index < limit:
+            distribution[index] = float(probability)
+    total = distribution.sum()
+    if total > 0:
+        distribution /= total
+    return distribution
+
+
+def _database_sample(
+    engine, state: GameState, played_move: Move, row: sqlite3.Row,
+    config: NNUEPolicyDatasetConfig, board_size: int, *, game_id: str, winner: int | None, game_length: int,
+) -> NNUEPolicySample | None:
+    """Choose and encode a decision identically in a worker and in the parent."""
+    number = row["move_number"]
+    if played_move.type.value.startswith("no_") or number % config.sample_every_n_moves:
+        return None
+    if not config.min_move_number <= number <= config.max_move_number:
+        return None
+
+    player = state.current_player or 1
+    won = winner == player
+    if (config.distill_from_winners and not won) or (not winner and not config.include_draws):
+        return None
+    weight = config.winner_weight_boost if won and config.winner_weight_boost > 1 else 1.0
+    if config.weight_by_game_length and config.game_length_weight_cap > 0:
+        weight *= min(1.0, game_length / config.game_length_weight_cap)
+
+    limit = config.max_moves_per_position
+    try:
+        legal = engine.get_valid_moves(state, player)
+        index = _find_move_index_static(played_move, legal)
+        if not 0 <= index < limit:
+            return None
+        origins, targets, mask = _encode_legal_moves_static(legal, board_size, limit, config.board_type)
+        raw = json.loads(_unwrap_move_json(row["move_json"]))
+        return NNUEPolicySample(
+            features=extract_features_from_gamestate(state, player),
+            value=1.0 if won else (-1.0 if winner else 0.0),
+            from_indices=origins,
+            to_indices=targets,
+            move_mask=mask,
+            target_move_idx=index,
+            player_number=player,
+            game_id=game_id,
+            move_number=number,
+            sample_weight=weight,
+            mcts_visit_distribution=_visit_distribution(raw, limit),
+        )
+    except (TypeError, ValueError, AttributeError, KeyError, OverflowError) as exc:
+        logger.debug("Failed to encode %s:%s: %s", game_id, number, exc)
+        return None
 
 
 class NNUEPolicyDataset(Dataset):
@@ -1780,11 +1791,8 @@ class NNUEPolicyDataset(Dataset):
         format by inserting required phase-handling moves, but results may be
         incomplete due to the fundamental format differences.
         """
-        import numpy as np
-
         from ..game_engine import GameEngine
         from ..models import GameState, Move, MoveType
-        from ..models.core import GamePhase
         from ..rules.default_engine import DefaultRulesEngine
         from ..rules.legacy import auto_advance_phase
         from ..training.initial_state import create_initial_state
@@ -1995,18 +2003,9 @@ class NNUEPolicyDataset(Dataset):
                                             if is_winner and self.config.winner_weight_boost > 1.0:
                                                 sample_weight *= self.config.winner_weight_boost
 
-                                            # Extract MCTS policy distribution if available
-                                            mcts_visit_dist = None
-                                            mcts_policy_dict = move_dict.get('mcts_policy') or move_dict.get('mctsPolicy')
-                                            if mcts_policy_dict and isinstance(mcts_policy_dict, dict):
-                                                mcts_visit_dist = np.zeros(self.config.max_moves_per_position, dtype=np.float32)
-                                                for idx_str, prob in mcts_policy_dict.items():
-                                                    idx = int(idx_str)
-                                                    if 0 <= idx < self.config.max_moves_per_position:
-                                                        mcts_visit_dist[idx] = float(prob)
-                                                total = mcts_visit_dist.sum()
-                                                if total > 0:
-                                                    mcts_visit_dist /= total
+                                            mcts_visit_dist = _visit_distribution(
+                                                move_dict, self.config.max_moves_per_position
+                                            )
 
                                             sample = NNUEPolicySample(
                                                 features=features,
@@ -2363,6 +2362,10 @@ class NNUEPolicyDataset(Dataset):
                 game_id=d['game_id'],
                 move_number=d['move_number'],
                 sample_weight=d['sample_weight'],
+                mcts_visit_distribution=(
+                    np.asarray(d['mcts_visit_distribution'], dtype=np.float32)
+                    if d.get('mcts_visit_distribution') is not None else None
+                ),
             ))
 
         return samples
@@ -2516,100 +2519,15 @@ class NNUEPolicyDataset(Dataset):
                     self.unreadable_games[game_id] = f"can't advance to move {move_number}: {exc}"
                     break
 
-                # Skip bookkeeping moves for sampling (not decision points)
-                is_bookkeeping = move_type and move_type.startswith('no_')
-
-                # Once full, keep checking the rest of the game without building more features.
+                # Once full, check the rest of the game without building more features.
                 full = self.max_samples and len(samples) + len(game_samples) >= self.max_samples
-                if not full and move_number % self.config.sample_every_n_moves == 0 and not is_bookkeeping:
-                    current_player = state.current_player or 1
-
-                    # Calculate value
-                    is_winner = winner == current_player
-                    if is_winner:
-                        value = 1.0
-                    elif winner is None or winner == 0:
-                        value = 0.0
-                    else:
-                        value = -1.0
-
-                    # Distillation filtering: only include winning players' positions
-                    if self.config.distill_from_winners and not is_winner:
-                        pass  # Skip non-winner positions but continue replay
-                    elif value == 0.0 and not self.config.include_draws:
-                        pass  # Skip draws but continue replay
-                    elif move_number < self.config.min_move_number or move_number > self.config.max_move_number:
-                        pass  # Curriculum: skip moves outside range
-                    else:
-                        # Get legal moves at this position
-                        try:
-                            legal_moves = engine.get_valid_moves(state, current_player)
-                            if legal_moves:
-                                # Find which legal move matches the played move
-                                target_idx = self._find_move_index(
-                                    played_move, legal_moves
-                                )
-
-                                # Skip if target is beyond max_moves encoding limit
-                                if target_idx >= 0 and target_idx < self.config.max_moves_per_position:
-                                    # Extract features
-                                    features = extract_features_from_gamestate(
-                                        state, current_player
-                                    )
-
-                                    # Encode legal moves
-                                    from_indices, to_indices, move_mask = self._encode_legal_moves(
-                                        legal_moves
-                                    )
-
-                                    # Calculate sample weight
-                                    sample_weight = 1.0
-
-                                    # Apply game length weight (longer games = more signal)
-                                    if self.config.weight_by_game_length and self.config.game_length_weight_cap > 0:
-                                        sample_weight *= min(1.0, game_length / self.config.game_length_weight_cap)
-
-                                    # Apply winner weight boost
-                                    if is_winner and self.config.winner_weight_boost > 1.0:
-                                        sample_weight *= self.config.winner_weight_boost
-
-                                    # Extract MCTS policy distribution if available
-                                    mcts_visit_dist = None
-                                    move_dict = json.loads(_unwrap_move_json(move_row['move_json']))
-                                    mcts_policy_dict = move_dict.get('mcts_policy') or move_dict.get('mctsPolicy')
-                                    if mcts_policy_dict and isinstance(mcts_policy_dict, dict):
-                                        # Convert sparse dict to dense array
-                                        mcts_visit_dist = np.zeros(self.config.max_moves_per_position, dtype=np.float32)
-                                        for idx_str, prob in mcts_policy_dict.items():
-                                            idx = int(idx_str)
-                                            if 0 <= idx < self.config.max_moves_per_position:
-                                                mcts_visit_dist[idx] = float(prob)
-                                        # Renormalize to sum to 1 (in case of truncation)
-                                        total = mcts_visit_dist.sum()
-                                        if total > 0:
-                                            mcts_visit_dist /= total
-
-                                    sample = NNUEPolicySample(
-                                        features=features,
-                                        value=value,
-                                        from_indices=from_indices,
-                                        to_indices=to_indices,
-                                        move_mask=move_mask,
-                                        target_move_idx=target_idx,
-                                        player_number=current_player,
-                                        game_id=game_id,
-                                        move_number=move_number,
-                                        sample_weight=sample_weight,
-                                        mcts_visit_distribution=mcts_visit_dist,
-                                    )
-                                    game_samples.append(sample)
-                        except (TypeError, ValueError, AttributeError, KeyError, json.JSONDecodeError) as e:
-                            # TypeError: invalid data types in move/feature extraction
-                            # ValueError: invalid values during processing
-                            # AttributeError: missing move/state attributes
-                            # KeyError: missing dict keys
-                            # json.JSONDecodeError: invalid move JSON
-                            logger.debug(f"Failed to process {game_id}:{move_number}: {e}")
+                if not full and not (move_type and move_type.startswith('no_')):
+                    sample = _database_sample(
+                        engine, state, played_move, move_row, self.config, self.board_size,
+                        game_id=game_id, winner=winner, game_length=game_length,
+                    )
+                    if sample is not None:
+                        game_samples.append(sample)
 
                 # Apply move to advance state
                 try:
