@@ -8,6 +8,7 @@ import { SandboxGameHost } from '../../../src/client/pages/SandboxGameHost';
 import * as picker from '../../../src/client/components/ScenarioPickerModal';
 import { checkOpponents } from '../../../src/client/utils/aiOpponent';
 import { gameApi, type GameHistoryMove, type GameSummary } from '../../../src/client/services/api';
+import { saveCurrentGameState } from '../../../src/client/sandbox/statePersistence';
 import { loadCustomScenarios } from '../../../src/client/sandbox/scenarioLoader';
 import * as local from '../../../src/client/services/LocalGameStorage';
 import { getSquareCell } from './SandboxGameHost.testUtils';
@@ -29,6 +30,61 @@ afterEach(() => {
   localStorage.clear();
   toast.remove();
 });
+
+it.each(['immediate', 'delayed', 'guided', 'move away', 'automatic'])(
+  'keeps keyboard control when setup opens the playable board (%s)',
+  async (path) => {
+    const user = userEvent.setup();
+    global.fetch = jest.fn(async () => ({ ok: false, status: 503 }) as Response);
+    jest.spyOn(local, 'getPendingCount').mockResolvedValue(0);
+    const check = jest.mocked(checkOpponents).mockClear();
+    const delayed = path === 'delayed' || path === 'move away';
+    let accept!: () => void;
+    if (delayed) {
+      check.mockReturnValueOnce(
+        new Promise((resolve) => {
+          accept = () => resolve('local_heuristic');
+        })
+      );
+    }
+    const automatic = path === 'automatic';
+    render(
+      <MemoryRouter initialEntries={[automatic ? '/sandbox?preset=sq8-2h' : '/sandbox']}>
+        <button type="button">Outside setup</button>
+        <SandboxProvider>
+          <SandboxGameHost />
+        </SandboxProvider>
+      </MemoryRouter>
+    );
+
+    const outside = screen.getByRole('button', { name: 'Outside setup' });
+    if (!automatic) {
+      const start = screen.getByRole('button', {
+        name: path === 'guided' ? 'Start the guided game' : 'Start game',
+      });
+      start.focus();
+      await user.keyboard('{Enter}');
+      if (delayed) {
+        expect(screen.getByRole('button', { name: 'Cancel check' })).toHaveFocus();
+        if (path === 'move away') outside.focus();
+        await act(async () => accept());
+      }
+      expect(check).toHaveBeenCalledTimes(1);
+    }
+    const board = await screen.findByTestId('board-view');
+    if (automatic) {
+      expect(board).not.toHaveFocus();
+    } else if (path === 'move away') {
+      expect(outside).toHaveFocus();
+    } else {
+      expect(board).toHaveFocus();
+      expect(fireEvent.keyDown(board, { key: 'Enter', repeat: true })).toBe(false);
+      await user.keyboard('{Home}');
+      expect(board).not.toHaveFocus();
+      expect(board).toContainElement(document.activeElement as HTMLElement);
+    }
+  }
+);
 
 async function pendingLoad() {
   const modal = jest.spyOn(picker, 'ScenarioPickerModal').mockReturnValue(null);
@@ -540,6 +596,183 @@ it('does not reopen Save on a held Enter when focus returns to its button', asyn
   expect(loadCustomScenarios()).toHaveLength(1);
 });
 
+async function openSavedPosition(fromSetup = false) {
+  const user = userEvent.setup();
+  localStorage.setItem('ringrift_sandbox_mode', 'debug');
+  const pending = await pendingLoad();
+  await pending.finish();
+  jest.mocked(picker.ScenarioPickerModal).mockRestore();
+  await showHistory();
+  const before = pending.engine();
+  saveCurrentGameState(before.getGameState(), { name: 'With a computer' });
+  if (fromSetup) {
+    fireEvent.click(screen.getByRole('button', { name: /^Change setup$/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+  }
+  const opener = screen.getByRole('button', {
+    name: fromSetup ? 'Browse saved positions' : 'Load a position',
+  });
+  opener.focus();
+  await user.keyboard('{Enter}');
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.click(within(dialog).getByText(/My Scenarios/));
+  within(dialog).getByRole('button', { name: 'Load' }).focus();
+  const check = jest.mocked(checkOpponents).mockClear();
+  return { user, engine: pending.engine, before, opener, dialog, check };
+}
+
+it.each(['immediate', 'delayed', 'move away'])(
+  'lets the keyboard play a saved position opened from setup (%s)',
+  async (path) => {
+    const { user, engine, before, dialog, check } = await openSavedPosition(true);
+    let accept!: () => void;
+    if (path === 'immediate') check.mockResolvedValueOnce('local_heuristic');
+    else {
+      check.mockReturnValueOnce(
+        new Promise((resolve) => {
+          accept = () => resolve('local_heuristic');
+        })
+      );
+    }
+    await user.keyboard('{Enter}');
+    expect(dialog).not.toBeInTheDocument();
+    if (path !== 'immediate') {
+      expect(screen.getByRole('button', { name: 'Cancel check' })).toHaveFocus();
+      if (path === 'move away') {
+        const outside = render(<button type="button">Outside setup</button>).getByText(
+          'Outside setup'
+        );
+        outside.focus();
+        await act(async () => accept());
+        expect(outside).toHaveFocus();
+      } else await act(async () => accept());
+    }
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(engine()).not.toBe(before);
+    expect(engine().getGameState().currentPhase).toBe('movement');
+    if (path === 'move away') return;
+    const board = screen.getByTestId('board-view');
+    expect(board).toHaveFocus();
+    await user.keyboard('{Home}');
+    expect(board).not.toHaveFocus();
+    expect(board).toContainElement(document.activeElement as HTMLElement);
+  }
+);
+
+it.each(['cancel', 'decline', 'move away', 'cancel from setup'])(
+  'hands keyboard focus to Cancel check when a saved position needs an opponent (%s)',
+  async (action) => {
+    const setup = action === 'cancel from setup';
+    const cancelCheck = setup || action === 'cancel';
+    const { user, engine, before, opener, dialog, check } = await openSavedPosition(setup);
+    let reply!: () => void;
+    check.mockReturnValueOnce(
+      new Promise((resolve) => {
+        reply = () => resolve(cancelCheck ? 'service' : null);
+      })
+    );
+    await user.keyboard('{Enter}');
+    expect(dialog).not.toBeInTheDocument();
+    const cancel = screen.getByRole('button', { name: 'Cancel check' });
+    expect(cancel).toHaveFocus();
+    expect(fireEvent.keyDown(cancel, { key: 'Enter', repeat: true })).toBe(false);
+    expect(fireEvent.keyUp(cancel, { key: ' ' })).toBe(false);
+    const destination =
+      action === 'move away' ? screen.getByRole('button', { name: /^Change setup$/i }) : opener;
+    if (action === 'move away') destination.focus();
+    if (cancelCheck) {
+      if (setup) expect(opener).toBeDisabled();
+      await user.keyboard('[Space]');
+      expect(opener).toHaveFocus();
+      expect(fireEvent.keyDown(opener, { key: 'Enter', repeat: true })).toBe(false);
+      expect(fireEvent.keyUp(opener, { key: ' ' })).toBe(false);
+    }
+    if (action === 'decline') await user.keyboard('[Space>]');
+    await act(async () => reply());
+    if (action === 'decline') await user.keyboard('[/Space]');
+    expect(destination).toHaveFocus();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    if (setup) expect(screen.queryByTestId('board-view')).toBeNull();
+    else expect(engine()).toBe(before);
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(check.mock.calls[0][4]?.aborted).toBe(cancelCheck);
+  }
+);
+
+// Exercise the actual unavailable-service prompt. Only the level read is offline.
+function failLevelCheck() {
+  jest
+    .mocked(checkOpponents)
+    .mockImplementationOnce(
+      jest.requireActual('../../../src/client/utils/aiOpponent').checkOpponents
+    );
+  global.fetch = jest.fn().mockRejectedValue(new TypeError('offline'));
+}
+
+it.each(['load', 'setup', 'reset'])(
+  'offers the right way back when the opponent is offline during %s',
+  async (action) => {
+    const setup = action === 'setup';
+    const { user, engine, before, opener, check } = await openSavedPosition(setup);
+    if (action === 'reset') {
+      await user.keyboard('{Escape}');
+      screen.getByRole('button', { name: 'Reset' }).focus();
+    }
+    failLevelCheck();
+    await user.keyboard('{Enter}');
+    const retry = await screen.findByRole('button', { name: 'Try again' });
+    expect(retry).toHaveFocus();
+    if (action === 'load') {
+      await user.keyboard('{Enter}');
+      const second = await screen.findByRole('button', { name: 'Try again' });
+      expect(second).not.toBe(retry);
+      expect(second).toHaveFocus();
+    }
+    await user.tab({ shift: true });
+    expect(document.activeElement).toHaveAccessibleName(
+      setup ? 'Back to setup' : 'Keep current board'
+    );
+    await user.keyboard(action === 'reset' ? '{Escape}' : '{Enter}');
+    expect(screen.queryByText('Try again')).toBeNull();
+    expect(check).toHaveBeenCalledTimes(1);
+    if (setup) expect(screen.queryByTestId('board-view')).toBeNull();
+    else expect(engine()).toBe(before);
+    expect(
+      action === 'reset' ? screen.getByRole('button', { name: 'Reset' }) : opener
+    ).toHaveFocus();
+  }
+);
+
+it('lets a failed fork stay on the same recording and frame', async () => {
+  localStorage.setItem('ringrift_sandbox_mode', 'debug');
+  const { pending, board, slider } = await openRecording();
+  failLevelCheck();
+  const user = userEvent.setup();
+  const fork = screen.getByRole('button', { name: 'Fork' });
+  await user.click(fork);
+  const retry = await screen.findByRole('button', { name: 'Try again' });
+  expect(retry).toHaveFocus();
+  await user.tab({ shift: true });
+  expect(document.activeElement).toHaveAccessibleName('Stay in replay');
+  await user.keyboard('{Enter}');
+  expect(retry).not.toBeInTheDocument();
+  expect(fork).toHaveFocus();
+  expect(board()).toHaveAccessibleName(/^Hex 8/);
+  expect(slider).toHaveValue('1');
+  expect(pending.engine()).toBe(pending.original);
+});
+
+it('loads once without reopening the picker when the opponent replies immediately', async () => {
+  const { user, engine, before, opener, check } = await openSavedPosition();
+  await user.keyboard('{Enter}');
+  expect(check).toHaveBeenCalledTimes(1);
+  expect(engine()).not.toBe(before);
+  expect(screen.queryByRole('button', { name: 'Cancel check' })).toBeNull();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(opener).toHaveFocus();
+  expect(fireEvent.keyDown(opener, { key: 'Enter', repeat: true })).toBe(false);
+});
+
 it('keeps the picker closed on repeated Enter and lets a new press reopen it', async () => {
   const user = userEvent.setup();
   localStorage.setItem('ringrift_sandbox_mode', 'debug');
@@ -560,6 +793,62 @@ it('keeps the picker closed on repeated Enter and lets a new press reopen it', a
   await user.keyboard('{Enter}');
   expect(await screen.findByRole('dialog')).toBeVisible();
 });
+
+it.each(['cancel', 'decline', 'move away', 'seek', 'accept', 'accept elsewhere'])(
+  'hands the keyboard to Cancel check when forking a replay (%s)',
+  async (action) => {
+    const user = userEvent.setup();
+    const { pending, slider, board } = await openRecording();
+    const fork = screen.getByRole('button', { name: 'Fork' });
+    let reply!: () => void;
+    const check = jest.mocked(checkOpponents).mockClear();
+    check.mockReturnValueOnce(
+      new Promise((resolve) => {
+        reply = () =>
+          resolve(
+            action.startsWith('accept') || action === 'cancel' || action === 'seek'
+              ? 'local_heuristic'
+              : null
+          );
+      })
+    );
+    fork.focus();
+    await user.keyboard('{Enter}');
+    const signal = check.mock.calls[0][4];
+    const cancel = screen.getByRole('button', { name: 'Cancel check' });
+    expect(cancel).toHaveFocus();
+    expect(fireEvent.keyDown(cancel, { key: 'Enter', repeat: true })).toBe(false);
+    expect(fireEvent.keyUp(cancel, { key: ' ' })).toBe(false);
+    expect(signal?.aborted).toBe(false);
+    if (action === 'cancel') {
+      await user.keyboard('[Space]');
+      expect(fork).toHaveFocus();
+      expect(fireEvent.keyDown(fork, { key: 'Enter', repeat: true })).toBe(false);
+      expect(fireEvent.keyUp(fork, { key: ' ' })).toBe(false);
+    }
+    if (action === 'seek' || action === 'move away') slider.focus();
+    if (action === 'seek') fireEvent.change(slider, { target: { value: '0' } });
+    const change = screen.getByRole('button', { name: /^Change setup$/i });
+    if (action === 'accept elsewhere') change.focus();
+    if (action === 'decline') await user.keyboard('[Space>]');
+    await act(async () => reply());
+    if (action === 'decline') await user.keyboard('[/Space]');
+    expect(cancel).not.toBeInTheDocument();
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(signal?.aborted).toBe(action === 'cancel' || action === 'seek');
+    if (action.startsWith('accept')) {
+      expect(slider).not.toBeInTheDocument();
+      expect(action === 'accept' ? board() : change).toHaveFocus();
+      expect(pending.engine().getGameState().boardType).toBe('hex8');
+      expect(pending.engine().getGameState().currentPhase).toBe('movement');
+      return;
+    }
+    expect(action === 'seek' || action === 'move away' ? slider : fork).toHaveFocus();
+    expect(slider).toHaveValue(action === 'seek' ? '0' : '1');
+    expect(board()).toHaveAccessibleName(/^Hex 8/);
+    expect(pending.engine()).toBe(pending.original);
+  }
+);
 
 async function checkingFork() {
   localStorage.setItem('ringrift_sandbox_mode', 'debug');

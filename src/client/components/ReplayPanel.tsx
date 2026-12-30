@@ -79,6 +79,7 @@ export interface ReplayPanelProps {
   hostHistoryIndex?: number | undefined;
   /** Callback when forking from current position */
   onForkFromPosition: (state: GameState) => void;
+  forkRef?: React.Ref<HTMLButtonElement> | undefined;
   /** Callback for move animations */
   onAnimationChange?: (animation: MoveAnimationData | null) => void;
   /** Start collapsed */
@@ -418,6 +419,7 @@ function AccountReplayPanel({
   positionDialogOpen,
   hostHistoryIndex,
   onForkFromPosition,
+  forkRef,
   onAnimationChange,
   defaultCollapsed = true,
   className = '',
@@ -1453,6 +1455,7 @@ function AccountReplayPanel({
                       type="button"
                       onKeyDown={preventHeldEnter}
                       onClick={handleFork}
+                      ref={forkRef}
                       disabled={
                         currentState?.gameStatus !== 'active' ||
                         currentState.currentPhase === 'game_over'

@@ -163,12 +163,22 @@ function askOpponent(
   });
 }
 
+// Declining leaves the previous game or recording in place when one is open.
+const declineLabels = {
+  setup: 'Back to setup',
+  load: 'Keep current board',
+  fork: 'Stay in replay',
+  preset: 'Cancel new game',
+  rematch: 'Cancel rematch',
+};
+
 export async function checkOpponents(
   board: BoardType,
   count: number,
   levels: number[],
   calibration = false,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  context: keyof typeof declineLabels = 'setup'
 ): Promise<Mode | null> {
   if (signal?.aborted) return null;
   if (!levels.length) return 'service';
@@ -230,7 +240,7 @@ export async function checkOpponents(
       : `Level ${unavailable.join(' and level ')} can't play on this board right now. `;
     const choice = await askOpponent(
       message + offer,
-      'Back to setup',
+      declineLabels[context],
       signal,
       unreachable ? 'retry' : 'confirm',
       multiple ? 'Switch all computer players' : undefined

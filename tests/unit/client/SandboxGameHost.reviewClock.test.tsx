@@ -7,6 +7,8 @@ import { SoundProvider } from '../../../src/client/contexts/SoundContext';
 import { AccessibilityProvider } from '../../../src/client/contexts/AccessibilityContext';
 import { SandboxGameHost } from '../../../src/client/pages/SandboxGameHost';
 import type { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
+import { checkOpponents } from '../../../src/client/utils/aiOpponent';
+import { CUSTOM_SCENARIOS_STORAGE_KEY } from '../../../src/client/sandbox/scenarioTypes';
 import { saveCurrentGameState } from '../../../src/client/sandbox/statePersistence';
 import * as catalog from '../../../src/client/sandbox/scenarioLoader';
 import * as replay from '../../../src/client/components/ReplayPanel';
@@ -163,7 +165,7 @@ it('omits a clock reminder when saving an untimed game', async () => {
   expect(dialog).not.toHaveTextContent(/live game clock/i);
 });
 
-async function browse(timed: boolean) {
+async function browse(timed: boolean, opponent: 'friend' | 'computer' = 'friend') {
   jest.spyOn(catalog, 'loadCuratedScenarios').mockResolvedValue([]);
   jest.spyOn(catalog, 'loadVectorScenarios').mockResolvedValue([]);
   const { watch, engine } = await open(timed);
@@ -171,6 +173,14 @@ async function browse(timed: boolean) {
     name: 'Bridge',
     opening: engine().getSerializedOpening(),
   });
+  if (opponent === 'computer') {
+    // A saved game without the original seats asks for a computer opponent.
+    const [saved] = JSON.parse(localStorage.getItem(CUSTOM_SCENARIOS_STORAGE_KEY) ?? '[]');
+    localStorage.setItem(
+      CUSTOM_SCENARIOS_STORAGE_KEY,
+      JSON.stringify([{ ...saved, keepSeats: false }])
+    );
+  }
   watch(true);
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Load a position' }));
@@ -227,6 +237,48 @@ it.each(['close', 'load'])('keeps a timeout behind the position picker (%s)', as
   fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
   expect(screen.getByTestId('victory-modal')).toBeVisible();
 });
+
+it.each(['cancel', 'accept', 'decline'])(
+  'keeps the position check separate from the old result (%s)',
+  async (action) => {
+    const { dialog, engine } = await browse(true, 'computer');
+    const previous = engine();
+    jest.setSystemTime(Date.now() + 16 * 60_000);
+    await act(() => jest.advanceTimersByTimeAsync(2000));
+    expect(previous.getVictoryResult()).toMatchObject({ reason: 'timeout' });
+    fireEvent.click(within(dialog).getByText(/My Scenarios/));
+    let finish!: () => void;
+    const check = jest.mocked(checkOpponents).mockClear();
+    check.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () => resolve(action === 'decline' ? null : 'local_heuristic');
+      })
+    );
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Load' }));
+    expect(dialog).not.toBeInTheDocument();
+    expect(check.mock.calls[0][2].length).toBeGreaterThan(0);
+    const signal = check.mock.calls[0][4];
+    expect(signal?.aborted).toBe(false);
+    expect(screen.queryByTestId('victory-modal')).toBeNull();
+    const stop = screen.getByRole('button', { name: 'Cancel check' });
+    expect(stop).toBeVisible();
+    if (action === 'cancel') {
+      fireEvent.click(stop);
+      expect(signal?.aborted).toBe(true);
+      expect(screen.getByTestId('victory-modal')).toBeVisible();
+    }
+    await act(async () => finish());
+    if (action === 'accept') {
+      expect(engine()).not.toBe(previous);
+      expect(engine().getGameState().gameStatus).toBe('active');
+      expect(screen.queryByTestId('victory-modal')).toBeNull();
+    } else {
+      expect(engine()).toBe(previous);
+      expect(screen.getByTestId('victory-modal')).toBeVisible();
+    }
+    expect(stop).not.toBeInTheDocument();
+  }
+);
 
 describe.each(['history', 'replay'])('live local game during %s', (mode) => {
   it.each([true, false])('identifies the person still on the clock (timed = %s)', async (timed) => {

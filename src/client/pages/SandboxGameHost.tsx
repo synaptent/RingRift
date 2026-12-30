@@ -129,7 +129,7 @@ import { chainPathOf } from '../utils/chainPath';
 import { sandboxReplayOpponents, sandboxReplayPlayer } from '../sandbox/sandboxReplayPlayers';
 import { continueRecording, useSandboxPersistence } from '../hooks/useSandboxPersistence';
 import { useSandboxEvaluation } from '../hooks/useSandboxEvaluation';
-import { useHistoryReturn } from '../hooks/useHistoryReturn';
+import { useHistoryReturn, useSetupFocus } from '../hooks/useHistoryReturn';
 import { useSandboxScenarios, type LoadedScenario } from '../hooks/useSandboxScenarios';
 import { useGameSoundEffects } from '../hooks/useGameSoundEffects';
 import { continueClock, useSandboxClock } from '../hooks/useSandboxClock';
@@ -562,7 +562,7 @@ export const SandboxGameHost: React.FC = () => {
   );
 
   const { launch, launchStage, startingPreset, setStartingPreset, setup } = useSandboxLaunch();
-
+  const { runPosition, loadingPosition, cancelCheck } = setup;
   const { checkLoad, stopLoad } = usePositionCheck(sandboxEngine, sandboxGameState, launch.cancel);
   const pendingFork = useRef<{ position: GameState; signal: AbortSignal } | null>(null);
   const checkScenario = useCallback(
@@ -581,7 +581,7 @@ export const SandboxGameHost: React.FC = () => {
         rules?: GameState['rulesOptions'];
       }
     ) =>
-      launch.run(async (signal) => {
+      runPosition(async (signal) => {
         if (staysOnDevice(board, rules)) return 'local_heuristic' as const;
         const levels = scenarioSeats(count, playback, keepSeats).flatMap((kind, i) =>
           kind === 'ai' ? [config.aiDifficulties[i] ?? 4] : []
@@ -591,12 +591,12 @@ export const SandboxGameHost: React.FC = () => {
         // release a newer check started after the player moved on.
         pendingFork.current = { position: fork, signal };
         try {
-          return await checkOpponents(board, count, levels, false, signal);
+          return await checkOpponents(board, count, levels, false, signal, 'fork');
         } finally {
           if (pendingFork.current?.signal === signal) pendingFork.current = null;
         }
       }),
-    [launch, scenarioSeats, config.aiDifficulties, checkLoad]
+    [runPosition, scenarioSeats, config.aiDifficulties, checkLoad]
   );
 
   const initSandboxWithScenario = useCallback(
@@ -732,6 +732,9 @@ export const SandboxGameHost: React.FC = () => {
     if (action === 'save') diagnosticsActions.setShowSaveStateDialog(true);
   };
 
+  const away = !sandboxEngine || isViewingHistory || isInReplayMode;
+  const { table, backToGame, toBoard } = useHistoryReturn(away, exitHistory, stopLoad);
+  const trackSetup = useSetupFocus(setup.fields, cancelCheck, toBoard);
   const handleLoadScenario = useCallback(
     async (scenario: LoadableScenario, archiveSignal?: AbortSignal) => {
       try {
@@ -757,10 +760,7 @@ export const SandboxGameHost: React.FC = () => {
         if (!engine) return archiveSignal && { error: 'Could not load this recording.' };
         engine.configureOpponents(mode === 'local_heuristic');
         restorePlacedStack(engine);
-        // Only useSandboxAITracking schedules live turns, avoiding duplicate consent prompts.
-
-        // A file can end between two recorded passes. As when forking a
-        // replay, record the rest in the live game, never in the preview.
+        // Finish imported passes here. Only useSandboxAITracking starts live AI turns.
         if (scenario.resumeFromNotation) {
           await engine.takeEmptySteps();
           handleStateVersionChange();
@@ -780,21 +780,19 @@ export const SandboxGameHost: React.FC = () => {
     [checkScenario, hookHandleLoadScenario, restorePlacedStack, handleStateVersionChange]
   );
 
-  const handleForkFromReplay = useCallback(
-    async (state: GameState) => {
-      if (state.gameStatus !== 'active' || state.currentPhase === 'game_over') return;
-      const mode = await checkScenario(state.boardType, state.players.length, { fork: state });
-      if (!mode) return;
-      const engine = hookHandleForkFromReplay(state, state.moveHistory?.length ?? 0);
-      if (!engine) return;
-      engine.configureOpponents(mode === 'local_heuristic');
-      restorePlacedStack(engine);
-      setSandboxStateVersion(0);
-      await engine.takeEmptySteps();
-      setSandboxStateVersion((v) => v + 1);
-    },
-    [checkScenario, hookHandleForkFromReplay, restorePlacedStack, setSandboxStateVersion]
-  );
+  async function handleForkFromReplay(state: GameState) {
+    if (state.gameStatus !== 'active' || state.currentPhase === 'game_over') return;
+    const mode = await checkScenario(state.boardType, state.players.length, { fork: state });
+    if (!mode) return;
+    const engine = hookHandleForkFromReplay(state, state.moveHistory?.length ?? 0);
+    if (!engine) return;
+    toBoard(setup.boardFork.current, cancelCheck.current);
+    engine.configureOpponents(mode === 'local_heuristic');
+    restorePlacedStack(engine);
+    setSandboxStateVersion(0);
+    await engine.takeEmptySteps();
+    setSandboxStateVersion((v) => v + 1);
+  }
 
   const handleResetScenario = useCallback(() => {
     const scenario = originalScenarioRef.current;
@@ -1436,7 +1434,6 @@ export const SandboxGameHost: React.FC = () => {
     setIsViewingHistory(false);
     if (sandboxGameState) setHistoryViewIndex(sandboxGameState.moveHistory.length);
   }
-  const historyReturn = useHistoryReturn(isViewingHistory, exitHistory, stopLoad);
 
   // Get historical state when viewing history (for fixture/scenario playback)
   const historyState: GameState | null =
@@ -2390,7 +2387,7 @@ export const SandboxGameHost: React.FC = () => {
           }}
           actions={
             isViewingHistory && !isInReplayMode ? (
-              <Button onClick={historyReturn.backToGame}>Back to the game</Button>
+              <Button onClick={backToGame}>Back to the game</Button>
             ) : null
           }
         />
@@ -2602,12 +2599,12 @@ export const SandboxGameHost: React.FC = () => {
     };
   }, [isConfigured, sandboxEngine, showBoardControls]);
 
-  // Defer results during preset launches and while a position dialog is open.
+  // Keep the previous result behind the picker and its opponent check.
   const resultReady =
     !!sandboxVictoryResult &&
     !isSandboxVictoryModalDismissed &&
     !(linkedPreset || startingPreset || playback.ending);
-  const resultOpen = resultReady && !positionDialogOpen;
+  const resultOpen = resultReady && !positionDialogOpen && !loadingPosition;
   const notice = resultReady ? 'ended' : running ? { reminder, timeLeft } : undefined;
   const dismissResult = useCallback(() => {
     launch.cancel();
@@ -2622,7 +2619,7 @@ export const SandboxGameHost: React.FC = () => {
       {launchStage === 'checking' && (
         <button
           type="button"
-          ref={setup.cancelCheck}
+          ref={cancelCheck}
           onClick={launch.cancel}
           className="shrink-0 rounded-lg border border-slate-500 px-3 py-2.5 font-medium hover:bg-slate-800 focus-visible:ring-2 focus-visible:ring-emerald-400"
         >
@@ -2640,7 +2637,7 @@ export const SandboxGameHost: React.FC = () => {
         <main id="main-content">
           <fieldset
             className="m-0 min-w-0 border-0 px-4 py-6 sm:px-6"
-            ref={setup.fields}
+            ref={trackSetup}
             disabled={!!launchStage}
             aria-busy={!!launchStage}
           >
@@ -2850,7 +2847,7 @@ export const SandboxGameHost: React.FC = () => {
       />
 
       {tableHud && (
-        <main ref={historyReturn.table} id="main-content">
+        <main ref={table} id="main-content">
           <GameTable
             viewModel={tableHud}
             nearPlayer={nearSeat ?? 1}
@@ -2932,6 +2929,7 @@ export const SandboxGameHost: React.FC = () => {
                   onReplayModeChange={setIsInReplayMode}
                   onReplayAnimationChange={setReplayAnimation}
                   onForkFromReplay={handleForkFromReplay}
+                  forkRef={setup.boardFork}
                   onHistoryIndexChange={(index) => {
                     setHistoryViewIndex(index);
                     if (sandboxGameState && index >= sandboxGameState.moveHistory.length) {
