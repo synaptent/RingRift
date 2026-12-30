@@ -20,6 +20,7 @@ import pytest
 import torch
 
 from app.models import BoardType
+from app.training.checked_games import VERSION
 from app.training.nnue_dataset import (
     DataValidationResult,
     NNUEDatasetConfig,
@@ -33,7 +34,8 @@ from app.training.nnue_dataset import (
     validate_nnue_dataset,
     validate_nnue_sample,
 )
-
+from app.training.replay_filter import REPLAY_FILTER_VERSION
+from app.training.training_exclusions import TrainingExclusion
 
 # =============================================================================
 # Test Fixtures
@@ -943,6 +945,62 @@ class TestCountAvailableSamples:
 
 class TestDatasetCaching:
     """Tests for dataset caching functionality."""
+
+    @staticmethod
+    def _cache(tmp_path: Path, count: int = 5, **overrides) -> str:
+        # Two columns are enough to identify each row through either lookup API.
+        rows = np.arange(count, dtype=np.int32)
+        arrays = {
+            "features": np.column_stack((rows, rows + 1)).astype(np.float32),
+            "values": (rows % 3 - 1).astype(np.float32),
+            "game_ids": np.where(rows % 2, "selected", "other"),
+            "player_numbers": 1 + rows % 2,
+            "move_numbers": rows,
+            "moves_replayed": True,
+            VERSION: REPLAY_FILTER_VERSION,
+        }
+        cache = tmp_path / "selection.npz"
+        np.savez(cache, **{**arrays, **overrides})
+        return str(cache)
+
+    @pytest.mark.parametrize("size", [5, 100_001])
+    def test_cache_selects_games_before_the_cap(self, tmp_path, size):
+        path = self._cache(tmp_path, size)
+        ds = NNUESQLiteDataset([], cache_path=path, only_games={"selected"}, max_samples=2)
+        assert ds.get_game_ids() == ["selected", "selected"]
+        assert ds.get_move_numbers().tolist() == [1, 3]
+        assert [s.player_number for s in ds.samples] == [2, 2]
+        assert [(x.tolist(), y.item()) for x, y in ds] == [([1, 2], 0), ([3, 4], -1)]
+        assert len(NNUESQLiteDataset([], cache_path=path, only_games=set())) == 0
+
+    def test_large_cache_lookup_respects_the_visible_length(self, tmp_path):
+        path = self._cache(tmp_path, 100_001)
+        ds = NNUESQLiteDataset([], cache_path=path, max_samples=2)
+        assert len(ds) == 2
+        with pytest.raises(IndexError):
+            _ = ds[2]
+        assert ds[-1][0].tolist() == [1, 2]
+        assert len(list(ds)) == 2
+
+    @pytest.mark.parametrize("mismatch", [{"board_type": "hex8"}, {"num_players": 3}])
+    @pytest.mark.parametrize("unchecked", [False, True])
+    def test_rejects_a_cache_for_another_configuration(self, tmp_path, mismatch, unchecked):
+        config = NNUEDatasetConfig(allow_unchecked_games=unchecked)
+        path = self._cache(tmp_path, **mismatch)
+        with pytest.raises(TrainingExclusion, match=next(iter(mismatch))):
+            NNUESQLiteDataset([], config, cache_path=path)
+
+    @pytest.mark.parametrize("key", ["values", "player_numbers", "game_ids", "move_numbers", "features"])
+    def test_cache_rejects_misaligned_columns_even_with_a_cap(self, tmp_path, key):
+        path = self._cache(tmp_path, **{key: np.arange(4)})
+        with pytest.raises(TrainingExclusion, match="row count"):
+            NNUESQLiteDataset([], cache_path=path, max_samples=1)
+
+    def test_cache_allows_missing_legacy_metadata_and_matching_settings(self, tmp_path):
+        legacy = self._cache(tmp_path)
+        assert len(NNUESQLiteDataset([], cache_path=legacy)) == 5
+        current = self._cache(tmp_path, board_type="square8", num_players=2)
+        assert len(NNUESQLiteDataset([], cache_path=current)) == 5
 
     def test_save_to_cache(self):
         """Test saving dataset to cache."""
