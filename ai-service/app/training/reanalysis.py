@@ -45,7 +45,7 @@ from typing import Any
 
 import numpy as np
 
-from app.ai.feature_versions import refuse_if_version_gets_lost
+from app.ai.feature_versions import refuse_if_version_gets_lost, refuse_mixed_files
 from app.training.export_core import validate_sample_counts
 from app.utils.numpy_utils import safe_load_npz
 
@@ -746,6 +746,10 @@ class ReanalyzedDataset(Dataset):
             reanalyzed_npz_paths: Paths to reanalyzed NPZ files
             reanalyzed_ratio: Ratio of reanalyzed samples (0.3 = 30%)
         """
+        # The two pools feed one model, even when each is internally consistent.
+        fresh_npz_paths = list(fresh_npz_paths or [])
+        reanalyzed_npz_paths = list(reanalyzed_npz_paths or [])
+        refuse_mixed_files([*fresh_npz_paths, *reanalyzed_npz_paths])
         self.fresh_data = self._load_npz_files(fresh_npz_paths)
         self.reanalyzed_data = self._load_npz_files(reanalyzed_npz_paths)
         self.reanalyzed_ratio = reanalyzed_ratio
