@@ -245,9 +245,9 @@ class ReplayBatchQueriesMixin:
         """Fallback: get moves from inline JSON for multiple games."""
         columns = getattr(self, "_schema_columns", None) or set()
         if "moves" in columns:
-            for row in _requested_rows(conn, "games", "moves", game_ids):
+            for row in _requested_rows(conn, "games", self._inline_fields, game_ids):
                 try:
-                    results[row["game_id"]] = _parse_inline_moves(row["moves"])
+                    results[row["game_id"]] = _parse_inline_moves(self._inline_value(row))
                 except ValueError as exc:
                     unreadable[row["game_id"]] = _short_reason(exc)
 

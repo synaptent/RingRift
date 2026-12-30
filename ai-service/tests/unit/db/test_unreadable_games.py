@@ -262,6 +262,64 @@ def test_snapshot_still_rejects_malformed_stored_probabilities(tmp_path):
         list(db.iterate_games_with_probs())
 
 
+@pytest.mark.parametrize("mode", ["read_only_snapshot", "read_only", "ordinary"])
+@pytest.mark.parametrize("normalized", [False, True])
+def test_invalid_inline_text_only_excludes_games_that_need_it(tmp_path, mode, normalized):
+    path = _make_db(tmp_path / "inline.db")
+    _run_sql(
+        path,
+        "ALTER TABLE games ADD COLUMN moves TEXT",
+        "UPDATE games SET moves=(SELECT json_group_array(move_json) FROM game_moves WHERE game_moves.game_id=games.game_id)",
+        "UPDATE games SET moves=CAST(X'ff' AS TEXT) WHERE game_id='b'",
+        "DELETE FROM game_moves WHERE game_id='a'" if normalized else "DELETE FROM game_moves",
+    )
+    options = {} if mode == "ordinary" else {mode: True}
+    expected = {"a", "b", "c"} if normalized else {"a", "c"}
+    with GameReplayDB(str(path), **options) as db:
+        assert set(db.get_moves_batch(list("abc"))) == expected
+        if normalized:
+            assert len(db.get_moves("b")) == 8
+        else:
+            with pytest.raises(UnreadableMovesError, match="game b"):
+                db.get_moves("b")
+        for iterator in (db.iterate_games, db.iterate_games_with_probs):
+            db.unreadable_games.clear()
+            assert {g["game_id"] for g, *_ in iterator()} == expected
+            assert set(db.unreadable_games) == set("abc") - expected
+        assert db.get_game_metadata("b")["moves"] == b"\xff"
+        assert db.get_game_with_players("b")["moves"] == b"\xff"
+        assert {g["game_id"] for g in db.query_games(require_moves=True)} == ({"b", "c"} if normalized else set())
+
+
+@pytest.mark.parametrize("encoding", ["UTF-8", "UTF-16le"])
+def test_inline_text_preserves_metadata_and_other_column_errors(tmp_path, encoding):
+    path = tmp_path / "unicode.db"
+    _run_sql(path, f"PRAGMA encoding='{encoding}'", "CREATE TABLE keep_encoding (id INTEGER)")
+    _make_db(path)
+    _run_sql(
+        path,
+        'ALTER TABLE games ADD COLUMN "a""b" TEXT DEFAULT \'白♟\'',
+        "ALTER TABLE games ADD COLUMN moves TEXT",
+        "UPDATE game_moves SET move_json=json_set(move_json, '$.id', '白♟') WHERE game_id='a'",
+        "UPDATE games SET moves=(SELECT json_group_array(move_json) FROM game_moves WHERE game_moves.game_id=games.game_id)",
+        "UPDATE games SET moves=X'5b5d' WHERE game_id='b'",
+        "UPDATE games SET moves=NULL WHERE game_id='c'",
+        "DELETE FROM game_moves WHERE game_id='a'",
+    )
+    with GameReplayDB(str(path), read_only_snapshot=True) as db:
+        assert db.get_moves("a")[0].id == db.get_moves_batch(["a"])["a"][0].id == "白♟"
+        metadata = {g["game_id"]: g for g in db.query_games()}
+        assert metadata["a"]['a"b'] == "白♟"
+        assert isinstance(metadata["a"]["moves"], str)
+        assert metadata["b"]["moves"] == b"[]"
+        assert metadata["c"]["moves"] is None
+        assert set(metadata["a"]) == {row[1] for row in _run_sql(path, "PRAGMA table_info(games)")}
+    if encoding == "UTF-8":
+        _run_sql(path, """UPDATE games SET "a""b"=CAST(X'ff' AS TEXT)""")
+        with GameReplayDB(str(path), read_only_snapshot=True) as db, pytest.raises(sqlite3.OperationalError):
+            db.query_games()
+
+
 def test_non_json_sqlite_value_does_not_stop_inline_batch(tmp_path):
     path = _make_db(tmp_path / "legacy.db")
     _run_sql(
