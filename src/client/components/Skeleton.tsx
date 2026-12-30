@@ -15,12 +15,7 @@ export function SkeletonText({ className }: SkeletonProps) {
 /** Table row skeleton matching the leaderboard layout */
 export function LeaderboardSkeleton({ rows = 8 }: { rows?: number }) {
   return (
-    <div className="container mx-auto px-4 py-8 max-w-4xl">
-      <div className="mb-6">
-        <Skeleton className="h-8 w-48 mb-2" />
-        <Skeleton className="h-4 w-64" />
-      </div>
-      <Skeleton className="h-11 w-full mb-4 rounded-lg" />
+    <div role="status" aria-label="Loading leaderboard">
       <div className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden">
         <div className="p-4 bg-slate-900/50">
           <div className="flex gap-6">

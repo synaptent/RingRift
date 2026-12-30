@@ -630,8 +630,7 @@ describe('accessible names on the main client screens', () => {
     expect(findAllProblems()).toEqual([]);
   });
 
-  // LeaderboardPage is owned by another lane: its failures are reported here but not fixed.
-  it('LeaderboardPage (known failure: the player search box has only a placeholder)', async () => {
+  it('LeaderboardPage names the player search independently of its placeholder', async () => {
     (userApi.getLeaderboard as jest.Mock).mockResolvedValue({
       users: [{ id: 'u1', username: 'TopPlayer', rating: 2100, gamesPlayed: 100, gamesWon: 75 }],
     });
@@ -641,11 +640,7 @@ describe('accessible names on the main client screens', () => {
       </MemoryRouter>
     );
     await screen.findByText('TopPlayer');
-    const problems = findAllProblems();
-    // Pinned known problem. If this fails because `problems` is now empty, the
-    // search box was given a name: replace this expectation with
-    // `expect(problems).toEqual([])` like the other screens.
-    expect(problems).toEqual([expect.stringContaining('[placeholder="Search players..."]')]);
+    expect(findAllProblems()).toEqual([]);
   });
 
   it('the check itself flags an unnamed button, a placeholder-only input and a bare click target', () => {

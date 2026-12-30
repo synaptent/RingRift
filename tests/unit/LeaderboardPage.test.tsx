@@ -1,7 +1,13 @@
 import React from 'react';
 import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
+
+let mockViewer = { id: 'viewer' };
+jest.mock('../../src/client/contexts/AuthContext', () => ({
+  useAuth: () => ({ user: mockViewer }),
+}));
 
 // Mock the API
 const mockGetLeaderboard = jest.fn();
@@ -207,6 +213,82 @@ describe('LeaderboardPage', () => {
       };
     };
 
+    describe('keyboard retry', () => {
+      const loadFailure = async () => {
+        mockGetLeaderboard.mockRejectedValueOnce(new Error('network failure'));
+        render(
+          <MemoryRouter>
+            <button>Menu</button>
+            <LeaderboardPage />
+          </MemoryRouter>
+        );
+        const button = await screen.findByRole('button', { name: 'Try Again' });
+        expect(button).not.toHaveFocus();
+        button.focus();
+        return button;
+      };
+
+      it('retains a single focused retry through a slow read and a second failure', async () => {
+        const viewer = userEvent.setup();
+        const button = await loadFailure();
+        const next = pendingLoad();
+        await viewer.keyboard('{Enter}');
+        expect(button).toHaveFocus();
+        expect(button).toHaveAttribute('aria-disabled', 'true');
+        expect(screen.getByRole('status', { name: 'Leaderboard' })).toHaveTextContent(
+          'Loading leaderboard'
+        );
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        await viewer.keyboard('{Enter} ');
+        fireEvent.click(button);
+        expect(mockGetLeaderboard).toHaveBeenCalledTimes(2);
+        await act(async () => next.failure());
+        expect(retry()).toHaveFocus();
+        expect(retry()).not.toHaveAttribute('aria-disabled', 'true');
+        expect(screen.getByRole('alert')).toHaveTextContent('Failed to load leaderboard data');
+        expect(fireEvent.keyDown(retry(), { key: 'Enter', repeat: true })).toBe(false);
+
+        mockGetLeaderboard.mockResolvedValueOnce({ users: mockUsers });
+        await viewer.keyboard('{Enter}');
+        expectLoaded();
+        expect(screen.getByRole('heading', { level: 1 })).toHaveFocus();
+        await viewer.tab();
+        expect(screen.getByRole('textbox')).toHaveFocus();
+      });
+
+      it('lands on the leaderboard heading when the retry immediately succeeds', async () => {
+        const button = await loadFailure();
+        mockGetLeaderboard.mockResolvedValueOnce({ users: [] });
+        fireEvent.click(button);
+        expect(await screen.findByText('No players yet')).toBeInTheDocument();
+        expect(screen.getByRole('heading', { level: 1 })).toHaveFocus();
+      });
+
+      it.each(['success', 'failure'] as const)(
+        'respects focus moved outside during retry on %s',
+        async (outcome) => {
+          const button = await loadFailure();
+          const next = pendingLoad();
+          fireEvent.click(button);
+          const menu = screen.getByText('Menu');
+          menu.focus();
+          await act(async () => next[outcome]());
+          expect(menu).toHaveFocus();
+        }
+      );
+
+      it('does not take focus on initial success', async () => {
+        mockGetLeaderboard.mockResolvedValueOnce({ users: mockUsers });
+        render(
+          <MemoryRouter>
+            <LeaderboardPage />
+          </MemoryRouter>
+        );
+        expect(await screen.findByRole('heading', { level: 1 })).not.toHaveFocus();
+        expect(document.body).toHaveFocus();
+      });
+    });
+
     it('offers retry after a stalled load and ignores its late result', async () => {
       jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
       try {
@@ -345,13 +427,37 @@ describe('LeaderboardPage', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('Rank')).toBeInTheDocument();
+      expect(screen.getByRole('columnheader', { name: 'Rank' })).toBeInTheDocument();
     });
 
-    expect(screen.getByText('Player')).toBeInTheDocument();
-    expect(screen.getByText('Rating')).toBeInTheDocument();
-    expect(screen.getByText('Win Rate')).toBeInTheDocument();
-    expect(screen.getByText('Games')).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Player' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Rating' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Win Rate' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Games' })).toBeInTheDocument();
+  });
+
+  it('keeps one full-length profile link and labels every mobile stat without repeating it to readers', async () => {
+    const username = 'W'.repeat(32);
+    mockGetLeaderboard.mockResolvedValue({ users: [{ ...mockUsers[0], username }] });
+    render(
+      <MemoryRouter>
+        <LeaderboardPage />
+      </MemoryRouter>
+    );
+
+    const row = await screen.findByRole('row', { name: /WWW/ });
+    expect(screen.getAllByRole('link')).toHaveLength(1);
+    expect(screen.getByRole('link', { name: username })).toHaveAttribute('href', '/player/user1');
+    const cells = row.querySelectorAll('td');
+    expect(cells).toHaveLength(5);
+    for (const [index, label, value] of [
+      [2, 'Rating', '2100'],
+      [3, 'Win Rate', '75%'],
+      [4, 'Games', '100'],
+    ] as const) {
+      expect(cells[index].querySelector('[aria-hidden="true"]')).toHaveTextContent(label);
+      expect(cells[index]).toHaveAccessibleName(value);
+    }
   });
 
   it('displays correct rank numbers', async () => {
@@ -415,6 +521,38 @@ describe('LeaderboardPage', () => {
         </MemoryRouter>
       );
 
+    it.each([
+      ['absent rating', { rating: null }, ['Unavailable', '75%', '100']],
+      ['default rating', { rating: 1500 }, ['1500', '75%', '100']],
+      ['missing wins', { gamesWon: undefined }, ['2100', 'Unavailable', '100']],
+      ['negative wins', { gamesWon: -1 }, ['2100', 'Unavailable', '100']],
+      ['partial wins', { gamesWon: 1.9 }, ['2100', 'Unavailable', '100']],
+      ['extra wins', { gamesWon: 101 }, ['2100', 'Unavailable', '100']],
+      ['bad total', { gamesPlayed: '100' }, ['2100', 'Unavailable', 'Unavailable']],
+      ['partial total', { gamesPlayed: 100.9 }, ['2100', 'Unavailable', 'Unavailable']],
+      ['zeroes', { rating: 0, gamesWon: 0, gamesPlayed: 0 }, ['0', '0%', '0']],
+      ['near-perfect record', { gamesWon: 200, gamesPlayed: 201 }, ['2100', '99.5%', '201']],
+      ['one win', { gamesWon: 1, gamesPlayed: 3 }, ['2100', '33.33%', '3']],
+    ] as const)(
+      'renders only supported statistics for %s without changing ranks',
+      async (_, stats, expected) => {
+        mockGetLeaderboard.mockResolvedValue({
+          users: [{ ...mockUsers[0], ...stats }, mockUsers[1]],
+        });
+        renderPage();
+
+        const row = await screen.findByRole('row', { name: /TopPlayer/ });
+        const cells = row.querySelectorAll('td');
+        expect(cells[0]).toHaveAccessibleName('1');
+        expected.forEach((value, index) => {
+          expect(cells[index + 2]).toHaveAccessibleName(value);
+        });
+        expect(
+          screen.getByRole('row', { name: /SecondBest/ }).querySelector('td')
+        ).toHaveAccessibleName('2');
+      }
+    );
+
     it('renders players from the real server payload', async () => {
       mockGetLeaderboard.mockResolvedValue({
         users: mockUsers,
@@ -428,26 +566,39 @@ describe('LeaderboardPage', () => {
       expect(screen.getByText('SecondBest')).toBeInTheDocument();
     });
 
-    it('shows no players when the reply is still wrapped in the envelope', async () => {
-      mockGetLeaderboard.mockResolvedValue({ success: true, data: { users: mockUsers } });
-      renderPage();
-      await waitFor(() => {
-        expect(screen.getByText('No players yet')).toBeInTheDocument();
-      });
-      expect(screen.queryByText('TopPlayer')).not.toBeInTheDocument();
-    });
-
     it.each([
       ['empty data', { success: true, data: {} }],
       ['empty object', {}],
       ['null', null],
       ['non-array users', { users: 'x' }],
-    ])('shows the empty state for %s', async (_name, payload) => {
-      mockGetLeaderboard.mockResolvedValue(payload);
+      ['wrapped payload', { success: true, data: { users: mockUsers } }],
+      ['missing player', { users: [mockUsers[0], null, mockUsers[2]] }],
+      ['duplicate id', { users: [mockUsers[0], mockUsers[0]] }],
+      ['wrong profile URL', { users: [{ ...mockUsers[0], id: '../profile' }] }],
+      ['missing name', { users: [{ ...mockUsers[0], username: {} }] }],
+    ])(
+      'offers retry instead of claiming empty or renumbering a broken ranking for %s',
+      async (_name, payload) => {
+        mockGetLeaderboard.mockResolvedValue(payload);
+        await act(async () => {
+          renderPage();
+        });
+        expect(screen.queryByText('No players yet')).not.toBeInTheDocument();
+        expect(screen.queryByText('TopPlayer')).not.toBeInTheDocument();
+        expect(screen.getByRole('alert')).toHaveTextContent('Failed to load leaderboard data');
+        mockGetLeaderboard.mockResolvedValue({ users: mockUsers });
+        fireEvent.click(screen.getByRole('button', { name: 'Try Again' }));
+        expect(await screen.findByText('TopPlayer')).toBeInTheDocument();
+        expect(screen.getByText('Newcomer')).toBeInTheDocument();
+        expect(mockGetLeaderboard).toHaveBeenCalledTimes(2);
+      }
+    );
+
+    it('reserves the empty ranking message for a real empty array', async () => {
+      mockGetLeaderboard.mockResolvedValueOnce({ users: [] });
       renderPage();
-      await waitFor(() => {
-        expect(screen.getByText('No players yet')).toBeInTheDocument();
-      });
+      expect(await screen.findByText('No players yet')).toBeVisible();
+      expect(screen.queryByRole('alert')).toBeNull();
     });
 
     it('limits the search input to the server maximum of 50 characters', async () => {
@@ -456,6 +607,24 @@ describe('LeaderboardPage', () => {
       const input = await screen.findByPlaceholderText('Search players...');
       expect(input).toHaveAttribute('maxlength', '50');
     });
+  });
+
+  it('tabs straight to each ranked profile and back without stopping on inert rows', async () => {
+    const viewer = userEvent.setup();
+    mockGetLeaderboard.mockResolvedValue({ users: mockUsers });
+    render(
+      <MemoryRouter>
+        <LeaderboardPage />
+      </MemoryRouter>
+    );
+    const input = await screen.findByRole('textbox', { name: 'Search players' });
+    input.focus();
+    for (const { username } of mockUsers) {
+      await viewer.tab();
+      expect(screen.getByRole('link', { name: username })).toHaveFocus();
+    }
+    await viewer.tab({ shift: true });
+    expect(screen.getByRole('link', { name: 'SecondBest' })).toHaveFocus();
   });
 
   describe('search outcomes', () => {
@@ -481,12 +650,482 @@ describe('LeaderboardPage', () => {
       jest.useRealTimers();
     });
 
+    describe('returning from a profile', () => {
+      function Profile() {
+        const go = useNavigate();
+        const location = useLocation();
+        return (
+          <>
+            <p>{location.pathname + location.search + location.hash}</p>
+            <button onClick={() => go(-1)}>Return</button>
+            <Link to="/">Start over</Link>
+          </>
+        );
+      }
+
+      const settle = async () => {
+        await act(async () => {
+          jest.advanceTimersByTime(300);
+        });
+      };
+
+      async function visit(search = true) {
+        mockViewer = { id: 'viewer' };
+        mockGetLeaderboard.mockResolvedValue({ users: mockUsers });
+        mockSearchUsers.mockResolvedValueOnce({ users: [mockUsers[1]] });
+        render(
+          <React.StrictMode>
+            <MemoryRouter>
+              <button>Menu</button>
+              <Routes>
+                <Route path="/" element={<LeaderboardPage />} />
+                <Route path="/player/user2" element={<Profile />} />
+              </Routes>
+            </MemoryRouter>
+          </React.StrictMode>
+        );
+        const input = await screen.findByRole('textbox');
+        if (search) {
+          fireEvent.change(input, { target: { value: '  Second  ' } });
+          await settle();
+        }
+        fireEvent.click(await screen.findByRole('link', { name: 'SecondBest' }));
+        expect(await screen.findByText('/player/user2')).toBeInTheDocument();
+      }
+
+      afterEach(() => {
+        mockSearchUsers.mockReset().mockResolvedValue({ users: [] });
+        mockViewer = { id: 'viewer' };
+      });
+
+      it.each(['slow', 'malformed'] as const)(
+        'reopens a search when rankings are %s',
+        async (outcome) => {
+          await visit();
+          if (outcome === 'slow') mockGetLeaderboard.mockReturnValue(new Promise(() => {}));
+          else mockGetLeaderboard.mockResolvedValue({ users: [null] });
+          mockSearchUsers.mockResolvedValueOnce({ users: [mockUsers[1]] });
+          fireEvent.click(screen.getByText('Return'));
+          await act(async () => {});
+          await settle();
+          expect(screen.getByRole('link', { name: 'SecondBest' })).toHaveFocus();
+          expect(screen.getByRole('textbox')).toHaveValue('  Second  ');
+          expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+          expect(screen.queryByText('Try Again')).not.toBeInTheDocument();
+          const search = screen.getByRole('textbox');
+          fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+          expect(screen.getByRole('textbox')).toBe(search);
+          expect(search).toHaveFocus();
+          if (outcome === 'slow')
+            expect(document.querySelector('.animate-pulse')).toBeInTheDocument();
+          else
+            expect(screen.getByRole('alert')).toHaveTextContent('Failed to load leaderboard data');
+        }
+      );
+
+      it.each(['success', 'malformed'] as const)(
+        'keeps search usable before and after a late ranking %s',
+        async (outcome) => {
+          let finish!: (data: unknown) => void;
+          mockGetLeaderboard.mockReturnValueOnce(
+            new Promise((resolve) => {
+              finish = resolve;
+            })
+          );
+          mockSearchUsers.mockResolvedValueOnce({ users: [mockUsers[1]] });
+          render(
+            <MemoryRouter>
+              <LeaderboardPage />
+            </MemoryRouter>
+          );
+          const input = screen.getByRole('textbox', { name: 'Search players' });
+          expect(document.querySelector('.animate-pulse')).toBeInTheDocument();
+          fireEvent.change(input, { target: { value: 'second' } });
+          await settle();
+          const link = screen.getByRole('link', { name: 'SecondBest' });
+          link.focus();
+          await act(async () => finish(outcome === 'success' ? { users: mockUsers } : {}));
+          expect(link).toHaveFocus();
+          expect(screen.queryByText('TopPlayer')).not.toBeInTheDocument();
+          expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+          expect(screen.getByRole('status')).toHaveTextContent('1 player found');
+          fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+          expect(input).toHaveFocus();
+          if (outcome === 'success') expect(screen.getByText('TopPlayer')).toBeInTheDocument();
+          else
+            expect(screen.getByRole('alert')).toHaveTextContent('Failed to load leaderboard data');
+          expect(mockGetLeaderboard).toHaveBeenCalledTimes(1);
+        }
+      );
+
+      it('lets a confirmed empty search hide an unavailable ranking until Clear', async () => {
+        mockGetLeaderboard.mockResolvedValueOnce({ users: [null] });
+        mockSearchUsers.mockResolvedValueOnce({ users: [] });
+        render(
+          <MemoryRouter>
+            <LeaderboardPage />
+          </MemoryRouter>
+        );
+        await screen.findByRole('alert');
+        const input = screen.getByRole('textbox');
+        fireEvent.change(input, { target: { value: 'absent' } });
+        await settle();
+        expect(screen.getByText('No players match your search')).toBeVisible();
+        expect(screen.queryByRole('alert')).toBeNull();
+        fireEvent.keyDown(input, { key: 'Escape' });
+        expect(screen.getByRole('button', { name: 'Try Again' })).toBeVisible();
+        expect(screen.queryByText('No players yet')).toBeNull();
+      });
+
+      it('restores focus on the same ranked player even when their rank changes', async () => {
+        await visit(false);
+        mockGetLeaderboard.mockResolvedValue({ users: [mockUsers[1], mockUsers[0]] });
+        fireEvent.click(screen.getByText('Return'));
+        expect(await screen.findByRole('link', { name: 'SecondBest' })).toHaveFocus();
+        expect(mockSearchUsers).not.toHaveBeenCalled();
+      });
+
+      it('refreshes the query and focuses the same player by ID on Back', async () => {
+        await visit();
+        mockSearchUsers.mockResolvedValueOnce({
+          users: [{ ...mockUsers[1], username: 'SecondNow' }],
+        });
+        fireEvent.click(screen.getByText('Return'));
+        expect(await screen.findByRole('textbox')).toHaveValue('  Second  ');
+        await settle();
+        expect(mockSearchUsers).toHaveBeenCalledTimes(2);
+        expect(mockSearchUsers).toHaveBeenLastCalledWith('Second', 10, expect.any(AbortSignal));
+        expect(screen.getByRole('link', { name: 'SecondNow' })).toHaveFocus();
+        expect(screen.queryByText('SecondBest')).not.toBeInTheDocument();
+      });
+
+      it('returns to the field if the matching player disappeared', async () => {
+        await visit();
+        mockSearchUsers.mockResolvedValueOnce({ users: [] });
+        fireEvent.click(screen.getByText('Return'));
+        const field = await screen.findByRole('textbox');
+        await settle();
+        expect(field).toHaveFocus();
+        expect(screen.getByText('No players match your search')).toBeInTheDocument();
+      });
+
+      it('does not move focus away from another control while refreshing', async () => {
+        await visit();
+        mockSearchUsers.mockResolvedValueOnce({ users: [mockUsers[1]] });
+        fireEvent.click(screen.getByText('Return'));
+        await screen.findByRole('textbox');
+        const menu = screen.getByText('Menu');
+        menu.focus();
+        await settle();
+        expect(mockSearchUsers).toHaveBeenCalledTimes(2);
+        expect(menu).toHaveFocus();
+      });
+
+      it('drops the restored request if the player clears it before debounce', async () => {
+        await visit();
+        fireEvent.click(screen.getByText('Return'));
+        fireEvent.click(await screen.findByRole('button', { name: 'Clear search' }));
+        await settle();
+        expect(mockSearchUsers).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole('textbox')).toHaveValue('');
+        expect(screen.getByRole('textbox')).toHaveFocus();
+      });
+
+      it.each(['new sign-in', 'new visit'])(
+        'forgets the previous search on a %s',
+        async (reason) => {
+          await visit();
+          if (reason === 'new sign-in') mockViewer = { id: 'viewer' };
+          fireEvent.click(screen.getByText(reason === 'new visit' ? 'Start over' : 'Return'));
+          expect(await screen.findByRole('textbox')).toHaveValue('');
+          await settle();
+          expect(mockSearchUsers).toHaveBeenCalledTimes(1);
+        }
+      );
+    });
+
+    it('keeps the search box named after typing', async () => {
+      const input = await renderAndType('a');
+      expect(screen.getByRole('textbox', { name: 'Search players' })).toBe(input);
+    });
+
+    it('explains a short query and clears that hint without searching blank input', async () => {
+      const input = await renderAndType('  a ');
+      await act(async () => jest.advanceTimersByTimeAsync(300));
+      expect(screen.getByRole('status')).toHaveTextContent('Type at least 2 characters to search.');
+      expect(input).toHaveAccessibleDescription('Type at least 2 characters to search.');
+      expect(screen.getByRole('table', { name: 'Leaderboard' })).toBeVisible();
+      fireEvent.change(input, { target: { value: '   ' } });
+      await act(async () => jest.advanceTimersByTimeAsync(300));
+      expect(screen.getByRole('status')).toBeEmptyDOMElement();
+      expect(input).not.toHaveAccessibleDescription();
+      expect(mockSearchUsers).not.toHaveBeenCalled();
+    });
+
+    it('identifies the search limit without implying the server counted every match', async () => {
+      const users = Array.from({ length: 10 }, (_, i) => ({
+        ...mockUsers[0],
+        id: 'id' + i,
+        username: 'Player' + i,
+        rating: 2000 - i,
+      }));
+      mockSearchUsers.mockResolvedValueOnce({ users });
+      const input = await renderAndType('play');
+      await act(async () => jest.advanceTimersByTimeAsync(300));
+      expect(mockSearchUsers).toHaveBeenCalledWith('play', 10, expect.any(AbortSignal));
+      expect(screen.getAllByRole('link')).toHaveLength(10);
+      expect(screen.getByRole('status')).toHaveTextContent('Showing the top 10 matches by rating.');
+      expect(screen.queryByText('10 players found')).not.toBeInTheDocument();
+      mockSearchUsers.mockResolvedValueOnce({ users: users.slice(0, 1) });
+      fireEvent.change(input, { target: { value: 'Player0' } });
+      await act(async () => jest.advanceTimersByTimeAsync(300));
+      expect(screen.getByRole('status')).toHaveTextContent('1 player found');
+      expect(screen.queryByText(/top 10 matches/)).not.toBeInTheDocument();
+    });
+
+    it('updates one live result count across searches and clears it with the query', async () => {
+      const input = await renderAndType(' ');
+      const status = screen.getByRole('status');
+      expect(status).toBeEmptyDOMElement();
+
+      for (const [query, users, result] of [
+        ['absent', [], 'No players found'],
+        ['player', mockUsers, '3 players found'],
+        ['top', [mockUsers[0]], '1 player found'],
+      ] as const) {
+        mockSearchUsers.mockResolvedValueOnce({ users });
+        fireEvent.change(input, { target: { value: query } });
+        expect(status).toBeEmptyDOMElement();
+        await act(async () => {
+          jest.advanceTimersByTime(300);
+        });
+        expect(screen.getByRole('status')).toBe(status);
+        expect(status).toHaveTextContent(result);
+      }
+
+      fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+      expect(status).toBeEmptyDOMElement();
+      expect(screen.getByRole('columnheader', { name: 'Rank' })).toBeInTheDocument();
+    });
+
+    it('cannot open an unrelated ranking by keyboard during the search debounce', async () => {
+      const viewer = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+      const input = await renderAndType('a');
+      await screen.findByText('TopPlayer');
+      input.focus();
+      fireEvent.change(input, { target: { value: 'second' } });
+      await viewer.tab();
+      expect(screen.getByRole('button', { name: 'Clear search' })).toHaveFocus();
+      await viewer.tab();
+      expect(document.activeElement?.tagName).not.toBe('A');
+      expect(screen.queryByRole('link')).toBeNull();
+      expect(mockSearchUsers).not.toHaveBeenCalled();
+    });
+
+    it('does not present ranking rows as results while a replacement search is pending', async () => {
+      mockSearchUsers.mockResolvedValueOnce({ users: [mockUsers[1]] });
+      const input = await renderAndType('second');
+      await act(async () => jest.advanceTimersByTimeAsync(300));
+      expect(screen.getByText('SecondBest')).toBeVisible();
+      mockSearchUsers.mockReturnValueOnce(new Promise(() => {}));
+      fireEvent.change(input, { target: { value: 'another' } });
+      await act(async () => jest.advanceTimersByTimeAsync(300));
+      expect(screen.queryByText('TopPlayer')).toBeNull();
+      expect(screen.queryByText('SecondBest')).toBeNull();
+      expect(screen.queryByText('No players found')).toBeNull();
+      expect(screen.getByText('Searching players…')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+      expect(screen.getByText('TopPlayer')).toBeVisible();
+      expect(mockGetLeaderboard).toHaveBeenCalledTimes(1);
+      expect(mockSearchUsers.mock.calls[1][2].aborted).toBe(true);
+    });
+
+    it('does not relabel the second ranked player as number one after a search', async () => {
+      mockSearchUsers.mockResolvedValueOnce({ users: [mockUsers[1]] });
+      const input = await renderAndType('a');
+      const playerRow = () => screen.getByRole('row', { name: /SecondBest/ });
+      await screen.findByText('SecondBest');
+      expect(playerRow().querySelector('td')).toHaveAccessibleName('2');
+      fireEvent.change(input, { target: { value: 'second' } });
+      await act(async () => jest.advanceTimersByTimeAsync(300));
+      expect(playerRow().querySelector('td')).toHaveAccessibleName('SecondBest');
+      expect(screen.getAllByRole('columnheader')).toHaveLength(4);
+      expect(screen.getByRole('table')).toHaveAccessibleName('Player search results');
+      fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+      expect(playerRow().querySelector('td')).toHaveAccessibleName('2');
+      expect(screen.getAllByRole('columnheader')).toHaveLength(5);
+    });
+
+    it('spans only the visible columns for an empty search', async () => {
+      mockSearchUsers.mockResolvedValueOnce({ users: [] });
+      await renderAndType('nobody');
+      await act(async () => jest.advanceTimersByTimeAsync(300));
+      expect(screen.getByText('No players match your search')).toHaveAttribute('colspan', '4');
+    });
+
+    it('tabs straight from Clear to a matching profile and opens it with Enter', async () => {
+      const viewer = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+      mockGetLeaderboard.mockResolvedValue({ users: mockUsers });
+      mockSearchUsers.mockResolvedValueOnce({ users: [mockUsers[1]] });
+      render(
+        <MemoryRouter>
+          <Routes>
+            <Route path="/" element={<LeaderboardPage />} />
+            <Route path="/player/user2" element={<p>Selected profile</p>} />
+          </Routes>
+        </MemoryRouter>
+      );
+      const input = await screen.findByRole('textbox', { name: 'Search players' });
+      input.focus();
+      fireEvent.change(input, { target: { value: 'second' } });
+      await act(async () => jest.advanceTimersByTimeAsync(300));
+      await viewer.tab();
+      expect(screen.getByRole('button', { name: 'Clear search' })).toHaveFocus();
+      await viewer.tab();
+      expect(screen.getByRole('link', { name: 'SecondBest' })).toHaveFocus();
+      await viewer.keyboard('{Enter}');
+      expect(screen.getByText('Selected profile')).toBeVisible();
+    });
+
     describe('overlapping searches', () => {
       const advanceSearch = async () => {
         await act(async () => {
           jest.advanceTimersByTime(300);
         });
       };
+
+      it('discards a pending debounce when the viewer uses the clear button', async () => {
+        const input = await renderAndType('two');
+        const clear = screen.getByRole('button', { name: 'Clear search' });
+        clear.focus();
+        fireEvent.click(clear);
+        expect(input).toHaveFocus();
+        expect(input).toHaveValue('');
+        await advanceSearch();
+        expect(mockSearchUsers).not.toHaveBeenCalled();
+        expect(screen.getByText('Rank')).toBeVisible();
+      });
+
+      it('clears an in-flight request without letting a late reply replace the rankings', async () => {
+        const pending = await startSearch();
+        const clear = screen.getByRole('button', { name: 'Clear search' });
+        clear.focus();
+        fireEvent.click(clear);
+        expect(mockSearchUsers.mock.calls[0][2].aborted).toBe(true);
+        expect(screen.getByRole('textbox', { name: 'Search players' })).toHaveFocus();
+        await act(async () => pending.succeed());
+        expect(screen.getByText('TopPlayer')).toBeInTheDocument();
+        expect(screen.queryByText('OldMatch')).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Clear search' })).toBeNull();
+        expect(screen.queryByRole('status', { name: 'Loading' })).toBeNull();
+      });
+
+      it('keeps focus in the field after the clear button removes a finished search', async () => {
+        mockSearchUsers.mockResolvedValueOnce({ users: [] });
+        const input = await renderAndType('missing');
+        await advanceSearch();
+        expect(screen.getByText('No players found')).toBeVisible();
+        const clear = screen.getByRole('button', { name: 'Clear search' });
+        clear.focus();
+        fireEvent.click(clear);
+        expect(input).toHaveFocus();
+        expect(screen.getByText('Rank')).toBeVisible();
+        expect(screen.queryByText('No players found')).toBeNull();
+      });
+
+      it('handles Escape after text composition but lets the input method dismiss its own menu first', async () => {
+        const pending = await startSearch();
+        const input = screen.getByPlaceholderText('Search players...');
+        input.focus();
+        const signal = mockSearchUsers.mock.calls[0][2];
+        fireEvent.keyDown(input, { key: 'Escape', isComposing: true });
+        expect(input).toHaveValue('first');
+        expect(signal.aborted).toBe(false);
+        fireEvent.keyDown(input, { key: 'Escape' });
+        expect(signal.aborted).toBe(true);
+        expect(input).toHaveFocus();
+        expect(input).toHaveValue('');
+        await act(async () => pending.fail());
+        expect(screen.queryByRole('alert')).toBeNull();
+      });
+
+      it('retries the same search after failure without losing focus or loading the rankings again', async () => {
+        mockSearchUsers.mockRejectedValueOnce(new Error('Offline'));
+        const input = await renderAndType('  second  ');
+        await advanceSearch();
+        const retry = screen.getByRole('button', { name: 'Retry search' });
+        retry.focus();
+        mockSearchUsers.mockResolvedValueOnce({ users: [mockUsers[1]] });
+        fireEvent.click(retry);
+        expect(input).toHaveValue('  second  ');
+        expect(input).toHaveFocus();
+        expect(screen.queryByRole('alert')).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Retry search' })).toBeNull();
+        await advanceSearch();
+        expect(mockSearchUsers.mock.calls.map(([query, limit]) => [query, limit])).toEqual([
+          ['second', 10],
+          ['second', 10],
+        ]);
+        expect(mockGetLeaderboard).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole('link', { name: 'SecondBest' })).toHaveAttribute(
+          'href',
+          '/player/user2'
+        );
+        expect(screen.getByRole('status')).toHaveTextContent('1 player found');
+        expect(screen.queryByText('TopPlayer')).toBeNull();
+      });
+
+      it('allows a retry without accepting the old result after a timeout', async () => {
+        const first = await startSearch();
+        await act(async () => jest.advanceTimersByTimeAsync(15_000));
+        const retry = screen.getByRole('button', { name: 'Retry search' });
+        mockSearchUsers.mockResolvedValueOnce({ users: [] });
+        fireEvent.click(retry);
+        await advanceSearch();
+        await act(async () => first.succeed());
+        expect(screen.getByText('No players found')).toBeVisible();
+        expect(screen.queryByText('OldMatch')).toBeNull();
+        expect(screen.queryByRole('alert')).toBeNull();
+      });
+
+      it('cancels a pending retry without sending another request when the viewer clears it', async () => {
+        mockSearchUsers.mockRejectedValueOnce(new Error('Offline'));
+        const input = await renderAndType('player');
+        await advanceSearch();
+        fireEvent.click(screen.getByRole('button', { name: 'Retry search' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+        await advanceSearch();
+        expect(input).toHaveValue('');
+        expect(screen.getByText('Rank')).toBeVisible();
+        expect(mockSearchUsers).toHaveBeenCalledTimes(1);
+      });
+
+      it.each([
+        ['missing users', {}],
+        ['non-array', { users: 'unavailable' }],
+        ['null player', { users: [mockUsers[0], null] }],
+        ['duplicate player', { users: [mockUsers[1], mockUsers[1]] }],
+        ['empty name', { users: [{ ...mockUsers[0], username: ' ' }] }],
+        ['invalid profile link', { users: [{ ...mockUsers[0], id: '../profile' }] }],
+        ['bad rating', { users: [{ ...mockUsers[0], rating: 'unknown' }] }],
+        ['missing games', { users: [{ ...mockUsers[0], gamesWon: undefined }] }],
+      ] as const)(
+        'distinguishes a broken search reply (%s) from a valid empty list',
+        async (_, payload) => {
+          mockSearchUsers.mockResolvedValueOnce(payload);
+          await renderAndType('top');
+          await advanceSearch();
+          expect(screen.getByRole('alert')).toHaveTextContent('Search failed');
+          expect(screen.getByRole('button', { name: 'Retry search' })).toBeVisible();
+          expect(screen.getByText('Rank')).toBeVisible();
+          expect(screen.getByRole('link', { name: 'TopPlayer' })).toHaveAttribute(
+            'href',
+            '/player/user1'
+          );
+          expect(screen.queryByText('No players found')).toBeNull();
+          expect(screen.queryByText('No players match your search')).toBeNull();
+        }
+      );
 
       it('bounds the actual search after the debounce and lets the viewer search again', async () => {
         mockSearchUsers.mockReturnValueOnce(new Promise(() => {}));
