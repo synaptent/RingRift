@@ -298,11 +298,15 @@ export class CanonicalReplayEngine {
       if (this.isGameOver()) throw new Error('Cannot replay another action after game over');
       // The adapter can retain coordinates in the board, and history keeps
       // the action. Both must refer to the same snapshot of the caller's input.
-      const move = structuredClone(submitted);
-      // A clone from another realm can fail the local move validator's Date
-      // check. Preserve non-Date input as received for strict replay.
-      if (typeof move.timestamp?.getTime === 'function') {
-        move.timestamp = new Date(move.timestamp);
+      // Older browsers can copy the plain move data in its saved JSON form.
+      const move: Move =
+        typeof structuredClone === 'function'
+          ? structuredClone(submitted)
+          : JSON.parse(JSON.stringify(submitted));
+      // JSON stringifies Dates and a native clone may carry a foreign Date
+      // prototype. Rebuild only actual timestamps, preserving non-Date input.
+      if (typeof submitted.timestamp?.getTime === 'function') {
+        move.timestamp = new Date(submitted.timestamp.getTime());
       }
       const result: AdapterMoveResult = await this.adapter.processMove(move);
 

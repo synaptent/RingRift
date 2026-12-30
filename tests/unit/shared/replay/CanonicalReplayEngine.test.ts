@@ -3,9 +3,14 @@ import { validateMove } from '../../../../src/shared/engine/contracts/validators
 import type { Move } from '../../../../src/shared/types/game';
 
 describe('CanonicalReplayEngine', () => {
-  it.each(['square8', 'hex8'] as const)(
-    'owns the submitted %s move before awaiting the adapter',
-    async (boardType) => {
+  it.each([
+    ['square8', true],
+    ['hex8', true],
+    ['square8', false],
+    ['hex8', false],
+  ] as const)(
+    'owns the submitted %s move before awaiting the adapter (native clone %s)',
+    async (boardType, nativeClone) => {
       const engine = new CanonicalReplayEngine({
         gameId: 'submitted',
         boardType,
@@ -23,11 +28,22 @@ describe('CanonicalReplayEngine', () => {
         thinkTime: 0,
         moveNumber: 1,
       };
-      const pending = engine.applyMove(move);
-      move.id = 'next';
-      move.timestamp.setTime(5678);
-      const result = await pending;
-      expect(result.success).toBe(true);
+      const clone = Object.getOwnPropertyDescriptor(globalThis, 'structuredClone');
+      try {
+        if (!nativeClone) {
+          Object.defineProperty(globalThis, 'structuredClone', {
+            value: undefined,
+            configurable: true,
+          });
+        }
+        const pending = engine.applyMove(move);
+        move.id = 'next';
+        move.timestamp.setTime(5678);
+        expect(await pending).toMatchObject({ success: true });
+      } finally {
+        if (clone) Object.defineProperty(globalThis, 'structuredClone', clone);
+        else Reflect.deleteProperty(globalThis, 'structuredClone');
+      }
       move.to.x = 2;
       const recorded = engine.getState().moveHistory[0];
       expect(validateMove(recorded)).toMatchObject({ success: true });
@@ -52,12 +68,15 @@ describe('CanonicalReplayEngine', () => {
       id: 'm1',
       type: 'no_placement_action',
       player: 1,
-      to: { x: 0, y: 0, z: null },
+      to: { x: 0, y: 0 },
       timestamp: new Date(),
       thinkTime: 0,
       moveNumber: 1,
     };
 
+    // Python recordings can add a null z to a two-dimensional sentinel.
+    // Reproduce that wire input separately from the typed Square8 move.
+    Object.assign(move.to, { z: null });
     const result = await engine.applyMove(move);
 
     expect(result.success).toBe(true);
