@@ -374,11 +374,14 @@ def test_a_finished_game_has_no_turn_to_limit():
     assert get_ladder_tier_config(5, BoardType.SQUARE8, 2).turn_limit == 1.5
 
 
+NEW_NETWORKS = {fields["whole_turn_net"] for _, rows in NEW_LADDERS.values() for _, fields in rows if "whole_turn_net" in fields}
+
+
 @pytest.fixture
 def new_ladder(core, monkeypatch, network, programs, tmp_path):
     """The service with the new ladder switched on: asks a level for the next step."""
-    for _, rows in NEW_LADDERS.values():
-        shutil.copy(tmp_path / network, tmp_path / rows[-1][1]["whole_turn_net"])
+    for name in NEW_NETWORKS:
+        shutil.copy(tmp_path / network, tmp_path / name)
     monkeypatch.setattr(bot_program, "_BOTS", programs)
     monkeypatch.setattr(main, "ai_instances", {})
     monkeypatch.setenv("RINGRIFT_NEW_LADDER", "1")
@@ -408,7 +411,7 @@ def test_every_level_of_the_new_ladder_plays_a_turn(new_ladder, board, level):
         assert reply["fallback_reason"] is None
         assert reply["model_id"] in (None, rows[level - 1][1].get("whole_turn_net"))
         assert reply["difficulty"] == level
-        assert reply["use_neural_net"] or level != len(rows)
+        assert reply["use_neural_net"] == ("whole_turn_net" in rows[level - 1][1])
         state = GameEngine.apply_move(state, Move.model_validate(reply["move"]))
         if state.current_player != first.current_player:
             break
@@ -421,14 +424,14 @@ def test_the_service_names_the_missing_parts_at_its_start(new_ladder, monkeypatc
     assert points_judgement.new_ladder_missing() == []
     monkeypatch.setattr(bot_program, "_BOTS", tmp_path / "none")
     (tmp_path / "other").mkdir()
-    for _, rows in NEW_LADDERS.values():
-        (tmp_path / "other" / rows[-1][1]["whole_turn_net"]).write_bytes(b"not a network")
+    for name in NEW_NETWORKS:
+        (tmp_path / "other" / name).write_bytes(b"not a network")
     monkeypatch.setattr(points_judgement, "MODELS_DIR", tmp_path / "other")
     assert [part.split(":")[0] for part in points_judgement.new_ladder_missing()] == [
-        *(f"square8 level {d}" for d in (7, 8, 9, 12, 15, 16)), *(f"hex8 level {d}" for d in (6, 9, 12, 13))]
+        *(f"square8 level {d}" for d in (7, 8, 9, 12, 15)), *(f"hex8 level {d}" for d in (6, 9, 12))]
     with TestClient(main.app):
         pass
-    assert caplog.text.count("[New ladder] Missing") == 10
+    assert caplog.text.count("[New ladder] Missing") == 8
     monkeypatch.delenv("RINGRIFT_NEW_LADDER")
     caplog.clear()
     with TestClient(main.app):
@@ -446,24 +449,24 @@ def test_the_level_check_reports_the_new_players_and_what_they_lack(new_ladder, 
     monkeypatch.setattr(points_judgement, "MODELS_DIR", tmp_path)
     rows, missing = levels_reported()
     assert missing == 0
-    assert all(rows[d]["availability"] == "available" for d in range(1, 17))  # no network of today's levels is asked for
+    assert all(rows[d]["availability"] == "available" for d in range(1, 16))  # no network of today's levels is asked for
     assert [rows[d]["ai_type"] for d in range(1, 12)] == [
         "random", "easy", "easy", "easy", "easy", "heuristic", "whole_turn", "whole_turn", "whole_turn", "brs", "minimax"]
-    assert {rows[d]["ai_type"] for d in range(12, 17)} == {"whole_turn"}
-    assert [d for d in rows if rows[d]["use_neural_net"]] == [16]
-    assert levels_reported(difficulty=16)[0] == {16: rows[16]}
+    assert {rows[d]["ai_type"] for d in range(12, 16)} == {"whole_turn"}
+    assert [d for d in rows if rows[d]["use_neural_net"]] == []
+    assert levels_reported(difficulty=15)[0] == {15: rows[15]}
     assert rows[2]["artifacts"]["new_ladder"]["player"] == "best_of_3"
     assert rows[2]["rules"] == {"scoring": "multiplier", "pointsTarget": 48, "ringsPerPlayer": 24, "territoryClaim": "keep-a-stack"}
 
     monkeypatch.setattr(bot_program, "_BOTS", tmp_path / "none")
     monkeypatch.setattr(points_judgement, "MODELS_DIR", tmp_path / "none")
     lacking, missing = levels_reported()
-    assert missing == 6
-    assert [d for d in lacking if lacking[d]["artifacts"].get("new_ladder", {}).get("missing")] == [7, 8, 9, 12, 15, 16]
+    assert missing == 5
+    assert [d for d in lacking if lacking[d]["artifacts"].get("new_ladder", {}).get("missing")] == [7, 8, 9, 12, 15]
     monkeypatch.delenv("RINGRIFT_NEW_LADDER")
     off, missing = levels_reported()
     assert missing == 0 and list(off) == list(range(1, 11))
-    for d, today in {7: 3, 8: 3, 9: 3, 12: 6, 15: 9, 16: 10}.items():  # as today's level behind it, but for the missing part
+    for d, today in {7: 3, 8: 3, 9: 3, 12: 6, 15: 9}.items():  # as today's level behind it, but for the missing part
         assert lacking[d]["artifacts"].pop("new_ladder")["player"] is None
         assert lacking[d] == {**off[today], "difficulty": d}
 
@@ -479,11 +482,11 @@ def test_the_new_ladder_is_off_and_only_for_the_settings_it_was_measured_with(mo
     before = [tiers(g) for g in games]
     assert not any(t.whole_turn_ms for game in before for t in game)
     monkeypatch.setenv("RINGRIFT_NEW_LADDER", "1")
-    new, *others, hex8 = [tiers(g, 16) for g in games]
-    assert others == [[*game, *game[-1:] * 6] for game in before[1:-1]]  # above 10: level 10
+    new, *others, hex8 = [tiers(g, 15) for g in games]
+    assert others == [[*game, *game[-1:] * 5] for game in before[1:-1]]  # above 10: level 10
     assert [new[0], new[5]] == before[0][:2] and [hex8[0], hex8[4]] == before[-1][:2]
-    assert hex8[12:] == hex8[12:13] * 4  # 13 levels
-    for ladder in (new, hex8[:13]):
+    assert hex8[11:] == hex8[11:12] * 4  # 12 levels
+    for ladder in (new, hex8[:12]):
         assert len({(t.ai_type if not t.whole_turn_ms else None, t.whole_turn_ms and (t.whole_turn_bot or t.whole_turn_style))
                     for t in ladder}) == len(ladder)
 

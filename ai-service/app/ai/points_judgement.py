@@ -25,10 +25,10 @@ def _easy_rows(*players: str) -> list[tuple[int, dict]]:
 
 # The new ladder for two players on square8, 24 rings each to 48 points, a claim leaves a stack.
 # One row a level, from level 1 up, in the order of strength, each measured against the one below it (games
-# between programs, 28 to 30 Dec 2026, 400 for each step up to best reply; no games against people). A new row should surely
-# win more than 60% of its games against the row below, and no more than about 75%. A row is the level of today
-# it starts from and the fields that differ from it. When its program or network file is missing, it plays as
-# that level of today.
+# between programs, 28 to 30 Dec 2026, 400 for each step up to best reply; no games against people). A new
+# row should surely win more than 60% of its games against the row below, and no more than about 75%. A row is
+# the level of today it starts from and the fields that differ from it. When its program or network file is
+# missing, it plays as that level of today.
 NEW_LADDER: list[tuple[int, dict]] = [
     *_easy_rows("best_of_3", "best_of_6", "quarter", "half"),
     (3, {"whole_turn_ms": 10_000, "whole_turn_bot": "greedy"}),  # the best whole turn, no look ahead
@@ -40,8 +40,7 @@ NEW_LADDER: list[tuple[int, dict]] = [
     (7, {"whole_turn_ms": 500, "whole_turn_style": "alpha_beta"}),
     (8, {"whole_turn_ms": 1_000, "whole_turn_style": "descent"}),
     (9, {"whole_turn_ms": 20_000, "whole_turn_bot": "tree"}),  # mostly 1 to 2 s a turn
-    # DRAFT: not shown to be stronger than the row above (58% [47, 70] of 60).
-    (10, {"whole_turn_ms": 2_000, "whole_turn_style": "gumbel", "whole_turn_net": "turn_net_square8_2p.bin"}),
+    # The gumbel search with turn_net_square8_2p.bin and 2 s was no level above it: 52% [47, 56] of 400.
 ]
 # The same for two players on hex8, 24 rings each to 60 points, a claim leaves a stack.
 NEW_HEX8_LADDER: list[tuple[int, dict]] = [
@@ -53,8 +52,7 @@ NEW_HEX8_LADDER: list[tuple[int, dict]] = [
     (7, {"whole_turn_ms": 1_000, "whole_turn_style": "alpha_beta"}),
     (8, {"whole_turn_ms": 1_500, "whole_turn_style": "descent"}),
     (9, {"whole_turn_ms": 300, "whole_turn_style": "gumbel", "whole_turn_net": "turn_net_hex8_2p.bin"}),
-    # DRAFT: not shown to be stronger than the row above (56% [45, 68] of 80).
-    (10, {"whole_turn_ms": 3_000, "whole_turn_style": "best_first", "whole_turn_net": "turn_net_hex8_2p.bin"}),
+    # best_first with the same network and 3 s was no level above it: 57% [52, 62] of 400.
 ]
 # Each board's new ladder and the points it plays to.
 NEW_LADDERS: dict[BoardType, tuple[int, list[tuple[int, dict]]]] = {
