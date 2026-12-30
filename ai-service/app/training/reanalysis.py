@@ -38,6 +38,7 @@ import pickle
 import time
 import uuid
 import zipfile
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -795,6 +796,10 @@ class ReanalyzedDataset(Dataset):
 
     def __len__(self) -> int:
         return self.n_fresh + self.n_reanalyzed
+
+    def __iter__(self) -> Iterator[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
+        """Sample one epoch. Indexed reads wrap within the selected source."""
+        return (self[idx] for idx in range(len(self)))
 
     def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         if self.n_fresh == 0 and self.n_reanalyzed == 0:
