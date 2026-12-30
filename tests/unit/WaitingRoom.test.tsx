@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation, useNavigationType } from 'react-router-dom';
 import { WaitingRoom } from '../../src/client/components/backend/WaitingRoom';
 import { gameApi } from '../../src/client/services/api';
@@ -40,6 +41,250 @@ function view(players: Player[], userId = 'A', connected = true) {
 beforeEach(() => {
   get.mockReset().mockResolvedValue(details);
   leave.mockReset();
+});
+
+describe('waiting room departure press', () => {
+  // userEvent installs a clipboard stub. Restore the environment for manual copying.
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  afterEach(() => {
+    if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+  });
+  const button = (name: string) => screen.getByRole('button', { name });
+  beforeEach(() => leave.mockReturnValue(new Promise<void>(() => {})));
+
+  it.each([
+    { change: 'guest arrives', before: [host], after: [host, guest], input: 'pointer' },
+    { change: 'guest leaves', before: [host, guest], after: [host], input: 'space' },
+    {
+      change: 'next host changes',
+      before: [host, guest],
+      after: [host, { ...guest, id: 'C' }],
+      input: 'space',
+    },
+    {
+      change: 'host leaves',
+      before: [host, guest],
+      after: [{ ...guest, playerNumber: 1 }],
+      input: 'pointer',
+    },
+  ])('requires a new $input press when the $change', async ({ change, before, after, input }) => {
+    const user = userEvent.setup();
+    const id = change === 'host leaves' ? 'B' : 'A';
+    const room = render(view(before, id));
+    await act(async () => {});
+    const old = button(before.length === 1 ? 'Cancel game' : 'Leave game');
+    if (input === 'space') {
+      old.focus();
+      await user.keyboard('[Space>]');
+    } else await user.pointer({ target: old, keys: '[MouseLeft>]' });
+    if (id === 'B') get.mockResolvedValueOnce({ ...details, player1Id: 'B' });
+    room.rerender(view(after, id));
+    await act(async () => {});
+    const next = button(after.length === 1 ? 'Cancel game' : 'Leave game');
+    if (input === 'space') await user.keyboard('[/Space]');
+    else await user.pointer({ target: next, keys: '[/MouseLeft]' });
+    expect(leave).not.toHaveBeenCalled();
+    expect(screen.getByRole('heading', { level: 1 })).toHaveFocus();
+    await user.click(next);
+    expect(leave.mock.calls).toEqual([['room', 'waiting', id]]);
+  });
+
+  it.each(['new guest', 'same roster', 'focus moved'])(
+    'handles delayed HTTP confirmation (%s)',
+    async (scenario) => {
+      let finish!: () => void;
+      get.mockReturnValueOnce(
+        new Promise<Game>((resolve) => {
+          finish = () =>
+            resolve(scenario === 'same roster' ? details : { ...details, player2Id: 'B' });
+        })
+      );
+      const user = userEvent.setup();
+      render(view([host]));
+      const back = screen.getByRole('link', { name: 'Back to lobby' });
+      button('Cancel game').focus();
+      if (scenario === 'focus moved') back.focus();
+      else await user.keyboard('[Space>]');
+      await act(async () => finish());
+      if (scenario !== 'focus moved') await user.keyboard('[/Space]');
+      if (scenario === 'same roster') {
+        expect(leave.mock.calls).toEqual([['room', 'waiting', 'A']]);
+      } else {
+        expect(leave).not.toHaveBeenCalled();
+        expect(button('Leave game')).toBeEnabled();
+        expect(
+          scenario === 'focus moved' ? back : screen.getByRole('heading', { level: 1 })
+        ).toHaveFocus();
+      }
+    }
+  );
+});
+
+describe('same-size waiting room updates', () => {
+  const incoming = { ...guest, id: 'C', username: 'Guest C' };
+  const nextRoom = { ...details, player2Id: 'C', inviteCode: 'fresh-cc' };
+
+  it('reopens a seat when a new guest replaces an older full roster', async () => {
+    get
+      .mockResolvedValueOnce({ ...details, player2Id: 'B', player3Id: 'D' })
+      .mockResolvedValueOnce(nextRoom);
+    const room = render(view([host, guest]));
+    await act(async () => {});
+    expect(screen.getByText(/3 of 3 seats filled/)).toBeVisible();
+    room.rerender(view([host, incoming]));
+    await act(async () => {});
+    expect(screen.getByText(/2 of 3 seats filled/)).toBeVisible();
+    expect(screen.getByText(/join\/fresh-cc/)).toBeVisible();
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['refusal', 'full roster'])('ignores a late %s for the old guest', async (result) => {
+    let finish!: () => void;
+    get
+      .mockReturnValueOnce(
+        new Promise<Game>((resolve, reject) => {
+          finish = () => {
+            if (result === 'refusal') reject({ response: { status: 403 } });
+            else resolve({ ...details, player2Id: 'B', player3Id: 'D' });
+          };
+        })
+      )
+      .mockResolvedValueOnce(nextRoom);
+    const room = render(view([host, guest]));
+    const old = get.mock.calls[0][1];
+    room.rerender(view([host, incoming]));
+    await act(async () => finish());
+    expect(old?.aborted).toBe(true);
+    expect(screen.getByText('Guest C')).toBeVisible();
+    expect(screen.getByText(/join\/fresh-cc/)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Leave game' })).toBeEnabled();
+  });
+
+  it('withdraws a previous invite if the replacement roster loses access', async () => {
+    get.mockResolvedValueOnce(details).mockRejectedValueOnce({ response: { status: 403 } });
+    const room = render(view([host, guest]));
+    await act(async () => {});
+    expect(screen.getByText(/join\/invite-a/)).toBeVisible();
+    room.rerender(view([host, incoming]));
+    await act(async () => {});
+    expect(screen.getByText('Room unavailable')).toBeVisible();
+    expect(screen.queryByText(/join\//)).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('discovers a missed start for a guest who kept their seat', async () => {
+    const third = { ...incoming, playerNumber: 3 };
+    get
+      .mockResolvedValueOnce({ ...details, maxPlayers: 4, player2Id: 'B', player3Id: 'C' })
+      .mockResolvedValueOnce({ ...details, status: 'active' });
+    const room = render(view([host, guest, third], 'B'));
+    await act(async () => {});
+    expect(screen.getByRole('button', { name: 'Leave game' })).toBeEnabled();
+    room.rerender(view([host, guest, { ...third, id: 'D', username: 'Guest D' }], 'B'));
+    await act(async () => {});
+    expect(screen.getByRole('heading', { name: 'Game in progress' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Leave game' })).toBeNull();
+    expect(leave).not.toHaveBeenCalled();
+  });
+
+  it('does not fetch again for display or array order changes', async () => {
+    const room = render(view([host, guest]));
+    await act(async () => {});
+    const press = screen.getByRole('button', { name: 'Leave game' });
+    room.rerender(view([{ ...guest, username: 'Renamed' }, { ...host }]));
+    await act(async () => {});
+    expect(screen.getByText('Renamed')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Leave game' })).toBe(press);
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('waiting room keyboard return', () => {
+  const copyButton = () => screen.getByRole('button', { name: /copy.*invite/i });
+  const heading = () => screen.getByRole('heading', { level: 1 });
+
+  it.each(['Copy', 'selected link'])(
+    'keeps a player on the room when the last seat removes %s',
+    async (control) => {
+      get.mockResolvedValue({ ...details, maxPlayers: 2 });
+      const room = render(view([host]));
+      await act(async () => {});
+      const copy = copyButton();
+      copy.focus();
+      if (control === 'selected link') {
+        fireEvent.click(copy);
+        const link = await screen.findByLabelText(/Select and copy/);
+        link.focus();
+        expect(link).toHaveFocus();
+      }
+      room.rerender(view([host, guest]));
+      await act(async () => {});
+      expect(copy).not.toBeInTheDocument();
+      expect(screen.queryByRole('textbox')).toBeNull();
+      expect(heading()).toHaveTextContent('Waiting for the game to start');
+      expect(heading()).toHaveFocus();
+    }
+  );
+
+  it.each(['replaced', 'started', 'denied', 'unchanged', 'moved'])(
+    'keeps the right focus after an invite refresh (%s)',
+    async (change) => {
+      const room = render(view([host]));
+      await act(async () => {});
+      const before = copyButton();
+      before.focus();
+      const back = screen.getByRole('link', { name: 'Back to lobby' });
+      if (change === 'moved') back.focus();
+      if (change === 'denied') get.mockRejectedValueOnce({ response: { status: 403 } });
+      if (change === 'started') get.mockResolvedValueOnce({ ...details, status: 'active' });
+      if (change === 'replaced' || change === 'moved')
+        get.mockResolvedValueOnce({ ...details, inviteCode: 'fresh-cc' });
+      room.rerender(view([host, guest]));
+      await act(async () => {});
+      if (change === 'denied') expect(heading()).toHaveTextContent('Room unavailable');
+      if (change === 'started') expect(heading()).toHaveTextContent('Game in progress');
+      if (change === 'replaced') expect(copyButton()).not.toBe(before);
+      const expected = change === 'moved' ? back : change === 'unchanged' ? before : heading();
+      expect(expected).toHaveFocus();
+      expect(leave).not.toHaveBeenCalled();
+    }
+  );
+
+  it('explains a sign-in change that withdrew the focused invite', async () => {
+    render(view([host]));
+    await act(async () => {});
+    copyButton().focus();
+    signIn('B');
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'token' }));
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('Your sign-in changed');
+    expect(screen.getByRole('alert')).toHaveFocus();
+    expect(screen.queryByText(/join\//)).toBeNull();
+  });
+
+  it('keeps focus recovery out of a replacement session', async () => {
+    const room = render(view([host]));
+    await act(async () => {});
+    copyButton().focus();
+    room.rerender(view([host, guest], 'B'));
+    await act(async () => {});
+    expect(heading()).not.toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Leave game' })).not.toHaveFocus();
+  });
+
+  it('returns to the room title after a successful Retry', async () => {
+    get.mockRejectedValueOnce(new Error('Offline'));
+    render(view([host]));
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    retry.focus();
+    fireEvent.click(retry);
+    await act(async () => {});
+    expect(retry).not.toBeInTheDocument();
+    expect(copyButton()).toBeEnabled();
+    expect(heading()).toHaveFocus();
+  });
 });
 
 describe('waiting room invitation capacity', () => {

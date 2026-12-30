@@ -136,6 +136,168 @@ it.each(['active', 'paused', 'completed', 'finished', 'abandoned'])(
   }
 );
 
+describe('invitation seat terms', () => {
+  function entry() {
+    return (
+      <MemoryRouter
+        initialEntries={[{ pathname: '/join/abcdefgh', state: { confirmInvitation: true } }]}
+      >
+        <Routes>
+          <Route path="/join/:inviteCode" element={<JoinByInvitePage />} />
+          <Route path="/game/:id" element={<Game />} />
+        </Routes>
+      </MemoryRouter>
+    );
+  }
+
+  function preview() {
+    return render(entry());
+  }
+
+  it('checks a new viewer once and accepts only their own terms', async () => {
+    read
+      .mockResolvedValueOnce(waiting)
+      .mockReturnValueOnce(new Promise(() => {}))
+      .mockResolvedValue({ ...waiting, isRated: true, allowSpectators: true });
+    submit.mockResolvedValueOnce({ id: waiting.id });
+    const page = preview();
+    await accept();
+    mockViewer = 'different';
+    await act(async () => {
+      page.rerender(entry());
+    });
+    expect(screen.getByText('Rated. Spectators allowed.')).toBeVisible();
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(submit).not.toHaveBeenCalled();
+    await accept();
+    expect(submit.mock.calls.map((args) => args[2])).toEqual(['different']);
+    expect(screen.getByText('Board expected')).toBeVisible();
+  });
+
+  it('withholds a confirmed write if the rating vanishes and accepts a matching retry', async () => {
+    read
+      .mockResolvedValueOnce(waiting)
+      .mockResolvedValueOnce({ ...waiting, isRated: undefined } as unknown as typeof waiting)
+      .mockResolvedValueOnce(waiting);
+    submit.mockResolvedValueOnce({ id: waiting.id });
+    preview();
+    await accept();
+    expect(submit).not.toHaveBeenCalled();
+    expect(screen.getByText(/verify whether this game is rated/i)).toBeVisible();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    });
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Board expected')).toBeVisible();
+  });
+
+  async function accept() {
+    const join = await screen.findByRole('button', { name: 'Join this game' });
+    join.focus();
+    await act(async () => {
+      fireEvent.click(join);
+    });
+  }
+
+  it.each([
+    [false, false, 'Unrated. Spectators not allowed.'],
+    [true, false, 'Rated. Spectators not allowed.'],
+    [false, true, 'Unrated. Spectators allowed.'],
+    [true, true, 'Rated. Spectators allowed.'],
+  ] as const)(
+    'shows the rating (%s) and spectator setting (%s) before the player accepts',
+    async (isRated, allowSpectators, label) => {
+      read.mockResolvedValue({ ...waiting, isRated, allowSpectators });
+      submit.mockResolvedValueOnce({ id: waiting.id });
+      preview();
+      await screen.findByRole('button', { name: 'Join this game' });
+      expect(screen.getByText(label)).toBeVisible();
+      expect(submit).not.toHaveBeenCalled();
+      await accept();
+      expect(screen.getByText('Board expected')).toBeVisible();
+      expect(submit).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each([
+    ['rated', waiting, { ...waiting, isRated: true }],
+    ['unrated', { ...waiting, isRated: true }, waiting],
+    ['public', waiting, { ...waiting, allowSpectators: true }],
+    ['private', { ...waiting, allowSpectators: true }, waiting],
+  ] as const)(
+    'requires the settings to remain unchanged when a game becomes %s',
+    async (_, before, after) => {
+      read.mockResolvedValueOnce(before).mockResolvedValueOnce(after);
+      submit.mockResolvedValueOnce({ id: waiting.id });
+      preview();
+      await accept();
+      expect(submit).not.toHaveBeenCalled();
+      expect(screen.getByText(/invitation changed/i)).toHaveFocus();
+      expect(screen.queryByText('Board expected')).toBeNull();
+    }
+  );
+
+  it('rechecks the original terms after a failed confirmation lookup', async () => {
+    read
+      .mockResolvedValueOnce(waiting)
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValueOnce({ ...waiting, isRated: true });
+    submit.mockResolvedValueOnce({ id: waiting.id });
+    preview();
+    await accept();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    });
+    expect(submit).not.toHaveBeenCalled();
+    expect(screen.getByText(/invitation changed/i)).toBeVisible();
+  });
+
+  it.each([undefined, null, 'false', 0])(
+    'requires a real rating flag to take a seat (%p)',
+    async (isRated) => {
+      read.mockResolvedValueOnce({ ...waiting, isRated } as unknown as typeof waiting);
+      submit.mockResolvedValueOnce({ id: waiting.id });
+      await act(async () => {
+        show();
+      });
+      expect(submit).not.toHaveBeenCalled();
+      expect(screen.getByText(/verify whether this game is rated/i)).toBeVisible();
+    }
+  );
+
+  it('does not offer an unknown rating after a viewer change', async () => {
+    read.mockResolvedValueOnce({ ...waiting, isRated: undefined } as unknown as typeof waiting);
+    await act(async () => {
+      preview();
+    });
+    expect(screen.queryByRole('button', { name: 'Join this game' })).toBeNull();
+    expect(screen.getByText(/verify whether this game is rated/i)).toBeVisible();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('still restores an existing seat when the rating is absent on a recovery read', async () => {
+    read.mockResolvedValueOnce(waiting).mockResolvedValueOnce({
+      ...waiting,
+      players: [me],
+      isRated: undefined,
+    } as unknown as typeof waiting);
+    submit.mockRejectedValueOnce(new Error('Lost reply'));
+    show();
+    expect(await screen.findByText('Board expected')).toBeVisible();
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses current spectator access after a missed start without writing', async () => {
+    read
+      .mockResolvedValueOnce(waiting)
+      .mockResolvedValueOnce({ ...waiting, status: 'active', allowSpectators: true });
+    preview();
+    await accept();
+    expect(screen.getByRole('button', { name: /^(Watch this game|Spectate)$/ })).toBeVisible();
+    expect(submit).not.toHaveBeenCalled();
+  });
+});
+
 describe('invite lifecycle', () => {
   type Lookup = Awaited<ReturnType<typeof gameApi.getGameByInvite>>;
   function pending<T>() {

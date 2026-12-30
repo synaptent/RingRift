@@ -375,6 +375,121 @@ describe('LobbyPage', () => {
       expect(mockNavigate).not.toHaveBeenCalled();
     });
 
+    describe('lobby control replacement', () => {
+      it('keeps a requested recovery on Join after a delayed terms check', async () => {
+        let finish!: () => void;
+        (gameApi.getAvailableGames as jest.Mock)
+          .mockResolvedValueOnce({ games: [createMockGame({ timeControl: null })] })
+          .mockReturnValueOnce(
+            new Promise((resolve) => {
+              finish = () => resolve({ games: [createMockGame()] });
+            })
+          );
+        await act(async () => {
+          render(
+            <BrowserRouter>
+              <LobbyPage />
+            </BrowserRouter>
+          );
+        });
+        const card = () => within(screen.getByTestId('lobby-game-game-1'));
+        const retry = card().getByRole('button', { name: 'Refresh games' });
+        retry.focus();
+        await act(async () => {
+          fireEvent.click(retry);
+        });
+        expect(card().getByRole('status')).toHaveTextContent('Updating seats');
+        await act(async () => finish());
+        expect(card().getByRole('button', { name: 'Join Game' })).toHaveFocus();
+        expect(gameApi.joinGame).not.toHaveBeenCalled();
+      });
+
+      const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+      afterEach(() => {
+        if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+        else Reflect.deleteProperty(navigator, 'clipboard');
+      });
+
+      it.each(['full', 'new code', 'manual', 'unchanged', 'moved'])(
+        'stays on the correct game after an invite update (%s)',
+        async (change) => {
+          const user = userEvent.setup();
+          const write = jest
+            .spyOn(navigator.clipboard, 'writeText')
+            .mockRejectedValue(new Error('manual'));
+          const host = { player1: viewer, inviteCode: 'room-123' };
+          const { refresh, title, button } = await showRoom(
+            host,
+            change === 'full'
+              ? { ...host, player2Id: 'guest', player3Id: 'another' }
+              : { ...host, inviteCode: change === 'unchanged' ? host.inviteCode : 'room-456' },
+            true
+          );
+          const copy = screen.getByRole('button', { name: /copy (the )?invite link/i });
+          copy.focus();
+          if (change === 'manual') {
+            await user.keyboard('{Enter}');
+            await user.tab();
+            expect(
+              screen.getByDisplayValue(window.location.origin + '/join/room-123')
+            ).toHaveFocus();
+          } else if (change === 'moved') button('Return to game').focus();
+          else await user.keyboard('[Space>]');
+          await refresh();
+          if (change === 'unchanged') expect(copy).toHaveFocus();
+          else if (change === 'moved') expect(button('Return to game')).toHaveFocus();
+          else expect(title()).toHaveFocus();
+          if (change !== 'manual' && change !== 'moved') await user.keyboard('[/Space]');
+          if (change === 'manual' || change === 'unchanged') {
+            expect(write.mock.calls).toEqual([[window.location.origin + '/join/room-123']]);
+          } else expect(write).not.toHaveBeenCalled();
+          if (change !== 'unchanged') {
+            expect(
+              screen.queryByDisplayValue(window.location.origin + '/join/room-123')
+            ).toBeNull();
+          }
+          expect(gameApi.leaveGame).not.toHaveBeenCalled();
+          expect(mockNavigate).not.toHaveBeenCalled();
+        }
+      );
+
+      it.each(['Watch', 'Return to game', 'Refresh games'])(
+        'returns to the same title if %s disappears',
+        async (name) => {
+          const mine = createMockGame({ player1: viewer });
+          const open = createMockGame();
+          const other = createMockGame({ id: 'neighbor' });
+          const seated = name === 'Return to game';
+          const after = name === 'Watch';
+          const before = name === 'Refresh games' ? createMockGame({ timeControl: null }) : open;
+          (gameApi.getAvailableGames as jest.Mock)
+            .mockResolvedValueOnce({ games: seated ? [other] : [other, before] })
+            .mockResolvedValueOnce({ games: after ? [other] : [other, open] });
+          (gameApi.getGames as jest.Mock)
+            .mockResolvedValueOnce({ games: seated ? [mine] : [] })
+            .mockResolvedValueOnce({ games: after ? [mine] : [] });
+          await act(async () => {
+            render(
+              <BrowserRouter>
+                <LobbyPage />
+              </BrowserRouter>
+            );
+          });
+          const card = () => within(screen.getByTestId('lobby-game-game-1'));
+          const old = card().getByRole('button', { name: name === 'Watch' ? /Watch/ : name });
+          old.focus();
+          const reload = mockSocket.on.mock.calls.find(
+            ([key]) => key === 'lobby:my_games_changed'
+          )?.[1];
+          await act(async () => reload());
+          expect(old).not.toBeInTheDocument();
+          expect(card().getByRole('heading')).toHaveFocus();
+          expect(gameApi.joinGame).not.toHaveBeenCalled();
+          expect(mockNavigate).not.toHaveBeenCalled();
+        }
+      );
+    });
+
     it('keeps a Join press through an unchanged seat refresh', async () => {
       const user = userEvent.setup();
       const { button, refresh } = await showRoom({}, { updatedAt: new Date(0) });

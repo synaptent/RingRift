@@ -230,10 +230,7 @@ function GameCard({
         {openSeat && termsKnown && (
           <Button
             key={seatKey}
-            ref={(button) => {
-              recoveryRef(button);
-              return trackAction(button);
-            }}
+            ref={recoveryRef}
             type="button"
             className="flex-1"
             disabled={joinDisabled || leaving}
@@ -274,7 +271,9 @@ function GameCard({
         )}
 
         {isCreator && !isFull && !leaving && game.status === 'waiting' && game.inviteCode && (
-          <CopyInviteLinkButton inviteCode={game.inviteCode} hostId={currentUserId} />
+          <div key={game.inviteCode} ref={trackAction} className="contents">
+            <CopyInviteLinkButton inviteCode={game.inviteCode} hostId={currentUserId} />
+          </div>
         )}
 
         {!seated && !leaving && game.allowSpectators === true && (
@@ -282,6 +281,7 @@ function GameCard({
             type="button"
             variant="secondary"
             size="sm"
+            ref={trackAction}
             onClick={() => onSpectate(game.id)}
             title="Watch this game"
           >
@@ -630,6 +630,15 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
     if (!button || button.disabled || focusTarget.current !== id) return;
     focusTarget.current = null;
     if (document.activeElement === document.body) button.focus();
+  };
+  // A single action can vanish while its card stays. A requested refresh
+  // already has a destination, so let it finish before moving focus.
+  const cardRecoveryRef = (id: string) => (button: HTMLButtonElement | null) => {
+    recoveryRef(id)(button);
+    const detach = roomFocus(id).trackAction(button);
+    return () => {
+      if (focusTarget.current !== id) detach?.();
+    };
   };
   React.useLayoutEffect(() => {
     if (isRefreshingGames) return;
@@ -1623,7 +1632,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                       onSpectate={handleSpectate}
                       onReturn={(id) => navigate('/game/' + id)}
                       onCancel={handleCancelGame}
-                      recoveryRef={recoveryRef(game.id)}
+                      recoveryRef={cardRecoveryRef(game.id)}
                       onRefresh={(event) => {
                         focusTarget.current =
                           event.currentTarget === document.activeElement ? game.id : null;

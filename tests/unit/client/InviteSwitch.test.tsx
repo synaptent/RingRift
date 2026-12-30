@@ -63,6 +63,7 @@ it.each([
     inviteCode: 'abcdefgh',
     boardType: 'hex8',
     status: 'waiting',
+    isRated: true,
     playerCount: 1,
     players: [{ id: 'host' }],
     maxPlayers: 2,
