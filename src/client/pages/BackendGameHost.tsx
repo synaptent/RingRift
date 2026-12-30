@@ -1357,6 +1357,9 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
                 selectedPosition={boardMarks.selected}
                 validTargets={showValidTargets ? boardMarks.targets : []}
                 dispatchCellClick={placementGesture.dispatchCellClick}
+                touchKey={
+                  holdsPresses || playback.playing ? undefined : boardHandlers.placementTouchKey
+                }
                 onCellClick={unlessHeld(lastStack.press)}
                 stackDrag={stackDrag}
                 onCellDoubleClick={unlessHeld((pos) => handleBackendCellDoubleClick(pos, board))}
