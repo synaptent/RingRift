@@ -840,12 +840,20 @@ export function GameProvider({
           !isNonBlankId(payload.id) ||
           !isNonBlankId(payload.requesterId) ||
           typeof payload.expiresAt !== 'string' ||
-          !Number.isFinite(Date.parse(payload.expiresAt)) ||
           retiredRematches.current.has(payload.id)
         )
           return;
+        const deadline = Date.parse(payload.expiresAt);
+        if (!Number.isFinite(deadline)) return;
+        const now = Date.now();
+        const live = deadline > now;
         const prior = activeRematch.current?.offer;
-        if (prior && prior.id !== payload.id) retiredRematches.current.add(prior.id);
+        if (prior && prior.id !== payload.id) {
+          // A delayed rejoin lookup can arrive after a live replacement.
+          // Retiring the replacement would also discard its acceptance.
+          if (!live && Date.parse(prior.expiresAt) > now) return;
+          retiredRematches.current.add(prior.id);
+        }
         const offer = {
           ...payload,
           requesterUsername:
@@ -860,11 +868,11 @@ export function GameProvider({
           prior.requesterId === offer.requesterId &&
           prior.requesterUsername === offer.requesterUsername &&
           prior.expiresAt === offer.expiresAt &&
-          Date.now() < Date.parse(offer.expiresAt)
+          live
         )
           return;
         // An expired offer may be repeated while its replacement is in flight.
-        if (Date.now() < Date.parse(offer.expiresAt)) finishRematchRequest();
+        if (live) finishRematchRequest();
         updateRematch({ offer, reply: null });
         // Another offer does not revoke the last accepted room. Multiplayer
         // seats may still be reviewing the result before opening it.

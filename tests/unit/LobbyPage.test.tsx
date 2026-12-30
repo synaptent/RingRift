@@ -1,4 +1,5 @@
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import { BrowserRouter } from 'react-router-dom';
 import LobbyPage from '../../src/client/pages/LobbyPage';
@@ -142,6 +143,86 @@ describe('LobbyPage', () => {
     expect(card().getByText('10m +0s')).toBeVisible();
     expect(gameApi.joinGame).not.toHaveBeenCalled();
     expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  describe('live waiting room actions', () => {
+    const viewer = { id: 'test-user', username: 'Viewer' };
+    async function showRoom(
+      before: Record<string, unknown>,
+      after: Record<string, unknown>,
+      mine = false
+    ) {
+      const list = mine ? gameApi.getGames : gameApi.getAvailableGames;
+      if (mine) (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({ games: [] });
+      (list as jest.Mock)
+        .mockResolvedValueOnce({ games: [createMockGame({ maxPlayers: 3, ...before })] })
+        .mockResolvedValueOnce({ games: [createMockGame({ maxPlayers: 3, ...after })] });
+      await act(async () => {
+        render(
+          <BrowserRouter>
+            <LobbyPage />
+          </BrowserRouter>
+        );
+      });
+      const reload = mockSocket.on.mock.calls.find(
+        ([name]) => name === 'lobby:my_games_changed'
+      )?.[1];
+      const card = within(screen.getByTestId('lobby-game-game-1'));
+      return {
+        button: (name: string) => card.getByRole('button', { name }),
+        title: () => card.getByRole('heading'),
+        refresh: () => act(async () => reload()),
+      };
+    }
+
+    it.each([
+      { player2Id: 'another' },
+      { isRated: true },
+      { timeControl: { type: 'blitz', initialTime: 60, increment: 1 } },
+    ])('requires a fresh Join press when the seat changes %j', async (change) => {
+      const user = userEvent.setup();
+      const { button, refresh, title } = await showRoom(
+        { isRated: false },
+        { isRated: false, ...change }
+      );
+      (gameApi.joinGame as jest.Mock).mockResolvedValueOnce({ id: 'game-1' });
+      await user.pointer({ target: button('Join Game'), keys: '[MouseLeft>]' });
+      await refresh();
+      await user.pointer({ target: button('Join Game'), keys: '[/MouseLeft]' });
+      expect(gameApi.joinGame).not.toHaveBeenCalled();
+      expect(title()).toHaveFocus();
+      await user.click(button('Join Game'));
+      expect(gameApi.joinGame).toHaveBeenCalledTimes(1);
+      expect(mockNavigate).toHaveBeenCalledWith('/game/game-1');
+    });
+
+    it('does not carry a Leave press into cancelling the last seat', async () => {
+      const user = userEvent.setup();
+      const { button, refresh, title } = await showRoom(
+        { player1: viewer, player2Id: 'other' },
+        { player1: viewer },
+        true
+      );
+      (gameApi.leaveGame as jest.Mock).mockResolvedValueOnce(undefined);
+      button('Leave game').focus();
+      await user.keyboard('[Space>]');
+      await refresh();
+      await user.keyboard('[/Space]');
+      expect(gameApi.leaveGame).not.toHaveBeenCalled();
+      expect(title()).toHaveFocus();
+      await user.click(button('Cancel'));
+      expect(gameApi.leaveGame).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps a Join press through an unchanged seat refresh', async () => {
+      const user = userEvent.setup();
+      const { button, refresh } = await showRoom({}, { updatedAt: new Date(0) });
+      (gameApi.joinGame as jest.Mock).mockResolvedValueOnce({ id: 'game-1' });
+      await user.pointer({ target: button('Join Game'), keys: '[MouseLeft>]' });
+      await refresh();
+      await user.pointer({ target: button('Join Game'), keys: '[/MouseLeft]' });
+      expect(gameApi.joinGame).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('sorts a confirmed rated game ahead of unconfirmed terms', async () => {

@@ -378,6 +378,36 @@ it('shows the abandoned room result without offering a new rematch', () => {
   expect(ask()).toBeNull();
 });
 
+it.each([3, 4])(
+  'does not offer a duplicate rematch after a later invitation expires in a %i-seat room',
+  (numPlayers) => {
+    const position = createTestGameState({ numPlayers, currentPlayer: 2 });
+    const { socket, request, dialog } = openRematchDialog('completed', 'timeout', position);
+    const result = within(dialog);
+    const ask = () => result.queryByRole('button', { name: 'Ask for a rematch' });
+    expect(ask()).toBeEnabled();
+    act(() => {
+      socket.emit('rematch_response', {
+        gameId: request.gameId,
+        requestId: 'first',
+        status: 'accepted',
+        newGameId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+      });
+    });
+    expect(ask()).toBeNull();
+    act(() => {
+      socket.emit('rematch_requested', request);
+    });
+    expect(result.getByRole('button', { name: 'Accept' })).toBeEnabled();
+    act(() => {
+      jest.advanceTimersByTime(60000);
+    });
+    expect(result.queryByRole('button', { name: 'Accept' })).toBeNull();
+    expect(result.getByRole('button', { name: 'Open previous rematch' })).toBeEnabled();
+    expect(ask()).toBeNull();
+  }
+);
+
 it('keeps an accepted rematch accessible from an abandoned room', () => {
   const { socket, request, dialog } = openRematchDialog('abandoned', 'abandonment');
   act(() => {

@@ -10,6 +10,7 @@ import { useLobbyGames } from '../hooks/useLobbyGames';
 import { gameApi } from '../services/api';
 import { storedAccount } from '../utils/tokenAccount';
 import { roomSeats } from '../utils/roomSeats';
+import { useActionFocus } from '../hooks/useActionFocus';
 import { BoardType, CreateGameRequest, Game } from '../../shared/types/game';
 import LoadingSpinner from '../components/LoadingSpinner';
 import { Button } from '../components/ui/Button';
@@ -120,6 +121,7 @@ function GameCard({
   leaving: boolean;
   currentUserId: string;
 }) {
+  const { titleRef, trackAction } = useActionFocus();
   if (checkingSeats) {
     return (
       <div data-testid={`lobby-game-${game.id}`} className="rounded-xl border p-4">
@@ -163,6 +165,18 @@ function GameCard({
   // available while the player refreshes an incomplete offer.
   const openSeat = !seated && !isFull && game.status === 'waiting';
   const termsKnown = typeof game.isRated === 'boolean' && game.timeControl != null;
+  // A refresh can turn Join into the last seat or Leave into Cancel.
+  // Require a fresh press for a different roster or different game terms.
+  const seatKey = JSON.stringify([
+    hostId,
+    humanIds,
+    playerCount,
+    game.maxPlayers,
+    game.boardType,
+    game.isRated === true,
+    game.timeControl?.initialTime,
+    game.timeControl?.increment,
+  ]);
 
   return (
     <div
@@ -171,7 +185,7 @@ function GameCard({
     >
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
-          <h4 className="font-semibold text-ink break-all">
+          <h4 ref={titleRef} tabIndex={-1} className="font-semibold text-ink break-all">
             {`${game.player1?.username?.trim() || 'Unknown'}'s Game`}
           </h4>
           {game.isRated !== false && (
@@ -220,7 +234,11 @@ function GameCard({
         {openSeat && !termsKnown && refresh}
         {openSeat && termsKnown && (
           <Button
-            ref={recoveryRef}
+            key={seatKey}
+            ref={(button) => {
+              recoveryRef(button);
+              return trackAction(button);
+            }}
             type="button"
             className="flex-1"
             disabled={joinDisabled || leaving}
@@ -249,6 +267,8 @@ function GameCard({
 
         {seated && !leaving && game.status === 'waiting' && (
           <Button
+            key={seatKey}
+            ref={trackAction}
             type="button"
             variant="danger"
             size="sm"
