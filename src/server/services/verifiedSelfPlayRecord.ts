@@ -53,9 +53,10 @@ export function verifiedSelfPlayRecord(
   for (const player of state.players) {
     const seat = player.playerNumber;
     const summary = detail.players.find((p) => p.playerNumber === seat);
+    if (!summary || summary.playerType !== 'ai' || player.type !== 'ai') {
+      throw new Error(`Invalid self-play player for seat ${seat}`);
+    }
     if (
-      !summary ||
-      summary.playerType !== 'ai' ||
       (summary.finalEliminatedRings != null &&
         summary.finalEliminatedRings !== player.eliminatedRings) ||
       (summary.finalTerritorySpaces != null &&

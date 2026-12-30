@@ -169,6 +169,27 @@ function gameSummary(row: SummaryRow): SelfPlayGameSummary {
   return { ...row, completed: row.completed === null ? null : row.completed === 1 };
 }
 
+// Compact starts record activity but omit the controller. The generic
+// deserializer treats active seats as human, which would make imported
+// bots with no account look like deleted people. Only fill missing types
+// when the archive identifies every seat as AI, even after a swap.
+function replayStart(game: SelfPlayGameDetail): unknown {
+  const start = game.initialState as SerializedGameState;
+  if (
+    !Array.isArray(start.players) ||
+    game.players.length !== game.numPlayers ||
+    !start.players.every((p) =>
+      game.players.some((row) => row.playerNumber === p.playerNumber && row.playerType === 'ai')
+    )
+  )
+    return start;
+
+  return {
+    ...start,
+    players: start.players.map((p) => (p.type === undefined ? { ...p, type: 'ai' } : p)),
+  };
+}
+
 /**
  * Service for querying self-play game databases.
  */
@@ -511,6 +532,7 @@ export class SelfPlayGameService {
       return replayRecordedActions(
         {
           ...game,
+          initialState: replayStart(game),
           rows: game.moves,
           moves: game.moves.map((row) => row.move),
           // Require a terminal match if the archive cannot establish status.
