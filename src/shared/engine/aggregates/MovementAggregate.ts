@@ -28,7 +28,7 @@
 import type { GameState, BoardState, Position, Move, BoardType } from '../../types/game';
 import { positionToString } from '../../types/game';
 
-import type { ValidationResult, MoveStackAction } from '../types';
+import type { GameState as ActionState, ValidationResult, MoveStackAction } from '../types';
 
 import {
   getMovementDirectionsForBoardType,
@@ -44,7 +44,7 @@ import { enumerateSimpleMoveTargetsFromStack as enumerateSimpleMoveTargetsFromSt
 import { alternatePosition, storedKey } from '../positionKeys';
 import { createMovementBoardView, matchesStackKey } from '../movementBoardView';
 import { directionId, pointOnRay } from '../joinedEdges';
-import { splitStack } from '../leaveRing';
+import { splitForStep, stepLeavesLegally } from '../leaveRing';
 import { hasBoardCoordinates, isValidPosition } from '../validators/utils';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -192,7 +192,7 @@ function createMarkerHelpers(onEffect?: () => void): MarkerPathHelpers {
  * - Cannot land on existing stack
  */
 export function validateMovement(
-  state: GameState,
+  state: GameState | ActionState,
   action: MoveStackAction
 ): MovementValidationResult {
   // 1. Phase Check
@@ -230,6 +230,10 @@ export function validateMovement(
   }
   if (stack.controllingPlayer !== action.playerId) {
     return { valid: false, reason: 'You do not control this stack', code: 'NOT_YOUR_STACK' };
+  }
+
+  if (!stepLeavesLegally(state, action)) {
+    return { valid: false, reason: 'This stack cannot leave that ring', code: 'INVALID_MOVE' };
   }
 
   // 5. Collapsed Space Check
@@ -482,7 +486,7 @@ export function applySimpleMovement(
   if (!standing) {
     throw new Error('applySimpleMovement: No stack at origin');
   }
-  const split = params.leaves && splitStack(standing, params.leaves);
+  const split = splitForStep(state, standing, params);
   const stack = split ? split.goes : standing;
 
   const eliminatedRingsByPlayer: { [player: number]: number } = {};
