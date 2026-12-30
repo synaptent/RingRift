@@ -228,6 +228,60 @@ def test_different_games_with_the_same_id_are_both_used(tmp_path, game, other_ga
 
 
 @BOTH
+def test_sample_cap_keeps_only_the_rows_and_keys_actually_exported(tmp_path, game, other_game, path_option) -> None:
+    # Different games may have the same database id. Only the first contributes a row.
+    first = _store(tmp_path / "a.db", game, "same")
+    second = _store(tmp_path / "b.db", other_game, "same")
+    out = tmp_path / "experimental_out.npz"
+    assert _export([first, second], out, "--max-samples", "1", *path_option) == 0
+    with safe_load_npz(out) as data:
+        assert data["game_ids"].tolist() == ["same"]
+        assert len(data["values"]) == len(data["features"]) == len(data["policy_indices"]) == 1
+        assert data["total_game_moves"].tolist() == [len(game[1])]
+    assert _names(out) == {game_key(*game[:2]): "same"}
+
+
+@BOTH
+def test_environment_sample_cap_changes_cache_and_explicit_limit_wins(tmp_path, game, monkeypatch, path_option) -> None:
+    from app.training.export_cache import ExportCache
+
+    monkeypatch.setattr("app.training.export_cache._default_cache", ExportCache(tmp_path / "cache"))
+    path = _store(tmp_path / "a.db", game, "one")
+    out = tmp_path / "experimental_out.npz"
+    for limit, extra, expected in (("3", (), 3), ("1", (), 1), ("1", ("--max-samples", "2"), 2)):
+        monkeypatch.setenv("RINGRIFT_MAX_EXPORT_SAMPLES", limit)
+        assert _export([path], out, "--use-cache", "--sample-every", "2", *extra, *path_option) == 0
+        with safe_load_npz(out) as data:
+            assert data["move_numbers"].tolist() == list(range(0, 2 * expected, 2))
+
+
+@pytest.mark.parametrize("raw", ["0", "-1", "invalid"])
+def test_invalid_default_limit_fails_before_export(monkeypatch, tmp_path, raw) -> None:
+    monkeypatch.setenv("RINGRIFT_MAX_EXPORT_SAMPLES", raw)
+    out = tmp_path / "experimental_out.npz"
+    with pytest.raises(ValueError, match="RINGRIFT_MAX_EXPORT_SAMPLES"):
+        _export([tmp_path / "missing.db"], out)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+@pytest.mark.parametrize("option", ["max_games", "max_samples"])
+@pytest.mark.parametrize("limit", [0, -1])
+def test_invalid_export_cap_does_not_replace_output(tmp_path, game, parallel, option, limit) -> None:
+    from scripts.export_replay_dataset import export_replay_dataset_multi
+    from scripts.export_replay_dataset_parallel import export_parallel
+
+    path = _store(tmp_path / "a.db", game, "one")
+    out = tmp_path / "experimental_prior.npz"
+    out.write_bytes(b"prior")
+    export = export_parallel if parallel else export_replay_dataset_multi
+    options = {"num_workers": 1} if parallel else {}
+    with pytest.raises(ValueError, match=option.replace("_", "-")):
+        export([str(path)], BoardType.HEX8, 2, str(out), encoder_version="v2", **options, **{option: limit})
+    assert out.read_bytes() == b"prior"
+
+
+@BOTH
 def test_the_report_counts_games_and_not_records(tmp_path, game, other_game, path_option, capsys, caplog) -> None:
     path = tmp_path / "games.db"
     for game_id in ("x1", "x2", "x3"):

@@ -143,12 +143,16 @@ def test_two_player_cut_off_game_is_left_out_of_an_export(tmp_path) -> None:
     np.testing.assert_allclose(values, np.tile([-1.0, 1.0, 0.0, 0.0], (len(values), 1)))
 
 
-def test_move_index_limit_shortens_samples_but_not_the_label(tmp_path, finished_4p) -> None:
+@pytest.mark.parametrize(("option", "limit"), [("--max-move-index", "15"), ("--max-samples", "16")])
+def test_export_limit_shortens_samples_but_not_the_label(tmp_path, finished_4p, option, limit) -> None:
     initial, moves, final = finished_4p
     values, move_numbers = _export_sequential(
-        tmp_path, initial, moves, final, final.winner, 4, "--max-move-index", "15"
+        tmp_path, initial, moves, final, final.winner, 4, option, limit
     )
-    assert move_numbers.max() <= 15
+    if option == "--max-samples":
+        assert len(move_numbers) == 16
+    else:
+        assert move_numbers.max() <= 15
     np.testing.assert_allclose(
         values, np.tile(compute_multi_player_values(final, num_players=4), (len(values), 1)), atol=1e-6
     )
