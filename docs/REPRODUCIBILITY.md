@@ -30,15 +30,27 @@ The [April release](https://github.com/synaptent/RingRift/releases/tag/public-mo
 contains two-player Hex8 and Square8 models for quick evaluation. Neither file
 establishes the headline Elo, and the Hex8 model is not the fv3 checkpoint.
 
-Create a separate directory with a `models/` subdirectory. In that subdirectory,
-download both sets of `.part-*` files and both `.pth.sha256` files. Follow the
-reconstruction commands in the release's `README_RECONSTRUCT_MODEL_PARTS.md`,
-but leave the reconstructed files and sidecars there. Do not replace the
-checkout's models or sidecars. From the repository root, run:
+From the repository root, choose a **new** directory outside the checkout:
+
+```bash
+python3 ai-service/scripts/download_public_models.py ../ringrift-april
+```
+
+This downloads about 53 MiB from GitHub, joins the numbered parts and checks
+both files against the release sidecars and the repository manifest. It uses
+only the Python standard library and does not load the models. The April Hex8
+file is quarantined; keep it for archive verification only.
+
+If you already have the parts, use the release's `README_RECONSTRUCT_MODEL_PARTS.md`
+to join them in a separate `models/` folder. Leave the two `.pth` files and
+their `.pth.sha256` sidecars there, not in the checkout.
+
+To check model metadata with the AI service dependencies installed, point
+`--root` at the parent of that folder. For the example above:
 
 ```bash
 cd ai-service
-PYTHONPATH=. python scripts/audit_public_model_artifacts.py --published --root /path/to/separate-directory
+PYTHONPATH=. python scripts/audit_public_model_artifacts.py --published --root ../../ringrift-april
 ```
 
 For each model the audit compares the file with its sidecar and the
