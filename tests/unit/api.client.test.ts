@@ -339,12 +339,18 @@ describe('API Client', () => {
 
     describe('deleteAccount', () => {
       it('asks once for the signed-in account and does not wait forever', async () => {
+        localStorageMock.getItem.mockReturnValue(
+          `header.${btoa(JSON.stringify({ userId: mockUser.id }))}.signature`
+        );
         mockAxiosInstance.delete.mockResolvedValue({ data: { success: true } });
 
-        await expect(authApi.deleteAccount()).resolves.toBeUndefined();
+        await expect(authApi.deleteAccount(mockUser.id)).resolves.toBeUndefined();
 
         expect(mockAxiosInstance.delete).toHaveBeenCalledTimes(1);
-        expect(mockAxiosInstance.delete).toHaveBeenCalledWith('/users/me', { timeout: 30_000 });
+        expect(mockAxiosInstance.delete).toHaveBeenCalledWith('/users/me', {
+          timeout: 30_000,
+          _sessionId: expect.any(Number),
+        });
       });
     });
   });

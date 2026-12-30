@@ -591,15 +591,28 @@ export const authApi = {
     return data.user as User;
   },
 
-  async updateProfile(userData: UpdateProfileRequest): Promise<User> {
-    const response = await api.put('/users/profile', userData, { timeout: 30_000 });
+  async updateProfile(userData: UpdateProfileRequest, viewerId?: string): Promise<User> {
+    // Bind the edit before Axios attaches credentials. A storage event from
+    // a different tab may still be waiting when the player presses Save.
+    const response = await withGameViewer(
+      viewerId,
+      (sessionId) => {
+        const config = { timeout: 30_000, _sessionId: sessionId };
+        return api.put('/users/profile', userData, config);
+      },
+      'Your sign-in changed. Reload the page to check your profile.'
+    );
     const { data } = response.data;
     return data.user as User;
   },
 
   /** Deletes the signed-in account and ends its sessions on every device. */
-  async deleteAccount(): Promise<void> {
-    await api.delete('/users/me', { timeout: 30_000 });
+  async deleteAccount(userId: string): Promise<void> {
+    const owner = gameViewerSession(userId);
+    if (owner === null) throw new Error('Your sign-in changed. Reload the page.');
+    // Preserve deactivation errors even if the server has ended the session.
+    const config = { timeout: 30_000, _sessionId: owner };
+    await api.delete('/users/me', config);
   },
 };
 
