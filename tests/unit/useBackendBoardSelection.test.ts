@@ -168,6 +168,29 @@ describe('useBackendBoardSelection', () => {
     });
   });
 
+  it('keeps one required hex origin and one mark per landing across a refreshed offer', () => {
+    const state = createGameState({ boardType: 'hex8' });
+    state.board.type = 'hex8';
+    const origin = { x: -1, y: 0, z: 1 };
+    const landing = { x: 2, y: 0, z: -2 };
+    const offered = [
+      createMove('move_stack', 1, { x: 2, y: 0 }, { x: -1, y: 0 }),
+      createMove('move_stack', 1, landing, origin),
+      createMove('move_stack', 1, { x: 3, y: 0 }, origin),
+      createMove('move_stack', 2, { x: 4, y: 0 }, origin),
+    ];
+    const { result, rerender } = renderHook(
+      (moves: Move[]) => useBackendBoardSelection(state, moves),
+      { initialProps: offered }
+    );
+    expect(result.current.mustMoveFrom).toEqual(origin);
+    expect(result.current.selected).toEqual(origin);
+    expect(result.current.validTargets).toEqual([landing, { x: 3, y: 0, z: -3 }]);
+    rerender([offered[1], offered[3]]);
+    expect(result.current.validTargets).toEqual([landing]);
+    expect(offered[0].to).not.toHaveProperty('z');
+  });
+
   describe('mustMoveFrom derivation', () => {
     it('should return undefined when no valid moves', () => {
       const gameState = createGameState({ currentPhase: 'movement' });

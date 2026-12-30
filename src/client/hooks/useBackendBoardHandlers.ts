@@ -530,6 +530,7 @@ export function useBackendBoardHandlers(
     if (!placing && gameState.currentPhase !== 'movement') return null;
     return {
       gameId: gameState.id,
+      boardType: gameState.boardType,
       playerNumber: gameState.currentPlayer,
       movementIndex: gameState.moveHistory.length + (placing ? 1 : 0),
     };
@@ -1220,12 +1221,13 @@ export function useBackendBoardHandlers(
       const fromHere = (validMoves ?? []).filter(
         (m) =>
           m.from &&
-          positionsEqual(m.from, pos) &&
+          sameCell(m.from, pos) &&
           (board.stacks.has(posKey) || m.type === 'recovery_slide')
       );
       const selectSource = () => {
         setSelected(pos);
-        setValidTargets([...new Map(fromHere.map((m) => [positionToString(m.to), m.to])).values()]);
+        const cells = fromHere.map((move) => onlineBoardCell(move.to, board.type));
+        setValidTargets([...new Map(cells.map((cell) => [positionToString(cell), cell])).values()]);
       };
 
       // Movement/capture phases: select source, then target.
@@ -1255,8 +1257,8 @@ export function useBackendBoardHandlers(
       }
 
       // Clicking the same cell clears selection, except for the one stack that has to move.
-      if (positionsEqual(selected, pos)) {
-        if (mustMoveFrom && positionsEqual(mustMoveFrom, pos)) return;
+      if (sameCell(selected, pos)) {
+        if (mustMoveFrom && sameCell(mustMoveFrom, pos)) return;
         setSelected(undefined);
         setValidTargets([]);
         return;
@@ -1268,9 +1270,9 @@ export function useBackendBoardHandlers(
           (m) =>
             m.type === 'recovery_slide' &&
             m.from &&
-            positionsEqual(m.from, selected) &&
+            sameCell(m.from, selected) &&
             m.to &&
-            positionsEqual(m.to, pos)
+            sameCell(m.to, pos)
         );
 
         if (recoveryMoves.length > 0) {
@@ -1282,7 +1284,7 @@ export function useBackendBoardHandlers(
       // If highlighted and a matching move exists, submit.
       if (Array.isArray(validMoves) && validMoves.length > 0) {
         const matching = validMoves.find(
-          (m) => m.from && positionsEqual(m.from, selected) && positionsEqual(m.to, pos)
+          (m) => m.from && sameCell(m.from, selected) && sameCell(m.to, pos)
         );
 
         if (matching) {

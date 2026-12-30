@@ -197,6 +197,87 @@ describe('useBackendBoardHandlers', () => {
 
   describe('queued movement ownership', () => {
     it.each([
+      ['hex8', 'place_ring', 'axial action'],
+      ['hexagonal', 'place_ring', 'axial action'],
+      ['hex8', 'place_ring', 'axial placement'],
+      ['hex8', 'skip_placement', 'axial action'],
+      ['hexagonal', 'no_placement_action', 'axial action'],
+      ['hex8', 'place_ring', 'different count'],
+      ['hex8', 'place_ring', 'different board'],
+    ] as const)(
+      'completes a queued hex landing only for its %s %s (%s)',
+      (boardType, type, scenario) => {
+        const gameState = createTestGameState({
+          boardType,
+          currentPlayer: 1,
+          currentPhase: 'ring_placement',
+          numPlayers: 2,
+        });
+        const { board } = gameState;
+        const from = { x: -1, y: 0, z: 1 };
+        const to = { x: 2, y: 0, z: -2 };
+        const placing = type === 'place_ring';
+        if (!placing) addStack(board, from, 1, 1);
+        const deps = createDeps({
+          gameState,
+          selected: placing ? undefined : from,
+          validMoves: placing
+            ? [1, 2].map((placementCount) =>
+                createMove(type, 1, from, undefined, { placementCount })
+              )
+            : [createMove(type, 1, from)],
+        });
+        const view = renderHook(useBackendBoardHandlers, { initialProps: deps });
+        if (placing) act(() => view.result.current.handleCellClick(from, board));
+        act(() => view.result.current.handleCellClick(to, board));
+        expect(deps.submitMove).toHaveBeenCalledTimes(1);
+        expect(deps.submitMove).toHaveBeenCalledWith(
+          expect.objectContaining({ type }),
+          expect.any(Function)
+        );
+
+        const recorded = createMove(
+          type,
+          1,
+          scenario === 'axial placement' ? { x: -1, y: 0 } : from,
+          undefined,
+          { placementCount: scenario === 'different count' ? 2 : 1 }
+        );
+        const nextBoard = scenario === 'different board' ? 'hexagonal' : boardType;
+        const next = createTestGameState({
+          boardType: nextBoard,
+          currentPlayer: 1,
+          currentPhase: 'movement',
+          numPlayers: 2,
+        });
+        addStack(next.board, from, 1, 1);
+        const follow = {
+          ...deps,
+          gameState: { ...next, id: gameState.id, moveHistory: [recorded] },
+        };
+        view.rerender({ ...follow, validMoves: null });
+        expect(deps.submitMove).toHaveBeenCalledTimes(1);
+        const axial = scenario === 'axial action';
+        const landing = createMove(
+          'move_stack',
+          1,
+          axial ? { x: 2, y: 0 } : to,
+          axial ? { x: -1, y: 0 } : from
+        );
+        view.rerender({ ...follow, validMoves: [landing] });
+        view.rerender({ ...follow, validMoves: [landing] });
+        if (scenario === 'different count' || scenario === 'different board') {
+          expect(deps.submitMove).toHaveBeenCalledTimes(1);
+          return;
+        }
+        expect(deps.submitMove).toHaveBeenCalledTimes(2);
+        expect(deps.submitMove).toHaveBeenLastCalledWith(
+          expect.objectContaining({ type: 'move_stack', from: landing.from, to: landing.to })
+        );
+      }
+    );
+
+    it.each([
       ['place_ring', 'place_ring', 1, true],
       ['place_ring', 'place_ring', 2, false],
       ['skip_placement', 'place_ring', 1, false],

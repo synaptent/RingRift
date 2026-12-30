@@ -1879,6 +1879,88 @@ it.each([
   });
 });
 
+it.each([
+  ['hex8', 'two-part key'],
+  ['hex8', 'three-part key'],
+  ['hex8', 'mixed origin'],
+  ['hex8', 'pick'],
+  ['hex8', 'jump'],
+  ['hexagonal', 'pick'],
+  ['hexagonal', 'jump'],
+  ['hex8', 'cube'],
+] as const)('plays a %s hex movement on return (%s)', (boardType, check) => {
+  const game = createTestGameState({
+    boardType,
+    currentPlayer: 1,
+    currentPhase: 'movement',
+    numPlayers: 2,
+  });
+  const cube = (x: number) => ({ x, y: 0, z: -x });
+  const offer = (x: number) => (check === 'cube' ? cube(x) : { x, y: 0 });
+  const other = { x: -1, y: 2, z: -1 };
+  addStack(game.board, cube(-1), 1, 1);
+  addStack(game.board, other, 1, 1);
+  if (check === 'jump') addStack(game.board, cube(1), 2, 1);
+  if (check !== 'pick' && check !== 'mixed origin')
+    game.mustMoveFromStackKey = check === 'two-part key' ? '-1,0' : '-1,0,1';
+  const { socket, gameId } = openReturningGame(undefined, game);
+  const moves = jest.fn();
+  socket.on('player_move', moves);
+  const from = offer(-1);
+  const to = offer(2);
+  const jump = check === 'jump';
+  const intended = {
+    id: 'play',
+    moveNumber: 1,
+    player: 1,
+    type: jump ? 'overtaking_capture' : 'move_stack',
+    from,
+    to,
+    ...(jump ? { captureTarget: offer(1) } : {}),
+  };
+  const validMoves = [
+    {
+      id: 'other',
+      moveNumber: 1,
+      player: 1,
+      type: 'move_stack',
+      from: check === 'pick' ? other : check === 'mixed origin' ? cube(-1) : from,
+      to: check === 'pick' ? { x: 1, y: 2, z: -3 } : offer(-2),
+    },
+    intended,
+  ];
+  act(() => {
+    socket.emit('game_state', {
+      type: 'game_update',
+      data: { gameId, gameState: { ...game, board: serializeBoardState(game.board) }, validMoves },
+      timestamp: new Date().toISOString(),
+    });
+  });
+  const cell = (x: number) => {
+    const button = screen
+      .getByTestId('board-view')
+      .querySelector(`button[data-x="${x}"][data-y="0"][data-z="${-x}"]`);
+    if (!button) throw new Error('Missing hex');
+    return button;
+  };
+  if (check === 'pick') fireEvent.click(cell(-1));
+  if (check !== 'jump') {
+    expect(cell(-1)).toHaveAttribute('aria-pressed', 'true');
+    expect(cell(2)).toHaveAccessibleName(/valid move target/i);
+  }
+  expect(moves).not.toHaveBeenCalled();
+  fireEvent.click(cell(2));
+  expect(moves).toHaveBeenCalledTimes(1);
+  const [answer] = moves.mock.calls[0];
+  expect(answer.gameId).toBe(gameId);
+  expect(answer.move.moveType).toBe(intended.type);
+  expect(JSON.parse(answer.move.position)).toEqual({
+    from,
+    to,
+    ...(jump ? { captureTarget: offer(1) } : {}),
+  });
+});
+
 it('answers a refreshed line prompt only on the replacement socket after Retry', () => {
   const { gameId, socket } = openReturningGame();
   const oldReply = jest.fn();
