@@ -169,7 +169,8 @@ def test_listing_keeps_existing_hidden_payload_keys(tmp_path):
 
 
 @pytest.mark.parametrize("provider", ["s3", "gcs"])
-def test_cloud_client_download_keeps_private_permissions(tmp_path, monkeypatch, provider):
+@pytest.mark.parametrize("mode", [0o600, 0o664])
+def test_cloud_client_download_keeps_file_permissions(tmp_path, monkeypatch, provider, mode):
     def write(path):
         Path(path).write_bytes(b"downloaded")
         Path(path).chmod(0o644)
@@ -188,7 +189,34 @@ def test_cloud_client_download_keeps_private_permissions(tmp_path, monkeypatch, 
 
     dest = tmp_path / "private"
     dest.write_bytes(b"original")
-    dest.chmod(0o600)
+    dest.chmod(mode)
     assert store.download_if_newer("key", dest)
     assert dest.read_bytes() == b"downloaded"
-    assert dest.stat().st_mode & 0o777 == 0o600
+    assert dest.stat().st_mode & 0o777 == mode
+
+
+@pytest.mark.parametrize("prefix", ["", "mod"])
+def test_list_tolerates_transfer_finishing_between_directory_scans(tmp_path, monkeypatch, prefix):
+    store = LocalStorage(tmp_path)
+    folder = tmp_path / "models"
+    folder.mkdir()
+    staged = folder / ".ringrift-transfer-finishing"
+    staged.mkdir()
+    (folder / "finished").write_text("complete")
+    scan = os.scandir
+
+    def finish_then_scan(path):
+        if not isinstance(path, int) and Path(path) == staged and staged.exists():
+            staged.rmdir()
+        return scan(path)
+
+    monkeypatch.setattr(os, "scandir", finish_then_scan)
+    assert store.list(prefix) == ["models/finished"]
+
+
+def test_list_single_file_preserves_existing_key_spelling(tmp_path):
+    store = LocalStorage(tmp_path)
+    target = tmp_path / "one"
+    target.write_text("complete")
+    assert store.list(str(target)) == [str(target)]
+    assert store.list("./one") == ["./one"]

@@ -40,7 +40,7 @@ import logging
 import os
 import shutil
 from abc import ABC, abstractmethod
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlparse
@@ -141,8 +141,8 @@ def _transfer_path(destination: Path, *, keep_mode: bool = False) -> Iterator[Pa
     with atomic_output_path(target, staging_prefix=_TRANSFER_PREFIX) as staged:
         yield staged
         if mode is not None:
-            # A cloud SDK may have created a file with more permissive defaults.
-            staged.chmod(mode & staged.stat().st_mode)
+            # Preserve the existing read/write permissions regardless of the SDK umask.
+            staged.chmod(mode)
 
 
 def _copy_local(source: Path, destination: Path) -> None:
@@ -183,24 +183,37 @@ class LocalStorage(StorageBackend):
     def list(self, prefix: str = "") -> builtins.list[str]:
         """List a file, a directory, or a literal prefix of a stored key."""
         search = self._resolve_path(prefix)
-        paths: Iterable[Path]
+
+        def staged(path: Path) -> bool:
+            # Include ordinary hidden files. Only the private transfer payload
+            # and its temporary SDK siblings are still being assembled.
+            return path.parent.name.startswith(_TRANSFER_PREFIX) and path.name.partition(".")[0] == "payload"
+
         if search.is_dir():
-            paths = search.rglob("*")
+            root = search
         elif prefix.endswith("/"):
             return []
         elif search.is_file():
-            paths = (search,)
+            return [] if staged(search) else [prefix]
         else:
-            # Match the entire relative key, not the basename at arbitrary depth.
-            paths = (p for p in search.parent.rglob("*") if str(p).startswith(str(search)))
+            root = search.parent
+
+        def on_error(error: OSError) -> None:
+            # A transfer directory can disappear between discovery and descent.
+            if not isinstance(error, (FileNotFoundError, NotADirectoryError, PermissionError)):
+                raise error
 
         results = []
-        for path in paths:
-            # Exclude our staged file and the SDK's temporary siblings.
-            if path.parent.name.startswith(_TRANSFER_PREFIX) and path.name.split(".", 1)[0] == "payload":
-                continue
-            if path.is_file():
-                results.append(str(path.relative_to(self._base_path)))
+        for folder, dirs, names in os.walk(root, onerror=on_error):
+            parent = Path(folder)
+            if parent == root and root != search:
+                # Match the first component here, not any basename deeper in the tree.
+                dirs[:] = [name for name in dirs if name.startswith(search.name)]
+                names = [name for name in names if name.startswith(search.name)]
+            for name in names:
+                path = parent / name
+                if not staged(path) and path.is_file():
+                    results.append(str(path.relative_to(self._base_path)))
         return sorted(results)
 
     def exists(self, remote_key: str) -> bool:
