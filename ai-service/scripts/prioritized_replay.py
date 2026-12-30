@@ -337,6 +337,8 @@ def build_buffer_from_database(
 
         cursor = conn.execute(query, params)
         total_experiences = 0
+        unreadable_games = 0
+        unencodable_moves = 0
 
         for row in cursor:
             winner = row["winner"]
@@ -350,40 +352,26 @@ def build_buffer_from_database(
             ):
                 continue
 
-            if use_game_moves_table:
-                move_rows = conn.execute(
-                    "SELECT move_number, player, move_json FROM game_moves WHERE game_id = ? ORDER BY move_number",
-                    (game_id,),
-                ).fetchall()
-                move_entries: list[tuple[int, int, int]] = []
-                for idx, mrow in enumerate(move_rows):
-                    player = int(mrow["player"]) if mrow["player"] is not None else ((idx % row_num_players) + 1)
-                    action_idx = 0
-                    if mrow["move_json"]:
-                        try:
-                            parsed = json.loads(mrow["move_json"])
-                            if isinstance(parsed, dict):
-                                action_idx = int(parsed.get("action_idx", 0) or 0)
-                        except (json.JSONDecodeError, TypeError, ValueError):
-                            pass
-                    move_entries.append((int(mrow["move_number"]), player, action_idx))
-            else:
-                try:
-                    move_history = json.loads(row["move_history"] or "[]")
-                except json.JSONDecodeError:
-                    continue
-                move_entries = []
-                for idx, move in enumerate(move_history):
-                    if not isinstance(move, dict):
-                        continue
-                    raw_player = move.get("player")
-                    # Use 1-based player number to match RingRift 1-based winner
-                    player = (
-                        int(raw_player)
-                        if isinstance(raw_player, int) and not isinstance(raw_player, bool) and 1 <= raw_player <= row_num_players
-                        else (idx % row_num_players) + 1
-                    )
-                    move_entries.append((idx, player, int(move.get("action_idx", 0) or 0)))
+            try:
+                if use_game_moves_table:
+                    move_rows = [
+                        (record["move_number"], record["player"], record["move_json"])
+                        for record in conn.execute(
+                            "SELECT move_number, player, move_json FROM game_moves WHERE game_id = ? ORDER BY move_number",
+                            (game_id,),
+                        )
+                    ]
+                else:
+                    history = json.loads(row["move_history"] or "[]")
+                    if not isinstance(history, list):
+                        raise ValueError("Expected a list of moves")
+                    move_rows = [(idx, None, move) for idx, move in enumerate(history)]
+                move_entries = _stored_actions(move_rows, row_board_type, row_num_players)
+            except (TypeError, ValueError):
+                # Never add a partial game if a stored record is corrupt.
+                unreadable_games += 1
+                continue
+            unencodable_moves += len(move_rows) - len(move_entries)
 
             for move_idx, player, action_idx in move_entries:
                 # Compute value target (1.0 if won, 0.0 if lost, 0.5 if true draw)
@@ -414,8 +402,62 @@ def build_buffer_from_database(
                 break
     finally:
         conn.close()
-    logger.info(f"Built buffer with {len(buffer)} experiences from {max_games} games")
+    if unreadable_games or unencodable_moves:
+        logger.warning(
+            "Skipped replay records (unreadable games=%d, unencodable moves=%d)",
+            unreadable_games,
+            unencodable_moves,
+        )
+    logger.info("Built buffer with %d experiences (game limit %d)", len(buffer), max_games)
     return buffer
+
+
+def _stored_actions(
+    rows: list[tuple[int, int | None, object]], board_name: str, players: int
+) -> list[tuple[int, int, int]]:
+    """Use recorded policy labels or the board encoder, never a default placement."""
+    from app.ai.canonical_move_encoding import encode_move_for_board
+    from app.ai.neural_net.constants import INVALID_MOVE_INDEX, get_policy_size_for_board, get_spatial_size_for_board
+    from app.db.replay_serialization import _unwrap_move_record
+    from app.models import BoardState, BoardType, Move
+    from app.rules.move_validation import validate_move_positions_strict
+
+    board_type = BoardType(board_name)
+    board = BoardState(type=board_type, size=get_spatial_size_for_board(board_type))
+    policy_size = get_policy_size_for_board(board_type)
+    entries = []
+    for number, actor, payload in rows:
+        raw = _unwrap_move_record(json.loads(payload) if isinstance(payload, (str, bytes)) else payload)
+        if not isinstance(raw, dict):
+            raise ValueError("Invalid saved move")
+        player = actor if actor is not None else raw.get("player")
+        if type(player) is not int or not 1 <= player <= players:
+            raise ValueError("Invalid player")
+        if "player" in raw and (type(raw["player"]) is not int or raw["player"] != player):
+            raise ValueError("Contradictory player")
+
+        if "action_idx" in raw:
+            # Earlier exports stored just the policy index, including valid zero.
+            action = raw["action_idx"]
+            if isinstance(action, str) and action.isdecimal():
+                action = int(action)
+            if type(action) is not int or not 0 <= action < policy_size:
+                raise ValueError("Invalid policy index")
+        else:
+            # GameReplayDB stores a serialized Move, not a policy index.
+            move = Move.model_validate(raw)
+            validate_move_positions_strict(move)
+            # A standard policy cannot distinguish the two paths over joined
+            # edges or which ring the player chose to leave behind.
+            if raw.get("direction") is not None or move.leaves is not None:
+                continue
+            action = encode_move_for_board(move, board)
+            if action == INVALID_MOVE_INDEX:
+                continue
+            if not 0 <= action < policy_size:
+                raise ValueError("Encoded action outside board policy")
+        entries.append((int(number), player, action))
+    return entries
 
 
 def demonstrate_prioritized_sampling(buffer: PrioritizedReplayBuffer, batch_size: int = 32):
