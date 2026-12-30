@@ -1009,20 +1009,28 @@ describe('WebSocket Server - Error Paths', () => {
       );
     });
 
-    async function acceptFrom(gameState: unknown, maxPlayers = 2, isRated = false) {
+    async function acceptFrom(
+      gameState: unknown,
+      maxPlayers = 2,
+      isRated = false,
+      timeControl: unknown = null
+    ) {
       const tx = {
         game: {
-          findUnique: jest.fn(async ({ select }: { select: { gameState?: boolean } }) => ({
-            boardType: 'square8',
-            maxPlayers,
-            isRated,
-            allowSpectators: true,
-            player1Id: userId,
-            player2Id: 'second',
-            player3Id: null,
-            player4Id: null,
-            ...(select.gameState && { gameState }),
-          })),
+          findUnique: jest.fn(
+            async ({ select }: { select: { gameState?: boolean; timeControl?: boolean } }) => ({
+              ...(select.timeControl && { timeControl }),
+              boardType: 'square8',
+              maxPlayers,
+              isRated,
+              allowSpectators: true,
+              player1Id: userId,
+              player2Id: 'second',
+              player3Id: null,
+              player4Id: null,
+              ...(select.gameState && { gameState }),
+            })
+          ),
           create: jest.fn().mockResolvedValue({ id: 'new-game-id' }),
         },
       };
@@ -1047,6 +1055,32 @@ describe('WebSocket Server - Error Paths', () => {
       );
       return tx.game.create;
     }
+
+    it.each([null, 'null', { initialTime: 300000, increment: 5000 }])(
+      'uses five minutes plus five seconds for a missing or old default rematch clock %j',
+      async (clock) => {
+        const create = await acceptFrom({}, 2, false, clock);
+        expect(create.mock.calls[0][0].data.timeControl).toEqual({
+          type: 'blitz',
+          initialTime: 300,
+          increment: 5,
+        });
+      }
+    );
+
+    it.each([{}, { initialTime: -2, increment: 5 }, { initialTime: 300, increment: '5' }])(
+      'does not create a rematch with a broken clock %j',
+      async (clock) => {
+        const create = await acceptFrom({}, 2, false, clock);
+        expect(create).not.toHaveBeenCalled();
+      }
+    );
+
+    it('keeps a custom clock in seconds on rematch', async () => {
+      const clock = { type: 'rapid', initialTime: 7200, increment: 60 };
+      const create = await acceptFrom({}, 2, false, clock);
+      expect(create.mock.calls[0][0].data.timeControl).toEqual(clock);
+    });
 
     it('keeps the swap setting without copying the completed game or old protocols', async () => {
       const create = await acceptFrom(

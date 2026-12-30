@@ -5,6 +5,7 @@ import {
 } from './decisionTimeoutPolicy';
 import { notifyPersonalLobbies } from '../websocket/personalLobby';
 import { verifyHostedHistory } from '../services/hostedHistory';
+import { hostedTimeControl } from '../services/hostedTimeControl';
 import { matchesFinalScore, scorePosition } from '../../shared/engine/finalScore';
 import { departedSeats, playsOnAfterDeparture } from '../../shared/engine/departures';
 import { asOlderLastPlayerWin } from '../../shared/engine/turnStartLps';
@@ -51,7 +52,6 @@ import {
   AIProfile,
   BOARD_CONFIGS,
   positionsEqual,
-  TimeControl,
   GameResult,
   GamePhase,
   MoveType,
@@ -353,30 +353,14 @@ export class GameSession {
     }
     const rulesOptions = gameStateSnapshot.rulesOptions;
 
-    // Create time control once (preserve legacy fallback shape when missing)
-    let timeControl: TimeControl;
-    let initialTimeMs = 600000;
-    if (typeof game.timeControl === 'string') {
-      timeControl = JSON.parse(game.timeControl) as TimeControl;
-      if (
-        typeof timeControl.initialTime === 'number' &&
-        Number.isFinite(timeControl.initialTime) &&
-        timeControl.initialTime >= 0
-      ) {
-        initialTimeMs = timeControl.initialTime * 1000;
-      }
-    } else if (game.timeControl && typeof game.timeControl === 'object') {
-      timeControl = game.timeControl as unknown as TimeControl;
-      if (
-        typeof timeControl.initialTime === 'number' &&
-        Number.isFinite(timeControl.initialTime) &&
-        timeControl.initialTime >= 0
-      ) {
-        initialTimeMs = timeControl.initialTime * 1000;
-      }
-    } else {
-      timeControl = { type: 'rapid', initialTime: 600000, increment: 0 };
-    }
+    const timeControl = hostedTimeControl(
+      game.timeControl,
+      'session',
+      game.status === 'active' && !gameStateSnapshot._checkpoint
+        ? gameStateSnapshot._restartClock?.timeRemaining
+        : undefined
+    );
+    const initialTimeMs = timeControl.initialTime * 1000;
 
     // Create players array
     const players: Player[] = [];

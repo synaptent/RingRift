@@ -52,6 +52,7 @@ import {
 import { getChatPersistenceService } from '../services/ChatPersistenceService';
 import { getRematchService } from '../services/RematchService';
 import { rematchSetup } from '../services/rematchSetup';
+import { hostedTimeControl } from '../services/hostedTimeControl';
 import { generateGameSeed } from '../../shared/utils/rng';
 import { SOCKET_PING_INTERVAL_MS } from '../../shared/utils/socketTimings';
 import { PersistentMatchmakingService } from '../services/PersistentMatchmakingService';
@@ -1007,10 +1008,7 @@ export class WebSocketServer {
                   data: {
                     boardType: originalGame.boardType,
                     maxPlayers: originalGame.maxPlayers,
-                    timeControl: originalGame.timeControl ?? {
-                      initialTime: 300000,
-                      increment: 5000,
-                    },
+                    timeControl: { ...hostedTimeControl(originalGame.timeControl, 'rematch') },
                     isRated: originalGame.isRated,
                     allowSpectators: originalGame.allowSpectators,
                     status: 'waiting',
