@@ -1,6 +1,6 @@
 import { BoardManager } from '../../src/server/game/BoardManager';
 import { RuleEngine } from '../../src/server/game/RuleEngine';
-import { BoardType, GameState, Move } from '../../src/shared/types/game';
+import type { BoardType, GameState } from '../../src/shared/types/game';
 import { createTestGameState, pos } from '../utils/fixtures';
 
 /**
@@ -12,6 +12,10 @@ import { createTestGameState, pos } from '../utils/fixtures';
  */
 
 describe('RuleEngine movement scenarios (Section 8.2–8.3; FAQ 2–3)', () => {
+  function simpleMoves(engine: RuleEngine, state: GameState) {
+    return engine.getValidMoves(state).filter((move) => move.type === 'move_stack');
+  }
+
   function createState(boardType: BoardType): {
     gameState: GameState;
     boardManager: BoardManager;
@@ -55,10 +59,7 @@ describe('RuleEngine movement scenarios (Section 8.2–8.3; FAQ 2–3)', () => {
       gameState.board
     );
 
-    const moves = ruleEngine.getValidMoves(gameState);
-    const movementMoves = moves.filter(
-      (m) => m.type === 'move_stack' || m.type === 'move_stack'
-    ) as Move[];
+    const movementMoves = simpleMoves(ruleEngine, gameState);
 
     // There must be at least one legal move of distance >= 2.
     expect(movementMoves.length).toBeGreaterThan(0);
@@ -93,10 +94,7 @@ describe('RuleEngine movement scenarios (Section 8.2–8.3; FAQ 2–3)', () => {
       gameState.board
     );
 
-    const moves = ruleEngine.getValidMoves(gameState);
-    const movementMoves = moves.filter(
-      (m) => m.type === 'move_stack' || m.type === 'move_stack'
-    ) as Move[];
+    const movementMoves = simpleMoves(ruleEngine, gameState);
 
     // There must be at least one legal move of distance >= stackHeight.
     expect(movementMoves.length).toBeGreaterThan(0);
@@ -131,18 +129,13 @@ describe('RuleEngine movement scenarios (Section 8.2–8.3; FAQ 2–3)', () => {
       gameState.board
     );
 
-    const moves = ruleEngine.getValidMoves(gameState);
-    const movementMoves = moves.filter(
-      (m) => m.type === 'move_stack' || m.type === 'move_stack'
-    ) as Move[];
+    const movementMoves = simpleMoves(ruleEngine, gameState);
 
     expect(movementMoves.length).toBeGreaterThan(0);
 
     const hasTooShortMove = movementMoves.some((m) => {
       if (!m.to || !m.from) return false;
-      // For hex, RuleEngine delegates to calculateDistance using cube
-      // distance; we simply assert that no move is strictly shorter
-      // than the stack height when interpreted via dx,dy,dz.
+      // Check cube distance directly, independently of the shared validator.
       const dx = (m.to.x || 0) - (m.from.x || 0);
       const dy = (m.to.y || 0) - (m.from.y || 0);
       const dz = (m.to.z || 0) - (m.from.z || 0);
@@ -195,10 +188,12 @@ describe('RuleEngine movement scenarios (Section 8.2–8.3; FAQ 2–3)', () => {
     const collapsedBlock = pos(3, 5); // same column upward
     gameState.board.collapsedSpaces.set(`${collapsedBlock.x},${collapsedBlock.y}`, 0);
 
-    const moves = ruleEngine.getValidMoves(gameState);
-    const movementMoves = moves.filter(
-      (m) => m.type === 'move_stack' || m.type === 'move_stack'
-    ) as Move[];
+    const movementMoves = simpleMoves(ruleEngine, gameState);
+
+    // Check both open rays so an empty move list cannot pass the blocker checks.
+    expect(movementMoves.map((move) => move.to)).toEqual(
+      expect.arrayContaining([pos(1, 3), pos(3, 1)])
+    );
 
     // No legal move may "jump over" the stack at (5,3) or the
     // collapsed space at (3,5) along their respective rays.
