@@ -17,7 +17,7 @@ import { CanonicalReplayEngine } from '../../src/shared/replay/CanonicalReplayEn
 import { RecordingError, replayRecordedActions } from '../../src/shared/replay/recordedActions';
 import { checkReplayVictory } from '../../src/shared/replay/replayVictory';
 import { createLpsTrackingState } from '../../src/shared/engine/lpsTracking';
-import { trackTurnStartLps } from '../../src/shared/engine/turnStartLps';
+import { asOlderLastPlayerWin, trackTurnStartLps } from '../../src/shared/engine/turnStartLps';
 import type { BoardType, GameResult, GameState, Move } from '../../src/shared/types/game';
 import type { GameRecord } from '../../src/shared/types/gameRecord';
 import { rankingPlayers } from '../utils/finalRankingCases';
@@ -220,12 +220,11 @@ describe('one departure', () => {
     expect(lps).toEqual(expected);
   });
 
-  it('allows only effective departures to come from another seat in recorded playback', () => {
-    const state = fresh(3, {
-      departureProtocol: 'play-on-v1',
-      boardEdges: 'joined',
-      leaveRing: 'either',
-    });
+  it.each([
+    { departureProtocol: 'play-on-v1', boardEdges: 'joined', leaveRing: 'either' },
+    { departureProtocol: 'r185-v1', turnProtocol: 'explicit-v2' },
+  ] as const)('accepts only effective recorded departures under $departureProtocol', (rules) => {
+    const state = fresh(3, rules);
     const move = leave(2, 1, 'timeout');
     const record = {
       initialState: serializeGameState(state),
@@ -238,8 +237,8 @@ describe('one departure', () => {
     const row = { moveNumber: 0, phase: 'ring_placement', player: 2, moveType: 'timeout' };
     const after = replayRecordedActions({ ...record, rows: [row] });
     expect(after.currentPlayer).toBe(1);
-    expect(after.board.edges).toBe('joined');
-    expect(after.rulesOptions?.leaveRing).toBe('either');
+    expect(after.board.edges).toBe(state.board.edges);
+    expect(after.rulesOptions).toMatchObject(rules);
     expect(departedSeats(after)).toEqual([2]);
     const placement = getValidMoves(state).find((m) => m.type === 'place_ring');
     if (!placement) throw new Error('Expected a placement');
@@ -247,8 +246,21 @@ describe('one departure', () => {
       currentPlayer: 1,
       currentPhase: 'movement',
     });
+    const own = replayRecordedActions({
+      ...record,
+      moves: [placement, leave(1, 2)],
+      totalMoves: 2,
+      rows: [
+        { ...row, player: 1, moveType: 'place_ring' },
+        { moveNumber: 1, player: 1, phase: 'movement', moveType: 'resign' },
+      ],
+    });
+    expect(own.currentPlayer).toBe(2);
+    expect(departedSeats(own)).toEqual([1]);
     for (const invalid of [
       { ...record, rows: [{ ...row, player: 1 }] },
+      { ...record, rows: [{ ...row, phase: 'movement' }] },
+      { ...record, rows: [{ ...row, moveType: 'resign' }] },
       { ...record, initialState: serializeGameState(fresh(3, {})) },
       { ...record, moves: [{ ...placement, player: 2 }] },
     ]) {
@@ -329,6 +341,22 @@ describe('one departure', () => {
     const after = play(state, leave(3, 1));
     expect(after.victory).toBeUndefined();
     expect(after.state.gameStatus).toBe('active');
+    // A play-on departure cannot be an old immediate last-player win.
+    expect(asOlderLastPlayerWin(after.state, { reason: 'last_player_standing', winner: 1 })).toBe(
+      after.state
+    );
+    const record = {
+      initialState: serializeGameState(state),
+      boardType: state.board.type,
+      numPlayers: 3,
+      totalMoves: 1,
+      moves: [leave(3, 1)],
+      completed: false,
+    };
+    expect(replayRecordedActions(record).gameStatus).toBe('active');
+    expect(() => replayRecordedActions({ ...record, completed: true, winner: 1 })).toThrow(
+      /recorded result/
+    );
   });
 
   it('does not change older games or games for two', () => {

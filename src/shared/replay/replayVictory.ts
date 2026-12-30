@@ -28,7 +28,7 @@ export const buildActionDelegates = (state: GameState) => {
   };
 };
 
-/** Match the parity harness, including a victory reached before the next turn.
+/** Call after appending the action to moveHistory, as in the canonical reader.
  * A last-player win counts only after the last recorded action: see isLastPlayerWithRings. */
 export function checkReplayVictory(
   state: GameState,
@@ -41,7 +41,7 @@ export function checkReplayVictory(
   if (state.gameStatus !== 'active' || state.currentPhase !== 'ring_placement') return state;
   const last = state.moveHistory?.at(-1);
   if (last && recordedDeparture(state, last.type)) {
-    // R185. processTurn already settled any departure victory or stalemate.
+    // R185. processTurn settles departure wins and play-on stalemates.
     // Play-on starts fresh rounds even when the same seat is still to move.
     if (startsNextTurn(state, last)) trackTurnStartLps(state, lps);
     return state;
