@@ -2620,6 +2620,105 @@ describe('BackendGameHost (React host behaviour)', () => {
     expect(mockSubmitMoveById).not.toHaveBeenCalled();
   });
 
+  describe.each(['square8', 'hex8'] as const)('%s payment touch', (boardType) => {
+    it.each([
+      'late legal moves',
+      'reconnect',
+      'replacement move',
+      'a higher price',
+      'replacement choice',
+      'same offer',
+    ])('requires a fresh tap only when the payment changes across %s', (change) => {
+      setBackendHostState({ phase: 'territory_processing' });
+      const state = mockGameState;
+      if (!state) throw new Error('Missing payment board');
+      const hex = boardType === 'hex8';
+      if (hex) {
+        state.boardType = 'hex8';
+        state.board = { ...createEmptyHexBoard(9), type: 'hex8' };
+      }
+      const here = hex ? { x: 0, y: 0, z: 0 } : { x: 0, y: 0 };
+      const other = hex ? { x: 1, y: 0, z: -1 } : { x: 1, y: 0 };
+      addStack(state.board, here, 1);
+      addStack(state.board, other, 1);
+      const payments = [here, other].map((to, index): Move => ({
+        id: 'pay-' + index,
+        eliminatedRings: [{ player: 1, count: 1 }],
+        type: 'eliminate_rings_from_stack',
+        player: 1,
+        to,
+        eliminationContext: 'territory',
+        timestamp: new Date(0),
+        thinkTime: 0,
+        moveNumber: 1,
+      }));
+      const byChoice = change === 'replacement choice';
+      const question = (moveId: string): PlayerChoice => ({
+        gameId: state.id,
+        id: 'payment',
+        playerNumber: 1,
+        type: 'ring_elimination',
+        eliminationContext: 'territory',
+        prompt: 'Pay for territory',
+        options: payments.map((move, index) => ({
+          stackPosition: move.to,
+          capHeight: 1,
+          totalHeight: 1,
+          ringsToEliminate: 1,
+          moveId: index === 0 ? moveId : move.id,
+        })),
+      });
+      mockValidMoves = change === 'late legal moves' ? null : payments;
+      if (byChoice) mockPendingChoice = question('pay-0');
+      const { rerender } = render(<BackendGameHost gameId={state.id} />);
+      const cell = getSquareCell(0, 0);
+      const tap = () => {
+        fireEvent.touchStart(cell, { touches: [{ clientX: 5, clientY: 5 }] });
+        fireEvent.touchEnd(cell, { touches: [] });
+      };
+      const deliver = () => {
+        const event = new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 });
+        Object.defineProperty(event, 'pointerType', { value: 'touch' });
+        fireEvent(cell, event);
+      };
+      tap();
+      if (change === 'reconnect') {
+        mockConnectionStatus = 'reconnecting';
+        rerender(<BackendGameHost gameId={state.id} />);
+        mockConnectionStatus = 'connected';
+      }
+      const current = byChoice || change === 'replacement move' ? 'reissued' : 'pay-0';
+      if (change === 'a higher price') {
+        const board = { ...state.board, stacks: new Map(state.board.stacks) };
+        addStack(board, here, 1, 2);
+        mockGameState = { ...state, board };
+        payments[0] = { ...payments[0], eliminatedRings: [{ player: 1, count: 2 }] };
+      }
+      if (byChoice) mockPendingChoice = question(current);
+      else mockValidMoves = [payments[1], { ...payments[0], id: current, timestamp: new Date(1) }];
+      rerender(<BackendGameHost gameId={state.id} />);
+      expect(getSquareCell(0, 0)).toBe(cell);
+      deliver();
+      if (change !== 'same offer') {
+        expect(mockSubmitMoveById).not.toHaveBeenCalled();
+        expect(mockRespondToChoice).not.toHaveBeenCalled();
+        tap();
+        deliver();
+      }
+      if (byChoice) {
+        expect(mockRespondToChoice).toHaveBeenCalledTimes(1);
+        expect(mockRespondToChoice).toHaveBeenCalledWith(
+          expect.objectContaining({ moveId: current })
+        );
+        expect(mockSubmitMoveById).not.toHaveBeenCalled();
+      } else {
+        expect(mockSubmitMoveById).toHaveBeenCalledTimes(1);
+        expect(mockSubmitMoveById).toHaveBeenCalledWith(current);
+        expect(mockRespondToChoice).not.toHaveBeenCalled();
+      }
+    });
+  });
+
   it('keeps canonical elimination moves visible while the transient choice event is absent', () => {
     const state = createGameState('territory_processing');
     mockGameState = state;

@@ -218,6 +218,8 @@ describe('useSandboxInteractions', () => {
   it.each([
     ['square8', 'first click'],
     ['hex8', 'first click'],
+    ['square8', 'redraw'],
+    ['hex8', 'redraw'],
     ['square8', 'double tap'],
     ['hex8', 'double tap'],
     ['square8', 'long press'],
@@ -292,12 +294,21 @@ describe('useSandboxInteractions', () => {
           { type: 'place_ring', placementCount: 2 },
         ]);
       }
+      let secondTap: ReturnType<typeof touchStack> | undefined;
       for (const count of gesture === 'long press' ? [3] : [1, 2, 3]) {
         await act(async () => {
-          const { cell, release } = touchStack();
+          const { cell, release } = count === 2 && secondTap ? secondTap : touchStack();
           // A phone can deliver the first click immediately or wait for the double tap.
           if (release() && (gesture !== 'double tap' || count > 1)) {
-            fireEvent.click(cell, { detail: count });
+            // The first click may reach the game while the second tap is down.
+            if (gesture === 'redraw' && count === 1) secondTap = touchStack();
+            const click = new MouseEvent('click', {
+              bubbles: true,
+              cancelable: true,
+              detail: count,
+            });
+            Object.defineProperty(click, 'pointerType', { value: 'touch' });
+            fireEvent(cell, click);
           }
           jest.advanceTimersByTime(80);
         });

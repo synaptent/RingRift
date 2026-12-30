@@ -84,7 +84,11 @@ import { useSoundOptional } from '../contexts/SoundContext';
 import { useBackendBoardSelection } from '../hooks/useBackendBoardSelection';
 import { usePlacementGesture } from '../hooks/usePlacementGesture';
 import { useBackendBoardHandlers } from '../hooks/useBackendBoardHandlers';
-import { onlineBoardCell, onlineChoiceForHighlights } from '../utils/onlineChoice';
+import {
+  onlineBoardCell,
+  onlineChoiceForHighlights,
+  onlinePlacementTargets,
+} from '../utils/onlineChoice';
 import { useBackendGameStatus } from '../hooks/useBackendGameStatus';
 import { useBackendChat } from '../hooks/useBackendChat';
 import { useBackendTelemetry } from '../hooks/useBackendTelemetry';
@@ -992,7 +996,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   ) {
     const seen = new Set<string>();
     const highlights = boardHandlers.eliminationMoves.flatMap((move) => {
-      const positionKey = positionToString(move.to);
+      const positionKey = positionToString(onlineBoardCell(move.to, boardType));
       if (seen.has(positionKey)) return [];
       seen.add(positionKey);
       return [{ positionKey, intensity: 'primary' as const }];
@@ -1010,9 +1014,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   const placing = isPlayer && isMyTurn && gameState.currentPhase === 'ring_placement';
   const boardTargets =
     placing && selected && !pendingRingPlacement && validTargets.length === 0
-      ? (Array.isArray(validMoves) ? validMoves : [])
-          .filter((move) => move.type === 'place_ring')
-          .map((move) => move.to)
+      ? onlinePlacementTargets(gameState, validMoves)
       : validTargets;
   const stackDrag =
     isPlayer &&

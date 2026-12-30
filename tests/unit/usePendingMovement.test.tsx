@@ -25,7 +25,7 @@ const FROM: Position = { x: 2, y: 3 };
 const TO: Position = { x: 4, y: 5 };
 
 const STALE_WARNING = '[PendingMovement] Clearing stale pending movement after 10000ms timeout';
-const owner = { gameId: 'first', playerNumber: 1, movementIndex: 6 };
+const owner = { boardType: 'square8' as const, gameId: 'first', playerNumber: 1, movementIndex: 6 };
 const MAX_RETRIES_WARNING = '[PendingMovement] Max retries reached, clearing pending movement';
 
 function makeMove(overrides: Partial<Move> & { type: MoveType }): Move {
@@ -149,6 +149,44 @@ describe('usePendingMovement', () => {
   });
 
   describe('queued movement ownership', () => {
+    it.each(['hex8', 'hexagonal'] as const)(
+      'sends one queued hex landing with the original %s jump coordinates',
+      (boardType) => {
+        const h = setup({ currentPhase: 'ring_placement' });
+        const hex = { ...owner, boardType };
+        const from = { x: -1, y: 0, z: 1 };
+        const to = { x: 2, y: 0, z: -2 };
+        const placed = { ...placement, to: from };
+        h.ref.current = { owner: hex, from, to, placement: placed, timestamp: NOW };
+        const jump = makeMove({
+          type: 'overtaking_capture',
+          from: { x: -1, y: 0 },
+          captureTarget: { x: 1, y: 0 },
+          to: { x: 2, y: 0 },
+        });
+        h.rerender({
+          owner: hex,
+          currentPhase: 'movement',
+          lastMove: placed,
+          validMoves: [
+            { ...jump, to: { ...to, z: 0 } },
+            { ...jump, player: 2 },
+          ],
+        });
+        expect(h.submitMove).not.toHaveBeenCalled();
+        h.rerender({ validMoves: [jump] });
+        h.rerender({ validMoves: [jump] });
+        expect(h.submitMove).toHaveBeenCalledTimes(1);
+        expect(h.submitMove).toHaveBeenCalledWith({
+          type: jump.type,
+          from: jump.from,
+          to: jump.to,
+          captureTarget: jump.captureTarget,
+        });
+        expect(h.ref.current).toBeNull();
+      }
+    );
+
     it.each([
       ['wrong cell', { ...placement, to: TO }],
       ['wrong player', { ...placement, player: 2 }],

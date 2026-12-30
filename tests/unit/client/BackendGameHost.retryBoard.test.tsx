@@ -1410,6 +1410,57 @@ it('only answers the reissued choice after a paused game resumes', () => {
 });
 
 it.each([
+  ['hex8', 'line_processing', 'press'],
+  ['hex8', 'territory_processing', 'pulse'],
+  ['hex8', 'forced_elimination', 'press'],
+  ['hexagonal', 'forced_elimination', 'pulse'],
+  ['hexagonal', 'territory_processing', 'press'],
+  ['hex8', 'line_processing', 'cube'],
+] as const)(
+  'handles a %s restored stack payment without a question (%s, %s)',
+  (boardType, currentPhase, check) => {
+    const game = createTestGameState({ boardType, currentPlayer: 1, currentPhase, numPlayers: 2 });
+    const cube = (x: number) => ({ x, y: 0, z: -x });
+    addStack(game.board, cube(-1), 1, 2);
+    addStack(game.board, cube(1), 1, 2);
+    const { gameId, socket } = openReturningGame(undefined, game);
+    const paid = jest.fn();
+    socket.on('player_move_by_id', paid);
+    const type =
+      currentPhase === 'forced_elimination' ? 'forced_elimination' : 'eliminate_rings_from_stack';
+    const validMoves = [-1, 1].map((x) => ({
+      type,
+      id: 'pay-' + x,
+      player: 1,
+      moveNumber: 1,
+      to: x < 0 || check === 'cube' ? cube(x) : { x, y: 0 },
+    }));
+    act(() => {
+      socket.emit('game_state', {
+        type: 'game_update',
+        data: {
+          gameId,
+          gameState: { ...game, board: serializeBoardState(game.board) },
+          validMoves,
+        },
+        timestamp: new Date().toISOString(),
+      });
+    });
+    const board = screen.getByTestId('board-view');
+    const target = board.querySelector('button[data-x="1"][data-y="0"][data-z="-1"]');
+    if (!target) throw new Error('Missing right stack');
+    if (check !== 'press') {
+      expect(target).toHaveClass('decision-pulse-elimination');
+      expect(board.querySelectorAll('.decision-pulse-elimination')).toHaveLength(2);
+    }
+    expect(paid).not.toHaveBeenCalled();
+    fireEvent.click(target);
+    expect(paid.mock.calls).toEqual([[{ gameId, moveId: 'pay-1' }]]);
+    if (check !== 'cube') expect(validMoves[1]?.to).not.toHaveProperty('z');
+  }
+);
+
+it.each([
   ['hex8', 'pulse'],
   ['hex8', 'press'],
   ['hex8', 'cube'],
@@ -1876,6 +1927,88 @@ it.each([
     from: point(-1),
     captureTarget: point(1),
     to: point(3),
+  });
+});
+
+it.each([
+  ['hex8', 'two-part key'],
+  ['hex8', 'three-part key'],
+  ['hex8', 'mixed origin'],
+  ['hex8', 'pick'],
+  ['hex8', 'jump'],
+  ['hexagonal', 'pick'],
+  ['hexagonal', 'jump'],
+  ['hex8', 'cube'],
+] as const)('plays a %s hex movement on return (%s)', (boardType, check) => {
+  const game = createTestGameState({
+    boardType,
+    currentPlayer: 1,
+    currentPhase: 'movement',
+    numPlayers: 2,
+  });
+  const cube = (x: number) => ({ x, y: 0, z: -x });
+  const offer = (x: number) => (check === 'cube' ? cube(x) : { x, y: 0 });
+  const other = { x: -1, y: 2, z: -1 };
+  addStack(game.board, cube(-1), 1, 1);
+  addStack(game.board, other, 1, 1);
+  if (check === 'jump') addStack(game.board, cube(1), 2, 1);
+  if (check !== 'pick' && check !== 'mixed origin')
+    game.mustMoveFromStackKey = check === 'two-part key' ? '-1,0' : '-1,0,1';
+  const { socket, gameId } = openReturningGame(undefined, game);
+  const moves = jest.fn();
+  socket.on('player_move', moves);
+  const from = offer(-1);
+  const to = offer(2);
+  const jump = check === 'jump';
+  const intended = {
+    id: 'play',
+    moveNumber: 1,
+    player: 1,
+    type: jump ? 'overtaking_capture' : 'move_stack',
+    from,
+    to,
+    ...(jump ? { captureTarget: offer(1) } : {}),
+  };
+  const validMoves = [
+    {
+      id: 'other',
+      moveNumber: 1,
+      player: 1,
+      type: 'move_stack',
+      from: check === 'pick' ? other : check === 'mixed origin' ? cube(-1) : from,
+      to: check === 'pick' ? { x: 1, y: 2, z: -3 } : offer(-2),
+    },
+    intended,
+  ];
+  act(() => {
+    socket.emit('game_state', {
+      type: 'game_update',
+      data: { gameId, gameState: { ...game, board: serializeBoardState(game.board) }, validMoves },
+      timestamp: new Date().toISOString(),
+    });
+  });
+  const cell = (x: number) => {
+    const button = screen
+      .getByTestId('board-view')
+      .querySelector(`button[data-x="${x}"][data-y="0"][data-z="${-x}"]`);
+    if (!button) throw new Error('Missing hex');
+    return button;
+  };
+  if (check === 'pick') fireEvent.click(cell(-1));
+  if (check !== 'jump') {
+    expect(cell(-1)).toHaveAttribute('aria-pressed', 'true');
+    expect(cell(2)).toHaveAccessibleName(/valid move target/i);
+  }
+  expect(moves).not.toHaveBeenCalled();
+  fireEvent.click(cell(2));
+  expect(moves).toHaveBeenCalledTimes(1);
+  const [answer] = moves.mock.calls[0];
+  expect(answer.gameId).toBe(gameId);
+  expect(answer.move.moveType).toBe(intended.type);
+  expect(JSON.parse(answer.move.position)).toEqual({
+    from,
+    to,
+    ...(jump ? { captureTarget: offer(1) } : {}),
   });
 });
 

@@ -1,5 +1,8 @@
 import {
   positionsEqual,
+  positionToString,
+  type GameState,
+  type Move,
   type BoardState,
   type BoardType,
   type PlayerChoice,
@@ -20,6 +23,21 @@ export function onlineBoardCell(pos: Position, board: BoardType): Position {
 export function onlineCellMatch(board: BoardType) {
   return (a: Position, b: Position) =>
     positionsEqual(onlineBoardCell(a, board), onlineBoardCell(b, board));
+}
+
+// Several counts can be offered at one cell. Only mark it once, including
+// when the offers mix axial and cube coordinates.
+export function onlinePlacementTargets(
+  state: GameState,
+  moves: readonly Move[] | null | undefined
+): Position[] {
+  const cells = new Map<string, Position>();
+  for (const move of moves ?? []) {
+    if (move.type !== 'place_ring' || move.player !== state.currentPlayer || !move.to) continue;
+    const cell = onlineBoardCell(move.to, state.boardType);
+    cells.set(positionToString(cell), cell);
+  }
+  return [...cells.values()];
 }
 
 export function onlineRegionForDisplay(
