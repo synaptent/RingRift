@@ -16,6 +16,7 @@ export interface BackendGameToolsProps {
   open: boolean;
   onToggle: (open: boolean) => void;
   gameId: string;
+  viewerId?: string | undefined;
   gameState: GameState;
   victoryState: GameResult | null;
   ringGoal: number | undefined;
@@ -34,6 +35,7 @@ export function BackendGameTools({
   open,
   onToggle,
   gameId,
+  viewerId,
   gameState,
   victoryState,
   ringGoal,
@@ -82,6 +84,7 @@ export function BackendGameTools({
           ]}
         />
         <GameHistoryPanel
+          viewerId={viewerId}
           gameId={gameId}
           boardType={boardType}
           historyRevision={liveHistoryRevision(gameState, victoryState)}

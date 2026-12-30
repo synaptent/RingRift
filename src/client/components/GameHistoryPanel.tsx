@@ -66,6 +66,7 @@ import { formatMoveTypeLabel, positionlessMoveLabel } from '../utils/moveTypeLab
 export interface GameHistoryPanelProps {
   /** Game ID to fetch history for */
   gameId: string;
+  viewerId?: string | undefined;
   /** Use the same cell names as the live board when known. */
   boardType?: BoardType | undefined;
   /** Changes when a live move or the game result changes. */
@@ -493,6 +494,7 @@ function MoveItem({ playerName, move, boardType }: MoveItemProps) {
  */
 export function GameHistoryPanel({
   gameId,
+  viewerId,
   boardType,
   historyRevision: revision,
   roomState,
@@ -523,6 +525,7 @@ export function GameHistoryPanel({
   const historyRevision = useMemo(
     () => ({
       revision,
+      viewerId,
       roomStatus,
       roomRounds,
       roomBoard,
@@ -534,6 +537,7 @@ export function GameHistoryPanel({
     }),
     [
       revision,
+      viewerId,
       roomStatus,
       roomRounds,
       roomBoard,
@@ -672,7 +676,7 @@ export function GameHistoryPanel({
         const data = await readWithDeadline(
           controller,
           'The move history request timed out.',
-          (signal) => gameApi.getGameHistory(gameId, signal)
+          (signal) => gameApi.getGameHistory(gameId, signal, viewerId)
         );
         if (cancelled) return;
         if (data?.gameId !== gameId) {
@@ -759,6 +763,7 @@ export function GameHistoryPanel({
     };
   }, [
     gameId,
+    viewerId,
     collapsed,
     historyRevision,
     reloadVersion,
@@ -921,7 +926,7 @@ export function GameHistoryPanel({
     let receivedDetails = false;
     try {
       const details = await readWithDeadline(request, 'The replay request timed out.', (signal) =>
-        gameApi.getGameDetails(gameId, signal)
+        gameApi.getGameDetails(gameId, signal, viewerId)
       );
       if (request !== replayRequest.current) return;
       receivedDetails = true;

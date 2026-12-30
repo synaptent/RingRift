@@ -88,7 +88,11 @@ function RecentGames({ userId }: { userId: string }) {
   useEffect(() => {
     const controller = new AbortController();
     readWithDeadline(controller, 'Recent games request timed out.', (signal) =>
-      gameApi.getUserGames(userId, { limit: RECENT_GAME_LIMIT, status: 'completed', signal })
+      gameApi.getUserGames(
+        userId,
+        { limit: RECENT_GAME_LIMIT, status: 'completed', signal },
+        userId
+      )
     )
       .then((res) => {
         if (!controller.signal.aborted && isCompletedPage(res, RECENT_GAME_LIMIT)) {

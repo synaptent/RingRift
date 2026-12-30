@@ -1341,7 +1341,8 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
                   },
                   signal,
                   announcedResult?.reason,
-                  announcedResult?.finalScore
+                  announcedResult?.finalScore,
+                  user?.id
                 )
             : undefined
         }
@@ -1459,6 +1460,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
                 />
               )}
               <BackendGameTools
+                viewerId={user?.id}
                 open={showAdvancedSidebarPanels}
                 onToggle={setShowAdvancedSidebarPanels}
                 gameId={gameId}

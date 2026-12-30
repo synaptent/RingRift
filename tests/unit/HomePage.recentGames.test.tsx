@@ -267,11 +267,15 @@ describe('HomePage recent games and welcome banner', () => {
       view.rerender(page());
       expect(screen.queryByText('Recent games')).not.toBeInTheDocument();
       expect(screen.queryByLabelText(BANNER)).not.toBeInTheDocument();
-      expect(getUserGames).toHaveBeenLastCalledWith(second.id, {
-        limit: 5,
-        status: 'completed',
-        signal: expect.any(AbortSignal),
-      });
+      expect(getUserGames).toHaveBeenLastCalledWith(
+        second.id,
+        {
+          limit: 5,
+          status: 'completed',
+          signal: expect.any(AbortSignal),
+        },
+        second.id
+      );
       await act(async () => request.resolve(reply([])));
       expect(screen.getByLabelText(BANNER)).toBeInTheDocument();
     });
