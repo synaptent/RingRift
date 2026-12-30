@@ -160,6 +160,31 @@ describe('GET /api/users/me/export AI loss vs draw regression (RR15-1)', () => {
       },
       {
         ...baseGame,
+        id: 'old-tiebreak',
+        status: 'finished',
+        winnerId: null,
+        outcome: 'draw',
+        gameState: {},
+        finalState: { winner: 2, history: ['synthetic-position'] },
+      },
+      {
+        ...baseGame,
+        id: 'awarded',
+        winnerId: null,
+        outcome: 'abandonment',
+        gameState: {},
+        finalState: JSON.stringify({ gameResult: { winner: 2, reason: 'abandonment' } }),
+      },
+      {
+        ...baseGame,
+        id: 'bad-final',
+        winnerId: null,
+        outcome: null,
+        gameState: { result: { winner: 2, reason: 'territory_control' } },
+        finalState: 'unreadable',
+      },
+      {
+        ...baseGame,
         id: 'game-true-draw',
         winnerId: null,
         outcome: 'draw',
@@ -204,7 +229,15 @@ describe('GET /api/users/me/export AI loss vs draw regression (RR15-1)', () => {
     const queries = mockGameFindMany.mock.calls.map(([query]) => query);
     expect(queries).toHaveLength(2);
     expect(queries[0].select).not.toHaveProperty('gameState');
-    expect(queries[1].where.id?.in).toEqual(['game-ai-loss-snapshot-only', 'game-true-draw']);
+    expect(queries[0].select).not.toHaveProperty('finalState');
+    expect(queries[1].where.id?.in).toEqual([
+      'game-ai-loss-snapshot-only',
+      'old-tiebreak',
+      'awarded',
+      'bad-final',
+      'game-true-draw',
+    ]);
+    expect(res.text).not.toMatch(/synthetic-position|gameState|finalState/);
 
     const byId = Object.fromEntries(
       (res.body.games as Array<{ id: string; result: string }>).map((g) => [g.id, g.result])
@@ -214,9 +247,51 @@ describe('GET /api/users/me/export AI loss vs draw regression (RR15-1)', () => {
     expect(byId['game-ai-loss-snapshot-only']).toBe('loss');
     expect(byId['game-ai-loss-outcome-only']).toBe('loss');
 
+    expect([byId['old-tiebreak'], byId.awarded, byId['bad-final']]).toEqual([
+      'loss',
+      'loss',
+      'loss',
+    ]);
+
     // Controls: true draw, human win, and human loss remain accurate.
     expect(byId['game-true-draw']).toBe('draw');
     expect(byId['game-human-win']).toBe('win');
     expect(byId['game-human-loss']).toBe('loss');
+  });
+
+  it('resolves only ambiguous games in bounded batches without changing export order', async () => {
+    const rows = Array.from({ length: 21 }, (_, i) => ({
+      id: 'game-' + i,
+      status: 'completed',
+      maxPlayers: 2,
+      player1Id: AUTH_USER.id,
+      winnerId: null,
+      outcome: 'draw',
+      moves: [],
+    }));
+    mockGameFindMany.mockImplementation(async ({ where, select }) => {
+      if (!where.id) return rows;
+      expect(select).toMatchObject({ gameState: true, finalState: true });
+      return rows
+        .filter((row) => where.id?.in.includes(row.id))
+        .reverse()
+        .map((row) => ({
+          ...row,
+          gameState: row.id === 'game-20' ? 'unreadable' : {},
+          finalState: row.id === 'game-1' || row.id === 'game-20' ? { winner: 2 } : {},
+        }));
+    });
+
+    const res = await request(createTestApp()).get('/api/users/me/export').expect(200);
+    const batches = mockGameFindMany.mock.calls.slice(1).map(([query]) => query.where.id?.in);
+    expect(batches.map((ids) => ids?.length)).toEqual([20, 1]);
+    expect(res.body.games).toEqual(
+      rows.map(({ id }) =>
+        expect.objectContaining({
+          id,
+          result: id === 'game-1' || id === 'game-20' ? 'loss' : 'draw',
+        })
+      )
+    );
   });
 });
