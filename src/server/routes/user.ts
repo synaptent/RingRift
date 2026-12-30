@@ -1,7 +1,7 @@
 import { closeGamesWithoutPeople, leaveWaitingGames } from '../services/openGames';
 import { leaderboardPage, rankedPlayers } from '../services/leaderboardPage';
 import { filteredLeaderboard } from '../services/filteredLeaderboard';
-import { replayMetadata } from '../services/replayMetadata';
+import { readGameSnapshot, replayMetadata } from '../services/replayMetadata';
 import { Router, Response } from 'express';
 import { Prisma, GameStatus as PrismaGameStatus } from '@prisma/client';
 import {
@@ -1682,29 +1682,53 @@ router.get(
     const games = gamesResult.data;
     const wasGamesTruncated = games.length >= MAX_EXPORT_GAMES;
 
-    // An AI winner has no account, so winnerId is null for its wins as well as
-    // for draws. The stored outcome settles most games. Read the much larger
-    // saved position only for the few where it does not.
+    // A tiebreak win can be filed under draw and an AI has no winnerId.
+    // Older games may record the winning seat only in the final position.
     const isUnclearResult = (game: (typeof games)[number]) =>
       (game.status === 'completed' || game.status === 'finished') &&
       game.winnerId == null &&
       !(game.outcome != null && OUTCOMES_WITH_A_WINNER.has(game.outcome));
     const unclearIds = games.filter(isUnclearResult).map((game) => game.id);
-    const gamesWonByAI = new Set<string>();
-    if (unclearIds.length > 0) {
+    const savedOutcomes = new Map<string, 'loss' | 'abandoned'>();
+    const exportSnapshot = (raw: unknown, gameId: string) => {
+      try {
+        return readGameSnapshot(raw);
+      } catch {
+        // A malformed copy should not hide a result in the other one.
+        httpLogger.warn(req, 'Exported game snapshot unavailable', { gameId });
+        return {};
+      }
+    };
+    // Bound the number of large saved positions loaded at once.
+    const batchSize = 20;
+    for (let start = 0; start < unclearIds.length; start += batchSize) {
       const savedResult = await withQueryTimeoutStrict(
         prisma.game.findMany({
-          where: { id: { in: unclearIds } },
-          select: { id: true, status: true, outcome: true, maxPlayers: true, gameState: true },
+          where: { id: { in: unclearIds.slice(start, start + batchSize) } },
+          select: {
+            id: true,
+            status: true,
+            outcome: true,
+            maxPlayers: true,
+            gameState: true,
+            finalState: true,
+          },
         })
       );
       if (!savedResult.success) {
         throw createError('Export query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
       }
-      for (const { id, ...saved } of savedResult.data) {
+      for (const { id, gameState, finalState, ...saved } of savedResult.data) {
         try {
-          const metadata = replayMetadata(saved);
-          if ('result' in metadata && metadata.result.winner != null) gamesWonByAI.add(id);
+          const metadata = replayMetadata({
+            ...saved,
+            gameState: exportSnapshot(gameState, id),
+            finalState: exportSnapshot(finalState, id),
+          });
+          if ('result' in metadata) {
+            if (metadata.result.winner != null) savedOutcomes.set(id, 'loss');
+            else if (metadata.result.reason === 'abandonment') savedOutcomes.set(id, 'abandoned');
+          }
         } catch {
           httpLogger.warn(req, 'Exported game result unavailable', { gameId: id });
         }
@@ -1718,10 +1742,10 @@ router.get(
       if (game.status === 'completed' || game.status === 'finished') {
         if (game.winnerId === userId) {
           result = 'win';
-        } else if (game.winnerId != null || !isUnclearResult(game) || gamesWonByAI.has(game.id)) {
+        } else if (!isUnclearResult(game)) {
           result = 'loss';
         } else {
-          result = 'draw';
+          result = savedOutcomes.get(game.id) ?? 'draw';
         }
       } else if (game.status === 'abandoned' || game.status === 'cancelled') {
         result = 'abandoned';
