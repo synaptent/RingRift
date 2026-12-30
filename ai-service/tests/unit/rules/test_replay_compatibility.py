@@ -49,6 +49,8 @@ def test_current_records_avoid_legacy_normalization(format_: str) -> None:
     result = replay_with_legacy_fallback({"initial_state": opening, "moves": iter(actions)}, strict=True)
     assert (opening, actions) == before
     assert result.final_state == expected
+    assert result.final_state is not None
+    assert result.final_state.move_history[0] is not moves[0]
     assert not result.used_legacy
     assert result.warnings is None
     stats = get_legacy_replay_stats()
@@ -84,7 +86,7 @@ def test_late_alias_in_iterator_keeps_the_played_prefix() -> None:
     assert stats["canonical_replays_total"] == 0
 
 
-@pytest.mark.parametrize("change", ["actor", "number", "offset", "phase"])
+@pytest.mark.parametrize("change", ["actor", "number", "offset", "conflict", "phase"])
 def test_a_contradiction_cannot_be_retried_as_a_legacy_move(change: str) -> None:
     initial, _, moves = _build_opening_placement_and_movement()
     place = moves[0].model_dump(mode="json", by_alias=True)
@@ -96,6 +98,8 @@ def test_a_contradiction_cannot_be_retried_as_a_legacy_move(change: str) -> None
         place["moveNumber"] = 5
     if change == "offset":
         row["moveNumber"] = 1
+    if change == "conflict":
+        row["move_number"] = 1
     if change == "phase":
         row["phase"] = "movement"
     reset_legacy_replay_stats()
@@ -256,6 +260,13 @@ def test_only_an_old_last_player_record_can_continue_after_an_ending(ending: str
         assert result.final_state is not None
         assert result.final_state.board == GameEngine.apply_move(initial, moves[0]).board
         assert result.final_state.current_phase == GamePhase.MOVEMENT
+        # Historical row metadata describes the stored opening, not the
+        # action's active phase after the compatibility rewind.
+        row = {"moveNumber": 0, "phase": "game_over", "move": moves[0].model_dump(mode="json")}
+        record = {"initial_state": ended, "moves": [row]}
+        assert replay_with_legacy_fallback(record, strict=True).final_state == result.final_state
+        row["phase"] = "ring_placement"
+        assert not replay_with_legacy_fallback(record).success
     else:
         assert result.final_state is None
         assert "after the game ended" in (result.error_message or "")

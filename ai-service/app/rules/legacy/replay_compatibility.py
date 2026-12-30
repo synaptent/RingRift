@@ -194,7 +194,7 @@ def _read_move(data: object, index: int, player: int, warnings: list[str]) -> Mo
 
     if isinstance(data, Move):
         if data.type.value.upper() not in LEGACY_TO_CANONICAL_MOVE_TYPE:
-            return data
+            return data.model_copy(deep=True)
         data = data.model_dump(mode="json")
     if not isinstance(data, dict):
         raise ValueError(f"Invalid move at index {index}")
@@ -238,8 +238,16 @@ def _replay_record(record: ReplayRecord, old_schema: bool, warnings: list[str]) 
     # origin once so a later change of row format cannot restart the sequence.
     offset = len(state.move_history)
     for index, row in enumerate(moves):
-        if index == 0 and isinstance(row, dict) and "move" in row and row.get("moveNumber") == 0:
-            offset = 0
+        if isinstance(row, dict) and "move" in row:
+            # Match the DB reader before an old last-player win is rewound.
+            # Row offsets are zero-based and the actions themselves one-based.
+            if index == 0 and row.get("moveNumber", row.get("move_number")) == 0:
+                offset = 0
+            if not old_schema and (
+                any(row[key] != offset + index for key in ("moveNumber", "move_number") if key in row)
+                or row.get("phase") not in (None, state.current_phase.value)
+            ):
+                raise ValueError(f"Contradictory metadata at index {index}")
         move = _read_move(row, index, state.current_player, warnings)
         number = offset + index + 1
         if move.move_number is None:
@@ -257,13 +265,6 @@ def _replay_record(record: ReplayRecord, old_schema: bool, warnings: list[str]) 
                 raise ValueError(f"Cannot apply move at index {index} after the game ended")
             if not warnings:
                 warnings.append("Continued an old last-player recording")
-
-        # The storage offset is zero-based. The action itself is one-based.
-        if isinstance(row, dict) and "move" in row and (
-            row.get("moveNumber", number - 1) != number - 1
-            or row.get("phase") not in (None, state.current_phase.value)
-        ):
-            raise ValueError(f"Contradictory metadata at index {index}")
 
         # Recorded replay also accepts these two pre-R075 skip spellings.
         if not warnings and (
