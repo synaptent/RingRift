@@ -119,6 +119,7 @@ describe('profile account lifetime', () => {
           await act(async () => old.resolve({ ...first, username: 'Stale' }));
           expect(screen.getByRole('heading', { name: 'TestUser' })).toBeInTheDocument();
           expect(getProfile).toHaveBeenCalledTimes(2);
+          expect(getProfile.mock.calls.map(([, owner]) => owner)).toEqual([first.id, first.id]);
           expect(screen.getByText('View Game')).toHaveAttribute('href', '/game/game-user-1');
           expect(authApi.updateProfile).not.toHaveBeenCalled();
           expect(jest.getTimerCount()).toBe(0);
@@ -194,6 +195,7 @@ describe('profile account lifetime', () => {
       expect(screen.queryByText('Could not load games')).not.toBeInTheDocument();
       expect(games).toHaveBeenCalledTimes(2);
       expect(games.mock.calls[1][1].signal).not.toBe(gamesSignal());
+      expect(games.mock.calls.map(([, , viewer]) => viewer)).toEqual([first.id, first.id]);
       expect(authApi.getProfile).toHaveBeenCalledTimes(1);
       expect(userApi.getStats).toHaveBeenCalledTimes(1);
       expect(authApi.updateProfile).not.toHaveBeenCalled();
@@ -217,6 +219,11 @@ describe('profile account lifetime', () => {
       expect(screen.getByRole('group', { name: 'Rating history' })).toHaveFocus();
       expect(screen.queryByText('Retry rating history')).not.toBeInTheDocument();
       expect(ratings).toHaveBeenCalledTimes(3);
+      expect(ratings.mock.calls.map(([, viewer]) => viewer)).toEqual([
+        first.id,
+        first.id,
+        first.id,
+      ]);
       expect(gameApi.getUserGames).toHaveBeenCalledTimes(1);
       expect(authApi.getProfile).toHaveBeenCalledTimes(1);
     });
@@ -239,6 +246,8 @@ describe('profile account lifetime', () => {
       await advance(0);
       expect(games.mock.calls[1][1].signal.aborted).toBe(true);
       expect(ratings.mock.calls[1][0].aborted).toBe(true);
+      expect(games.mock.calls[2][2]).toBe(second.id);
+      expect(ratings.mock.calls[2][1]).toBe(second.id);
       await act(async () => {
         oldGames.reject(new Error('late'));
         oldRatings.reject(new Error('late'));
@@ -529,11 +538,15 @@ describe('ProfilePage recent games reason labels', () => {
         expect(screen.getByText(/Recent Games/i)).toBeInTheDocument();
       });
 
-      expect(gameApi.getUserGames).toHaveBeenCalledWith(user.id, {
-        limit: 100,
-        status: 'completed',
-        signal: expect.any(AbortSignal),
-      });
+      expect(gameApi.getUserGames).toHaveBeenCalledWith(
+        user.id,
+        {
+          limit: 100,
+          status: 'completed',
+          signal: expect.any(AbortSignal),
+        },
+        user.id
+      );
       expect(gameApi.getGames).not.toHaveBeenCalled();
 
       // Victory/Defeat label still present (may also match "First Victory" achievement)

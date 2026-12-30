@@ -11,11 +11,11 @@ function pause() {
 }
 
 function response(config: InternalAxiosRequestConfig, data: unknown): AxiosResponse {
-  return { config, status: 200, statusText: 'OK', headers: {}, data: { data } };
+  return { config, status: 200, statusText: 'OK', headers: {}, data: { success: true, data } };
 }
 
 const edit = () => authApi.updateProfile({ username: 'edited' });
-const saved = { username: 'edited' };
+const saved = { id: 'u1', username: 'edited' };
 
 describe('session ownership of delayed 401 responses', () => {
   const apiAdapter = api.defaults.adapter;

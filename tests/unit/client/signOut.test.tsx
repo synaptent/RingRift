@@ -96,7 +96,8 @@ describe('signing out', () => {
       if (!token || expired.has(token)) throw refuse(config);
       await held.get('profile:' + accountOf(token));
       served.push(accountOf(token));
-      return reply(config, { user: { id: accountOf(token) } });
+      const id = accountOf(token);
+      return reply(config, { user: { id, username: id } });
     };
   });
 

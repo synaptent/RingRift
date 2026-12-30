@@ -25,9 +25,9 @@ async function deleteAccount(userId: string): Promise<void> {
     const stillThere = await readWithDeadline(
       new AbortController(),
       'Profile request timed out.',
-      (signal) => authApi.getProfile(signal)
+      (signal) => authApi.getProfile(signal, userId)
     ).then(
-      () => true,
+      (account) => (account.id === userId ? true : undefined),
       (readError: unknown) => (isGone(readError) ? false : undefined)
     );
     if (stillThere === false) return;

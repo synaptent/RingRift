@@ -65,6 +65,50 @@ describe('ConfirmEmailReminder', () => {
     expect(screen.getByText(TITLE)).toBeInTheDocument();
   });
 
+  it.each([
+    { emailVerified: 'false' },
+    { emailVerified: 1 },
+    { emailVerified: true, email: 'previous@example.test' },
+    { emailVerified: true, email: undefined },
+  ])('keeps the reminder until the displayed address is confirmed %p', async (reply) => {
+    getProfile.mockResolvedValueOnce({ ...account, emailVerified: false });
+    getProfile.mockResolvedValueOnce({ ...account, ...reply });
+    await act(async () => {
+      renderReminder();
+    });
+    expect(screen.getByText(TITLE)).toBeInTheDocument();
+    expect(getProfile).toHaveBeenLastCalledWith(expect.any(AbortSignal), account.id);
+    getProfile.mockResolvedValueOnce({ ...account, emailVerified: true });
+    await act(async () => {
+      fireEvent.focus(window);
+    });
+    expect(screen.queryByText(TITLE)).not.toBeInTheDocument();
+  });
+
+  it('ignores an older confirmation after focus returns a newer unconfirmed profile', async () => {
+    const waiting = { ...account, emailVerified: false };
+    let answer!: (profile: typeof waiting) => void;
+    getProfile.mockResolvedValueOnce(waiting);
+    getProfile.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve;
+      })
+    );
+    getProfile.mockResolvedValueOnce(waiting);
+    const view = renderReminder();
+    await screen.findByText(TITLE);
+    await act(async () => {
+      fireEvent.focus(window);
+    });
+    await act(async () => answer({ ...waiting, emailVerified: true }));
+    expect(screen.getByText(TITLE)).toBeInTheDocument();
+    expect(getProfile.mock.calls[1][0].aborted).toBe(true);
+    getProfile.mockReturnValueOnce(new Promise(() => {}));
+    fireEvent.focus(window);
+    view.unmount();
+    expect(getProfile.mock.calls[3][0].aborted).toBe(true);
+  });
+
   function openApp(url: string) {
     render(
       <MemoryRouter initialEntries={[url]}>
