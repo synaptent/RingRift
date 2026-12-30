@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { ReplayPanel } from '../../../src/client/components/ReplayPanel';
+import type { BoardType } from '../../../src/shared/types/game';
 import { gameApi } from '../../../src/client/services/api';
 
 jest.mock('../../../src/client/contexts/AuthContext', () => ({
@@ -9,6 +10,74 @@ jest.mock('../../../src/client/contexts/AuthContext', () => ({
 jest.mock('../../../src/client/services/api', () => ({
   gameApi: { getUserGames: jest.fn(), getGameHistory: jest.fn(), getGameDetails: jest.fn() },
 }));
+
+async function openReplay(
+  boardType: BoardType,
+  placement: Record<string, unknown> = {},
+  movement: Record<string, unknown> = {},
+  json = false
+) {
+  const timestamp = '2026-01-01T00:00:00Z';
+  const game = {
+    id: 'sample',
+    boardType,
+    status: 'completed' as const,
+    maxPlayers: 2,
+    moveCount: 2,
+    createdAt: timestamp,
+  };
+  jest.mocked(gameApi.getUserGames).mockResolvedValueOnce({
+    games: [{ ...game, playerCount: 2 }],
+    pagination: { total: 1, limit: 100, offset: 0, hasMore: false },
+  });
+  jest.mocked(gameApi.getGameDetails).mockResolvedValueOnce({
+    ...game,
+    updatedAt: timestamp,
+    isRated: false,
+    allowSpectators: true,
+    players: [{ id: 'p1', username: 'First', rating: 1500 }],
+  });
+  const actor = { playerId: 'p1', playerName: 'First', timestamp };
+  const hex = boardType.startsWith('hex');
+  const from = hex ? { x: 0, y: 0, z: 0 } : { x: 0, y: 0 };
+  const to = hex ? { x: 0, y: 1, z: -1 } : { x: 1, y: 0 };
+  const data = (move: Record<string, unknown>) =>
+    json ? (JSON.stringify(move) as unknown as Record<string, unknown>) : move;
+  jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
+    gameId: game.id,
+    totalMoves: 2,
+    moves: [
+      {
+        ...actor,
+        moveNumber: 1,
+        moveType: 'place_ring',
+        moveData: data({
+          type: 'place_ring',
+          player: 1,
+          to: from,
+          placementCount: 1,
+          ...placement,
+        }),
+      },
+      {
+        ...actor,
+        moveNumber: 2,
+        moveType: 'move_stack',
+        moveData: data({ type: 'move_stack', player: 1, from, to, ...movement }),
+      },
+    ],
+  });
+  render(
+    <ReplayPanel
+      onStateChange={jest.fn()}
+      onReplayModeChange={jest.fn()}
+      onForkFromPosition={jest.fn()}
+      defaultCollapsed={false}
+    />
+  );
+  fireEvent.click(await screen.findByText(game.id));
+  return screen.findByTitle(/^Move 2:/);
+}
 
 // The sandbox board counts square ranks from the bottom. Hex files follow the r axis.
 it.each([
@@ -19,58 +88,7 @@ it.each([
 ] as const)(
   'identifies the same cells on the %s replay board, timeline and move card',
   async (boardType, start, end) => {
-    const timestamp = '2026-01-01T00:00:00Z';
-    const game = {
-      id: 'sample',
-      boardType,
-      status: 'completed' as const,
-      maxPlayers: 2,
-      moveCount: 2,
-      createdAt: timestamp,
-    };
-    jest.mocked(gameApi.getUserGames).mockResolvedValueOnce({
-      games: [{ ...game, playerCount: 2 }],
-      pagination: { total: 1, limit: 100, offset: 0, hasMore: false },
-    });
-    jest.mocked(gameApi.getGameDetails).mockResolvedValueOnce({
-      ...game,
-      updatedAt: timestamp,
-      isRated: false,
-      allowSpectators: true,
-      players: [{ id: 'p1', username: 'First', rating: 1500 }],
-    });
-    const actor = { playerId: 'p1', playerName: 'First', timestamp };
-    const hex = boardType.startsWith('hex');
-    const from = hex ? { x: 0, y: 0, z: 0 } : { x: 0, y: 0 };
-    const to = hex ? { x: 0, y: 1, z: -1 } : { x: 1, y: 0 };
-    jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
-      gameId: game.id,
-      totalMoves: 2,
-      moves: [
-        {
-          ...actor,
-          moveNumber: 1,
-          moveType: 'place_ring',
-          moveData: { type: 'place_ring', player: 1, to: from, placementCount: 1 },
-        },
-        {
-          ...actor,
-          moveNumber: 2,
-          moveType: 'move_stack',
-          moveData: { type: 'move_stack', player: 1, from, to },
-        },
-      ],
-    });
-    render(
-      <ReplayPanel
-        onStateChange={jest.fn()}
-        onReplayModeChange={jest.fn()}
-        onForkFromPosition={jest.fn()}
-        defaultCollapsed={false}
-      />
-    );
-    fireEvent.click(await screen.findByText(game.id));
-    const movement = await screen.findByTitle(/^Move 2:/);
+    const movement = await openReplay(boardType);
     expect(movement).toHaveTextContent(start);
     expect(movement).toHaveTextContent(end);
     expect(screen.getByText(start)).toBeVisible();
@@ -83,3 +101,22 @@ it.each([
     expect(screen.queryByText(end)).not.toBeInTheDocument();
   }
 );
+
+describe.each(['object', 'JSON text'])('think time in %s history', (encoding) => {
+  it.each([
+    [{ thinkTimeMs: 0, thinkTime: 45 }, '0ms', {}],
+    [{ thinkTime: 75 }, '75ms', { thinkTimeMs: '13', thinkTime: 50 }],
+    [{ thinkTimeMs: null, thinkTime: 35 }, '35ms', { thinkTimeMs: -1 }],
+    [{ thinkTimeMs: 41 }, '41ms', { thinkTime: null }],
+  ] as const)(
+    'distinguishes %j from an unmeasured move when seeking',
+    async (measured, label, unknownTime) => {
+      const movement = await openReplay('square8', measured, unknownTime, encoding === 'JSON text');
+      expect(screen.queryByText(/^-?\d+ms$/)).toBeNull();
+      fireEvent.click(screen.getByTitle(/^Move 1:/));
+      expect(screen.getByText(label)).toBeVisible();
+      fireEvent.click(movement);
+      expect(screen.queryByText(/^-?\d+ms$/)).toBeNull();
+    }
+  );
+});

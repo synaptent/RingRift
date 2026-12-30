@@ -784,7 +784,7 @@ describe('SandboxGameHost - Replay & Autosave', () => {
     expect(screen.getByLabelText('Move scrubber')).toBeDisabled();
   });
 
-  it('keeps the captured cell visible through a return jump and clears it on the no-line step', () => {
+  it('marks only the last crossed cell on replay passes after a return jump', () => {
     const { show } = openRecordedBoard();
     const back = recordedAt(17);
     expect(back.board.stacks.has('1,4')).toBe(false);
@@ -798,7 +798,21 @@ describe('SandboxGameHost - Replay & Autosave', () => {
     });
     expect(show(recordedAt(16))).toEqual(marks('0,3', '4,7'));
     expect(show(back)).toEqual(marks('4,7', '0,3'));
-    expect(show(recordedAt(18))).toBeUndefined();
+    // Replay retains the last path through both passes. The history slider
+    // above has no trace and still clears its marks at step 18.
+    for (const step of [18, 19]) {
+      expect(show(recordedAt(step))).toEqual({
+        choiceKind: 'other',
+        highlights: [
+          {
+            positionKey: '1,4',
+            intensity: 'secondary',
+            reviewLabel: 'Last jump crossed this cell',
+          },
+        ],
+      });
+    }
+    expect(show(recordedAt(20))).toBeUndefined();
     expect(show(recordedAt(2))).toBeUndefined(); // Ordinary travel already has a trace.
   });
 

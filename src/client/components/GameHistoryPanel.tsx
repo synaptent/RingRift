@@ -1128,6 +1128,7 @@ export function GameHistoryPanel({
                         <div className="flex flex-col md:flex-row gap-3">
                           <div className="flex flex-1 justify-center items-start min-w-0 overflow-clip pt-3">
                             <BoardView
+                              traceMode="history"
                               boardType={replayGameState.boardType}
                               board={replayGameState.board}
                               squareRankFromBottom

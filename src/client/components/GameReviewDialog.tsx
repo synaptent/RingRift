@@ -442,6 +442,7 @@ export function GameReviewDialog({
           <>
             <div className="mx-auto flex justify-center w-full max-w-[min(43dvh,27rem)] overflow-clip">
               <BoardView
+                traceMode="history"
                 boardType={board.type}
                 board={board}
                 squareRankFromBottom

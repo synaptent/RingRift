@@ -1,6 +1,6 @@
 import { useRef, useEffect } from 'react';
 import { describeRecordedChoice } from '../adapters/decisionHistory';
-import { positionlessMoveLabel } from '../utils/moveTypeLabels';
+import { formatMoveTypeLabel, positionlessMoveLabel } from '../utils/moveTypeLabels';
 import {
   formatMove,
   formatPosition,
@@ -138,13 +138,11 @@ function formatMoveCompact(move: Move, options: MoveNotationOptions): string {
     }
     case 'overtaking_capture':
     case 'continue_capture_segment': {
-      if (move.from && move.captureTarget) {
-        return `${safeFormatPosition(move.from, options)}${typeSymbol}${safeFormatPosition(move.captureTarget, options)}→${safeFormatPosition(move.to, options)}${formatWay(move)}${formatLeft(move)}`;
-      }
-      if (move.from) {
-        return `${safeFormatPosition(move.from, options)}${typeSymbol}${safeFormatPosition(move.to, options)}`;
-      }
-      return `${typeSymbol}${safeFormatPosition(move.to, options)}`;
+      // The landing is never the jumped stack, even in a partial recording.
+      const from = safeFormatPosition(move.from, options);
+      const over = safeFormatPosition(move.captureTarget, options);
+      const to = safeFormatPosition(move.to, options);
+      return `${from}${typeSymbol}${over}→${to}${formatWay(move)}${formatLeft(move)}`;
     }
     case 'process_line':
     case 'choose_line_option':
@@ -192,7 +190,11 @@ function MoveItem({
   const notation = action
     ? `${getMoveTypeSymbol(move)} ${action}`
     : (choice ?? formatMoveCompact(move, notationOptions));
-  const label = choice ?? action;
+  // The generic continuation label omits the target and can describe two
+  // different jumps with the same endpoints. Keep the row and title in sync.
+  const capture = move.type === 'overtaking_capture' || move.type === 'continue_capture_segment';
+  const label =
+    choice ?? action ?? (capture ? `${formatMoveTypeLabel(move.type)} ${notation}` : null);
   const description = label
     ? `P${move.player}: ${label}`
     : (() => {
@@ -242,7 +244,11 @@ function MoveItem({
       />
 
       {/* Move notation */}
-      <span className={choice ? 'min-w-0 whitespace-normal break-words text-left' : 'truncate'}>
+      <span
+        className={
+          choice || capture ? 'min-w-0 whitespace-normal break-words text-left' : 'truncate'
+        }
+      >
         {notation}
       </span>
     </button>

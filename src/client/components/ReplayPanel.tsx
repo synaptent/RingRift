@@ -17,6 +17,7 @@ import {
   shouldHandlePlaybackKey,
 } from '../utils/playbackShortcuts';
 import { activeHumanGame, playedSince } from '../utils/playedSince';
+import { splitStack } from '../../shared/engine/leaveRing';
 import { schedulePlaybackStep } from '../utils/playbackTimer';
 import {
   positionToString,
@@ -301,17 +302,14 @@ function buildReplayMoveRecords(
     const rec = record.moves[i];
     const hist = history.moves[i];
 
-    // MoveRecord has thinkTimeMs directly; fallback to moveData for backend history
-    const histMoveData = hist.moveData as Record<string, unknown> | undefined;
-    const thinkTimeMs: number | null =
-      typeof rec.thinkTimeMs === 'number'
-        ? rec.thinkTimeMs
-        : typeof histMoveData?.thinkTimeMs === 'number'
-          ? histMoveData.thinkTimeMs
-          : null;
-
-    // Phase info may be in moveData for backend history entries
-    const phase = (histMoveData?.phase as string | undefined) ?? 'main';
+    // readStoredMove already validated the action, but fills missing times
+    // with zero. Show 0ms only when the original payload recorded zero.
+    const data: Record<string, unknown> =
+      typeof hist.moveData === 'string' ? JSON.parse(hist.moveData) : hist.moveData;
+    const time = data?.thinkTimeMs ?? data?.thinkTime;
+    const thinkTimeMs =
+      typeof time === 'number' && Number.isFinite(time) && time >= 0 ? time : null;
+    const phase = typeof data?.phase === 'string' ? data.phase : 'main';
 
     result.push({
       moveNumber: hist.moveNumber,
@@ -353,7 +351,11 @@ function replayFrame(record: GameRecord, count: number): ReplayFrame {
     skipAutoLineProcessing: true,
     skipSingleTerritoryAutoProcess: true,
     onBeforeMove: (before, index) => {
-      if (index === count - 1) rings = before.board.stacks.get(source)?.rings.slice();
+      if (index !== count - 1) return;
+      const stack = before.board.stacks.get(source);
+      // A ring left at the source never joins the moving stack.
+      if (stack)
+        rings = move.leaves ? splitStack(stack, move.leaves).goes.rings : stack.rings.slice();
     },
   });
   return { state, ...(rings && { rings }) };

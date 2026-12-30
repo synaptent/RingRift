@@ -5,7 +5,9 @@ import { MoveInfo } from '../../../src/client/components/ReplayPanel/MoveInfo';
 import { gameApi } from '../../../src/client/services/api';
 import type { ReplayMoveRecord } from '../../../src/client/types/replay';
 import type { GameState, Move } from '../../../src/shared/types/game';
-import { createTestMove } from '../../utils/fixtures';
+import { addMarker, addStack, createTestGameState, createTestMove } from '../../utils/fixtures';
+import { SandboxBoardSection } from '../../../src/client/components/sandbox/SandboxBoardSection';
+import { toBoardViewModel } from '../../../src/client/adapters/gameViewModels';
 import hosted from '../../fixtures/hosted-recovery-712.json';
 
 jest.mock('../../../src/client/contexts/AuthContext', () => ({
@@ -14,6 +16,34 @@ jest.mock('../../../src/client/contexts/AuthContext', () => ({
 jest.mock('../../../src/client/services/api', () => ({
   gameApi: { getUserGames: jest.fn(), getGameHistory: jest.fn(), getGameDetails: jest.fn() },
 }));
+
+// Show the scrubbed frame after the host has cleared any completed animation.
+function frame(state: GameState, history = false) {
+  const noop = () => {};
+  return (
+    <SandboxBoardSection
+      boardState={state.board}
+      boardViewModel={toBoardViewModel(state.board)}
+      selectedPosition={undefined}
+      validTargets={[]}
+      isInReplayMode
+      isViewingHistory={history}
+      pendingAnimation={null}
+      replayAnimation={null}
+      replayMove={state.moveHistory.at(-1)}
+      replayMoves={state.moveHistory}
+      chainCapturePath={undefined}
+      shakingCellKey={null}
+      overlays={{ showMovementGrid: false, showLineOverlays: false, showTerritoryOverlays: false }}
+      onCellClick={noop}
+      onCellDoubleClick={noop}
+      onCellContextMenu={noop}
+      onAnimationComplete={noop}
+      onReplayAnimationComplete={noop}
+      onShowBoardControls={noop}
+    />
+  );
+}
 
 it.each(['object', 'json'])('shows payments across a swap (%s)', async (encoding) => {
   if (hosted.boardType !== 'square8') throw new Error('Expected the Square8 replay');
@@ -110,6 +140,62 @@ it.each(['object', 'json'])('shows payments across a swap (%s)', async (encoding
   expect(animate).toHaveBeenLastCalledWith(
     expect.objectContaining({ asMarker: true, settled: true, to: hosted.moves[136].to })
   );
+  const seek = (step: number) => {
+    fireEvent.click(screen.getByTitle(new RegExp('^Move ' + step + ':')));
+    const state = show.mock.calls.at(-1)?.[0];
+    if (!state) throw new Error('Expected the selected position');
+    return state;
+  };
+  const pass = seek(138);
+  expect(pass.board.markers.get('2,2')?.player).toBe(2);
+  expect(pass.moveHistory.at(-1)?.type).toBe('no_line_action');
+  const board = render(frame(pass));
+  const mark = (x: number, y: number) =>
+    board.container.querySelector('[data-x="' + x + '"][data-y="' + y + '"]');
+  expect(mark(3, 2)).toHaveAttribute(
+    'aria-label',
+    expect.stringContaining('Last marker slide started here')
+  );
+  expect(mark(2, 2)).toHaveAttribute(
+    'aria-label',
+    expect.stringContaining('Last marker slide ended here')
+  );
+  expect(board.queryByLabelText(/Buried ring taken here/)).toBeNull();
+  expect(board.queryByTestId('moving-stack')).toBeNull();
+  board.rerender(frame(seek(148)));
+  expect(mark(2, 3)).toHaveAttribute(
+    'aria-label',
+    expect.stringContaining('Last marker slide ended here')
+  );
+  expect(mark(2, 2)).not.toHaveAttribute(
+    'aria-label',
+    expect.stringContaining('Last marker slide')
+  );
+  for (const step of [154, 142, 136]) {
+    board.rerender(frame(seek(step)));
+    expect(board.queryByLabelText(/Last marker slide/)).toBeNull();
+  }
+  board.rerender(frame(pass, true));
+  expect(board.queryByLabelText(/Last marker slide/)).toBeNull();
+  board.rerender(frame(seek(17)));
+  expect(mark(1, 4)).toHaveAttribute(
+    'aria-label',
+    expect.stringContaining('Jumped over this cell')
+  );
+  for (const step of [18, 19]) {
+    board.rerender(frame(seek(step)));
+    expect(board.getByLabelText(/Last jump crossed this cell/)).toBe(mark(1, 4));
+    expect(board.queryByTestId('moving-stack')).toBeNull();
+  }
+  board.rerender(frame(seek(27)));
+  expect(board.getByLabelText(/Last jump crossed this cell/)).toBe(mark(0, 3));
+  for (const step of [22, 20, 15]) {
+    board.rerender(frame(seek(step)));
+    expect(board.queryByLabelText(/Last jump/)).toBeNull();
+  }
+  board.rerender(frame(seek(18), true));
+  expect(board.queryByLabelText(/Last jump/)).toBeNull();
+  board.unmount();
   fireEvent.click(screen.getByTitle(/^Move 2:/));
   const slide = animate.mock.calls.at(-1)?.[0];
   expect(slide).toMatchObject({ type: 'move', playerNumber: 1 });
@@ -163,4 +249,58 @@ it('uses the same selected action as the Hex8 move list and keeps timing and eva
   }
   view.rerender(<MoveInfo move={row} moveNumber={12} recordedMove={strike} />);
   expect(screen.getByText('(-3,4,-1)')).toBeVisible();
+});
+
+it('shows a settled Hex8 slide only while that player still has the marker', () => {
+  const slide: Move = { ...strike, recoveryMode: 'fallback' };
+  const pass: Move = { ...createTestMove(2), type: 'no_line_action' };
+  const atPass = (player: number) => {
+    const state = createTestGameState({ boardType: 'hex8', moveHistory: [slide, pass] });
+    addMarker(state.board, slide.to, player);
+    return frame(state);
+  };
+  const view = render(atPass(2));
+  expect(screen.getByLabelText(/Last marker slide ended here/)).toHaveAttribute('data-x', '-4');
+  expect(screen.getByLabelText(/Last marker slide started here/)).toHaveAttribute('data-x', '-3');
+  view.rerender(atPass(1));
+  expect(screen.queryByLabelText(/Last marker slide/)).toBeNull();
+});
+
+it('retains only the last recorded Hex8 jump through passes, even after the stack is gone', () => {
+  const jump: Move = {
+    ...createTestMove(1),
+    type: 'overtaking_capture',
+    from: { x: -3, y: 0, z: 3 },
+    captureTarget: { x: -2, y: 0, z: 2 },
+    to: { x: -1, y: 0, z: 1 },
+  };
+  const last: Move = {
+    ...jump,
+    type: 'continue_capture_segment',
+    from: jump.to,
+    captureTarget: { x: 2, y: 0, z: -2 },
+    to: { x: 3, y: 0, z: -3 },
+  };
+  const pass: Move = { ...createTestMove(1), type: 'no_line_action' };
+  const show = (...moves: Move[]) => {
+    const state = createTestGameState({ boardType: 'hex8', moveHistory: [jump, ...moves, pass] });
+    addStack(state.board, last.to, 1);
+    return frame(state);
+  };
+  const view = render(show(last));
+  expect(screen.getByLabelText(/Last jump crossed this cell/)).toHaveAttribute('data-x', '2');
+  expect(screen.queryByLabelText(/Jumped over this cell/)).toBeNull();
+  const { captureTarget: target, ...missing } = last;
+  expect(target).toBeDefined();
+  for (const stop of [
+    missing,
+    { ...last, captureTarget: jump.to },
+    { ...last, captureTarget: last.to },
+    { ...last, captureTarget: { x: 1, y: 0, z: 1 } },
+    { ...pass, type: 'swap_sides' as const },
+    { ...last, type: 'move_stack' as const },
+  ]) {
+    view.rerender(show(stop));
+    expect(screen.queryByLabelText(/Last jump/)).toBeNull();
+  }
 });
