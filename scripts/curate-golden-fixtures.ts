@@ -193,7 +193,7 @@ function curate(args: CliArgs, service: SelfPlayGameService): number {
           if (!first) continue;
           const [fileCategory] = first;
           if (detail.completed === false) throw new Error('Unfinished game');
-          const state = service.getStateAtMove(dbPath, gameId, detail.totalMoves);
+          const state = service.getStateAtMove(dbPath, gameId, detail.totalMoves, detail);
           const record = verifiedSelfPlayRecord(detail, state);
           record.metadata.tags.push('golden', 'fsm-canonical');
 

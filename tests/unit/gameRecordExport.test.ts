@@ -635,11 +635,12 @@ describe('SelfPlayGameService.importSelfPlayGameAsGameRecord', () => {
       const { detail } = selfPlayFixture(count);
       const start = detail.initialState as SerializedGameState;
       const service = new SelfPlayService.SelfPlayGameService();
-      jest.spyOn(service, 'getGame').mockReturnValue(detail);
+      const read = jest.spyOn(service, 'getGame').mockReturnValueOnce(detail).mockReturnValue(null);
       const options = { dbPath: 'synthetic.db', gameId: detail.gameId };
       mockReplayBatch.mockResolvedValue({ count: detail.totalMoves });
 
       const id = await SelfPlayService.importSelfPlayGameAsGameRecord(options, service);
+      expect(read).toHaveBeenCalledTimes(1);
       // No human accounts own these seats. Read the actual writes as a completed row.
       mockGameFindUnique.mockResolvedValueOnce({
         id,
