@@ -31,12 +31,17 @@ describe('single golden game export', () => {
     const start = detail.initialState as SerializedGameState;
     start.rngSeed = count * 1000;
     if (count === 4) detail.terminationReason = 'territory';
-    const read = jest.spyOn(SelfPlayGameService.prototype, 'getGame').mockReturnValue(detail);
+    // The archive may be replaced immediately after the first read.
+    const read = jest
+      .spyOn(SelfPlayGameService.prototype, 'getGame')
+      .mockReturnValueOnce(detail)
+      .mockReturnValue(null);
     const close = jest.spyOn(SelfPlayGameService.prototype, 'closeAll');
     const dest = path.join(root, 'fixtures', 'result=1.' + ext);
     const source = path.join(root, 'games=1.db');
     exportGoldenGameRecord(['--db=' + source, '--game-id', detail.gameId, '--output=' + dest]);
     expect(read).toHaveBeenCalledWith(source, detail.gameId);
+    expect(read).toHaveBeenCalledTimes(1);
     expect(close).toHaveBeenCalledTimes(1);
     const text = fs.readFileSync(dest, 'utf8');
     if (ext === 'jsonl') expect(text.trim().split('\n')).toHaveLength(1);
