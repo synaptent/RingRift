@@ -425,11 +425,12 @@ describe('useSandboxClock', () => {
       });
     });
 
-    it('still ends the game on time, counted from the end of the move', () => {
+    it.each([4000, 4137])('counts from the end of a %i ms computer move', (duration) => {
       const { rerender, times, initialTimeMs } = mount();
-      rerender({ s: vsComputer(1, 2), showing: true });
-      act(() => jest.advanceTimersByTime(4000));
-      rerender({ s: vsComputer(1, 2), showing: false });
+      const humanTurn = vsComputer(1, 2);
+      rerender({ s: humanTurn, showing: true });
+      act(() => jest.advanceTimersByTime(duration));
+      rerender({ s: humanTurn, showing: false });
       act(() => jest.advanceTimersByTime(initialTimeMs - 1000));
       expect(times().flaggedPlayer).toBeNull();
       act(() => jest.advanceTimersByTime(1000));
@@ -524,6 +525,41 @@ describe('useSandboxClock', () => {
       rerender({ s: { ...end } });
       expect(result.current.playerTimes[1]).toBe(initialTimeMs);
     });
+  });
+
+  it('flags the current player on the last millisecond of an incremented turn', () => {
+    const { result, rerender } = renderHook(({ s }) => useSandboxClock(s), {
+      initialProps: { s: state(1, 0) },
+    });
+    const { initialTimeMs, incrementMs } = result.current.timeControl;
+    act(() => jest.advanceTimersByTime(15_127));
+    rerender({ s: state(2, 1) });
+    act(() => jest.advanceTimersByTime(236));
+    rerender({ s: state(1, 2) });
+    const left = initialTimeMs - 15_127 + incrementMs;
+    expect(result.current.playerTimes[1]).toBe(left);
+    act(() => jest.advanceTimersByTime(left - 1));
+    expect(result.current.flaggedPlayer).toBeNull();
+    act(() => jest.advanceTimersByTime(1));
+    expect(result.current.flaggedPlayer).toBe(1);
+    expect(result.current.playerTimes[1]).toBe(0);
+  });
+
+  it('flags a resumed clock with less than a second remaining at its deadline', () => {
+    const engine = {};
+    const turn = state(2, 3);
+    const mount = () => renderHook(() => useSandboxClock(turn, true, engine));
+    const first = mount();
+    jest.setSystemTime(Date.now() + first.result.current.timeControl.initialTimeMs - 137);
+    first.unmount();
+    jest.setSystemTime(Date.now() + 60_000);
+    const { result } = mount();
+    expect(result.current.playerTimes[2]).toBe(137);
+    act(() => jest.advanceTimersByTime(136));
+    expect(result.current.flaggedPlayer).toBeNull();
+    act(() => jest.advanceTimersByTime(1));
+    expect(result.current.flaggedPlayer).toBe(2);
+    expect(result.current.playerTimes[2]).toBe(0);
   });
 
   it('reports the player to move once their clock reaches zero', () => {

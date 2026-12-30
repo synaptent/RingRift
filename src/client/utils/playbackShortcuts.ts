@@ -28,7 +28,7 @@ const CONTROL_SELECTOR = [
   '[role="textbox"]',
 ].join(', ');
 
-function isPlainKey(event: KeyboardEvent): boolean {
+export function isPlainKey(event: KeyboardEvent): boolean {
   return !(
     event.defaultPrevented ||
     event.isComposing ||

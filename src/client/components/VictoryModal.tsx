@@ -109,6 +109,8 @@ interface VictoryModalProps {
    */
   gameEndExplanation?: GameEndExplanation | null;
   onClose: () => void;
+  /** Restore the final position before closing via See the board. Escape keeps the current view. */
+  onShowBoard?: React.MouseEventHandler<HTMLButtonElement> | undefined;
   onReturnToLobby: () => void;
   onReview?: GameReviewLoader | undefined;
   /** Final position used to verify the recording, independent of the result summary. */
@@ -697,6 +699,7 @@ export function VictoryModal({
   viewModel,
   gameEndExplanation,
   onClose,
+  onShowBoard,
   onReturnToLobby,
   onReview,
   reviewPosition,
@@ -1139,9 +1142,21 @@ export function VictoryModal({
                   Review game
                 </Button>
               )}
-              <Button type="button" variant="secondary" onClick={onClose}>
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={(event) => {
+                  onShowBoard?.(event);
+                  onClose();
+                }}
+              >
                 See the board
               </Button>
+              {onShowBoard && (
+                <Button type="button" variant="secondary" onClick={onClose}>
+                  Keep reviewing
+                </Button>
+              )}
               <Button type="button" variant="secondary" onClick={onReturnToLobby}>
                 {isSandbox ? 'Change the game' : 'Back to lobby'}
               </Button>

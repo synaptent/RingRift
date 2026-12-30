@@ -173,7 +173,8 @@ export function Dialog({
   // restoring focus or unlocking scroll until the dialog actually closes.
   const initialTarget = useEffectEvent(() => initialFocusRef?.current);
   const handleEscape = useEffectEvent((event: KeyboardEvent) => {
-    if (!closeOnEscape) return;
+    // Escape can cancel a text candidate. Some keyboards report only the IME key code.
+    if (!closeOnEscape || event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
     // One press dismisses one layer, even if focus has moved to the next one.
     if (!event.repeat) onClose();

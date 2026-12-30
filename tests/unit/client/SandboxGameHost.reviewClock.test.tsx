@@ -36,12 +36,12 @@ afterEach(() => {
 
 function secondsOnLiveClock() {
   const clock = screen.getByTestId('player-clock-2');
-  expect(clock).toBeVisible();
   return secondsLeft(clock);
 }
 
-function secondsLeft(clock: HTMLElement) {
-  const value = clock.textContent ?? '';
+function secondsLeft(clock: HTMLElement | null) {
+  expect(clock).toBeVisible();
+  const value = clock?.textContent ?? '';
   expect(value).toMatch(/^\d+:\d\d$/);
   const [minutes, seconds] = value.split(':');
   return Number(minutes) * 60 + Number(seconds);
@@ -141,6 +141,7 @@ it.each(['live', 'history', 'replay'])(
     const remaining = () =>
       within(dialog).getByRole('timer', { name: 'Time left in the live game' });
     const opened = secondsLeft(remaining());
+    expect(screen.getAllByRole('timer', { name: 'Time left in the live game' })).toHaveLength(1);
     await act(() => jest.advanceTimersByTimeAsync(12_000));
     expect(name).toHaveValue('My opening');
     expect(dialog).toHaveAccessibleDescription('The live game clock is running for Player 2.');
@@ -281,6 +282,18 @@ it.each(['cancel', 'accept', 'decline'])(
 );
 
 describe.each(['history', 'replay'])('live local game during %s', (mode) => {
+  it('stops showing live time when the player flags', async () => {
+    const { engine, slider, watch } = await open(true);
+    if (mode === 'history') fireEvent.change(slider, { target: { value: '1' } });
+    else watch(true);
+    const timer = () => screen.queryByRole('timer', { name: 'Time left in the live game' });
+    expect(timer()).toBeVisible();
+    jest.setSystemTime(Date.now() + 16 * 60_000);
+    await act(() => jest.advanceTimersByTimeAsync(2000));
+    expect(engine().getVictoryResult()).toMatchObject({ reason: 'timeout' });
+    expect(timer()).toBeNull();
+  });
+
   it.each([true, false])('identifies the person still on the clock (timed = %s)', async (timed) => {
     const { view, engine, slider, watch } = await open(timed);
     const live = engine();
@@ -296,18 +309,35 @@ describe.each(['history', 'replay'])('live local game during %s', (mode) => {
     expect(seat()).toHaveAttribute('aria-label', expectedName);
     // Capture the message now, but prove the live game spent time before checking it.
     const during = reviewStatus();
+    const timer = () =>
+      within(screen.getByTestId('turn-guide')).queryByRole('timer', {
+        name: 'Time left in the live game',
+      });
+    if (before === null) expect(timer()).toBeNull();
+    else {
+      expect(timer()).toBeVisible();
+      expect(timer()?.closest('[role="status"]')).toBeNull();
+      expect(Math.abs(secondsLeft(timer()) - before)).toBeLessThanOrEqual(1);
+    }
     expect(during).toContain(mode === 'history' ? 'Looking back' : 'Watching a replay');
     await act(() => jest.advanceTimersByTimeAsync(12_000));
     expect(live.getGameState().currentPlayer).toBe(2);
     expect(view().boardState.stacks.has('3,4')).toBe(true);
     expect(seat()).toHaveAttribute('aria-label', expectedName);
     const later = reviewStatus();
+    if (before === null) expect(timer()).toBeNull();
+    else {
+      const elapsed = before - secondsLeft(timer());
+      expect(elapsed).toBeGreaterThanOrEqual(11);
+      expect(elapsed).toBeLessThanOrEqual(13);
+    }
 
     if (mode === 'history') {
       fireEvent.click(within(screen.getByTestId('turn-guide')).getByText('Back to the game'));
     } else {
       watch(false);
     }
+    expect(timer()).toBeNull();
     expect(engine()).toBe(live);
     expect(live.getGameState()).toMatchObject({ currentPlayer: 2, gameStatus: 'active' });
     expect(view().boardState).toEqual(position);
