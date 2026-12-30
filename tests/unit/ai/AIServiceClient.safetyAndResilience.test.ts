@@ -461,26 +461,54 @@ describe('AIServiceClient safety and resilience regressions', () => {
       expect(manager.getServiceStatus('aiService')).toBe(recovered);
     });
 
-    it('lets an older result through when a newer request has no service evidence', async () => {
+    it('keeps one observation across a second attempt at the same move', async () => {
       const manager = createManager();
-      const { wait, release } = pauseResponse();
-      mockGet.mockImplementationOnce(async () => {
-        await wait;
-        return { data: { status: 'healthy' } };
-      });
-      const check = client.healthCheck();
-      mockPost.mockRejectedValueOnce(
-        Object.assign(new Error('bad request'), {
-          aiErrorType: 'client_error',
-          response: { status: 400 },
-        })
-      );
-      await expect(client.getAIMove(mockGameState, 1, 5)).rejects.toThrow('bad request');
-      expect(manager.getServiceStatus('aiService')?.status).toBe('unknown');
-      release();
-      await expect(check).resolves.toBe(true);
-      expect(manager.getServiceStatus('aiService')?.status).toBe('healthy');
+      const move = { move: { type: 'place_ring', player: 1, to: { x: 1, y: 0 } } };
+      mockPost
+        .mockResolvedValueOnce({ data: { fallback_reason: 'search_incomplete' } })
+        .mockResolvedValueOnce({ data: move });
+      const pending = client.getAIMove(mockGameState, 1, 5);
+      manager.updateServiceStatus('aiService', 'unhealthy', 'newer evidence', 12);
+      const latest = manager.getServiceStatus('aiService');
+      await expect(pending).resolves.toBe(move);
+      expect(mockPost).toHaveBeenCalledTimes(2);
+      expect(manager.getServiceStatus('aiService')).toBe(latest);
     });
+
+    it.each(['invalid', 'canceled'])(
+      'allows an earlier result after a newer %s move',
+      async (kind) => {
+        const manager = createManager();
+        const { wait, release } = pauseResponse();
+        mockGet.mockImplementationOnce(async () => {
+          await wait;
+          return { data: { status: 'healthy' } };
+        });
+        const check = client.healthCheck();
+        if (kind === 'invalid') {
+          mockPost.mockRejectedValueOnce(
+            Object.assign(new Error('bad request'), {
+              aiErrorType: 'client_error',
+              response: { status: 400 },
+            })
+          );
+          await expect(client.getAIMove(mockGameState, 1, 5)).rejects.toThrow('bad request');
+        } else {
+          const source = createCancellationSource();
+          mockPost.mockImplementationOnce(async () => {
+            source.cancel('turn superseded');
+            throw new Error('socket closed');
+          });
+          await expect(
+            client.getAIMove(mockGameState, 1, 5, undefined, undefined, { token: source.token })
+          ).rejects.toThrow(/Operation canceled/);
+        }
+        expect(manager.getServiceStatus('aiService')?.status).toBe('unknown');
+        release();
+        await expect(check).resolves.toBe(true);
+        expect(manager.getServiceStatus('aiService')?.status).toBe('healthy');
+      }
+    );
 
     it('keeps successful responses when the status manager is unavailable or throws', async () => {
       (getServiceStatusManager as jest.Mock).mockImplementationOnce(() => {
@@ -489,12 +517,13 @@ describe('AIServiceClient safety and resilience regressions', () => {
       mockGet.mockResolvedValueOnce({ data: { status: 'healthy' } });
       await expect(client.healthCheck()).resolves.toBe(true);
 
-      publishStatus.mockImplementationOnce(() => {
+      const manager = createManager();
+      manager.once('statusChange', () => {
         throw new Error('listener failed');
       });
       mockGet.mockResolvedValueOnce({ data: { available: true } });
       await expect(client.getLadderHealth()).resolves.toEqual({ available: true });
-      expect(publishStatus).toHaveBeenCalledTimes(1);
+      expect(manager.getServiceStatus('aiService')?.status).toBe('healthy');
     });
   });
 
