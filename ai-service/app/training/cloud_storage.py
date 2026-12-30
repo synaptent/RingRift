@@ -28,7 +28,7 @@ import os
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -215,258 +215,160 @@ class LocalFileStorage(StorageBackend):
         }
 
 
-class S3Storage(StorageBackend):
-    """AWS S3 storage backend.
+class _CloudStorage(StorageBackend):
+    """Buffer JSONL samples and publish each batch under a distinct object key.
 
-    Buffers samples locally and uploads in batches to S3.
+    Buffer limits, checkpoints and shutdown can all flush the same partition
+    within one second. A failed upload may already have reached the provider.
+    Retry with flush() to resend that exact object before adding more samples.
     """
 
-    def __init__(
-        self,
-        bucket: str,
-        prefix: str,
-        buffer_size: int = 10000,
-        compress: bool = True,
-        partition_size: int = 100000,
-    ):
-        """Initialize S3 storage.
-
-        Args:
-            bucket: S3 bucket name
-            prefix: Key prefix for uploaded files
-            buffer_size: Samples to buffer before uploading
-            compress: Whether to gzip compress uploads
-            partition_size: Samples per partition file
-        """
-        try:
-            import boto3
-        except ImportError:
-            raise ImportError(
-                "boto3 is required for S3 storage. Install with: pip install boto3"
-            )
-
-        self._bucket = bucket
-        self._prefix = prefix.rstrip("/")
-        self._buffer_size = buffer_size
-        self._compress = compress
-        self._partition_size = partition_size
-
-        self._s3 = boto3.client("s3")
-        self._buffer: list[str] = []
-        self._current_partition = 0
-        self._samples_in_partition = 0
-        self._total_samples = 0
-        self._total_bytes = 0
-        self._uploaded_files: list[str] = []
-
-        # Worker ID for uniqueness across distributed workers
-        self._worker_id = os.environ.get("WORKER_ID", str(uuid.uuid4())[:8])
-
-    def write_line(self, data: str) -> None:
-        """Write a single line."""
-        self._buffer.append(data)
-        self._samples_in_partition += 1
-
-        if len(self._buffer) >= self._buffer_size:
-            self._upload_buffer()
-
-        if self._samples_in_partition >= self._partition_size:
-            self._finalize_partition()
-
-    def write_training_sample(self, sample: TrainingSample) -> None:
-        """Write a training sample."""
-        self.write_line(sample.to_json())
-
-    def _upload_buffer(self) -> None:
-        """Upload buffered data to S3."""
-        if not self._buffer:
-            return
-
-        # Generate partition key
-        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        ext = ".jsonl.gz" if self._compress else ".jsonl"
-        key = f"{self._prefix}/{self._worker_id}/part_{self._current_partition:06d}_{timestamp}{ext}"
-
-        # Prepare data
-        data = "\n".join(self._buffer) + "\n"
-        data_bytes = data.encode("utf-8")
-
-        if self._compress:
-            data_bytes = gzip.compress(data_bytes)
-
-        # Upload to S3
-        try:
-            self._s3.put_object(
-                Bucket=self._bucket,
-                Key=key,
-                Body=data_bytes,
-                ContentType="application/x-ndjson",
-                ContentEncoding="gzip" if self._compress else "identity",
-            )
-            self._total_samples += len(self._buffer)
-            self._total_bytes += len(data_bytes)
-            self._uploaded_files.append(f"s3://{self._bucket}/{key}")
-            logger.info(
-                f"Uploaded {len(self._buffer)} samples to s3://{self._bucket}/{key}"
-            )
-        except Exception as e:
-            logger.error(f"Failed to upload to S3: {e}")
-            raise
-
-        self._buffer.clear()
-
-    def _finalize_partition(self) -> None:
-        """Finalize current partition and start a new one."""
-        self._upload_buffer()
-        self._current_partition += 1
-        self._samples_in_partition = 0
-
-    def flush(self) -> None:
-        """Flush any remaining buffered data."""
-        self._upload_buffer()
-
-    def close(self) -> None:
-        """Close storage and upload any remaining data."""
-        self.flush()
-
-    def get_stats(self) -> dict[str, Any]:
-        """Get upload statistics."""
-        return {
-            "backend": "s3",
-            "bucket": self._bucket,
-            "prefix": self._prefix,
-            "worker_id": self._worker_id,
-            "total_samples": self._total_samples,
-            "total_bytes": self._total_bytes,
-            "partitions": self._current_partition + 1,
-            "uploaded_files": self._uploaded_files,
-            "compressed": self._compress,
-        }
-
-
-class GCSStorage(StorageBackend):
-    """Google Cloud Storage backend.
-
-    Buffers samples locally and uploads in batches to GCS.
-    """
+    _backend: str
+    _scheme: str
 
     def __init__(
-        self,
-        bucket: str,
-        prefix: str,
-        buffer_size: int = 10000,
-        compress: bool = True,
-        partition_size: int = 100000,
+        self, bucket: str, prefix: str, buffer_size: int, compress: bool, partition_size: int
     ):
-        """Initialize GCS storage.
-
-        Args:
-            bucket: GCS bucket name
-            prefix: Object prefix for uploaded files
-            buffer_size: Samples to buffer before uploading
-            compress: Whether to gzip compress uploads
-            partition_size: Samples per partition file
-        """
-        try:
-            from google.cloud import storage as gcs
-        except ImportError:
-            raise ImportError(
-                "google-cloud-storage is required for GCS storage. "
-                "Install with: pip install google-cloud-storage"
-            )
-
         self._bucket_name = bucket
         self._prefix = prefix.rstrip("/")
         self._buffer_size = buffer_size
         self._compress = compress
         self._partition_size = partition_size
-
-        self._client = gcs.Client()
-        self._bucket = self._client.bucket(bucket)
+        self._worker_id = os.environ.get("WORKER_ID", str(uuid.uuid4())[:8])
         self._buffer: list[str] = []
+        self._pending: tuple[str, bytes] | None = None
         self._current_partition = 0
         self._samples_in_partition = 0
         self._total_samples = 0
         self._total_bytes = 0
         self._uploaded_files: list[str] = []
 
-        self._worker_id = os.environ.get("WORKER_ID", str(uuid.uuid4())[:8])
-
     def write_line(self, data: str) -> None:
-        """Write a single line."""
+        if self._pending is not None:
+            self.flush()
         self._buffer.append(data)
-        self._samples_in_partition += 1
-
-        if len(self._buffer) >= self._buffer_size:
-            self._upload_buffer()
-
-        if self._samples_in_partition >= self._partition_size:
-            self._finalize_partition()
+        if (
+            len(self._buffer) >= self._buffer_size
+            or self._samples_in_partition + len(self._buffer) >= self._partition_size
+        ):
+            self.flush()
 
     def write_training_sample(self, sample: TrainingSample) -> None:
-        """Write a training sample."""
         self.write_line(sample.to_json())
 
-    def _upload_buffer(self) -> None:
-        """Upload buffered data to GCS."""
+    @abstractmethod
+    def _put(self, key: str, data: bytes) -> None:
+        """Upload one complete batch or raise."""
+
+    def flush(self) -> None:
         if not self._buffer:
             return
 
-        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        ext = ".jsonl.gz" if self._compress else ".jsonl"
-        blob_name = f"{self._prefix}/{self._worker_id}/part_{self._current_partition:06d}_{timestamp}{ext}"
-
-        data = "\n".join(self._buffer) + "\n"
-        data_bytes = data.encode("utf-8")
-
-        if self._compress:
-            data_bytes = gzip.compress(data_bytes)
-
-        try:
-            blob = self._bucket.blob(blob_name)
-            blob.upload_from_string(
-                data_bytes,
-                content_type="application/x-ndjson",
+        if self._pending is None:
+            timestamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+            ext = ".jsonl.gz" if self._compress else ".jsonl"
+            name = f"part_{self._current_partition:06d}_{timestamp}_{uuid.uuid4().hex}{ext}"
+            data = ("\n".join(self._buffer) + "\n").encode("utf-8")
+            self._pending = (
+                f"{self._prefix}/{self._worker_id}/{name}",
+                gzip.compress(data) if self._compress else data,
             )
-            self._total_samples += len(self._buffer)
-            self._total_bytes += len(data_bytes)
-            self._uploaded_files.append(f"gs://{self._bucket_name}/{blob_name}")
-            logger.info(
-                f"Uploaded {len(self._buffer)} samples to gs://{self._bucket_name}/{blob_name}"
-            )
-        except Exception as e:
-            logger.error(f"Failed to upload to GCS: {e}")
-            raise
 
+        key, payload = self._pending
+        self._put(key, payload)
+
+        count = len(self._buffer)
+        uri = f"{self._scheme}://{self._bucket_name}/{key}"
+        self._uploaded_files.append(uri)
+        self._total_samples += count
+        self._total_bytes += len(payload)
+        self._samples_in_partition += count
+        if self._samples_in_partition >= self._partition_size:
+            self._current_partition += 1
+            self._samples_in_partition = 0
         self._buffer.clear()
-
-    def _finalize_partition(self) -> None:
-        """Finalize current partition and start a new one."""
-        self._upload_buffer()
-        self._current_partition += 1
-        self._samples_in_partition = 0
-
-    def flush(self) -> None:
-        """Flush any remaining buffered data."""
-        self._upload_buffer()
+        self._pending = None
+        logger.info("Uploaded %d samples to %s", count, uri)
 
     def close(self) -> None:
-        """Close storage and upload any remaining data."""
         self.flush()
 
     def get_stats(self) -> dict[str, Any]:
-        """Get upload statistics."""
+        """Count only acknowledged batches and partitions with uploaded samples."""
         return {
-            "backend": "gcs",
+            "backend": self._backend,
             "bucket": self._bucket_name,
             "prefix": self._prefix,
             "worker_id": self._worker_id,
             "total_samples": self._total_samples,
             "total_bytes": self._total_bytes,
-            "partitions": self._current_partition + 1,
-            "uploaded_files": self._uploaded_files,
+            "partitions": self._current_partition + int(self._samples_in_partition > 0),
+            "uploaded_files": self._uploaded_files.copy(),
             "compressed": self._compress,
         }
+
+
+class S3Storage(_CloudStorage):
+    """Buffered training sample writer for AWS S3."""
+
+    _backend = _scheme = "s3"
+
+    def __init__(
+        self,
+        bucket: str,
+        prefix: str,
+        buffer_size: int = 10000,
+        compress: bool = True,
+        partition_size: int = 100000,
+    ):
+        try:
+            import boto3
+        except ImportError as exc:
+            raise ImportError(
+                "boto3 is required for S3 storage. Install with: pip install boto3"
+            ) from exc
+
+        super().__init__(bucket, prefix, buffer_size, compress, partition_size)
+        self._s3 = boto3.client("s3")
+
+    def _put(self, key: str, data: bytes) -> None:
+        self._s3.put_object(
+            Bucket=self._bucket_name,
+            Key=key,
+            Body=data,
+            ContentType="application/x-ndjson",
+            ContentEncoding="gzip" if self._compress else "identity",
+        )
+
+
+class GCSStorage(_CloudStorage):
+    """Buffered training sample writer for Google Cloud Storage."""
+
+    _backend = "gcs"
+    _scheme = "gs"
+
+    def __init__(
+        self,
+        bucket: str,
+        prefix: str,
+        buffer_size: int = 10000,
+        compress: bool = True,
+        partition_size: int = 100000,
+    ):
+        try:
+            from google.cloud import storage as gcs
+        except ImportError as exc:
+            raise ImportError(
+                "google-cloud-storage is required for GCS storage. "
+                "Install with: pip install google-cloud-storage"
+            ) from exc
+
+        super().__init__(bucket, prefix, buffer_size, compress, partition_size)
+        self._client = gcs.Client()
+        self._bucket = self._client.bucket(bucket)
+
+    def _put(self, key: str, data: bytes) -> None:
+        self._bucket.blob(key).upload_from_string(data, content_type="application/x-ndjson")
 
 
 def get_storage(
@@ -484,7 +386,7 @@ def get_storage(
              - gs://bucket/prefix (Google Cloud Storage)
         buffer_size: Number of samples to buffer before writing/uploading
         compress: Whether to compress output (gzip)
-        partition_size: Samples per partition file (for cloud storage)
+        partition_size: Samples per logical partition. Each cloud flush writes a separate object.
 
     Returns:
         StorageBackend instance for the specified URI
