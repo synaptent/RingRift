@@ -89,6 +89,17 @@ function useScenarioCatalog(
   };
 }
 
+type RecordingRef = React.RefObject<{
+  scenario: LoadableScenario;
+  request: AbortController;
+} | null>;
+
+function cancelRecording(pending: RecordingRef) {
+  const previous = pending.current;
+  pending.current = null;
+  previous?.request.abort();
+}
+
 interface ImportedPreview {
   id: string | number;
   sequence: number;
@@ -129,11 +140,19 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
     scenario: LoadableScenario;
     reason: 'changed' | 'duplicate';
   } | null>(null);
+  const warningRef = useRef<HTMLDivElement>(null);
+  // The confirmation returns focus to Delete. Reveal the result next to
+  // that control without stealing focus or scrolling again on clock ticks.
+  useEffect(() => {
+    if (deleteConflict) warningRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [deleteConflict]);
+
   const [deviceIssue, setDeviceIssue] = useState<DeviceSaveIssue | null>(null);
   const [downloadFailed, setDownloadFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const importSequence = useRef(0);
+  const pending: RecordingRef = useRef(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<ScenarioCategory | 'all'>('all');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -212,6 +231,9 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
     const input = event.currentTarget;
     const file = input.files?.[0];
     if (!file) return;
+    // A chosen file takes precedence even while it is being read. Simply
+    // dismissing the file chooser leaves the current selection intact.
+    cancelRecording(pending);
     input.value = '';
     const sequence = ++importSequence.current;
     setImportError(null);
@@ -250,6 +272,8 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
   // Two saves or catalog rows can share an ID. Number them before filtering
   // so hiding one never reuses its buttons or export status for another.
   const previewCards = new Set(previews);
+  // Filters and imported files must not renumber two identically named saves.
+  const saveNumbers = new Map(custom.map((row, index) => [row, index + 1]));
   const cardKeys = new Map<LoadableScenario, string>();
   const occurrences = new Map<string, number>();
   for (const scenario of currentScenarios) {
@@ -272,57 +296,44 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
       ? filteredScenarios.filter((scenario) => !scenario.onboarding)
       : filteredScenarios;
 
-  return (
-    <Dialog
-      isOpen={isOpen}
-      onClose={onClose}
-      labelledBy="scenario-picker-title"
-      describedBy={notice ? 'picker-live-status' : undefined}
-      initialFocusRef={searchInputRef}
-      onKeyDown={(event) => {
-        // A held key must not retry a failed deletion or start another download.
-        if (
-          event.key === 'Enter' &&
-          event.repeat &&
-          !event.nativeEvent.isComposing &&
-          event.target instanceof HTMLButtonElement
-        ) {
-          event.preventDefault();
+  // Keep the warning by the copy the player can still export. If a filter
+  // hides that card, the player must still be able to refresh the list.
+  const changedSave = deleteConflict?.scenario;
+  const warning = activeTab === 'custom' && deleteConflict && (
+    <div ref={warningRef} className="w-full">
+      <StatusBanner
+        variant="warning"
+        role="alert"
+        actions={
+          <Button type="button" variant="secondary" size="sm" onClick={retryDeviceSaves}>
+            Refresh saved positions
+          </Button>
         }
-      }}
-      className="bg-slate-900 rounded-2xl border border-slate-700 w-full max-w-3xl max-h-[80vh] flex flex-col shadow-2xl"
-    >
-      {/* Header */}
-      <div className="p-4 border-b border-slate-700 flex justify-between items-center">
-        <div>
-          <h2 id="scenario-picker-title" className="text-xl font-bold text-ink">
-            Load Scenario
-          </h2>
-          {notice && <PositionDialogNotice id="picker-live-status" notice={notice} />}
-        </div>
-        <button
-          onClick={onClose}
-          className="text-slate-400 hover:text-ink transition-colors p-1"
-          aria-label="Close"
-        >
-          <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth={2}
-              d="M6 18L18 6M6 6l12 12"
-            />
-          </svg>
-        </button>
-      </div>
+      >
+        <span className="block truncate font-semibold">{deleteConflict.scenario.name}</span>{' '}
+        {deleteConflict.reason === 'duplicate'
+          ? 'Two or more saves have the same ID. Nothing was deleted. Export each copy separately.'
+          : 'This save changed or was removed. Nothing was deleted. Export this copy before refreshing.'}
+      </StatusBanner>
+    </div>
+  );
 
+  // Alerts and filters can be taller than a landscape phone. Let them
+  // scroll with the cards, keeping Close and the running clock in reach.
+  const browser = (
+    <div
+      role="region"
+      aria-label="Scenarios and filters"
+      tabIndex={0}
+      className="min-h-0 overflow-y-auto overscroll-contain [overflow-wrap:anywhere]"
+    >
       {/* Tabs */}
       <div className="flex border-b border-slate-700">
         {(['curated', 'vectors', 'custom'] as TabType[]).map((tab) => (
           <button
             key={tab}
             onClick={() => setActiveTab(tab)}
-            className={`px-4 py-2 text-sm font-medium transition-colors ${
+            className={`min-w-0 px-1.5 sm:px-4 py-2 text-sm font-medium [overflow-wrap:anywhere] transition-colors ${
               activeTab === tab
                 ? 'text-emerald-400 border-b-2 border-emerald-400'
                 : 'text-slate-400 hover:text-ink'
@@ -411,25 +422,10 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
         </div>
       )}
 
-      {activeTab === 'custom' && deleteConflict && (
-        <StatusBanner
-          variant="warning"
-          role="alert"
-          actions={
-            <Button type="button" variant="secondary" size="sm" onClick={retryDeviceSaves}>
-              Refresh saved positions
-            </Button>
-          }
-        >
-          <span className="break-words">{deleteConflict.scenario.name}</span>{' '}
-          {deleteConflict.reason === 'duplicate'
-            ? 'has the same ID as another saved position. Nothing was deleted. You can export each visible copy separately.'
-            : 'changed or was removed. Nothing was deleted. You can export the copy shown here before refreshing.'}
-        </StatusBanner>
-      )}
+      {changedSave && !filteredScenarios.includes(changedSave) && warning}
 
       {/* Scenario List */}
-      <div className="flex-1 overflow-y-auto p-4">
+      <div className="p-4">
         {activeTab === 'custom' && deviceIssue && (
           <StatusBanner
             className="mb-3"
@@ -524,12 +520,13 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
                     </p>
                   </div>
                 </div>
-                <div className="grid gap-3">
+                <div className="grid grid-cols-1 gap-3">
                   {onboardingScenarios.map((scenario) => (
                     <ScenarioCard
                       key={cardKeys.get(scenario)}
                       scenario={scenario}
                       onSelect={onSelectScenario}
+                      pending={pending}
                       onClose={onClose}
                       developerToolsEnabled={developerToolsEnabled}
                       showRulesSnippet={!!scenario.rulesSnippet}
@@ -539,14 +536,16 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
               </section>
             )}
 
-            <div className="grid gap-3">
+            <div className="grid grid-cols-1 gap-3">
               {nonOnboardingScenarios.map((scenario) => (
                 <ScenarioCard
                   key={cardKeys.get(scenario)}
+                  deleteWarning={scenario === changedSave ? warning : null}
                   temporary={previewCards.has(scenario)}
-                  deviceSave={activeTab === 'custom' && !previewCards.has(scenario)}
+                  saveNumber={activeTab === 'custom' ? saveNumbers.get(scenario) : undefined}
                   scenario={scenario}
                   onSelect={onSelectScenario}
+                  pending={pending}
                   onClose={onClose}
                   onDelete={
                     activeTab === 'custom' && developerToolsEnabled
@@ -565,14 +564,64 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
           </div>
         )}
       </div>
+    </div>
+  );
+
+  return (
+    <Dialog
+      isOpen={isOpen}
+      onClose={onClose}
+      labelledBy="scenario-picker-title"
+      describedBy={notice ? 'picker-live-status' : undefined}
+      initialFocusRef={searchInputRef}
+      onKeyDown={(event) => {
+        // A held key must not retry a failed deletion or start another download.
+        if (
+          event.key === 'Enter' &&
+          event.repeat &&
+          !event.nativeEvent.isComposing &&
+          event.target instanceof HTMLButtonElement
+        ) {
+          event.preventDefault();
+        }
+      }}
+      className="bg-slate-900 rounded-2xl border border-slate-700 w-full max-w-3xl max-h-[90dvh] flex flex-col shadow-2xl"
+    >
+      {/* Header */}
+      <div className="shrink-0 p-4 border-b border-slate-700 flex justify-between items-center [overflow-wrap:anywhere]">
+        <div>
+          <h2 id="scenario-picker-title" className="text-xl font-bold text-ink">
+            Load Scenario
+          </h2>
+          {notice && <PositionDialogNotice id="picker-live-status" notice={notice} />}
+        </div>
+        <button
+          onClick={onClose}
+          className="text-slate-400 hover:text-ink transition-colors p-1"
+          aria-label="Close"
+        >
+          <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth={2}
+              d="M6 18L18 6M6 6l12 12"
+            />
+          </svg>
+        </button>
+      </div>
+
+      {browser}
     </Dialog>
   );
 };
 
 interface ScenarioCardProps {
+  deleteWarning?: React.ReactNode;
   temporary?: boolean;
-  deviceSave?: boolean;
+  saveNumber?: number | undefined;
   scenario: LoadableScenario;
+  pending: RecordingRef;
   onSelect: ScenarioPickerModalProps['onSelectScenario'];
   onClose: () => void;
   onDelete?: ((button: HTMLButtonElement) => void) | undefined;
@@ -584,16 +633,26 @@ interface ScenarioCardProps {
 
 const ScenarioCard: React.FC<ScenarioCardProps> = ({
   scenario,
+  pending,
   onSelect,
   onClose,
   onDelete,
   onExport,
   developerToolsEnabled = false,
   showRulesSnippet = false,
+  deleteWarning,
   temporary = false,
-  deviceSave = false,
+  saveNumber,
 }) => {
   const questionId = React.useId();
+  const deviceSave = !temporary && saveNumber !== undefined;
+  const savedAt =
+    deviceSave && typeof scenario.createdAt === 'string' ? Date.parse(scenario.createdAt) : NaN;
+  const saveLabel = deviceSave
+    ? `Device save ${saveNumber}` +
+      (Number.isFinite(savedAt) ? ` · ${new Date(savedAt).toLocaleString()}` : '')
+    : null;
+  const context = `${questionId}-summary ${questionId}-board ${questionId}-players`;
   const [deletion, setDeletion] = useState<{
     scenario: LoadableScenario;
     trigger: HTMLButtonElement;
@@ -603,21 +662,18 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
     scenario: LoadableScenario;
     message: string;
   } | null>(null);
-  // A replacement file can reuse a card. Neither its predecessor nor a
-  // dismissed preview may finish opening a board behind the player's back.
-  const pending = useRef<AbortController | null>(null);
+  // Only the selected card owns the check. Removing a sibling or
+  // finishing an older check must leave the new selection alone.
   React.useLayoutEffect(
     () => () => {
-      pending.current?.abort();
-      pending.current = null;
+      if (pending.current?.scenario === scenario) cancelRecording(pending);
     },
-    [scenario]
+    [pending, scenario]
   );
 
   const loadRecording = async () => {
-    if (pending.current) return;
     const request = new AbortController();
-    pending.current = request;
+    pending.current = { scenario, request };
     try {
       const result = await onSelect(scenario, request.signal);
       if (request.signal.aborted) return;
@@ -627,11 +683,13 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
       if (!request.signal.aborted)
         setLoadError({ scenario, message: 'Could not load this recording.' });
     } finally {
-      if (pending.current === request) pending.current = null;
+      if (pending.current?.request === request) pending.current = null;
     }
   };
 
   const load = () => {
+    if (pending.current?.scenario === scenario) return;
+    cancelRecording(pending);
     // Snapshots need position validation even when they carry recording
     // metadata. Full action lists are validated during replay instead.
     if (deviceSave && !scenario.selfPlayMeta?.moves) {
@@ -674,14 +732,21 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
       : scenario.difficulty;
 
   return (
-    <div className="p-3 rounded-xl border border-slate-700 bg-slate-800/50 flex justify-between items-start gap-3 hover:border-slate-600 transition-colors">
-      <div className="flex-1 min-w-0">
-        <h3 className="font-medium text-ink truncate">{scenario.name}</h3>
-        {temporary && (
-          <p className="text-xs text-amber-300">
-            Not saved · available until you close this picker
-          </p>
-        )}
+    <div
+      role="group"
+      aria-labelledby={context}
+      className="p-3 rounded-xl border border-slate-700 bg-slate-800/50 flex flex-col sm:flex-row sm:flex-wrap sm:justify-between sm:items-start gap-3 [overflow-wrap:anywhere] hover:border-slate-600 transition-colors"
+    >
+      <div className="sm:flex-1 min-w-0">
+        <div id={`${questionId}-summary`}>
+          <h3 className="font-medium text-ink">{scenario.name}</h3>
+          {saveLabel && <p className="text-xs text-slate-300">{saveLabel}</p>}
+          {temporary && (
+            <p className="text-xs text-amber-300">
+              Not saved · available until you close this picker
+            </p>
+          )}
+        </div>
         <p className="text-sm text-slate-400 line-clamp-2 mt-1">{scenario.description}</p>
         {loadError?.scenario === scenario && (
           <StatusBanner variant="error">{loadError.message}</StatusBanner>
@@ -717,10 +782,16 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
           <span className="px-2 py-0.5 text-xs rounded-full bg-slate-700 text-slate-300">
             {categoryLabel}
           </span>
-          <span className="px-2 py-0.5 text-xs rounded-full bg-slate-700 text-slate-300">
+          <span
+            id={`${questionId}-board`}
+            className="px-2 py-0.5 text-xs rounded-full bg-slate-700 text-slate-300"
+          >
             {scenario.boardType}
           </span>
-          <span className="px-2 py-0.5 text-xs rounded-full bg-slate-700 text-slate-300">
+          <span
+            id={`${questionId}-players`}
+            className="px-2 py-0.5 text-xs rounded-full bg-slate-700 text-slate-300"
+          >
             {scenario.playerCount}P
           </span>
           {scenario.state != null && usesClassicRules(scenario.state) && (
@@ -758,10 +829,11 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
           )}
         </div>
       </div>
-      <div className="flex gap-2 flex-shrink-0">
+      <div className="flex flex-wrap gap-2 sm:shrink-0">
         {onExport && (
           <button
             ref={exportButton}
+            aria-describedby={context}
             onClick={(e) => {
               e.stopPropagation();
               try {
@@ -771,7 +843,7 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
                 setFailedExport(scenario);
               }
             }}
-            className="px-2 py-1 text-xs rounded border border-slate-600 text-slate-400 hover:bg-slate-700 hover:text-ink transition-colors"
+            className="min-h-11 sm:min-h-9 px-2 py-1 text-xs rounded border border-slate-600 text-slate-400 hover:bg-slate-700 hover:text-ink transition-colors"
             title="Export as JSON"
           >
             Export
@@ -784,20 +856,23 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
               if (temporary) onDelete(e.currentTarget);
               else setDeletion({ scenario, trigger: e.currentTarget });
             }}
-            className="px-2 py-1 text-xs rounded border border-red-600 text-red-400 hover:bg-red-900/30 transition-colors"
+            className="min-h-11 sm:min-h-9 px-2 py-1 text-xs rounded border border-red-600 text-red-400 hover:bg-red-900/30 transition-colors"
             aria-haspopup={temporary ? undefined : 'dialog'}
             title={temporary ? 'Remove imported preview' : 'Delete scenario'}
+            aria-describedby={context}
           >
             {temporary ? 'Remove' : 'Delete'}
           </button>
         )}
         <button
           onClick={load}
-          className="px-3 py-1 text-sm rounded bg-emerald-600 hover:bg-emerald-500 text-white font-medium transition-colors"
+          aria-describedby={context}
+          className="min-h-11 sm:min-h-9 px-3 py-1 text-sm rounded bg-emerald-600 hover:bg-emerald-500 text-white font-medium transition-colors"
         >
           Load
         </button>
       </div>
+      {deleteWarning}
       {onDelete &&
         !temporary &&
         deletion?.scenario === scenario &&
@@ -813,8 +888,9 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
             <h2 id={questionId} className="text-xl font-bold text-white">
               Delete saved position?
             </h2>
-            <p id={`${questionId}-detail`} className="my-4 break-words text-slate-200">
-              “{scenario.name}” will be removed from this browser. You can’t undo this.
+            <p id={`${questionId}-detail`} className="my-4 [overflow-wrap:anywhere] text-slate-200">
+              “{scenario.name}” ({saveLabel} · {scenario.boardType} · {scenario.playerCount}P) will
+              be removed from this browser. You can’t undo this.
               {failedExport === scenario &&
                 ' The last export failed. Keep the position to retry the download.'}
             </p>

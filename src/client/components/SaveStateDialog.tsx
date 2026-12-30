@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react';
 import type { GameState } from '../../shared/types/game';
 import type { SerializedGameState } from '../../shared/engine/contracts/serialization';
+import { ScenarioLimitError } from '../sandbox/scenarioLoader';
 import { describeSavedPosition } from '../sandbox/scenarioMetadata';
 import type { LoadableScenario } from '../sandbox/scenarioTypes';
 import {
@@ -46,6 +47,8 @@ function SaveStateForm({
   const [exportToFile, setExportToFile] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A file download doesn't make room for another position in this browser.
+  const [limitMessage, setLimitMessage] = useState<string | null>(null);
   const [fileOption, setFileOption] = useState<'available' | 'requested' | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -63,6 +66,7 @@ function SaveStateForm({
   if (!pendingExport && gameState && gameState.id !== position?.id) {
     setKept({ position: gameState, readOpening: getOpening });
     setError(null);
+    setLimitMessage(null);
     setFileOption(null);
     if (position) {
       setName('');
@@ -85,6 +89,7 @@ function SaveStateForm({
 
       setSaving(true);
       setError(null);
+      if (!fileOnly) setLimitMessage(null);
       try {
         const metadata = {
           name: name.trim(),
@@ -102,6 +107,10 @@ function SaveStateForm({
         setFileOption(null);
       } catch (err) {
         setFileOption('available');
+        if (!fileOnly && err instanceof ScenarioLimitError) {
+          setLimitMessage(err.message);
+          return;
+        }
         setError(
           fileOnly
             ? 'JSON download failed. Try again or save in this browser.'
@@ -169,7 +178,9 @@ function SaveStateForm({
             event.key === 'Enter' &&
             event.repeat &&
             !event.nativeEvent.isComposing &&
-            (event.target instanceof HTMLInputElement || event.target instanceof HTMLButtonElement)
+            (event.target instanceof HTMLInputElement ||
+              event.target instanceof HTMLButtonElement ||
+              event.target instanceof HTMLAnchorElement)
           ) {
             event.preventDefault();
           }
@@ -221,7 +232,35 @@ function SaveStateForm({
           Also export as JSON file
         </label>
 
-        {error && <InlineAlert variant="error">{error}</InlineAlert>}
+        {(error || limitMessage) && (
+          <InlineAlert variant="error">
+            {error && <p>{error}</p>}
+            {limitMessage && (
+              <>
+                <p>
+                  {limitMessage}
+                  {fileOption !== 'requested' && ' For a file copy, choose Download JSON only.'}
+                </p>
+                <p className="mt-2">
+                  <a
+                    className="font-semibold underline"
+                    href="/sandbox"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Open setup in a new tab
+                  </a>{' '}
+                  to make space. Under More options, turn on “Show analysis tools during the game”.
+                  Choose Browse saved positions → My Scenarios.
+                </p>
+                <p className="mt-2">
+                  Export the old position and check the file before deleting it. Then return here
+                  and press Save.
+                </p>
+              </>
+            )}
+          </InlineAlert>
+        )}
         {fileOption === 'requested' && (
           <InlineAlert variant="info">
             Check your downloads for the JSON file before closing. This position is still unsaved in

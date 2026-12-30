@@ -1,0 +1,66 @@
+import { expect, test, type Locator } from '@playwright/test';
+
+for (const [preset, width, cells, goal] of [
+  ['learn-basics', 375, 64, 48],
+  ['learn-basics-hex8', 1280, 61, 60],
+] as const) {
+  const touch = width === 375;
+  test.describe(`Guided rematch at ${width}px`, () => {
+    test.describe.configure({ retries: 0 });
+    test.use({ hasTouch: touch, viewport: { width, height: touch ? 667 : 800 } });
+
+    test('a guest can understand a clock loss, review it and play again', async ({ page }, info) => {
+      const errors: string[] = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+      const press = (target: Locator) => (touch ? target.tap() : target.click());
+      const start = new Date('2026-01-01T12:00:00Z');
+      await page.clock.setFixedTime(start);
+      await page.goto(`/sandbox?preset=${preset}`);
+      const board = page.getByTestId('board-view');
+      const guide = page.getByTestId('turn-guide');
+      const player = page.getByTestId('player-panel-1');
+      const computer = page.getByTestId('player-panel-2');
+      const opening = async () => {
+        await expect(guide).toContainText('Your turn: place a ring', { timeout: 30_000 });
+        await expect(board.locator('button')).toHaveCount(cells);
+        await expect(page.getByTestId('player-clock-1')).toHaveText('15:00');
+        await expect(computer).toContainText('Level 2');
+        for (const panel of [player, computer]) {
+          await expect(panel).toContainText('24 rings to place');
+          await expect(panel).toContainText(`0 of ${goal}`);
+        }
+      };
+      await opening();
+      const source = board.locator('button[data-x="0"][data-y="0"]');
+      await press(source);
+      await expect(player).toContainText('23 rings to place');
+      await expect(guide).toContainText('Now move 1 or more spaces');
+
+      // Only jump the browser clock. Let the normal sandbox timeout finish the game.
+      await page.clock.setFixedTime(new Date(start.getTime() + 16 * 60_000));
+      const result = page.getByTestId('victory-modal');
+      await expect(result).toContainText('You ran out of time.');
+      await info.attach(`clock-result-${width}`, {
+        body: await page.screenshot({ animations: 'disabled' }),
+        contentType: 'image/png',
+      });
+      await press(result.getByRole('button', { name: 'See the board' }));
+      await expect(result).toBeHidden();
+      await expect(guide).toContainText('You ran out of time.');
+      await press(guide.getByRole('button', { name: 'See the result' }));
+      await press(result.getByRole('button', { name: 'Review game' }));
+      const review = page.getByRole('dialog', { name: 'Game review', exact: true });
+      await press(review.getByRole('button', { name: 'Step forward', exact: true }));
+      await expect(review.getByTestId('review-step')).toContainText(
+        'Player 1 ran out of time. Player 2 won.'
+      );
+      await press(review.getByRole('button', { name: 'Back to result' }));
+      await press(result.getByRole('button', { name: 'Play again' }));
+      await expect(result).toBeHidden();
+      await opening();
+      await press(source);
+      await expect(guide).toContainText('Now move 1 or more spaces');
+      expect(errors).toEqual([]);
+    });
+  });
+}

@@ -1,15 +1,18 @@
 # Play your first game
 
-[Open the sandbox](https://ringrift.ai/sandbox) without an account. To follow the
-tutorial, choose an empty 8×8 board with two players.
+[Start the guided game](https://ringrift.ai/sandbox?preset=learn-basics) without
+an account. You play the computer on an 8×8 board. Place a ring on a marked
+space, then choose where to move it. Notice the marker you leave behind.
+
+To choose your own board or opponent, [open the sandbox](https://ringrift.ai/sandbox).
 
 Two players have 24 rings each on the small boards. The first to 48 points wins on
 8×8, and to 60 on Hex8. [Other boards and rules](../rules/STANDARD_RULES.md).
 
 1. [Learn the rules in two minutes](../getting-started/LEARN_IN_2_MINUTES.md).
    Look at the top ring to see who controls a stack.
-2. [Play a guided first game](../getting-started/GUIDED_FIRST_GAME_TUTORIAL.md).
-   Watch what happens to the space you leave when you move.
+2. [Follow the illustrated tutorial](../getting-started/GUIDED_FIRST_GAME_TUTORIAL.md)
+   to try both sides of an example game.
 3. [Try a chain capture puzzle](https://ringrift.ai/puzzles). Capture the target
    number of rings in one turn. **Show solution** lets you follow the jumps.
 

@@ -48,6 +48,11 @@ def _stored_game_has_other_rules(conn: sqlite3.Connection, game_id: str) -> bool
         compressed = "compressed" in row.keys() and row["compressed"]  # noqa: SIM118
         raw = row["initial_state_json"]
         start = json.loads(_decompress_json(raw) if compressed else raw)
+        # Cached features can bypass BoardState validation. The board itself
+        # can carry joined edges even when the recording has no rulesOptions.
+        board = start.get("board")
+        if isinstance(board, dict) and (board.get("edges") or board.get("territoryJoins")):
+            return True
         options = start.get("rulesOptions", start.get("rules_options"))
         board_type = start.get("boardType", start.get("board_type"))
     except (ValueError, OSError, EOFError, zlib.error, TypeError, AttributeError):

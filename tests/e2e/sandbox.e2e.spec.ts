@@ -127,10 +127,9 @@ test.describe('Sandbox host E2E', () => {
       timeout: 10_000,
     });
 
-    const territoryScenarioCard = dialog
-      .getByRole('heading', { name: 'Territory Victory Setup', exact: true })
-      .locator('..')
-      .locator('..');
+    const territoryScenarioCard = dialog.getByRole('group').filter({
+      has: page.getByRole('heading', { name: 'Territory Victory Setup', exact: true }),
+    });
     await territoryScenarioCard.getByRole('button', { name: 'Load', exact: true }).click();
 
     // The preceding board remains visible while the new scenario awaits consent.

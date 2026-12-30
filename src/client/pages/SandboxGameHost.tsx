@@ -50,7 +50,6 @@ import {
   DECLINE_LABEL,
   describeChain,
   describeClaimCost,
-  describeLastTurn,
   areasOnOffer,
   describePicked,
   getTurnGuide,
@@ -63,6 +62,7 @@ import { Button } from '../components/ui/Button';
 import { SandboxWarnings } from '../components/sandbox/SandboxWarnings';
 import { PracticeNotes } from '../components/sandbox/PracticeNotes';
 import { SandboxResultGuide } from '../components/sandbox/SandboxResultGuide';
+import { SandboxTurnGuide } from '../components/sandbox/SandboxTurnGuide';
 import { OnboardingModal } from '../components/OnboardingModal';
 // Sandbox components for decomposed view
 import { SandboxBoardSection, SandboxGameTools } from '../components/sandbox';
@@ -123,7 +123,7 @@ import {
 import { useSandboxDiagnostics } from '../hooks/useSandboxDiagnostics';
 import { useBoardOverlays } from '../hooks/useBoardViewProps';
 import { useSandboxLaunch } from '../hooks/useSandboxLaunch';
-import { usePositionCheck } from '../hooks/usePositionCheck';
+import { usePositionCheck, type PositionCheckOptions } from '../hooks/usePositionCheck';
 import { checkOpponents } from '../utils/aiOpponent';
 import { chainPathOf } from '../utils/chainPath';
 import { sandboxReplayOpponents, sandboxReplayPlayer } from '../sandbox/sandboxReplayPlayers';
@@ -575,19 +575,15 @@ export const SandboxGameHost: React.FC = () => {
         keepSeats = false,
         fork,
         rules = fork?.rulesOptions,
-      }: {
-        playback?: boolean;
-        keepSeats?: boolean;
-        fork?: GameState;
-        rules?: GameState['rulesOptions'];
-      }
+        owner,
+      }: PositionCheckOptions
     ) =>
       runPosition(async (signal) => {
         if (staysOnDevice(board, rules)) return 'local_heuristic' as const;
         const levels = scenarioSeats(count, playback, keepSeats).flatMap((kind, i) =>
           kind === 'ai' ? [config.aiDifficulties[i] ?? 4] : []
         );
-        if (!fork) return checkLoad(board, count, levels, signal);
+        if (!fork) return checkLoad(board, count, levels, signal, owner);
         // Forks follow the replay cursor. A late answer must not
         // release a newer check started after the player moved on.
         pendingFork.current = { position: fork, signal };
@@ -750,6 +746,7 @@ export const SandboxGameHost: React.FC = () => {
           }
         }
         const mode = await checkScenario(boardType, playerCount, {
+          owner: archiveSignal,
           playback: Boolean(selfPlayMeta),
           keepSeats: scenario.keepSeats ?? false,
           rules: state.rulesOptions,
@@ -2423,7 +2420,7 @@ export const SandboxGameHost: React.FC = () => {
 
     const isHuman = sandboxCurrentPlayer?.type === 'human';
     const placement = humanToAct ? (sandboxEngine?.getPlacementChoice?.() ?? null) : null;
-    const { topic, ...guideText } = getTurnGuide({
+    const guide = getTurnGuide({
       phase,
       actor: {
         name: nameOf(sandboxGameState.currentPlayer),
@@ -2451,25 +2448,18 @@ export const SandboxGameHost: React.FC = () => {
       ),
     });
 
+    const { topic } = guide;
     return (
-      <TurnGuidePanel
-        phase={phase}
-        guide={
-          isPaused && !stepping
-            ? {
-                // The board finishes the turn on show.
-                title: playback.playing ? 'Pausing after this turn' : 'Paused',
-                text: 'Press Play to go on, or Next move to see one move at a time.',
-                topic: null,
-              }
-            : { ...guideText, topic }
-        }
+      <SandboxTurnGuide
+        state={sandboxGameState}
+        engine={sandboxEngine}
+        nameOf={nameOf}
+        guide={guide}
+        paused={isPaused && !stepping}
+        playing={playback.playing}
+        showLastTurn={humanToAct && !selected}
+        beginner={isBeginnerMode && isLocalPlayerTurn}
         warning={humanToAct ? invalidMoveMessage : null}
-        lastTurn={
-          humanToAct && !selected
-            ? describeLastTurn(sandboxGameState.moveHistory, sandboxGameState.currentPlayer, nameOf)
-            : null
-        }
         placement={
           placement && { ...placement, onChoose: (count) => void changePlacementCount(count) }
         }
@@ -2559,7 +2549,7 @@ export const SandboxGameHost: React.FC = () => {
             )}
           </div>
         )}
-      </TurnGuidePanel>
+      </SandboxTurnGuide>
     );
   };
 

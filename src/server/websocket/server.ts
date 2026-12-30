@@ -980,7 +980,7 @@ export class WebSocketServer {
           const rematchService = getRematchService();
 
           if (payload.accept) {
-            // Accept rematch - creates a new game
+            // The last required reply creates the new game.
             const result = await rematchService.acceptRematch(
               payload.requestId,
               socket.userId,
@@ -1035,12 +1035,12 @@ export class WebSocketServer {
               return;
             }
 
-            // Broadcast response to all players in the original game room
+            if (!result.newGameId) return; // Other players still have to answer.
             this.io.to(result.request.gameId).emit('rematch_response', {
               requestId: payload.requestId,
               gameId: result.request.gameId,
               status: 'accepted' as const,
-              ...(result.newGameId ? { newGameId: result.newGameId } : {}),
+              newGameId: result.newGameId,
             });
 
             logger.info('Rematch accepted', {
