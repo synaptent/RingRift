@@ -436,6 +436,62 @@ describe('presses on the board while a jump is on its way to the server', () => 
     expect(sent.mock.calls[1][0].move).toMatchObject({ moveType: 'continue_capture_segment' });
   });
 
+  it.each(['timer', 'press', 'replace'])('answers only a live, sole payment by %s', (via) => {
+    jest.useFakeTimers();
+    try {
+      const { game, sent, socket } = jumping();
+      const answered = jest.fn();
+      socket.on('player_choice_response', answered);
+      press(landing);
+      const option = {
+        stackPosition: from,
+        capHeight: 2,
+        totalHeight: 2,
+        moveId: 'pay-1',
+        ringsToEliminate: 1,
+      };
+      const question = {
+        gameId: game.id,
+        id: 'pay',
+        type: 'ring_elimination',
+        eliminationContext: 'line',
+        playerNumber: 1,
+        prompt: 'Pay',
+        options: [option],
+      };
+      act(() => {
+        socket.emit('player_choice_required', question);
+        jest.advanceTimersByTime(100);
+      });
+      expect(answered).not.toHaveBeenCalled();
+      if (via === 'press') press(from);
+      if (via === 'replace') {
+        act(() => {
+          socket.emit('player_choice_required', {
+            ...question,
+            options: [option, { ...option, stackPosition: over, moveId: 'pay-2' }],
+          });
+        });
+      }
+      act(() => {
+        jest.advanceTimersByTime(2000);
+      });
+      expect(sent).toHaveBeenCalledTimes(1);
+      if (via === 'replace') {
+        expect(answered).not.toHaveBeenCalled();
+        return;
+      }
+      expect(answered).toHaveBeenCalledTimes(1);
+      expect(answered.mock.calls[0][0]).toMatchObject({
+        choiceId: 'pay',
+        choiceType: 'ring_elimination',
+        selectedOption: option,
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('answers a decision that the server asks for before it shows the jump', () => {
     const { game, sent, socket } = jumping();
     const answered = jest.fn();

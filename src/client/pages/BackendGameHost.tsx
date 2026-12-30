@@ -90,6 +90,7 @@ import { useBackendTelemetry } from '../hooks/useBackendTelemetry';
 import { useBackendConnectionShell } from '../hooks/useBackendConnectionShell';
 import { useBackendDiagnosticsLog } from '../hooks/useBackendDiagnosticsLog';
 import { usePassControls } from '../hooks/useAutoAdvancePhases';
+import { PAYMENT_PREVIEW_MS, solePayment } from '../hooks/solePayment';
 
 /** How long the board may take to catch up once a player's clock is running. */
 const TURN_LIMIT_MS = 2000;
@@ -352,6 +353,28 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   });
   const sound = useSoundOptional();
   const isConnectionActive = connectionStatus === 'connected';
+
+  // The question can precede its board update. Answer the server's exact
+  // offer, never send a second board move for the highlighted stack.
+  const canAnswerPayment =
+    playing &&
+    !hasLeft &&
+    gameId === routeGameId &&
+    isConnectionActive &&
+    !playback.playing &&
+    !choiceUnavailable &&
+    !aiFallback?.offerId;
+  const seat = myPlayer?.playerNumber;
+  useEffect(() => {
+    if (!canAnswerPayment || !pendingChoice || !seat) return;
+    const option = solePayment(pendingChoice, routeGameId, seat);
+    if (!option) return;
+    const timer = window.setTimeout(
+      () => respondToChoice(pendingChoice, option),
+      PAYMENT_PREVIEW_MS
+    );
+    return () => window.clearTimeout(timer);
+  }, [canAnswerPayment, pendingChoice, routeGameId, seat, respondToChoice]);
 
   // A press belongs to one decision. Clear its hint before painting the next one.
   useLayoutEffect(clearInvalidMoveMessage, [

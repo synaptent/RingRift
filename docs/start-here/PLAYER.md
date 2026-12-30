@@ -32,6 +32,15 @@ It waits if you can still change how many rings you placed or choose what the
 stack leaves behind. Choose **Undo** to inspect the previous position and
 play the move yourself.
 
+## Ring payments
+
+You still decide whether to claim territory or take a longer line for a ring.
+When a payment prompt has one eligible stack, regular games briefly highlight
+it and pay automatically. If several stacks qualify, choose one. Check the move
+log to see which stack paid and how many rings it lost. A forced loss when
+blocked is recorded separately. In a lesson or after reconnecting, follow
+the board prompt if it still asks you to choose.
+
 ## Replay a game or carry on playing
 
 In sandbox setup, choose **Import notation (.rgn)**. Try **Load sample Hex8 game**

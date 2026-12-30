@@ -1017,6 +1017,86 @@ describe('sandbox choice lifetime across game boundaries', () => {
     }
   );
 
+  const waitForPayment = () =>
+    act(async () => {
+      await jest.advanceTimersByTimeAsync(1500);
+    });
+
+  it('keeps the free alternative and then pays exactly one ring for the chosen line', async () => {
+    jest.useFakeTimers();
+    const game = await restoredLine(5);
+    await waitForPayment();
+    expect(game.engine().getGameState().moveHistory).toHaveLength(0);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Take a6–e6 for a ring' }));
+    });
+    expect(game.engine().getGameState().board.stacks.get('5,4')?.rings).toEqual([1, 1]);
+    await waitForPayment();
+    const after = game.engine().getGameState();
+    expect(after.board.stacks.get('5,4')?.rings).toEqual([1]);
+    expect(after.moveHistory.map((move) => move.type)).toEqual([
+      'choose_line_option',
+      'eliminate_rings_from_stack',
+      'no_territory_action',
+    ]);
+    expect(game.state().sandboxPendingChoice).toBeNull();
+  });
+
+  it('restores one payment and records exactly the same cap as a manual press', async () => {
+    jest.useFakeTimers();
+    const game = setup(2, true);
+    const opening = game.engine().getGameState();
+    await game.restore();
+    const engine = game.engine();
+    const record = () => {
+      const state = game.engine().getGameState();
+      return {
+        board: fingerprintGameState(state),
+        notation: serializeGameNotation({
+          boardType: 'square8',
+          numPlayers: 2,
+          moves: state.moveHistory,
+        }),
+      };
+    };
+    const apply = jest.spyOn(engine, 'applyCanonicalMove');
+    await waitForPayment();
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(engine.getGameState().totalRingsEliminated).toBe(2);
+    const automatic = record();
+    await game.restore(true, opening);
+    await act(async () => {
+      fireEvent.click(getSquareCell(stack.x, stack.y));
+    });
+    await waitForPayment();
+    expect(record()).toEqual(automatic);
+  });
+
+  it('does not pay for a lesson', async () => {
+    jest.useFakeTimers();
+    const game = setup(2, true, 'Choose the stack to pay from.');
+    await game.restore();
+    const engine = game.engine();
+    await waitForPayment();
+    expect(engine.getGameState().totalRingsEliminated).toBe(0);
+    expect(game.state().sandboxPendingChoice?.type).toBe('ring_elimination');
+  });
+
+  it('drops a replaced payment and waits on the new board when two stacks can pay', async () => {
+    jest.useFakeTimers();
+    const game = setup(2, true);
+    const next = game.engine().getGameState();
+    await game.restore();
+    const old = game.engine();
+    next.players[0].ringsInHand--;
+    addStack(next.board, { x: 4, y: 5 }, 1);
+    await game.restore(true, next);
+    expect(game.state().sandboxPendingChoice?.options).toHaveLength(2);
+    await waitForPayment();
+    expect(old.getGameState().totalRingsEliminated).toBe(0);
+    expect(game.engine().getGameState().totalRingsEliminated).toBe(0);
+  });
+
   it('retires the payment prompt once the engine has applied the payment', async () => {
     const game = setup();
     await game.restore();
