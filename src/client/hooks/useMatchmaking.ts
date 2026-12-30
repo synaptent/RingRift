@@ -123,11 +123,23 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
   const closeSearch = useCallback((leave: boolean) => {
     const search = searchRef.current;
     searchRef.current = null;
-    if (!search) return;
+    if (!search) return true;
     const { socket, deadline } = search;
     clearTimeout(deadline);
-    if (leave && search.sent && socket.connected) socket.emit('matchmaking:leave');
-    socket.disconnect();
+    // The server also retires this socket's ticket on disconnect. A failed
+    // leave must not skip that fallback or strand the lobby in a busy state.
+    let clean = true;
+    try {
+      if (leave && search.sent && socket.connected) socket.emit('matchmaking:leave');
+    } catch {
+      clean = false;
+    }
+    try {
+      socket.disconnect();
+    } catch {
+      clean = false;
+    }
+    return clean;
   }, []);
   useLayoutEffect(() => {
     activeOwner.current = owner;
@@ -270,9 +282,12 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
 
   const leaveQueue = useCallback(() => {
     if (activeOwner.current !== owner) return;
-    closeSearch(true);
+    const closed = closeSearch(true);
     setState((prev) => ({
       ...prev,
+      error: closed
+        ? prev.error
+        : 'Could not confirm cancellation. Check your games before searching again.',
       inQueue: false,
       isConnecting: false,
       estimatedWaitTime: null,
