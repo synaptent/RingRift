@@ -187,3 +187,28 @@ def test_unsupported_transform_is_never_silently_ignored(tmp_path, option):
     result = ExportOrchestrator().export([tmp_path / "source.db"], config)
     assert not result.success and next(iter(option)) in result.error
     assert not config.output_path.exists()
+
+
+@pytest.mark.parametrize("canonical_names", [True, False])
+def test_canonical_output_requires_the_same_source_names_as_the_cli(tmp_path, games, monkeypatch, canonical_names):
+    from scripts.export_replay_dataset import _enforce_canonical_db_policy
+
+    # Isolate the filename rule from the separate registry and parity checks.
+    gate = Mock()
+    monkeypatch.setattr("app.training.canonical_sources.enforce_canonical_sources", gate)
+    first = _store(tmp_path / "canonical_hex8.db", games[0], "first")
+    second = _store(tmp_path / ("canonical_other.db" if canonical_names else "legacy_other.db"), games[1], "second")
+    target = tmp_path / "canonical_rows.npz"
+    sources = [first, second]
+    if canonical_names:
+        _enforce_canonical_db_policy(list(map(str, sources)), str(target), allow_noncanonical=False)
+        result = export_dataset(sources, "hex8", 2, target)
+        assert result.success and result.total_games == 2
+        gate.assert_called_once_with(sources)
+    else:
+        with pytest.raises(SystemExit, match="legacy_other.db") as rejection:
+            _enforce_canonical_db_policy(list(map(str, sources)), str(target), allow_noncanonical=False)
+        target.write_bytes(b"keep")
+        result = export_dataset(sources, "hex8", 2, target)
+        assert not result.success and result.error == str(rejection.value)
+        assert target.read_bytes() == b"keep"

@@ -124,6 +124,7 @@ from app.training.replay_export import (
     HAS_SOURCE_WEIGHTING,
     NPZ_COMPRESSION_RATIO,
     _check_disk_space_for_export,
+    _enforce_canonical_db_policy,
     _estimate_npz_size,
     _is_db_locked_error,
     _normalize_db_move_key,
@@ -150,29 +151,6 @@ try:
 except ImportError:
     HAS_GAME_DISCOVERY = False
     GameDiscovery = None
-
-
-def _enforce_canonical_db_policy(
-    db_paths: list[str],
-    output_path: str,
-    *,
-    allow_noncanonical: bool,
-) -> None:
-    """Refuse to label outputs as canonical when source DBs are non-canonical."""
-    if allow_noncanonical:
-        return
-
-    if not os.path.basename(output_path).startswith("canonical_"):
-        return
-
-    noncanonical = [path for path in db_paths if not os.path.basename(path).startswith("canonical_")]
-    if noncanonical:
-        joined = ", ".join(noncanonical)
-        raise SystemExit(
-            "[export-replay-dataset] Refusing to export canonical_* dataset from non-canonical DB(s): "
-            f"{joined}\n"
-            "Use an experimental_ output for diagnostic exports."
-        )
 
 
 def _check_remote_data_sources(

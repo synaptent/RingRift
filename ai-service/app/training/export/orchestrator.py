@@ -75,6 +75,7 @@ class ExportOrchestrator:
                 HAS_HEURISTIC_EXTRACTOR,
                 HAS_QUALITY_SCORER,
                 HAS_SOURCE_WEIGHTING,
+                _enforce_canonical_db_policy,
                 export_replay_dataset_multi,
             )
             from app.training.training_exclusions import analysis_output
@@ -87,8 +88,10 @@ class ExportOrchestrator:
                 raise ValueError("The requested heuristic extractor is unavailable")
 
             sources = list(dict.fromkeys(Path(path) for path in db_paths))
+            source_names = [str(path) for path in sources]
             if not analysis_output(output):
                 try:
+                    _enforce_canonical_db_policy(source_names, str(output), allow_noncanonical=False)
                     enforce_canonical_sources(sources)
                 except SystemExit as exc:
                     raise ValueError(str(exc)) from exc
@@ -103,7 +106,7 @@ class ExportOrchestrator:
                     for path in sources
                 }
                 published = export_replay_dataset_multi(
-                    [str(path) for path in sources],
+                    source_names,
                     BoardType(config.board_type),
                     config.num_players,
                     str(output),

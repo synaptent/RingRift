@@ -369,6 +369,29 @@ def _normalize_db_move_key(key: str) -> str:
     return result
 
 
+def _enforce_canonical_db_policy(
+    db_paths: list[str],
+    output_path: str,
+    *,
+    allow_noncanonical: bool,
+) -> None:
+    """Refuse to label outputs as canonical when source DBs are non-canonical."""
+    if allow_noncanonical:
+        return
+
+    if not os.path.basename(output_path).startswith("canonical_"):
+        return
+
+    noncanonical = [path for path in db_paths if not os.path.basename(path).startswith("canonical_")]
+    if noncanonical:
+        joined = ", ".join(noncanonical)
+        raise SystemExit(
+            "[export-replay-dataset] Refusing to export canonical_* dataset from non-canonical DB(s): "
+            f"{joined}\n"
+            "Use an experimental_ output for diagnostic exports."
+        )
+
+
 def build_encoder(
     board_type: BoardType,
     encoder_version: str = "default",
