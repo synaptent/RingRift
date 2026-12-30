@@ -446,8 +446,8 @@ export const SandboxGameHost: React.FC = () => {
 
           // Human players with a single available option: auto-resolve the
           // choice without surfacing any blocking UI.
-          // RR-FIX-2026-01-10: Exception for ring_elimination - always show UI for visual feedback
-          // so human players see stack highlighting and confirmation even for single-option eliminations.
+          // A payment first highlights the stack. The live board can then
+          // answer a sole option through the same resolver as a press.
           const autoOptions = choice.options as TChoice['options'];
           if (autoOptions.length === 1 && choice.type !== 'ring_elimination') {
             const onlyOption = autoOptions[0] as TChoice['options'][number];
