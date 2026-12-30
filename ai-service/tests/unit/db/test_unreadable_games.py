@@ -490,6 +490,83 @@ def test_nnue_policy_dataset_leaves_it_out(damaged, caplog, num_workers):
     assert "Left out 1 games that fail the replay check or can't be read" in caplog.text
 
 
+@pytest.mark.parametrize("num_workers", [1, 2])
+def test_policy_requires_the_whole_recording(tmp_path, num_workers):
+    path = _make_db(tmp_path / "legacy_policy.db", ["good", "tail", "gap", "renumbered", "extra", "other", "one"])
+    _run_sql(
+        path,
+        "DROP TRIGGER enforce_moves_on_complete",
+        "UPDATE games SET game_status = 'completed', winner = 1",
+        "DELETE FROM game_moves WHERE game_id = 'tail' AND move_number = 7",
+        "DELETE FROM game_moves WHERE game_id = 'gap' AND move_number = 4",
+        "UPDATE game_moves SET move_number = 8 WHERE game_id = 'renumbered' AND move_number = 7",
+        "UPDATE games SET total_moves = 7 WHERE game_id = 'extra'",
+        # Some legacy policy archives number SQL rows from one. Preserve their sample indices.
+        "UPDATE game_moves SET move_number = -move_number - 1 WHERE game_id = 'one'",
+        "UPDATE game_moves SET move_number = -move_number WHERE game_id = 'one'",
+    )
+    config = NNUEPolicyDatasetConfig(sample_every_n_moves=1, min_game_length=1, allow_unchecked_games=True)
+    dataset = NNUEPolicyDataset([str(path)], config, num_workers=num_workers)
+    assert {sample.game_id for sample in dataset.samples} == {"good", "other", "one"}
+    assert min(sample.move_number for sample in dataset.samples if sample.game_id == "one") == 1
+    assert dataset.unreadable_games.keys() == {"tail", "gap", "renumbered", "extra"}
+    assert "numbered from 0 to 8" in dataset.unreadable_games["renumbered"]
+
+
+@pytest.mark.parametrize("num_workers", [1, 2])
+def test_policy_one_invalid_text_cell_does_not_drop_healthy_games(tmp_path, num_workers):
+    path = _make_db(tmp_path / "legacy_text.db", "abcdef")
+    _run_sql(
+        path,
+        "DROP TRIGGER enforce_moves_on_complete",
+        "UPDATE games SET game_status = 'completed', winner = 1",
+        "UPDATE game_moves SET move_json = CAST(X'ff' AS TEXT) WHERE game_id = 'b' AND move_number = 3",
+    )
+    config = NNUEPolicyDatasetConfig(sample_every_n_moves=1, min_game_length=1, allow_unchecked_games=True)
+    dataset = NNUEPolicyDataset([str(path)], config, num_workers=num_workers)
+    assert {sample.game_id for sample in dataset.samples} == set("acdef")
+    assert dataset.unreadable_games.keys() == {"b"}
+
+
+@pytest.mark.parametrize(("num_workers", "limit"), [(1, None), (2, None), (1, 1)])
+def test_policy_discards_the_prefix_if_replay_fails_later(tmp_path, num_workers, limit):
+    path = _make_db(tmp_path / "legacy_actions.db", "ab")
+    _run_sql(
+        path,
+        "DROP TRIGGER enforce_moves_on_complete",
+        "UPDATE games SET game_status = 'completed', winner = 1",
+        # Keep all eight rows, but try to move a stack instead of placing the second player's ring.
+        "UPDATE game_moves SET move_json = json_set((SELECT move_json FROM game_moves "
+        "WHERE game_id = 'a' AND move_number = 5), '$.moveNumber', 5) "
+        "WHERE game_id = 'a' AND move_number = 4",
+    )
+    config = NNUEPolicyDatasetConfig(sample_every_n_moves=1, min_game_length=1, allow_unchecked_games=True)
+    dataset = NNUEPolicyDataset([str(path)], config, num_workers=num_workers, max_samples=limit)
+    assert {sample.game_id for sample in dataset.samples} == {"b"}
+    assert dataset.unreadable_games.keys() == {"a"}
+    assert "move 4" in dataset.unreadable_games["a"]
+    if limit:
+        assert len(dataset) == limit
+
+
+@pytest.mark.parametrize("encoding", ["UTF-8", "UTF-16le"])
+def test_policy_preserves_wrapped_search_targets(tmp_path, encoding):
+    path = tmp_path / "legacy_search.db"
+    _run_sql(path, f"PRAGMA encoding='{encoding}'", "CREATE TABLE keep_encoding (id INTEGER)")
+    _make_db(path, "a")
+    _run_sql(
+        path,
+        "DROP TRIGGER enforce_moves_on_complete",
+        "UPDATE games SET game_status = 'completed', winner = 1",
+        "UPDATE game_moves SET move_json = json_object('move_json', json_set(move_json, "
+        "'$.mctsPolicy', json_object('0', 3, '1', 1), '$.id', '白♟')) WHERE move_number = 0",
+    )
+    config = NNUEPolicyDatasetConfig(sample_every_n_moves=1, min_game_length=1, allow_unchecked_games=True)
+    dataset = NNUEPolicyDataset([str(path)], config, num_workers=1)
+    assert dataset.unreadable_games == {}
+    assert dataset.samples[0].mcts_visit_distribution[:2].tolist() == [0.75, 0.25]
+
+
 def test_cnn_distillation_leaves_it_out(damaged, caplog):
     _run_sql(
         damaged,

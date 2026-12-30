@@ -1353,11 +1353,14 @@ from typing import Any
 
 from torch.utils.data import Dataset
 
-from app.db.replay_serialization import UnreadableMovesError, _unwrap_move_json, read_all_moves
+from app.db.replay_serialization import UnreadableMovesError, _unwrap_move_json, read_numbered_moves
 
 from .nnue import extract_features_from_gamestate
 
 logger = logging.getLogger(__name__)
+
+
+_REPLAY_ERRORS = (TypeError, ValueError, KeyError, IndexError, AttributeError, RuntimeError)
 
 
 def _process_game_batch(
@@ -1463,19 +1466,16 @@ def _process_game_batch(
                     # ValueError: invalid board type or num_players
                     continue
 
-            # Get all moves
-            cursor.execute(
-                "SELECT move_number, move_json FROM game_moves WHERE game_id = ? ORDER BY move_number",
-                (game_id,)
-            )
-            move_rows = cursor.fetchall()
             try:
-                moves = read_all_moves(game_id, [row['move_json'] for row in move_rows], game_length)
+                move_rows, moves = read_numbered_moves(
+                    conn, game_id, game_length, allow_one_based=True
+                )
             except UnreadableMovesError as e:
                 unreadable_games[game_id] = e.reason
                 continue
 
-            # Replay and sample
+            # A rejected late action invalidates even the first sample.
+            game_samples = []
             for move_row, played_move in zip(move_rows, moves, strict=True):
                 move_number = move_row['move_number']
 
@@ -1523,7 +1523,7 @@ def _process_game_batch(
                                         sample_weight *= winner_weight_boost
 
                                     # Store as dict for pickling
-                                    samples.append({
+                                    game_samples.append({
                                         'features': features.tolist(),
                                         'value': value,
                                         'from_indices': from_indices.tolist(),
@@ -1544,11 +1544,11 @@ def _process_game_batch(
                 # Advance state
                 try:
                     state = engine.apply_move(state, played_move)
-                except (TypeError, ValueError, AttributeError):
-                    # TypeError: invalid move data
-                    # ValueError: invalid move application
-                    # AttributeError: missing move/state attributes
+                except _REPLAY_ERRORS as exc:
+                    unreadable_games[game_id] = f"move {move_number} can't be played: {exc}"
                     break
+            else:
+                samples.extend(game_samples)
 
         except (TypeError, ValueError, AttributeError):
             # TypeError: invalid database row types
@@ -2493,19 +2493,16 @@ class NNUEPolicyDataset(Dataset):
                 # ValueError: invalid field values
                 continue
 
-            # Get all moves with phase information
-            cursor.execute(
-                "SELECT move_number, phase, move_type, move_json FROM game_moves WHERE game_id = ? ORDER BY move_number",
-                (game_id,)
-            )
-            move_rows = cursor.fetchall()
             try:
-                moves = read_all_moves(game_id, [row['move_json'] for row in move_rows], game_length)
+                move_rows, moves = read_numbered_moves(
+                    conn, game_id, game_length, with_phase=True, allow_one_based=True
+                )
             except UnreadableMovesError as e:
                 self.unreadable_games[game_id] = e.reason
                 continue
 
-            # Replay and sample
+            # A rejected late action invalidates even the first sample.
+            game_samples = []
             for move_row, played_move in zip(move_rows, moves, strict=True):
                 move_number = move_row['move_number']
                 recorded_phase = move_row['phase']
@@ -2515,17 +2512,16 @@ class NNUEPolicyDataset(Dataset):
                 # GPU selfplay records phases in a different order than CPU expects
                 try:
                     state = _advance_to_phase(state, recorded_phase)
-                except (TypeError, ValueError, AttributeError):
-                    # TypeError: invalid state or phase types
-                    # ValueError: invalid phase value
-                    # AttributeError: missing state attributes
-                    break  # Can't continue if phase advancement fails
+                except _REPLAY_ERRORS as exc:
+                    self.unreadable_games[game_id] = f"can't advance to move {move_number}: {exc}"
+                    break
 
                 # Skip bookkeeping moves for sampling (not decision points)
                 is_bookkeeping = move_type and move_type.startswith('no_')
 
-                # Sample every Nth position, but only for substantive moves
-                if move_number % self.config.sample_every_n_moves == 0 and not is_bookkeeping:
+                # Once full, keep checking the rest of the game without building more features.
+                full = self.max_samples and len(samples) + len(game_samples) >= self.max_samples
+                if not full and move_number % self.config.sample_every_n_moves == 0 and not is_bookkeeping:
                     current_player = state.current_player or 1
 
                     # Calculate value
@@ -2606,7 +2602,7 @@ class NNUEPolicyDataset(Dataset):
                                         sample_weight=sample_weight,
                                         mcts_visit_distribution=mcts_visit_dist,
                                     )
-                                    samples.append(sample)
+                                    game_samples.append(sample)
                         except (TypeError, ValueError, AttributeError, KeyError, json.JSONDecodeError) as e:
                             # TypeError: invalid data types in move/feature extraction
                             # ValueError: invalid values during processing
@@ -2618,15 +2614,14 @@ class NNUEPolicyDataset(Dataset):
                 # Apply move to advance state
                 try:
                     state = engine.apply_move(state, played_move)
-                except (TypeError, ValueError, AttributeError):
-                    # TypeError: invalid move data
-                    # ValueError: invalid move application
-                    # AttributeError: missing move/state attributes
+                except _REPLAY_ERRORS as exc:
+                    self.unreadable_games[game_id] = f"move {move_number} can't be played: {exc}"
                     break
-
+            else:
+                samples.extend(game_samples)
                 if self.max_samples and len(samples) >= self.max_samples:
                     conn.close()
-                    return samples
+                    return samples[:self.max_samples]
 
         conn.close()
         # Final extraction summary

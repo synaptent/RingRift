@@ -120,7 +120,7 @@ def _deserialize_move(json_str: str | bytes) -> Move:
     return Move.model_validate_json(inner)
 
 
-def read_all_moves(game_id: str, move_jsons: list[str | None], total_moves: int | None) -> list[Move]:
+def read_all_moves(game_id: str, move_jsons: list[str | bytes | None], total_moves: int | None) -> list[Move]:
     """Read every move of a game, for code that queries game_moves itself.
 
     Raises UnreadableMovesError if one can't be read, or if there are none although the game
@@ -128,10 +128,50 @@ def read_all_moves(game_id: str, move_jsons: list[str | None], total_moves: int 
     """
     if not move_jsons and total_moves:
         raise UnreadableMovesError(game_id, f"it should have {total_moves} moves, but none are stored")
+    if total_moves is not None and len(move_jsons) != total_moves:
+        raise UnreadableMovesError(game_id, f"it should have {total_moves} moves, but has {len(move_jsons)}")
     try:
         return [_deserialize_move(move_json or "") for move_json in move_jsons]
     except ValidationError as e:
         raise UnreadableMovesError(game_id, _short_reason(e)) from e
+
+
+def read_numbered_moves(
+    conn: sqlite3.Connection,
+    game_id: str,
+    total_moves: int,
+    *,
+    with_phase: bool = False,
+    allow_one_based: bool = False,
+) -> tuple[list, list[Move]]:
+    """Read the entire recording before a sampler can use any of it.
+
+    A missing row changes the position of every subsequent action. Some legacy
+    policy databases count from one. Keep their SQL indices for sample weights
+    and curriculum filters. Snapshot positions always use zero-based indices.
+    """
+    # Match GameReplayDB. A bad UTF-8 text cell must fail inside move decoding,
+    # not in fetchall() where it would discard a worker's other games.
+    utf8 = conn.execute("PRAGMA encoding").fetchone()[0] == "UTF-8"
+    payload = "CAST(move_json AS BLOB) AS move_json" if utf8 else "move_json"
+    metadata = ", phase, move_type" if with_phase else ""
+    rows = conn.execute(
+        f"SELECT move_number, {payload}{metadata} FROM game_moves WHERE game_id = ? ORDER BY move_number",
+        (game_id,),
+    ).fetchall()
+    if type(total_moves) is not int or total_moves < 0:
+        raise UnreadableMovesError(game_id, "invalid recorded move count")
+    if rows:
+        first = rows[0][0]
+        start = 1 if allow_one_based and first == 1 else 0
+        if len(rows) != total_moves or any(
+            type(row[0]) is not int or row[0] != number for number, row in enumerate(rows, start)
+        ):
+            raise UnreadableMovesError(
+                game_id, f"it should have moves {start} to {start + total_moves - 1}, but has {len(rows)}, "
+                f"numbered from {first} to {rows[-1][0]}"
+            )
+    return rows, read_all_moves(game_id, [row[1] for row in rows], total_moves)
 
 
 def _parse_inline_moves(text: object) -> list[Move]:
