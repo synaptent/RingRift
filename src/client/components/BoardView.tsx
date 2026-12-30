@@ -1193,6 +1193,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
         data-y={pos.y}
         data-z={layout.hex ? pos.z : undefined}
         data-owner={owner}
+        data-stack-pickup={
+          canDrag && !selectedPosition && !isSelected && !intensity && !showTarget
+            ? 'true'
+            : undefined
+        }
         data-decision-highlight={intensity}
         data-line-overlay={lineOverlayPlayer !== undefined ? 'true' : undefined}
         data-line-overlay-player={lineOverlayPlayer}

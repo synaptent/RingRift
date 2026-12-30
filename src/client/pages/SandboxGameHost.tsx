@@ -2418,13 +2418,12 @@ export const SandboxGameHost: React.FC = () => {
       );
     }
 
-    const isHuman = sandboxCurrentPlayer?.type === 'human';
     const placement = humanToAct ? (sandboxEngine?.getPlacementChoice?.() ?? null) : null;
     const guide = getTurnGuide({
       phase,
       actor: {
         name: nameOf(sandboxGameState.currentPlayer),
-        kind: !isHuman ? 'computer' : humanSeat === undefined ? 'local' : 'you',
+        kind: !isPersonsTurn ? 'computer' : humanSeat === undefined ? 'local' : 'you',
       },
       choice: activePendingChoice,
       linePaymentWaived,
@@ -2789,6 +2788,7 @@ export const SandboxGameHost: React.FC = () => {
                 <SandboxBoardSection
                   boardState={sandboxBoardState}
                   liveSession={sandboxEngine}
+                  currentPlayerNumber={sandboxCurrentPlayerNumber}
                   boardViewModel={sandboxBoardViewModel}
                   selectedPosition={boardMarks.selected}
                   validTargets={boardMarks.targets}
