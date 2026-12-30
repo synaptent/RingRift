@@ -408,6 +408,9 @@ it.each(['Escape', 'Enter', 'board', 'pointer', 'automatic', 'controls'])(
       await user.keyboard('?');
       const controls = await screen.findByTestId('board-controls-close-button');
       expect(controls).toHaveFocus();
+      fireEvent.keyDown(controls, { key: 'Escape', isComposing: true });
+      expect(controls).toHaveFocus();
+      expect(dismiss).toBeInTheDocument();
       await user.keyboard('{Escape}');
       expect(controls).not.toBeInTheDocument();
       expect(dismiss).toHaveFocus();

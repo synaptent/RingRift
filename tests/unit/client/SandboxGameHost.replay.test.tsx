@@ -209,15 +209,6 @@ jest.mock('../../../src/client/components/ChoiceDialog', () => ({
   ChoiceDialog: () => null,
 }));
 
-jest.mock('../../../src/client/components/BoardControlsOverlay', () => {
-  const React = require('react');
-  return {
-    __esModule: true,
-    // The host mounts the overlay only while it is open; it has no isOpen prop.
-    BoardControlsOverlay: () =>
-      React.createElement('div', { 'data-testid': 'board-controls-overlay' }),
-  };
-});
 jest.mock('../../../src/client/components/SelfPlayBrowser', () => ({
   __esModule: true,
   SelfPlayBrowser: () => null,
@@ -504,7 +495,11 @@ describe('SandboxGameHost - Replay & Autosave', () => {
     fireEvent.keyDown(window, { key: '?' });
     expect(screen.getByTestId('board-controls-overlay')).toBeInTheDocument();
 
-    fireEvent.keyDown(window, { key: 'Escape' });
+    const close = screen.getByTestId('board-controls-close-button');
+    expect(close).toHaveFocus();
+    fireEvent.keyDown(close, { key: 'Escape', keyCode: 229 });
+    expect(close).toHaveFocus();
+    fireEvent.keyDown(close, { key: 'Escape' });
     expect(screen.queryByTestId('board-controls-overlay')).toBeNull();
   });
 

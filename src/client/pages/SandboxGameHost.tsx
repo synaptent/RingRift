@@ -2562,39 +2562,6 @@ export const SandboxGameHost: React.FC = () => {
     );
   };
 
-  // Most global keyboard shortcuts are handled via useGlobalGameShortcuts.
-  // Keep a narrow Escape handler here so the overlay closes even if it is
-  // mocked in tests or rendered outside the focus trap.
-  useEffect(() => {
-    if (!isConfigured || !sandboxEngine) {
-      return;
-    }
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-
-      const target = event.target as HTMLElement | null;
-      if (target) {
-        const tagName = target.tagName;
-        const isEditableTag = tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT';
-        const isContentEditable = target.isContentEditable;
-        if (isEditableTag || isContentEditable) {
-          return;
-        }
-      }
-
-      if (event.key === 'Escape' && showBoardControls) {
-        event.preventDefault();
-        setShowBoardControls(false);
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [isConfigured, sandboxEngine, showBoardControls]);
-
   // Keep the previous result behind the picker and its opponent check.
   const resultReady =
     !!sandboxVictoryResult &&

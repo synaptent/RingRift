@@ -38,14 +38,6 @@ jest.mock('../../src/client/components/VictoryModal', () => ({
   VictoryModal: () => null,
 }));
 
-// Keep the real BoardControlsOverlay API but simplify its rendering so we can
-// assert mode wiring without depending on copy/layout.
-jest.mock('../../src/client/components/BoardControlsOverlay', () => ({
-  __esModule: true,
-  BoardControlsOverlay: ({ mode }: { mode: 'backend' | 'sandbox' | 'spectator' }) =>
-    `BoardControlsOverlay-${mode}`,
-}));
-
 const mockedUseGame = useGame as jest.MockedFunction<typeof useGame>;
 const mockedUseAuth = useAuth as jest.MockedFunction<typeof useAuth>;
 
@@ -161,35 +153,41 @@ describe('BackendGameHost board controls overlay wiring', () => {
 
     fireEvent.click(screen.getByTestId('board-controls-button'));
 
-    // With the simplified mock, we only assert that some overlay marker is present.
-    // The specific text content ("BoardControlsOverlay-backend") comes from the mock.
-    expect(screen.getByText('BoardControlsOverlay-backend')).toBeInTheDocument();
+    expect(screen.getByTestId('board-controls-overlay')).toBeInTheDocument();
+    // Resign is specific to an online player, never practice or a spectator.
+    expect(screen.getByTestId('board-controls-keyboard-section')).toHaveTextContent(/resign/i);
   });
 
   it('toggles the overlay with the "?" keyboard shortcut', () => {
     renderHost();
 
-    expect(screen.queryByText('BoardControlsOverlay-backend')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('board-controls-overlay')).not.toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: '?', shiftKey: true });
 
-    expect(screen.getByText('BoardControlsOverlay-backend')).toBeInTheDocument();
+    expect(screen.getByTestId('board-controls-overlay')).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: '?', shiftKey: true });
 
-    expect(screen.queryByText('BoardControlsOverlay-backend')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('board-controls-overlay')).not.toBeInTheDocument();
   });
 
-  it('closes the overlay with Escape when it is open', () => {
-    renderHost();
-
-    fireEvent.keyDown(window, { key: '?', shiftKey: true });
-    expect(screen.getByText('BoardControlsOverlay-backend')).toBeInTheDocument();
-
-    fireEvent.keyDown(window, { key: 'Escape' });
-
-    expect(screen.queryByText('BoardControlsOverlay-backend')).not.toBeInTheDocument();
-  });
+  it.each([{ isComposing: true }, { keyCode: 229 }, { repeat: true }])(
+    'keeps Controls through an IME or repeated Escape (%j) until a fresh Escape',
+    (key) => {
+      renderHost();
+      const opener = screen.getByTestId('board-controls-button');
+      opener.focus();
+      fireEvent.keyDown(opener, { key: '?', shiftKey: true });
+      const close = screen.getByTestId('board-controls-close-button');
+      expect(close).toHaveFocus();
+      fireEvent.keyDown(close, { key: 'Escape', ...key });
+      expect(close).toHaveFocus();
+      fireEvent.keyDown(close, { key: 'Escape' });
+      expect(screen.queryByTestId('board-controls-overlay')).not.toBeInTheDocument();
+      expect(opener).toHaveFocus();
+    }
+  );
 
   it.each([false, true])('offers Resign until you have left (left: %s)', (left) => {
     const gameState = createTestGameState();
