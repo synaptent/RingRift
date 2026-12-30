@@ -8,6 +8,8 @@ AI levels.
 
 - Use the [evidence manifest](../data/results_evidence_manifest.json) to see
   which claims you can verify from the repository.
+- See [why 36% won a three-player promotion](../research/MULTIPLAYER_EVALUATION.md)
+  and what seat rotation, fixed opponents and rank targets can tell you.
 - Compare the [commands, hardware and hyperparameters](../REPRODUCIBILITY.md)
   before interpreting differences between runs.
 - Download the [published checkpoints](https://github.com/synaptent/RingRift/releases/tag/public-model-artifacts-2026-04-28).
