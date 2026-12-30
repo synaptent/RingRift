@@ -1,55 +1,21 @@
-"""High-level orchestrator for training data export.
+"""Offline replay export through the same selection, encoding and publication as the CLI.
 
-This module provides a unified export pipeline using the modular components:
-- GameIterator: Database iteration and filtering
-- SampleCollector: Sample encoding and collection
-- ArrayBuilder: Array accumulation and stacking
-- NPZExportWriter: NPZ output with validation
+The package and CLI share the serial exporter. The package uses read-only replay
+connections and does not register its output with the cluster.
 
-Usage:
-    from app.training.export.orchestrator import export_dataset, ExportOrchestrator
-
-    # Simple usage
-    result = export_dataset(
-        db_paths=["data/games/selfplay.db"],
-        board_type="hex8",
-        num_players=2,
-        output_path=Path("data/training/hex8_2p.npz"),
-    )
-
-    # Advanced usage with full configuration
-    orchestrator = ExportOrchestrator()
-    result = orchestrator.export(
-        db_paths=db_paths,
-        export_config=ExportConfig(...),
-        filter_config=FilterConfig(...),
-    )
+Regular training outputs require canonical evidence. For local analysis, name the
+output experimental_*.npz or legacy_*.npz. Those files carry an analysis-only mark.
 """
 
 from __future__ import annotations
 
-import logging
-from dataclasses import dataclass, field
+import time
+from collections.abc import Callable
+from contextlib import ExitStack
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
-from app.training.export.array_builder import ArrayBuilder, BuiltArrays, Sample
 from app.training.export.config import ExportConfig, ExportResult, FilterConfig
-from app.training.export.game_processor import (
-    GameData,
-    GameIterator,
-    GameIteratorConfig,
-    IterationStats,
-)
-from app.training.export.npz_writer import NPZExportWriter, WriteResult
-from app.training.export.sample_collector import (
-    CollectionResult,
-    GameMetadata,
-    SampleCollector,
-    SampleCollectorConfig,
-)
-
-logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -72,34 +38,7 @@ class ExportProgress:
 
 
 class ExportOrchestrator:
-    """Orchestrates the export pipeline using modular components.
-
-    This class coordinates the interaction between:
-    - GameIterator for database iteration
-    - SampleCollector for sample encoding
-    - ArrayBuilder for array accumulation
-    - NPZExportWriter for output
-
-    Example:
-        orchestrator = ExportOrchestrator()
-        result = orchestrator.export(
-            db_paths=[Path("data/games/selfplay.db")],
-            export_config=ExportConfig(
-                board_type="hex8",
-                num_players=2,
-                output_path=Path("data/training/hex8_2p.npz"),
-            ),
-        )
-        if result.success:
-            print(f"Exported {result.total_samples} samples")
-    """
-
-    def __init__(self) -> None:
-        """Initialize orchestrator."""
-        self._iterator: GameIterator | None = None
-        self._collector: SampleCollector | None = None
-        self._builder: ArrayBuilder | None = None
-        self._writer: NPZExportWriter | None = None
+    """Run one offline export. All mutable state belongs to the individual call."""
 
     def export(
         self,
@@ -107,158 +46,101 @@ class ExportOrchestrator:
         export_config: ExportConfig,
         filter_config: FilterConfig | None = None,
         *,
-        progress_callback: Any | None = None,
+        progress_callback: Callable[[ExportProgress], None] | None = None,
     ) -> ExportResult:
-        """Execute the full export pipeline.
+        """Return the published file totals or a failed result with zero published rows.
 
-        Args:
-            db_paths: List of database paths to process
-            export_config: Export configuration
-            filter_config: Optional filter configuration
-            progress_callback: Optional callback for progress updates
-
-        Returns:
-            ExportResult with outcome and statistics
+        Progress snapshots cover new games. Filter, duplicate and cutoff counts
+        describe the current call, including when appending to a previous file.
         """
-        import time
-
-        start_time = time.time()
-
-        if filter_config is None:
-            filter_config = FilterConfig()
-
-        # Initialize components
-        iterator_config = GameIteratorConfig(
-            board_type=export_config.board_type,
-            num_players=export_config.num_players,
-            require_moves=True,
-            require_completed=filter_config.require_completed,
-            min_moves=filter_config.min_moves,
-            max_moves=filter_config.max_moves,
-            min_quality=filter_config.min_quality_score,
-            exclude_recovery=filter_config.exclude_recovery,
-            parity_fixtures_dir=export_config.parity_fixtures_dir,
-            max_games=export_config.max_games,
-        )
-
-        collector_config = SampleCollectorConfig(
-            board_type=export_config.board_type,
-            num_players=export_config.num_players,
-            history_length=export_config.history_length,
-            feature_version=export_config.feature_version,
-            encoder_version=export_config.encoder_version,
-            use_board_aware_encoding=export_config.use_board_aware_encoding,
-            use_rank_aware_values=export_config.use_rank_aware_values,
-            sample_every=export_config.sample_every,
-            include_heuristics=export_config.include_heuristics,
-            full_heuristics=export_config.full_heuristics,
-        )
-
-        self._iterator = GameIterator(iterator_config)
-        self._collector = SampleCollector(collector_config)
-        self._builder = ArrayBuilder()
-        self._writer = NPZExportWriter(export_config)
-
-        # Track progress
-        progress = ExportProgress(
-            databases_total=len(db_paths),
-        )
-        iteration_stats = IterationStats()
-
-        # Process games
-        db_paths_str = [str(p) for p in db_paths]
-
+        start = time.monotonic()
+        config = export_config
+        filters = filter_config or FilterConfig()
+        output = config.output_path
+        report = ExportResult(0, 0, output_path=output)
         try:
-            for game_data in self._iterator.iterate_databases(
-                db_paths_str, stats=iteration_stats
-            ):
-                # Create metadata for collector
-                metadata = GameMetadata(
-                    game_id=game_data.game_id,
-                    victory_type=game_data.victory_type,
-                    engine_mode=game_data.engine_mode,
-                    opponent_elo=game_data.opponent_elo,
-                    opponent_type=game_data.opponent_type,
-                    quality_score=game_data.quality_score,
-                    timestamp=game_data.timestamp,
-                    db_winner=game_data.db_winner,
-                    move_probs=game_data.move_probs,
+            if not config.include_intermediate:
+                raise ValueError("The replay exporter does not support include_intermediate=False")
+            if config.augment_symmetries:
+                raise ValueError("The replay exporter does not support augment_symmetries=True")
+            if not db_paths:
+                raise ValueError("No replay databases supplied")
+
+            from app.db.game_replay import GameReplayDB
+            from app.models import BoardType
+            from app.training.canonical_sources import enforce_canonical_sources
+
+            # Keep package imports lightweight for clients that only need configuration.
+            from app.training.replay_export import (
+                HAS_HEURISTIC_EXTRACTOR,
+                HAS_QUALITY_SCORER,
+                HAS_SOURCE_WEIGHTING,
+                export_replay_dataset_multi,
+            )
+            from app.training.training_exclusions import analysis_output
+
+            if (config.min_quality_score is not None or config.quality_weighted) and not HAS_QUALITY_SCORER:
+                raise ValueError("The requested quality scorer is unavailable")
+            if config.quality_weighted and not HAS_SOURCE_WEIGHTING:
+                raise ValueError("The requested sample weights are unavailable")
+            if config.include_heuristics and not HAS_HEURISTIC_EXTRACTOR:
+                raise ValueError("The requested heuristic extractor is unavailable")
+
+            sources = list(dict.fromkeys(Path(path) for path in db_paths))
+            if not analysis_output(output):
+                try:
+                    enforce_canonical_sources(sources)
+                except SystemExit as exc:
+                    raise ValueError(str(exc)) from exc
+
+            if output.exists() and any(output.samefile(source) for source in sources):
+                raise ValueError("The output cannot replace a replay database")
+
+            # Reuse read transactions for both passes and close them on every exit.
+            with ExitStack() as stack:
+                readers = {
+                    str(path): stack.enter_context(GameReplayDB(str(path), read_only=True))
+                    for path in sources
+                }
+                published = export_replay_dataset_multi(
+                    [str(path) for path in sources],
+                    BoardType(config.board_type),
+                    config.num_players,
+                    str(output),
+                    history_length=config.history_length,
+                    feature_version=config.feature_version,
+                    sample_every=config.sample_every,
+                    max_games=config.max_games,
+                    max_samples=config.max_samples,
+                    require_completed=filters.require_completed,
+                    min_moves=filters.min_game_length or None,
+                    max_moves=filters.max_game_length,
+                    max_move_index=filters.max_move_index,
+                    use_rank_aware_values=config.use_rank_aware_values,
+                    parity_fixtures_dir=filters.parity_fixtures_dir,
+                    exclude_recovery=filters.exclude_recovery,
+                    use_board_aware_encoding=config.use_board_aware_encoding,
+                    append=config.append,
+                    encoder_version=config.encoder_version,
+                    require_moves=filters.require_moves,
+                    min_quality=config.min_quality_score,
+                    include_heuristics=config.include_heuristics,
+                    full_heuristics=config.full_heuristics,
+                    include_sources=filters.include_sources,
+                    exclude_sources=filters.exclude_sources,
+                    fail_on_orphans=filters.fail_on_orphans,
+                    quality_weighted=config.quality_weighted,
+                    progress_callback=progress_callback,
+                    report=report,
+                    register_with_manifest=False,
+                    readers=readers,
                 )
-
-                # Collect samples from game
-                result = self._collector.collect_from_game(
-                    initial_state=game_data.initial_state,
-                    moves=game_data.moves,
-                    metadata=metadata,
-                    max_move_index=game_data.max_safe_move_index,
-                )
-
-                if result.success and result.samples:
-                    for sample in result.samples:
-                        self._builder.add_sample(sample)
-                    progress.samples_collected += len(result.samples)
-
-                progress.games_processed += 1
-
-                # Report progress
-                if progress_callback is not None:
-                    progress_callback(progress)
-
-        except Exception as e:
-            logger.error(f"Export failed: {e}")
-            return ExportResult(
-                success=False,
-                output_path=export_config.output_path,
-                total_games=iteration_stats.games_processed,
-                total_samples=progress.samples_collected,
-                duration_seconds=time.time() - start_time,
-                error=str(e),
-            )
-
-        # Check if we have any samples
-        if progress.samples_collected == 0:
-            return ExportResult(
-                success=False,
-                output_path=export_config.output_path,
-                total_games=iteration_stats.games_processed,
-                total_samples=0,
-                duration_seconds=time.time() - start_time,
-                error="No samples collected from databases",
-            )
-
-        # Build arrays
-        try:
-            arrays = self._builder.build_arrays()
-        except Exception as e:
-            logger.error(f"Failed to build arrays: {e}")
-            return ExportResult(
-                success=False,
-                output_path=export_config.output_path,
-                total_games=iteration_stats.games_processed,
-                total_samples=progress.samples_collected,
-                duration_seconds=time.time() - start_time,
-                error=f"Array building failed: {e}",
-            )
-
-        # Write NPZ file
-        write_result = self._writer.write(
-            arrays=arrays,
-            games_processed=iteration_stats.games_processed,
-            newest_game_time=iteration_stats.newest_game_time,
-        )
-
-        duration = time.time() - start_time
-
-        return ExportResult(
-            success=write_result.success,
-            output_path=export_config.output_path,
-            total_games=iteration_stats.games_processed,
-            total_samples=arrays.sample_count,
-            duration_seconds=duration,
-            games_skipped=iteration_stats.games_skipped,
-            games_deduplicated=iteration_stats.games_deduplicated,
-            error=write_result.error if not write_result.success else None,
-        )
+            if not published:
+                report.error = "No new samples to export"
+        except Exception as exc:  # noqa: BLE001 - the public API reports callback and export failures.
+            report = ExportResult(0, 0, output_path=output, error=str(exc) or type(exc).__name__)
+        report.duration_seconds = time.monotonic() - start
+        return report
 
 
 def export_dataset(
@@ -283,12 +165,12 @@ def export_dataset(
     exclude_recovery: bool = False,
     parity_fixtures_dir: str | None = None,
     append: bool = False,
-    progress_callback: Any | None = None,
+    progress_callback: Callable[[ExportProgress], None] | None = None,
 ) -> ExportResult:
     """Export training dataset from game databases.
 
     This is a convenience function that wraps ExportOrchestrator with
-    a simpler interface for common use cases.
+    a simpler interface for common use cases. See the module for source requirements.
 
     Args:
         db_paths: List of database paths to process
@@ -329,15 +211,15 @@ def export_dataset(
         use_board_aware_encoding=use_board_aware_encoding,
         include_heuristics=include_heuristics,
         full_heuristics=full_heuristics,
-        parity_fixtures_dir=parity_fixtures_dir,
+        min_quality_score=min_quality,
         append=append,
     )
 
     filter_config = FilterConfig(
         require_completed=require_completed,
-        min_moves=min_moves,
-        max_moves=max_moves,
-        min_quality_score=min_quality,
+        min_game_length=0 if min_moves is None else min_moves,
+        max_game_length=max_moves,
+        parity_fixtures_dir=parity_fixtures_dir,
         exclude_recovery=exclude_recovery,
     )
 

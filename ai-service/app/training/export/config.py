@@ -38,9 +38,11 @@ class ExportConfig:
         history_length: Number of past feature frames to stack (default: 3)
         feature_version: Feature encoding version for global features (default: 2)
         sample_every: Use every Nth move as a training sample (default: 1)
-        max_samples: Maximum samples to export (None for unlimited)
-        include_intermediate: Include non-terminal moves as samples (default: True)
-        augment_symmetries: Apply symmetry augmentations (default: False)
+        max_samples: Maximum new samples (defaults to the coordinator limit when set)
+        max_games: Maximum games to process
+        append: Preserve existing rows and skip games already exported
+        include_intermediate: Only True is supported by the replay exporter
+        augment_symmetries: Reserved for downstream processing, must be False
         min_quality_score: Minimum game quality score to include (None for no filter)
         use_rank_aware_values: Use rank-based values for multiplayer (default: True)
         use_board_aware_encoding: Use board-specific policy encoding (default: True)
@@ -66,6 +68,8 @@ class ExportConfig:
     include_heuristics: bool = False
     full_heuristics: bool = False
     quality_weighted: bool = False
+    max_games: int | None = None
+    append: bool = False
 
     def __post_init__(self) -> None:
         """Validate configuration after initialization."""
@@ -93,6 +97,11 @@ class ExportConfig:
         # Validate sample_every
         if self.sample_every < 1:
             raise ValueError(f"sample_every must be >= 1, got {self.sample_every}")
+
+        for name in ("max_games", "max_samples"):
+            limit = getattr(self, name)
+            if limit is not None and (type(limit) is not int or limit < 1):
+                raise ValueError(f"{name} must be a positive integer")
 
         # full_heuristics implies include_heuristics
         if self.full_heuristics and not self.include_heuristics:
@@ -140,11 +149,7 @@ class FilterConfig:
         if self.max_game_length is not None and self.max_game_length < 0:
             raise ValueError(f"max_game_length must be non-negative, got {self.max_game_length}")
 
-        if (
-            self.min_game_length
-            and self.max_game_length
-            and self.min_game_length > self.max_game_length
-        ):
+        if self.max_game_length is not None and self.min_game_length > self.max_game_length:
             raise ValueError(
                 f"min_game_length ({self.min_game_length}) > max_game_length ({self.max_game_length})"
             )
@@ -207,6 +212,7 @@ class ExportResult:
         output_path: Path to output NPZ file
         arrays: Dict of array names to shapes
         metadata: Additional metadata about the export
+        error: Failure reason when no new rows were published
     """
 
     total_games: int
@@ -218,6 +224,7 @@ class ExportResult:
     output_path: Path | None = None
     arrays: dict[str, tuple[int, ...]] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
+    error: str | None = None
 
     def __post_init__(self) -> None:
         """Validate result data."""
@@ -260,6 +267,8 @@ class ExportResult:
                 f"  Duration: {self.duration_seconds:.1f}s "
                 f"({self.samples_per_second:.0f} samples/sec)"
             )
+        if self.error:
+            lines.append(f"  Error: {self.error}")
         if self.output_path:
             lines.append(f"  Output: {self.output_path}")
         return "\n".join(lines)

@@ -167,7 +167,7 @@ def test_relative_symlink(publication, tmp_path):
 
 
 def test_sequential_exporter_wiring():
-    source = (ROOT / "scripts/export_replay_dataset.py").read_text()
+    source = (ROOT / "app/training/replay_export.py").read_text()
     (function,) = [n for n in ast.parse(source).body if getattr(n, "name", "") == "export_replay_dataset_multi"]
     calls = [n for n in ast.walk(function) if isinstance(n, ast.Call)]
     assert not any(ast.unparse(n.func) == "os.rename" for n in calls)
@@ -1202,7 +1202,7 @@ def test_serial_append_guard(tmp_path, publication, case, monkeypatch):
     """Isolate the existing-file join before staging, without encoding games."""
     np = pytest.importorskip("numpy")
     path = tmp_path / "output.npz"
-    source = (ROOT / "scripts/export_replay_dataset.py").read_text()
+    source = (ROOT / "app/training/replay_export.py").read_text()
     body = next(n.body for n in ast.parse(source).body if getattr(n, "name", "") == "export_replay_dataset_multi")
     monkeypatch.setitem(sys.modules, "app.utils.npz_publication", publication)
     nodes = [n for n in body if isinstance(n, ast.Assign)
@@ -1355,7 +1355,7 @@ def test_create_only_rejects_directory_entry(publication, tmp_path, kind):
 def test_serial_append_validation(tmp_path, publication, monkeypatch, mode, fault):
     """An existing append target has no recovery archive if validation fails."""
     np = pytest.importorskip("numpy")
-    source = (ROOT / "scripts/export_replay_dataset.py").read_text()
+    source = (ROOT / "app/training/replay_export.py").read_text()
     body = next(n.body for n in ast.parse(source).body if getattr(n, "name", "") == "export_replay_dataset_multi")
     (validate_fn,) = [n for n in body if getattr(n, "name", "") == "validate"]
     (publish,) = [n for n in body if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "archived"]
@@ -1509,7 +1509,7 @@ def test_read_error_after_first_row_never_certifies_partial_sources(
 def test_serial_open_failure_is_fatal(tmp_path, missing):
     import sqlite3
 
-    source = (ROOT / "scripts/export_replay_dataset.py").read_text()
+    source = (ROOT / "app/training/replay_export.py").read_text()
     fn = next(n for n in ast.parse(source).body if getattr(n, "name", "") == "export_replay_dataset_multi")
     loop = next(n for n in fn.body if isinstance(n, ast.For) and "db_idx" in ast.unparse(n.target))
     end = next(i for i, n in enumerate(loop.body) if isinstance(n, ast.ImportFrom)
@@ -1527,7 +1527,7 @@ def test_serial_open_failure_is_fatal(tmp_path, missing):
         return object()
 
     with pytest.raises(FileNotFoundError if missing else sqlite3.OperationalError):
-        exec(code, {"os": os, "db_paths": [a, b], "_open_db_with_retry": open_db,
+        exec(code, {"os": os, "db_paths": [a, b], "readers": None, "_open_db_with_retry": open_db,
                     "_is_db_locked_error": lambda _: False})
 
 
