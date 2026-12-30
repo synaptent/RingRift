@@ -193,6 +193,61 @@ describe('GameSession restore after restart', () => {
       ).toMatchObject({ id: '', type: 'place_ring', to });
     });
 
+    it.each([false, true])(
+      'restores a legacy running clock after a placement (checkpoint %s)',
+      async (checkpoint) => {
+        const to = { x: 3, y: 4 };
+        const game = record(row.gameId);
+        game.moves.push({
+          ...row,
+          position: { to },
+          moveData: {
+            ...data,
+            id: row.id,
+            moveNumber: 1,
+            type: row.moveType,
+            timestamp: row.timestamp.toISOString(),
+            to,
+          },
+        });
+        mockGameFindUnique.mockResolvedValue(game);
+        const open = () => new GameSession(game.id, createMockIo(), {} as never, new Map());
+        const earlier = open();
+        const resumed = open();
+        try {
+          await earlier.initialize();
+          const state = earlier.getGameState();
+          expect(state.currentPlayer).toBe(1);
+          const players = state.players.map((p) => ({ ...p, timeRemaining: 599_999_000 }));
+          mockGameFindUnique.mockResolvedValue({
+            ...game,
+            timeControl: null,
+            gameState: {
+              ...(checkpoint && {
+                _checkpoint: 1,
+                _stateHash: hashGameStateSHA256(state),
+                players,
+              }),
+              _restartClock: {
+                checkpoint: 1,
+                playerId: 'player-1',
+                playerNumber: 1,
+                timeRemaining: 599_990_000,
+              },
+            },
+          });
+          await resumed.initialize();
+          expect(resumed.getGameState().players.map((p) => p.timeRemaining)).toEqual([
+            599_990_000,
+            checkpoint ? 599_999_000 : 600_000_000,
+          ]);
+        } finally {
+          earlier.terminate();
+          resumed.terminate();
+        }
+      }
+    );
+
     it('keeps a coordinate-free no-action', () => {
       expect(
         GamePersistenceService.deserializeMove({
@@ -209,12 +264,14 @@ describe('GameSession restore after restart', () => {
     async (mode) => {
       jest.useFakeTimers();
       let run!: () => Promise<void>;
-      const lock = jest.fn(async <T>(operation: () => Promise<T>) => {
+      let lockCalls = 0;
+      const lock = async <T>(operation: () => Promise<T>) => {
+        lockCalls++;
         run = async () => {
           await operation();
         };
         return undefined as T;
-      });
+      };
       const io = createMockIo();
       const session = new GameSession('short-clock', io, {} as never, new Map(), lock);
       mockGameFindUnique.mockResolvedValue(record('short-clock'));
@@ -229,7 +286,7 @@ describe('GameSession restore after restart', () => {
         jest.advanceTimersByTime(5);
         expect(session.getGameState().gameStatus).toBe('active');
         expect(finish).not.toHaveBeenCalled();
-        expect(lock).toHaveBeenCalledTimes(1);
+        expect(lockCalls).toBe(1);
         if (mode === 'terminate') session.terminate();
         if (mode === 'restart same seat') start();
         await run();
@@ -269,6 +326,53 @@ describe('GameSession restore after restart', () => {
     timeControl: { type: 'rapid', initialTime: 300, increment: 5 },
     gameState: { _restartClock: restartClock },
   });
+  it.each([
+    [null, 580_000, 600_000],
+    [null, 599_980_000, 600_000_000],
+    [{ initialTime: 300000, increment: 5000 }, 295_000, 300_000],
+    [{ initialTime: 300000, increment: 5000 }, 299_995_000, 300_000_000],
+  ] as const)(
+    'preserves the saved first clock for %j with %i ms left',
+    async (timeControl, timeRemaining, other) => {
+      mockGameFindUnique.mockResolvedValue({
+        ...beforeFirstAction(),
+        timeControl,
+        gameState: { _restartClock: { ...restartClock, timeRemaining } },
+      });
+      const session = new GameSession('on-hold', createMockIo(), {} as never, new Map());
+      try {
+        await session.initialize();
+        expect(session.getGameState().players.map((p) => p.timeRemaining)).toEqual([
+          timeRemaining,
+          other,
+        ]);
+      } finally {
+        session.terminate();
+      }
+    }
+  );
+
+  it.each([
+    [null, 600_000_001],
+    [{ initialTime: 300000, increment: 5000 }, 300_000_001],
+    [{ initialTime: 300, increment: 5 }, 300_001],
+  ] as const)(
+    'refuses to exceed the original clock allowance for %j',
+    async (timeControl, timeRemaining) => {
+      mockGameFindUnique.mockResolvedValue({
+        ...beforeFirstAction(),
+        timeControl,
+        gameState: { _restartClock: { ...restartClock, timeRemaining } },
+      });
+      const session = new GameSession('on-hold', createMockIo(), {} as never, new Map());
+      try {
+        await expect(session.initialize()).rejects.toThrow(/saved running clock/i);
+      } finally {
+        session.terminate();
+      }
+    }
+  );
+
   it('restores only the active human clock before the first action', async () => {
     mockGameFindUnique.mockResolvedValue(beforeFirstAction());
     const session = new GameSession('on-hold', createMockIo(), {} as never, new Map());
