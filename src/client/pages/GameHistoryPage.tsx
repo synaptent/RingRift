@@ -16,6 +16,7 @@ import {
 } from 'react';
 import { Link, useLocation, useNavigationType } from 'react-router-dom';
 import { readWithDeadline } from '../utils/replayRead';
+import { storedAccount } from '../utils/tokenAccount';
 import { preventHeldEnter } from '../utils/playbackShortcuts';
 import { useAuth } from '../contexts/AuthContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
@@ -106,6 +107,11 @@ function HistoryDownloads({
   const [error, setError] = useState<string | null>(null);
 
   function onDownload(format: 'csv' | 'json') {
+    // These rows can outlive a sign-in change until the storage event arrives.
+    if (storedAccount() !== userId) {
+      setError('Could not confirm your account. Reload your history before downloading.');
+      return;
+    }
     try {
       exportGames(games, userId, format, filename);
       setError(null);
@@ -242,7 +248,11 @@ function AccountHistory({ user }: { user: User }) {
           controller,
           'Game history request timed out.',
           (signal) =>
-            gameApi.getUserGames(userId, { limit: PAGE_SIZE, offset, status: 'completed', signal })
+            gameApi.getUserGames(
+              userId,
+              { limit: PAGE_SIZE, offset, status: 'completed', signal },
+              userId
+            )
         );
         if (!current) return;
         if (!isCompletedPage(data, PAGE_SIZE, offset)) {

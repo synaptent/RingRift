@@ -921,9 +921,13 @@ export const gameApi = {
    * @param gameId - The ID of the game
    * @returns GameHistoryResponse with all moves
    */
-  async getGameHistory(gameId: string, signal?: AbortSignal): Promise<GameHistoryResponse> {
+  async getGameHistory(
+    gameId: string,
+    signal?: AbortSignal,
+    viewerId?: string
+  ): Promise<GameHistoryResponse> {
     const url = `/games/${encodeURIComponent(gameId)}/history`;
-    const response = signal ? await api.get(url, { signal }) : await api.get(url);
+    const response = await getForViewer(url, viewerId, signal ? { signal } : undefined);
     const history = response.data?.data as GameHistoryResponse | undefined;
     if (
       !gameReadSucceeded(response.data) ||
@@ -942,9 +946,13 @@ export const gameApi = {
    * @param gameId - The ID of the game
    * @returns GameDetailsResponse with full game details
    */
-  async getGameDetails(gameId: string, signal?: AbortSignal): Promise<GameDetailsResponse> {
+  async getGameDetails(
+    gameId: string,
+    signal?: AbortSignal,
+    viewerId?: string
+  ): Promise<GameDetailsResponse> {
     const url = `/games/${encodeURIComponent(gameId)}`;
-    const response = signal ? await api.get(url, { signal }) : await api.get(url);
+    const response = await getForViewer(url, viewerId, signal ? { signal } : undefined);
     const game = response.data?.data?.game;
     // Waiting rooms may have no moves field. A completed game needs an
     // explicit list, including [] for a genuine zero-move recording.

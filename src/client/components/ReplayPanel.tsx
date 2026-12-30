@@ -599,12 +599,16 @@ function AccountReplayPanel({
           controller,
           'The completed games request timed out.',
           (signal) =>
-            gameApi.getUserGames(account, {
-              limit: REPLAY_BATCH_SIZE,
-              offset,
-              status: 'completed',
-              signal,
-            })
+            gameApi.getUserGames(
+              account,
+              {
+                limit: REPLAY_BATCH_SIZE,
+                offset,
+                status: 'completed',
+                signal,
+              },
+              account
+            )
         );
 
         if (cancelled) return;
@@ -1013,10 +1017,12 @@ function AccountReplayPanel({
           await readWithDeadline(
             request,
             'The replay request timed out. Select the game to try again.',
+            // The list can outlive a change of sign-in in another tab.
+            // Keep both reads with the player who opened it.
             (signal) =>
               Promise.all([
-                gameApi.getGameHistory(gameId, signal),
-                gameApi.getGameDetails(gameId, signal),
+                gameApi.getGameHistory(gameId, signal, userId),
+                gameApi.getGameDetails(gameId, signal, userId),
               ])
           );
 
@@ -1098,6 +1104,7 @@ function AccountReplayPanel({
       }
     },
     [
+      userId,
       hostSession,
       hostGame,
       cancelReplayLoad,

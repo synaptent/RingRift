@@ -1367,6 +1367,12 @@ async function reviewOpening(reason: 'timeout' | 'resignation', winner: number) 
   fireEvent.click(within(dialog).getByRole('button', { name: 'Review game' }));
   const step = await screen.findByTestId('review-step');
   expect(history).toHaveBeenCalledTimes(1);
+  expect(history).toHaveBeenCalledWith(gameId, expect.any(AbortSignal), game.players[0].id);
+  expect(gameApi.getGameDetails).toHaveBeenCalledWith(
+    gameId,
+    expect.any(AbortSignal),
+    game.players[0].id
+  );
   const announce = (finalScore: unknown) =>
     act(() => {
       socket.emit('game_over', {
