@@ -101,6 +101,96 @@ describe('LobbyPage', () => {
     }
   );
 
+  it.each([
+    { isRated: undefined },
+    { isRated: null },
+    { isRated: 'false' },
+    { isRated: 0 },
+    { timeControl: undefined },
+    { timeControl: null },
+  ])('refreshes unconfirmed terms before offering a new seat (%j)', async (fields) => {
+    const neighbor = createMockGame({ id: 'other', isRated: false });
+    (gameApi.getAvailableGames as jest.Mock)
+      .mockResolvedValueOnce({ games: [createMockGame(fields), neighbor] })
+      .mockResolvedValueOnce({ games: [createMockGame(), neighbor] });
+    await act(async () => {
+      render(
+        <BrowserRouter>
+          <LobbyPage />
+        </BrowserRouter>
+      );
+    });
+    const card = () => within(screen.getByTestId('lobby-game-game-1'));
+    expect(card().queryByRole('button', { name: 'Join Game' })).toBeNull();
+    expect(
+      card().getByText('isRated' in fields ? 'Rated status unknown' : 'Clock unavailable')
+    ).toBeVisible();
+    if ('isRated' in fields) expect(card().queryByText('Rated')).toBeNull();
+    expect(card().getByRole('button', { name: /Watch/ })).toBeEnabled();
+    const adjacent = within(screen.getByTestId('lobby-game-other'));
+    expect(adjacent.getByRole('button', { name: 'Join Game' })).toBeEnabled();
+    const refresh = card().getByRole('button', { name: 'Refresh games' });
+    refresh.focus();
+    await act(async () => {
+      fireEvent.click(refresh);
+    });
+    const join = card().getByRole('button', { name: 'Join Game' });
+    expect(join).toHaveFocus();
+    expect(fireEvent.keyDown(join, { key: 'Enter', repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(join, { key: 'Enter' })).toBe(true);
+    expect(card().getByText('Rated')).toBeVisible();
+    expect(card().getByText('10m +0s')).toBeVisible();
+    expect(gameApi.joinGame).not.toHaveBeenCalled();
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it('sorts a confirmed rated game ahead of unconfirmed terms', async () => {
+    (gameApi.getAvailableGames as jest.Mock).mockResolvedValueOnce({
+      games: [createMockGame({ isRated: 'false' }), createMockGame({ id: 'confirmed' })],
+    });
+    await act(async () => {
+      render(
+        <BrowserRouter>
+          <LobbyPage />
+        </BrowserRouter>
+      );
+    });
+    fireEvent.change(screen.getByDisplayValue('Newest First'), { target: { value: 'rating' } });
+    expect(screen.getAllByTestId(/^lobby-game-/)[0]).toHaveAttribute(
+      'data-testid',
+      'lobby-game-confirmed'
+    );
+  });
+
+  it('keeps existing seats accessible when rated status is unknown', async () => {
+    const mine = createMockGame({
+      player1: { id: 'test-user', username: 'Me' },
+      isRated: 'false',
+      timeControl: null,
+    });
+    (gameApi.getAvailableGames as jest.Mock).mockResolvedValueOnce({ games: [] });
+    (gameApi.getGames as jest.Mock).mockResolvedValueOnce({ games: [mine] });
+    (gameApi.getUserGames as jest.Mock).mockResolvedValueOnce({
+      games: [{ ...mine, id: 'playing', status: 'active', isRated: undefined }],
+    });
+    await act(async () => {
+      render(
+        <BrowserRouter>
+          <LobbyPage />
+        </BrowserRouter>
+      );
+    });
+    const room = within(screen.getByTestId('lobby-game-game-1'));
+    expect(room.getByRole('button', { name: 'Return to game' })).toBeEnabled();
+    expect(room.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+    expect(room.getByText('Rated status unknown')).toBeVisible();
+    const resume = screen.getByRole('button', { name: 'Resume game' });
+    expect(resume.closest('li')).toHaveTextContent('Rated status unknown');
+    fireEvent.click(resume);
+    expect(mockNavigate).toHaveBeenCalledWith('/game/playing');
+    expect(gameApi.joinGame).not.toHaveBeenCalled();
+  });
+
   describe('recovering incomplete game lists', () => {
     const live = createMockGame({ id: 'live', status: 'active', moveCount: 5, playerCount: 2 });
     const renderLobby = () =>
@@ -304,6 +394,51 @@ describe('LobbyPage', () => {
       } finally {
         errors.mockRestore();
       }
+    }
+  );
+
+  it.each(['paged', 'legacy'])(
+    'keeps Resume and offers Refresh when a single %s response repeats a game',
+    async (layout) => {
+      const live = createMockGame({
+        id: 'still-live',
+        status: 'active',
+        playerCount: 2,
+        moveCount: 19,
+      });
+      const other = { ...live, id: 'another', moveCount: 7 };
+      const pagination = { total: 2, offset: 0, limit: 20, hasMore: false };
+      (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({ games: [] });
+      (gameApi.getUserGames as jest.Mock)
+        .mockResolvedValueOnce({ games: [live, other], pagination })
+        .mockResolvedValueOnce({
+          games: [other, { ...other }],
+          ...(layout === 'paged' ? { pagination } : {}),
+        })
+        .mockResolvedValueOnce({ games: [other], pagination: { ...pagination, total: 1 } });
+      await act(async () => {
+        render(
+          <BrowserRouter>
+            <LobbyPage />
+          </BrowserRouter>
+        );
+      });
+      const changed = mockSocket.on.mock.calls.find(
+        ([name]) => name === 'lobby:my_games_changed'
+      )?.[1];
+      await act(async () => changed());
+      expect(screen.getAllByRole('button', { name: 'Resume game' })).toHaveLength(2);
+      expect(screen.getByText(/games in progress may be out of date/i)).toBeVisible();
+      const row = screen.getByText(/19 actions/).closest('li');
+      if (!row) throw new Error('Missing active game');
+      fireEvent.click(within(row).getByRole('button', { name: 'Resume game' }));
+      expect(mockNavigate.mock.calls).toEqual([['/game/still-live']]);
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Refresh games' }));
+      });
+      expect(screen.getAllByRole('button', { name: 'Resume game' })).toHaveLength(1);
+      expect(screen.queryByText(/19 actions|games in progress may be out of date/i)).toBeNull();
+      expect(gameApi.getUserGames).toHaveBeenCalledTimes(3);
     }
   );
 

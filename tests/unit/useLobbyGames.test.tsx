@@ -541,6 +541,21 @@ describe('seat lookup lifetime', () => {
     }
   );
 
+  it('only clears the warning for a cancelled seat when the lookup matches the room', async () => {
+    const { result } = await loaded();
+    const cancelled = { status: 'cancelled' as Game['status'] };
+    const wrong = start('A');
+    await act(async () => wrong.resolve(makeGame('B', cancelled)));
+    expect(ids(result.current.availableGames)).toEqual(['B']);
+    expect(result.current.roomsIncomplete).toBe(true);
+
+    const confirmed = start('A');
+    await act(async () => confirmed.resolve(makeGame('A', cancelled)));
+    expect(ids(result.current.availableGames)).toEqual(['B']);
+    expect(result.current.checkingSeatIds.size).toBe(0);
+    expect(result.current.roomsIncomplete).toBe(false);
+  });
+
   it('keeps recovery available for an unreadable status until cancellation', async () => {
     const { result } = await loaded();
     const unknown = start();

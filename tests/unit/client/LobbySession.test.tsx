@@ -31,6 +31,8 @@ jest.mock('../../../src/client/hooks/useLobbyGames', () => ({
       status: 'waiting',
       boardType: 'square8',
       maxPlayers: 2,
+      isRated: false,
+      timeControl: { type: 'rapid', initialTime: 600, increment: 0 },
       player1: { id: id === 'mine' ? 'first' : 'host', username: 'Host' },
       createdAt: '2026-12-01T00:00:00Z',
     })),

@@ -16,7 +16,7 @@ const roomHeadings = {
   paused: 'Game paused',
   completed: 'Game ended',
   finished: 'Game ended',
-  abandoned: 'Room closed',
+  closed: 'Room closed',
   unavailable: 'Room unavailable',
   changed: 'Room changed',
   unseated: 'You no longer have a seat',
@@ -121,17 +121,21 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
       .getGame(gameId, signal, userId)
       .then((game) => {
         if (signal.aborted) return;
-        // The last person leaving can close the room without another roster.
+        // GET /games/:id also returns the database-only 'cancelled' status.
+        // A closed room may no longer have a roster to check.
+        const status: unknown = game?.id === gameId ? game.status : undefined;
+        if (status === 'cancelled' || status === 'abandoned') {
+          setNotice('closed');
+          return;
+        }
         // A game that started in another tab can also be ahead of the socket.
         if (
-          game?.id === gameId &&
-          (game.status === 'abandoned' ||
-            game.status === 'completed' ||
-            game.status === 'finished' ||
-            game.status === 'active' ||
-            game.status === 'paused')
+          status === 'completed' ||
+          status === 'finished' ||
+          status === 'active' ||
+          status === 'paused'
         ) {
-          setNotice(game.status);
+          setNotice(status);
           return;
         }
         const roster = game && roomSeats(game);
@@ -261,7 +265,7 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
         {!notice && retryDetails}
         {notice === 'changed' && <p>Your request did not go through. Reload to check your seat.</p>}
         <div className="mt-4 flex flex-wrap gap-4">
-          {update !== 'unavailable' && update !== 'abandoned' && (
+          {update !== 'unavailable' && update !== 'closed' && (
             <Link
               reloadDocument
               to={location}

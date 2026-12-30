@@ -342,18 +342,22 @@ export function useLobbyGames(userId: string) {
             )
           );
           if (closed || notices !== activeNotices || !checkViewer('read')) return;
+          // A repeated game can hide a missing one, even without pagination.
+          let repeated = false;
           const list = lobbyRows(result, 'active', (game) => {
             const card = readResumeCard(game);
             if (game?.status === 'active' && usableRoomId(game.id)) {
               // Even an unreadable active card retires stale Join and Leave.
+              repeated ||= live.has(game.id);
               live.set(game.id, card ?? live.get(game.id) ?? activeRooms.get(game.id));
               replace(game.id);
             }
             return card;
           });
-          const page = list
-            ? activePageStatus(result, offset, limit, total, live.size)
-            : 'incomplete';
+          const page =
+            list && !repeated
+              ? activePageStatus(result, offset, limit, total, live.size)
+              : 'incomplete';
           incomplete ||= !list || list.incomplete || page === 'incomplete';
           setActiveIncomplete(incomplete);
           // Show new links immediately. Only a complete read can retire older links.
@@ -579,7 +583,8 @@ export function useLobbyGames(userId: string) {
       }
       const waiting = matched?.status === 'waiting' ? readRoomCard(matched) : undefined;
       const noLongerWaiting =
-        matched && ['finished', 'paused', 'abandoned', 'completed'].includes(matched.status);
+        matched &&
+        ['finished', 'paused', 'abandoned', 'cancelled', 'completed'].includes(matched.status);
       // Withdraw stale actions in every case. Keep Refresh available if the
       // lookup could not establish whether this room is still waiting.
       replace(gameId, waiting, !waiting && !gone && !noLongerWaiting && !activeRooms.has(gameId));
