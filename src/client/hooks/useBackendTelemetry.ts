@@ -24,6 +24,22 @@ import {
   clearDifficultyCalibrationSession,
 } from '../utils/difficultyCalibrationTelemetry';
 
+function calibrationResult(state: GameState, { reason, winner }: GameResult) {
+  if (reason === 'abandonment') return 'abandoned';
+  if (winner === undefined) {
+    if (reason === 'draw') return 'draw';
+    if (reason === 'resignation' || reason === 'timeout') return 'abandoned';
+    return;
+  }
+
+  // TurnEngineAdapter uses draw for a stalemate tiebreak. As in
+  // GameConnection, only credit a seat confirmed by the same board.
+  if (reason === 'draw' && state.winner !== winner) return;
+  const player = state.players.find((seat) => seat.playerNumber === winner);
+  if (player?.type === 'human') return 'win';
+  return player?.type === 'ai' ? 'loss' : undefined;
+}
+
 /**
  * Weird state context for telemetry.
  */
@@ -62,12 +78,14 @@ export interface UseBackendTelemetryReturn {
  * @param gameState - Current game state from backend
  * @param victoryState - Victory/end state
  * @param routeGameId - Route game ID (from URL params)
+ * @param viewerId - Signed-in user, used only to check the calibration seat
  * @returns Object with telemetry state and actions
  */
 export function useBackendTelemetry(
   gameState: GameState | null,
   victoryState: GameResult | null,
-  routeGameId: string
+  routeGameId: string,
+  viewerId?: string
 ): UseBackendTelemetryReturn {
   // Weird-state tracking refs
   const weirdStateFirstSeenAtRef = useRef<number | null>(null);
@@ -148,6 +166,15 @@ export function useBackendTelemetry(
       reportedGame.current === routeGameId
     )
       return;
+    // The anonymous session belongs to the tab and survives sign-out.
+    // A spectator must leave it for the human who played this game.
+    if (
+      !viewerId ||
+      gameState.players.length !== 2 ||
+      !gameState.players.some((player) => player.type === 'human' && player.id === viewerId)
+    )
+      return;
+
     const session = getDifficultyCalibrationSession(routeGameId);
     if (
       !session?.isCalibrationOptIn ||
@@ -165,20 +192,10 @@ export function useBackendTelemetry(
     )
       return;
 
-    let result: 'win' | 'loss' | 'draw' | 'abandoned' = 'abandoned';
-
-    if (victoryState.reason === 'draw') {
-      result = 'draw';
-    } else if (victoryState.reason === 'abandonment') {
-      result = 'abandoned';
-    } else if (typeof victoryState.winner === 'number') {
-      const winnerPlayer = gameState.players.find((p) => p.playerNumber === victoryState.winner);
-      if (winnerPlayer?.type === 'human') {
-        result = 'win';
-      } else if (winnerPlayer?.type === 'ai') {
-        result = 'loss';
-      }
-    }
+    // A corrected result can still arrive. Keep the session until the
+    // outcome is known instead of recording an unresolved win as abandoned.
+    const result = calibrationResult(gameState, victoryState);
+    if (!result) return;
 
     const movesPlayed =
       Array.isArray(gameState.moveHistory) && gameState.moveHistory.length > 0
@@ -197,7 +214,7 @@ export function useBackendTelemetry(
       result,
       movesPlayed,
     });
-  }, [victoryState, gameState, routeGameId]);
+  }, [victoryState, gameState, routeGameId, viewerId]);
 
   return {
     weirdStateType: weirdStateTypeRef.current,

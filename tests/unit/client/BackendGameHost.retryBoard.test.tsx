@@ -7,6 +7,7 @@ import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import { useAuth } from '../../../src/client/contexts/AuthContext';
+import * as Sound from '../../../src/client/contexts/SoundContext';
 import { GameProvider } from '../../../src/client/contexts/GameContext';
 import { BackendGameHost } from '../../../src/client/pages/BackendGameHost';
 import { gameApi } from '../../../src/client/services/api';
@@ -818,6 +819,89 @@ it('cancels the final board offer on a late snapshot without disturbing the play
   expect(io).toHaveBeenCalledTimes(1);
 });
 
+describe('hosted ending sounds', () => {
+  function listen() {
+    const endings: string[] = [];
+    jest.spyOn(Sound, 'useSoundOptional').mockReturnValue({
+      muted: false,
+      volume: 1,
+      turnStartSound: true,
+      audioAvailable: true,
+      toggleMute: jest.fn(),
+      setVolume: jest.fn(),
+      setPreference: jest.fn(),
+      playSound(effect) {
+        if (['victory', 'defeat', 'draw'].includes(effect)) endings.push(effect);
+      },
+    });
+    return endings;
+  }
+
+  it.each([
+    ['losing player', 1, 2, 'defeat'],
+    ['winning player', 2, 2, 'victory'],
+    ['spectator', 0, 2, 'victory'],
+    ['draw', 1, undefined, 'draw'],
+  ] as const)('waits for the first roster and plays once for a %s', (_, seat, winner, sound) => {
+    const endings = listen();
+    const game = createTestGameState({ numPlayers: 2, currentPlayer: 1 });
+    const gameId = game.id;
+    const timestamp = new Date().toISOString();
+    const user = seat ? game.players[seat - 1] : { id: 'spectator' };
+    jest.mocked(useAuth).mockReturnValue({ user } as unknown as ReturnType<typeof useAuth>);
+    const { socket } = nextSocket();
+    render(
+      <MemoryRouter>
+        <GameProvider>
+          <BackendGameHost gameId={gameId} />
+        </GameProvider>
+      </MemoryRouter>
+    );
+    const gameResult = winner ? { reason: 'timeout', winner } : { reason: 'draw' };
+    act(() => {
+      socket.emit('connect');
+      socket.emit('game_over', { type: 'game_over', data: { gameId, gameResult }, timestamp });
+    });
+    expect(screen.getByText('The final board is unavailable.')).toBeVisible();
+    const early = [...endings];
+    const gameState = {
+      ...game,
+      board: serializeBoardState(game.board),
+      gameStatus: 'completed',
+      currentPhase: 'game_over',
+      winner,
+    };
+    act(() => {
+      socket.emit('game_state', { type: 'game_update', data: { gameId, gameState }, timestamp });
+    });
+    expect(screen.getByTestId('board-view')).toBeVisible();
+    act(() => {
+      socket.emit('game_over', { type: 'game_over', data: { gameId, gameResult }, timestamp });
+    });
+    expect({ early, endings }).toEqual({ early: [], endings: [sound] });
+  });
+
+  it('uses the retained playing seats when only the final board is missing', () => {
+    const endings = listen();
+    const { socket, gameId, snapshot } = openReturningGame();
+    snapshot(socket);
+    act(() => {
+      socket.emit('game_over', {
+        type: 'game_over',
+        data: { gameId, gameResult: { reason: 'timeout', winner: 2 } },
+        timestamp: new Date().toISOString(),
+      });
+    });
+    // Allow the table's existing pause at the end of the game.
+    act(() => {
+      jest.advanceTimersByTime(2000);
+    });
+    expect(endings).toEqual(['defeat']);
+    snapshot(socket, 'completed');
+    expect(endings).toEqual(['defeat']);
+  });
+});
+
 it.each(['late reply', 'manual retry', 'connected retry'])(
   'recovers the missing final board before the first position (%s)',
   (recovery) => {
@@ -1055,7 +1139,7 @@ function returnToOpponentOffer() {
     });
   };
   act(() => send());
-  return { send, replies, gameId };
+  return { send, replies, gameId, gameState, socket };
 }
 
 it.each([
@@ -1131,6 +1215,62 @@ function livePrompts() {
     .map((region) => region.textContent)
     .join('');
 }
+
+describe('spoken turn availability', () => {
+  it('silences the retained turn until the rejoined board arrives', () => {
+    const { socket, snapshot } = openReturningGame();
+    expect(livePrompts()).toBe('');
+    snapshot(socket);
+    expect(livePrompts()).toContain("TestPlayer2's turn");
+    act(() => {
+      socket.connected = false;
+      socket.emit('disconnect', 'transport close');
+    });
+    expect(livePrompts()).toBe('');
+    expect(screen.getByTestId('board-view')).toBeVisible();
+    act(() => {
+      socket.io.emit('reconnect_attempt', 1);
+      socket.connected = true;
+      socket.emit('connect');
+    });
+    expect(livePrompts()).toBe('');
+    snapshot(socket);
+    expect(livePrompts()).toContain("TestPlayer2's turn");
+  });
+
+  it('does not announce a turn while the computer is waiting for a human answer', () => {
+    const { send, gameId, gameState, socket } = returnToOpponentOffer();
+    expect(livePrompts()).toBe('');
+    const resume = (aiFallback?: AIFallbackMeta) =>
+      act(() => {
+        socket.emit('game_state', {
+          type: 'game_update',
+          data: { gameId, gameState, validMoves: [], meta: aiFallback ? { aiFallback } : {} },
+          timestamp: new Date().toISOString(),
+        });
+      });
+
+    resume();
+    expect(livePrompts()).toContain("TestPlayer2's turn");
+    act(() => send({ offerId: 'second', retryOnly: true }));
+    expect(livePrompts()).toBe('');
+    // A completed weaker move reports the fallback without asking a question.
+    resume({ playerNumber: 2, aiTier: 7, reason: 'timeout' });
+    expect(livePrompts()).toContain("TestPlayer2's turn");
+  });
+
+  it('announces a timeout that ends the game instead of reviving the last turn', () => {
+    const { socket, gameId } = returnToOpponentOffer();
+    act(() => {
+      socket.emit('game_over', {
+        type: 'game_over',
+        data: { gameId, gameResult: { reason: 'timeout', winner: 2 } },
+        timestamp: new Date().toISOString(),
+      });
+    });
+    expect(livePrompts()).toBe('Game over. TestPlayer2 won on time.');
+  });
+});
 
 it('retires turn announcements during a pause on the same connection', () => {
   const { socket, snapshot, join } = openReturningGame();

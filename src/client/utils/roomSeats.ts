@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { CreateGameRequest, Game, Player } from '../../shared/types/game';
 
 // Waiting replies include the computer reservations, sometimes as legacy
@@ -39,6 +40,51 @@ export function readHumanSeats(game: Partial<Game>) {
   return { seats: seats.slice(0, maxPlayers), humanIds };
 }
 
+// The creation snapshot can be abbreviated. A supplied calibration must
+// describe a ladder opponent, never a local substitute or custom engine.
+const calibrationSnapshot = z.object({
+  calibration: z
+    .object({
+      isCalibrationGame: z.literal(true).optional(),
+      difficulty: z.number().optional(),
+    })
+    .optional(),
+  aiOpponents: z
+    .object({
+      count: z.number().optional(),
+      difficulty: z.array(z.number()).optional(),
+      mode: z.literal('service').optional(),
+      aiType: z.never().optional(),
+      aiTypes: z.tuple([]).optional(),
+    })
+    .optional(),
+});
+
+function matchesCalibration(request: CreateGameRequest, snapshot: unknown) {
+  if (!request.isCalibrationGame || snapshot == null) return true;
+  const selected = request.aiOpponents;
+  if (!selected?.count) return false;
+  if (typeof snapshot === 'string') {
+    try {
+      snapshot = JSON.parse(snapshot);
+    } catch {
+      return false;
+    }
+  }
+  const result = calibrationSnapshot.safeParse(snapshot);
+  if (!result.success) return false;
+  const { calibration, aiOpponents } = result.data;
+  // The server chooses the highest occupied level when no target is given.
+  const levels = selected.difficulty.slice(0, selected.count);
+  const target = request.calibrationDifficulty ?? Math.max(...levels);
+  const reported = aiOpponents?.difficulty;
+  return (
+    (calibration?.difficulty === undefined || calibration.difficulty === target) &&
+    (aiOpponents?.count === undefined || aiOpponents.count === selected.count) &&
+    (!reported || levels.every((level, index) => level === reported[index]))
+  );
+}
+
 // POST /games returns the inserted row. The creator is the only seated
 // human, even when the server starts a full game against computers.
 // A short acknowledgement can omit details, but cannot contradict them.
@@ -64,6 +110,7 @@ export function matchesCreatedGame(
     (reply.isRated === undefined || reply.isRated === request.isRated) &&
     (reply.allowSpectators === undefined || reply.allowSpectators === !request.isPrivate) &&
     (reply.isPrivate === undefined || reply.isPrivate === request.isPrivate) &&
+    matchesCalibration(request, reply.gameState) &&
     (clock === undefined ||
       (clock?.type === request.timeControl.type &&
         clock.initialTime === request.timeControl.initialTime &&

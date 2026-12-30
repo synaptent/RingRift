@@ -242,6 +242,91 @@ describe('creation reply matches the request', () => {
     expect(reads).toEqual([]);
   });
 
+  describe('calibration opponent confirmation', () => {
+    const calibration = { isCalibrationGame: true, difficulty: 6 };
+    const aiOpponents = { count: 1, difficulty: [6], mode: 'service' };
+    const snapshot = { calibration, aiOpponents };
+    async function start(gameState: unknown) {
+      openPrivateForm();
+      fireEvent.click(
+        screen.getByRole('checkbox', { name: /Contribute to AI difficulty calibration/i })
+      );
+      fireEvent.change(screen.getByRole('combobox', { name: 'AI difficulty' }), {
+        target: { value: '6' },
+      });
+      createReply = { ...confirmed, status: 'active', isRated: false, gameState };
+      await submitForm();
+      expect(created).toMatchObject({
+        isCalibrationGame: true,
+        calibrationDifficulty: 6,
+        aiOpponents,
+      });
+    }
+
+    it.each([
+      ['another target', { ...snapshot, calibration: { ...calibration, difficulty: 4 } }],
+      [
+        'disabled calibration',
+        { ...snapshot, calibration: { ...calibration, isCalibrationGame: false } },
+      ],
+      ['a different opponent', { ...snapshot, aiOpponents: { ...aiOpponents, difficulty: [8] } }],
+      [
+        'a local substitute',
+        { ...snapshot, aiOpponents: { ...aiOpponents, mode: 'local_heuristic' } },
+      ],
+      ['a custom engine', { ...snapshot, aiOpponents: { ...aiOpponents, aiType: 'minimax' } }],
+      ['a seat override', { ...snapshot, aiOpponents: { ...aiOpponents, aiTypes: ['random'] } }],
+      ['a missing opponent', { ...snapshot, aiOpponents: { ...aiOpponents, count: 0 } }],
+      ['an empty level list', { ...snapshot, aiOpponents: { ...aiOpponents, difficulty: [] } }],
+      ['a nonnumeric tier', { calibration: { difficulty: '6' } }],
+      ['a stale saved level', JSON.stringify({ aiOpponents: { difficulty: [2] } })],
+      ['a broken snapshot', '{"calibration":'],
+    ] as const)('recovers without recording a result for %s', async (_, state) => {
+      visible = 'active';
+      await start(state);
+      expect(storeDifficultyCalibrationSession).not.toHaveBeenCalled();
+      expect(sendDifficultyCalibrationEvent).not.toHaveBeenCalled();
+      expect(mockNavigate).not.toHaveBeenCalled();
+      expect(screen.getByText(/could not confirm the new game/i)).toBeVisible();
+      expect(button('Resume game')).toBeVisible();
+      expect(posts).toEqual(['/games']);
+    });
+
+    it.each([snapshot, JSON.stringify(snapshot), { calibration }, { aiOpponents }, {}])(
+      'keeps matching and abbreviated replies (case %#)',
+      async (state) => {
+        await start(state);
+        expect(storeDifficultyCalibrationSession).toHaveBeenCalledWith(
+          confirmed.id,
+          expect.objectContaining({ difficulty: 6 })
+        );
+        expect(sendDifficultyCalibrationEvent).toHaveBeenCalledWith(
+          expect.objectContaining({ difficulty: 6 })
+        );
+        expect(mockNavigate).toHaveBeenCalledWith('/game/' + confirmed.id);
+      }
+    );
+
+    it('keeps an ordinary game with an accepted local opponent outside calibration', async () => {
+      openPrivateForm();
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Play vs AI' }));
+      jest.mocked(prepareAIRequest).mockImplementationOnce(async (request) => {
+        if (request.aiOpponents) request.aiOpponents.mode = 'local_heuristic';
+      });
+      createReply = {
+        ...confirmed,
+        status: 'active',
+        isRated: false,
+        gameState: { aiOpponents: { count: 1, difficulty: [5], mode: 'local_heuristic' } },
+      };
+      await submitForm();
+      expect(created).toMatchObject({ aiOpponents: { mode: 'local_heuristic' } });
+      expect(mockNavigate).toHaveBeenCalledWith('/game/' + confirmed.id);
+      expect(storeDifficultyCalibrationSession).not.toHaveBeenCalled();
+      expect(sendDifficultyCalibrationEvent).not.toHaveBeenCalled();
+    });
+  });
+
   it.each(['square8', 'hex8'])(
     'only records a calibration session for the requested board (reply %s)',
     async (boardType) => {

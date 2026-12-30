@@ -1092,6 +1092,61 @@ describe('BackendGameHost (React host behaviour)', () => {
       mockFallback = { ...offer };
     }
 
+    describe('paused computer guidance', () => {
+      const prompt = () => screen.getByTestId('turn-guide');
+
+      it('replaces the search message with a choice, then resumes after retry', () => {
+        pauseGame();
+        const view = render(<BackendGameHost gameId="game-123" />);
+        expect(prompt()).not.toHaveTextContent(/is thinking|Player 3 to play/);
+        expect(prompt()).toHaveTextContent('Choose how to continue');
+        expect(screen.queryByTestId('ai-think-time-progress')).toBeNull();
+
+        mockFallbackStatus = 'sending';
+        view.rerender(<BackendGameHost gameId="game-123" />);
+        expect(prompt()).toHaveTextContent('Waiting for confirmation');
+        mockFallbackStatus = 'failed';
+        view.rerender(<BackendGameHost gameId="game-123" />);
+        expect(prompt()).toHaveTextContent('Check your choice');
+
+        mockFallbackStatus = 'idle';
+        mockFallback = null;
+        view.rerender(<BackendGameHost gameId="game-123" />);
+        expect(prompt()).toHaveTextContent('Computer is thinking');
+        expect(screen.getByTestId('ai-think-time-progress')).toBeVisible();
+      });
+
+      it('describes only a retry in a retry-only game', () => {
+        pauseGame();
+        mockFallback = { ...offer, retryOnly: true };
+        render(<BackendGameHost gameId="game-123" />);
+        expect(prompt()).toHaveTextContent('Retry level 7 to continue');
+        expect(screen.queryByRole('button', { name: local })).toBeNull();
+      });
+
+      it('tells the other seats who must choose without offering them a retry', () => {
+        pauseGame();
+        mockFallback = { ...offer, hostId: 'user-2' };
+        render(<BackendGameHost gameId="game-123" />);
+        expect(prompt()).toHaveTextContent('Bob needs to choose');
+        expect(screen.queryByRole('button', { name: retry })).toBeNull();
+      });
+
+      it('never directs a spectator to decide for a missing host', () => {
+        pauseGame(true);
+        render(<BackendGameHost gameId="game-123" />);
+        expect(prompt()).toHaveTextContent('The host needs to choose');
+      });
+
+      it('keeps a previous weak move separate from a pending offer', () => {
+        pauseGame();
+        mockFallback = { playerNumber: 3, aiTier: 7, reason: 'timeout' };
+        render(<BackendGameHost gameId="game-123" />);
+        expect(prompt()).toHaveTextContent('Computer is thinking');
+        expect(screen.queryByRole('button', { name: retry })).toBeNull();
+      });
+    });
+
     it.each(['reconnecting', 'disconnected'] as const)(
       'waits for the active room before offering a level change while %s',
       (status) => {
