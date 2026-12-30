@@ -921,6 +921,89 @@ describe('BackendGameHost (React host behaviour)', () => {
     );
   });
 
+  describe('a finger held over a placement', () => {
+    const to = { x: 3, y: 4 };
+    const touch = () => {
+      fireEvent.touchStart(getSquareCell(to.x, to.y), { touches: [{ clientX: 10, clientY: 10 }] });
+      act(() => jest.advanceTimersByTime(250));
+    };
+    const release = () => {
+      act(() => jest.advanceTimersByTime(300));
+      fireEvent.touchEnd(getSquareCell(to.x, to.y), { touches: [] });
+    };
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      setBackendHostState({ phase: 'ring_placement', validMoves: placementOffer(to, 1) });
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it.each(['turn change', 'reconnect', 'change in counts'])(
+      'requires a new hold after a %s',
+      (change) => {
+        if (change === 'turn change') {
+          mockGameState = { ...createGameState('ring_placement'), currentPlayer: 2 };
+          mockCurrentPlayer = mockPlayers[1];
+          mockValidMoves = placementOffer(to, 1).map((move) => ({ ...move, player: 2 }));
+        }
+        if (change === 'change in counts') mockValidMoves = placementOffer(to, 1, 2);
+        const { rerender } = render(<BackendGameHost gameId="game-123" />);
+        touch();
+        if (change === 'reconnect') {
+          mockConnectionStatus = 'reconnecting';
+          rerender(<BackendGameHost gameId="game-123" />);
+        }
+        setBackendHostState({ phase: 'ring_placement', validMoves: placementOffer(to, 1) });
+        rerender(<BackendGameHost gameId="game-123" />);
+        release();
+        // Browsers may deliver their own touch menu after the hold ends.
+        const menu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+        Object.defineProperty(menu, 'pointerType', { value: 'touch' });
+        fireEvent(getSquareCell(to.x, to.y), menu);
+        expect(mockSubmitMove).not.toHaveBeenCalled();
+        touch();
+        release();
+        expect(mockSubmitMove).toHaveBeenCalledTimes(1);
+        expect(mockSubmitMove).toHaveBeenCalledWith(
+          expect.objectContaining({ type: 'place_ring', to, placementCount: 1 })
+        );
+      }
+    );
+
+    it('does not combine taps across a corrected placement offer', () => {
+      mockValidMoves = placementOffer(to, 1, 2, 3);
+      const { rerender } = render(<BackendGameHost gameId="game-123" />);
+      const tap = () => {
+        const cell = getSquareCell(to.x, to.y);
+        fireEvent.touchStart(cell, { touches: [{ clientX: 10, clientY: 10 }] });
+        fireEvent.touchEnd(cell, { touches: [] });
+      };
+      tap();
+      mockValidMoves = placementOffer(to, 1, 2);
+      rerender(<BackendGameHost gameId="game-123" />);
+      tap();
+      expect(mockSubmitMove).not.toHaveBeenCalled();
+      mockValidMoves = placementOffer(to, 2, 1);
+      rerender(<BackendGameHost gameId="game-123" />);
+      tap();
+      expect(mockSubmitMove).toHaveBeenCalledTimes(1);
+      expect(mockSubmitMove).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'place_ring', to, placementCount: 2 })
+      );
+    });
+
+    it('keeps the hold when the same placement is reissued', () => {
+      const { rerender } = render(<BackendGameHost gameId="game-123" />);
+      touch();
+      mockValidMoves = placementOffer(to, 1).map((move) => ({ ...move, id: 'again' }));
+      rerender(<BackendGameHost gameId="game-123" />);
+      release();
+      expect(mockSubmitMove).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('drops a withdrawn preview before Enter and allows a fresh selection on the same turn', () => {
     const to = { x: 3, y: 4 };
     setBackendHostState({ phase: 'ring_placement', validMoves: placementOffer(to, 1, 2, 3) });
