@@ -1,4 +1,5 @@
 import { enumerateAllCaptureMoves, enumerateSimpleMovesForPlayer } from '../../shared/engine';
+import { withRingsToLeave } from '../../shared/engine/leaveRing';
 import { positionsEqual, type GameState, type Move, type Position } from '../../shared/types/game';
 
 /** What tells apart several moves of one stack to the same space. */
@@ -11,13 +12,15 @@ export const goesBy = (move: Move, { direction, leaves }: MoveChoice = {}) =>
 
 /**
  * With joined edges, two ways can lead to the same space. When they do, these
- * are the moves to choose from; otherwise there is nothing to ask.
+ * are the moves to choose from; otherwise there is nothing to ask. What the stack leaves behind
+ * has been chosen before.
  */
 export function waysTo(
   state: GameState,
   from: Position | undefined,
   to: Position,
-  validMoves: (player: number) => Move[]
+  validMoves: (player: number) => Move[],
+  leaves?: Move['leaves']
 ): Move[] {
   const player = state.currentPlayer;
   if (!state.board.edges) return [];
@@ -26,14 +29,18 @@ export function waysTo(
   // A stack can be moved straight from the placement step, before its moves are listed.
   const moves =
     state.currentPhase === 'ring_placement'
-      ? [
+      ? withRingsToLeave(state, [
           ...enumerateSimpleMovesForPlayer(state, player),
           ...enumerateAllCaptureMoves(state, player),
-        ]
+        ])
       : validMoves(player);
   const ways = moves.filter(
     (m) =>
-      m.direction && m.from && (!from || positionsEqual(m.from, from)) && positionsEqual(m.to, to)
+      m.direction &&
+      m.leaves === leaves &&
+      m.from &&
+      (!from || positionsEqual(m.from, from)) &&
+      positionsEqual(m.to, to)
   );
   return ways.length > 1 ? ways : [];
 }

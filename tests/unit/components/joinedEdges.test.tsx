@@ -29,8 +29,12 @@ const handler: SandboxInteractionHandler = {
   },
 };
 
-function newGame(kind: 'human' | 'ai' = 'human', seed?: number) {
-  const rulesOptions = rulesForNewGame('square8', 2, { edges: 'corners' });
+function newGame(
+  kind: 'human' | 'ai' = 'human',
+  seed?: number,
+  edges: 'sides' | 'corners' = 'corners'
+) {
+  const rulesOptions = rulesForNewGame('square8', 2, { edges });
   return new ClientSandboxEngine({
     config: {
       boardType: 'square8',
@@ -59,9 +63,10 @@ const stack = (x: number, y: number, rings: number[]): [string, RingStack] => [
 function withStacks(
   stacks: Array<[string, RingStack]>,
   phase: 'movement' | 'ring_placement' = 'movement',
-  markers: Position[] = []
+  markers: Position[] = [],
+  edges?: 'sides'
 ) {
-  const engine = newGame();
+  const engine = newGame('human', undefined, edges);
   const saved = serializeGameState(engine.getGameState());
   saved.board.stacks = Object.fromEntries(stacks);
   saved.board.markers = Object.fromEntries(
@@ -189,6 +194,35 @@ describe('choosing the way', () => {
       expect(engine.getWaysTo(A8, E8)).toHaveLength(2);
       expect(engine.getWaysTo(undefined, E8)).toHaveLength(0);
     }
+  });
+
+  it('asks for the way of a step that leaves a ring, also straight from the placement', async () => {
+    for (const phase of ['movement', 'ring_placement'] as const) {
+      const engine = withStacks([stack(0, 0, [1, 1]), stack(3, 5, [2])], phase, [], 'sides');
+      if (phase === 'movement') await engine.handleHumanCellClick(A8);
+      const { ask, handlers } = clicks(engine, goingLeft);
+      await act(async () => {
+        const click =
+          phase === 'movement' ? handlers.handleTargetClick : handlers.handleRingPlacementClick;
+        click(E8, { leaves: 'top' });
+        await flush();
+      });
+      expect(ask.mock.calls.map(([moves]) => moves.map((m) => m.leaves))).toEqual([['top', 'top']]);
+      expect(played(engine, 'move_stack')).toMatchObject({
+        direction: { x: -1, y: 0 },
+        leaves: 'top',
+      });
+      expect(engine.getGameState().board.stacks.get('0,0')?.rings).toEqual([1]);
+    }
+  });
+
+  it('does not warn of a last stack when a ring stays', () => {
+    const own = stack(0, 0, [1, 2]);
+    own[1].capHeight = 1;
+    const engine = withStacks([own, stack(3, 5, [2])], 'movement', [E8], 'sides');
+    const state = engine.getGameState();
+    expect(moveCostsLastStack(state, A8, E8)).toMatchObject({ by: 'marker' });
+    expect(moveCostsLastStack(state, A8, E8, 0, { leaves: 'top' })).toBeNull();
   });
 
   it('does not ask when there is one way', () => {
@@ -332,16 +366,22 @@ describe('drawing a move over an edge', () => {
 });
 
 describe('the local computer players', () => {
-  it.each([1, 2, 3])(
-    'finish a game on joined edges (seed %i)',
-    async (seed) => {
+  it.each([
+    ['corners', 1],
+    ['corners', 2],
+    ['corners', 3],
+    ['sides', 1],
+    ['sides', 2],
+  ] as const)(
+    'finish a game on joined edges with %s (seed %i)',
+    async (edges, seed) => {
       resetSandboxAIStallCounters();
       const errors = jest.spyOn(console, 'error').mockImplementation(() => undefined);
       const warnings = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
       let z = seed * 7919 + 1;
       const rng = () => ((z = (z * 48271) % 2147483647), z / 2147483647);
       try {
-        const engine = newGame('ai', seed);
+        const engine = newGame('ai', seed, edges);
         engine.configureOpponents(true);
         for (let i = 0; i < 1500 && engine.getGameState().gameStatus === 'active'; i++) {
           await engine.maybeRunAITurn(rng);
@@ -353,6 +393,7 @@ describe('the local computer players', () => {
         // Every stack that travelled says which way, and some went over an edge.
         const travels = moveHistory.filter((m) => m.type === 'move_stack' || m.captureTarget);
         expect(travels.every((m) => m.direction)).toBe(true);
+        expect(travels.some((m) => m.leaves)).toBe(edges === 'sides');
         expect(travels.some((m) => m.from && (m.to.x - m.from.x) * (m.direction?.x ?? 0) < 0)).toBe(
           true
         );

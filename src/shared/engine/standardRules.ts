@@ -21,12 +21,13 @@ export interface RulesChoice {
   claimStacks?: boolean | undefined;
   /**
    * Two players: rounds counted by the real moves players made, where placing one ring and losing it
-   * on a marker is none (RR-CANON-R174). Not offered to players yet. Three and four players have it.
+   * on a marker is none (RR-CANON-R174). Three and four players and joined sides have it. Elsewhere
+   * it is not offered to players yet.
    */
   realMoves?: boolean | undefined;
   /**
-   * Square8, two players, normal edges: a stack may leave its top or bottom ring instead of a
-   * marker, with its own points target. An option, not offered to players yet.
+   * Square8, two players: a stack may leave its top or bottom ring instead of a marker, with its own
+   * points target. Joined sides have it. With normal edges it is an option, not offered to players yet.
    */
   leaveRing?: boolean | undefined;
 }
@@ -54,15 +55,15 @@ export const claimsNeedOneOwner = (boardType: BoardType, numPlayers: number): bo
 
 const JOINED_TARGET = { sides: 40, corners: 60 } as const;
 /** Leaving rings makes more stacks, so points come faster. */
-const LEAVE_RING_TARGET = 72;
+const LEAVE_RING_TARGET = { normal: 72, sides: 51 } as const;
 
 /** Joined edges exist for two players on the small square board. */
 export const canJoinEdges = (boardType: BoardType, numPlayers: number): boolean =>
   boardType === 'square8' && numPlayers === 2;
 
-/** A stack may leave a ring only where that was tested, and not with joined edges. */
+/** A stack may leave a ring only where that was tested. */
 export const canLeaveRings = (boardType: BoardType, numPlayers: number, edges?: string): boolean =>
-  boardType === 'square8' && numPlayers === 2 && !edges;
+  boardType === 'square8' && numPlayers === 2 && edges !== 'corners';
 
 /** The full rules of a new game, with everything that differs from the old ones written out. */
 export function rulesForNewGame(
@@ -77,16 +78,21 @@ export function rulesForNewGame(
   const [rings, points] = STANDARD[boardType][several ? (numPlayers === 3 ? 3 : 4) : 2];
   const oneOwner = claimStacks ?? claimsNeedOneOwner(boardType, numPlayers);
   const joined = edges && canJoinEdges(boardType, numPlayers) ? edges : undefined;
-  const leaves = leaveRing && canLeaveRings(boardType, numPlayers, joined);
+  const sides = joined === 'sides';
+  const leaves = (leaveRing ?? sides) && canLeaveRings(boardType, numPlayers, joined);
   return {
     ...base,
     ringsPerPlayer: rings,
     scoring: 'multiplier',
-    pointsTarget: joined ? JOINED_TARGET[joined] : leaves ? LEAVE_RING_TARGET : points,
+    pointsTarget: leaves
+      ? LEAVE_RING_TARGET[sides ? 'sides' : 'normal']
+      : joined
+        ? JOINED_TARGET[joined]
+        : points,
     ...(claim !== 'last-stack' && { territoryClaim: 'keep-a-stack' }),
     ...(several && { landTarget: 'alone' }),
     ...(several && oneOwner && { claimStacks: 'one-player' }),
-    ...((several || realMoves) && { realMoves: 'played' }),
+    ...((several || (realMoves ?? sides)) && { realMoves: 'played' }),
     ...(leaves && { leaveRing: 'either' }),
     ...(joined && { boardEdges: 'joined' }),
     ...(joined === 'corners' && { territoryJoins: 'corners' }),

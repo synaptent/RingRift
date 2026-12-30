@@ -275,6 +275,7 @@ export const ZodSerializedBoardStateSchema = z.object({
   size: z.number().int().min(1),
   edges: z.enum(['joined']).optional(),
   territoryJoins: z.enum(['corners']).optional(),
+  leftRings: z.array(z.string()).optional(),
   stacks: z.record(z.string(), ZodRingStackSchema),
   markers: z.record(z.string(), ZodMarkerSchema),
   collapsedSpaces: z.record(z.string(), z.number().int().min(1)),

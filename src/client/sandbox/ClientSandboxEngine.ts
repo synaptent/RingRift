@@ -1742,8 +1742,8 @@ export class ClientSandboxEngine {
   }
 
   /** The moves to choose from when several ways lead to a space (joined edges). */
-  public getWaysTo(from: Position | undefined, to: Position): Move[] {
-    return waysTo(this.gameState, from, to, (player) => this.getValidMoves(player));
+  public getWaysTo(from: Position | undefined, to: Position, leaves?: Move['leaves']): Move[] {
+    return waysTo(this.gameState, from, to, (player) => this.getValidMoves(player), leaves);
   }
 
   /**

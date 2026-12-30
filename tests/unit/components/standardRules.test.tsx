@@ -125,7 +125,13 @@ describe('practice games with the standard rules', () => {
     fireEvent.click(screen.getByLabelText(/^Classic/));
     expect(onChange).toHaveBeenLastCalledWith({ classic: true });
     rerender(picker({ edges: 'sides' }));
-    expect(screen.getByText(/40 points win/)).toBeInTheDocument();
+    expect(screen.getByText(/51 points win/)).toBeInTheDocument();
+    expect(screen.getByText(/cannot be jumped again in the same turn/)).toBeInTheDocument();
+    expect(screen.getByText(/A full round without a real move ends/)).toBeInTheDocument();
+    expect(rulesName('square8', 2, { edges: 'sides' })).toBe('joined edges');
+    expect(rulesName('square8', 2, { edges: 'sides', leaveRing: false })).toBe(
+      'joined edges, stacks leave only markers'
+    );
     fireEvent.click(screen.getByLabelText(/^Sudden death/));
     expect(onChange).toHaveBeenLastCalledWith({ edges: 'sides', claim: 'last-stack' });
     rerender(picker({ classic: true }));

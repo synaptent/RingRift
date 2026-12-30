@@ -869,6 +869,8 @@ export interface BoardState {
   edges?: 'joined';
   /** Territory connects over corners too (`rulesOptions.territoryJoins`). */
   territoryJoins?: 'corners';
+  /** With joined edges: spaces where this turn's stack left a ring, while it may still jump. */
+  leftRings?: string[];
 }
 
 export interface TimeControl {

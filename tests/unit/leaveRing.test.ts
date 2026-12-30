@@ -80,7 +80,7 @@ const play = (state: GameState, move: Move) => {
 describe('action engine and ring choices', () => {
   it.each([
     ['standard', {}, [1, 2], 'top'],
-    ['joined sides', { ...EITHER, boardEdges: 'joined' }, [1, 2], 'top'],
+    ['joined sides, single ring', { ...EITHER, boardEdges: 'joined' }, [1], 'top'],
     [
       'joined corners',
       { ...EITHER, boardEdges: 'joined', territoryJoins: 'corners' },
@@ -226,22 +226,22 @@ describe('leaving a ring', () => {
     });
   });
 
-  it.each([{ scoring: 'multiplier' as const }, { ...EITHER, boardEdges: 'joined' as const }])(
-    'does not exist with %j',
-    (rules) => {
-      const state = position(
-        [
-          [0, 0, 1, 2],
-          [3, 7, 2],
-        ],
-        { rules }
-      );
-      expect(getValidMoves(state).some((m) => m.leaves)).toBe(false);
-      const move = step(state, '0,0', '0,3');
-      expect(validateMove(state, move).valid).toBe(true);
-      expect(validateMove(state, { ...move, leaves: 'top' }).valid).toBe(false);
-    }
-  );
+  it.each([
+    { scoring: 'multiplier' as const },
+    { ...EITHER, boardEdges: 'joined' as const, territoryJoins: 'corners' as const },
+  ])('does not exist with %j', (rules) => {
+    const state = position(
+      [
+        [0, 0, 1, 2],
+        [3, 7, 2],
+      ],
+      { rules }
+    );
+    expect(getValidMoves(state).some((m) => m.leaves)).toBe(false);
+    const move = step(state, '0,0', '0,3');
+    expect(validateMove(state, move).valid).toBe(true);
+    expect(validateMove(state, { ...move, leaves: 'top' }).valid).toBe(false);
+  });
 
   it.each([{ scoring: 'multiplier' as const }, EITHER])(
     'reads null, which Python writes for a step without a ring, as a marker with %j',

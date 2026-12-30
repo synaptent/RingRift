@@ -270,7 +270,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
     | Board                                                                    | Rings | Points | Claims (RR-CANON-R143) | State         |
     | ------------------------------------------------------------------------ | ----: | -----: | ---------------------- | ------------- |
     | `square8`                                                                |    24 |     48 | keep a stack           | default       |
-    | `square8`, joined sides ([STANDARD_RULES](docs/rules/STANDARD_RULES.md)) |    24 |     40 | keep a stack           | decided       |
+    | `square8`, joined sides ([STANDARD_RULES](docs/rules/STANDARD_RULES.md)) |    24 |     51 | keep a stack           | decided       |
     | `square8`, joined sides and corners                                      |    24 |     60 | keep a stack           | claim decided |
     | `square19`                                                               |    72 |    120 | keep a stack           | decided       |
     | `hex8`                                                                   |    24 |     60 | keep a stack           | default       |
@@ -1076,7 +1076,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §7.4; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§13.4, 15.4 Q11.
 
 - **[RR-CANON-R174] Round without a real move (standard games).**
-  - **Status:** decided by the project owner on 29 December 2026. Every new standard game with three or four players has it: `rulesOptions.realMoves: 'played'`. With two players it is not on by default yet. Every game without that option follows RR-CANON-R172 and R173 as written above.
+  - **Status:** decided by the project owner on 29 December 2026. Every new standard game with three or four players has it: `rulesOptions.realMoves: 'played'`. With two players only games on `square8` with joined sides have it by default. Every game without that option follows RR-CANON-R172 and R173 as written above.
   - It is meant for every board and 2, 3 or 4 players. Classic games keep RR-CANON-R172 and R173 as they are.
   - **Real move.** A turn is a **real move** if the player places, moves or captures in it, or if a blocked player claims a region in it (RR-CANON-R072), with one exception, the **lost single ring**: the player places exactly **one** ring on an empty space, moves it onto a marker, and it is eliminated there (RR-CANON-R091, R092), and the turn forms no line and claims no region. Such a turn stays legal and its ring still scores, but it is not a real move. Placing two or three rings, or placing on a stack, is a real move, also when the stack lands on a marker. Recovery, forced elimination and turns without an action are not real moves.
   - **A round without a real move ends the game.** Count the turns in a row that were not real moves. When every player still in turn rotation has had such a turn in a row, the game ends and the ladder of RR-CANON-R173 names the winner, with rings in hand counted as eliminated. The count starts again after:
@@ -1229,7 +1229,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - Two actions can leave S unchanged. A **placement** does, but it uses up rings in hand, which are never refilled, and it is always followed by a movement or capture in the same turn. A **free recovery line** (Option 2) turns markers into the same number of collapsed spaces without eliminating a ring; it still raises C, which never falls.
   - A **departure** (RR-CANON-R185) takes rings off without eliminating them, so it leaves S unchanged. It can happen at most once per player.
   - So `S + C` strictly increases on every board-changing action except a placement or a departure. It is bounded above by `2 * totalSpaces + totalRingsInPlay`, so only finitely many such actions are possible. Turns on which nobody can change the board lead to the global stalemate (RR-CANON-R173) or a last-player-standing win (RR-CANON-R172), so every legal game terminates in finite time.
-  - **Not covered: the option to leave a ring behind** (`rulesOptions.leaveRing`, off by default). A step that leaves a ring leaves no marker, so S stays the same. If it lands on a marker, E still rises. If it lands on an empty space, nothing in this proof rises. Whether every game with that option ends is not proven: [STANDARD_RULES](docs/rules/STANDARD_RULES.md#an-option-leaving-a-ring-behind).
+  - **Not covered: the option to leave a ring behind** (`rulesOptions.leaveRing`, in new games only on `square8` with joined sides). A step that leaves a ring leaves no marker, so S stays the same. If it lands on a marker, E still rises. If it lands on an empty space, nothing in this proof rises. With joined sides a ring left in a turn cannot be jumped again in that turn, so every turn ends. Whether every game with that option ends is not proven: [STANDARD_RULES](docs/rules/STANDARD_RULES.md#an-option-leaving-a-ring-behind).
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §9; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §13.5.
 
 ---

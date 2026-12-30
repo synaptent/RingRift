@@ -30,6 +30,10 @@ export function rulesName(
 ): string | null {
   const id = rulesId(choice);
   const rules = rulesForNewGame(boardType, numPlayers, choice);
+  // With two players, joined sides have both of these rules and other games have neither.
+  const joinedSides = !!rules.boardEdges && !rules.territoryJoins;
+  const unusual = (key: 'realMoves' | 'leaveRing', on: string, off: string) =>
+    !!rules[key] === joinedSides ? null : joinedSides ? off : on;
   const names = [
     id === 'classic' ? 'classic rules' : null,
     id === 'sudden-death' ? 'sudden death' : null,
@@ -39,8 +43,8 @@ export function rulesName(
       : rules.claimStacks
         ? 'stricter claims'
         : 'looser claims',
-    id !== 'classic' && numPlayers === 2 && choice.realMoves ? 'real moves only' : null,
-    rules.leaveRing ? 'stacks may leave a ring' : null,
+    numPlayers === 2 && unusual('realMoves', 'real moves only', 'a lost ring is a real move'),
+    unusual('leaveRing', 'stacks may leave a ring', 'stacks leave only markers'),
   ].filter(Boolean);
   return names.length ? names.join(', ') : null;
 }
@@ -158,10 +162,13 @@ export function RulesPicker({
             <label key={key} className="flex min-h-11 cursor-pointer items-center gap-3">
               <input
                 type="checkbox"
-                checked={key === 'claimStacks' ? !!rules.claimStacks : !!value[key]}
+                checked={!!rules[key]}
                 onChange={(e) => {
                   const { checked } = e.target;
-                  const usual = key === 'claimStacks' && claimsNeedOneOwner(boardType, numPlayers);
+                  const usual = !!rulesForNewGame(boardType, numPlayers, {
+                    ...value,
+                    [key]: undefined,
+                  })[key];
                   onChange({ ...value, [key]: checked === usual ? undefined : checked });
                 }}
                 className="h-5 w-5 shrink-0"
@@ -219,6 +226,9 @@ export function RulesPicker({
               If your stack then has another player&apos;s ring on top, it is theirs, and you cannot
               jump on.
             </li>
+            {rules.boardEdges && (
+              <li>A ring you have just left cannot be jumped again in the same turn.</li>
+            )}
             <li>
               To choose, press your stack again before you press where it goes. If that adds a ring,
               hold down on the stack instead. Or hold Shift for the top ring, Option or Alt for the

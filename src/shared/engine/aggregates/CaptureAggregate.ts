@@ -46,7 +46,7 @@ import { directionId, planeAround, squareAndDirection, squareOn } from '../joine
 import { isValidPosition } from '../validators/utils';
 import { createMovementBoardView, matchesStackKey } from '../movementBoardView';
 import { positionKeys, storedKey } from '../positionKeys';
-import { leavesLegally, splitForStep, stepLeavesLegally } from '../leaveRing';
+import { keepRing, leavesLegally, splitForStep, stepLeavesLegally } from '../leaveRing';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Types
@@ -710,7 +710,7 @@ export function mutateCapture(
   // 2. Place marker at origin, unless a ring stays there
   const split = splitForStep(state, standing, action);
   const attacker = split ? split.goes : standing;
-  if (split) newState.board.stacks.set(fromKey, split.stays);
+  if (split) keepRing(newState.board, fromKey, split.stays);
   else
     newState.board.markers.set(positionToString(action.from), {
       player: action.playerId,
