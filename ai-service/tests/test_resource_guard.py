@@ -1,5 +1,7 @@
 """Tests for app/utils/resource_guard.py - Unified resource checking."""
 
+import os
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -450,6 +452,93 @@ class TestMemoryPressureDetection:
 class TestDiskPressureCleanup:
     """Tests for disk pressure detection and automatic cleanup."""
 
+    @pytest.fixture(autouse=True)
+    def isolate_cleanup(self, tmp_path, monkeypatch):
+        # Even the smoke tests call real deletion helpers.
+        from app.utils import resource_guard
+
+        monkeypatch.setattr(resource_guard, "get_ai_service_root", lambda: tmp_path)
+        monkeypatch.setattr(resource_guard, "HAS_PROMETHEUS", False)
+
+    @pytest.mark.parametrize(("level", "expected_mb"), [(0, 0), (1, 1), (2, 2), (3, 3), (4, 5)])
+    def test_cleanup_preview_matches_execution_without_deletes_or_metrics(
+        self, tmp_path, monkeypatch, level, expected_mb,
+    ):
+        from app.utils import resource_guard as guard
+
+        logs = tmp_path / "logs"
+        models = tmp_path / "models"
+        logs.mkdir()
+        models.mkdir()
+        (logs / "quarantine").mkdir()
+        old = logs / "worker.log"
+        recent = logs / "recent.log"
+        # Ten temporary files, including one matching both a log and two temp patterns.
+        scratch = [tmp_path / f"{i}.tmp" for i in range(9)] + [logs / "~worker.log.tmp"]
+        protected = [
+            logs / "quarantine" / "run.log", logs / "run.log.jsonl", tmp_path / "moves.db.tmp",
+            tmp_path / "output.bak.part", tmp_path / "fresh.tmp", models / "~latest.pth",
+        ]
+        for path in [old, recent, *scratch, *protected]:
+            path.write_bytes(b"contents")
+            if path.name != "fresh.tmp":
+                age = 2 if path == recent else 5
+                stamp = time.time() - age * 86400
+                os.utime(path, (stamp, stamp))
+        checkpoints = [models / f"v5_hex8_2p_2026120{day}_120000.pth" for day in range(1, 5)]
+        for path in checkpoints:
+            with path.open("wb") as output:
+                output.truncate(1024 * 1024)
+
+        def snapshot():
+            return {p: p.stat().st_size for p in tmp_path.rglob("*") if p.is_file()}
+
+        before = snapshot()
+        metrics = MagicMock()
+        monkeypatch.setattr(guard, "HAS_PROMETHEUS", True)
+        monkeypatch.setattr(guard, "PROM_PRESSURE_CLEANUP_TOTAL", metrics.cleanup, raising=False)
+        monkeypatch.setattr(guard, "PROM_PRESSURE_CRITICAL_EVENTS", metrics.critical, raising=False)
+        estimate = guard.trigger_disk_cleanup(level, dry_run=True)
+        assert snapshot() == before
+        assert not metrics.mock_calls
+        assert estimate == expected_mb
+        assert guard.trigger_disk_cleanup(level) == estimate
+        removed = set(scratch if level >= guard.DiskPressureLevel.WARNING else [])
+        if level >= guard.DiskPressureLevel.ELEVATED:
+            removed.add(old)
+        if level >= guard.DiskPressureLevel.CRITICAL:
+            removed.add(checkpoints[0])
+        if level >= guard.DiskPressureLevel.EMERGENCY:
+            removed.update([recent, checkpoints[1]])
+        assert snapshot() == {p: size for p, size in before.items() if p not in removed}
+
+    def test_checkpoint_retention_keeps_boards_separate_and_skips_unknowns(self, tmp_path):
+        from app.utils.resource_guard import cleanup_old_checkpoints
+
+        models = tmp_path / "models"
+        models.mkdir()
+        groups = ("hex8_2p", "hexagonal_2p", "hex_2p", "hex8_3p", "square8_4p", "sq8_4p", "sq19_3p")
+        ignored = (
+            "other", "other2", "hex8", "hex8_5p", "hex8_2p_extra_square8_4p",
+            "badhex8_2p", "best_hex8_2p", "hex8_2p.bak", "moves.db_hex8_2p", "small_hex_2p",
+        )
+        expected = set()
+        for key in (*groups, *ignored):
+            for day in (1, 2, 3):
+                path = models / f"v5_{key}_2026120{day}_120000.pth"
+                path.write_bytes(b"abc")
+                if key in groups and day == 1:
+                    expected.add(path)
+        (models / "v5_hex8_2p_20261301_120000.pth").write_bytes(b"bad date")
+        (models / "v5_hex8_2p_20261204_120000.pth").mkdir()
+        (models / "v5_hex8_2p_20261205_120000.pth").symlink_to(models / "v5_hex8_2p_20261203_120000.pth")
+        before = set(models.iterdir())
+        for preview in (True, False):
+            assert cleanup_old_checkpoints(keep_per_config=2, dry_run=preview) == (
+                len(expected), 3 * len(expected),
+            )
+            assert set(models.iterdir()) == (before if preview else before - expected)
+
     def test_disk_pressure_level_import(self):
         """DiskPressureLevel should be importable."""
         from app.utils.resource_guard import DiskPressureLevel
@@ -504,7 +593,8 @@ class TestDiskPressureCleanup:
         freed = trigger_disk_cleanup(DiskPressureLevel.WARNING, dry_run=True)
         assert isinstance(freed, int)
 
-    def test_check_disk_and_cleanup_import(self):
+    @patch("app.utils.resource_guard.get_disk_usage", return_value=(50.0, 500.0, 1000.0))
+    def test_check_disk_and_cleanup_import(self, _disk):
         """check_disk_and_cleanup should be importable."""
         from app.utils.resource_guard import check_disk_and_cleanup
         # Should return tuple of (bool, int)
