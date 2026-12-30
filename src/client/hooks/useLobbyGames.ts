@@ -187,6 +187,7 @@ function activePageStatus(
 }
 
 type LobbyActions = {
+  refreshActive: () => boolean;
   refresh: (uncertainRoomId?: string) => Promise<void>;
   remove: (id: string) => void;
 };
@@ -210,6 +211,7 @@ export function useLobbyGames(userId: string) {
   const [{ publicLimit, availableGames, checkingSeatIds, missingSeatIds }, setWaitingRooms] =
     useState(emptyWaitingRooms);
   const [isLoadingGames, setLoading] = useState(true);
+  const [isCheckingActive, setCheckingActive] = useState(false);
   const [isRefreshingGames, setRefreshing] = useState(false);
   const [roomsIncomplete, setRoomsIncomplete] = useState(false);
   const [activeIncomplete, setActiveIncomplete] = useState(false);
@@ -221,6 +223,7 @@ export function useLobbyGames(userId: string) {
   useEffect(() => {
     const { userId, actions } = session;
     setListOwner(session);
+    setCheckingActive(false);
     let viewerSession: number | null = null;
     let closed = false;
     // A late room update must not offer Join or Leave alongside Resume.
@@ -270,6 +273,7 @@ export function useLobbyGames(userId: string) {
         setRefreshing(false);
         setRoomsIncomplete(true);
         setActiveIncomplete(true);
+        setCheckingActive(false);
         viewerSession = null;
       }
       // Only a fresh list request may adopt a new session.
@@ -326,6 +330,7 @@ export function useLobbyGames(userId: string) {
     ) {
       const notices = new Map<string, 'started' | 'cancelled'>();
       activeNotices = notices;
+      setCheckingActive(true);
       try {
         const live = new Map<string, ResumeCard | undefined>();
         let incomplete = false;
@@ -375,6 +380,7 @@ export function useLobbyGames(userId: string) {
       } finally {
         if (!closed && notices === activeNotices && checkViewer('read')) {
           activeNotices = undefined;
+          setCheckingActive(false);
           // A personal read can straddle a public start or cancellation.
           // Check once more only if it missed a change for this viewer.
           if ([...notices].some(([id, event]) => activeRooms.has(id) !== (event === 'started'))) {
@@ -590,7 +596,18 @@ export function useLobbyGames(userId: string) {
       replace(gameId, waiting, !waiting && !gone && !noLongerWaiting && !activeRooms.has(gameId));
     }
 
-    actions.current = { refresh, remove: replace };
+    actions.current = {
+      refresh,
+      remove: replace,
+      refreshActive: () => {
+        if (closed || !userId || !checkViewer('read')) return false;
+        // A list already in flight may predate the match. Replace just the
+        // personal read without interrupting any waiting-room seat checks.
+        activeOnly?.abort();
+        void recheckActive();
+        return true;
+      },
+    };
     void refresh();
     // Live updates are optional. A blocked storage read or a partial socket
     // setup must not strand the list requests or prevent manual refresh.
@@ -733,12 +750,14 @@ export function useLobbyGames(userId: string) {
     activeGames: current ? activeGames : [],
     isLoadingGames: !current || isLoadingGames,
     isRefreshingGames: current && isRefreshingGames,
+    isCheckingActive: current && isCheckingActive,
     publicLimit: current ? publicLimit : null,
     roomsIncomplete: current && (roomsIncomplete || missingSeatIds.size > 0),
     activeIncomplete: current && activeIncomplete,
     updatesPaused: current && updatesPaused,
     fetchAvailableGames: (uncertainRoomId?: string) =>
       session.actions.current?.refresh(uncertainRoomId),
+    refreshActiveGames: () => session.actions.current?.refreshActive(),
     removeGame: (id: string) => session.actions.current?.remove(id),
   };
 }

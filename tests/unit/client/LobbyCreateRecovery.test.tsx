@@ -1,0 +1,236 @@
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import '@testing-library/jest-dom';
+import { AxiosError } from 'axios';
+import { MemoryRouter } from 'react-router-dom';
+import { io } from 'socket.io-client';
+import LobbyPage from '../../../src/client/pages/LobbyPage';
+import api from '../../../src/client/services/api';
+import { prepareAIRequest } from '../../../src/client/utils/aiOpponent';
+
+jest.mock('socket.io-client', () => ({ io: jest.fn() }));
+jest.mock('../../../src/client/utils/aiOpponent', () => ({ prepareAIRequest: jest.fn() }));
+jest.mock('../../../src/client/contexts/AuthContext', () => ({
+  useAuth: () => ({ user: { id: 'host', rating: 1500 } }),
+}));
+jest.mock('../../../src/client/components/AILevelAvailability', () => ({
+  AILevelAvailability: () => null,
+}));
+const mockNavigate = jest.fn();
+jest.mock('react-router-dom', () => ({
+  ...jest.requireActual('react-router-dom'),
+  useNavigate: () => mockNavigate,
+}));
+
+const original = api.defaults.adapter;
+const privateRoom = {
+  id: 'own-room',
+  boardType: 'square8',
+  status: 'waiting',
+  playerCount: 1,
+  maxPlayers: 2,
+  player1Id: 'host',
+  player1: { id: 'host', username: 'Host' },
+  isRated: false,
+  allowSpectators: false,
+  inviteCode: 'abcdefgh',
+  timeControl: { type: 'blitz', initialTime: 300, increment: 0 },
+  createdAt: '2026-01-01T00:00:00Z',
+};
+const posts: string[] = [];
+let created: unknown;
+const reads: string[] = [];
+let visible: 'waiting' | 'active' | undefined;
+let outcome: 'invalid' | 'timeout' | 'refused' | 'success';
+const button = (name: string) => screen.getByRole('button', { name });
+
+beforeEach(async () => {
+  jest.clearAllMocks();
+  posts.length = reads.length = 0;
+  created = undefined;
+  visible = undefined;
+  outcome = 'invalid';
+  localStorage.setItem('token', 'a.' + btoa(JSON.stringify({ userId: 'host' })) + '.b');
+  (io as jest.Mock).mockReturnValue({
+    connected: true,
+    on: jest.fn(),
+    off: jest.fn(),
+    emit: jest.fn(),
+    disconnect: jest.fn(),
+    io: { on: jest.fn(), off: jest.fn() },
+  });
+  // Keep the real viewer checks and response parser. A private game never
+  // appears in the public list, and the socket sends no notifications.
+  api.defaults.adapter = async (config) => {
+    const url = config.url ?? '';
+    const response = { config, status: 200, statusText: 'OK', headers: {} };
+    if (config.method === 'post') {
+      posts.push(url);
+      created = JSON.parse(config.data);
+      if (outcome === 'timeout') throw new AxiosError('timeout', 'ECONNABORTED', config);
+      if (outcome === 'refused') throw new Error('Unsupported time control');
+      return {
+        ...response,
+        data: {
+          success: true,
+          data: { game: outcome === 'success' ? privateRoom : { id: '../invalid' } },
+        },
+      };
+    }
+    reads.push(url);
+    const games =
+      visible === 'waiting' && url === '/games'
+        ? [privateRoom]
+        : visible === 'active' && url.startsWith('/games/user/host?')
+          ? [{ ...privateRoom, status: 'active', playerCount: 2, moveCount: 0 }]
+          : [];
+    return {
+      ...response,
+      data: {
+        success: true,
+        data: { games, pagination: { limit: 20, offset: 0, total: games.length } },
+      },
+    };
+  };
+  await act(async () => {
+    render(
+      <MemoryRouter>
+        <LobbyPage />
+      </MemoryRouter>
+    );
+  });
+  reads.length = 0;
+});
+
+afterEach(() => {
+  if (original === undefined) delete api.defaults.adapter;
+  else api.defaults.adapter = original;
+  localStorage.clear();
+});
+
+function openPrivateForm() {
+  fireEvent.click(within(screen.getByRole('banner')).getByRole('button', { name: /Create Game/ }));
+  const ai = screen.getByRole('checkbox', { name: 'Play vs AI' });
+  if ((ai as HTMLInputElement).checked) fireEvent.click(ai);
+  const field = screen.getByRole('checkbox', { name: /Private/ });
+  if (!(field as HTMLInputElement).checked) fireEvent.click(field);
+}
+
+it.each(['waiting', 'active'] as const)(
+  'recovers the %s room after a lost create response without another post',
+  async (status) => {
+    openPrivateForm();
+    visible = status;
+    outcome = status === 'waiting' ? 'timeout' : 'invalid';
+    await act(async () => {
+      fireEvent.click(button('Create Game'));
+    });
+    expect(screen.getByText(/Could not confirm the new game/i)).toBeVisible();
+    expect(created).toMatchObject({ isPrivate: true });
+    expect(created).not.toHaveProperty('aiOpponents');
+    expect(mockNavigate).not.toHaveBeenCalled();
+    fireEvent.click(button(status === 'waiting' ? 'Return to game' : 'Resume game'));
+    expect(mockNavigate).toHaveBeenCalledWith('/game/own-room');
+    expect(posts).toEqual(['/games']);
+  }
+);
+
+it('can check again when the private room appears after the first refresh', async () => {
+  openPrivateForm();
+  await act(async () => {
+    fireEvent.click(button('Create Game'));
+  });
+  expect(screen.queryByRole('button', { name: 'Return to game' })).toBeNull();
+  visible = 'waiting';
+  await act(async () => {
+    fireEvent.click(button('Check for new game'));
+  });
+  expect(button('Return to game')).toBeEnabled();
+  expect(posts).toEqual(['/games']);
+  expect(mockNavigate).not.toHaveBeenCalled();
+});
+
+it('preserves a refused form and does not suggest a game was created', async () => {
+  openPrivateForm();
+  outcome = 'refused';
+  await act(async () => {
+    fireEvent.click(button('Create Game'));
+  });
+  expect(screen.getByText('Unsupported time control')).toBeVisible();
+  expect(screen.getByRole('checkbox', { name: /Private/ })).toBeChecked();
+  expect(screen.queryByRole('button', { name: 'Check for new game' })).toBeNull();
+  expect(reads).toEqual([]);
+  expect(posts).toEqual(['/games']);
+});
+
+it('leaves an opponent selection error alone before any post', async () => {
+  jest.mocked(prepareAIRequest).mockRejectedValueOnce(new Error('Choose another opponent'));
+  await act(async () => {
+    fireEvent.click(screen.getByTestId('guided-intro-button'));
+  });
+  expect(screen.getByText('Choose another opponent')).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Check for new game' })).toBeNull();
+  expect(posts).toEqual([]);
+  expect(reads).toEqual([]);
+});
+
+it('opens a confirmed game directly without reloading games', async () => {
+  openPrivateForm();
+  outcome = 'success';
+  await act(async () => {
+    fireEvent.click(button('Create Game'));
+  });
+  expect(mockNavigate).toHaveBeenCalledWith('/game/own-room');
+  expect(posts).toEqual(['/games']);
+  expect(reads).toEqual([]);
+});
+
+it('keeps an existing filter until the player asks to see the hidden room', async () => {
+  fireEvent.change(screen.getByPlaceholderText(/creator name or game ID/i), {
+    target: { value: 'different-room' },
+  });
+  openPrivateForm();
+  visible = 'waiting';
+  await act(async () => {
+    fireEvent.click(button('Create Game'));
+  });
+  expect(screen.queryByRole('button', { name: 'Return to game' })).toBeNull();
+  await act(async () => {
+    fireEvent.click(button('Clear filters and check for new game'));
+  });
+  expect(button('Return to game')).toBeEnabled();
+  expect(posts).toEqual(['/games']);
+  expect(mockNavigate).not.toHaveBeenCalled();
+});
+
+it('does not re-read the previous viewer’s games after sign-out', async () => {
+  openPrivateForm();
+  await act(async () => {
+    fireEvent.click(button('Create Game'));
+  });
+  reads.length = 0;
+  localStorage.removeItem('token');
+  await act(async () => {
+    fireEvent.click(button('Check for new game'));
+  });
+  expect(reads).toEqual([]);
+  expect(posts).toEqual(['/games']);
+});
+
+it.each(['guided intro', 'quick play'])(
+  'recovers a lost %s reply without starting another AI game',
+  async (kind) => {
+    visible = 'active';
+    outcome = 'timeout';
+    await act(async () => {
+      fireEvent.click(
+        kind === 'guided intro'
+          ? screen.getByTestId('guided-intro-button')
+          : screen.getByRole('button', { name: /Easy D2/i })
+      );
+    });
+    expect(button('Resume game')).toBeEnabled();
+    expect(created).toHaveProperty('aiOpponents');
+    expect(posts).toEqual(['/games']);
+    expect(mockNavigate).not.toHaveBeenCalled();
+  }
+);

@@ -707,7 +707,7 @@ type GameReply<T> = GameReadEnvelope & { data?: { game?: T } };
 // An invalid response to a POST cannot tell us whether it committed.
 function confirmedGame<T extends { id: string }>(
   body: GameReply<T> | null | undefined,
-  failureMessage: string
+  failure: string | Error
 ): T {
   const game = body?.data?.game;
   if (
@@ -715,7 +715,7 @@ function confirmedGame<T extends { id: string }>(
     typeof game?.id !== 'string' ||
     !/^[A-Za-z0-9._~-]{3,64}$/.test(game.id)
   ) {
-    throw new Error(failureMessage);
+    throw typeof failure === 'string' ? new Error(failure) : failure;
   }
   return game;
 }
@@ -807,6 +807,14 @@ function getForViewer(
 }
 
 // Game API
+// A lost create reply is different from a refusal. Callers can offer
+// recovery without depending on the wording of a server error.
+export class UnconfirmedGameCreation extends Error {
+  constructor() {
+    super('Could not confirm the new game. Check your games before trying again.');
+  }
+}
+
 export const gameApi = {
   /**
    * Create a new backend game using the shared CreateGameRequest
@@ -814,14 +822,14 @@ export const gameApi = {
    * form { success, data: { game }, message }.
    */
   async createGame(gameData: CreateGameRequest, viewerId?: string): Promise<Game> {
-    const unconfirmed = 'Could not confirm the new game. Check your games before trying again.';
+    const unconfirmed = new UnconfirmedGameCreation();
     let response;
     try {
       response = await postForGameViewer('/games', gameData, viewerId, 30_000);
     } catch (error) {
       // The server may have created the game before the connection failed.
       // Leave the decision to retry to the player.
-      if (isUnconfirmed(error)) throw new Error(unconfirmed);
+      if (isUnconfirmed(error)) throw unconfirmed;
       throw error;
     }
     return confirmedGame<Game>(response.data, unconfirmed);

@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import { BrowserRouter } from 'react-router-dom';
 import LobbyPage from '../../src/client/pages/LobbyPage';
-import { gameApi } from '../../src/client/services/api';
+import { gameApi, gameViewerSession } from '../../src/client/services/api';
 import { io } from 'socket.io-client';
 
 // Mock dependencies
@@ -1851,6 +1851,25 @@ describe('LobbyPage', () => {
     }
   );
 
+  // The lobby feed has its own socket. Keep callbacks from each rated search separate.
+  const startSearch = () => {
+    const handlers: Record<string, (payload: unknown) => void> = {};
+    const socket = {
+      connected: true,
+      on: jest.fn((name: string, handler: (payload: unknown) => void) => {
+        handlers[name] = handler;
+      }),
+      emit: jest.fn(),
+      disconnect: jest.fn(),
+    };
+    fireEvent.click(screen.getByRole('button', { name: 'Find Match' }));
+    (io as jest.Mock).mockReturnValueOnce(socket);
+    fireEvent.click(screen.getByRole('button', { name: 'Start Searching' }));
+    expect(socket.emit).toHaveBeenCalledTimes(1);
+    expect(socket.emit).toHaveBeenCalledWith('matchmaking:join', expect.anything());
+    return { handlers, socket };
+  };
+
   it('recovers Find Match after a malformed status and an unusable error', async () => {
     (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({ games: [] });
     render(
@@ -1859,25 +1878,6 @@ describe('LobbyPage', () => {
       </BrowserRouter>
     );
     await screen.findByRole('button', { name: 'Find Match' });
-
-    // The lobby feed has its own socket. Keep callbacks from each rated search separate.
-    const startSearch = () => {
-      const handlers: Record<string, (payload: unknown) => void> = {};
-      const socket = {
-        connected: true,
-        on: jest.fn((name: string, handler: (payload: unknown) => void) => {
-          handlers[name] = handler;
-        }),
-        emit: jest.fn(),
-        disconnect: jest.fn(),
-      };
-      fireEvent.click(screen.getByRole('button', { name: 'Find Match' }));
-      (io as jest.Mock).mockReturnValueOnce(socket);
-      fireEvent.click(screen.getByRole('button', { name: 'Start Searching' }));
-      expect(socket.emit).toHaveBeenCalledTimes(1);
-      expect(socket.emit).toHaveBeenCalledWith('matchmaking:join', expect.anything());
-      return { handlers, socket };
-    };
 
     const initialSockets = (io as jest.Mock).mock.calls.length;
     const first = startSearch();
@@ -1921,22 +1921,204 @@ describe('LobbyPage', () => {
     expect(io).toHaveBeenCalledTimes(initialSockets + 2);
   });
 
-  it('offers recovery when a match arrives without a game ID before queue confirmation', async () => {
-    (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({ games: [] });
-    render(
-      <BrowserRouter>
-        <LobbyPage />
-      </BrowserRouter>
-    );
-    fireEvent.click(await screen.findByRole('button', { name: 'Find Match' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Start Searching' }));
-    act(() => {
-      mockSocket.on.mock.calls.find(([name]) => name === 'match-found')?.[1]({});
+  describe('rated search recovery', () => {
+    beforeEach(async () => {
+      jest.useFakeTimers();
+      (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({ games: [] });
+      await act(async () => {
+        render(
+          <BrowserRouter>
+            <LobbyPage />
+          </BrowserRouter>
+        );
+      });
     });
-    expect(mockNavigate).not.toHaveBeenCalled();
-    expect(screen.getByText(/check your games/i)).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Find Match' })).toBeEnabled();
-    expect(screen.getByTestId('guided-intro-button')).toBeEnabled();
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    const committed = () =>
+      createMockGame({
+        id: 'recovered',
+        status: 'active',
+        playerCount: 2,
+        player2Id: 'test-user',
+        moveCount: 0,
+      });
+
+    it('keeps the recovered game when an older lobby read finishes last', async () => {
+      const { handlers } = startSearch();
+      let finish!: () => void;
+      (gameApi.getUserGames as jest.Mock)
+        .mockReturnValueOnce(
+          new Promise((resolve) => {
+            finish = () => resolve({ games: [] });
+          })
+        )
+        .mockResolvedValueOnce({ games: [committed()] });
+      const reload = mockSocket.on.mock.calls.find(
+        ([name]) => name === 'lobby:my_games_changed'
+      )?.[1];
+      await act(async () => {
+        reload();
+      });
+      expect(gameApi.getUserGames).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        handlers['match-found']({});
+      });
+      expect(screen.getByRole('button', { name: 'Resume game' })).toBeEnabled();
+      await act(async () => finish());
+      fireEvent.click(screen.getByRole('button', { name: 'Resume game' }));
+      expect(mockNavigate).toHaveBeenCalledWith('/game/recovered');
+      expect(gameApi.getUserGames).toHaveBeenCalledTimes(3);
+    });
+
+    it.each(['missing ID', 'disconnect', 'timeout', 'unconfirmed error'])(
+      'finds an already committed match after %s without joining again',
+      async (reason) => {
+        const { handlers, socket } = startSearch();
+        (gameApi.getUserGames as jest.Mock).mockResolvedValueOnce({ games: [committed()] });
+        await act(async () => {
+          if (reason === 'missing ID') handlers['match-found']({});
+          if (reason === 'unconfirmed error') handlers.error({ event: 'matchmaking:join' });
+          if (reason === 'disconnect') {
+            handlers['matchmaking-status']({ inQueue: true });
+            handlers.disconnect('transport close');
+          }
+          if (reason === 'timeout') jest.advanceTimersByTime(30000);
+          // Late events for the retired search cannot redirect or start a second read.
+          handlers.disconnect('transport close');
+          handlers['match-found']({ gameId: 'cm12345678901234567890123' });
+        });
+        expect(mockNavigate).not.toHaveBeenCalled();
+        expect(screen.getByText(/check your games/i)).toBeVisible();
+        expect(screen.getByRole('button', { name: 'Find Match' })).toBeEnabled();
+        expect(screen.getByTestId('guided-intro-button')).toBeEnabled();
+        expect(gameApi.getUserGames).toHaveBeenCalledTimes(2);
+        expect(gameApi.getUserGames).toHaveBeenLastCalledWith(
+          'test-user',
+          expect.objectContaining({ status: 'active' }),
+          'test-user'
+        );
+        expect(gameApi.getAvailableGames).toHaveBeenCalledTimes(1);
+        expect(gameApi.getGames).toHaveBeenCalledTimes(1);
+        fireEvent.click(screen.getByRole('button', { name: 'Resume game' }));
+        expect(mockNavigate).toHaveBeenCalledWith('/game/recovered');
+        expect(socket.emit.mock.calls.filter(([name]) => name === 'matchmaking:join')).toHaveLength(
+          1
+        );
+        expect(gameApi.joinGame).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(['missing result', 'cancel pending', 'cancel confirmed'])(
+      'lets the player find a late rated game after %s without retrying the search',
+      async (reason) => {
+        const button = (name: string) => screen.getByRole('button', { name });
+        const { handlers, socket } = startSearch();
+        expect(screen.queryByRole('button', { name: 'Check my games' })).toBeNull();
+        await act(async () => {
+          if (reason === 'missing result') handlers['match-found']({});
+          if (reason === 'cancel confirmed') handlers['matchmaking-status']({ inQueue: true });
+        });
+        if (reason !== 'missing result') {
+          fireEvent.click(button(reason === 'cancel pending' ? 'Cancel search' : 'Cancel'));
+        }
+        expect(screen.queryByRole('button', { name: 'Resume game' })).toBeNull();
+        const before = reason === 'missing result' ? 2 : 1;
+        expect(gameApi.getUserGames).toHaveBeenCalledTimes(before);
+
+        // The match committed after the last read and its socket is already gone.
+        let finish!: () => void;
+        (gameApi.getUserGames as jest.Mock).mockReturnValueOnce(
+          new Promise((resolve) => {
+            finish = () => resolve({ games: [committed()] });
+          })
+        );
+        const check = button('Check my games');
+        fireEvent.click(check);
+        expect(check).toBeDisabled();
+        fireEvent.click(check);
+        expect(gameApi.getUserGames).toHaveBeenCalledTimes(before + 1);
+        await act(async () => finish());
+        expect(check).toBeEnabled();
+        expect(mockNavigate).not.toHaveBeenCalled();
+        fireEvent.click(button('Resume game'));
+        expect(mockNavigate).toHaveBeenCalledWith('/game/recovered');
+        expect(gameApi.joinGame).not.toHaveBeenCalled();
+        expect(gameApi.getGames).toHaveBeenCalledTimes(1);
+        expect(gameApi.getAvailableGames).toHaveBeenCalledTimes(1);
+        expect(socket.emit.mock.calls.filter(([name]) => name === 'matchmaking:join')).toHaveLength(
+          1
+        );
+      }
+    );
+
+    it('distinguishes an empty check from an incomplete result and keeps the action available', async () => {
+      startSearch();
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel search' }));
+      const check = screen.getByRole('button', { name: 'Check my games' });
+      expect(screen.queryByText('No active games found.')).toBeNull();
+      await act(async () => {
+        fireEvent.click(check);
+      });
+      expect(screen.getByText('No active games found.')).toBeVisible();
+      (gameApi.getUserGames as jest.Mock).mockResolvedValueOnce({ games: [null] });
+      await act(async () => {
+        fireEvent.click(check);
+      });
+      expect(screen.queryByText('No active games found.')).toBeNull();
+      expect(screen.getByText(/games in progress may be out of date/i)).toBeVisible();
+      expect(check).toBeEnabled();
+      expect(mockNavigate).not.toHaveBeenCalled();
+    });
+
+    it('does not check someone else’s games before a sign-out event reaches the lobby', async () => {
+      startSearch();
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel search' }));
+      localStorage.removeItem('token');
+      jest.mocked(gameViewerSession).mockReturnValueOnce(null);
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Check my games' }));
+      });
+      expect(gameApi.getUserGames).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(/sign in again to check/i)).toBeVisible();
+      expect(screen.queryByText('No active games found.')).toBeNull();
+      expect(mockNavigate).not.toHaveBeenCalled();
+    });
+
+    it('brings back the lobby list when checking from an open Create form', async () => {
+      startSearch();
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel search' }));
+      fireEvent.click(
+        within(screen.getByRole('banner')).getByRole('button', { name: /Create Game/ })
+      );
+      expect(screen.getByRole('heading', { name: 'Create Backend Game' })).toBeVisible();
+      (gameApi.getUserGames as jest.Mock).mockResolvedValueOnce({ games: [committed()] });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Check my games' }));
+      });
+      expect(screen.getByRole('button', { name: 'Resume game' })).toBeEnabled();
+      expect(gameApi.createGame).not.toHaveBeenCalled();
+      expect(mockNavigate).not.toHaveBeenCalled();
+    });
+
+    it.each(['cancel', 'sign out', 'match', 'queue ended'])(
+      'skips an extra personal read after %s',
+      async (reason) => {
+        const { handlers } = startSearch();
+        await act(async () => {
+          if (reason === 'cancel')
+            fireEvent.click(screen.getByRole('button', { name: 'Cancel search' }));
+          if (reason === 'sign out') localStorage.removeItem('token');
+          if (reason === 'match') handlers['match-found']({ gameId: 'cm12345678901234567890123' });
+          if (reason === 'queue ended') handlers['matchmaking-status']({ inQueue: false });
+          handlers.disconnect('transport close');
+        });
+        expect(gameApi.getUserGames).toHaveBeenCalledTimes(1);
+        expect(mockNavigate).toHaveBeenCalledTimes(reason === 'match' ? 1 : 0);
+      }
+    );
   });
 
   describe('Game Display', () => {

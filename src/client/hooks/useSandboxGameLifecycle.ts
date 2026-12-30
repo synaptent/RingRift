@@ -34,12 +34,15 @@ import type {
 } from '../sandbox/ClientSandboxEngine';
 import type { LoadedScenario } from './useSandboxScenarios';
 import type { QuickStartPreset } from '../config/quickStartPresets';
-import { gameApi, GameAccountChangedError } from '../services/api';
+import { gameApi, GameAccountChangedError, UnconfirmedGameCreation } from '../services/api';
 import {
   rulesForNewGame,
   staysOnDevice,
   type RulesChoice,
 } from '../../shared/engine/standardRules';
+
+export const UNCONFIRMED_ONLINE_GAME =
+  'Local practice started. An online game may also have started with its clock running.';
 
 /**
  * Dependencies required by the useSandboxGameLifecycle hook.
@@ -330,6 +333,11 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
           );
           startLocal();
           // Starting locally closes the setup screen that normally shows the error.
+          if (err instanceof UnconfirmedGameCreation) {
+            // Keep recovery on the new board until the player dismisses it.
+            setBackendSandboxError(UNCONFIRMED_ONLINE_GAME);
+            return;
+          }
           const message =
             'Started local practice. Check your games in the lobby. An online game may also have started with its clock running.';
           setBackendSandboxError(message);

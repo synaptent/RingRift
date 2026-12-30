@@ -7,7 +7,7 @@ import React, { useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useLobbyGames } from '../hooks/useLobbyGames';
-import { gameApi } from '../services/api';
+import { gameApi, UnconfirmedGameCreation } from '../services/api';
 import { storedAccount } from '../utils/tokenAccount';
 import { roomSeats } from '../utils/roomSeats';
 import { useActionFocus } from '../hooks/useActionFocus';
@@ -603,7 +603,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
   const navigate = useNavigate();
   const [form, setForm] = useState<FormState>(defaultForm);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ message: string; unconfirmed: boolean } | null>(null);
   const [isJoining, setIsJoining] = useState(false);
   const [joinError, setJoinError] = useState<{ message: string } | null>(null);
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -618,11 +618,13 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
     activeGames,
     isLoadingGames,
     isRefreshingGames,
+    isCheckingActive,
     roomsIncomplete,
     publicLimit,
     activeIncomplete,
     updatesPaused,
     fetchAvailableGames,
+    refreshActiveGames,
     removeGame,
   } = useLobbyGames(currentUserId);
   // Refresh disables or removes the focused control. The new action can be in another list.
@@ -642,6 +644,8 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
   const refreshSeats = (gameId: string) => {
     if (currentUserId && storedAccount() === currentUserId) void fetchAvailableGames(gameId);
   };
+  // A match may commit after cancellation or after the first recovery read.
+  const [matchCheck, setMatchCheck] = useState<'offer' | 'requested' | 'signed-out' | null>(null);
   const [showFindMatchForm, setShowFindMatchForm] = useState(false);
   const [matchmakingBoardType, setMatchmakingBoardType] = useState<BoardType>('square8');
   // C2 persona selection applied to AI quick-play games. Single persona
@@ -659,7 +663,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
     isConnecting: connectingToQueue,
     joinQueue,
     leaveQueue,
-  } = useMatchmaking();
+  } = useMatchmaking(true, refreshActiveGames);
 
   const hasAI = form.isCalibrationGame || form.aiCount > 0;
   const queueBusy = inQueue || connectingToQueue || matchFound;
@@ -679,6 +683,20 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
 
   const handleChange = <K extends keyof FormState>(key: K, value: FormState[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const checkCreatedGame = () => {
+    if (currentUserId && storedAccount() === currentUserId) void fetchAvailableGames();
+  };
+
+  const creationFailed = (reason: unknown, fallback: string) => {
+    const unconfirmed = reason instanceof UnconfirmedGameCreation;
+    setError({ message: extractErrorMessage(reason, fallback), unconfirmed });
+    if (!unconfirmed) return;
+    // The room might be private or already playing. Restore the lobby and
+    // read both lists without posting again or guessing which game is new.
+    setShowCreateForm(false);
+    checkCreatedGame();
   };
 
   const createGameFromForm = async (formState: FormState, signal: AbortSignal) => {
@@ -762,11 +780,9 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
         navigate(`/game/${game.id}`);
       } catch (error: unknown) {
         if (!signal.aborted)
-          setError(
-            extractErrorMessage(
-              error,
-              guided ? 'Failed to create guided intro game' : 'Failed to create game'
-            )
+          creationFailed(
+            error,
+            guided ? 'Failed to create guided intro game' : 'Failed to create game'
           );
       } finally {
         if (!signal.aborted) setIsSubmitting(false);
@@ -938,7 +954,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
         const game = await gameApi.createGame(payload, currentUserId);
         if (!signal.aborted) navigate(`/game/${game.id}`);
       } catch (error: unknown) {
-        if (!signal.aborted) setError(extractErrorMessage(error, 'Failed to start AI game'));
+        if (!signal.aborted) creationFailed(error, 'Failed to start AI game');
       } finally {
         if (!signal.aborted) setIsSubmitting(false);
       }
@@ -963,6 +979,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
         max: 1800, // 30 minutes maximum
       },
     });
+    setMatchCheck('offer');
     setShowFindMatchForm(false);
   };
 
@@ -1048,6 +1065,35 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
 
       {/* Matchmaking error */}
       {matchmakingError && <InlineAlert variant="error">{matchmakingError}</InlineAlert>}
+      {matchCheck && currentUserId && !launchDisabled && (
+        <div className="flex flex-wrap items-center gap-2 text-sm text-soft">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={isCheckingActive}
+            onClick={() => {
+              setShowCreateForm(false);
+              setMatchCheck(refreshActiveGames() ? 'requested' : 'signed-out');
+            }}
+          >
+            Check my games
+          </Button>
+          <span role="status">
+            {isCheckingActive && 'Checking for active games…'}
+            {!isCheckingActive &&
+              matchCheck === 'offer' &&
+              !matchmakingError &&
+              'A match can start just before you cancel.'}
+            {matchCheck === 'signed-out' && 'Your sign-in changed. Sign in again to check.'}
+            {!isCheckingActive &&
+              matchCheck === 'requested' &&
+              !activeIncomplete &&
+              !showCreateForm &&
+              (activeGames.length ? 'See Games in progress below.' : 'No active games found.')}
+          </span>
+        </div>
+      )}
 
       {connectingToQueue && (
         <div className="flex flex-wrap items-center justify-between gap-2 text-base text-ink">
@@ -1068,7 +1114,27 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
             : 'Checking opponent availability and preparing your game…'}
         </p>
       )}
-      {!showCreateForm && error && <InlineAlert variant="error">{error}</InlineAlert>}
+      {!showCreateForm && error && (
+        <InlineAlert variant="error">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>{error.message}</span>
+            {error.unconfirmed && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isRefreshingGames || launchDisabled}
+                onClick={() => {
+                  if (hasFilters) setFilters({});
+                  checkCreatedGame();
+                }}
+              >
+                {hasFilters ? 'Clear filters and check for new game' : 'Check for new game'}
+              </Button>
+            )}
+          </div>
+        </InlineAlert>
+      )}
 
       {/* Find Match Form */}
       {showFindMatchForm && !inQueue && (
@@ -1120,7 +1186,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
           </p>
 
           <form onSubmit={handleSubmit} className="space-y-4">
-            {error && <InlineAlert variant="error">{error}</InlineAlert>}
+            {error && <InlineAlert variant="error">{error.message}</InlineAlert>}
 
             <fieldset disabled={isSubmitting} className="min-w-0 space-y-4">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1519,7 +1585,10 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                     limited={Boolean(publicLimit)}
                     hasFilters={hasFilters}
                     onClearFilters={() => setFilters({})}
-                    onCreate={() => setShowCreateForm(true)}
+                    onCreate={() => {
+                      setError(null);
+                      setShowCreateForm(true);
+                    }}
                   />
                 )
               ) : (

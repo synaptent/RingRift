@@ -19,6 +19,7 @@ import { recordSandboxAiDiagnostics } from '../../src/client/sandbox/sandboxAiDi
 import type { StoreGameResponse } from '../../src/client/types/replay';
 import { createTestGameState, createTestMove, createTestPlayer } from '../utils/fixtures';
 import { SandboxGameHost } from '../../src/client/pages/SandboxGameHost';
+import { UNCONFIRMED_ONLINE_GAME } from '../../src/client/hooks/useSandboxGameLifecycle';
 import { ClientSandboxEngine } from '../../src/client/sandbox/ClientSandboxEngine';
 import { useSandbox } from '../../src/client/contexts/SandboxContext';
 import { useAuth } from '../../src/client/contexts/AuthContext';
@@ -47,6 +48,8 @@ jest.mock('../../src/client/hooks/useSandboxInteractions', () => ({
 jest.mock('../../src/client/services/api', () => ({
   GameAccountChangedError: jest.requireActual('../../src/client/services/api')
     .GameAccountChangedError,
+  UnconfirmedGameCreation: jest.requireActual('../../src/client/services/api')
+    .UnconfirmedGameCreation,
   gameApi: {
     createGame: jest.fn(),
   },
@@ -1113,6 +1116,28 @@ describe('SandboxGameHost', () => {
           },
         };
       }
+
+      it('hides the online clock link on sign-out', () => {
+        sandboxValue.backendSandboxError = UNCONFIRMED_ONLINE_GAME;
+        mockedUseAuth.mockReturnValue({ ...mockedUseAuth(), user: null });
+        timedBoard();
+        expect(screen.queryByRole('link', { name: 'Check games in a new tab' })).toBeNull();
+      });
+
+      it('keeps a way to check the online clock from local practice', () => {
+        sandboxValue.sandboxStallWarning = 'Still waiting for the local opponent';
+        sandboxValue.backendSandboxError = UNCONFIRMED_ONLINE_GAME;
+        timedBoard();
+        const link = screen.getByRole('link', { name: 'Check games in a new tab' });
+        expect(link).toHaveAttribute('href', '/lobby');
+        expect(link).toHaveAttribute('target', '_blank');
+        expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+        fireEvent.click(screen.getByRole('button', { name: 'Dismiss online game notice' }));
+        expect(sandboxValue.setBackendSandboxError).toHaveBeenCalledWith(null);
+        expect(screen.getByText('Still waiting for the local opponent')).toBeVisible();
+        expect(sandboxValue.setSandboxStallWarning).not.toHaveBeenCalled();
+        expect(gameApi.createGame).not.toHaveBeenCalled();
+      });
 
       describe('wall-clock duration', () => {
         beforeEach(() => {

@@ -1,3 +1,4 @@
+import { AxiosError } from 'axios';
 import { act, renderHook } from '@testing-library/react';
 import { toast } from 'react-hot-toast';
 import { useGameLaunch } from '../../../src/client/hooks/useGameLaunch';
@@ -142,4 +143,18 @@ it('does not check credentials or send a request for clock-free practice', async
   await start(false);
   expect(sent).toHaveLength(0);
   expect(local).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the possible online clock visible after a timed-out local launch', async () => {
+  respond(() => {
+    throw new AxiosError('timeout', 'ECONNABORTED');
+  });
+  await start();
+  expect(sent).toHaveLength(1);
+  expect(local).toHaveBeenCalledTimes(1);
+  expect(mockNavigate).not.toHaveBeenCalled();
+  expect(notice).toHaveBeenLastCalledWith(
+    'Local practice started. An online game may also have started with its clock running.'
+  );
+  expect(toast.error).not.toHaveBeenCalled();
 });
