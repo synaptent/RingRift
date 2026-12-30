@@ -123,7 +123,7 @@ import {
 import { useSandboxDiagnostics } from '../hooks/useSandboxDiagnostics';
 import { useBoardOverlays } from '../hooks/useBoardViewProps';
 import { useSandboxLaunch } from '../hooks/useSandboxLaunch';
-import { usePositionCheck } from '../hooks/usePositionCheck';
+import { usePositionCheck, type PositionCheckOptions } from '../hooks/usePositionCheck';
 import { checkOpponents } from '../utils/aiOpponent';
 import { chainPathOf } from '../utils/chainPath';
 import { sandboxReplayOpponents, sandboxReplayPlayer } from '../sandbox/sandboxReplayPlayers';
@@ -574,19 +574,15 @@ export const SandboxGameHost: React.FC = () => {
         keepSeats = false,
         fork,
         rules = fork?.rulesOptions,
-      }: {
-        playback?: boolean;
-        keepSeats?: boolean;
-        fork?: GameState;
-        rules?: GameState['rulesOptions'];
-      }
+        owner,
+      }: PositionCheckOptions
     ) =>
       runPosition(async (signal) => {
         if (staysOnDevice(board, rules)) return 'local_heuristic' as const;
         const levels = scenarioSeats(count, playback, keepSeats).flatMap((kind, i) =>
           kind === 'ai' ? [config.aiDifficulties[i] ?? 4] : []
         );
-        if (!fork) return checkLoad(board, count, levels, signal);
+        if (!fork) return checkLoad(board, count, levels, signal, owner);
         // Forks follow the replay cursor. A late answer must not
         // release a newer check started after the player moved on.
         pendingFork.current = { position: fork, signal };
@@ -749,6 +745,7 @@ export const SandboxGameHost: React.FC = () => {
           }
         }
         const mode = await checkScenario(boardType, playerCount, {
+          owner: archiveSignal,
           playback: Boolean(selfPlayMeta),
           keepSeats: scenario.keepSeats ?? false,
           rules: state.rulesOptions,

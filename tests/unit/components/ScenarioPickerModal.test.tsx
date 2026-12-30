@@ -499,6 +499,55 @@ describe('ScenarioPickerModal', () => {
       });
     });
 
+    it('keeps the clock and close button outside the scrollable controls and positions', async () => {
+      const { user } = await renderOpenModal({
+        developerToolsEnabled: true,
+        notice: { reminder: 'Your live game clock is running.', timeLeft: 30200 },
+      });
+      await user.click(screen.getByText(/My Scenarios/));
+      const region = screen.getByRole('region', { name: 'Scenarios and filters' });
+      expect(region).toHaveClass('overflow-y-auto');
+      expect(region).toHaveAttribute('tabindex', '0');
+      expect(region).not.toContainElement(screen.getByRole('timer'));
+      expect(region).not.toContainElement(screen.getByRole('button', { name: 'Close' }));
+      expect(region).toContainElement(screen.getByPlaceholderText('Search scenarios...'));
+      expect(region).toContainElement(screen.getByRole('button', { name: 'Import JSON' }));
+      expect(region).toContainElement(screen.getByRole('button', { name: 'Load' }));
+      region.focus();
+      await user.keyboard('{Escape}');
+      expect(mockOnClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps a stale save warning with its export even when an import fails', async () => {
+      const original = createMockScenario('original', 'Corner play', 'custom');
+      mockLoadCustomScenarios.mockReturnValueOnce([original]);
+      mockDeleteCustomScenario.mockReturnValueOnce('changed');
+      mockFilterScenarios.mockImplementation(
+        jest.requireActual<typeof scenarioLoader>('../../../src/client/sandbox/scenarioLoader')
+          .filterScenarios
+      );
+      const { user, fail } = await startImport();
+      await user.click(screen.getByRole('button', { name: 'Delete' }));
+      await user.click(screen.getByRole('button', { name: 'Delete position' }));
+      await act(async () => fail());
+      const region = screen.getByRole('region', { name: 'Scenarios and filters' });
+      expect(region).toContainElement(screen.getByText('Earlier error'));
+      const card = screen.getByRole('group', { name: /Corner play/ });
+      const refresh = () => screen.getByRole('button', { name: 'Refresh saved positions' });
+      expect(card).toContainElement(refresh());
+      expect(card).toContainElement(screen.getByRole('button', { name: 'Export' }));
+      await user.click(screen.getByRole('button', { name: 'Export' }));
+      expect(mockExportScenarioToFile).toHaveBeenCalledWith(original);
+      await user.type(screen.getByPlaceholderText('Search scenarios...'), 'filtered');
+      expect(screen.queryByRole('button', { name: 'Export' })).toBeNull();
+      expect(region).toContainElement(refresh());
+      await user.click(refresh());
+      expect(screen.getByPlaceholderText('Search scenarios...')).toHaveFocus();
+      expect(screen.getByText('Earlier error')).toBeVisible();
+      expect(screen.queryByText(/nothing was deleted/i)).toBeNull();
+      expect(mockOnClose).not.toHaveBeenCalled();
+    });
+
     async function startImport() {
       const view = await renderOpenModal({ developerToolsEnabled: true });
       await view.user.click(screen.getByText(/My Scenarios/));
@@ -691,6 +740,67 @@ describe('ScenarioPickerModal', () => {
       expect(screen.getByText('Saved copy')).toBeVisible();
       expect(mockDeleteCustomScenario).not.toHaveBeenCalled();
       expect(mockOnSelectScenario).not.toHaveBeenCalled();
+    });
+
+    it('identifies same-name saves on the card, its controls and the delete question', async () => {
+      const name = 'Corners and lines at the edge of the board, alternative B';
+      const square = { ...createMockScenario('a', name), description: 'North' };
+      const hex = {
+        ...createMockScenario('b', name),
+        description: 'South',
+        boardType: 'hex8' as const,
+      };
+      const other = { ...hex, id: 'c', createdAt: 'unknown' };
+      mockLoadCustomScenarios.mockReturnValueOnce([square, hex, other]);
+      mockFilterScenarios.mockImplementation(
+        jest.requireActual<typeof scenarioLoader>('../../../src/client/sandbox/scenarioLoader')
+          .filterScenarios
+      );
+      const { user } = await renderOpenModal({ developerToolsEnabled: true });
+      await user.click(screen.getByText(/My Scenarios/));
+      expect(screen.getAllByRole('heading', { name })).toHaveLength(3);
+      expect(screen.getByText(/Device save 2/)).toHaveTextContent(
+        new Date(hex.createdAt).toLocaleString()
+      );
+      expect(screen.getByText(/Device save 3/)).toHaveTextContent(/^Device save 3$/);
+      expect(screen.getAllByRole('button', { name: 'Delete' })[0]).toHaveAccessibleDescription(
+        /alternative B.*Device save 1.*square8/
+      );
+      fireEvent.change(screen.getByPlaceholderText('Search scenarios...'), {
+        target: { value: 'South' },
+      });
+      for (const action of ['Load', 'Export', 'Delete']) {
+        const buttons = screen.getAllByRole('button', { name: action });
+        expect(buttons).toHaveLength(2);
+        expect(buttons[0]).toHaveAccessibleDescription(/alternative B.*Device save 2.*hex8/);
+        expect(buttons[1]).toHaveAccessibleDescription(/alternative B.*Device save 3.*hex8/);
+      }
+      await user.click(screen.getAllByRole('button', { name: 'Delete' })[0]);
+      const prompt = screen.getByRole('alertdialog');
+      expect(prompt).toHaveAccessibleDescription(/alternative B.*Device save 2.*hex8/);
+      expect(prompt).not.toHaveAccessibleDescription(/square8|Device save 3/);
+      expect(screen.getByRole('button', { name: 'Keep position' })).toHaveFocus();
+      await user.keyboard('{Escape}');
+      expect(mockDeleteCustomScenario).not.toHaveBeenCalled();
+    });
+
+    it('distinguishes an imported preview from its namesake on the device', async () => {
+      mockLoadCustomScenarios.mockReturnValueOnce([
+        createMockScenario('previous', 'Earlier file', 'custom'),
+      ]);
+      const { user, finish } = await startImport();
+      await act(async () => finish());
+      const exports = screen.getAllByRole('button', { name: 'Export' });
+      expect(exports[0]).toHaveAccessibleDescription(/Earlier file.*Not saved/);
+      expect(exports[1]).toHaveAccessibleDescription(/Earlier file.*Device save 1/);
+      const remove = screen.getByRole('button', { name: 'Remove' });
+      expect(remove).toHaveAccessibleDescription(/Earlier file.*Not saved/);
+      await user.click(remove);
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Delete' })).toHaveAccessibleDescription(
+        /Device save 1/
+      );
+      expect(mockDeleteCustomScenario).not.toHaveBeenCalled();
     });
 
     it('protects the only device save when Export fails and Delete is pressed', async () => {
