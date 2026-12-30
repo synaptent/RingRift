@@ -13,12 +13,14 @@ jest.mock('../../../src/client/services/api', () => ({
 async function history(
   boardType: BoardType,
   data: Record<string, unknown>[],
-  rowType = 'move_stack'
+  rowType = 'move_stack',
+  joined = false
 ) {
   const roomState = createTestGameState({ boardType, board: createTestBoard(boardType) });
   jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
     gameId: roomState.id,
     totalMoves: data.length,
+    ...(joined && { rulesOptions: { swapRuleEnabled: false, boardEdges: 'joined' as const } }),
     moves: data.map((payload, i) => ({
       playerId: 'p2',
       playerName: 'Second',
@@ -385,4 +387,90 @@ it('keeps both ends in the room row when a jump endpoint was recorded as the tar
   expect(badEnd).toHaveTextContent('from a2 to a7');
   fireEvent.click(badStart);
   expect(screen.getByText(/"captureTarget"/)).toBeInTheDocument();
+});
+
+it.each([
+  ['square8', 'move_stack', 'from f5 to c5'],
+  ['square8', 'overtaking_capture', 'from f5 over d5 to c5'],
+  ['hex8', 'continue_capture_segment', 'from e3 over e5 to e6'],
+] as const)('names which ring stayed on the same %s %s path', async (board, type, path) => {
+  const at = (x: number) => (board === 'hex8' ? { x, y: 0, z: -x } : { x: x + 3, y: 3, z: null });
+  const step = {
+    type,
+    from: at(2),
+    to: at(-1),
+    ...(type !== 'move_stack' && { captureTarget: at(0) }),
+  };
+  const [top, bottom, ordinary] = await history(board, [
+    { ...step, leaves: 'top' },
+    { ...step, leaves: 'bottom' },
+    step,
+  ]);
+  expect(top).toHaveAccessibleName(new RegExp(path + '.*Left the top ring behind'));
+  expect(bottom).toHaveAccessibleName(new RegExp(path + '.*Left the bottom ring behind'));
+  expect(ordinary).not.toHaveTextContent(/ring behind/);
+  fireEvent.click(bottom);
+  expect(screen.getByText(/"leaves"/)).toHaveTextContent('"leaves": "bottom"');
+});
+
+it('omits the recorded ring choice on partial routes, unrelated rows and unknown values', async () => {
+  const step = { type: 'move_stack', from: { x: 2, y: 3 }, to: { x: 6, y: 3 }, leaves: 'top' };
+  const rows = await history('square8', [
+    { ...step, type: 'place_ring' },
+    { ...step, type: 'no_line_action' },
+    { ...step, leaves: 'all' },
+    { ...step, leaves: null },
+    { ...step, from: null },
+    { ...step, type: 'overtaking_capture', to: { x: 9, y: 3 } },
+    { ...step, type: 'continue_capture_segment', to: step.from },
+  ]);
+  expect(rows).toHaveLength(7);
+  for (const row of rows) expect(row).not.toHaveTextContent(/ring behind/);
+});
+
+it('shows the recorded joined route in room history without inferring intermediate cells', async () => {
+  const step = { type: 'move_stack', from: { x: 0, y: 0 }, to: { x: 4, y: 0 } };
+  const west = { x: -1, y: 0, z: null };
+  const [left, right, ...other] = await history(
+    'square8',
+    [
+      { ...step, direction: west },
+      { ...step, direction: { x: 1, y: 0 } },
+      step,
+      { ...step, direction: { x: 0, y: 1 } },
+      { ...step, direction: { x: '1', y: 0 } },
+      { ...step, direction: west, to: { x: 7, y: 0 } },
+      { ...step, direction: west, type: 'overtaking_capture', captureTarget: { x: 6, y: 0 } },
+    ],
+    'move_stack',
+    true
+  );
+  expect(left).toHaveAccessibleName(/from a8 via h8 to e8/);
+  expect(right).toHaveAccessibleName(/from a8 via b8 to e8/);
+  expect(other).toHaveLength(5);
+  for (const row of other) expect(row).not.toHaveTextContent(/via/);
+  expect(other[4]).toHaveTextContent('from a8 over g8 to e8');
+});
+
+it('does not treat an ordinary move as a recorded joined route', async () => {
+  const [row] = await history('square8', [
+    { type: 'move_stack', from: { x: 0, y: 0 }, to: { x: 4, y: 0 }, direction: { x: -1, y: 0 } },
+  ]);
+  expect(row).toHaveTextContent('from a8 to e8');
+  expect(row).not.toHaveTextContent('via');
+});
+
+it('keeps an axial recorded cell in the room history but rejects a contradictory third coordinate', async () => {
+  const from = { x: 0, y: 0 };
+  const to = { x: 0, y: 2, z: null };
+  const jump = { type: 'overtaking_capture', from, to };
+  const [placed, jumped, invalid] = await history('hex8', [
+    { type: 'place_ring', to: from },
+    { ...jump, captureTarget: { x: 0, y: 1 } },
+    { ...jump, captureTarget: { x: 0, y: 1, z: 1 } },
+  ]);
+  expect(placed).toHaveTextContent('to e5');
+  expect(jumped).toHaveAccessibleName(/from e5 over f5 to g5/);
+  expect(invalid).toHaveTextContent('from e5 to g5');
+  expect(invalid).not.toHaveTextContent('over');
 });

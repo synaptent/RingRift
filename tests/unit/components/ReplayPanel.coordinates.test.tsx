@@ -15,7 +15,8 @@ async function openReplay(
   boardType: BoardType,
   placement: Record<string, unknown> = {},
   movement: Record<string, unknown> = {},
-  json = false
+  json = false,
+  joined = false
 ) {
   const timestamp = '2026-01-01T00:00:00Z';
   const game = {
@@ -46,6 +47,7 @@ async function openReplay(
   jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
     gameId: game.id,
     totalMoves: 2,
+    ...(joined && { rulesOptions: { swapRuleEnabled: false, boardEdges: 'joined' as const } }),
     moves: [
       {
         ...actor,
@@ -120,3 +122,18 @@ describe.each(['object', 'JSON text'])('think time in %s history', (encoding) =>
     }
   );
 });
+
+it.each([
+  [-1, 'h8', false],
+  [1, 'b8', true],
+] as const)(
+  'identifies the recorded joined route on the selected replay card (%i)',
+  async (x, via, json) => {
+    await openReplay('square8', {}, { to: { x: 4, y: 0 }, direction: { x, y: 0 } }, json, true);
+    expect(screen.getByText('a8')).toBeVisible();
+    expect(screen.getByText('e8')).toBeVisible();
+    expect(screen.getByText('via ' + via)).toBeVisible();
+    fireEvent.click(screen.getByTitle(/^Move 1:/));
+    expect(screen.queryByText(/^via /)).toBeNull();
+  }
+);

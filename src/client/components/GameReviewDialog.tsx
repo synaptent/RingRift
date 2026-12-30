@@ -2,7 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { GameReview, GameReviewLoader } from '../services/gameReview';
 import { type BoardState, type Move, type Position } from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
-import { describeRecordedChoice, reviewStepHighlights, viaCell } from '../adapters/decisionHistory';
+import {
+  describeRecordedChoice,
+  reviewPath,
+  reviewStepHighlights,
+  viaCell,
+} from '../adapters/decisionHistory';
 import { getValidMoves } from '../../shared/engine/orchestration/turnOrchestrator';
 import { isStandardOpening, serializeGameNotation } from '../../shared/engine/gameNotation';
 import { applySwapSidesIdentitySwap } from '../../shared/engine/swapSidesHelpers';
@@ -30,23 +35,23 @@ function describeStep(move: Move, board: BoardState, nameOf: (player: number) =>
   if (choice) return `${actor} ${choice}.`;
 
   const at = (position: Position) => formatPosition(position, notation);
-  const to = move.to ? at(move.to) : '';
+  const { start, end, crossed } = reviewPath(move, notation);
+  const to = end ? at(end) : '';
   const via = viaCell(move, board.edges === 'joined');
-  const path =
-    move.from && to ? ` from ${at(move.from)}${via ? ' via ' + at(via) : ''} to ${to}` : '';
+  const path = start && to ? ` from ${at(start)}${via ? ' via ' + at(via) : ''} to ${to}` : '';
   const rings = move.placementCount ?? 1;
   const left = move.leaves ? ` and left its ${move.leaves} ring behind` : '';
 
   const did = (): string => {
     switch (move.type) {
       case 'place_ring':
-        return `placed ${rings === 1 ? 'a ring' : `${rings} rings`} on ${to}`;
+        return `placed ${rings === 1 ? 'a ring' : `${rings} rings`}${to ? ' on ' + to : ''}`;
       case 'move_stack':
         return `moved a stack${path}${left}`;
       case 'overtaking_capture':
       case 'continue_capture_segment':
-        return move.captureTarget
-          ? `jumped the stack on ${at(move.captureTarget)}${path && `, going${path}`}${left}`
+        return crossed
+          ? `jumped the stack on ${at(crossed)}${path && `, going${path}`}${left}`
           : `jumped a stack${path}${left}`;
       case 'process_line':
         return 'made a line';

@@ -1432,6 +1432,7 @@ function AccountReplayPanel({
                     <MoveInfo
                       move={currentReplayMove}
                       recordedMove={movesForHistory[currentMoveIndex - 1]}
+                      joined={record.rulesOptions?.boardEdges === 'joined'}
                       moveNumber={currentMoveIndex}
                       notationOptions={notationOptions}
                     />

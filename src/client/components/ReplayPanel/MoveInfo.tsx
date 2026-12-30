@@ -2,14 +2,10 @@
  * MoveInfo - Display details about the current move in replay.
  */
 
-import { describeRecordedChoice } from '../../adapters/decisionHistory';
+import { describeRecordedChoice, recordedMoveCell, viaCell } from '../../adapters/decisionHistory';
 import type { ReplayMoveRecord } from '../../types/replay';
-import {
-  formatPosition as formatBoardPosition,
-  type MoveNotationOptions,
-} from '../../../shared/engine/notation';
-import { hasBoardCoordinates, isValidPosition } from '../../../shared/engine/validators/utils';
-import { BOARD_CONFIGS, type Move, type MoveType, type Position } from '../../../shared/types/game';
+import type { MoveNotationOptions } from '../../../shared/engine/notation';
+import type { Move, MoveType, Position } from '../../../shared/types/game';
 import { formatMoveTypeLabel, positionlessMoveLabel } from '../../utils/moveTypeLabels';
 
 export interface MoveInfoProps {
@@ -17,6 +13,7 @@ export interface MoveInfoProps {
   /** The decoded action backing the selected row in hosted replays. */
   recordedMove?: Move | undefined;
   moveNumber: number;
+  joined?: boolean;
   notationOptions?: MoveNotationOptions | undefined;
   className?: string;
 }
@@ -32,7 +29,7 @@ function jumpTarget(
   from: Position,
   to: Position,
   options?: MoveNotationOptions
-): Position | undefined {
+): string | undefined {
   if (move.moveType !== 'overtaking_capture' && move.moveType !== 'continue_capture_segment') {
     return undefined;
   }
@@ -43,23 +40,16 @@ function jumpTarget(
   // x and y identify the cell even when the recording omits z.
   if (!target || [from, to].some((end) => end.x === target.x && end.y === target.y))
     return undefined;
-  if (!options) {
-    return Number.isInteger(target.x) &&
-      Number.isInteger(target.y) &&
-      (target.z == null || Number.isInteger(target.z))
-      ? target
-      : undefined;
-  }
-  const board = options.boardType ?? 'square8';
-  if (!BOARD_CONFIGS[board]) return undefined;
-  const size = options.boardSizeOverride ?? BOARD_CONFIGS[board].size;
-  return hasBoardCoordinates(target, board) && isValidPosition(target, board, size)
-    ? target
+  if (options) return recordedMoveCell(target, options) || undefined;
+  return Number.isInteger(target.x) &&
+    Number.isInteger(target.y) &&
+    (target.z == null || Number.isInteger(target.z))
+    ? formatPosition(target)
     : undefined;
 }
 
 function formatPosition(pos: Position, options?: MoveNotationOptions): string {
-  if (options) return formatBoardPosition(pos, options);
+  if (options) return recordedMoveCell(pos, options) || '?';
   if (pos.z !== undefined && pos.z !== null) {
     return `(${pos.x},${pos.y},${pos.z})`;
   }
@@ -76,6 +66,7 @@ export function MoveInfo({
   move,
   recordedMove,
   moveNumber,
+  joined = false,
   notationOptions,
   className = '',
 }: MoveInfoProps) {
@@ -117,6 +108,10 @@ export function MoveInfo({
     move.moveType === 'continue_capture_segment'
       ? move.move?.leaves
       : undefined;
+  const via =
+    joined &&
+    notationOptions?.boardType === 'square8' &&
+    viaCell({ ...move.move, type: move.moveType }, joined);
   const target = fromPos && toPos && jumpTarget(move, fromPos, toPos, notationOptions);
 
   return (
@@ -144,7 +139,8 @@ export function MoveInfo({
       {showPath && (fromPos || toPos) && (
         <div className="text-[10px] text-slate-400">
           {fromPos && <span>{formatPosition(fromPos, notationOptions)}</span>}
-          {target && <span> over {formatPosition(target, notationOptions)}</span>}
+          {via && <span> via {formatPosition(via, notationOptions)}</span>}
+          {target && <span> over {target}</span>}
           {fromPos && toPos && <span className="mx-1">→</span>}
           {toPos && <span>{formatPosition(toPos, notationOptions)}</span>}
           {fromPos && toPos && (leaves === 'top' || leaves === 'bottom') && (

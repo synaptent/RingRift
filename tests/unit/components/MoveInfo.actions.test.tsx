@@ -142,3 +142,31 @@ it.each([
   expect(screen.getByText('g5')).toBeVisible();
   expect(screen.queryByText(/^over /)).toBeNull();
 });
+
+it('uses the same unknown recorded cell in the replay card as the move list', () => {
+  show('move_stack', { from: { x: 0, y: 0 }, to: { x: 0, y: 1, z: 1 } }, 'hex8');
+  expect(screen.getByText('e5')).toBeVisible();
+  expect(screen.getByText('?')).toBeVisible();
+  expect(screen.queryByText('f5')).toBeNull();
+});
+
+it('does not show a square placement beyond the last recorded cell', () => {
+  show('place_ring', { to: { x: 8, y: 0 } });
+  expect(screen.getByText('?')).toBeVisible();
+  expect(screen.queryByText('i8')).toBeNull();
+});
+
+it('agrees with the list on a recorded cell using legacy axial coordinates', () => {
+  show(
+    'continue_capture_segment',
+    {
+      from: { x: 0, y: 0 },
+      captureTarget: { x: 0, y: 1 },
+      to: { x: 0, y: 2 },
+    },
+    'hex8'
+  );
+  expect(screen.getByText('e5')).toBeVisible();
+  expect(screen.getByText('over f5')).toBeVisible();
+  expect(screen.getByText('g5')).toBeVisible();
+});

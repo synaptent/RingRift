@@ -28,8 +28,10 @@ import { readStoredMove } from '../../shared/replay/storedMove';
 import {
   describeRecordedPayment,
   recordedRingCost,
+  recordedMoveCell,
   recordedArea,
   recordedLineCells,
+  viaCell,
   reviewStepHighlights,
   type PaymentMove,
 } from '../adapters/decisionHistory';
@@ -51,14 +53,11 @@ import {
 import { adaptHistoryToGameRecord } from '../services/ReplayService';
 import type { GameRecord } from '../../shared/types/gameRecord';
 import {
-  BOARD_CONFIGS,
   type BoardType,
   type GameResult,
   type GameState,
   type Move,
 } from '../../shared/types/game';
-import { formatPosition } from '../../shared/engine/notation';
-import { hasBoardCoordinates, isValidPosition } from '../../shared/engine/validators/utils';
 import { formatMoveTypeLabel, positionlessMoveLabel } from '../utils/moveTypeLabels';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -210,33 +209,29 @@ function cellName(value: unknown, boardType: BoardType | undefined): string | un
   if (!boardType) return z == null ? `(${x},${y})` : `(${x},${y},${z})`;
 
   const pos = z == null ? { x, y } : { x, y, z };
-  const board = BOARD_CONFIGS[boardType];
-  if (
-    !board ||
-    !hasBoardCoordinates(pos, boardType) ||
-    !isValidPosition(pos, boardType, board.size)
-  ) {
-    return undefined;
-  }
-  return formatPosition(pos, { boardType, squareRankFromBottom: true });
+  return recordedMoveCell(pos, { boardType, squareRankFromBottom: true }) || undefined;
 }
 
 function getPositionDescription(
   moveData: GameHistoryMove['moveData'],
   type: string,
-  boardType?: BoardType
+  boardType: BoardType | undefined,
+  joined: boolean
 ): string {
   const from = cellName(moveData.from, boardType);
   const to = cellName(moveData.to, boardType);
   if (boardType && type === 'eliminate_rings_from_stack') return to ? `at ${to}` : '';
-  if (
-    boardType &&
-    from &&
-    to &&
-    (type === 'overtaking_capture' || type === 'continue_capture_segment')
-  ) {
-    const jumped = cellName(moveData.captureTarget, boardType);
-    if (jumped && jumped !== from && jumped !== to) return `from ${from} over ${jumped} to ${to}`;
+  const jump = type === 'overtaking_capture' || type === 'continue_capture_segment';
+  if (boardType && from && to && (jump || type === 'move_stack')) {
+    const jumped = jump && cellName(moveData.captureTarget, boardType);
+    const over = jumped && jumped !== from && jumped !== to ? ` over ${jumped}` : '';
+    const via = joined && boardType === 'square8' && viaCell({ ...moveData, type }, joined);
+    const middle = via ? ' via ' + cellName(via, boardType) : over;
+    const route = `from ${from}${middle} to ${to}`;
+    const { leaves } = moveData;
+    return from !== to && (leaves === 'top' || leaves === 'bottom')
+      ? `${route} · Left the ${leaves} ring behind`
+      : route;
   }
   return [from && `from ${from}`, to && `to ${to}`].filter(Boolean).join(boardType ? ' ' : ' → ');
 }
@@ -363,12 +358,13 @@ function paymentCell(pos: unknown) {
 }
 
 interface MoveItemProps {
+  joined: boolean;
   move: GameHistoryMove;
   playerName: string;
   boardType: BoardType | undefined;
 }
 
-function MoveItem({ playerName, move, boardType }: MoveItemProps) {
+function MoveItem({ playerName, move, boardType, joined }: MoveItemProps) {
   const [expanded, setExpanded] = useState(false);
 
   // As in readStoredMove, older imports may group several actions under one row type.
@@ -382,7 +378,7 @@ function MoveItem({ playerName, move, boardType }: MoveItemProps) {
   const action = positionlessMoveLabel(moveType as Move['type']);
   const choice = roomChoice(moveType, move, boardType);
   const positionDesc =
-    action || choice ? '' : getPositionDescription(move.moveData, moveType, boardType);
+    action || choice ? '' : getPositionDescription(move.moveData, moveType, boardType, joined);
   const hasDetails =
     Object.keys(move.moveData).length > 0 &&
     Object.keys(move.moveData).some((k) => !['id', 'type', 'player', 'from', 'to'].includes(k));
@@ -1214,6 +1210,7 @@ export function GameHistoryPanel({
               {history.moves.map((move) => (
                 <MoveItem
                   key={`${move.moveNumber}-${move.playerId}`}
+                  joined={history.rulesOptions?.boardEdges === 'joined'}
                   playerName={actorLabel(move)}
                   move={move}
                   boardType={boardType}
