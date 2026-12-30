@@ -249,8 +249,8 @@ These points targets go with the rules. No simple formula gives them, so each bo
 (1) With three and four players only. Two players keep 24 rings and 60 points. (2) The targets from before these rules,
 until better ones are found.
 
-How games end with these numbers, with and without the claim rule: territory / points / other in percent, from six kinds
-of strong computer player, together with the land target and the rule for a lost single ring:
+How games end with these numbers, with and without the claim rule: territory / points / other in percent, from several
+kinds of strong computer player (six on the smaller boards), together with the land target and the rule for a lost single ring:
 
 | Board, players | Points | With the claim rule | Without it   | Pairs of games |
 | -------------- | -----: | ------------------- | ------------ | -------------- |
