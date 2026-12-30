@@ -161,7 +161,7 @@ export function serializeBoardState(board: BoardState): SerializedBoardState {
     markers,
     collapsedSpaces,
     eliminatedRings: { ...board.eliminatedRings },
-    formedLines: board.formedLines ? [...board.formedLines] : [],
+    formedLines: structuredClone(board.formedLines ?? []),
     territories,
   };
 }
@@ -255,7 +255,7 @@ export function deserializeBoardState(data: SerializedBoardState): BoardState {
     collapsedSpaces,
     eliminatedRings: { ...data.eliminatedRings },
     territories,
-    formedLines: (data.formedLines as BoardState['formedLines']) || [],
+    formedLines: structuredClone(data.formedLines ?? []) as BoardState['formedLines'],
   };
 }
 
@@ -370,7 +370,8 @@ export function serializeGameState(state: GameState): SerializedGameState {
     currentPlayer: state.currentPlayer,
     currentPhase: state.currentPhase,
     turnNumber: turnNumber,
-    moveHistory: state.moveHistory.map((m) => ({ ...m })),
+    // A saved branch owns its coordinates, capture paths and timestamps.
+    moveHistory: structuredClone(state.moveHistory),
     gameStatus: state.gameStatus,
     victoryThreshold: state.victoryThreshold,
     territoryVictoryThreshold: state.territoryVictoryThreshold,
@@ -489,11 +490,9 @@ export function deserializeGameState(data: SerializedGameState): GameState {
     currentPhase: data.currentPhase as GameState['currentPhase'],
     chainCapturePosition: data.chainCapturePosition ? { ...data.chainCapturePosition } : undefined,
     mustMoveFromStackKey: data.mustMoveFromStackKey,
-    moveHistory:
-      data.moveHistory?.map((m) => ({
-        ...m,
-        ...(typeof m.timestamp === 'string' ? { timestamp: new Date(m.timestamp) } : {}),
-      })) || [],
+    moveHistory: structuredClone(data.moveHistory ?? []).map((move) =>
+      typeof move.timestamp === 'string' ? { ...move, timestamp: new Date(move.timestamp) } : move
+    ),
     history: [],
     gameStatus: data.gameStatus as GameState['gameStatus'],
     ...(typeof data.pendingLineRewardElimination === 'boolean' && {

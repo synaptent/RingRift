@@ -25,7 +25,15 @@ import type {
   Move,
   RingStack,
   MarkerInfo,
+  RulesOptions,
 } from '../../../src/shared/types/game';
+
+import { createInitialGameState } from '../../../src/shared/engine/initialState';
+import {
+  getValidMoves,
+  processTurn,
+} from '../../../src/shared/engine/orchestration/turnOrchestrator';
+import { moveMatchKey } from '../../../src/shared/engine/serviceMove';
 
 describe('serialization', () => {
   // Helper to create a minimal board state
@@ -175,6 +183,96 @@ describe('serialization', () => {
     state.totalRingsEliminated = 5;
     return state;
   };
+
+  describe('snapshot isolation', () => {
+    it.each(['standard', 'joined', 'top', 'bottom'] as const)(
+      'keeps a %s step independent of edits to exported and restored histories',
+      (choice) => {
+        const base = createMinimalGameState();
+        const rules: RulesOptions =
+          choice === 'joined'
+            ? { boardEdges: 'joined' }
+            : choice === 'standard'
+              ? {}
+              : { leaveRing: 'either' };
+        const start = createInitialGameState(
+          'game',
+          'square8',
+          base.players,
+          base.timeControl,
+          false,
+          1,
+          rules
+        );
+        start.gameStatus = 'active';
+        start.currentPhase = 'movement';
+        for (const player of start.players) player.ringsInHand -= 1;
+        start.board.stacks.set('0,0', {
+          position: { x: 0, y: 0 },
+          rings: [1, 2],
+          stackHeight: 2,
+          capHeight: 1,
+          controllingPlayer: 1,
+        });
+        const step = getValidMoves(start).find(
+          (m) =>
+            m.type === 'move_stack' &&
+            m.to.x === 4 &&
+            m.to.y === 0 &&
+            (choice === 'joined'
+              ? m.direction?.x === -1
+              : m.leaves === (choice === 'standard' ? undefined : choice))
+        );
+        if (!step) throw new Error('Expected a legal step');
+        const state = { ...processTurn(start, step).nextState, moveHistory: [step] };
+        expect(state.board.stacks.get('4,0')?.rings).toEqual(
+          choice === 'top' ? [2] : choice === 'bottom' ? [1] : [1, 2]
+        );
+        const expected = moveMatchKey(step);
+        const time = step.timestamp.getTime();
+        const saved = serializeGameState(state);
+        const resumed = deserializeGameState(saved);
+        const again = deserializeGameState(saved);
+
+        // Editing one branch must not redirect the recorded move in its siblings.
+        const edit = (move: Move) => {
+          move.to.x = 3;
+          if (move.direction) move.direction.x = 1;
+          move.timestamp.setTime(0);
+        };
+        edit(resumed.moveHistory[0]);
+        expect(moveMatchKey(saved.moveHistory[0])).toBe(expected);
+        expect(moveMatchKey(again.moveHistory[0])).toBe(expected);
+        expect(saved.moveHistory[0].timestamp.getTime()).toBe(time);
+        edit(saved.moveHistory[0]);
+        expect(moveMatchKey(step)).toBe(expected);
+        expect(step.timestamp.getTime()).toBe(time);
+      }
+    );
+
+    it('keeps exported move targets and timestamps separate from the game', () => {
+      const game = createGameStateWithMoves();
+      const saved = serializeGameState(game);
+      saved.moveHistory[0].to.x = 6;
+      saved.moveHistory[0].timestamp.setTime(0);
+      expect(game.moveHistory[0].to).toEqual({ x: 3, y: 3 });
+      expect(game.moveHistory[0].timestamp.toISOString()).toBe('2024-01-01T10:00:00.000Z');
+    });
+
+    it('isolates the line positions and direction during export and restore', () => {
+      const board = createPopulatedBoardState();
+      const saved = serializeBoardState(board);
+      board.formedLines[0].positions[0].x = 4;
+      board.formedLines[0].direction.x = -1;
+      const first = deserializeBoardState(saved);
+      expect(first.formedLines).toEqual(createPopulatedBoardState().formedLines);
+      first.formedLines[0].positions.reverse();
+      first.formedLines[0].direction.y = 1;
+      expect(deserializeBoardState(saved).formedLines).toEqual(
+        createPopulatedBoardState().formedLines
+      );
+    });
+  });
 
   describe('serializeBoardState', () => {
     it('should serialize an empty board state', () => {
