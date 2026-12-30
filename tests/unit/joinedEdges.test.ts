@@ -2,6 +2,8 @@
  * Optional, off by default: a square8 board on which left joins right and top
  * joins bottom. See docs/rules/STANDARD_RULES.md.
  */
+import { GameEngine } from '../../src/shared/engine/GameEngine';
+import { moveToGameAction } from '../../src/shared/engine/moveActionAdapter';
 import { fingerprintGameState, hashGameState } from '../../src/shared/engine/core';
 import { enumerateProcessLineMoves } from '../../src/shared/engine/aggregates/LineAggregate';
 import {
@@ -20,7 +22,14 @@ import {
   processTurn,
   validateMove,
 } from '../../src/shared/engine/orchestration/turnOrchestrator';
-import type { BoardType, GameState, Move, Player, RulesOptions } from '../../src/shared/types/game';
+import {
+  positionToString,
+  type BoardType,
+  type GameState,
+  type Move,
+  type Player,
+  type RulesOptions,
+} from '../../src/shared/types/game';
 
 const SIDES: RulesOptions = { swapRuleEnabled: false, boardEdges: 'joined' };
 const CORNERS: RulesOptions = { ...SIDES, territoryJoins: 'corners' };
@@ -164,6 +173,96 @@ describe('moves over joined edges', () => {
 });
 
 describe('lines over joined edges', () => {
+  it.each([
+    ['standard', NORMAL, 5],
+    ['either ring', { leaveRing: 'either' }, 5],
+    ['joined sides', SIDES, 8],
+    ['joined corners', CORNERS, 8],
+  ] as const)(
+    'applies every generated four-marker reward through the action engine on %s',
+    (_, rules, count) => {
+      for (const row of [true, false]) {
+        const cells = Array.from({ length: 8 }, (_, x) => name({ x, y: row ? 2 : x }));
+        const markers = Object.fromEntries(cells.map((at) => [at, 1]));
+        const state = {
+          ...position(rules, { d1: [1, 1] }, markers),
+          currentPhase: 'line_processing' as const,
+        };
+        state.board.formedLines = findLinesForPlayer(state.board, 1, 2);
+        const choices = movesOf(state, 'choose_line_option').filter(
+          (m) => m.collapsedMarkers?.length === 4
+        );
+        expect(choices).toHaveLength(count);
+        const rejected = [];
+        for (const move of choices) {
+          const engine = new GameEngine(state);
+          const action = moveToGameAction(move, state);
+          const result = engine.processAction(action);
+          if (result.type !== 'ACTION_PROCESSED') {
+            rejected.push([move.collapsedMarkers?.map(name), result.payload]);
+            continue;
+          }
+          const after = engine.getGameState();
+          expect([...after.board.collapsedSpaces.keys()].sort()).toEqual(
+            move.collapsedMarkers?.map(positionToString).sort()
+          );
+          const canonical = processTurn(state, move).nextState;
+          expect(after.board.collapsedSpaces).toEqual(canonical.board.collapsedSpaces);
+          expect(after.board.markers).toEqual(canonical.board.markers);
+          expect(after.board.markers.size).toBe(4);
+          expect(after.players[0].territorySpaces).toBe(4);
+        }
+
+        expect(rejected).toEqual([]);
+
+        const invalid = [
+          [0, 1, 2, 2],
+          [0, 1, 3, 4],
+        ];
+        if (!state.board.edges) invalid.push([6, 7, 0, 1]);
+        for (const indices of invalid) {
+          const engine = new GameEngine(state);
+          const result = engine.processAction({
+            type: 'CHOOSE_LINE_REWARD',
+            playerId: 1,
+            lineIndex: 0,
+            selection: 'MINIMUM_COLLAPSE',
+            collapsedPositions: indices.map((i) => cell(cells[i])),
+          });
+          expect(result).toMatchObject({
+            type: 'ERROR_OCCURRED',
+            payload: { code: 'NON_CONSECUTIVE' },
+          });
+          expect(engine.getGameState()).toBe(state);
+        }
+      }
+    }
+  );
+
+  it.each([5, 6, 7])('keeps the ends of a %i-marker line distinct across a join', (length) => {
+    const cells = ['g3', 'h3', 'a3', 'b3', 'c3', 'd3', 'e3'].slice(0, length);
+    const markers = Object.fromEntries(cells.map((at) => [at, 1]));
+    const state = {
+      ...position(SIDES, { d1: [1, 1] }, markers),
+      currentPhase: 'line_processing' as const,
+    };
+    state.board.formedLines = findLinesForPlayer(state.board, 1, 2);
+    const engine = new GameEngine(state);
+    const choose = (segment: string[]) =>
+      engine.processAction({
+        type: 'CHOOSE_LINE_REWARD',
+        playerId: 1,
+        lineIndex: 0,
+        selection: 'MINIMUM_COLLAPSE',
+        collapsedPositions: segment.map(cell),
+      });
+    expect(choose([...cells.slice(-2), ...cells.slice(0, 2)])).toMatchObject({
+      type: 'ERROR_OCCURRED',
+      payload: { code: 'NON_CONSECUTIVE' },
+    });
+    expect(choose(cells.slice(0, 4))).toMatchObject({ type: 'ACTION_PROCESSED' });
+  });
+
   it('go over the edge', () => {
     const markers = { g1: 1, h1: 1, a1: 1, b1: 1 };
     const [line, ...others] = findLinesForPlayer(position(SIDES, {}, markers).board, 1, 2);
