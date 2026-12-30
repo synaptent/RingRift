@@ -26,11 +26,9 @@ Usage:
 """
 from __future__ import annotations
 
-
 import argparse
 import json
 import logging
-import shutil
 import sqlite3
 import subprocess
 import sys
@@ -41,6 +39,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from app.config.cluster_config import get_cluster_nodes
+from app.utils.sqlite_utils import backup_sqlite
 from app.utils.torch_utils import safe_load_checkpoint
 
 logging.basicConfig(
@@ -612,8 +611,7 @@ def delete_phantom_entries(db_path: Path, phantoms: list[dict]) -> dict:
 def backup_database(db_path: Path) -> Path:
     """Create a backup of the database before modifications."""
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    backup_path = db_path.parent / f"{db_path.stem}_backup_{timestamp}{db_path.suffix}"
-    shutil.copy2(db_path, backup_path)
+    backup_path = backup_sqlite(db_path, db_path.with_name(f"{db_path.stem}_backup_{timestamp}{db_path.suffix}"))
     logger.info(f"Created backup: {backup_path}")
     return backup_path
 
