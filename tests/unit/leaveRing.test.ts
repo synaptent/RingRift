@@ -175,12 +175,27 @@ describe('action engine and ring choices', () => {
       ],
       { rules: {} }
     );
+    // The action engine keeps the landing separately from the prior move log.
+    state.moveHistory.push({
+      id: 'placed',
+      type: 'place_ring',
+      player: 1,
+      to: { x: 0, y: 0 },
+      placementCount: 1,
+      moveNumber: 1,
+      timestamp: new Date(),
+      thinkTime: 0,
+    });
     const jump = step(state, '0,0', '0,3', undefined, '0,2');
-    const next = processTurn(state, jump).nextState;
+    const engine = new GameEngine(state);
+    expect(engine.processAction(moveToGameAction(jump, state)).type).toBe('ACTION_PROCESSED');
+    const next = engine.getGameState();
     expect(next.currentPhase).toBe('chain_capture');
-    const continuation = getValidMoves(next).find((m) => m.type === 'continue_capture_segment');
+    expect(next.chainCapturePosition).toEqual(jump.to);
+    const continuation = getValidMoves(processTurn(state, jump).nextState).find(
+      (m) => m.type === 'continue_capture_segment'
+    );
     if (!continuation) throw new Error('Expected a continuation jump');
-    const engine = new GameEngine(next);
     const action = moveToGameAction(continuation, next);
     expect(action.type).toBe('CONTINUE_CHAIN');
     expect(
