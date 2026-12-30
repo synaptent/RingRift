@@ -602,39 +602,33 @@ export const SandboxGameHost: React.FC = () => {
     [launch, scenarioSeats, config.aiDifficulties, checkLoad]
   );
 
-  // Callback to initialize sandbox engine with a scenario
   const initSandboxWithScenario = useCallback(
     (scenario: LoadableScenario): ClientSandboxEngine | null => {
       // Validation must finish before setConfig or initLocalSandboxEngine.
       const playback = prepareRecordedPlayback(scenario);
-      const playerTypes = scenarioSeats(
-        scenario.playerCount,
-        Boolean(scenario.selfPlayMeta),
-        scenario.keepSeats
-      );
+      const { boardType, playerCount, selfPlayMeta, keepSeats } = scenario;
+      const playerTypes = scenarioSeats(playerCount, Boolean(selfPlayMeta), keepSeats);
+      const aiDifficulties = config.aiDifficulties.slice(0, playerCount);
       setConfig((prev) => ({
         ...prev,
-        boardType: scenario.boardType,
-        numPlayers: scenario.playerCount,
-        playerTypes: [...playerTypes, ...prev.playerTypes.slice(scenario.playerCount)],
+        boardType,
+        numPlayers: playerCount,
+        playerTypes: [...playerTypes, ...prev.playerTypes.slice(playerCount)],
       }));
 
-      // Create interaction handler
       const interactionHandler = createSandboxInteractionHandler(playerTypes);
-
-      // Initialize sandbox engine (use config's aiDifficulties for scenarios)
       const engine = initLocalSandboxEngine({
-        boardType: scenario.boardType,
-        numPlayers: scenario.playerCount,
+        boardType,
+        numPlayers: playerCount,
         playerTypes,
-        aiDifficulties: config.aiDifficulties.slice(0, scenario.playerCount),
+        aiDifficulties,
         interactionHandler,
       });
 
       if (!engine) return null;
 
       // Ordinary teaching scenarios can start live. Preserve recorded results.
-      const scenarioState = scenario.selfPlayMeta
+      const scenarioState = selfPlayMeta
         ? scenario.state
         : { ...scenario.state, gameId: engine.getGameState().id };
 
@@ -642,10 +636,10 @@ export const SandboxGameHost: React.FC = () => {
         scenarioState,
         playerTypes,
         interactionHandler,
-        config.aiDifficulties.slice(0, scenario.playerCount),
+        aiDifficulties,
         playback,
         scenario.opening,
-        !scenario.selfPlayMeta
+        !selfPlayMeta
       );
       return engine;
     },
@@ -768,6 +762,12 @@ export const SandboxGameHost: React.FC = () => {
         restorePlacedStack(engine);
         // Only useSandboxAITracking schedules live turns, avoiding duplicate consent prompts.
 
+        // A file can end between two recorded passes. As when forking a
+        // replay, record the rest in the live game, never in the preview.
+        if (scenario.resumeFromNotation) {
+          await engine.takeEmptySteps();
+          handleStateVersionChange();
+        }
         toast.success(`Loaded scenario: ${scenario.name}`);
       } catch (err) {
         if (archiveSignal?.aborted) return undefined;
@@ -780,12 +780,9 @@ export const SandboxGameHost: React.FC = () => {
       }
       return undefined;
     },
-    [checkScenario, hookHandleLoadScenario, restorePlacedStack]
+    [checkScenario, hookHandleLoadScenario, restorePlacedStack, handleStateVersionChange]
   );
 
-  /**
-   * Fork from a replay position - wraps the hook handler.
-   */
   const handleForkFromReplay = useCallback(
     async (state: GameState) => {
       if (state.gameStatus !== 'active' || state.currentPhase === 'game_over') return;

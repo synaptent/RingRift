@@ -11,6 +11,9 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import type { GameResult, GameState, Move, Player, Position } from '../../../src/shared/types/game';
+import { fingerprintGameState } from '../../../src/shared/engine/core';
+import { replayGameNotation, serializeGameNotation } from '../../../src/shared/engine/gameNotation';
+import { SAMPLE_HEX8_RGN } from '../../../src/client/components/NotationImportDialog';
 import type { LocalConfig, LocalPlayerType } from '../../../src/client/contexts/SandboxContext';
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
 import { checkOpponents } from '../../../src/client/utils/aiOpponent';
@@ -465,6 +468,41 @@ describe('SandboxGameHost - Creation & Selection', () => {
       expect(mockNavigate).not.toHaveBeenCalled();
     }
   );
+
+  it.each([
+    [1, 1], // movement
+    [2, 4], // no line or territory
+    [3, 4], // no territory
+    [6, 6], // the player can capture or pass
+    [7, 9], // only after the recorded pass
+  ])('resumes move %i of the Hex8 sample at the choice after move %i', async (at, end) => {
+    const { moves, states } = replayGameNotation(SAMPLE_HEX8_RGN);
+    const notation = (history: Move[]) =>
+      serializeGameNotation({ boardType: 'hex8', numPlayers: 2, moves: history });
+    const engine = new ClientSandboxEngine({
+      config: { boardType: 'hex8', numPlayers: 2, playerKinds: ['human', 'human'] },
+      interactionHandler: { requestChoice: jest.fn() },
+      traceMode: false,
+    });
+    mockSandboxValue = createMockSandboxContext({
+      initLocalSandboxEngine: jest.fn(() => engine),
+    });
+    render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Import notation (.rgn)' }));
+    fireEvent.change(screen.getByLabelText('RingRift Game Notation input'), {
+      target: { value: notation(moves.slice(0, at)) },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Validate & Preview' }));
+    expect(mockSandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Load into Sandbox' }));
+    await waitFor(() => expect(engine.getGameState().moveHistory).toHaveLength(end));
+    expect(notation(engine.getGameState().moveHistory)).toBe(notation(moves.slice(0, end)));
+    expect(fingerprintGameState(engine.getGameState())).toBe(fingerprintGameState(states[end]));
+  });
 
   it.each([
     ['two people', ['human', 'human'], 2, ['human', 'human']],

@@ -154,6 +154,8 @@ export interface LoadableScenario extends ScenarioMetadata {
   suggestedMove?: Move;
   /** Keep the people and computers chosen on the setup page, as for an imported game. */
   keepSeats?: boolean;
+  /** Continue a validated notation import on load and reset, not during review. */
+  resumeFromNotation?: boolean;
   /**
    * Optional metadata for scenarios that originate from recorded self-play
    * games. When present, the sandbox host can use this to:
