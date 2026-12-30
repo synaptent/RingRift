@@ -553,6 +553,10 @@ class EBMODataset(Dataset):
             return len(self.file_paths) * 1000  # Estimate ~1000 samples per game
         return len(self.file_paths) * self.max_samples_per_game
 
+    def __iter__(self) -> Iterator[tuple[torch.Tensor, ...]]:
+        """Stop after one epoch even though explicit indices wrap around."""
+        return (self[idx] for idx in range(len(self)))
+
     def __getitem__(self, idx: int) -> tuple[torch.Tensor, ...]:
         """Get a training sample.
 
@@ -567,6 +571,8 @@ class EBMODataset(Dataset):
         else:
             if not self.file_paths:
                 raise IndexError("EBMODataset has no data files")
+            if self.max_samples_per_game == 0:
+                raise IndexError("EBMODataset has a zero sample limit")
             # Load from deterministic file
             file_idx = idx % len(self.file_paths)
             path = self.file_paths[file_idx]
