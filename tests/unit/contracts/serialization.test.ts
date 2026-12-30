@@ -19,6 +19,7 @@ import {
   createTestVector,
   computeStateDiff,
 } from '../../../src/shared/engine/contracts/serialization';
+import { validateMove } from '../../../src/shared/engine/contracts/validators';
 import type {
   BoardState,
   GameState,
@@ -185,6 +186,34 @@ describe('serialization', () => {
   };
 
   describe('snapshot isolation', () => {
+    it('keeps in-memory timestamps valid for the import preview', () => {
+      const saved = serializeGameState(createGameStateWithMoves());
+      const restored = deserializeGameState(saved);
+      for (const move of [saved.moveHistory[0], restored.moveHistory[0]]) {
+        expect(validateMove(move)).toMatchObject({ success: true });
+        expect(move.timestamp).toBeInstanceOf(Date);
+      }
+    });
+
+    it('can still export and restore a game without native structuredClone', () => {
+      const native = globalThis.structuredClone;
+      try {
+        Object.defineProperty(globalThis, 'structuredClone', {
+          value: undefined,
+          writable: true,
+          configurable: true,
+        });
+        const game = createGameStateWithMoves();
+        const saved = serializeGameState(game);
+        const restored = deserializeGameState(saved);
+        expect(restored.moveHistory[0].timestamp).toBeInstanceOf(Date);
+        saved.moveHistory[0].to.x = 6;
+        expect(restored.moveHistory[0].to).toEqual({ x: 3, y: 3 });
+      } finally {
+        globalThis.structuredClone = native;
+      }
+    });
+
     it.each(['standard', 'joined', 'top', 'bottom'] as const)(
       'keeps a %s step independent of edits to exported and restored histories',
       (choice) => {

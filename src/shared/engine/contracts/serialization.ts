@@ -19,6 +19,27 @@ import type {
 import { computeProgressSnapshot } from '../core';
 import { edgesOf } from '../joinedEdges';
 
+// These contract fields contain plain wire data. Older browsers can use
+// the same JSON representation as a save on disk.
+function copyContractData<T>(value: T): T {
+  return typeof structuredClone === 'function'
+    ? structuredClone(value)
+    : JSON.parse(JSON.stringify(value));
+}
+
+function copyMoveHistory(moves: Move[]): Move[] {
+  const copy = copyContractData(moves);
+  // A clone from another window can carry that window's Date prototype.
+  // Import validation requires a local Date, including for in-memory saves.
+  for (const move of copy) {
+    const time = move.timestamp;
+    if (typeof time === 'string' || typeof time?.getTime === 'function') {
+      move.timestamp = new Date(time);
+    }
+  }
+  return copy;
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // Types
 // ═══════════════════════════════════════════════════════════════════════════
@@ -161,7 +182,7 @@ export function serializeBoardState(board: BoardState): SerializedBoardState {
     markers,
     collapsedSpaces,
     eliminatedRings: { ...board.eliminatedRings },
-    formedLines: structuredClone(board.formedLines ?? []),
+    formedLines: copyContractData(board.formedLines ?? []),
     territories,
   };
 }
@@ -255,7 +276,7 @@ export function deserializeBoardState(data: SerializedBoardState): BoardState {
     collapsedSpaces,
     eliminatedRings: { ...data.eliminatedRings },
     territories,
-    formedLines: structuredClone(data.formedLines ?? []) as BoardState['formedLines'],
+    formedLines: copyContractData(data.formedLines ?? []) as BoardState['formedLines'],
   };
 }
 
@@ -371,7 +392,7 @@ export function serializeGameState(state: GameState): SerializedGameState {
     currentPhase: state.currentPhase,
     turnNumber: turnNumber,
     // A saved branch owns its coordinates, capture paths and timestamps.
-    moveHistory: structuredClone(state.moveHistory),
+    moveHistory: copyMoveHistory(state.moveHistory),
     gameStatus: state.gameStatus,
     victoryThreshold: state.victoryThreshold,
     territoryVictoryThreshold: state.territoryVictoryThreshold,
@@ -393,8 +414,8 @@ export function serializeGameState(state: GameState): SerializedGameState {
   if (state.turnEvidence && state.rulesOptions?.turnProtocol === 'explicit-v2') {
     serialized.turnEvidence = state.turnEvidence.map((row) => [...row]);
   }
-  if (state.turnPoints) serialized.turnPoints = structuredClone(state.turnPoints);
-  if (state.realMoves) serialized.realMoves = structuredClone(state.realMoves);
+  if (state.turnPoints) serialized.turnPoints = copyContractData(state.turnPoints);
+  if (state.realMoves) serialized.realMoves = copyContractData(state.realMoves);
   if (state.lpsRoundsRequired !== undefined) {
     serialized.lpsRoundsRequired = state.lpsRoundsRequired;
   }
@@ -490,9 +511,7 @@ export function deserializeGameState(data: SerializedGameState): GameState {
     currentPhase: data.currentPhase as GameState['currentPhase'],
     chainCapturePosition: data.chainCapturePosition ? { ...data.chainCapturePosition } : undefined,
     mustMoveFromStackKey: data.mustMoveFromStackKey,
-    moveHistory: structuredClone(data.moveHistory ?? []).map((move) =>
-      typeof move.timestamp === 'string' ? { ...move, timestamp: new Date(move.timestamp) } : move
-    ),
+    moveHistory: copyMoveHistory(data.moveHistory ?? []),
     history: [],
     gameStatus: data.gameStatus as GameState['gameStatus'],
     ...(typeof data.pendingLineRewardElimination === 'boolean' && {
@@ -520,8 +539,8 @@ export function deserializeGameState(data: SerializedGameState): GameState {
           ),
         }
       : {}),
-    ...(data.turnPoints && { turnPoints: structuredClone(data.turnPoints) }),
-    ...(data.realMoves && { realMoves: structuredClone(data.realMoves) }),
+    ...(data.turnPoints && { turnPoints: copyContractData(data.turnPoints) }),
+    ...(data.realMoves && { realMoves: copyContractData(data.realMoves) }),
   };
 }
 
