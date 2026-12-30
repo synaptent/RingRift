@@ -103,6 +103,8 @@ export interface MoveRecord {
   type: MoveType;
   from?: Position;
   to?: Position;
+  /** On joined boards, two paths to the same square can cross different markers. */
+  direction?: Position;
 
   // Capture metadata (when applicable)
   captureTarget?: Position;
@@ -149,6 +151,7 @@ export function moveToMoveRecord(move: Move): MoveRecord {
     thinkTimeMs: move.thinkTime,
     ...(move.from !== undefined && { from: move.from }),
     ...(move.to !== undefined && { to: move.to }),
+    ...(move.direction !== undefined && { direction: move.direction }),
     ...(move.captureTarget !== undefined && { captureTarget: move.captureTarget }),
     ...(move.leaves && { leaves: move.leaves }),
     ...(move.placementCount !== undefined && { placementCount: move.placementCount }),
