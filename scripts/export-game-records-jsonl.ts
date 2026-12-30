@@ -1,6 +1,7 @@
 #!/usr/bin/env ts-node
 /**
  * Export completed Game records from Postgres as JSONL GameRecord lines.
+ * Choose a new output path. Existing files are never replaced.
  *
  * This is the TS/Node companion to the Python-side training exporters:
  * it lets you pull canonical GameRecord JSONL directly from the online
@@ -17,6 +18,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { pipeline } from 'node:stream/promises';
 
 import { BoardType } from '@prisma/client';
 
@@ -36,10 +38,9 @@ export interface CliArgs {
 }
 
 function printUsage(): void {
-  // eslint-disable-next-line no-console
-  console.log(
+  process.stdout.write(
     [
-      'Usage: export-game-records-jsonl.ts [--output <path>] [--board-type square8|square19|hexagonal]',
+      `Usage: export-game-records-jsonl.ts [--output <new path>] [--board-type ${Object.values(BoardType).join('|')}]`,
       '                                      [--limit <n>] [--rated-only] [--since <iso>] [--until <iso>]',
       '',
       'Examples:',
@@ -49,133 +50,77 @@ function printUsage(): void {
       '  # Filter by board type and rated games only',
       '  TS_NODE_PROJECT=tsconfig.server.json npx ts-node scripts/export-game-records-jsonl.ts \\',
       '    --output data/square8_rated.jsonl --board-type square8 --rated-only --limit 100',
-    ].join('\n')
+    ].join('\n') + '\n'
   );
 }
 
 export function parseArgs(argv: string[]): CliArgs | null {
-  let output: string | undefined;
-  let boardType: BoardType | undefined;
-  let limit: number | undefined;
-  let ratedOnly = false;
-  let since: Date | undefined;
-  let until: Date | undefined;
-
-  for (let i = 2; i < argv.length; i += 1) {
+  const args: CliArgs = { ratedOnly: false };
+  for (let i = 2; i < argv.length; i++) {
     const raw = argv[i];
-    if (!raw.startsWith('--')) continue;
-
-    const [flag, valueMaybe] = raw.split('=', 2);
+    const separator = raw.indexOf('=');
+    const flag = separator < 0 ? raw : raw.slice(0, separator);
+    let value = separator < 0 ? undefined : raw.slice(separator + 1);
     const next = argv[i + 1];
-    const value = valueMaybe ?? (next && !next.startsWith('--') ? next : undefined);
+    if (value === undefined && next !== undefined && !next.startsWith('--')) {
+      value = next;
+      i++;
+    }
+
+    if (flag === '--rated-only') {
+      if (value === undefined || value === 'true' || value === '1') args.ratedOnly = true;
+      else if (value === 'false' || value === '0') args.ratedOnly = false;
+      else {
+        console.error('Expected true, false, 1 or 0 for --rated-only');
+        return null;
+      }
+      continue;
+    }
+    if (!value) {
+      console.error(`Missing value for ${flag}`);
+      return null;
+    }
 
     switch (flag) {
       case '--output':
-        if (!value) {
-          console.error('Missing value for --output');
-          return null;
-        }
-        output = value;
-        if (!valueMaybe && next === value) {
-          i += 1;
-        }
+        args.output = value;
         break;
       case '--board-type':
-        if (!value) {
-          console.error('Missing value for --board-type');
-          return null;
-        }
-        if (value !== 'square8' && value !== 'square19' && value !== 'hexagonal') {
+        if (!Object.hasOwn(BoardType, value)) {
           console.error(`Invalid --board-type value: ${value}`);
           return null;
         }
-        boardType = value as BoardType;
-        if (!valueMaybe && next === value) {
-          i += 1;
-        }
+        args.boardType = BoardType[value as keyof typeof BoardType];
         break;
-      case '--limit':
-        if (!value) {
-          console.error('Missing value for --limit');
+      case '--limit': {
+        const limit = Number(value);
+        if (!/^\d+$/.test(value) || !Number.isSafeInteger(limit) || limit < 1) {
+          console.error(`Invalid --limit value: ${value}`);
           return null;
         }
-        {
-          const parsed = Number.parseInt(value, 10);
-          if (!Number.isFinite(parsed) || parsed <= 0) {
-            console.error(`Invalid --limit value: ${value}`);
-            return null;
-          }
-          limit = parsed;
-        }
-        if (!valueMaybe && next === value) {
-          i += 1;
-        }
+        args.limit = limit;
         break;
-      case '--rated-only':
-        if (valueMaybe || (next && !next.startsWith('--'))) {
-          const rawVal = value ?? next;
-          if (rawVal === 'false' || rawVal === '0') {
-            ratedOnly = false;
-          } else {
-            ratedOnly = true;
-          }
-          if (!valueMaybe && next === rawVal) {
-            i += 1;
-          }
-        } else {
-          ratedOnly = true;
-        }
-        break;
+      }
       case '--since':
-      case '--until':
-        if (!value) {
-          console.error(`Missing value for ${flag}`);
+      case '--until': {
+        const date = new Date(value);
+        if (Number.isNaN(date.getTime())) {
+          console.error(`Invalid ${flag} datetime: ${value}`);
           return null;
         }
-        {
-          const date = new Date(value);
-          if (Number.isNaN(date.getTime())) {
-            console.error(`Invalid ${flag} datetime: ${value}`);
-            return null;
-          }
-          if (flag === '--since') {
-            since = date;
-          } else {
-            until = date;
-          }
-        }
-        if (!valueMaybe && next === value) {
-          i += 1;
-        }
+        if (flag === '--since') args.since = date;
+        else args.until = date;
         break;
+      }
       default:
-        console.warn(`Ignoring unknown flag: ${flag}`);
-        if (!valueMaybe && next && !next.startsWith('--')) {
-          i += 1;
-        }
+        console.error(`Unknown argument: ${flag}`);
+        return null;
     }
   }
-
-  const args: CliArgs = {
-    ratedOnly,
-  };
-
-  if (output !== undefined) {
-    args.output = output;
+  if (args.since && args.until && args.since > args.until) {
+    console.error('--since must not be later than --until');
+    return null;
   }
-  if (boardType !== undefined) {
-    args.boardType = boardType;
-  }
-  if (limit !== undefined) {
-    args.limit = limit;
-  }
-  if (since !== undefined) {
-    args.since = since;
-  }
-  if (until !== undefined) {
-    args.until = until;
-  }
-
   return args;
 }
 
@@ -215,24 +160,29 @@ export async function runExport(filter: GameRecordFilter, outputPath: string): P
   const outputDir = path.dirname(outputPath);
   fs.mkdirSync(outputDir, { recursive: true });
 
-  const writeStream = fs.createWriteStream(outputPath, { flags: 'w' });
-
-  let count = 0;
-
-  for await (const line of gameRecordRepository.exportAsJsonl(filter)) {
-    writeStream.write(line);
-    writeStream.write('\n');
-    count += 1;
+  if (fs.lstatSync(outputPath, { throwIfNoEntry: false })) {
+    throw new Error(`Choose a new output path. Already exists: ${outputPath}`);
   }
 
-  await new Promise<void>((resolve, reject) => {
-    writeStream.end((err: NodeJS.ErrnoException | null) => {
-      if (err) reject(err);
-      else resolve();
-    });
-  });
+  let count = 0;
+  async function* lines() {
+    for await (const line of gameRecordRepository.exportAsJsonl(filter)) {
+      yield line + '\n';
+      count++;
+    }
+  }
 
-  return count;
+  // A late replay validation error must not leave a partial training file.
+  // Publish the completed file without replacing a concurrent writer.
+  const scratch = fs.mkdtempSync(path.join(outputDir, '.game-records-'));
+  const staged = path.join(scratch, 'records.jsonl');
+  try {
+    await pipeline(lines(), fs.createWriteStream(staged, { flags: 'wx' }));
+    fs.linkSync(staged, outputPath);
+    return count;
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
 }
 
 async function main(): Promise<void> {
@@ -246,14 +196,13 @@ async function main(): Promise<void> {
   const outputPath = resolveOutputPath(args.output);
   const filter = buildFilterFromCliArgs(args);
 
-  // eslint-disable-next-line no-console
-  console.log(
+  process.stdout.write(
     `[export-game-records-jsonl] Exporting game records to ${outputPath}` +
       `${filter.boardType ? ` (boardType=${filter.boardType})` : ''}` +
       `${filter.isRated ? ' [rated-only]' : ''}` +
       `${filter.limit ? ` [limit=${filter.limit}]` : ''}` +
       `${filter.fromDate ? ` [since=${filter.fromDate.toISOString()}]` : ''}` +
-      `${filter.toDate ? ` [until=${filter.toDate.toISOString()}]` : ''}...`
+      `${filter.toDate ? ` [until=${filter.toDate.toISOString()}]` : ''}...\n`
   );
 
   try {
@@ -266,7 +215,9 @@ async function main(): Promise<void> {
 
   try {
     const count = await runExport(filter, outputPath);
-    console.log(`[export-game-records-jsonl] Done. Wrote ${count} record(s) to ${outputPath}.`);
+    process.stdout.write(
+      `[export-game-records-jsonl] Done. Wrote ${count} record(s) to ${outputPath}.\n`
+    );
   } finally {
     await disconnectDatabase().catch(() => undefined);
   }

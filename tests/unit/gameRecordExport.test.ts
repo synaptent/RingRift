@@ -7,6 +7,8 @@
  * - Basic CLI/filter helpers used by scripts/export-game-records-jsonl.ts.
  */
 
+import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { Prisma } from '@prisma/client';
 
@@ -19,6 +21,7 @@ import {
   buildFilterFromCliArgs,
   parseArgs,
   resolveOutputPath,
+  runExport,
   type CliArgs,
 } from '../../scripts/export-game-records-jsonl';
 import * as SelfPlayService from '../../src/server/services/SelfPlayGameService';
@@ -304,6 +307,48 @@ describe('GameRecordRepository.exportAsJsonl mapping', () => {
 });
 
 describe('export-game-records-jsonl CLI helpers', () => {
+  it.each(['square8', 'square19', 'hex8', 'hexagonal'])(
+    'preserves the %s board and exact output path',
+    (board) => {
+      const args = parseArgs([
+        'node',
+        'export',
+        '--board-type=' + board,
+        '--output=dir/board=' + board + '.jsonl',
+      ]);
+      expect(args?.boardType).toBe(board);
+      expect(args?.output).toBe('dir/board=' + board + '.jsonl');
+    }
+  );
+
+  it.each([
+    ['--board-type', 'square10'],
+    ['--boardtype', 'square8'],
+    ['--rtaed-only'],
+    ['--limit', '1.5'],
+    ['--limit=12games'],
+    ['--limit=9007199254740992'],
+    ['--rated-only=maybe'],
+    ['--since=2026-03-02', '--until=2026-03-01'],
+  ])('refuses invalid filters instead of silently changing the export (%s)', (...flags) => {
+    const report = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(parseArgs(['node', 'export', ...flags])).toBeNull();
+    } finally {
+      report.mockRestore();
+    }
+  });
+
+  it.each([
+    ['true', true],
+    ['false', false],
+    ['1', true],
+    ['0', false],
+  ] as const)('retains explicit --rated-only %s', (flag, expected) => {
+    expect(parseArgs(['node', 'export', '--rated-only', flag])?.ratedOnly).toBe(expected);
+    expect(parseArgs(['node', 'export', '--rated-only=' + flag])?.ratedOnly).toBe(expected);
+  });
+
   it('parses CLI arguments into CliArgs and builds a matching GameRecordFilter', () => {
     const sinceIso = '2024-01-01T00:00:00Z';
     const untilIso = '2024-02-01T00:00:00Z';
@@ -354,6 +399,86 @@ describe('export-game-records-jsonl CLI helpers', () => {
     expect(path.isAbsolute(resolved)).toBe(true);
     expect(resolved).toContain(path.join('results', 'game-records'));
     expect(resolved.endsWith('.jsonl')).toBe(true);
+  });
+});
+
+describe('game record JSONL files', () => {
+  let dir: string;
+  let output: string;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rr-jsonl-'));
+    output = path.join(dir, 'export.jsonl');
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('publishes complete UTF-8 lines only after the last game', async () => {
+    const rows = [JSON.stringify({ id: '棋', moves: 'a'.repeat(128 * 1024) }), '{"id":"b"}'];
+    const read = jest
+      .spyOn(gameRecordRepository, 'exportAsJsonl')
+      .mockImplementation(async function* () {
+        yield rows[0];
+        await fs.promises.readdir(dir);
+        expect(fs.existsSync(output)).toBe(false);
+        yield rows[1];
+      });
+    await expect(runExport({ boardType: 'hex8' }, output)).resolves.toBe(2);
+    expect(read).toHaveBeenCalledWith({ boardType: 'hex8' });
+    expect(fs.readFileSync(output, 'utf8')).toBe(rows.join('\n') + '\n');
+    expect(fs.readdirSync(dir)).toEqual(['export.jsonl']);
+  });
+
+  it('leaves no partial file when validation fails on a later game', async () => {
+    jest.spyOn(gameRecordRepository, 'exportAsJsonl').mockImplementation(async function* () {
+      yield '{"id":"first"}';
+      await fs.promises.readdir(dir);
+      throw new Error('incomplete history');
+    });
+    await expect(runExport({}, output)).rejects.toThrow('incomplete history');
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  it('rejects an existing file before reading any games', async () => {
+    fs.writeFileSync(output, 'previous');
+    const read = jest
+      .spyOn(gameRecordRepository, 'exportAsJsonl')
+      .mockImplementation(async function* () {
+        yield '{"id":"new"}';
+      });
+    await expect(runExport({}, output)).rejects.toThrow();
+    expect(fs.readFileSync(output, 'utf8')).toBe('previous');
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('leaves a concurrent writer intact even after our first row', async () => {
+    jest.spyOn(gameRecordRepository, 'exportAsJsonl').mockImplementation(async function* () {
+      yield '{"id":"first"}';
+      await fs.promises.readdir(dir);
+      fs.writeFileSync(output, 'other export');
+      yield '{"id":"second"}';
+    });
+    await expect(runExport({}, output)).rejects.toMatchObject({ code: 'EEXIST' });
+    expect(fs.readFileSync(output, 'utf8')).toBe('other export');
+    expect(fs.readdirSync(dir)).toEqual(['export.jsonl']);
+  });
+
+  it('reports a sink error and cleans up the staging directory', async () => {
+    const create = fs.createWriteStream;
+    jest.spyOn(fs, 'createWriteStream').mockImplementationOnce(() => create(dir));
+    jest.spyOn(gameRecordRepository, 'exportAsJsonl').mockImplementation(async function* () {
+      yield '{"id":"first"}';
+    });
+    await expect(runExport({}, output)).rejects.toMatchObject({ code: expect.any(String) });
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  it('publishes an empty result in a new directory', async () => {
+    mockGameFindMany.mockResolvedValueOnce([]);
+    const empty = path.join(dir, 'new', 'empty.jsonl');
+    await expect(runExport({}, empty)).resolves.toBe(0);
+    expect(fs.readFileSync(empty, 'utf8')).toBe('');
   });
 });
 
