@@ -1512,6 +1512,7 @@ def convert_npz_to_hdf5(
         logger.error(f"Source NPZ not found: {npz_path}")
         return False
 
+    from app.training.hdf5_output import staged_hdf5
     from app.training.training_exclusions import check_original, check_training_input
 
     check_training_input(npz_path)
@@ -1531,7 +1532,7 @@ def convert_npz_to_hdf5(
         logger.info(f"Converting {n_samples:,} samples...")
 
         # Create HDF5 file
-        with h5py.File(hdf5_path, 'w') as h5f:
+        with staged_hdf5(npz_path, hdf5_path) as staged, h5py.File(staged, 'w') as h5f:
             if "game_ids" in data:
                 h5f.create_dataset("game_ids", data=data["game_ids"].astype(str).astype(object),
                                    dtype=h5py.string_dtype(encoding="utf-8"))
@@ -1622,8 +1623,6 @@ def convert_npz_to_hdf5(
 
     except Exception as e:  # noqa: BLE001
         logger.error(f"Conversion failed: {e}")
-        if os.path.exists(hdf5_path):
-            os.remove(hdf5_path)
         return False
 
 
