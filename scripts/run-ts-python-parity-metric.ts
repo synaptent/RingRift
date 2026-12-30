@@ -12,7 +12,6 @@
 
 import { resolve } from 'node:path';
 import { runCLI } from 'jest';
-import { recordParityBatchResult } from '../src/server/utils/parityMetrics';
 
 export async function runTraceMetric(): Promise<boolean> {
   const root = resolve(__dirname, '..');
@@ -25,6 +24,7 @@ export async function runTraceMetric(): Promise<boolean> {
         runTestsByPath: true,
         runInBand: true,
         silent: true,
+        bail: 0,
         // Have Jest return the empty result to us instead of exiting before
         // we can emit the failed sample.
         passWithNoTests: true,
@@ -40,11 +40,13 @@ export async function runTraceMetric(): Promise<boolean> {
   } catch (error) {
     console.error('Could not run trace parity checks', error);
   }
+  const { recordParityBatchResult } = await import('../src/server/utils/parityMetrics');
   recordParityBatchResult(passed);
   return passed;
 }
 
 if (require.main === module) {
+  process.env.NODE_ENV ??= 'test';
   void runTraceMetric().then((passed) => {
     process.exitCode = passed ? 0 : 1;
   });

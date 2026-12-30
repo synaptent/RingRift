@@ -35,6 +35,8 @@ describe('trace metric', () => {
       expect.objectContaining({
         _: [expect.stringMatching(/Python_vs_TS\.traceParity\.test\.ts$/)],
         runTestsByPath: true,
+        passWithNoTests: true,
+        bail: 0,
       }),
       expect.any(Array)
     );
