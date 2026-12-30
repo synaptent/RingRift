@@ -203,6 +203,53 @@ describe('PlayerProfilePage stale replies', () => {
       player4: null,
     };
 
+    it.each([
+      ['Win', { winnerId: 'A', winnerSeat: 1 }],
+      ['Loss', { winnerId: null, winnerSeat: 2 }],
+      ['Draw', { winnerId: null }],
+    ] as const)(
+      'spells out %s for readers and silences the duplicate letter',
+      async (result, fields) => {
+        jest.mocked(userApi.getPublicProfile).mockResolvedValueOnce({
+          ...profile,
+          recentGames: [{ ...game, maxPlayers: 2, ...fields }],
+        });
+        renderAt('A');
+        expect(await screen.findByText('Square 8x8')).toBeInTheDocument();
+        expect(screen.getByText(result)).toBeInTheDocument();
+        expect(screen.getByText(result[0])).toHaveAttribute('aria-hidden', 'true');
+      }
+    );
+
+    it('groups the full opponent names and date with the right result under a long player name', async () => {
+      const username = 'W'.repeat(32);
+      const endedAt = '2026-12-29T17:00:00.000Z';
+      const opponents = ['M'.repeat(32), 'N'.repeat(32), 'W'.repeat(31) + 'D'];
+      jest.mocked(userApi.getPublicProfile).mockResolvedValueOnce({
+        ...makeProfile('A', username),
+        recentGames: [
+          {
+            ...game,
+            endedAt,
+            player1: { id: 'B', username: opponents[0] },
+            player2: { id: 'A', username },
+            player3: { id: 'C', username: opponents[1] },
+            player4: { id: 'D', username: opponents[2] },
+          },
+          { ...game, id: 'unknown', winnerId: null, outcomeAvailable: false },
+        ],
+      });
+      renderAt('A');
+      expect(await screen.findByRole('heading', { name: username })).toBeVisible();
+      const rows = screen.getAllByRole('listitem');
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toHaveTextContent('vs ' + opponents.join(', '));
+      expect(rows[0].querySelector('time')).toHaveAttribute('datetime', endedAt);
+      expect(rows[0]).toHaveTextContent(new Date(endedAt).toLocaleDateString());
+      expect(rows[1]).toHaveTextContent('Result unavailable');
+      expect(rows[1].querySelector('time')).toBeNull();
+    });
+
     describe('bounded public profile', () => {
       const read = userApi.getPublicProfile as jest.Mock;
       const retry = () => screen.getByRole('button', { name: 'Try again' });

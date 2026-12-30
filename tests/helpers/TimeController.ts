@@ -481,7 +481,7 @@ export function createTimeController(options?: TimeControllerOptions): TimeContr
 export function createFastTimeoutController(initialTime?: number): TimeController {
   return new TimeController({
     accelerationFactor: 1000,
-    initialTime,
+    ...(initialTime === undefined ? {} : { initialTime }),
     shouldAdvanceTime: false,
   });
 }

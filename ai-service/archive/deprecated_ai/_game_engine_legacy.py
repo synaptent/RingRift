@@ -90,6 +90,7 @@ from .rules.validators.capture import CaptureValidator
 from .rules.validators.movement import MovementValidator
 from .rules.validators.placement import PlacementValidator
 from .rules.generators.placement import short_landing_height
+from .rules import stack_payments
 from .rules.validators.line import matches_line_decision
 from .rules.validators.territory import TerritoryValidator
 from .rules.core import BOARD_CONFIGS, count_rings_in_play_for_player, get_effective_line_length, territory_winner
@@ -589,7 +590,11 @@ class GameEngine:
             or not any(option.to == move.to for option in options)
         ):
             raise ValueError("Invalid forced elimination target or context")
-        stack = game_state.board.stacks[move.to.to_key()]
+        board = game_state.board
+        key = stack_payments.payment_key(move.to, board.type, board.stacks)
+        stack = board.stacks.get(key)
+        if stack is None:
+            raise ValueError("Invalid forced elimination target")
         price = ({"player": move.player, "count": max(1, stack.cap_height)},)
         if move.eliminated_rings is not None and move.eliminated_rings != price:
             raise ValueError("Invalid forced elimination payment")
@@ -2284,147 +2289,11 @@ class GameEngine:
 
     @staticmethod
     def _eliminate_top_ring_at(game_state: GameState, position: Position, credited_player: int) -> None:
-        """
-        Eliminate exactly the top ring from the stack at `position`,
-        crediting the elimination to `credited_player`.
-
-        Mirrors GameEngine.eliminateTopRingAt in TS, adapted for the Python
-        RingStack representation (rings stored bottom -> top).
-        """
-        board = game_state.board
-        # Hex data may be keyed "x,y" or "x,y,z". Use the key get_stack finds, or
-        # callers that loop until the stack is gone never finish.
-        pos_key = BoardManager.get_stack_key(position, board)
-        stack = board.stacks.get(pos_key)
-        if not stack or stack.stack_height == 0:
-            return
-
-        zobrist = ZobristHash()
-        # Remove old stack hash
-        if game_state.zobrist_hash is not None:
-            game_state.zobrist_hash ^= zobrist.get_stack_hash(
-                pos_key, stack.controlling_player, stack.stack_height, tuple(stack.rings)
-            )
-
-        stack = stack.model_copy(deep=True)
-        board.stacks[pos_key] = stack
-
-        stack.rings.pop()
-        stack.stack_height -= 1
-
-        player_id_str = str(credited_player)
-        board.eliminated_rings[player_id_str] = board.eliminated_rings.get(player_id_str, 0) + 1
-        game_state.total_rings_eliminated += 1
-
-        for p in game_state.players:
-            if p.player_number == credited_player:
-                p.eliminated_rings += 1
-                break
-
-        if stack.stack_height == 0 or not stack.rings:
-            # Stack is empty - remove it
-            if pos_key in board.stacks:
-                del board.stacks[pos_key]
-        else:
-            stack.controlling_player = stack.rings[-1]
-            h = 0
-            for r in reversed(stack.rings):
-                if r == stack.controlling_player:
-                    h += 1
-                else:
-                    break
-            stack.cap_height = h
-            board.stacks[pos_key] = stack
-            # Add new stack hash
-            if game_state.zobrist_hash is not None:
-                game_state.zobrist_hash ^= zobrist.get_stack_hash(
-                    pos_key, stack.controlling_player, stack.stack_height, tuple(stack.rings)
-                )
-
-            if DEBUG_ENGINE:
-                _debug(
-                    f"DEBUG: _apply_place_ring created stack at {pos_key}: "
-                    f"player={stack.controlling_player}, "
-                    f"height={stack.stack_height}, "
-                    f"rings={stack.rings}\n"
-                )
+        stack_payments.eliminate_top_ring_at(game_state, position, credited_player)
 
     @staticmethod
-    def _extract_buried_ring_at(
-        game_state: GameState, position: Position, credited_player: int
-    ) -> None:
-        """
-        Extract (eliminate) exactly one buried ring belonging to `credited_player`
-        from the stack at `position`, crediting the elimination to `credited_player`.
-
-        Canonical recovery semantics (RR-CANON-R113/R114):
-        - The extracted ring must belong to credited_player.
-        - It must be buried (i.e., not the top ring).
-        - When multiple buried rings exist, extract the bottommost one.
-
-        Mirrors TS EliminationAggregate recovery context, adapted for the Python
-        RingStack representation (rings stored bottom -> top).
-        """
-        board = game_state.board
-        pos_key = position.to_key()
-        stack = board.stacks.get(pos_key)
-        if not stack or stack.stack_height <= 1:
-            raise ValueError(f"Cannot extract buried ring - no eligible stack at {pos_key}")
-
-        # Find bottommost buried ring of credited_player (exclude top ring).
-        extract_index = None
-        for i, ring in enumerate(stack.rings[:-1]):
-            if ring == credited_player:
-                extract_index = i
-                break
-
-        if extract_index is None:
-            raise ValueError(
-                f"Cannot extract buried ring - stack at {pos_key} has no buried ring "
-                f"of player {credited_player}"
-            )
-
-        zobrist = ZobristHash()
-        # Remove old stack hash
-        if game_state.zobrist_hash is not None:
-            game_state.zobrist_hash ^= zobrist.get_stack_hash(
-                pos_key, stack.controlling_player, stack.stack_height, tuple(stack.rings)
-            )
-
-        stack = stack.model_copy(deep=True)
-        board.stacks[pos_key] = stack
-
-        stack.rings.pop(extract_index)
-        stack.stack_height -= 1
-
-        player_id_str = str(credited_player)
-        board.eliminated_rings[player_id_str] = board.eliminated_rings.get(player_id_str, 0) + 1
-        game_state.total_rings_eliminated += 1
-
-        for p in game_state.players:
-            if p.player_number == credited_player:
-                p.eliminated_rings += 1
-                break
-
-        if stack.stack_height == 0:
-            del board.stacks[pos_key]
-            return
-
-        stack.controlling_player = stack.rings[-1]
-        h = 0
-        for r in reversed(stack.rings):
-            if r == stack.controlling_player:
-                h += 1
-            else:
-                break
-        stack.cap_height = h
-        BoardManager.set_stack(position, stack, board)
-
-        # Add new stack hash
-        if game_state.zobrist_hash is not None:
-            game_state.zobrist_hash ^= zobrist.get_stack_hash(
-                pos_key, stack.controlling_player, stack.stack_height, tuple(stack.rings)
-            )
+    def _extract_buried_ring_at(game_state: GameState, position: Position, credited_player: int) -> None:
+        stack_payments.extract_buried_ring_at(game_state, position, credited_player)
 
     @staticmethod
     def _validate_capture_segment_on_board_for_reachability(
@@ -4473,50 +4342,4 @@ class GameEngine:
 
     @staticmethod
     def _apply_forced_elimination(game_state: GameState, move: Move):
-        """Apply forced elimination move.
-
-        Mirrors the TS applyEliminateRingsFromStackDecision behaviour:
-        - For line context (RR-CANON-R122): Eliminate exactly ONE ring
-        - For territory/forced context (RR-CANON-R145, R100): Eliminate entire cap
-        - For recovery context (RR-CANON-R113/R114): Extract exactly ONE buried ring
-
-        Uses the shared _eliminate_top_ring_at helper, so that board.eliminated_rings,
-        total_rings_eliminated, and per-player eliminated_rings remain in
-        sync with TS semantics.
-        """
-        board = game_state.board
-        pos = move.to
-        stack = board.stacks.get(pos.to_key())
-        if not stack:
-            raise ValueError(
-                f"Cannot apply forced elimination - no stack at {pos.to_key()} "
-                f"for player {move.player}"
-            )
-
-        # Determine how many rings to eliminate based on context (RR-CANON-R022, R122):
-        # - 'line': Eliminate exactly ONE ring (per RR-CANON-R122)
-        # - 'territory' or 'forced' or None: Eliminate entire cap (per RR-CANON-R145, R100)
-        # - 'recovery': Extract exactly ONE buried ring (per RR-CANON-R113/R114)
-        elimination_context = getattr(move, 'elimination_context', None)
-        if elimination_context == 'line':
-            rings_to_eliminate = 1
-        elif elimination_context == 'recovery':
-            GameEngine._extract_buried_ring_at(
-                game_state,
-                pos,
-                credited_player=move.player,
-            )
-            return
-        else:
-            # Per TS parity (globalActions.ts line 458): use max(1, cap_height) to
-            # handle degenerate legacy states where cap_height metadata is 0 or
-            # missing but the stack has rings. This matches:
-            #   eliminatedRings: [{ player, count: Math.max(1, chosenStack.capHeight || 0) }]
-            rings_to_eliminate = max(1, stack.cap_height or 0)
-
-        for _ in range(rings_to_eliminate):
-            GameEngine._eliminate_top_ring_at(
-                game_state,
-                pos,
-                credited_player=move.player,
-            )
+        stack_payments.apply_stack_payment(game_state, move)

@@ -4,6 +4,18 @@ import { readStoredMove } from '../../shared/replay/storedMove';
 import { readGameSnapshot, replayMetadata } from './replayMetadata';
 import { findAIUserId } from './AIUserService';
 
+// RR-CANON-R180 exchanges live identities, never the original database keys.
+export function replaySeat(
+  ids: readonly (string | null)[],
+  id: string | null | undefined,
+  swapped: boolean
+): number | undefined {
+  if (!id) return undefined;
+  const index = ids.indexOf(id);
+  if (index < 0) return undefined;
+  return swapped && index < 2 ? 2 - index : index + 1;
+}
+
 interface Header {
   gameState: unknown;
   status?: string;
@@ -128,6 +140,17 @@ async function checkHostedRows(
     throw new HostedHistoryConflict('Hosted checkpoint length or hash missing or inconsistent');
   }
   const seats = [game.player1Id, game.player2Id, game.player3Id, game.player4Id];
+  const legacySeats = saved._legacySeatMoves;
+  if (
+    legacySeats !== undefined &&
+    (!Array.isArray(mirror) ||
+      !Array.isArray(legacySeats) ||
+      legacySeats.some(
+        (n, i) => !Number.isInteger(n) || n <= (legacySeats[i - 1] ?? 0) || n >= rows.length
+      ))
+  )
+    throw new HostedHistoryConflict('Invalid legacy seat list');
+  const inferred = new Set<number>(legacySeats);
   const bots = (saved.aiOpponents as { count?: number } | undefined)?.count ?? 0;
   if (!Number.isSafeInteger(bots) || bots < 0 || bots > game.maxPlayers)
     throw new HostedHistoryConflict('Invalid hosted checkpoint roster');
@@ -161,6 +184,12 @@ async function checkHostedRows(
             : '';
     } catch {
       throw fail();
+    }
+    // Never write back to old rows. The account, mirror and all other fields
+    // must still agree, including after a two-player swap.
+    if (inferred.has(n)) {
+      if (!data || 'player' in data) throw fail();
+      data = { ...data, player: replaySeat(seats, row.playerId, swapped) };
     }
     if (
       !data ||

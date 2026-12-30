@@ -9,7 +9,8 @@ import { useAuth } from '../contexts/AuthContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useSiteStats } from '../hooks/useSiteStats';
 import { gameApi, GameSummary } from '../services/api';
-import { historyDate, historyResult, isCompletedPage } from '../utils/completedGames';
+import { gameIdLabels, historyDate, historyResult, isCompletedPage } from '../utils/completedGames';
+import { readWithDeadline } from '../utils/replayRead';
 
 const MORE = [
   {
@@ -85,22 +86,24 @@ function RecentGames({ userId }: { userId: string }) {
   const [recentGames, setRecentGames] = useState<GameSummary[] | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
-    gameApi
-      .getUserGames(userId, { limit: RECENT_GAME_LIMIT, status: 'completed' })
+    const controller = new AbortController();
+    readWithDeadline(controller, 'Recent games request timed out.', (signal) =>
+      gameApi.getUserGames(userId, { limit: RECENT_GAME_LIMIT, status: 'completed', signal })
+    )
       .then((res) => {
-        if (!cancelled && isCompletedPage(res, RECENT_GAME_LIMIT)) setRecentGames(res.games);
+        if (!controller.signal.aborted && isCompletedPage(res, RECENT_GAME_LIMIT)) {
+          setRecentGames(res.games);
+        }
       })
       .catch(() => {
         // History is optional on the home page. Leave it hidden on failure.
       });
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [userId]);
 
   if (!recentGames) return null;
   if (recentGames.length === 0) return <WelcomeBanner />;
+  const idLabels = gameIdLabels(recentGames);
 
   return (
     <section className="space-y-3">
@@ -118,7 +121,7 @@ function RecentGames({ userId }: { userId: string }) {
           <li key={game.id}>
             <Link
               to={`/game/${game.id}`}
-              className="flex min-h-14 flex-wrap items-center gap-x-5 px-5 py-2 hover:bg-line/40"
+              className="flex min-h-14 flex-wrap items-center gap-x-5 gap-y-1 px-5 py-2 hover:bg-line/40"
             >
               <span className="min-w-12 font-bold">{historyResult(game, userId)}</span>
               <span>
@@ -126,6 +129,12 @@ function RecentGames({ userId }: { userId: string }) {
                   game.boardType}
               </span>
               <span className="text-soft">{game.moveCount} moves</span>
+              <span
+                title={game.id}
+                className="min-w-0 font-mono text-sm text-soft [overflow-wrap:anywhere]"
+              >
+                Game ID {idLabels.get(game.id)}
+              </span>
               <span className="ml-auto text-soft">
                 {historyDate(game.endedAt)?.toLocaleDateString()}
               </span>

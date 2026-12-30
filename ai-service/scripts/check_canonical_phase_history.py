@@ -28,12 +28,12 @@ from pathlib import Path
 from typing import Literal
 
 from app.db.game_replay import GameReplayDB
-from app.db.replay_serialization import UnreadableMovesError
+from app.db.replay_serialization import UnreadableInitialStateError, UnreadableMovesError
 from app.game_engine import GameEngine
 
 
 class ReplayInputError(ValueError):
-    """The input could not be recognized as a replay database."""
+    """The replay database could not be recognized or read."""
 
 
 def check_db(db_path: str, game_ids: list[str] | None = None) -> int:
@@ -48,8 +48,11 @@ def check_db(db_path: str, game_ids: list[str] | None = None) -> int:
     except sqlite3.Error as exc:
         raise ReplayInputError(f"cannot read replay database {db_path}: {exc}") from exc
 
-    db = GameReplayDB(db_path)
+    with GameReplayDB(db_path) as db:
+        return _check_games(db, game_ids)
 
+
+def _check_games(db: GameReplayDB, game_ids: list[str] | None) -> int:
     if game_ids is None:
         with db._get_conn() as conn:  # type: ignore[attr-defined]
             rows = conn.execute("SELECT game_id FROM games").fetchall()
@@ -58,8 +61,11 @@ def check_db(db_path: str, game_ids: list[str] | None = None) -> int:
     violations = 0
 
     for game_id in game_ids:
-        # Start from initial state
-        state = db.get_initial_state(game_id)
+        try:
+            state = db.get_initial_state(game_id)
+        except UnreadableInitialStateError as exc:
+            # An unreadable recording proves nothing about the legality of play.
+            raise ReplayInputError(str(exc)) from exc
         if state is None:
             print(f"[CANONICAL-PHASE] game {game_id}: missing initial state", file=sys.stderr)
             violations += 1

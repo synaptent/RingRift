@@ -10,6 +10,7 @@ import {
 import type { AIFallbackMeta } from '../../shared/types/websocket';
 import { z } from 'zod';
 import { isDeepStrictEqual } from 'node:util';
+import { replaySeat } from './hostedHistory';
 import { matchesCheckpoint } from './checkpointHash';
 import { hashGameStateSHA256 } from '../../shared/engine/core';
 import { getDatabaseClient } from '../database/connection';
@@ -469,7 +470,8 @@ export class GamePersistenceService {
     internalState: unknown,
     localOpponents: string[],
     result?: GameResult,
-    restartClock?: RestartClock
+    restartClock?: RestartClock,
+    legacySeatMoves?: readonly number[]
   ): Promise<void> {
     const prisma = getDatabaseClient();
     if (!prisma) throw new Error('Database not available');
@@ -551,6 +553,13 @@ export class GamePersistenceService {
             _stateHashVersion: 2,
             _stateHash: hashGameStateSHA256(state),
             _checkpoint: state.moveHistory.length,
+            // Only the first checkpoint may identify preexisting rows without a seat.
+            _legacySeatMoves:
+              metadata._checkpoint !== undefined
+                ? metadata._legacySeatMoves
+                : legacySeatMoves?.length
+                  ? legacySeatMoves
+                  : undefined,
             _localOpponents: localOpponents,
             _opponentChanges: metadata._opponentChanges,
             result,
@@ -1121,10 +1130,27 @@ export class GamePersistenceService {
     return { ...move };
   }
 
-  /**
-   * Deserialize a database move record to domain Move
-   */
-  static deserializeMove(dbMove: PrismaMove): Move {
+  static deserializeSessionMoves(rows: readonly PrismaMove[], players: GameState['players']) {
+    const ids: string[] = [];
+    for (const p of players) if (p.type === 'human') ids[p.playerNumber - 1] = p.id;
+    let swapped = false;
+    const legacySeatMoves: number[] = [];
+    const history = rows.map((row) => {
+      const move = GamePersistenceService.deserializeMove(row, () => {
+        legacySeatMoves.push(row.moveNumber);
+        return replaySeat(ids, row.playerId, swapped);
+      });
+      if (!Number.isInteger(move.player) || !players.some((p) => p.playerNumber === move.player)) {
+        throw new Error('Invalid replay player at move ' + row.moveNumber);
+      }
+      if (move.type === 'swap_sides') swapped = true;
+      return move;
+    });
+    return { history, legacySeatMoves };
+  }
+
+  /** Only a missing legacy seat can be inferred from the account. */
+  static deserializeMove(dbMove: PrismaMove, legacySeat?: () => number | undefined): Move {
     const rawData =
       typeof dbMove.moveData === 'string'
         ? dbMove.moveData.trim()
@@ -1170,7 +1196,7 @@ export class GamePersistenceService {
       // on reload would change a committed prefix at the next save.
       id: (data.id as string | undefined) ?? dbMove.id,
       type,
-      player: (data.player as number | undefined) ?? 0,
+      player: 'player' in data ? (data.player ?? 0) : (legacySeat?.() ?? 0),
       ...(from && { from }),
       to: to ?? { x: 0, y: 0 },
       moveNumber: dbMove.moveNumber,

@@ -125,6 +125,18 @@ export function countIdPrefixes(ids: readonly string[]) {
   return counts;
 }
 
+// Keep the short form only when it identifies one game in this list.
+export function gameIdLabels(games: readonly Pick<GameSummary, 'id'>[]) {
+  const ids = games.map((game) => game.id);
+  const counts = countIdPrefixes(ids);
+  return new Map(
+    ids.map((id) => {
+      const prefix = id.slice(0, 8);
+      return [id, prefix !== id && counts.get(prefix) === 1 ? prefix + '…' : id];
+    })
+  );
+}
+
 export function historyDate(value: unknown) {
   if (typeof value !== 'string' || !value) return null;
   const date = new Date(value);

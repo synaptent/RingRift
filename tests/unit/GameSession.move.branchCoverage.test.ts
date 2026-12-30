@@ -25,8 +25,8 @@ jest.mock('../../src/server/database/connection', () => ({
 
 jest.mock('../../src/server/services/GamePersistenceService', () => ({
   GamePersistenceService: {
-    deserializeMove: jest.requireActual('../../src/server/services/GamePersistenceService')
-      .GamePersistenceService.deserializeMove,
+    deserializeSessionMoves: jest.requireActual('../../src/server/services/GamePersistenceService')
+      .GamePersistenceService.deserializeSessionMoves,
     commitTurn: jest.fn(),
     finishGame: jest.fn().mockResolvedValue({}),
   },
