@@ -145,6 +145,184 @@ describe('LobbyPage', () => {
     expect(mockNavigate).not.toHaveBeenCalled();
   });
 
+  describe('computer seats in lobby offers', () => {
+    const game = (fields = {}) =>
+      createMockGame({
+        id: 'mixed',
+        maxPlayers: 4,
+        isRated: false,
+        ...fields,
+      });
+    async function show(room: ReturnType<typeof game>) {
+      (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({ games: [room] });
+      await act(async () => {
+        render(
+          <BrowserRouter>
+            <LobbyPage />
+          </BrowserRouter>
+        );
+      });
+      return within(screen.getByTestId('lobby-game-mixed'));
+    }
+
+    it.each([
+      { state: { aiOpponents: { count: 1 } }, occupied: 2, label: 'Includes 1 computer' },
+      {
+        state: JSON.stringify({ aiOpponents: { count: 2 } }),
+        occupied: 3,
+        label: 'Includes 2 computers',
+      },
+    ])(
+      'reports reservations inside the displayed total, including on Join ($label)',
+      async ({ state, occupied, label }) => {
+        const card = await show(game({ gameState: state }));
+        expect(card.getByText(occupied + '/4 players')).toBeVisible();
+        expect(card.getByText(label)).toBeVisible();
+        const join = card.getByRole('button', { name: 'Join Game' });
+        expect(join).toHaveAccessibleDescription(new RegExp(occupied + '/4 players.*' + label));
+        expect(join).toBeEnabled();
+        expect(gameApi.getGame).not.toHaveBeenCalled();
+      }
+    );
+
+    it('never shows more computers than the seats left after the human players', async () => {
+      const card = await show(
+        game({ player2Id: 'guest', gameState: { aiOpponents: { count: 12 } } })
+      );
+      expect(card.getByText('4/4 players')).toBeVisible();
+      expect(card.getByText('Includes 2 computers')).toBeVisible();
+      expect(card.queryByRole('button', { name: 'Join Game' })).toBeNull();
+      expect(card.getByRole('button', { name: 'Game Full' })).toBeDisabled();
+    });
+
+    it('updates the mix even when a new seat lookup reports the same total', async () => {
+      const card = await show(game({ player2Id: 'guest' }));
+      const join = () => card.getByRole('button', { name: 'Join Game' });
+      const old = join();
+      expect(old).not.toHaveAccessibleDescription(/computer/i);
+      const changed = mockSocket.on.mock.calls.find(([name]) => name === 'lobby:game_joined')?.[1];
+      const update = async (details: ReturnType<typeof game>) => {
+        (gameApi.getGame as jest.Mock).mockResolvedValueOnce(details);
+        await act(async () => changed({ gameId: 'mixed', playerCount: 2 }));
+        expect(card.getByText('2/4 players')).toBeVisible();
+      };
+      await update(game({ gameState: { aiOpponents: { count: 1 } } }));
+      expect(join()).not.toBe(old);
+      expect(join()).toHaveAccessibleDescription(/Includes 1 computer/);
+      await update(game({ player2Id: 'new-guest' }));
+      expect(card.queryByText(/Includes/)).toBeNull();
+      expect(join()).not.toHaveAccessibleDescription(/computer/i);
+      expect(gameApi.joinGame).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      undefined,
+      { aiOpponents: { count: 0 } },
+      { aiOpponents: { count: '1' } },
+      '{bad json',
+    ])(
+      'avoids claiming a computer from an absent or invalid count (case %#)',
+      async (gameState) => {
+        const card = await show(game({ gameState }));
+        expect(card.getByText('1/4 players')).toBeVisible();
+        expect(card.queryByText(/Includes/)).toBeNull();
+        expect(card.getByRole('button', { name: 'Join Game' })).not.toHaveAccessibleDescription(
+          /computer/i
+        );
+      }
+    );
+  });
+
+  describe('lobby action descriptions', () => {
+    const button = (id: string, name: string | RegExp) =>
+      within(screen.getByTestId('lobby-game-' + id)).getByRole('button', { name });
+
+    async function show(games: ReturnType<typeof createMockGame>[]) {
+      (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({ games });
+      await act(async () => {
+        render(
+          <BrowserRouter>
+            <LobbyPage />
+          </BrowserRouter>
+        );
+      });
+    }
+
+    it('identifies the host, stakes, seats and clock before joining or watching', async () => {
+      const fast = createMockGame({
+        id: 'fast',
+        player1: { id: 'one', username: 'Lin', rating: 1500 },
+        timeControl: { type: 'blitz', initialTime: 90, increment: 3 },
+      });
+      const slow = createMockGame({
+        id: 'slow',
+        boardType: 'hex8',
+        maxPlayers: 3,
+        isRated: false,
+        player1: { id: 'two', username: 'Sam', rating: 1700 },
+      });
+      await show([fast, slow]);
+      for (const name of ['Join Game', /Watch/]) {
+        expect(button('fast', name)).toHaveAccessibleDescription(
+          /Lin's Game.*Rated.*1\/2 players.*8x8.*1m 30s \+3s.*1500.*Game ID fast$/
+        );
+        expect(button('slow', name)).toHaveAccessibleDescription(
+          /Sam's Game.*Unrated.*1\/3 players.*Hex 8.*10m \+0s.*1700.*Game ID slow$/
+        );
+      }
+      expect(within(screen.getByTestId('lobby-game-slow')).getByText('Unrated')).toBeVisible();
+      expect(gameApi.joinGame).not.toHaveBeenCalled();
+    });
+
+    it('distinguishes two identical offers and updates a changed last seat before accepting it', async () => {
+      const first = createMockGame({ id: 'practice-001', maxPlayers: 3, isRated: false });
+      const second = { ...first, id: 'practice-002' };
+      await show([first, second]);
+      const join = () => button(first.id, 'Join Game');
+      const old = join();
+      expect(old).toHaveAccessibleDescription(/Unrated.*1\/3 players.*Game ID practice-001$/);
+      expect(button(second.id, 'Join Game')).toHaveAccessibleDescription(/Game ID practice-002$/);
+      old.focus();
+      (gameApi.getAvailableGames as jest.Mock).mockResolvedValueOnce({
+        games: [second, { ...first, isRated: true, player2Id: 'guest' }],
+      });
+      const reload = mockSocket.on.mock.calls.find(
+        ([event]) => event === 'lobby:my_games_changed'
+      )?.[1];
+      await act(async () => reload());
+      expect(join()).not.toBe(old);
+      expect(join()).toHaveAccessibleDescription(/Rated.*2\/3 players.*Game ID practice-001$/);
+      expect(button(second.id, 'Join Game')).toHaveAccessibleDescription(
+        /Unrated.*1\/3 players.*Game ID practice-002$/
+      );
+      expect(gameApi.joinGame).not.toHaveBeenCalled();
+      (gameApi.joinGame as jest.Mock).mockResolvedValueOnce({ id: first.id });
+      await userEvent.setup().click(join());
+      expect(gameApi.joinGame).toHaveBeenCalledTimes(1);
+      expect(mockNavigate.mock.calls).toEqual([['/game/' + first.id]]);
+    });
+
+    it('ties Return, Leave and Cancel to their own seats without announcing invitation codes', async () => {
+      const mine = createMockGame({
+        id: 'host',
+        player1: { id: 'test-user', username: 'Local' },
+        allowSpectators: false,
+        inviteCode: 'invite-12345',
+      });
+      const other = createMockGame({ id: 'guest', maxPlayers: 3, player2Id: 'test-user' });
+      (gameApi.getGames as jest.Mock).mockResolvedValueOnce({ games: [mine, other] });
+      await show([]);
+      for (const name of ['Return to game', 'Cancel']) {
+        expect(button('host', name)).toHaveAccessibleDescription(/Local's Game.*Game ID host$/);
+        expect(button('host', name)).not.toHaveAccessibleDescription(/invite-12345/);
+      }
+      for (const name of ['Return to game', 'Leave game']) {
+        expect(button('guest', name)).toHaveAccessibleDescription(/Player1's Game.*Game ID guest$/);
+      }
+      expect(gameApi.leaveGame).not.toHaveBeenCalled();
+    });
+  });
+
   describe('live waiting room actions', () => {
     const viewer = { id: 'test-user', username: 'Viewer' };
     async function showRoom(
@@ -2564,6 +2742,80 @@ describe('LobbyPage', () => {
       expect(gameApi.leaveGame).not.toHaveBeenCalled();
     }
   );
+
+  describe('distinguish Resume buttons', () => {
+    const active = (id: string) =>
+      createMockGame({
+        id,
+        status: 'active',
+        playerCount: 2,
+        moveCount: 12,
+        createdAt: '2026-12-30T14:00:00Z',
+      });
+    const buttons = () => screen.getAllByRole('button', { name: 'Resume game' });
+
+    async function show(games: ReturnType<typeof active>[]) {
+      (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({ games: [] });
+      (gameApi.getUserGames as jest.Mock).mockResolvedValueOnce({ games });
+      await act(async () => {
+        render(
+          <BrowserRouter>
+            <LobbyPage />
+          </BrowserRouter>
+        );
+      });
+    }
+
+    it('shows distinct IDs when board, seats, actions, rating and start time are identical', async () => {
+      const ids = ['practice', 'practice-001', 'practice-002'];
+      await show(ids.map(active));
+      const resume = buttons();
+      expect(resume).toHaveLength(ids.length);
+      for (const [index, button] of resume.entries()) {
+        const id = ids[index];
+        const row = button.closest('li');
+        if (!row) throw new Error('Missing game in progress');
+        expect(within(row).getByText('Game ID ' + id)).toBeVisible();
+        expect(button).toHaveAccessibleDescription(
+          new RegExp('8x8.*2 players.*12 actions.*Rated.*Game ID ' + id + '$')
+        );
+        fireEvent.click(button);
+      }
+      expect(mockNavigate.mock.calls).toEqual(ids.map((id) => ['/game/' + id]));
+      expect(gameApi.getGame).not.toHaveBeenCalled();
+    });
+
+    it('keeps the focused description with its game through reordering and a new ID collision', async () => {
+      const first = active('abcdefgh-001');
+      const other = active('abcdefgh-002');
+      const hex = { ...active('hex-game'), boardType: 'hex8', isRated: false };
+      await show([first, hex]);
+      const target = screen.getByRole('button', {
+        name: 'Resume game',
+        description: /8x8.*12 actions.*Rated.*Game ID abcdefgh…$/,
+      });
+      expect(screen.getByText('Game ID abcdefgh…')).toHaveAttribute('title', first.id);
+      target.focus();
+
+      (gameApi.getUserGames as jest.Mock).mockResolvedValueOnce({
+        games: [hex, other, { ...first, moveCount: 18 }],
+      });
+      const changed = mockSocket.on.mock.calls.find(
+        ([name]) => name === 'lobby:my_games_changed'
+      )?.[1];
+      await act(async () => changed());
+      const [hexButton, otherButton, moved] = buttons();
+      expect(hexButton).toHaveAccessibleDescription(/Hex 8.*Unrated.*Game ID hex-game$/);
+      expect(otherButton).toHaveAccessibleDescription(/12 actions.*Game ID abcdefgh-002$/);
+      expect(moved).toBe(target);
+      expect(target).toHaveFocus();
+      expect(target).toHaveAccessibleDescription(/18 actions.*Game ID abcdefgh-001$/);
+      expect(screen.queryByText('Game ID abcdefgh…')).toBeNull();
+      expect(mockNavigate).not.toHaveBeenCalled();
+      fireEvent.click(target);
+      expect(mockNavigate.mock.calls).toEqual([['/game/' + first.id]]);
+    });
+  });
 
   it('removes a game that ended before subscribe on the first Resume check', async () => {
     const ended = createMockGame({ id: 'ended', status: 'active', playerCount: 2, moveCount: 19 });

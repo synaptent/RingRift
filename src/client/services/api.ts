@@ -15,7 +15,7 @@ import { configuredApiBase } from '../utils/apiBase';
 import { AUTH_UNAUTHORIZED_EVENT } from '../utils/authEvents';
 import { tokenAccount } from '../utils/tokenAccount';
 import { isTerminalReplayStatus, readWithDeadline } from '../utils/replayRead';
-import { hasMatchingJoinSeat } from '../utils/roomSeats';
+import { hasMatchingJoinSeat, matchesCreatedGame } from '../utils/roomSeats';
 
 /**
  * Response format for game history endpoint
@@ -844,7 +844,9 @@ export const gameApi = {
       if (isUnconfirmed(error)) throw unconfirmed;
       throw error;
     }
-    return confirmedGame<Game>(response.data, unconfirmed);
+    const game = confirmedGame<Game>(response.data, unconfirmed);
+    if (!matchesCreatedGame(gameData, game, viewerId)) throw unconfirmed;
+    return game;
   },
 
   async getGame(gameId: string, signal?: AbortSignal, viewerId?: string): Promise<Game> {

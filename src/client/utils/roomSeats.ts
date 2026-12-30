@@ -1,4 +1,4 @@
-import type { Game, Player } from '../../shared/types/game';
+import type { CreateGameRequest, Game, Player } from '../../shared/types/game';
 
 // Waiting replies include the computer reservations, sometimes as legacy
 // JSON. Count them as the server does when deciding whether to accept a join.
@@ -37,6 +37,38 @@ export function readHumanSeats(game: Partial<Game>) {
     humanIds.push(player);
   }
   return { seats: seats.slice(0, maxPlayers), humanIds };
+}
+
+// POST /games returns the inserted row. The creator is the only seated
+// human, even when the server starts a full game against computers.
+// A short acknowledgement can omit details, but cannot contradict them.
+export function matchesCreatedGame(
+  request: CreateGameRequest,
+  reply: Partial<Game> & { isPrivate?: boolean },
+  viewerId: string | undefined
+) {
+  const roster = readHumanSeats(reply);
+  if (!roster) return false;
+  const host = reply.player1Id ?? reply.player1?.id;
+  if (reply.player1Id !== undefined || reply.player1 !== undefined) {
+    if (!host || (viewerId !== undefined && host !== viewerId)) return false;
+  }
+  if (roster.humanIds.some((id) => id !== host)) return false;
+
+  const full = request.aiOpponents?.count === request.maxPlayers - 1;
+  const clock = reply.timeControl;
+  return (
+    (reply.status === undefined || reply.status === (full ? 'active' : 'waiting')) &&
+    (reply.boardType === undefined || reply.boardType === request.boardType) &&
+    (reply.maxPlayers === undefined || reply.maxPlayers === request.maxPlayers) &&
+    (reply.isRated === undefined || reply.isRated === request.isRated) &&
+    (reply.allowSpectators === undefined || reply.allowSpectators === !request.isPrivate) &&
+    (reply.isPrivate === undefined || reply.isPrivate === request.isPrivate) &&
+    (clock === undefined ||
+      (clock?.type === request.timeControl.type &&
+        clock.initialTime === request.timeControl.initialTime &&
+        clock.increment === request.timeControl.increment))
+  );
 }
 
 // Already seated invitees can receive an ID alone. If the join supplied

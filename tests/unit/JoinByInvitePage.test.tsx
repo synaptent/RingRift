@@ -237,6 +237,177 @@ describe('invitation seat terms', () => {
     }
   );
 
+  describe('invitation occupancy', () => {
+    const room = { ...waiting, maxPlayers: 3, isRated: true };
+    const last = { ...room, playerCount: 2 };
+
+    it.each([
+      { before: room, after: last },
+      { before: last, after: room },
+    ])(
+      'asks again when the number of occupied seats changes from $before.playerCount',
+      async ({ before, after }) => {
+        read.mockResolvedValueOnce(before).mockResolvedValue(after);
+        submit.mockResolvedValueOnce({ id: room.id });
+        preview();
+        await accept();
+        expect(submit).not.toHaveBeenCalled();
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(screen.getByText(/seat count changed/i)).toHaveFocus();
+        expect(screen.getByText(new RegExp(after.playerCount + ' of 3 seats taken'))).toBeVisible();
+        expect(Boolean(screen.queryByText(/can start the game/i))).toBe(after === last);
+        await accept();
+        expect(read).toHaveBeenCalledTimes(3);
+        expect(submit).toHaveBeenCalledTimes(1);
+        expect(screen.getByText('Board expected')).toBeVisible();
+      }
+    );
+
+    it('checks for another change even after retrying a failed lookup', async () => {
+      read
+        .mockResolvedValueOnce(room)
+        .mockRejectedValueOnce(new Error('Offline'))
+        .mockResolvedValueOnce(last)
+        .mockResolvedValue(room);
+      submit.mockResolvedValueOnce({ id: room.id });
+      preview();
+      await accept();
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      });
+      expect(submit).not.toHaveBeenCalled();
+      expect(screen.getByText(/2 of 3 seats taken/)).toBeVisible();
+      await accept();
+      expect(submit).not.toHaveBeenCalled();
+      expect(screen.getByText(/1 of 3 seats taken/)).toBeVisible();
+      await accept();
+      expect(screen.getByText('Board expected')).toBeVisible();
+      expect(submit).toHaveBeenCalledTimes(1);
+    });
+
+    it('restores a seat acquired elsewhere before asking about the changed count', async () => {
+      read.mockResolvedValueOnce(room).mockResolvedValueOnce({ ...last, players: [me] });
+      preview();
+      await accept();
+      expect(screen.getByText('Board expected')).toBeVisible();
+      expect(submit).not.toHaveBeenCalled();
+    });
+
+    it('keeps recovery read-only if a confirmed join changes the count but the reply is lost', async () => {
+      read.mockResolvedValueOnce(room).mockResolvedValueOnce(room).mockResolvedValue(last);
+      submit.mockRejectedValueOnce(new Error('Offline'));
+      preview();
+      await accept();
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Check my seat' }));
+      });
+      expect(screen.queryByRole('button', { name: 'Join this game' })).toBeNull();
+      expect(submit).toHaveBeenCalledTimes(1);
+      expect(read).toHaveBeenCalledTimes(4);
+    });
+  });
+
+  describe('invitation retry actions', () => {
+    const full = { ...waiting, playerCount: 2 };
+    const retry = () => screen.findByRole('button', { name: 'Try again' });
+    async function pressRetry() {
+      const button = await retry();
+      await act(async () => {
+        fireEvent.click(button);
+      });
+    }
+
+    it.each([
+      [true, false, 'Rated. Spectators not allowed.'],
+      [false, true, 'Unrated. Spectators allowed.'],
+    ] as const)(
+      'explains the first retry for a full game (rated %s)',
+      async (isRated, allowSpectators, terms) => {
+        read
+          .mockResolvedValueOnce({ ...full, isRated, allowSpectators })
+          .mockResolvedValueOnce({ ...waiting, isRated, allowSpectators });
+        submit.mockResolvedValueOnce({ id: waiting.id });
+        show();
+        const details = terms + ' Trying again can take an open seat and start the game.';
+        expect(await retry()).toHaveAccessibleDescription(details);
+        expect(screen.getByText(details)).toBeVisible();
+        expect(submit).not.toHaveBeenCalled();
+        await pressRetry();
+        expect(submit).toHaveBeenCalledTimes(1);
+        expect(screen.getByText('Board expected')).toBeVisible();
+      }
+    );
+
+    it.each([
+      ['rating', { isRated: true }],
+      ['spectator access', { allowSpectators: true }],
+    ] as const)(
+      'never retries into changed %s after a full room and a failed read',
+      async (_, change) => {
+        read
+          .mockResolvedValueOnce(full)
+          .mockRejectedValueOnce(new Error('Offline'))
+          .mockResolvedValueOnce({ ...waiting, ...change });
+        submit.mockResolvedValueOnce({ id: waiting.id });
+        show();
+        await pressRetry();
+        await pressRetry();
+        expect(submit).not.toHaveBeenCalled();
+        expect(screen.getByText(/invitation changed/i)).toBeVisible();
+      }
+    );
+
+    it('stops before offering another retry when the full room changes its rating', async () => {
+      read.mockResolvedValueOnce(full).mockResolvedValueOnce({ ...full, isRated: true });
+      show();
+      await pressRetry();
+      expect(screen.getByText(/invitation changed/i)).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+      expect(submit).not.toHaveBeenCalled();
+    });
+
+    it('asks before taking a newly rated seat when its original rating was unknown', async () => {
+      read
+        .mockResolvedValueOnce({ ...full, isRated: undefined } as unknown as typeof full)
+        .mockResolvedValue({ ...waiting, isRated: true });
+      submit.mockResolvedValueOnce({ id: waiting.id });
+      show();
+      expect(await retry()).toHaveAccessibleDescription(/Rating unknown.*ask before/i);
+      await pressRetry();
+      expect(submit).not.toHaveBeenCalled();
+      expect(screen.getByText('Rated. Spectators not allowed.')).toBeVisible();
+      await accept();
+      expect(submit).toHaveBeenCalledTimes(1);
+    });
+
+    it('distinguishes another preview from a retry that can join', async () => {
+      read.mockResolvedValueOnce(full).mockResolvedValueOnce(waiting);
+      preview();
+      expect(await retry()).toHaveAccessibleDescription(/ask before/i);
+      await pressRetry();
+      expect(screen.getByRole('button', { name: 'Join this game' })).toBeVisible();
+      expect(submit).not.toHaveBeenCalled();
+    });
+
+    it('distinguishes retrying a lookup from checking a lost submission', async () => {
+      read
+        .mockRejectedValueOnce(new Error('Offline'))
+        .mockResolvedValueOnce(waiting)
+        .mockResolvedValue(full);
+      submit.mockRejectedValueOnce(new Error('Lost reply'));
+      show();
+      expect(await retry()).toHaveAccessibleDescription(/take an open seat and start the game/i);
+      await pressRetry();
+      const check = screen.getByRole('button', { name: 'Check my seat' });
+      expect(check).toHaveAccessibleDescription(/without requesting another/i);
+      expect(screen.queryByText(/take an open seat/i)).toBeNull();
+      await act(async () => {
+        fireEvent.click(check);
+      });
+      expect(submit).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('rechecks the original terms after a failed confirmation lookup', async () => {
     read
       .mockResolvedValueOnce(waiting)

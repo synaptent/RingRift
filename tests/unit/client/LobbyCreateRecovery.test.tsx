@@ -5,6 +5,15 @@ import { MemoryRouter } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import LobbyPage from '../../../src/client/pages/LobbyPage';
 import api from '../../../src/client/services/api';
+import {
+  sendDifficultyCalibrationEvent,
+  storeDifficultyCalibrationSession,
+} from '../../../src/client/utils/difficultyCalibrationTelemetry';
+
+jest.mock('../../../src/client/utils/difficultyCalibrationTelemetry', () => ({
+  sendDifficultyCalibrationEvent: jest.fn(),
+  storeDifficultyCalibrationSession: jest.fn(),
+}));
 import { prepareAIRequest } from '../../../src/client/utils/aiOpponent';
 
 jest.mock('socket.io-client', () => ({ io: jest.fn() }));
@@ -37,6 +46,13 @@ const privateRoom = {
   createdAt: '2026-01-01T00:00:00Z',
 };
 const posts: string[] = [];
+// The form creates a rated, ten-minute private game when AI is unchecked.
+const confirmed = {
+  ...privateRoom,
+  isRated: true,
+  timeControl: { ...privateRoom.timeControl, initialTime: 600 },
+};
+let createReply: unknown;
 let created: unknown;
 const reads: string[] = [];
 let visible: 'waiting' | 'active' | undefined;
@@ -47,6 +63,7 @@ beforeEach(async () => {
   jest.clearAllMocks();
   posts.length = reads.length = 0;
   created = undefined;
+  createReply = confirmed;
   visible = undefined;
   outcome = 'invalid';
   localStorage.setItem('token', 'a.' + btoa(JSON.stringify({ userId: 'host' })) + '.b');
@@ -72,7 +89,7 @@ beforeEach(async () => {
         ...response,
         data: {
           success: true,
-          data: { game: outcome === 'success' ? privateRoom : { id: '../invalid' } },
+          data: { game: outcome === 'success' ? createReply : { id: '../invalid' } },
         },
       };
     }
@@ -171,6 +188,80 @@ it('leaves an opponent selection error alone before any post', async () => {
   expect(screen.queryByRole('button', { name: 'Check for new game' })).toBeNull();
   expect(posts).toEqual([]);
   expect(reads).toEqual([]);
+});
+
+describe('creation reply matches the request', () => {
+  async function submitForm() {
+    outcome = 'success';
+    await act(async () => {
+      fireEvent.click(button('Create Game'));
+    });
+    expect(posts).toEqual(['/games']);
+  }
+
+  it.each([
+    ['different creator', { player1Id: 'other', player1: { id: 'other' } }],
+    ['conflicting host profile', { player1: { id: 'other' } }],
+    [
+      'creator in the second seat',
+      { player1Id: 'other', player1: { id: 'other' }, player2Id: 'host' },
+    ],
+    ['empty host', { player1Id: null, player1: null }],
+    ['another board', { boardType: 'hex8' }],
+    ['extra seats', { maxPlayers: 4 }],
+    ['different stakes', { isRated: false }],
+    ['public admission', { allowSpectators: true }],
+    ['different clock', { timeControl: privateRoom.timeControl }],
+    ['unrequested human opponent', { player2Id: 'other' }],
+    ['conflicting privacy flag', { isPrivate: false }],
+    ['different increment', { timeControl: { ...confirmed.timeControl, increment: 10 } }],
+    ['different clock type', { timeControl: { ...confirmed.timeControl, type: 'rapid' } }],
+    ['unexpected start', { status: 'active' }],
+    ['finished game', { status: 'completed' }],
+  ] as const)('recovers after a valid ID with %s', async (_, change) => {
+    openPrivateForm();
+    visible = 'waiting';
+    createReply = { ...confirmed, id: 'wrong-room', ...change };
+    await submitForm();
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(screen.getByText(/Could not confirm the new game/i)).toBeVisible();
+    fireEvent.click(button('Return to game'));
+    expect(mockNavigate).toHaveBeenCalledWith('/game/own-room');
+    expect(posts).toEqual(['/games']);
+  });
+
+  it.each([
+    { id: 'minimal' },
+    { id: 'profile', player1: { id: 'host' } },
+    { id: 'columns', player1Id: 'host', player2Id: null, player3Id: null, player4Id: null },
+  ])('keeps the compatible $id reply', async (game) => {
+    openPrivateForm();
+    createReply = game;
+    await submitForm();
+    expect(mockNavigate).toHaveBeenCalledWith('/game/' + game.id);
+    expect(reads).toEqual([]);
+  });
+
+  it.each(['square8', 'hex8'])(
+    'only records a calibration session for the requested board (reply %s)',
+    async (boardType) => {
+      openPrivateForm();
+      fireEvent.click(
+        screen.getByRole('checkbox', { name: /Contribute to AI difficulty calibration/i })
+      );
+      createReply = { ...confirmed, boardType, status: 'active', isRated: false };
+      await submitForm();
+      expect(created).toMatchObject({
+        isCalibrationGame: true,
+        boardType: 'square8',
+        isRated: false,
+      });
+      const accepted = boardType === 'square8' ? 1 : 0;
+      expect(storeDifficultyCalibrationSession).toHaveBeenCalledTimes(accepted);
+      expect(sendDifficultyCalibrationEvent).toHaveBeenCalledTimes(accepted);
+      expect(mockNavigate).toHaveBeenCalledTimes(accepted);
+    }
+  );
 });
 
 it('opens a confirmed game directly without reloading games', async () => {

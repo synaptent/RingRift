@@ -9,6 +9,7 @@ import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useLobbyGames } from '../hooks/useLobbyGames';
 import { gameApi, UnconfirmedGameCreation, UnconfirmedSeatChange } from '../services/api';
 import { storedAccount } from '../utils/tokenAccount';
+import { gameIdLabels } from '../utils/completedGames';
 import { matchesPublicOffer, roomSeatKey, roomSeats } from '../utils/roomSeats';
 import { useLobbyFocus } from '../hooks/useLobbyFocus';
 import { BoardType, CreateGameRequest, Game } from '../../shared/types/game';
@@ -98,6 +99,7 @@ function ratedLabel(isRated: unknown) {
 
 function GameCard({
   game,
+  idLabel,
   personal,
   roomFocus,
   checkingSeats,
@@ -112,6 +114,7 @@ function GameCard({
   currentUserId,
 }: {
   game: Game;
+  idLabel: string;
   personal: boolean;
   roomFocus: ReturnType<typeof useLobbyFocus>['roomFocus'];
   checkingSeats: boolean;
@@ -126,6 +129,10 @@ function GameCard({
   currentUserId: string;
 }) {
   const { titleRef, trackAction } = roomFocus(game.id);
+  // Describe the offer from the visible terms only, never the invite controls.
+  const headerId = React.useId();
+  const termsId = React.useId();
+  const description = headerId + ' ' + termsId;
   if (checkingSeats) {
     return (
       <div data-testid={`lobby-game-${game.id}`} className="rounded-xl border p-4">
@@ -170,6 +177,8 @@ function GameCard({
   }
   const { hostId, humanIds, filled: playerCount } = roster;
   const isCreator = Boolean(currentUserId) && hostId === currentUserId;
+  // The lobby total already includes computer reservations up to capacity.
+  const computerSeats = playerCount - humanIds.length;
   const isFull = playerCount >= game.maxPlayers;
   // Joining can start a rated clock. Keep existing seats and spectating
   // available while the player refreshes an incomplete offer.
@@ -184,16 +193,14 @@ function GameCard({
       data-testid={`lobby-game-${game.id}`}
       className="bg-raised rounded-2xl p-4 transition-all border-2 border-transparent hover:border-line"
     >
-      <div className="flex items-center justify-between mb-3">
-        <div className="flex items-center gap-2">
+      <div id={headerId} className="flex flex-wrap items-center justify-between mb-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <h4 ref={titleRef} tabIndex={-1} className="font-semibold text-ink break-all">
             {`${game.player1?.username?.trim() || 'Unknown'}'s Game`}
           </h4>
-          {game.isRated !== false && (
-            <span className="rounded-lg bg-ground px-2 py-0.5 text-soft">
-              {ratedLabel(game.isRated)}
-            </span>
-          )}
+          <span className="rounded-lg bg-ground px-2 py-0.5 text-soft">
+            {ratedLabel(game.isRated)}
+          </span>
           {game.status === 'active' && (
             <span className="rounded-lg bg-ground px-2 py-0.5 text-soft">In Progress</span>
           )}
@@ -201,10 +208,15 @@ function GameCard({
 
         <div className="text-base text-soft">
           {playerCount}/{game.maxPlayers} players
+          {computerSeats > 0 && (
+            <span className="block">
+              Includes {computerSeats} {computerSeats === 1 ? 'computer' : 'computers'}
+            </span>
+          )}
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-2 text-base text-soft mb-3">
+      <div id={termsId} className="grid grid-cols-2 gap-2 text-base text-soft mb-3">
         <div>
           <span className="font-medium text-ink">Board:</span>{' '}
           <span className="text-soft">{boardNames[game.boardType]}</span>
@@ -223,12 +235,21 @@ function GameCard({
           <span className="font-medium text-ink">Rating:</span>{' '}
           <span className="text-soft">{game.player1?.rating ?? '?'}</span>
         </div>
+        <span title={game.id} className="font-mono [overflow-wrap:anywhere]">
+          Game ID {idLabel}
+        </span>
       </div>
 
       <div ref={trackAction} className="flex flex-wrap gap-2">
         {leaving && <span role="status">Leaving game…</span>}
         {seated && !leaving && (
-          <Button ref={recoveryRef} type="button" size="sm" onClick={() => onReturn(game.id)}>
+          <Button
+            aria-describedby={description}
+            ref={recoveryRef}
+            type="button"
+            size="sm"
+            onClick={() => onReturn(game.id)}
+          >
             Return to game
           </Button>
         )}
@@ -245,6 +266,7 @@ function GameCard({
               if (event.repeat && (event.key === 'Enter' || event.key === ' '))
                 event.preventDefault();
             }}
+            aria-describedby={description}
             onClick={() => onJoin(game)}
           >
             Join Game
@@ -270,6 +292,7 @@ function GameCard({
             type="button"
             variant="danger"
             size="sm"
+            aria-describedby={description}
             onClick={() => onCancel(game.id, game.allowSpectators === true)}
           >
             {isCreator && humanIds.length === 1 ? 'Cancel' : 'Leave game'}
@@ -288,6 +311,7 @@ function GameCard({
             variant="secondary"
             size="sm"
             ref={trackAction}
+            aria-describedby={description}
             onClick={() => onSpectate(game.id)}
             title="Watch this game"
           >
@@ -629,6 +653,8 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
     refreshActiveGames,
     removeGame,
   } = useLobbyGames(currentUserId);
+  const resumeId = React.useId();
+  const resumeLabels = gameIdLabels(activeGames);
   const { roomFocus, warningRef, listHeading } = useLobbyFocus();
   // Refresh disables or removes the focused control. The new action can be in another list.
   const focusTarget = useRef<string | typeof LIST_REFRESH | null>(null);
@@ -1022,6 +1048,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
     const seats = roomSeats(game);
     return seats?.complete && Boolean(seats.hostId) && !seats.humanIds.includes(currentUserId);
   });
+  const roomLabels = gameIdLabels(rooms);
   const hasLiveGames = rooms.some((game) => game.status === 'active');
   const filteredGames = filterGames(rooms, filters);
   const sortedGames = sortGames(filteredGames, sortBy);
@@ -1530,24 +1557,28 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                 Games in progress
               </h2>
               <ul className="mt-1 max-h-64 divide-y divide-slate-700 overflow-y-auto">
-                {activeGames.map((game) => (
+                {activeGames.map((game, index) => (
                   <li
                     key={game.id}
                     ref={roomFocus(game.id).titleRef}
                     tabIndex={-1}
                     className="flex flex-wrap items-center justify-between gap-2 py-3"
                   >
-                    <div className="text-base text-ink">
+                    <div id={resumeId + '-' + index} className="min-w-0 text-base text-ink">
                       {boardNames[game.boardType]} · {game.playerCount} players · {game.moveCount}{' '}
                       actions
                       <div className="text-sm text-soft">
-                        {ratedLabel(game.isRated)} · {formatCreatedAt(game.createdAt)}
+                        {ratedLabel(game.isRated)} · {formatCreatedAt(game.createdAt)} ·{' '}
+                        <span title={game.id} className="font-mono [overflow-wrap:anywhere]">
+                          Game ID {resumeLabels.get(game.id)}
+                        </span>
                       </div>
                     </div>
                     <Button
                       type="button"
                       size="sm"
                       variant="outline"
+                      aria-describedby={resumeId + '-' + index}
                       ref={recoveryRef(game.id)}
                       onClick={() => navigate('/game/' + game.id)}
                     >
@@ -1635,6 +1666,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                     <GameCard
                       key={game.id}
                       game={game}
+                      idLabel={roomLabels.get(game.id) ?? game.id}
                       personal={personalRoomIds.has(game.id)}
                       roomFocus={roomFocus}
                       checkingSeats={checkingSeatIds.has(game.id)}
