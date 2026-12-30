@@ -36,6 +36,131 @@ def _build_opening_placement_and_movement() -> tuple[GameState, GameState, list[
     return initial, after_slide, [place, slide]
 
 
+@pytest.mark.parametrize("format_", ["typed", "python", "json"])
+def test_current_records_avoid_legacy_normalization(format_: str) -> None:
+    initial, expected, moves = _build_opening_placement_and_movement()
+    if format_ == "typed":
+        opening, actions = initial, moves
+    else:
+        opening = initial.model_dump(mode=format_, by_alias=True)
+        actions = [m.model_dump(mode=format_, by_alias=True) for m in moves]
+    before = deepcopy((opening, actions))
+    reset_legacy_replay_stats()
+    result = replay_with_legacy_fallback({"initial_state": opening, "moves": iter(actions)}, strict=True)
+    assert (opening, actions) == before
+    assert result.final_state == expected
+    assert not result.used_legacy
+    assert result.warnings is None
+    stats = get_legacy_replay_stats()
+    assert stats["canonical_replays_total"] == stats["total_replays"] == 1
+    assert stats["legacy_replays_total"] == stats["fallback_replays"] == 0
+
+
+def test_late_alias_in_iterator_keeps_the_played_prefix() -> None:
+    initial, expected, moves = _build_opening_placement_and_movement()
+    slide = moves[1].model_dump(mode="json")
+    slide["type"] = "move_ring"
+    reset_legacy_replay_stats()
+    result = replay_with_legacy_fallback({"initial_state": initial, "moves": iter([moves[0], slide])}, strict=True)
+    assert result.used_legacy
+    assert result.warnings and not any("not available" in w for w in result.warnings)
+    assert result.final_state is not None
+    assert result.final_state.board == expected.board
+    assert len(result.final_state.move_history) == 2
+    stats = get_legacy_replay_stats()
+    assert stats["legacy_replays_total"] == stats["total_replays"] == stats["fallback_replays"] == 1
+    assert stats["canonical_replays_total"] == 0
+
+
+@pytest.mark.parametrize("change", ["actor", "number", "offset", "phase"])
+def test_a_contradiction_cannot_be_retried_as_a_legacy_move(change: str) -> None:
+    initial, _, moves = _build_opening_placement_and_movement()
+    place = moves[0].model_dump(mode="json", by_alias=True)
+    row = {"moveNumber": 0, "phase": "ring_placement", "player": 1, "moveType": "place_ring", "move": place}
+    if change == "actor":
+        # The old trace handler changed whose turn it was to match the payload.
+        row["player"] = place["player"] = 2
+    if change == "number":
+        place["moveNumber"] = 5
+    if change == "offset":
+        row["moveNumber"] = 1
+    if change == "phase":
+        row["phase"] = "movement"
+    reset_legacy_replay_stats()
+    result = replay_with_legacy_fallback({"initial_state": initial, "moves": [row]}, schema_version=16)
+    assert not result.success
+    assert result.final_state is None
+    assert get_legacy_replay_stats()["failed_replays"] == 1
+
+
+@pytest.mark.parametrize("opening", [{"board": {}}, "damaged"])
+def test_explicit_unreadable_opening_cannot_be_replaced_with_a_fresh_game(opening) -> None:
+    result = replay_with_legacy_fallback({"initial_state": opening, "moves": []})
+    assert not result.success
+    assert result.final_state is None
+
+
+@pytest.mark.parametrize("metadata", [{"board_type": "unknown"}, {"num_players": 7}])
+def test_invalid_opening_metadata_is_not_a_default_game(metadata) -> None:
+    assert not replay_with_legacy_fallback(metadata).success
+
+
+def test_current_replay_checks_an_out_of_turn_departure_under_the_saved_rules() -> None:
+    initial = create_initial_state(BoardType.SQUARE8, 3)
+    initial.rules_options = {"departureProtocol": "play-on-v1"}
+    resign = Move(id="leave", type=MoveType.RESIGN, player=2, moveNumber=1)
+    result = replay_with_legacy_fallback({"initial_state": initial, "moves": [resign]}, strict=True)
+    assert not result.used_legacy
+    assert result.final_state is not None
+    assert result.final_state.players[1].rings_in_hand == 0
+    assert result.final_state.current_player == initial.current_player == 1
+
+
+def test_current_replay_refuses_joined_edges_in_python() -> None:
+    initial, _, moves = _build_opening_placement_and_movement()
+    opening = initial.model_dump(mode="json", by_alias=True)
+    opening["rulesOptions"] = {"boardEdges": "joined"}
+    with pytest.raises(ValueError, match="joined edges"):
+        replay_with_legacy_fallback({"initial_state": opening, "moves": moves}, strict=True)
+
+
+def test_replay_uses_normalization_for_old_opening_names_only() -> None:
+    initial, expected, moves = _build_opening_placement_and_movement()
+    opening = initial.model_dump(mode="json", by_alias=True)
+    opening["gameStatus"] = "in_progress"
+    opening["currentPhase"] = "PLACEMENT"
+    result = replay_with_legacy_fallback({"initial_state": opening, "moves": moves}, strict=True)
+    assert result.used_legacy
+    assert result.final_state == expected
+    assert opening["gameStatus"] == "in_progress"
+    assert opening["currentPhase"] == "PLACEMENT"
+
+
+def test_mixed_legacy_and_enum_fields_keep_their_wire_values() -> None:
+    from app.rules.legacy.state_normalization import infer_phase_from_moves, normalize_legacy_state
+
+    initial, expected, moves = _build_opening_placement_and_movement()
+    opening = initial.model_dump()
+    opening["game_status"] = "in_progress"
+    result = replay_with_legacy_fallback({"initial_state": opening, "moves": moves}, strict=True)
+    assert result.used_legacy and result.final_state == expected
+
+    history = [{"type": MoveType.PLACE_RING}]
+    record = {"game_status": GameStatus.ACTIVE, "moveHistory": history}
+    normalize_legacy_state(record)
+    assert record["game_status"] == "active"
+    assert history[0]["type"] == "place_ring"
+    assert infer_phase_from_moves([{"type": MoveType.PLACE_RING}]) == "ring_placement"
+
+
+def test_old_hex_geometry_is_not_counted_as_a_current_replay() -> None:
+    initial = create_initial_state(BoardType.HEXAGONAL, 2).model_dump(mode="json", by_alias=True)
+    initial["board"]["cells"] = [0] * 331
+    record = {"initial_state": initial, "moves": []}
+    assert requires_legacy_replay(record)
+    assert replay_with_legacy_fallback(record, strict=True).used_legacy
+
+
 def test_replay_with_legacy_fallback_replays_legacy_move_dicts_end_to_end() -> None:
     reset_legacy_replay_stats()
     _, expected_state, moves = _build_opening_placement_and_movement()

@@ -138,6 +138,8 @@ def test_canonical_game_serialization_sqlite_replay_and_validation_e2e(
         # Losing those payloads used to report success with the starting board.
         rows = reopened.get_move_records(game_id)
         result = replay_with_legacy_fallback({"initial_state": initial, "moves": rows}, strict=True)
+        assert not result.used_legacy
+        assert result.warnings is None
         assert result.final_state is not None
         assert result.final_state.board == states[-1].board
         assert result.final_state.current_phase == states[-1].current_phase

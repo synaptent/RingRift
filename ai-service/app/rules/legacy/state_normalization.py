@@ -132,6 +132,12 @@ def normalize_legacy_phase(phase: str) -> str:
     return raw.lower()
 
 
+def _wire_name(value: object) -> str:
+    # In Python-mode dumps these can still be string enums. str(GamePhase.MOVEMENT)
+    # includes the class name, whereas its string methods use the wire value.
+    return value if isinstance(value, str) else str(value)
+
+
 @deprecated_legacy()
 def normalize_legacy_state(state_dict: LegacyStateDict) -> LegacyStateDict:
     """Normalize a legacy game state dictionary to canonical form.
@@ -159,14 +165,14 @@ def normalize_legacy_state(state_dict: LegacyStateDict) -> LegacyStateDict:
     for status_key in ("game_status", "status", "gameStatus"):
         if status_key in state_dict and state_dict[status_key] is not None:
             state_dict[status_key] = normalize_legacy_status(
-                str(state_dict[status_key])
+                _wire_name(state_dict[status_key])
             )
 
     # Normalize game phase
     for phase_key in ("current_phase", "phase", "currentPhase"):
         if phase_key in state_dict and state_dict[phase_key] is not None:
             state_dict[phase_key] = normalize_legacy_phase(
-                str(state_dict[phase_key])
+                _wire_name(state_dict[phase_key])
             )
 
     # Normalize moves if present (snake_case and camelCase keys)
@@ -184,7 +190,7 @@ def normalize_legacy_state(state_dict: LegacyStateDict) -> LegacyStateDict:
                     for type_key in ("move_type", "type", "moveType"):
                         if type_key in move and move[type_key] is not None:
                             move[type_key] = convert_legacy_move_type(
-                                str(move[type_key]), warn=False
+                                _wire_name(move[type_key]), warn=False
                             )
 
     return state_dict
@@ -214,7 +220,7 @@ def infer_phase_from_moves(moves: list[LegacyStateDict]) -> str | None:
         or last_move.get("moveType")
         or ""
     )
-    move_type = str(raw_move_type).lower()
+    move_type = _wire_name(raw_move_type).lower()
 
     # Infer phase from most recent move type
     phase_hints = {
