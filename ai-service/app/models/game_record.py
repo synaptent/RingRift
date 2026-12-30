@@ -429,6 +429,7 @@ def parse_rrn_move(notation: str, board_type: BoardType) -> tuple[MoveType, Posi
     if notation.startswith("?") and notation[1:] in {
         "skip_recovery", "skip_capture", "skip_territory_processing", "no_line_action",
         "no_movement_action", "no_placement_action", "no_territory_action",
+        "resign", "timeout",
     }:
         return (MoveType(notation[1:]), None, None)
     if notation.startswith("F"):
