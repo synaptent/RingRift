@@ -35,15 +35,20 @@ export default function LandingPage() {
               Stack your rings and jump your rival’s. Every move drops a marker. Join the markers up
               and that ground is yours for good.
             </p>
+            <div className="grid justify-items-start gap-3">
+              <ButtonLink to="/sandbox?preset=learn-basics" size="lg" className="w-full sm:w-auto">
+                Start the guided game
+              </ButtonLink>
+              <p className="text-soft">Play an easy computer with hints. No account needed.</p>
+            </div>
             <div className="flex flex-wrap gap-3">
-              <ButtonLink to="/sandbox" size="lg" className="grow sm:grow-0">
+              <ButtonLink to="/sandbox" variant="outline" className="grow sm:grow-0">
                 Play the computer
               </ButtonLink>
-              <ButtonLink to="/friend" size="lg" variant="outline" className="grow sm:grow-0">
+              <ButtonLink to="/friend" variant="outline" className="grow sm:grow-0">
                 Play a friend
               </ButtonLink>
             </div>
-            <p className="text-soft">Free. You don’t need an account to play the computer.</p>
           </div>
           <HeroBoardIllustration className="mx-auto w-full max-w-xl" />
         </section>
@@ -85,7 +90,7 @@ export default function LandingPage() {
           <h2 className="text-[clamp(1.5rem,2.4vw,2rem)] font-bold">
             The first game explains itself
           </h2>
-          <ButtonLink to="/sandbox?preset=learn-basics">Start the guided game</ButtonLink>
+          <ButtonLink to="/sandbox?preset=learn-basics">Play with hints</ButtonLink>
         </section>
       </main>
     </div>
