@@ -1832,7 +1832,6 @@ export const SandboxGameHost: React.FC = () => {
     [allValidMoves, displayGameState, isPersonsTurn, sandboxGameState]
   );
 
-  // Derive board VM + HUD-like summaries
   // Until something is picked, marks left over from an area or a payment say nothing
   // about this move, so only the places for a new ring count.
   const nothingPicked =
@@ -2436,6 +2435,7 @@ export const SandboxGameHost: React.FC = () => {
         placement,
         ringToLeave: ringToLeave.shown,
       }),
+      showValidTargets: overlays.showValidTargets,
       mustSlide: allValidMoves.some((move) => move.type === 'recovery_slide'),
       chain: describeChain(allValidMoves, sandboxGameState.board),
       optionalStep,

@@ -187,9 +187,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
 
   // Invalid move feedback - shake animation, and the reason in the turn guide
   const { shakingCellKey, triggerInvalidMove, invalidMoveMessage, clearInvalidMoveMessage } =
-    useInvalidMoveFeedback({
-      showToast: false,
-    });
+    useInvalidMoveFeedback({ showToast: false });
 
   // DiagnosticsPanel: phase/player/choice + connection status logs
   const { eventLog, showSystemEventsInLog, setShowSystemEventsInLog } = useBackendDiagnosticsLog(
@@ -397,18 +395,6 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     );
     return () => window.clearTimeout(timer);
   }, [canAnswerPayment, pendingChoice, routeGameId, seat, respondToChoice]);
-
-  // A press belongs to one decision. Clear its hint before painting the next one.
-  useLayoutEffect(clearInvalidMoveMessage, [
-    clearInvalidMoveMessage,
-    gameState?.id,
-    gameState?.currentPlayer,
-    gameState?.currentPhase,
-    gameState?.moveHistory.length,
-    pendingChoice?.id,
-    isMyTurn,
-    isConnectionActive,
-  ]);
 
   useGlobalGameShortcuts({
     onShowHelp: () => {
@@ -708,6 +694,20 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     clearPendingRingPlacement,
     choosePlacementCount,
   } = boardHandlers;
+
+  // A press belongs to one decision. Clear its hint before painting the next one.
+  useLayoutEffect(clearInvalidMoveMessage, [
+    clearInvalidMoveMessage,
+    gameState?.id,
+    gameState?.currentPlayer,
+    gameState?.currentPhase,
+    gameState?.moveHistory.length,
+    pendingChoice?.id,
+    pendingRingPlacement?.positionKey,
+    pendingRingPlacement?.currentCount,
+    isMyTurn,
+    isConnectionActive,
+  ]);
 
   const lastStack = useLastStackWarning({
     state: gameState,
@@ -1049,7 +1049,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     ? { selected: undefined, targets: [], highlights: undefined }
     : {
         selected: selected || backendMustMoveFrom,
-        targets: holdsPresses ? [] : boardTargets,
+        targets: holdsPresses || !showValidTargets ? [] : boardTargets,
         highlights: decisionHighlights,
       };
   const boardViewModel = toBoardViewModel(shownBoard, {
@@ -1381,7 +1381,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
                 board={shownBoard}
                 viewModel={boardViewModel}
                 selectedPosition={boardMarks.selected}
-                validTargets={showValidTargets ? boardMarks.targets : []}
+                validTargets={boardMarks.targets}
                 dispatchCellClick={placementGesture.dispatchCellClick}
                 touchKey={
                   holdsPresses || playback.playing ? undefined : boardHandlers.placementTouchKey
@@ -1431,6 +1431,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
               onChoose={respondToChoice}
               selected={selected || backendMustMoveFrom}
               landings={validTargets}
+              showValidTargets={showValidTargets}
               placement={pendingRingPlacement}
               onPlacementCount={choosePlacementCount}
               onCancelPlacement={clearPendingRingPlacement}

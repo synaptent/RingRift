@@ -31,6 +31,29 @@ const picked = {
 };
 
 describe('getTurnGuide', () => {
+  it('keeps the costs, distance and jump instructions with move marks off', () => {
+    const hidden = { ...base, showValidTargets: false };
+    const step = getTurnGuide({
+      ...hidden,
+      phase: 'movement',
+      picked: { ...picked, canJump: true, canLandOnMarker: true },
+    });
+    expect(step.title).toContain('2 or more');
+    expect(step.text).toContain('Landing on a marker costs your top ring.');
+    expect(step.text).toContain('Jumping over a stack takes its top ring.');
+    for (const guide of [
+      step,
+      getTurnGuide(hidden),
+      getTurnGuide({ ...hidden, canMoveNow: true }),
+      getTurnGuide({ ...hidden, phase: 'capture' }),
+      getTurnGuide({ ...hidden, phase: 'chain_capture', chain: { from: 'b3', over: ['b4'] } }),
+      getTurnGuide({ ...hidden, mustSlide: true, picked }),
+    ]) {
+      expect(guide.text).not.toMatch(/marked space/);
+    }
+    expect(getTurnGuide({ ...base, picked }).text).toBe('Press a marked space.');
+  });
+
   it('asks for a ring when there is nothing to move yet', () => {
     expect(getTurnGuide(base).title).toBe('Your turn: place a ring');
   });

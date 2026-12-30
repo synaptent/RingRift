@@ -56,6 +56,7 @@ export interface BackendTurnGuideProps {
   onChoose: (choice: PlayerChoice, option: PlayerChoice['options'][number]) => void;
   selected: Position | undefined;
   landings: readonly Position[];
+  showValidTargets?: boolean;
   placement: PendingRingPlacement | null;
   onPlacementCount: (count: number) => void;
   onCancelPlacement: () => void;
@@ -130,6 +131,7 @@ export function BackendTurnGuide({
   onChoose,
   selected,
   landings,
+  showValidTargets = true,
   placement,
   onPlacementCount,
   onCancelPlacement,
@@ -220,6 +222,7 @@ export function BackendTurnGuide({
       (placement?.currentCount ?? 0);
     return getTurnGuide({
       phase,
+      showValidTargets,
       actor: {
         name: nameOf(currentPlayer),
         kind: canAct ? 'you' : isComputer ? 'computer' : 'remote',
