@@ -167,6 +167,63 @@ class TestCheckpointUnifiedRegressions:
         assert mgr.should_save(epoch=3, loss=0.5) is True
         assert mgr.should_save(epoch=3, loss=float("nan")) is False
 
+    @pytest.mark.parametrize("failure", ["unavailable", "decision", "copy", "missing", "same", "unlink"])
+    def test_failed_preservation_keeps_original_indexed_until_retry(self, tmp_path, failure):
+        from app.training import checkpoint_unified
+
+        config = UnifiedCheckpointConfig(
+            checkpoint_dir=tmp_path, board_type="hex8", num_players=2,
+            max_checkpoints=1, keep_best=0, keep_every_n_epochs=0,
+        )
+        manager = UnifiedCheckpointManager(config)
+        first = manager.save_checkpoint({"w": [4]}, TrainingProgress(epoch=4))
+        source = Path(first.file_path)
+        original = source.read_bytes()
+        backup = tmp_path / "preserved.pth"
+        service = MagicMock()
+        service.should_preserve.return_value = True
+        service.preserve_checkpoint.return_value = backup
+
+        with (
+            patch.object(checkpoint_unified, "HAS_PRESERVATION", True),
+            patch.object(checkpoint_unified, "get_preservation_service", return_value=service) as get_service,
+        ):
+            if failure == "unavailable":
+                get_service.side_effect = OSError("not ready")
+            elif failure == "decision":
+                service.should_preserve.side_effect = RuntimeError("unavailable")
+            elif failure == "copy":
+                # ModelPreservationService returns None when its copy fails.
+                service.preserve_checkpoint.return_value = None
+            elif failure == "same":
+                service.preserve_checkpoint.return_value = source
+            elif failure == "unlink":
+                backup.write_bytes(original)
+            # "missing" returns a destination that is no longer on disk.
+            unlink = Path.unlink
+
+            def remove(path, *args, **kwargs):
+                if failure == "unlink" and path == source:
+                    raise PermissionError("busy")
+                return unlink(path, *args, **kwargs)
+
+            with patch.object(Path, "unlink", remove):
+                second = manager.save_checkpoint({"w": [5]}, TrainingProgress(epoch=5))
+
+            restored = UnifiedCheckpointManager(config)
+            assert [c.epoch for c in restored.list_checkpoints()] == [4, 5]
+            assert source.read_bytes() == original
+            assert restored.load_checkpoint(first.checkpoint_id)["model_state_dict"] == {"w": [4]}
+
+            get_service.side_effect = None
+            service.should_preserve.side_effect = None
+            service.preserve_checkpoint.return_value = backup
+            backup.write_bytes(original)
+            restored._cleanup_checkpoints()
+            assert not source.exists()
+            assert backup.read_bytes() == original
+            assert UnifiedCheckpointManager(config).list_checkpoints() == [second]
+
     def test_cleanup_handles_non_positive_keep_every_n_epochs_without_divzero(self, tmp_path):
         """keep_every_n_epochs <= 0 must not raise ZeroDivisionError during cleanup."""
         mgr = UnifiedCheckpointManager(

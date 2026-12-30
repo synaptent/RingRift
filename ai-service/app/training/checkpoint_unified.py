@@ -600,14 +600,15 @@ class UnifiedCheckpointManager:
         to_remove = [c for c in self.checkpoints if c.checkpoint_id not in keep_ids]
 
         # Check for preservation eligibility before deleting
-        preservation_service = None
+        preservation_service: ModelPreservationService | None = None
         if (HAS_PRESERVATION and
             self.config.board_type is not None and
             self.config.num_players is not None):
             try:
                 preservation_service = get_preservation_service()
-            except Exception as e:
-                logger.debug(f"Preservation service unavailable: {e}")
+            except Exception:
+                logger.exception("Deferring checkpoint cleanup until preservation is available")
+                return
 
         for c in to_remove:
             checkpoint_path = Path(c.file_path)
@@ -625,20 +626,26 @@ class UnifiedCheckpointManager:
                             self.config.board_type,
                             self.config.num_players,
                         )
-                        if preserved_path:
-                            logger.info(
-                                f"Preserved high-Elo checkpoint before cleanup: "
-                                f"{c.checkpoint_id} -> {preserved_path}"
-                            )
-                except Exception as e:
-                    logger.warning(f"Failed to check/preserve checkpoint {c.checkpoint_id}: {e}")
+                        # A failed copy returns None. Retention in the archive
+                        # can also evict the new file before the call returns.
+                        if (
+                            preserved_path is None
+                            or not preserved_path.is_file()
+                            or preserved_path.samefile(checkpoint_path)
+                        ):
+                            logger.warning("No separate preserved copy, keeping %s", c.checkpoint_id)
+                            continue
+                        logger.info("Preserved checkpoint %s at %s", c.checkpoint_id, preserved_path)
+                except Exception:
+                    logger.exception("Preservation failed, keeping %s", c.checkpoint_id)
+                    continue
 
-            # Delete the original checkpoint file
+            # Keep failed removals in the index so a later cleanup can retry.
             try:
-                checkpoint_path.unlink()
-                logger.debug(f"Removed old checkpoint: {c.checkpoint_id}")
-            except OSError:
-                pass
+                checkpoint_path.unlink(missing_ok=True)
+            except OSError as e:
+                logger.warning("Cannot remove checkpoint %s: %s", c.checkpoint_id, e)
+                continue
             self.checkpoints.remove(c)
 
         self._save_metadata()
