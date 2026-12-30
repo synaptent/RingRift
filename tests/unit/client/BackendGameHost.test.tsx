@@ -2620,6 +2620,114 @@ describe('BackendGameHost (React host behaviour)', () => {
     expect(mockSubmitMoveById).not.toHaveBeenCalled();
   });
 
+  describe.each(['square8', 'hex8'] as const)('%s claim touch', (boardType) => {
+    it.each([
+      'late moves',
+      'another move',
+      'different cells',
+      'reissued question',
+      'question instead of moves',
+      'moves instead of question',
+      'same moves',
+      'same question',
+    ])('answers the territory actually touched across %s', (change) => {
+      setBackendHostState({ phase: 'territory_processing' });
+      const state = mockGameState;
+      if (!state) throw new Error('Missing territory board');
+      const hex = boardType === 'hex8';
+      if (hex) {
+        state.boardType = boardType;
+        state.board = { ...createEmptyHexBoard(9), type: boardType };
+      }
+      const offer = (fresh: boolean) => {
+        const point = (x: number) => (hex && fresh ? { x, y: 0, z: -x } : { x, y: 0 });
+        const replaced = fresh && change === 'different cells';
+        const cells = [point(1), point(replaced ? 3 : 2)];
+        const area = {
+          regionId: 'area',
+          size: cells.length,
+          spaces: fresh ? [...cells].reverse() : cells,
+          representativePosition: point(1),
+          moveId: fresh && change === 'another move' ? 'new' : 'claim',
+        };
+        const skip = {
+          regionId: 'skip',
+          size: 0,
+          representativePosition: point(0),
+          moveId: 'skip',
+        };
+        const options = fresh ? [skip, area] : [area, skip];
+        const ask =
+          change === 'reissued question' ||
+          change === 'same question' ||
+          change === (fresh ? 'question instead of moves' : 'moves instead of question');
+        mockPendingChoice = ask
+          ? {
+              gameId: state.id,
+              id: fresh && change === 'reissued question' ? 'new' : 'question',
+              playerNumber: 1,
+              type: 'region_order',
+              prompt: 'Claim?',
+              options,
+            }
+          : null;
+        mockValidMoves =
+          !fresh && change === 'late moves'
+            ? null
+            : options.map((option): Move => ({
+                id: option.moveId,
+                player: 1,
+                to: option.representativePosition,
+                type: option === area ? 'choose_territory_option' : 'skip_territory_processing',
+                ...(option === area
+                  ? {
+                      disconnectedRegions: [
+                        { spaces: area.spaces, controllingPlayer: 1, isDisconnected: true },
+                      ],
+                    }
+                  : {}),
+                moveNumber: 1,
+                thinkTime: 0,
+                timestamp: new Date(0),
+              }));
+        return { ask, area };
+      };
+      offer(false);
+      const { rerender } = render(<BackendGameHost gameId={state.id} />);
+      const cell = getSquareCell(1, 0);
+      const down = () => fireEvent.touchStart(cell, { touches: [{ clientX: 5, clientY: 5 }] });
+      const up = () => fireEvent.touchEnd(cell, { touches: [] });
+      const click = () => {
+        const event = new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 });
+        Object.defineProperty(event, 'pointerType', { value: 'touch' });
+        fireEvent(cell, event);
+      };
+      down();
+      const held = change === 'different cells' || change === 'reissued question';
+      if (!held) up();
+      const { ask, area } = offer(true);
+      rerender(<BackendGameHost gameId={state.id} />);
+      expect(getSquareCell(1, 0)).toBe(cell);
+      if (held) up();
+      click();
+      if (!change.startsWith('same')) {
+        expect(mockSubmitMoveById).not.toHaveBeenCalled();
+        expect(mockRespondToChoice).not.toHaveBeenCalled();
+        down();
+        up();
+        click();
+      }
+      if (ask) {
+        expect(mockRespondToChoice).toHaveBeenCalledTimes(1);
+        expect(mockRespondToChoice.mock.calls[0][0]).toBe(area);
+        expect(mockSubmitMoveById).not.toHaveBeenCalled();
+      } else {
+        expect(mockSubmitMoveById.mock.calls).toEqual([[area.moveId]]);
+        expect(mockRespondToChoice).not.toHaveBeenCalled();
+      }
+    });
+  });
+
   describe.each(['square8', 'hex8'] as const)('%s payment touch', (boardType) => {
     it.each([
       'late legal moves',
