@@ -513,20 +513,60 @@ describe('PersistentMatchmakingService matching rules', () => {
       await service.shutdown();
     });
 
-    it('does not end a replacement search on the same socket when expiry returns late', async () => {
+    it.each([false, true])(
+      'sends expiry before a new search on the same socket (immediate match %s)',
+      async (matched) => {
+        const { service, join, ws, db } = setup();
+        await join('a');
+        jest.setSystemTime(Date.now() + 120_001);
+        if (matched) await join('other', { board: 'hex8' });
+        db.$transaction.mockImplementationOnce(async (write) => {
+          const result = await write(db);
+          // Expiry committed. A new ticket arrived before the response.
+          await join('a', { board: 'hex8' });
+          return result;
+        });
+        await jest.advanceTimersByTimeAsync(STEP_MS);
+        const updates = ws.sendToUser.mock.calls
+          .filter(([user]) => user === 'a')
+          .map(([, event, payload]) =>
+            event === 'match-found'
+              ? 'match'
+              : payload.inQueue
+                ? payload.searchCriteria.boardType
+                : 'ended'
+          );
+        expect(updates.slice(0, 3)).toEqual(['square8', 'ended', 'hex8']);
+        expect(updates.slice(3)).toEqual(matched ? ['match'] : ['hex8']);
+        expect(service.getQueueStats().queueSize).toBe(matched ? 0 : 1);
+        await service.shutdown();
+      }
+    );
+
+    it('ends an expired local search even if the database reply is lost', async () => {
       const { service, join, statuses, db } = setup();
       await join('a');
       jest.setSystemTime(Date.now() + 120_001);
-      db.$transaction.mockImplementationOnce(async (write) => {
-        const result = await write(db);
-        // Expiry committed. A new ticket arrived before the response.
-        await join('a', { board: 'hex8' });
-        return result;
+      db.$transaction.mockRejectedValueOnce(new Error('lost expiry acknowledgement'));
+      await jest.advanceTimersByTimeAsync(STEP_MS);
+      expect(statuses('a').map((status) => status.inQueue)).toEqual([true, false]);
+      expect(service.getQueueStats().queueSize).toBe(0);
+      await service.shutdown();
+    });
+
+    it('persists expiry even when the notice fails', async () => {
+      const { service, join, ws, tickets } = setup();
+      await join('a');
+      jest.setSystemTime(Date.now() + 120_001);
+      ws.sendToUser.mockImplementationOnce(() => {
+        throw new Error('transport failed');
       });
       await jest.advanceTimersByTimeAsync(STEP_MS);
-      expect(statuses('a').at(-1).searchCriteria.boardType).toBe('hex8');
-      expect(statuses('a').map((status) => status.inQueue)).not.toContain(false);
-      expect(service.getQueueStats().queueSize).toBe(1);
+      expect(tickets.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status: 'expired' }),
+        })
+      );
       await service.shutdown();
     });
 

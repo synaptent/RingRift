@@ -169,8 +169,7 @@ export class PersistentMatchmakingService {
         joinOrder,
       };
       if (this.hasExpired(entry, Date.now())) {
-        await this.cancelQueueEntry(entry, 'expired');
-        if (!pending.cancel && !this.stopped) this.emitStatus(entry, false);
+        await this.expireEntry(entry);
         return;
       }
       this.localQueue.set(userId, entry);
@@ -193,7 +192,18 @@ export class PersistentMatchmakingService {
     const entry = this.localQueue.get(userId);
     if (!entry || (socketId && entry.socketId !== socketId)) return;
     this.localQueue.delete(userId);
+    if (outcome === 'expired') return this.expireEntry(entry);
     await this.cancelQueueEntry(entry, outcome);
+  }
+
+  private async expireEntry(entry: QueueEntry) {
+    // No ticket ID goes over the wire. End the local search before an await
+    // lets a new search (or even a match) reach this socket first.
+    try {
+      this.emitStatus(entry, false);
+    } finally {
+      await this.cancelQueueEntry(entry, 'expired');
+    }
   }
 
   private async cancelQueueEntry(
@@ -318,15 +328,6 @@ export class PersistentMatchmakingService {
         entry.socketId,
         connected ? 'expired' : 'cancelled_disconnect'
       );
-      // The wire status has no ticket ID. A delayed expiry must not close
-      // the replacement search on the same socket.
-      if (
-        connected &&
-        this.admissions.get(entry.userId)?.socketId !== entry.socketId &&
-        this.localQueue.get(entry.userId)?.socketId !== entry.socketId
-      ) {
-        this.emitStatus(entry, false);
-      }
     }
   }
 
