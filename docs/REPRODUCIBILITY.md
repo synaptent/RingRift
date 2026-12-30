@@ -24,6 +24,28 @@ from claims that require retained operator logs or checkpoints.
 - PyTorch 2.x with CUDA
 - All other dependencies: `pip install -r requirements-dev.txt`
 
+## Verify the public quick-eval models
+
+The [April release](https://github.com/synaptent/RingRift/releases/tag/public-model-artifacts-2026-04-28)
+contains two-player Hex8 and Square8 models for quick evaluation. Neither file
+establishes the headline Elo, and the Hex8 model is not the fv3 checkpoint.
+
+Create a separate directory with a `models/` subdirectory. In that subdirectory,
+download both sets of `.part-*` files and both `.pth.sha256` files. Follow the
+reconstruction commands in the release's `README_RECONSTRUCT_MODEL_PARTS.md`,
+but leave the reconstructed files and sidecars there. Do not replace the
+checkout's models or sidecars. From the repository root, run:
+
+```bash
+cd ai-service
+PYTHONPATH=. python scripts/audit_public_model_artifacts.py --published --root /path/to/separate-directory
+```
+
+For each model the audit compares the file with its sidecar and the
+[checked-in release manifest](data/public_model_artifacts.json) before loading
+it on CPU to check its board and player count. Look for `OK` on both models.
+Omit `--published` to audit local models without claiming release identity.
+
 ## Exact Training Command
 
 ### hex8_2p fv3 reference (current frontier: 1500 → 2583.9 estimated promotion-ladder Elo, 19 promotions)
