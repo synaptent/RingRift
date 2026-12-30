@@ -255,10 +255,13 @@ def export_parallel(
         Number of samples exported, 0 for a cache hit, or None if encoding reported errors
         or there were no games or samples to publish.
     """
+    from app.training.export_source_policy import resolve_sample_limit
     from app.training.parallel_encoding import (
         ParallelEncoder,
         samples_to_arrays,
     )
+
+    max_samples = resolve_sample_limit(max_games, max_samples)
 
     # January 2026 fix: full_heuristics implies include_heuristics
     # Same logic as export_replay_dataset_multi() to ensure consistent behavior
@@ -303,6 +306,9 @@ def export_parallel(
             "include_heuristics": include_heuristics,
             "full_heuristics": full_heuristics,
         }
+        if max_samples is not None:
+            # Older capped outputs could list keys for games past the cutoff.
+            export_context["sample_limit_version"] = 1
         if not cache.needs_export(
             export_context=export_context,
             db_paths=db_paths,
@@ -376,7 +382,7 @@ def export_parallel(
         tally=tally,
     ) as encoder:
         samples, errors = encoder.encode_games_batch(
-            games, num_players, show_progress=True
+            games, num_players, show_progress=True, max_samples=max_samples
         )
     games_left_out, copies_left_out = tally.games, tally.copies
 
@@ -396,11 +402,6 @@ def export_parallel(
     if not samples:
         logger.warning("No samples generated!")
         return
-
-    # Cap samples to prevent OOM on coordinator
-    if max_samples is not None and len(samples) > max_samples:
-        logger.info(f"Capping samples from {len(samples)} to {max_samples}")
-        samples = samples[:max_samples]
 
     # Convert to arrays
     arrays = samples_to_arrays(samples)
@@ -569,6 +570,13 @@ def main() -> int:
         "--max-games",
         type=int,
         default=None,
+        help="Positive cap on games to process (default: all).",
+    )
+    parser.add_argument(
+        "--max-samples",
+        type=int,
+        default=None,
+        help="Positive cap on output rows (default: RINGRIFT_MAX_EXPORT_SAMPLES when set).",
     )
     parser.add_argument(
         "--require-completed",
@@ -649,6 +657,7 @@ def main() -> int:
         feature_version=args.feature_version,
         sample_every=args.sample_every,
         max_games=args.max_games,
+        max_samples=args.max_samples,
         require_completed=args.require_completed,
         min_moves=args.min_moves,
         max_moves=args.max_moves,

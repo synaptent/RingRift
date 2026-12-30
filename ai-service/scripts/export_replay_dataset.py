@@ -883,7 +883,8 @@ def export_replay_dataset_multi(
         history_length: Number of past feature frames to stack (default: 3)
         feature_version: Feature encoding version for global feature layout
         sample_every: Use every Nth move as a training sample (default: 1)
-        max_games: Optional cap on total number of games to process across all DBs
+        max_games: Positive cap on games processed across all DBs
+        max_samples: Positive cap on new samples, including a partial last game
         require_completed: If True, only include games with normal termination
         min_moves: Minimum move count to include a game
         max_moves: Maximum move count to include a game
@@ -899,6 +900,7 @@ def export_replay_dataset_multi(
     Raises:
         MoveDataValidationError: If fail_on_orphans=True and orphan games are found.
     """
+    from app.training.export_source_policy import resolve_sample_limit
     from app.training.learnable_games import (
         LEARN_FROM_ALL,
         LEARN_FROM_MEASURED,
@@ -921,6 +923,7 @@ def export_replay_dataset_multi(
     )
     from app.training.training_exclusions import analysis_output, check_export_path, reserved_in_sources
 
+    max_samples = resolve_sample_limit(max_games, max_samples)
     if policy_targets not in POLICY_TARGETS_CHOICES:
         raise ValueError(f"Invalid policy_targets={policy_targets!r}; expected one of {POLICY_TARGETS_CHOICES}")
     validate_learn_from_options(
@@ -939,15 +942,6 @@ def export_replay_dataset_multi(
         encoder_version=encoder_version,
         feature_version=feature_version,
     )
-
-    # Mar 6, 2026: Auto-apply sample cap from env var if not explicitly set.
-    # Coordinator nodes set RINGRIFT_MAX_EXPORT_SAMPLES to prevent OOM
-    # (17GB+ RAM usage caused kernel watchdog panics on mac-studio).
-    if max_samples is None:
-        env_cap = os.environ.get("RINGRIFT_MAX_EXPORT_SAMPLES")
-        if env_cap:
-            max_samples = int(env_cap)
-            print(f"[Memory Safety] Auto-applying max_samples={max_samples} from RINGRIFT_MAX_EXPORT_SAMPLES")
 
     features_list: list[np.ndarray] = []
     globals_list: list[np.ndarray] = []
@@ -1545,6 +1539,11 @@ def export_replay_dataset_multi(
                 if past_sample_limit:
                     continue
 
+                # Limit rows, not replay. The final ranking and policy validation
+                # still depend on moves after the last retained sample.
+                if max_samples is not None and samples_before + len(game_samples) >= max_samples:
+                    continue
+
                 # Skip if not sampling this move
                 if sample_every > 1 and (move_index % sample_every) != 0:
                     continue
@@ -1774,9 +1773,6 @@ def export_replay_dataset_multi(
             games_processed += 1
             if max_games is not None and games_processed >= max_games:
                 break
-            # Mar 6, 2026: Memory safety — cap total samples to prevent OOM.
-            # export_replay_dataset accumulates ALL samples in-memory before writing.
-            # Without a cap, large configs (square8_4p) can use 17GB+ RAM.
             if max_samples is not None and len(features_list) >= max_samples:
                 break
 
@@ -2398,14 +2394,14 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--max-games",
         type=int,
         default=None,
-        help="Optional cap on number of games to process (default: all).",
+        help="Positive cap on games to process (default: all).",
     )
     parser.add_argument(
         "--max-samples",
         type=int,
         default=None,
-        help="Cap total training samples to prevent OOM (default: no limit). "
-             "Each sample uses ~8KB RAM; 500000 samples ≈ 4GB.",
+        help="Positive cap on new samples, including a partial last game "
+             "(default: RINGRIFT_MAX_EXPORT_SAMPLES when set, otherwise unlimited).",
     )
     parser.add_argument(
         "--require-completed",
@@ -2815,7 +2811,10 @@ def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> in
     if args.sample_every < 1:
         raise ValueError("--sample-every must be >= 1")
 
+    from app.training.export_source_policy import resolve_sample_limit
     from app.training.learnable_games import validate_learn_from_options
+
+    args.max_samples = resolve_sample_limit(args.max_games, getattr(args, "max_samples", None))
 
     validate_learn_from_options(
         args.learn_from,
@@ -3146,7 +3145,8 @@ def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> in
         export_context = {
             **options,
             "exporter": "serial",
-            "publication_identity_version": 5,
+            # Older entries can silently include a different environment cap.
+            "publication_identity_version": 6,
             "evaluation_exclusions_version": 2,
             "replay_filter_version": REPLAY_FILTER_VERSION,
             "include_sources": sorted(include_sources) if include_sources is not None else None,
