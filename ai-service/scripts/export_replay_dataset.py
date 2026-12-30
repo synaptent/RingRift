@@ -1557,8 +1557,13 @@ def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> in
         # Add the callback only after copying the serializable cache context.
         options["on_published"] = capture
 
-    # Use multi-source export with deduplication
+    # Use the publisher's counts. A later writer could already have replaced
+    # the path by the time the cache or completion event is recorded.
+    from app.training.export.config import ExportResult
+
+    result_counts = ExportResult(total_games=0, total_samples=0)
     published = export_replay_dataset_multi(
+        report=result_counts,
         db_paths=db_paths,
         board_type=board_type,
         num_players=args.num_players,
@@ -1571,18 +1576,9 @@ def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> in
     if not published:
         return 1
 
-    # Update cache if enabled
+    samples_exported = result_counts.total_samples
+    games_exported = result_counts.total_games
     if args.use_cache:
-        # Read sample count from output file
-        samples_exported = 0
-        games_exported = 0
-        try:
-            with np.load(args.output, allow_pickle=True) as data:
-                if "values" in data:
-                    samples_exported = len(data["values"])
-        except (FileNotFoundError, PermissionError, OSError, ValueError, KeyError):
-            pass
-
         if output_identity is None:
             print("[CACHE] Skipping record because the published file identity is unavailable", file=sys.stderr)
         else:
@@ -1614,16 +1610,6 @@ def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> in
 
         from app.coordination.event_emission_helpers import safe_emit_event_async
 
-        # Read sample count from output file if not already done
-        if not args.use_cache:
-            samples_exported = 0
-            try:
-                with np.load(args.output, allow_pickle=True) as data:
-                    if "values" in data:
-                        samples_exported = len(data["values"])
-            except (FileNotFoundError, PermissionError, OSError, ValueError, KeyError):
-                pass
-
         async def _emit():
             await safe_emit_event_async(
                 "NPZ_EXPORT_COMPLETE",
@@ -1631,7 +1617,7 @@ def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> in
                     "board_type": args.board_type,
                     "num_players": args.num_players,
                     "samples_exported": samples_exported,
-                    "games_exported": games_exported if 'games_exported' in dir() else 0,
+                    "games_exported": games_exported,
                     "output_path": args.output,
                     "success": True,
                     "feature_version": args.feature_version,

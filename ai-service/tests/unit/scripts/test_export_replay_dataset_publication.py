@@ -1142,7 +1142,10 @@ def test_serial_cache_belongs_to_publisher(publication, tmp_path, monkeypatch, c
         calls.append(sample_every)
         if case == "disabled":
             assert on_published is None
-        publish(2 if sample_every == 1 else 3, None if case == "missing" else on_published)
+        count = 2 if sample_every == 1 else 3
+        publish(count, None if case == "missing" else on_published)
+        kwargs["report"].total_samples = count
+        kwargs["report"].total_games = 1
         if calls == [1]:
             if case == "before_record":
                 publish(3)

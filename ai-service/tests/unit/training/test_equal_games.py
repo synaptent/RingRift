@@ -577,3 +577,32 @@ def test_a_file_with_faulty_checksums_is_not_extended(tmp_path, game, other_game
     with pytest.raises(ValueError, match="Incomplete source checksums|Checksum mismatch for policy_indices"):
         _export([_store(tmp_path / "b.db", other_game, "b")], out, "--single-threaded", "--append")
     assert out.read_bytes() == before
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_serial_cli_reports_published_game_and_sample_counts(tmp_path, game, monkeypatch, cached):
+    from unittest.mock import AsyncMock
+
+    from app.training.export_cache import ExportCache
+    from scripts import export_replay_dataset as cli
+
+    cache = ExportCache(cache_dir=tmp_path / "cache")
+    monkeypatch.setattr(cli, "get_export_cache", lambda: cache)
+    emit = AsyncMock()
+    monkeypatch.setattr("app.coordination.event_emission_helpers.safe_emit_event_async", emit)
+    db = _store(tmp_path / "source.db", game, "one")
+    target = tmp_path / "experimental_counts.npz"
+    flags = ["--use-cache"] if cached else []
+    assert _export([db], target, "--single-threaded", "--max-samples", "3", *flags) == 0
+    rows, _, _ = _read(target)
+    assert rows["game_ids"] == ["one"] * 3
+    emit.assert_awaited_once()
+    event, payload = emit.await_args.args
+    assert event == "NPZ_EXPORT_COMPLETE"
+    assert (payload["games_exported"], payload["samples_exported"]) == (1, 3)
+    if cached:
+        entry, = cache.cache_dir.glob("export_*.json")
+        record = json.loads(entry.read_text())
+        assert (record["games_exported"], record["samples_exported"]) == (1, 3)
+        assert _export([db], target, "--single-threaded", "--max-samples", "3", *flags) == 0
+        emit.assert_awaited_once()

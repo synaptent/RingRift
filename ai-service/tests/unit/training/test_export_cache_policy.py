@@ -143,6 +143,7 @@ def test_no_serial_samples_do_not_certify_previous_output():
     marker = Mock()
     scope = {
         "export_replay_dataset_multi": Mock(return_value=False),
+        "result_counts": SimpleNamespace(total_games=0, total_samples=0),
         "db_paths": [],
         "board_type": None,
         "args": SimpleNamespace(num_players=2, output="experimental_previous.npz"),
