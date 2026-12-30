@@ -79,7 +79,9 @@ def sample_leaves(tree: np.ndarray, size: int, batch_size: int) -> list[int]:
     for i in range(batch_size):
         value = np.random.uniform(segment * i, segment * (i + 1))
         index = priority_leaf(tree, value)
-        if index >= len(tree) // 2 + size or not 0 < tree[index] <= total:
+        # Older buffers used incremental sums. Their root can round just
+        # below the only populated leaf, even when the leaf is valid.
+        if index >= len(tree) // 2 + size or not math.isfinite(tree[index]) or tree[index] <= 0:
             raise ValueError("Invalid replay buffer leaf")
         indices.append(index)
     return indices

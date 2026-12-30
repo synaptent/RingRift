@@ -151,3 +151,18 @@ def test_overflow_in_a_late_update_preserves_the_entire_tree():
         buffer.update_priorities([1, 2], [1e308, 1e308])
     np.testing.assert_array_equal(buffer.tree.tree, [2.0, 1.0, 1.0])
     assert buffer.max_priority == 1.0
+
+
+def test_buffer_saved_with_incremental_rounding_still_samples(tmp_path):
+    buffer = PrioritizedReplayBuffer(3, alpha=1, epsilon=0)
+    buffer.add(experience(0))
+    buffer.update_priorities([2], [0.1])
+    # The old writer applied the change in the leaf's weight to its parent.
+    buffer.tree.tree[0] = 1.0 + (0.1 - 1.0)
+    assert buffer.tree.total() < buffer.tree.tree[2]
+    path = tmp_path / "legacy.pkl"
+    buffer.save(path)
+    indices, rows, weights = PrioritizedReplayBuffer.load(path).sample(3)
+    assert indices == [2] * 3
+    assert [row.move_idx for row in rows] == [0] * 3
+    np.testing.assert_array_equal(weights, np.ones(3))
