@@ -265,6 +265,101 @@ describe('rated matchmaking', () => {
     }
   });
 
+  it.each(['live', 'closed'])(
+    'stops an unfinished queue tick when draining with %s sockets',
+    async (sockets) => {
+      const { service, add, tickets, db, ws } = setup();
+      await service.addToQueue('old', 'third', { ...preferences, boardType: 'square8' }, 1200);
+      await add('a');
+      // The first timer tick will widen this range enough to match.
+      await service.addToQueue(
+        'b',
+        'b',
+        { ...preferences, ratingRange: { min: 1250, max: 1500 } },
+        1300
+      );
+      expect(db.game.create).not.toHaveBeenCalled();
+
+      ws.hasLiveSocket.mockImplementation((user) => user !== 'old');
+      ws.sendToUser.mockClear();
+      tickets.updateMany
+        .mockImplementationOnce(async () => {
+          // Draining starts while the first, unrelated disconnect is being saved.
+          await service.shutdown();
+          ws.hasLiveSocket.mockReturnValue(sockets === 'live');
+          return { count: 1 };
+        })
+        .mockResolvedValue({ count: 2 });
+
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(tickets.updateMany).toHaveBeenCalledTimes(1);
+      expect(db.game.create).not.toHaveBeenCalled();
+      expect(service.getQueueStats().queueSize).toBe(2);
+      expect(ws.sendToUser).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['claim', 'game write', 'committed'])(
+    'distinguishes shutdown during a %s from a lost ticket',
+    async (stage) => {
+      const { service, tickets, add, db, ws } = setup();
+      await add('a');
+      tickets.updateMany.mockImplementationOnce(async () => {
+        if (stage === 'claim') await service.shutdown();
+        return { count: 2 };
+      });
+      db.game.create.mockImplementationOnce(async () => {
+        if (stage === 'game write') await service.shutdown();
+        return { id: 'new-game' };
+      });
+      const committed: string[] = [];
+      db.$transaction.mockImplementation(async (write) => {
+        const result = await write(db);
+        if (result === 'new-game') {
+          committed.push(result);
+          if (stage === 'committed') await service.shutdown();
+        }
+        return result;
+      });
+
+      await add('b');
+      expect(committed).toEqual(stage === 'committed' ? ['new-game'] : []);
+      expect(db.game.create).toHaveBeenCalledTimes(stage === 'claim' ? 0 : 1);
+      expect(ws.sendToUser.mock.calls.filter(([, event]) => event === 'match-found')).toHaveLength(
+        stage === 'committed' ? 2 : 0
+      );
+      expect(service.getQueueStats().queueSize).toBe(stage === 'committed' ? 0 : 2);
+    }
+  );
+
+  it('does not reclaim a pair on a transaction retry after shutdown', async () => {
+    const { service, add, tickets, db } = setup();
+    await add('a');
+    tickets.updateMany
+      .mockImplementationOnce(async () => {
+        await service.shutdown();
+        throw Object.assign(new Error('rolled back'), { code: 'P2034' });
+      })
+      .mockResolvedValue({ count: 2 });
+    await add('b');
+    expect(tickets.updateMany).toHaveBeenCalledTimes(1);
+    expect(db.game.create).not.toHaveBeenCalled();
+    expect(service.getQueueStats().queueSize).toBe(2);
+  });
+
+  it('does not begin orphan recovery when a heartbeat finishes after shutdown', async () => {
+    const { service, add, tickets } = setup();
+    await add('a');
+    tickets.findMany.mockClear();
+    tickets.updateMany.mockImplementationOnce(async () => {
+      await service.shutdown();
+      return { count: 1 };
+    });
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(tickets.updateMany).toHaveBeenCalledTimes(1);
+    expect(tickets.findMany).not.toHaveBeenCalled();
+  });
+
   it('reports expiration instead of leaving a false active status', async () => {
     const { service, add, ws } = setup();
     await add('a');
