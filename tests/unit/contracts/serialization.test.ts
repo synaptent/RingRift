@@ -204,10 +204,18 @@ describe('serialization', () => {
           configurable: true,
         });
         const game = createGameStateWithMoves();
+        game.turnPoints = { points: [3, 1], ringsAtTurnStart: 7 };
+        game.realMoves = { idle: [2], solo: 1, soloTurns: 1 };
         const saved = serializeGameState(game);
         const restored = deserializeGameState(saved);
         expect(restored.moveHistory[0].timestamp).toBeInstanceOf(Date);
         saved.moveHistory[0].to.x = 6;
+        saved.board.formedLines?.pop();
+        saved.turnPoints?.points.pop();
+        saved.realMoves?.idle.pop();
+        expect(restored.board.formedLines).toHaveLength(1);
+        expect(restored.turnPoints?.points).toEqual([3, 1]);
+        expect(restored.realMoves?.idle).toEqual([2]);
         expect(restored.moveHistory[0].to).toEqual({ x: 3, y: 3 });
       } finally {
         globalThis.structuredClone = native;
@@ -367,7 +375,7 @@ describe('serialization', () => {
 
     it('should handle board with no formedLines', () => {
       const board = createMinimalBoardState();
-      (board as { formedLines?: unknown[] }).formedLines = undefined;
+      delete (board as { formedLines?: unknown[] }).formedLines;
       const serialized = serializeBoardState(board);
 
       expect(serialized.formedLines).toEqual([]);
@@ -731,10 +739,12 @@ describe('serialization', () => {
         territoryVictoryThreshold: 33,
       };
 
-      const state = deserializeGameState(serialized);
+      const state = jsonToGameState(JSON.stringify(serialized));
 
       expect(state.moveHistory).toHaveLength(1);
       expect(state.moveHistory[0].id).toBe('move-1');
+      expect(state.moveHistory[0].timestamp).toBeInstanceOf(Date);
+      expect(state.moveHistory[0].timestamp.toISOString()).toBe('2024-01-01T10:00:00.000Z');
     });
 
     it('should handle missing totalRingsEliminated', () => {
