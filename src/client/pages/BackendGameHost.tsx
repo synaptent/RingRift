@@ -84,6 +84,7 @@ import { useSoundOptional } from '../contexts/SoundContext';
 import { useBackendBoardSelection } from '../hooks/useBackendBoardSelection';
 import { usePlacementGesture } from '../hooks/usePlacementGesture';
 import { useBackendBoardHandlers } from '../hooks/useBackendBoardHandlers';
+import { onlineChoiceForHighlights } from '../utils/onlinePayment';
 import { useBackendGameStatus } from '../hooks/useBackendGameStatus';
 import { useBackendChat } from '../hooks/useBackendChat';
 import { useBackendTelemetry } from '../hooks/useBackendTelemetry';
@@ -219,7 +220,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     gameId,
     viewerId: user?.id,
     gameState,
-    victoryState: announcedResult,
+    victoryState,
     routeGameId,
     weirdStateType: telemetry.weirdStateType,
     weirdStateFirstSeenAt: telemetry.weirdStateFirstSeenAt,
@@ -928,7 +929,10 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   // Derive decision-phase board highlights (if any) from the current GameState
   // and pending PlayerChoice, then feed them into the BoardViewModel so the
   // BoardView can render consistent geometry overlays for all roles.
-  const baseDecisionHighlights = deriveBoardDecisionHighlights(gameState, pendingChoice);
+  const baseDecisionHighlights = deriveBoardDecisionHighlights(
+    gameState,
+    onlineChoiceForHighlights(pendingChoice, gameState.board.type)
+  );
 
   // Optional-capture visibility (backend): when the game is in capture phase
   // with no explicit PlayerChoice but canonical overtaking_capture moves

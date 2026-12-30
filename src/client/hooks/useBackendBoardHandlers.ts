@@ -49,6 +49,7 @@ import {
 import type { TerritoryRegionOption } from '../components/TerritoryRegionChoiceDialog';
 import { lineRewardFromClick } from '../utils/lineRewardClick';
 import { territoryChoicesAt } from '../utils/territoryChoiceSpaces';
+import { paymentCell } from '../utils/onlinePayment';
 import { useOnlineRecovery } from './useOnlineRecovery';
 import { usePendingMovement } from './usePendingMovement';
 
@@ -818,8 +819,10 @@ export function useBackendBoardHandlers(
         // Handle ring_elimination choice
         if (currentPendingChoice.type === 'ring_elimination') {
           const options = currentPendingChoice.options ?? [];
+          const cell = paymentCell(pos, board.type);
           const matching = options.find(
-            (opt) => opt.stackPosition && positionsEqual(opt.stackPosition, pos)
+            (opt) =>
+              opt.stackPosition && positionsEqual(paymentCell(opt.stackPosition, board.type), cell)
           );
           if (matching) {
             currentRespondToChoice(currentPendingChoice, matching);
