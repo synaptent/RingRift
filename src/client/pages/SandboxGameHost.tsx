@@ -732,9 +732,8 @@ export const SandboxGameHost: React.FC = () => {
     if (action === 'save') diagnosticsActions.setShowSaveStateDialog(true);
   };
 
-  const away = !sandboxEngine || isViewingHistory || isInReplayMode;
-  const { table, backToGame, toBoard } = useHistoryReturn(away, exitHistory, stopLoad);
-  const trackSetup = useSetupFocus(setup.fields, cancelCheck, toBoard);
+  const view = { ready: !!sandboxEngine, history: isViewingHistory, replay: isInReplayMode };
+  const { table, backToGame, toBoard } = useHistoryReturn(view, exitHistory, stopLoad, clearReplay);
   const handleLoadScenario = useCallback(
     async (scenario: LoadableScenario, archiveSignal?: AbortSignal) => {
       try {
@@ -1084,12 +1083,12 @@ export const SandboxGameHost: React.FC = () => {
     });
   };
 
-  // Game lifecycle functions are now provided by useSandboxGameLifecycle hook:
-  // - lifecycleActions.startLocalGame(config) - start local-only sandbox
-  // - lifecycleActions.startGame(config) - attempt backend, fallback to local
-  // - lifecycleActions.applyQuickStartPreset(preset) - apply preset and start
-  // - lifecycleActions.resetToSetup() - return to setup screen
-  // - lifecycleActions.rematch() - start new game with same config
+  const { trackSetup, changeSetup } = useSetupFocus(
+    setup.fields,
+    cancelCheck,
+    toBoard,
+    lifecycleActions.resetToSetup
+  );
 
   // Keep the preset action separate from the inline actions object returned by
   // the lifecycle hook. The function itself is memoized by the hook, while the
@@ -2385,11 +2384,8 @@ export const SandboxGameHost: React.FC = () => {
             text: running ? `${description} ${reminder}` : description,
             topic: null,
           }}
-          actions={
-            isViewingHistory && !isInReplayMode ? (
-              <Button onClick={backToGame}>Back to the game</Button>
-            ) : null
-          }
+          liveTimeMs={running && !positionDialogOpen ? timeLeft : undefined}
+          actions={<Button onClick={backToGame}>Back to the game</Button>}
         />
       );
     }
@@ -2606,10 +2602,6 @@ export const SandboxGameHost: React.FC = () => {
     !(linkedPreset || startingPreset || playback.ending);
   const resultOpen = resultReady && !positionDialogOpen && !loadingPosition;
   const notice = resultReady ? 'ended' : running ? { reminder, timeLeft } : undefined;
-  const dismissResult = useCallback(() => {
-    launch.cancel();
-    setIsSandboxVictoryModalDismissed(true);
-  }, [launch]);
 
   const launchProgress = launchStage && (
     <div className="mx-auto flex max-w-md items-center justify-between gap-3 rounded-xl border border-slate-600 bg-slate-900 p-3 text-sm shadow-xl">
@@ -2731,7 +2723,7 @@ export const SandboxGameHost: React.FC = () => {
           size="sm"
           className="min-h-11! shrink-0 whitespace-nowrap max-sm:px-2.5"
           disabled={launchStage === 'creating'}
-          onClick={lifecycleActions.resetToSetup}
+          onClick={changeSetup}
         >
           Change setup
         </Button>
@@ -2805,9 +2797,13 @@ export const SandboxGameHost: React.FC = () => {
           gameDurationMs={sandboxGameDurationMs}
           aiAverageThinkTimeMsByPlayer={sandboxAiAverageThinkTimeMsByPlayer}
           sessionRecord={humanSeat === undefined ? null : sandboxSessionRecord}
-          onClose={dismissResult}
+          onShowBoard={view.replay || view.history ? backToGame : undefined}
+          onClose={() => {
+            launch.cancel();
+            setIsSandboxVictoryModalDismissed(true);
+          }}
           onCancelRematchCheck={launchStage === 'checking' ? launch.cancel : undefined}
-          onReturnToLobby={lifecycleActions.resetToSetup}
+          onReturnToLobby={changeSetup}
           onRematch={lifecycleActions.rematch}
           onSubmitForTraining={handleSubmitForTraining}
           trainingSubmission={trainingSubmissionState}
@@ -2847,7 +2843,7 @@ export const SandboxGameHost: React.FC = () => {
       />
 
       {tableHud && (
-        <main ref={table} id="main-content">
+        <main {...table} id="main-content">
           <GameTable
             viewModel={tableHud}
             nearPlayer={nearSeat ?? 1}

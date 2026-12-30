@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import clsx from 'clsx';
 import type { GamePhase } from '../../../shared/types/game';
 import { getCountdownSeverity, formatDecisionCountdown } from '../../utils/countdown';
+import { LiveGameTimer } from '../PositionDialogNotice';
 import { Button } from '../ui/Button';
 import type { TurnGuide } from './turnGuide';
 
@@ -22,6 +23,8 @@ export interface TurnGuidePanelProps {
   placement?: PlacementCount | null | undefined;
   /** Time left for a decision, when it has a limit. */
   countdownMs?: number | null | undefined;
+  /** The live player's clock while inspecting a different position. */
+  liveTimeMs?: number | undefined;
   onHelp?: (() => void) | undefined;
   /** Buttons for this step. */
   actions?: ReactNode;
@@ -63,6 +66,7 @@ export function TurnGuidePanel({
   lastTurn,
   placement,
   countdownMs,
+  liveTimeMs,
   onHelp,
   actions,
   children,
@@ -99,8 +103,13 @@ export function TurnGuidePanel({
       )}
       {placement && placement.counts.length > 1 && <RingCount {...placement} />}
       {children}
-      {(actions || onHelp) && (
+      {(actions || onHelp || liveTimeMs != null) && (
         <div className="flex flex-wrap items-center gap-2">
+          {liveTimeMs != null && (
+            <p className="text-amber-200">
+              Live game · <LiveGameTimer timeLeft={liveTimeMs} />
+            </p>
+          )}
           {actions}
           {onHelp && (
             <Button

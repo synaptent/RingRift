@@ -106,6 +106,24 @@ describe('Dialog focus during updates', () => {
     }
   });
 
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    'leaves composition Escape to the input method and handles the next Escape (%j)',
+    (event) => {
+      const close = jest.fn();
+      render(
+        <Dialog isOpen onClose={close}>
+          <input aria-label="Search" />
+        </Dialog>
+      );
+      const input = screen.getByRole('textbox');
+      expect(fireEvent.keyDown(input, { key: 'Escape', ...event })).toBe(true);
+      expect(close).not.toHaveBeenCalled();
+      expect(input).toHaveFocus();
+      expect(fireEvent.keyDown(input, { key: 'Escape' })).toBe(false);
+      expect(close).toHaveBeenCalledTimes(1);
+    }
+  );
+
   it('uses the current Escape permission without losing focus', () => {
     const close = jest.fn();
     const view = (enabled: boolean) => (
