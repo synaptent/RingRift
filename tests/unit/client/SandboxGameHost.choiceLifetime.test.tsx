@@ -1025,21 +1025,54 @@ describe('sandbox choice lifetime across game boundaries', () => {
   it('keeps the free alternative and then pays exactly one ring for the chosen line', async () => {
     jest.useFakeTimers();
     const game = await restoredLine(5);
+    const original = game.engine().getGameState();
+    const takeLine = async () => {
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Take a6–e6 for a ring' }));
+      });
+      // Skip the claim animation, not the payment preview.
+      fireEvent.keyDown(screen.getByTestId('board-view'), { key: ' ' });
+    };
     await waitForPayment();
     expect(game.engine().getGameState().moveHistory).toHaveLength(0);
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Take a6–e6 for a ring' }));
-    });
+    await takeLine();
     expect(game.engine().getGameState().board.stacks.get('5,4')?.rings).toEqual([1, 1]);
+    expect(game.state().sandboxPendingChoice?.type).toBe('ring_elimination');
     await waitForPayment();
     const after = game.engine().getGameState();
     expect(after.board.stacks.get('5,4')?.rings).toEqual([1]);
-    expect(after.moveHistory.map((move) => move.type)).toEqual([
-      'choose_line_option',
-      'eliminate_rings_from_stack',
-      'no_territory_action',
-    ]);
+    expect(after.moveHistory[0].type).toBe('choose_line_option');
+    const payments = after.moveHistory.filter((m) => m.type === 'eliminate_rings_from_stack');
+    expect(payments).toHaveLength(1);
     expect(game.state().sandboxPendingChoice).toBeNull();
+    await game.restore(false, original);
+    await takeLine();
+    await act(async () => {
+      fireEvent.click(getSquareCell(stack.x, stack.y));
+    });
+    await waitForPayment();
+    const manual = game.engine().getGameState();
+    const notation = (moves: Move[]) =>
+      serializeGameNotation({ boardType: 'square8', numPlayers: 2, moves });
+    expect(notation(after.moveHistory)).toBe(notation(manual.moveHistory));
+    expect(fingerprintGameState(after)).toBe(fingerprintGameState(manual));
+  });
+
+  it('records a single blocked cap as a forced elimination, not a line payment', async () => {
+    jest.useFakeTimers();
+    const game = setup(2, true);
+    const state = game.engine().getGameState();
+    state.currentPhase = 'forced_elimination';
+    state.players[0].ringsInHand = 0;
+    addStack(state.board, { x: 0, y: 0 }, 1, 2);
+    for (const key of ['0,1', '1,0', '1,1']) state.board.collapsedSpaces.set(key, 2);
+    state.players[1].territorySpaces = 3;
+    await game.restore(false, state);
+    expect(game.engine().getValidMoves(1)).toMatchObject([{ type: 'forced_elimination' }]);
+    await waitForPayment();
+    const after = game.engine().getGameState();
+    expect(after.moveHistory).toMatchObject([{ type: 'forced_elimination', to: { x: 0, y: 0 } }]);
+    expect(after.totalRingsEliminated).toBe(2);
   });
 
   it('restores one payment and records exactly the same cap as a manual press', async () => {
