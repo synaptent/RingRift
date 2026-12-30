@@ -16,7 +16,6 @@ Training:
 """
 from __future__ import annotations
 
-
 import logging
 import math
 import re
@@ -34,6 +33,10 @@ from torch.optim.swa_utils import SWALR, AveragedModel
 
 from ..models import BoardType, Position
 from ..rules.legacy.move_type_aliases import convert_legacy_move_type
+from .nnue_move_indices import (
+    policy_move_indices,
+    pos_to_flat_index as pos_to_flat_index,
+)
 
 if TYPE_CHECKING:
     from torch.utils.data import DataLoader
@@ -358,26 +361,6 @@ class RingRiftNNUEWithPolicy(nn.Module):
         return policy_model
 
 
-def pos_to_flat_index(pos: Position, board_size: int, board_type: BoardType) -> int:
-    """Convert a Position to a flattened board index for policy heads.
-
-    Args:
-        pos: Position with x, y coordinates
-        board_size: Size of the board (e.g., 8 for square8)
-        board_type: Board type for coordinate handling
-
-    Returns:
-        Flattened index in range [0, board_size * board_size)
-    """
-    if board_type in (BoardType.HEXAGONAL, BoardType.HEX8):
-        radius = (board_size - 1) // 2
-        cx = pos.x + radius
-        cy = pos.y + radius
-        return cy * board_size + cx
-    else:
-        return pos.y * board_size + pos.x
-
-
 def encode_moves_for_policy(
     moves: list,
     board_size: int,
@@ -400,28 +383,12 @@ def encode_moves_for_policy(
         - to_indices: Shape (max_moves,) flattened to position indices
         - move_mask: Shape (max_moves,) boolean mask for valid moves
     """
-    center = board_size // 2
     from_indices = torch.zeros(max_moves, dtype=torch.long, device=device)
     to_indices = torch.zeros(max_moves, dtype=torch.long, device=device)
     move_mask = torch.zeros(max_moves, dtype=torch.bool, device=device)
 
     for i, move in enumerate(moves[:max_moves]):
-        from_pos = getattr(move, 'from_pos', None)
-        if from_pos is None:
-            from_idx = center * board_size + center
-        else:
-            from_idx = pos_to_flat_index(from_pos, board_size, board_type)
-
-        to_pos = getattr(move, 'to', None)
-        if to_pos is None:
-            to_pos = from_pos
-        if to_pos is None:
-            to_idx = center * board_size + center
-        else:
-            to_idx = pos_to_flat_index(to_pos, board_size, board_type)
-
-        from_indices[i] = from_idx
-        to_indices[i] = to_idx
+        from_indices[i], to_indices[i] = policy_move_indices(move, board_size, board_type)
         move_mask[i] = True
 
     return from_indices, to_indices, move_mask
@@ -1629,30 +1596,12 @@ def _encode_legal_moves_static(
     """Static version of move encoding for multiprocessing."""
     import numpy as np
 
-    center = board_size // 2
-    center_idx = center * board_size + center
-
     from_indices = np.zeros(max_moves, dtype=np.int64)
     to_indices = np.zeros(max_moves, dtype=np.int64)
     move_mask = np.zeros(max_moves, dtype=bool)
 
     for i, move in enumerate(legal_moves[:max_moves]):
-        from_pos = getattr(move, 'from_pos', None)
-        if from_pos is None:
-            from_idx = center_idx
-        else:
-            from_idx = pos_to_flat_index(from_pos, board_size, board_type)
-
-        to_pos = getattr(move, 'to', None)
-        if to_pos is None:
-            to_pos = from_pos
-        if to_pos is None:
-            to_idx = center_idx
-        else:
-            to_idx = pos_to_flat_index(to_pos, board_size, board_type)
-
-        from_indices[i] = from_idx
-        to_indices[i] = to_idx
+        from_indices[i], to_indices[i] = policy_move_indices(move, board_size, board_type)
         move_mask[i] = True
 
     return from_indices, to_indices, move_mask
@@ -2686,77 +2635,17 @@ class NNUEPolicyDataset(Dataset):
         return samples
 
     def _find_move_index(self, played_move, legal_moves: list) -> int:
-        """Find the index of played_move in legal_moves.
-
-        Matches by type, from_pos, and to positions.
-        """
-        played_type = getattr(played_move, 'type', None)
-        played_from = getattr(played_move, 'from_pos', None)
-        played_to = getattr(played_move, 'to', None)
-
-        for i, legal in enumerate(legal_moves):
-            legal_type = getattr(legal, 'type', None)
-            legal_from = getattr(legal, 'from_pos', None)
-            legal_to = getattr(legal, 'to', None)
-
-            # Match by type
-            if played_type != legal_type:
-                continue
-
-            # Match by from position (if both have one)
-            if played_from is not None and legal_from is not None:
-                if played_from.x != legal_from.x or played_from.y != legal_from.y:
-                    continue
-            elif played_from is not None or legal_from is not None:
-                # One has from_pos and other doesn't
-                continue
-
-            # Match by to position (if both have one)
-            if played_to is not None and legal_to is not None:
-                if played_to.x != legal_to.x or played_to.y != legal_to.y:
-                    continue
-            elif played_to is not None or legal_to is not None:
-                continue
-
-            return i
-
-        return -1  # Not found
+        """Match the worker's move type and endpoint comparison."""
+        return _find_move_index_static(played_move, legal_moves)
 
     def _encode_legal_moves(
         self,
         legal_moves: list,
     ) -> tuple["np.ndarray", "np.ndarray", "np.ndarray"]:
-        """Encode legal moves as numpy arrays."""
-        import numpy as np
-
-        max_moves = self.config.max_moves_per_position
-        center = self.board_size // 2
-        center_idx = center * self.board_size + center
-
-        from_indices = np.zeros(max_moves, dtype=np.int64)
-        to_indices = np.zeros(max_moves, dtype=np.int64)
-        move_mask = np.zeros(max_moves, dtype=bool)
-
-        for i, move in enumerate(legal_moves[:max_moves]):
-            from_pos = getattr(move, 'from_pos', None)
-            if from_pos is None:
-                from_idx = center_idx
-            else:
-                from_idx = pos_to_flat_index(from_pos, self.board_size, self.config.board_type)
-
-            to_pos = getattr(move, 'to', None)
-            if to_pos is None:
-                to_pos = from_pos
-            if to_pos is None:
-                to_idx = center_idx
-            else:
-                to_idx = pos_to_flat_index(to_pos, self.board_size, self.config.board_type)
-
-            from_indices[i] = from_idx
-            to_indices[i] = to_idx
-            move_mask[i] = True
-
-        return from_indices, to_indices, move_mask
+        """Use the same arrays and padding as the multiprocessing worker."""
+        return _encode_legal_moves_static(
+            legal_moves, self.board_size, self.config.max_moves_per_position, self.config.board_type
+        )
 
     def __len__(self) -> int:
         return len(self.samples)
