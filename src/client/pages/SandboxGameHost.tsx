@@ -50,7 +50,6 @@ import {
   DECLINE_LABEL,
   describeChain,
   describeClaimCost,
-  describeLastTurn,
   areasOnOffer,
   describePicked,
   getTurnGuide,
@@ -63,6 +62,7 @@ import { Button } from '../components/ui/Button';
 import { SandboxWarnings } from '../components/sandbox/SandboxWarnings';
 import { PracticeNotes } from '../components/sandbox/PracticeNotes';
 import { SandboxResultGuide } from '../components/sandbox/SandboxResultGuide';
+import { SandboxTurnGuide } from '../components/sandbox/SandboxTurnGuide';
 import { OnboardingModal } from '../components/OnboardingModal';
 // Sandbox components for decomposed view
 import { SandboxBoardSection, SandboxGameTools } from '../components/sandbox';
@@ -2420,7 +2420,7 @@ export const SandboxGameHost: React.FC = () => {
 
     const isHuman = sandboxCurrentPlayer?.type === 'human';
     const placement = humanToAct ? (sandboxEngine?.getPlacementChoice?.() ?? null) : null;
-    const { topic, ...guideText } = getTurnGuide({
+    const guide = getTurnGuide({
       phase,
       actor: {
         name: nameOf(sandboxGameState.currentPlayer),
@@ -2448,25 +2448,18 @@ export const SandboxGameHost: React.FC = () => {
       ),
     });
 
+    const { topic } = guide;
     return (
-      <TurnGuidePanel
-        phase={phase}
-        guide={
-          isPaused && !stepping
-            ? {
-                // The board finishes the turn on show.
-                title: playback.playing ? 'Pausing after this turn' : 'Paused',
-                text: 'Press Play to go on, or Next move to see one move at a time.',
-                topic: null,
-              }
-            : { ...guideText, topic }
-        }
+      <SandboxTurnGuide
+        state={sandboxGameState}
+        engine={sandboxEngine}
+        nameOf={nameOf}
+        guide={guide}
+        paused={isPaused && !stepping}
+        playing={playback.playing}
+        showLastTurn={humanToAct && !selected}
+        beginner={isBeginnerMode && isLocalPlayerTurn}
         warning={humanToAct ? invalidMoveMessage : null}
-        lastTurn={
-          humanToAct && !selected
-            ? describeLastTurn(sandboxGameState.moveHistory, sandboxGameState.currentPlayer, nameOf)
-            : null
-        }
         placement={
           placement && { ...placement, onChoose: (count) => void changePlacementCount(count) }
         }
@@ -2556,7 +2549,7 @@ export const SandboxGameHost: React.FC = () => {
             )}
           </div>
         )}
-      </TurnGuidePanel>
+      </SandboxTurnGuide>
     );
   };
 
