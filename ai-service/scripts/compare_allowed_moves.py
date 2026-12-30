@@ -8,7 +8,8 @@ positions after the played moves, so they can't see a move that only one engine 
 The order of the lists isn't compared: the engines often list the same moves in different orders.
 
 The files hold games as written by scripts/generate_py_differential_fixture.py. That script also
-makes the games for a longer run. Prints a report and ends with 1 if anything differs.
+makes the games for a longer run. Recordings marked explicit-v2 use that turn protocol in
+both engines. Prints a report and ends with 1 if anything differs.
 
 Usage (from ai-service/):
   PYTHONPATH=. python scripts/compare_allowed_moves.py ../tests/fixtures/py-differential/games.json
@@ -49,19 +50,35 @@ def _line(value: dict[str, Any]) -> str:
     return json.dumps(value, separators=(",", ":")) + "\n"
 
 
+class InvalidRecording(ValueError):
+    """The selected fixture cannot be replayed as written."""
+
+
+def _position(state: GameState) -> dict[str, Any]:
+    return {
+        "hash": _compute_state_hash(state),
+        "allowed": [m.model_dump(mode="json", by_alias=True, exclude_none=True) for m in allowed_moves(state)],
+    }
+
+
 def write_game(name: str, game: dict[str, Any], out: TextIO) -> None:
     """Replay one game here and write each position's allowed moves and the played move."""
-    out.write(_line({"game": name, "board": game["board"], "players": game["players"]}))
+    moves = game.get("moves")
+    if not isinstance(moves, list):
+        raise InvalidRecording(f"{name}: expected a list of moves")
+    header = {"game": name, "board": game["board"], "players": game["players"]}
     state = create_initial_state(board_type=BoardType(game["board"]), num_players=game["players"])
-    for number, played in enumerate([*game["moves"], None], 1):
-        moves = allowed_moves(state)
-        row = {
-            "hash": _compute_state_hash(state),
-            "allowed": [m.model_dump(mode="json", by_alias=True, exclude_none=True) for m in moves],
-        }
-        if played is None:
-            out.write(_line(row))
-            return
+    if "turnProtocol" in game:
+        if game["turnProtocol"] != "explicit-v2":
+            raise InvalidRecording(f"{name}: unsupported turnProtocol {game['turnProtocol']!r}")
+        # Match generate_py_differential_fixture.py --explicit-turns on both sides.
+        header["turnProtocol"] = game["turnProtocol"]
+        state = state.model_copy(update={"rules_options": {"turnProtocol": game["turnProtocol"]}})
+    out.write(_line(header))
+    for number, played in enumerate(moves, 1):
+        if not isinstance(played, dict):
+            raise InvalidRecording(f"{name}: expected an object for move {number}")
+        row = _position(state)
         move = Move.model_validate({**played, "id": str(number), "timestamp": "2026-01-01T00:00:00Z", "thinkTime": 0})
         try:
             state = GameEngine.apply_move(state, move, recorded_replay=True)
@@ -69,6 +86,8 @@ def write_game(name: str, game: dict[str, Any], out: TextIO) -> None:
             out.write(_line({**row, "played": played, "refused": str(error)}))
             return
         out.write(_line({**row, "played": played}))
+    # The final position has no played move. A null in the file is never an end marker.
+    out.write(_line(_position(state)))
 
 
 def compare(files: list[Path], only: str | None = None) -> dict[str, Any]:
@@ -80,16 +99,19 @@ def compare(files: list[Path], only: str | None = None) -> dict[str, Any]:
         text=True,
     ) as typescript:
         assert typescript.stdin and typescript.stdout
-        for file in files:
-            for game in json.loads(file.read_text()):
-                name = f"{file.name}: {game['board']} {game['players']}p seed {game['seed']}"
-                if only is None or only in name:
-                    write_game(name, game, typescript.stdin)
-        typescript.stdin.close()
-        report = json.loads(typescript.stdout.read())
+        try:
+            for file in files:
+                for game in json.loads(file.read_text()):
+                    name = f"{file.name}: {game['board']} {game['players']}p seed {game['seed']}"
+                    if only is None or only in name:
+                        write_game(name, game, typescript.stdin)
+        finally:
+            # Finish the pipe even on a bad recording. Closing stdout first
+            # causes Node to fail with EPIPE while sending its partial report.
+            output, _ = typescript.communicate()
     if typescript.returncode:
         raise RuntimeError(f"The TypeScript half ended with {typescript.returncode}")
-    return report
+    return json.loads(output)
 
 
 def main() -> int:
@@ -98,7 +120,10 @@ def main() -> int:
     parser.add_argument("--only", help="Only the games whose name holds this text, such as 'square8 2p'")
     args = parser.parse_args()
 
-    report = compare(args.files, args.only)
+    try:
+        report = compare(args.files, args.only)
+    except InvalidRecording as error:
+        parser.error(str(error))
     differences = report.pop("differences")
     print(json.dumps(report, indent=2))
     # The position with the fewest pieces on the board is the easiest one to check by hand.
