@@ -74,6 +74,18 @@ describe('SaveStateDialog', () => {
       fireEvent.click(screen.getByRole('checkbox'));
       fireEvent.click(screen.getByRole('button', { name: 'Save' }));
       expect(screen.getByRole('alert')).toHaveTextContent(/20.*Nothing was removed.*My Scenarios/i);
+      const help = screen.getByRole('alert');
+      expect(help).toHaveTextContent(/Download JSON only/i);
+      expect(help).toHaveTextContent(
+        /More options.*Show analysis tools during the game.*Browse saved positions.*My Scenarios/i
+      );
+      expect(help).toHaveTextContent(/return here.*Save/i);
+      const setup = screen.getByRole('link', { name: 'Open setup in a new tab' });
+      expect(setup).toHaveAttribute('href', '/sandbox');
+      expect(setup).toHaveAttribute('target', '_blank');
+      expect(setup).toHaveAttribute('rel', expect.stringContaining('noopener'));
+      expect(fireEvent.keyDown(setup, { key: 'Enter', repeat: true })).toBe(false);
+      expect(screen.getByRole('button', { name: 'Download JSON only' })).toBeEnabled();
       expect(localStorage.getItem(key)).toBe(before);
       expect(name).toHaveValue('Endgame');
       expect(description).toHaveValue('Try another reply');
@@ -89,6 +101,49 @@ describe('SaveStateDialog', () => {
       const [added, ...retained] = loadCustomScenarios();
       expect(added).toMatchObject({ name: 'Endgame', description: 'Try another reply' });
       expect(retained).toEqual(original.slice(1));
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  it('keeps the route to free space across file retries only for the full list', () => {
+    const real = jest.requireActual<typeof statePersistence>(
+      '../../../src/client/sandbox/statePersistence'
+    );
+    const key = CUSTOM_SCENARIOS_STORAGE_KEY;
+    const row = real.buildScenario(mockGameState, { name: 'Existing' });
+    const full = JSON.stringify(
+      Array.from({ length: MAX_CUSTOM_SCENARIOS }, (_, i) => ({ ...row, id: String(i) }))
+    );
+    localStorage.setItem(key, full);
+    try {
+      mockSaveCurrentGameState.mockImplementationOnce(real.saveCurrentGameState);
+      mockExportScenarioToFile.mockImplementationOnce(() => {
+        throw new Error('Download blocked');
+      });
+      render(<SaveStateDialog isOpen onClose={mockOnClose} gameState={mockGameState} />);
+      fireEvent.change(screen.getByLabelText(/Name/), { target: { value: 'Before promotion' } });
+      const save = screen.getByRole('button', { name: 'Save' });
+      fireEvent.click(save);
+      const download = screen.getByRole('button', { name: 'Download JSON only' });
+      fireEvent.click(download);
+      expect(screen.getByRole('alert')).toHaveTextContent(/download failed/i);
+      expect(screen.getByRole('link', { name: 'Open setup in a new tab' })).toBeVisible();
+      fireEvent.click(download);
+      expect(screen.getByRole('status')).toHaveTextContent(/still unsaved/i);
+      expect(screen.queryByText(/download failed/i)).toBeNull();
+      expect(screen.getByRole('link', { name: 'Open setup in a new tab' })).toBeVisible();
+      expect(mockExportScenarioToFile).toHaveBeenLastCalledWith(
+        expect.objectContaining({ name: 'Before promotion' })
+      );
+      mockSaveCurrentGameState.mockImplementationOnce(() => {
+        throw new Error('Storage unavailable');
+      });
+      fireEvent.click(save);
+      expect(screen.getByRole('alert')).toHaveTextContent('Storage unavailable');
+      expect(screen.queryByRole('link')).toBeNull();
+      expect(localStorage.getItem(key)).toBe(full);
+      expect(mockOnClose).not.toHaveBeenCalled();
     } finally {
       localStorage.removeItem(key);
     }
@@ -710,6 +765,8 @@ describe('SaveStateDialog', () => {
       render(<SaveStateDialog {...props} />);
       submitWithExport();
       expect(screen.getByRole('alert')).toHaveTextContent('Storage full');
+      expect(screen.queryByRole('link', { name: 'Open setup in a new tab' })).toBeNull();
+      expect(screen.queryByText(/delete a position/i)).toBeNull();
       expect(mockOnSaved).not.toHaveBeenCalled();
       expect(mockExportScenarioToFile).not.toHaveBeenCalled();
       expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
