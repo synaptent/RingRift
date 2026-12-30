@@ -35,15 +35,17 @@ def _iter_chunks(items: list[str], chunk_size: int = _SQL_IN_CHUNK_SIZE):
         yield items[idx : idx + chunk_size]
 
 
-def _opening_rows(conn: sqlite3.Connection, table: str, fields: str, ids: list[str]):
-    """Use fixed schema expressions and bind the requested IDs in bounded groups."""
+def _requested_rows(conn: sqlite3.Connection, table: str, fields: str, ids: list[str]):
+    """Bind IDs in bounded groups. Table and fields are fixed schema expressions."""
+    order = " ORDER BY game_moves.game_id, move_number" if table == "game_moves" else ""
     for chunk in _iter_chunks(ids):
         # SQLite may store "7" as an integer. Return the caller's key even when
         # the table applies numeric affinity or a case-insensitive collation.
         values = ",".join(["(?)"] * len(chunk))
         yield from conn.execute(
             f"WITH requested(id) AS (VALUES {values}) "
-            f"SELECT requested.id, {fields} FROM requested JOIN {table} ON {table}.game_id = requested.id",
+            f"SELECT requested.id AS game_id, {fields} FROM requested "
+            f"JOIN {table} ON {table}.game_id = requested.id{order}",
             chunk,
         )
 
@@ -117,7 +119,7 @@ class ReplayBatchQueriesMixin:
                         "WHEN compressed IN (1, '1') THEN 1 ELSE -1 END"
                     )
                 fields = f"CAST({payload} AS BLOB), {flag}"
-                for game_id, data, compressed in _opening_rows(conn, "game_initial_state", fields, list(states)):
+                for game_id, data, compressed in _requested_rows(conn, "game_initial_state", fields, list(states)):
                     if states[game_id] is not None or game_id in unreadable:
                         invalid(game_id, ValueError("Multiple recorded openings"))
                         continue
@@ -137,7 +139,7 @@ class ReplayBatchQueriesMixin:
                 if missing:
                     from app.training.initial_state import create_initial_state
 
-                    for game_id, board, players in _opening_rows(conn, "games", "board_type, num_players", missing):
+                    for game_id, board, players in _requested_rows(conn, "games", "board_type, num_players", missing):
                         try:
                             board_type = BoardType(board) if board else BoardType.SQUARE8
                             states[game_id] = create_initial_state(board_type=board_type, num_players=players)
@@ -190,49 +192,28 @@ class ReplayBatchQueriesMixin:
         results: dict[str, list[Move]] = {game_id: [] for game_id in unique_ids}
         unreadable: dict[str, str] = {}
         with self._get_conn() as conn:
-            if self._has_move_json_column:
-                for chunk in _iter_chunks(unique_ids):
-                    placeholders = ",".join("?" * len(chunk))
-                    rows = conn.execute(
-                        f"""
-                        SELECT game_id, move_json
-                        FROM game_moves
-                        WHERE game_id IN ({placeholders})
-                        ORDER BY game_id, move_number
-                        """,
-                        chunk,
-                    ).fetchall()
-                    for row in rows:
-                        if row["game_id"] in unreadable:
-                            continue
+            if self._has_move_json_column or self._has_column_schema:
+                fields = self._move_json_field if self._has_move_json_column else (
+                    "move_number, player, position_q, position_r, move_type"
+                )
+                for row in _requested_rows(conn, "game_moves", fields, unique_ids):
+                    game_id = row["game_id"]
+                    if game_id in unreadable:
+                        continue
+                    if self._has_move_json_column:
                         try:
-                            results[row["game_id"]].append(_deserialize_move(row["move_json"]))
+                            move = _deserialize_move(row["move_json"])
                         except ValidationError as exc:
-                            unreadable[row["game_id"]] = _short_reason(exc)
-            elif self._has_column_schema:
-                for chunk in _iter_chunks(unique_ids):
-                    placeholders = ",".join("?" * len(chunk))
-                    rows = conn.execute(
-                        f"""
-                        SELECT game_id, move_number, player, position_q, position_r, move_type
-                        FROM game_moves
-                        WHERE game_id IN ({placeholders})
-                        ORDER BY game_id, move_number
-                        """,
-                        chunk,
-                    ).fetchall()
-
-                    for row in rows:
-                        game_id = row["game_id"]
-                        if game_id in unreadable:
+                            unreadable[game_id] = _short_reason(exc)
                             continue
+                    else:
                         move = _move_from_columns(row)
-                        if move is not None:
-                            results[game_id].append(move)
-                        else:
+                        if move is None:
                             unreadable[game_id] = (
                                 f"move {row['move_number']} has no usable type, player or position"
                             )
+                            continue
+                    results[game_id].append(move)
 
             games_without_moves = [game_id for game_id in unique_ids if not results[game_id] and game_id not in unreadable]
             if games_without_moves:
@@ -260,14 +241,11 @@ class ReplayBatchQueriesMixin:
         """Fallback: get moves from inline JSON for multiple games."""
         columns = getattr(self, "_schema_columns", None) or set()
         if "moves" in columns:
-            for chunk in _iter_chunks(game_ids):
-                placeholders = ",".join("?" * len(chunk))
-                rows = conn.execute(f"SELECT game_id, moves FROM games WHERE game_id IN ({placeholders})", chunk)
-                for row in rows.fetchall():
-                    try:
-                        results[row["game_id"]] = _parse_inline_moves(row["moves"])
-                    except ValueError as exc:
-                        unreadable[row["game_id"]] = _short_reason(exc)
+            for row in _requested_rows(conn, "games", "moves", game_ids):
+                try:
+                    results[row["game_id"]] = _parse_inline_moves(row["moves"])
+                except ValueError as exc:
+                    unreadable[row["game_id"]] = _short_reason(exc)
 
         for game_id in game_ids:
             if not results[game_id] and game_id not in unreadable:
@@ -296,41 +274,31 @@ class ReplayBatchQueriesMixin:
         unique_ids = list(dict.fromkeys(game_ids))
         results: dict[str, dict[int, dict[str, float]]] = {}
         with self._get_conn() as conn:
-            for chunk in _iter_chunks(unique_ids):
-                placeholders = ",".join("?" * len(chunk))
-                rows = conn.execute(
-                    f"""
-                    SELECT game_id, move_number, move_probs FROM game_moves
-                    WHERE game_id IN ({placeholders})
-                    ORDER BY game_id, move_number
-                    """,
-                    chunk,
+            # get_moves_batch returns a compact list. A numbering gap would
+            # shift every later probability onto a different move.
+            bad_numbers = set()
+            next_number: dict[str, int] = {}
+            for row in _requested_rows(conn, "game_moves", "move_number, move_probs", unique_ids):
+                game_id = row["game_id"]
+                number = row["move_number"]
+                expected = next_number.get(game_id, 0)
+                if type(number) is not int or number != expected:
+                    bad_numbers.add(game_id)
+                next_number[game_id] = expected + 1
+                if row["move_probs"] is None:
+                    continue
+                try:
+                    policy = json.loads(row["move_probs"])
+                except (json.JSONDecodeError, TypeError) as exc:
+                    raise ValueError(f"{self._db_path}: game {game_id}: Malformed move_probs JSON at move {number}") from exc
+                if not isinstance(policy, dict) or not policy:
+                    raise ValueError(f"{self._db_path}: game {game_id}: Expected nonempty move_probs object at move {number}")
+                results.setdefault(game_id, {})[number] = policy
+            if refused := sorted(bad_numbers.intersection(results)):
+                others = f" (and {len(refused) - 1} more)" if len(refused) > 1 else ""
+                raise ValueError(
+                    f"{self._db_path}: game {refused[0]}{others}: Non-contiguous move numbers for move_probs"
                 )
-                # get_moves_batch returns a compact list. A numbering gap would
-                # shift every later probability onto a different move.
-                bad_numbers = set()
-                next_number: dict[str, int] = {}
-                for row in rows:
-                    game_id = row["game_id"]
-                    number = row["move_number"]
-                    expected = next_number.get(game_id, 0)
-                    if type(number) is not int or number != expected:
-                        bad_numbers.add(game_id)
-                    next_number[game_id] = expected + 1
-                    if row["move_probs"] is None:
-                        continue
-                    try:
-                        policy = json.loads(row["move_probs"])
-                    except (json.JSONDecodeError, TypeError) as exc:
-                        raise ValueError(f"{self._db_path}: game {game_id}: Malformed move_probs JSON at move {number}") from exc
-                    if not isinstance(policy, dict) or not policy:
-                        raise ValueError(f"{self._db_path}: game {game_id}: Expected nonempty move_probs object at move {number}")
-                    results.setdefault(game_id, {})[number] = policy
-                if refused := sorted(bad_numbers.intersection(results)):
-                    others = f" (and {len(refused) - 1} more)" if len(refused) > 1 else ""
-                    raise ValueError(
-                        f"{self._db_path}: game {refused[0]}{others}: Non-contiguous move numbers for move_probs"
-                    )
 
         return results
 
