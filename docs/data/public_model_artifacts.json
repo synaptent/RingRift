@@ -6,6 +6,7 @@
   "artifacts": {
     "hex8_2p": {
       "path": "ai-service/models/canonical_hex8_2p.pth",
+      "size_bytes": 39956715,
       "sha256": "f03972ef444f40a241657907bd8955240768825e0ac96d029cf4b15cf4e7ca06",
       "model_class": "HexNeuralNet_v2",
       "architecture_version": "v2.0.0",
@@ -15,6 +16,7 @@
     },
     "square8_2p": {
       "path": "ai-service/models/canonical_square8_2p.pth",
+      "size_bytes": 15301462,
       "sha256": "473f7f0aebf87eae2508132cb16104c8398ccde8c24f2fb6675a0bdba0d69b38",
       "model_class": "RingRiftCNN_v2",
       "architecture_version": "v2.0.0",
