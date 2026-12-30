@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import ProfilePage from '../../src/client/pages/ProfilePage';
@@ -41,7 +41,9 @@ jest.mock('../../src/client/services/api', () => ({
 describe('ProfilePage username update', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    (authApi.getProfile as jest.Mock).mockResolvedValue(mockInitialUser);
+    // A failure before Save must not leave one-time replies for the next test.
+    jest.mocked(authApi.updateProfile).mockReset();
+    (authApi.getProfile as jest.Mock).mockReset().mockResolvedValue(mockInitialUser);
     (userApi.getStats as jest.Mock).mockResolvedValue({ ratingHistory: [] });
     (gameApi.getUserGames as jest.Mock).mockResolvedValue({
       games: [],
@@ -49,22 +51,31 @@ describe('ProfilePage username update', () => {
     });
   });
 
+  async function renderProfile() {
+    // Flush the resolved account read before interacting with the editor.
+    await act(async () => {
+      render(
+        <MemoryRouter>
+          <ProfilePage />
+        </MemoryRouter>
+      );
+    });
+    expect(screen.getByRole('heading', { name: 'oldname' })).toBeInTheDocument();
+  }
+
   it('syncs updated profile username into AuthContext via updateUser()', async () => {
     const updatedUser = { ...mockInitialUser, username: 'newname' };
     (authApi.updateProfile as jest.Mock).mockResolvedValueOnce(updatedUser);
 
-    render(
-      <MemoryRouter>
-        <ProfilePage />
-      </MemoryRouter>
-    );
+    await renderProfile();
 
-    await waitFor(() => expect(screen.getByText('oldname')).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: 'Edit Profile' }));
     fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'newname' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    });
 
-    await waitFor(() => expect(screen.getByText('newname')).toBeInTheDocument());
+    expect(screen.getByText('newname')).toBeInTheDocument();
     expect(mockUpdateUser).toHaveBeenCalledTimes(1);
     expect(mockUpdateUser).toHaveBeenCalledWith(updatedUser);
   });
@@ -76,18 +87,15 @@ describe('ProfilePage username update', () => {
       username: 'othername',
     });
 
-    render(
-      <MemoryRouter>
-        <ProfilePage />
-      </MemoryRouter>
-    );
+    await renderProfile();
 
-    await waitFor(() => expect(screen.getByText('oldname')).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: 'Edit Profile' }));
     fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'othername' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    });
 
-    await waitFor(() => expect(screen.getByText('Failed to update profile')).toBeInTheDocument());
+    expect(screen.getByText('Failed to update profile')).toBeInTheDocument();
     expect(mockUpdateUser).not.toHaveBeenCalled();
   });
 
@@ -98,13 +106,9 @@ describe('ProfilePage username update', () => {
         refuse = reject;
       })
     );
-    render(
-      <MemoryRouter>
-        <ProfilePage />
-      </MemoryRouter>
-    );
+    await renderProfile();
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit Profile' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Profile' }));
     const input = screen.getByLabelText('Username');
     const cancel = screen.getByRole('button', { name: 'Cancel' });
     input.focus();
@@ -133,12 +137,8 @@ describe('ProfilePage username update', () => {
 
     async function saveWithoutAnswer(error: unknown = lost) {
       (authApi.updateProfile as jest.Mock).mockRejectedValueOnce(error);
-      render(
-        <MemoryRouter>
-          <ProfilePage />
-        </MemoryRouter>
-      );
-      fireEvent.click(await screen.findByRole('button', { name: 'Edit Profile' }));
+      await renderProfile();
+      fireEvent.click(screen.getByRole('button', { name: 'Edit Profile' }));
       fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'newname' } });
       await act(async () => {
         fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
