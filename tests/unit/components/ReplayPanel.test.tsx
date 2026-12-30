@@ -1,5 +1,6 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import { ReplayPanel } from '../../../src/client/components/ReplayPanel';
 import {
@@ -577,11 +578,14 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
 
     type Engine = NonNullable<SandboxGameToolsProps['sandboxEngine']>;
 
-    async function openBrowser(accepted: boolean) {
+    async function openBrowser(accepted: boolean, save = jest.fn()) {
       // The real tools panel stays expanded when the host makes the board playable.
       function Host({ engine }: { engine: Engine }) {
         const [replaying, setReplaying] = React.useState(false);
+        const [frame, setFrame] = React.useState<SandboxGameToolsProps['reviewPosition']>(null);
         const props: Partial<SandboxGameToolsProps> = {
+          reviewPosition: frame ?? null,
+          onSaveState: () => save(frame),
           config: {
             boardType: 'square8',
             numPlayers: 2,
@@ -606,7 +610,10 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
           sandboxEngine: engine,
           isInReplayMode: replaying,
           onReplayModeChange: setReplaying,
-          onReplayStateChange: mockOnStateChange,
+          onReplayStateChange: (state) => {
+            setFrame(state);
+            mockOnStateChange(state);
+          },
           onReplayAnimationChange: mockOnAnimationChange,
           onForkFromReplay: async (position) => {
             mockOnForkFromPosition(position);
@@ -622,6 +629,23 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       });
       return (engine = original) => page.rerender(<Host engine={engine} />);
     }
+
+    it('pauses a recording when Save is pressed before the next tick', async () => {
+      const save = jest.fn();
+      await openBrowser(false, save);
+      await act(async () => mockGameListProps.mock.calls.at(-1)?.[0].onSelectGame('game-1'));
+      fireEvent.click(screen.getByText('4x'));
+      fireEvent.click(screen.getByLabelText('Play'));
+      act(() => jest.advanceTimersByTime(249));
+      const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+      const button = screen.getByRole('button', { name: 'Save this position' });
+      await user.pointer({ keys: '[MouseLeft>]', target: button });
+      act(() => jest.advanceTimersByTime(100));
+      expect(save).not.toHaveBeenCalled();
+      await user.pointer({ keys: '[/MouseLeft]', target: button });
+      expect(save).toHaveBeenCalledWith(expect.objectContaining({ index: 0 }));
+      expect(screen.getByLabelText('Play')).toBeEnabled();
+    });
 
     it('keeps a delayed recording from taking over a replacement sandbox', async () => {
       const update = await openBrowser(false);
@@ -1024,6 +1048,84 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
     beforeEach(async () => {
       await act(async () => {
         render(<ReplayPanel {...defaultProps} defaultCollapsed={false} />);
+      });
+    });
+
+    describe.each(['pointer', 'Space'])('holding Fork with %s', (input) => {
+      beforeEach(async () => {
+        mockReconstructStateAtMove.mockImplementation((_record, index) => ({
+          gameStatus: 'active',
+          currentPhase: 'ring_placement',
+          index,
+        }));
+        await act(async () => select());
+        jest.useFakeTimers();
+      });
+
+      afterEach(() => {
+        jest.useRealTimers();
+      });
+
+      function gesture() {
+        const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+        const button = screen.getByText('Fork');
+        button.focus();
+        return {
+          button,
+          down: () =>
+            input === 'Space'
+              ? user.keyboard('[Space>]')
+              : user.pointer({ keys: '[MouseLeft>]', target: button }),
+          up: () =>
+            input === 'Space'
+              ? user.keyboard('[/Space]')
+              : user.pointer({ keys: '[/MouseLeft]', target: button }),
+        };
+      }
+
+      it('pauses on press so release forks the position the player saw', async () => {
+        fireEvent.click(screen.getByText('4x'));
+        fireEvent.click(screen.getByLabelText('Play'));
+        act(() => jest.advanceTimersByTime(249));
+        const { down, up } = gesture();
+        await down();
+        act(() => jest.advanceTimersByTime(100));
+        expect(mockOnForkFromPosition).not.toHaveBeenCalled();
+        await up();
+        expect(mockOnForkFromPosition).toHaveBeenCalledTimes(1);
+        expect(mockOnForkFromPosition).toHaveBeenCalledWith(expect.objectContaining({ index: 0 }));
+        expect(screen.getByLabelText('Play')).toBeEnabled();
+      });
+
+      it('keeps a different input independent of a held press', async () => {
+        fireEvent.keyDown(window, { key: 'Home' });
+        const { button, down, up } = gesture();
+        await down();
+        fireEvent.keyDown(button, { key: 'ArrowRight' });
+        if (input === 'pointer') {
+          button.blur();
+          fireEvent.click(button, { detail: 0 });
+        } else {
+          fireEvent.click(button, { detail: 1 });
+        }
+        expect(mockOnForkFromPosition).toHaveBeenCalledWith(expect.objectContaining({ index: 1 }));
+        await up();
+        expect(mockOnForkFromPosition).toHaveBeenCalledTimes(1);
+      });
+
+      it('ignores a release after a seek and accepts a new press', async () => {
+        fireEvent.keyDown(window, { key: 'Home' });
+        const { button, down, up } = gesture();
+        await down();
+        fireEvent.keyDown(button, { key: 'ArrowRight' });
+        expect(mockOnStateChange.mock.calls.at(-1)?.[0].index).toBe(1);
+        await up();
+        expect(mockOnForkFromPosition).not.toHaveBeenCalled();
+        expect(button).toHaveFocus();
+        await down();
+        await up();
+        expect(mockOnForkFromPosition).toHaveBeenCalledTimes(1);
+        expect(mockOnForkFromPosition).toHaveBeenCalledWith(expect.objectContaining({ index: 1 }));
       });
     });
 
