@@ -39,7 +39,7 @@ export function checkReplayVictory(
   // R170–173 require finishing a chain, processing lines and territory, and
   // recording any forced elimination before a victory is decided.
   if (state.gameStatus !== 'active' || state.currentPhase !== 'ring_placement') return state;
-  const last = state.moveHistory?.at(-1);
+  const last = state.moveHistory?.[state.moveHistory.length - 1];
   if (last && recordedDeparture(state, last.type)) {
     // R185. processTurn settles departure wins and play-on stalemates.
     // Play-on starts fresh rounds even when the same seat is still to move.

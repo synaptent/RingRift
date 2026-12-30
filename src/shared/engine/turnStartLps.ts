@@ -82,9 +82,9 @@ export function isLastPlayerWithRings(
   state: GameState,
   player: number | null | undefined
 ): boolean {
-  // R185 restarts the rounds. A play-on departure cannot itself earn a legacy win.
-  const last = state.moveHistory.at(-1);
-  if (last && isDeparture(last.type) && playsOnAfterDeparture(state)) return false;
+  // Play-on records postdate the three-round rule. Even after a departure,
+  // only the round tracker can award last-player victory in those games.
+  if (playsOnAfterDeparture(state)) return false;
   return (
     state.gameStatus === 'active' &&
     state.currentPhase === 'ring_placement' &&

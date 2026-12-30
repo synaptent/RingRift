@@ -357,6 +357,32 @@ describe('one departure', () => {
     expect(() => replayRecordedActions({ ...record, completed: true, winner: 1 })).toThrow(
       /recorded result/
     );
+    // A truncated recording must not turn the first or second round into a win.
+    const moves: unknown[] = [...record.moves];
+    // Leave no capture or line decision between movement and turn end.
+    const placements = [
+      { x: 0, y: 0 },
+      { x: 2, y: 0 },
+      { x: 4, y: 5 },
+    ];
+    for (const [i, from] of placements.entries()) {
+      const turn = [
+        { type: 'place_ring', to: from, placementCount: 1 },
+        { type: 'move_stack', from, to: { x: from.x, y: from.y + 1 } },
+        { type: 'no_line_action' },
+        { type: 'no_territory_action' },
+      ];
+      for (const action of turn) moves.push({ ...action, player: 1, moveNumber: moves.length + 1 });
+      const end = { ...record, moves, totalMoves: moves.length, completed: true, winner: 1 };
+      if (i + 1 < 3) {
+        expect(
+          replayRecordedActions({ ...record, moves, totalMoves: moves.length }).gameStatus
+        ).toBe('active');
+        expect(() => replayRecordedActions(end)).toThrow(/recorded result/);
+      } else {
+        expect(replayRecordedActions(end)).toMatchObject({ gameStatus: 'completed', winner: 1 });
+      }
+    }
   });
 
   it('does not change older games or games for two', () => {
