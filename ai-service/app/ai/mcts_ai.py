@@ -587,7 +587,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         import torch  # Lazy import
 
         from .nnue import extract_features_from_gamestate, get_board_size
-        from .nnue_policy import pos_to_flat_index
+        from .nnue_move_indices import policy_move_indices
 
         if not moves or self.nnue_policy_model is None:
             return {}
@@ -612,25 +612,11 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
             to_logits = to_logits[0].detach().cpu().numpy()  # Shape: (H*W,)
 
         # Score each move
-        center = board_size // 2
-        center_idx = center * board_size + center
         move_scores: dict[str, float] = {}
         max_score = float('-inf')
 
         for move in moves:
-            from_pos = getattr(move, 'from_pos', None)
-            if from_pos is None:
-                from_idx = center_idx
-            else:
-                from_idx = pos_to_flat_index(from_pos, board_size, board_type)
-
-            to_pos = getattr(move, 'to', None)
-            if to_pos is None:
-                to_pos = from_pos
-            if to_pos is None:
-                to_idx = center_idx
-            else:
-                to_idx = pos_to_flat_index(to_pos, board_size, board_type)
+            from_idx, to_idx = policy_move_indices(move, board_size, board_type)
 
             score = float(from_logits[from_idx]) + float(to_logits[to_idx])
             move_scores[str(move)] = score
