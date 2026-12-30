@@ -213,22 +213,45 @@ describe('clock increment once per turn', () => {
     }
   });
 
-  it('adds no increment between steps of one player turn, one when the turn passes', () => {
-    const engine = new GameEngine('clock-inc', 'square8', players, timeControl, false);
-    const e = engine as any;
-    // Timers are off in the test environment; use a live clock for this test.
-    e.clockManager = new ClockManager({ onTimeout: () => undefined, disableTimers: false });
-    const p1 = () => e.gameState.players.find((p: Player) => p.playerNumber === 1);
-    const start = p1().timeRemaining;
-    e.startPlayerTimer(1);
+  it.each([
+    ['two timed steps', 1000, 2000, 607_000],
+    ['instant turn', 0, 0, 610_000],
+    ['instant last step', 4200, 0, 605_800],
+    ['stopped clock', 4200, 0, 595_800],
+  ] as const)(
+    'credits only a completed timed turn with %s',
+    async (scenario, placementMs, movementMs, expected) => {
+      const { engine, clocks, balances } = timedGame();
+      try {
+        jest.advanceTimersByTime(placementMs);
+        const placement = engine.getValidMoves(1).find((move) => move.type === 'place_ring');
+        if (!placement) throw new Error('Missing opening placement');
+        expect((await engine.makeMove(placement)).success).toBe(true);
+        expect(balances(false)).toEqual([600_000 - placementMs, 600_000]);
 
-    jest.advanceTimersByTime(1_000);
-    e.transitionPlayerTimer(1, 1); // placement -> movement, same player
-    expect(p1().timeRemaining).toBe(start - 1_000);
+        if (scenario === 'stopped clock') engine.stopClocks();
+        if (movementMs) jest.advanceTimersByTime(movementMs);
+        const movement = engine.getValidMoves(1).find((move) => move.type === 'move_stack');
+        if (!movement) throw new Error('Missing opening movement');
+        expect((await engine.makeMove(movement)).success).toBe(true);
+        expect(clocks.hasActiveTimer(2)).toBe(true);
+        expect(balances(false)).toEqual([expected, 600_000]);
+      } finally {
+        engine.stopClocks();
+      }
+    }
+  );
 
-    jest.advanceTimersByTime(2_000);
-    e.transitionPlayerTimer(1, 2); // turn passes to player 2
-    expect(p1().timeRemaining).toBe(start - 3_000 + 10_000);
-    e.clockManager.stopAllTimers();
+  it('does not revive a zero balance when settling a completed turn', () => {
+    const { engine, balances } = timedGame();
+    try {
+      const saved = engine.getGameState().players;
+      saved[0].timeRemaining = 0;
+      engine.restorePlayerClocks(saved);
+      engine['settlePlayerClock'](1, true);
+      expect(balances(false)).toEqual([0, 600_000]);
+    } finally {
+      engine.stopClocks();
+    }
   });
 });
