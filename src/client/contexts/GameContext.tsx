@@ -31,6 +31,7 @@ import {
   GameState,
   Move,
   PlayerChoice,
+  LineRewardChoice,
   RingEliminationChoice,
   Position,
   GameResult,
@@ -265,12 +266,35 @@ function hasDistinctPaymentTargets(
   return true;
 }
 
+const point = (p: Position) =>
+  Number.isInteger(p?.x) && Number.isInteger(p.y) && (p.z === undefined || Number.isInteger(p.z));
+const points = (list: Position[]) => Array.isArray(list) && list.every(point);
+
+// The server resolves the move ID before the reward type. Each free segment
+// must have its own ID even though all of them use the same rules option.
+function hasUsableLineReward({ options, segments, linePositions }: LineRewardChoice): boolean {
+  if (linePositions !== undefined && !points(linePositions)) return false;
+  if (segments === undefined || (Array.isArray(segments) && segments.length === 0)) {
+    return options.every((option) => typeof option === 'string');
+  }
+  if (!Array.isArray(segments) || segments.length !== options.length) return false;
+  const ids = new Set<string>();
+  for (const [index, segment] of segments.entries()) {
+    if (!isNonBlankId(segment?.optionId) || ids.has(segment.optionId)) return false;
+    ids.add(segment.optionId);
+    if (!points(segment.positions) || !segment.positions.length) return false;
+    if (typeof segment.isCollapseAll !== 'boolean') return false;
+    const reward = segment.isCollapseAll
+      ? 'option_1_collapse_all_and_eliminate'
+      : 'option_2_min_collapse_no_elimination';
+    if (options[index] !== reward) return false;
+  }
+  return true;
+}
+
 // The board highlights and dialog must use the same complete offer. Filtering
 // out a broken alternative could make a different move look compulsory.
 function hasUsableOptions(choice: PlayerChoice, board?: BoardState): boolean {
-  const point = (p: Position) =>
-    Number.isInteger(p?.x) && Number.isInteger(p.y) && (p.z === undefined || Number.isInteger(p.z));
-  const points = (list: Position[]) => Array.isArray(list) && list.every(point);
   if (
     !Array.isArray(choice.options) ||
     choice.options.length === 0 ||
@@ -281,13 +305,7 @@ function hasUsableOptions(choice: PlayerChoice, board?: BoardState): boolean {
     case 'line_order':
       return choice.options.every((option) => points(option.markerPositions));
     case 'line_reward_option':
-      return (
-        choice.options.every((option) => typeof option === 'string') &&
-        (choice.linePositions === undefined || points(choice.linePositions)) &&
-        (choice.segments === undefined ||
-          (Array.isArray(choice.segments) &&
-            choice.segments.every((segment) => points(segment?.positions))))
-      );
+      return hasUsableLineReward(choice);
     case 'region_order':
       return choice.options.every(
         (option) =>

@@ -510,6 +510,63 @@ describe('useBackendBoardHandlers', () => {
     });
   });
 
+  it('prefers the selected axial origin when two jumps reach the same hex landing', () => {
+    const gameState = createTestGameState({
+      boardType: 'hex8',
+      currentPhase: 'capture',
+      currentPlayer: 1,
+    });
+    const selected = { x: 2, y: -3, z: 1 };
+    const landing = { x: 2, y: 0, z: -2 };
+    const from = { x: 2, y: -3 };
+    const captureTarget = { x: 2, y: -1 };
+    const deps = createDeps({
+      gameState,
+      selected,
+      validMoves: [
+        createMove(
+          'overtaking_capture',
+          1,
+          landing,
+          { x: -1, y: 0, z: 1 },
+          { captureTarget: { x: 1, y: 0, z: -1 } }
+        ),
+        createMove('overtaking_capture', 1, landing, from, { captureTarget }),
+      ],
+    });
+    const { result } = renderHook(() => useBackendBoardHandlers(deps));
+    act(() => result.current.handleCellClick(landing, gameState.board));
+    expect(deps.submitMove).toHaveBeenCalledWith({
+      type: 'overtaking_capture',
+      from,
+      captureTarget,
+      to: landing,
+    });
+  });
+
+  it('combines mixed 2D/3D hex capture offers at a nonzero third coordinate', () => {
+    const gameState = createTestGameState({
+      boardType: 'hex8',
+      currentPhase: 'chain_capture',
+      currentPlayer: 1,
+    });
+    const from = { x: -1, y: 0, z: 1 };
+    const axial = { x: -1, y: 0 };
+    const to = { x: 2, y: 0, z: -2 };
+    const deps = createDeps({
+      gameState,
+      validMoves: [
+        createMove('continue_capture_segment', 1, { x: 2, y: 0 }, axial),
+        createMove('continue_capture_segment', 1, to, from),
+        createMove('continue_capture_segment', 1, { x: 3, y: 0 }, from),
+        createMove('continue_capture_segment', 1, { x: 4, y: 0 }, { x: -1, y: 0, z: 3 }),
+      ],
+    });
+    renderHook(() => useBackendBoardHandlers(deps));
+    expect(deps.setSelected).toHaveBeenCalledWith(from);
+    expect(deps.setValidTargets).toHaveBeenCalledWith([to, { x: 3, y: 0, z: -3 }]);
+  });
+
   it('keeps overlapping line segments distinct on Hex8 and accepts a unique end', () => {
     const positions = Array.from({ length: 5 }, (_, i) => ({ x: i - 2, y: 0, z: 2 - i }));
     const gameState = createGameState({ boardType: 'hex8', currentPhase: 'line_processing' });
