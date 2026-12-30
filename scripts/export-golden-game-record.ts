@@ -2,9 +2,8 @@
 /**
  * Export a single GameReplayDB game as a TypeScript GameRecord JSON fixture.
  *
- * This bridges Python self-play / golden GameReplayDBs into the TS golden
- * replay suite by constructing a best-effort GameRecord from the recorded
- * metadata and canonical Move JSON.
+ * Use the same completed, replay-verified AI games as the batch curator.
+ * Choose a new .json or .jsonl output path. Existing files are never replaced.
  *
  * Usage (from repo root):
  *
@@ -17,15 +16,9 @@
 import fs from 'fs';
 import path from 'path';
 
-import type { BoardType, Move } from '../src/shared/types/game';
-import type {
-  GameRecord,
-  GameRecordMetadata,
-  FinalScore,
-  PlayerRecordInfo,
-} from '../src/shared/types/gameRecord';
-import { moveToMoveRecord } from '../src/shared/types/gameRecord';
-import { getSelfPlayGameService } from '../src/server/services/SelfPlayGameService';
+import { gameRecordToJsonlLine } from '../src/shared/types/gameRecord';
+import { SelfPlayGameService } from '../src/server/services/SelfPlayGameService';
+import { verifiedSelfPlayRecord } from '../src/server/services/verifiedSelfPlayRecord';
 
 interface CliArgs {
   dbPath: string;
@@ -42,6 +35,7 @@ function printUsage(): void {
       '    --db <path/to/GameReplayDB.db> \\',
       '    --game-id <game_id> \\',
       '    --output tests/fixtures/golden-games/<name>.json',
+      'Choose a new file. Existing fixtures and databases are never replaced.',
       '',
       'Example:',
       '  TS_NODE_PROJECT=tsconfig.server.json npx ts-node scripts/export-golden-game-record.ts \\',
@@ -57,11 +51,13 @@ function parseArgs(argv: string[]): CliArgs | null {
   let gameId: string | undefined;
   let outputPath: string | undefined;
 
-  for (let i = 2; i < argv.length; i += 1) {
+  for (let i = 0; i < argv.length; i += 1) {
     const raw = argv[i];
     if (!raw.startsWith('--')) continue;
 
-    const [flag, inlineValue] = raw.split('=', 2);
+    const separator = raw.indexOf('=');
+    const flag = separator < 0 ? raw : raw.slice(0, separator);
+    const inlineValue = separator < 0 ? undefined : raw.slice(separator + 1);
     const next = argv[i + 1];
     const value = inlineValue ?? (next && !next.startsWith('--') ? next : undefined);
 
@@ -105,114 +101,48 @@ function parseArgs(argv: string[]): CliArgs | null {
   return { dbPath, gameId, outputPath };
 }
 
-function buildFinalScoreFromPlayers(
-  players: {
-    playerNumber: number;
-    finalEliminatedRings: number | null;
-    finalTerritorySpaces: number | null;
-  }[]
-): FinalScore {
-  const ringsEliminated: Record<number, number> = {};
-  const territorySpaces: Record<number, number> = {};
-  const ringsRemaining: Record<number, number> = {};
-
-  for (const player of players) {
-    const playerNumber = player.playerNumber;
-    ringsEliminated[playerNumber] = player.finalEliminatedRings ?? 0;
-    territorySpaces[playerNumber] = player.finalTerritorySpaces ?? 0;
-    // We do not currently have final rings-in-hand from GameReplayDB; leave as 0.
-    ringsRemaining[playerNumber] = 0;
-  }
-
-  return { ringsEliminated, territorySpaces, ringsRemaining };
-}
-
-async function main(): Promise<void> {
-  const args = parseArgs(process.argv);
+export function exportGoldenGameRecord(argv: string[]): void {
+  const args = parseArgs(argv);
   if (!args) {
     printUsage();
-    process.exitCode = 1;
-    return;
+    throw new Error('Provide --db, --game-id and --output');
   }
+  const dbPath = path.resolve(args.dbPath);
+  const outputPath = path.resolve(args.outputPath);
+  const service = new SelfPlayGameService();
+  try {
+    const detail = service.getGame(dbPath, args.gameId);
+    if (!detail) throw new Error(`Game ${args.gameId} not found in DB ${dbPath}`);
+    if (detail.completed === false || !detail.completedAt) {
+      throw new Error('A golden game must be completed');
+    }
+    const final = service.getStateAtMove(dbPath, detail.gameId, detail.totalMoves);
+    const record = verifiedSelfPlayRecord(detail, final);
+    record.metadata.tags.push(
+      'golden_candidate',
+      `db:${path.basename(dbPath)}`,
+      `game_id:${detail.gameId}`
+    );
 
-  const dbPath = path.isAbsolute(args.dbPath) ? args.dbPath : path.join(process.cwd(), args.dbPath);
-  const outputPath = path.isAbsolute(args.outputPath)
-    ? args.outputPath
-    : path.join(process.cwd(), args.outputPath);
-
-  const outputDir = path.dirname(outputPath);
-  fs.mkdirSync(outputDir, { recursive: true });
-
-  const service = getSelfPlayGameService();
-  const detail = service.getGame(dbPath, args.gameId);
-
-  if (!detail) {
-    console.error(`Game ${args.gameId} not found in DB ${dbPath}`);
-    process.exitCode = 1;
-    return;
+    const contents = outputPath.endsWith('.jsonl')
+      ? gameRecordToJsonlLine(record) + '\n'
+      : JSON.stringify(record, null, 2);
+    fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+    fs.writeFileSync(outputPath, contents, { encoding: 'utf-8', flag: 'wx' });
+    // eslint-disable-next-line no-console
+    console.log(
+      `[export-golden-game-record] Wrote GameRecord fixture for game ${detail.gameId} from ${dbPath} -> ${outputPath}`
+    );
+  } finally {
+    service.closeAll();
   }
-
-  const players: PlayerRecordInfo[] = detail.players.map((p) => {
-    const player: PlayerRecordInfo = {
-      playerNumber: p.playerNumber,
-      username: `P${p.playerNumber + 1}`,
-      playerType: p.playerType === 'human' ? 'human' : 'ai',
-    };
-
-    if (p.aiDifficulty !== null && p.aiDifficulty !== undefined) {
-      player.aiDifficulty = p.aiDifficulty;
-    }
-    if (p.aiType !== null && p.aiType !== undefined) {
-      player.aiType = p.aiType;
-    }
-
-    return player;
-  });
-
-  const moves = detail.moves.map((m) => moveToMoveRecord(m.move as Move));
-
-  const finalScore = buildFinalScoreFromPlayers(
-    detail.players.map((p) => ({
-      playerNumber: p.playerNumber,
-      finalEliminatedRings: p.finalEliminatedRings,
-      finalTerritorySpaces: p.finalTerritorySpaces,
-    }))
-  );
-
-  const nowIso = new Date().toISOString();
-
-  const metadata: GameRecordMetadata = {
-    recordVersion: '1.0.0',
-    createdAt: nowIso,
-    source: 'self_play',
-    // We treat the DB path + gameId as provenance tags for debugging.
-    tags: ['golden_candidate', `db:${path.basename(dbPath)}`, `game_id:${detail.gameId}`],
-  };
-
-  const record: GameRecord = {
-    id: detail.gameId,
-    boardType: detail.boardType as BoardType,
-    numPlayers: detail.numPlayers,
-    isRated: false,
-    players,
-    ...(detail.winner !== null && detail.winner !== undefined && { winner: detail.winner }),
-    // Best-effort outcome; golden replay tests only assert winner consistency.
-    outcome: detail.winner !== null && detail.winner !== undefined ? 'ring_elimination' : 'draw',
-    finalScore,
-    startedAt: detail.createdAt,
-    endedAt: detail.completedAt ?? detail.createdAt,
-    totalMoves: detail.totalMoves,
-    totalDurationMs: detail.durationMs ?? 0,
-    moves,
-    metadata,
-  };
-
-  fs.writeFileSync(outputPath, JSON.stringify(record, null, 2), 'utf-8');
-
-  // eslint-disable-next-line no-console
-  console.log(
-    `[export-golden-game-record] Wrote GameRecord fixture for game ${detail.gameId} from ${dbPath} -> ${outputPath}`
-  );
 }
 
-void main();
+if (require.main === module) {
+  try {
+    exportGoldenGameRecord(process.argv.slice(2));
+  } catch (error) {
+    console.error('[export-golden-game-record]', error instanceof Error ? error.message : error);
+    process.exitCode = 1;
+  }
+}
