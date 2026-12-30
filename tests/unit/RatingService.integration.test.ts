@@ -308,6 +308,25 @@ describe('RatingService - Database Integration', () => {
       expect(result?.isProvisional).toBe(true);
     });
 
+    it('keeps the provisional estimate for an account with no leaderboard entry', async () => {
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: 'new',
+        username: 'New',
+        rating: 1200,
+        gamesPlayed: 0,
+        gamesWon: 0,
+        isActive: true,
+      });
+      mockPrisma.user.count.mockResolvedValue(2);
+      expect(await RatingService.getPlayerRating('new')).toMatchObject({
+        rank: 3,
+        isProvisional: true,
+      });
+      expect(mockPrisma.user.count).toHaveBeenCalledWith({
+        where: { isActive: true, gamesPlayed: { gt: 0 }, rating: { gt: 1200 } },
+      });
+    });
+
     it('should return null for non-existent user', async () => {
       mockPrisma.user.findUnique.mockResolvedValue(null);
 
@@ -332,7 +351,7 @@ describe('RatingService - Database Integration', () => {
       expect(mockPrisma.user.count).not.toHaveBeenCalled();
     });
 
-    it('should count only active ranked players (gamesPlayed > 0) when computing rank', async () => {
+    it('counts earlier ties among active ranked players for the same position as the leaderboard', async () => {
       mockPrisma.user.findUnique.mockResolvedValue({
         id: 'user-low',
         username: 'activeplayer',
@@ -350,7 +369,7 @@ describe('RatingService - Database Integration', () => {
         where: {
           isActive: true,
           gamesPlayed: { gt: 0 },
-          rating: { gt: 1150 },
+          OR: [{ rating: { gt: 1150 } }, { rating: 1150, id: { lt: 'user-low' } }],
         },
       });
     });

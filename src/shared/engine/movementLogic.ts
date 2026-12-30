@@ -32,7 +32,7 @@ export type MovementBoardAdapters = MovementBoardView;
  *
  * Semantics are aligned with:
  *
- * - Backend RuleEngine.validateStackMovement,
+ * - MovementAggregate.enumerateSimpleMovesForPlayer,
  * - Sandbox ClientSandboxEngine.getValidLandingPositionsForCurrentPlayer, and
  * - hasAnyLegalMoveOrCaptureFromOnBoard in the shared core.
  *

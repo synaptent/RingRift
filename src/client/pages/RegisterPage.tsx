@@ -8,7 +8,11 @@ import { InlineAlert } from '../components/ui/InlineAlert';
 import { extractErrorMessage, extractErrorCode } from '../utils/errorReporting';
 import { AccountPage, accountLabelClasses, accountLinkClasses } from '../components/AccountPage';
 
-export default function RegisterPage() {
+export default function RegisterPage({
+  onSubmission,
+}: {
+  onSubmission?: (pending: boolean) => void;
+}) {
   const { register } = useAuth();
   const location = useLocation();
   const redirectTo = authDestination(location.state);
@@ -51,11 +55,13 @@ export default function RegisterPage() {
 
     submittingRef.current = true;
     setIsSubmitting(true);
+    onSubmission?.(true);
     setError(null);
 
     try {
       await register(trimmedEmail, trimmedUsername, password, confirmPassword);
     } catch (err: unknown) {
+      onSubmission?.(false);
       if (!isMountedRef.current) return;
       const errorCode = extractErrorCode(err);
       const serverMessage = extractErrorMessage(err, '');

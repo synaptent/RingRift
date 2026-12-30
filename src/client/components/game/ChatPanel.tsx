@@ -35,7 +35,21 @@ export function ChatPanel({ messages, draft, onDraftChange, onSend }: ChatPanelP
           ))
         )}
       </div>
-      <form onSubmit={onSend} className="flex gap-2">
+      <form
+        onSubmit={onSend}
+        onKeyDown={(event) => {
+          // A refused message stays editable. Don't retry it on a held Enter.
+          if (
+            event.key === 'Enter' &&
+            event.repeat &&
+            !event.nativeEvent.isComposing &&
+            event.nativeEvent.keyCode !== 229
+          ) {
+            event.preventDefault();
+          }
+        }}
+        className="flex gap-2"
+      >
         <Input
           type="text"
           value={draft}

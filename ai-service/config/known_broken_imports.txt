@@ -38,7 +38,6 @@ app/distributed/event_helpers.py app.coordination.event_router:emit_error
 app/distributed/sync_coordinator.py app.coordination.event_router:emit_sync_stalled
 app/distributed/sync_orchestrator.py app.training.registry_sync_manager:get_registry_sync_manager
 app/models/owc_discovery.py app.training.evaluation_status:get_evaluation_status_tracker
-app/rules/legacy/replay_compatibility.py app.rules:replay_game_canonical
 app/tournament/orchestrator.py app.coordination.event_router:emit_elo_updated
 app/training/background_eval.py app.game.board_type
 app/training/checkpoint_unified.py app.coordination.event_router:emit_checkpoint_loaded
@@ -62,7 +61,6 @@ scripts/auto_promote.py scripts.p2p.constants:MAX_GAUNTLET_PROCESSES
 scripts/auto_promote.py scripts.p2p.constants:MIN_MEMORY_GB_FOR_GAUNTLET
 scripts/bootstrap_multiplayer_elo.py app.training.game_gauntlet:GameGauntlet
 scripts/bootstrap_multiplayer_elo.py app.training.game_gauntlet:GauntletConfig
-scripts/bootstrap_v5_heavy.py app.rules.board_config
 scripts/distributed_tournament.py scripts.run_massive_tournament:run_local_tournament
 scripts/dynamic_data_distribution.py app.coordination.event_router:emit
 scripts/model_promotion_manager.py app.coordination.event_router:emit_error
@@ -113,7 +111,6 @@ scripts/run_massive_tournament.py scripts.launch_distributed_elo_tournament
 scripts/run_model_elo_tournament.py app.coordination.event_router:emit_elo_updated
 scripts/run_model_elo_tournament.py app.coordination.event_router:emit_error
 scripts/run_self_play_soak.py app.coordination.event_router:emit_new_games
-scripts/td_error_prioritization.py app.training.network
 scripts/test_gpu_data_generation.py app.training.data_loader:RingRiftDataset
 scripts/unified_loop/data_collection.py scripts.p2p.resource
 scripts/unified_loop/training.py app.integration.feedback_accelerator

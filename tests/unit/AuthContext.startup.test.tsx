@@ -34,6 +34,89 @@ describe('AuthProvider start-up profile request', () => {
     getProfile.mockReset();
   });
 
+  describe('when the stored account lookup stalls', () => {
+    beforeEach(() => {
+      jest.useFakeTimers({ doNotFake: ['queueMicrotask'] });
+      localStorage.setItem('token', 'tok');
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    function slowProfile() {
+      let resolve!: (user: typeof USER) => void;
+      let reject!: (reason: unknown) => void;
+      getProfile.mockReturnValueOnce(
+        new Promise((yes, no) => {
+          resolve = yes;
+          reject = no;
+        })
+      );
+      return { resolve, reject };
+    }
+
+    it.each(['success', '401'])(
+      'opens guest routes and ignores a late %s without losing the token',
+      async (reply) => {
+        const pending = slowProfile();
+        renderProvider();
+        await act(async () => {
+          jest.advanceTimersByTime(14_999);
+        });
+        expect(latest.isLoading).toBe(true);
+        await act(async () => {
+          jest.advanceTimersByTime(1);
+        });
+        expect(latest.isLoading).toBe(false);
+        expect(latest.user).toBeNull();
+        expect(getProfile.mock.calls[0][0].aborted).toBe(true);
+        await act(async () => {
+          if (reply === 'success') pending.resolve(USER);
+          else pending.reject(httpError(401));
+        });
+        expect(latest.user).toBeNull();
+        expect(localStorage.getItem('token')).toBe('tok');
+        expect(getProfile).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it('gives a replacement account its own deadline and cancels the earlier read', async () => {
+      slowProfile();
+      const next = slowProfile();
+      renderProvider();
+      act(() => {
+        jest.advanceTimersByTime(14_000);
+        localStorage.setItem('token', 'new');
+        window.dispatchEvent(new StorageEvent('storage', { key: 'token' }));
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(2_000);
+      });
+      expect(latest.isLoading).toBe(true);
+      expect(getProfile.mock.calls[0][0].aborted).toBe(true);
+      expect(getProfile.mock.calls[1][0].aborted).toBe(false);
+      await act(async () => next.resolve(USER));
+      expect(latest.isLoading).toBe(false);
+      expect(latest.user).toEqual(USER);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it.each(['unmount', 'unauthorized'])('cancels the lookup and timer on %s', async (event) => {
+      const pending = slowProfile();
+      const view = renderProvider();
+      if (event === 'unmount') view.unmount();
+      else
+        act(() => {
+          window.dispatchEvent(new CustomEvent(AUTH_UNAUTHORIZED_EVENT));
+        });
+      expect(getProfile.mock.calls[0][0].aborted).toBe(true);
+      expect(jest.getTimerCount()).toBe(0);
+      await act(async () => pending.resolve(USER));
+      expect(latest.user).toBeNull();
+    });
+  });
+
   it('sets the user and keeps the token when the profile loads', async () => {
     localStorage.setItem('token', 'tok');
     getProfile.mockResolvedValue(USER);

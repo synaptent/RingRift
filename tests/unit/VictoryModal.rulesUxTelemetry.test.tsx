@@ -102,6 +102,39 @@ describe('VictoryModal rules-UX telemetry for weird states', () => {
     mockLogRulesUxEvent.mockReset();
   });
 
+  it('keeps one session per result lesson lifetime across repeated and corrected snapshots', () => {
+    const players = createPlayers();
+    const state = createGameState(players);
+    const result = (reason: GameResult['reason']) => (
+      <VictoryModal
+        isOpen
+        gameResult={createGameResult(reason)}
+        players={players}
+        gameState={state}
+        onClose={noop}
+        onReturnToLobby={noop}
+      />
+    );
+    jest
+      .mocked(rulesUxTelemetry.newOverlaySessionId)
+      .mockReturnValueOnce('first-result')
+      .mockReturnValueOnce('corrected-result');
+    const { rerender } = render(result('game_completed'));
+    rerender(result('game_completed'));
+    rerender(result('last_player_standing'));
+    fireEvent.click(screen.getByRole('button', { name: 'What happened?' }));
+    const events = mockLogRulesUxEvent.mock.calls.map(([event]) => event);
+    expect(
+      events
+        .filter((event) => event.type === 'weird_state_banner_impression')
+        .map((event) => event.overlaySessionId)
+    ).toEqual(['first-result', 'corrected-result']);
+    expect(events.find((event) => event.type === 'weird_state_details_open')).toMatchObject({
+      overlaySessionId: 'corrected-result',
+      reasonCode: 'LAST_PLAYER_STANDING_EXCLUSIVE_REAL_ACTIONS',
+    });
+  });
+
   describe('host teaching context', () => {
     it.each([
       ['fallback', true, false],

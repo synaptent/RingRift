@@ -5,6 +5,29 @@ import type { GameState } from '../../shared/types/game';
 import { moveToMoveRecord, type GameRecord } from '../../shared/types/gameRecord';
 import type { SelfPlayGameDetail } from './SelfPlayGameService';
 
+// Python's derive_victory_type uses short names. The GPU importer and
+// legacy JSONL upgrader also emit exact status:completed:* forms.
+// Never infer a victory from the suffix of an arbitrary stop reason.
+function boardOutcome(reason: string | null) {
+  switch (reason) {
+    case 'ring_elimination':
+    case 'elimination':
+    case 'status:completed:elimination':
+    case 'status:completed:ring_elimination':
+      return 'ring_elimination';
+    case 'territory_control':
+    case 'territory':
+    case 'status:completed:territory':
+      return 'territory_control';
+    case 'last_player_standing':
+    case 'lps':
+    case 'status:completed:lps':
+      return 'last_player_standing';
+    default:
+      return undefined;
+  }
+}
+
 /** Admit only completed board outcomes which survive the client replay format.
  * Truncations, external stops and unverified legacy data remain review-only.
  */
@@ -13,6 +36,7 @@ export function verifiedSelfPlayRecord(
   state: GameState | null
 ): GameRecord {
   if (
+    detail.completed === false ||
     !detail.completedAt ||
     !detail.initialState ||
     detail.totalMoves <= 0 ||
@@ -31,15 +55,8 @@ export function verifiedSelfPlayRecord(
   const result = board.isGameOver
     ? board
     : { winner: state.winner, reason: 'last_player_standing' as const };
-  const reason =
-    detail.terminationReason === 'territory' ? 'territory_control' : detail.terminationReason;
-  if (
-    result.winner !== state.winner ||
-    result.reason !== reason ||
-    (reason !== 'ring_elimination' &&
-      reason !== 'territory_control' &&
-      reason !== 'last_player_standing')
-  ) {
+  const reason = boardOutcome(detail.terminationReason);
+  if (!reason || result.winner !== state.winner || result.reason !== reason) {
     throw new Error('Unverified self-play termination reason');
   }
 
@@ -53,9 +70,10 @@ export function verifiedSelfPlayRecord(
   for (const player of state.players) {
     const seat = player.playerNumber;
     const summary = detail.players.find((p) => p.playerNumber === seat);
+    if (!summary || summary.playerType !== 'ai' || player.type !== 'ai') {
+      throw new Error(`Invalid self-play player for seat ${seat}`);
+    }
     if (
-      !summary ||
-      summary.playerType !== 'ai' ||
       (summary.finalEliminatedRings != null &&
         summary.finalEliminatedRings !== player.eliminatedRings) ||
       (summary.finalTerritorySpaces != null &&

@@ -26,9 +26,10 @@ from collections import Counter
 from app.ai import fast_turn_search as fts
 from app.ai.turn_tactics import _moves_for
 from app.game_engine import GameEngine
-from app.models import BoardType, GamePhase, GameState, GameStatus, MoveType, TurnPoints
+from app.models import BoardType, GamePhase, GameState, GameStatus, MoveType, RealMoveCount, TurnPoints
 from app.rules.lps_counts import LpsCount
 from app.rules.multiplier_scoring import points_of, won_by_rings
+from app.rules.real_moves import ended_without_real_move
 
 _HISTORY_FIELDS = ("last_type", "last_player", "streak_player", "streak_recovery", "streak_change",
                    "last_actor", "pending_region", "must_move", "chain_at")
@@ -36,7 +37,7 @@ _HISTORY_FIELDS = ("last_type", "last_player", "streak_player", "streak_recovery
 
 def engine_view(state: GameState) -> dict:
     """The rules-relevant fields of a GameEngine state."""
-    done = state.game_status != GameStatus.ACTIVE
+    done, count = state.game_status != GameStatus.ACTIVE, state.real_moves
     view = {
         "stacks": [(k, tuple(s.rings), s.stack_height, s.cap_height, s.controlling_player)
                    for k, s in state.board.stacks.items()],
@@ -56,6 +57,7 @@ def engine_view(state: GameState) -> dict:
         "lps counts": fts.lps_counts(state),
         "evidence": [tuple(r) for r in state.turn_evidence or []],
         "points": (points_of(state), state.turn_points.rings_at_turn_start if state.turn_points else 0),
+        "real moves": (count.idle, count.solo, count.solo_turns, count.turn) if count else ((), 0, 0, None),
     }
     if not done:
         chain = state.chain_capture_state
@@ -90,6 +92,8 @@ def core_view(kind: BoardType, s: fts.RtState) -> dict:
                         bool(c.spent)) for c in s.lps[:s.n_lps]],
         "evidence": [tuple(s.rows[i]) for i in range(s.n_rows)],
         "points": (tuple(s.points), s.ring_start),
+        "real moves": (tuple(p for p in (1, 2) if s.real_idle & p), s.real_solo, s.real_solo_turns,
+                       fts.REAL_TURNS[s.real_turn]),
     }
     if not s.completed:
         view["must"] = keys[s.must_move] if s.must_move >= 0 else None
@@ -128,6 +132,8 @@ def how_it_ended(before: GameState, after: GameState) -> str:
     land = Counter(after.board.collapsed_spaces.values())
     if land[after.winner] >= get_state_territory_victory_minimum(after) and land[after.winner] > land[3 - after.winner]:
         return "territory"
+    if ended_without_real_move(after):
+        return "round without a real move"
     if after.board.stacks:
         other = 3 - after.winner
         if not GameEngine._player_has_any_rings(after, other):
@@ -237,6 +243,9 @@ class Comparison:
             credited = sum(got["eliminated"]) - sum(p.eliminated_rings for p in state.players)
             if delta != credited:
                 self.differ("total rings eliminated", state, move=theirs[i], engine=delta, core=credited)
+            turn = after.real_moves.turn if after.real_moves else None
+            if turn in ("lost", "lost-by-choice"):
+                count[f"a ring {turn.replace('-', ' ')}"] += 1
             if after.game_status != GameStatus.ACTIVE:
                 count[f"ended by {how_it_ended(state, after)}"] += 1
                 continue
@@ -296,10 +305,12 @@ class Comparison:
 
 # ------------------------------------------------------------------ positions
 
-def start(board: BoardType, rng: random.Random | None = None, explicit: bool = False, points: bool = False) -> GameState:
+def start(board: BoardType, rng: random.Random | None = None, explicit: bool = False, points: bool = False,
+          real: bool = False) -> GameState:
     """An opening position. With ``rng``, sometimes a short game that reaches endings sooner.
 
     ``points``: multiplier scoring, and by chance the claim rule and other ring counts.
+    ``real``: rounds counted by the real moves players made.
     """
     from app.training.initial_state import create_initial_state
 
@@ -316,6 +327,8 @@ def start(board: BoardType, rng: random.Random | None = None, explicit: bool = F
             options["ringsPerPlayer"] = 24
             for player in state.players:
                 player.rings_in_hand = 24
+    if real:
+        options["realMoves"] = "played"
     state.rules_options = options
     if rng is not None and rng.random() < 0.6:
         hands = rng.choice([(2, 2), (3, 3), (4, 4), (6, 6), (2, 6), (6, 2), (1, 4), (9, 9)])
@@ -327,11 +340,12 @@ def start(board: BoardType, rng: random.Random | None = None, explicit: bool = F
     return state
 
 
-def random_board(board: BoardType, rng: random.Random, explicit: bool = False, points: bool = False) -> GameState:
+def random_board(board: BoardType, rng: random.Random, explicit: bool = False, points: bool = False,
+          real: bool = False) -> GameState:
     """A made-up position, not necessarily reachable, aimed at the rules random play rarely meets."""
     from app.models import ChainCaptureState, MarkerInfo, Move, Position, RingStack
 
-    state = start(board, rng if points else None, explicit, points)
+    state = start(board, rng if points else None, explicit, points, real)
     cells = [Position(x=x, y=y, z=z) for x, y, z in fts._BOARDS[board][2]]
     at = {(p.x, p.y): p for p in cells}
     aim = rng.choice(["any", "recovery", "lines", "bare", "stuck", "territory", "last player", "tie"])
@@ -474,6 +488,13 @@ def random_board(board: BoardType, rng: random.Random, explicit: bool = False, p
         state.turn_points = TurnPoints(
             points=tuple(rng.randrange(state.rules_options["pointsTarget"]) for _ in state.players),
             ringsAtTurnStart=0 if phase == GamePhase.RING_PLACEMENT and out == 0 else rng.randint(0, out),
+        )
+    if real and rng.random() < 0.8:
+        solo = rng.choice([0, 1, 2])
+        turns = (None, "real", "recovery", "forced", "lost", "lost-by-choice")
+        state.real_moves = RealMoveCount(
+            idle=rng.choice([(), (1,), (2,), (other,), (other,)]), solo=solo, soloTurns=solo and rng.choice([1, 2, 2, 3]),
+            turn=None if phase == GamePhase.RING_PLACEMENT else rng.choice(turns),
         )
     state.zobrist_hash = None
     # Through JSON, as the service receives it.

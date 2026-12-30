@@ -1,11 +1,13 @@
 import type { BoardDecisionHighlightsViewModel } from './gameViewModels';
 import { positionlessMoveLabel } from '../utils/moveTypeLabels';
+import { getPathOnBoard } from '../../shared/engine/core';
 import { formatPosition, type MoveNotationOptions } from '../../shared/engine/notation';
 import { hasBoardCoordinates, isValidPosition } from '../../shared/engine/validators/utils';
 import {
   BOARD_CONFIGS,
   positionToString,
   stringToPosition,
+  type BoardState,
   type Move,
   type Position,
 } from '../../shared/types/game';
@@ -59,6 +61,51 @@ function historyCell(pos: Position | undefined, options?: MoveNotationOptions): 
   return size && hasBoardCoordinates(pos, board) && isValidPosition(pos, board, size)
     ? formatPosition(pos, options)
     : '';
+}
+
+// On a joined board the same endpoints can flip different markers.
+// Name the first intermediate cell, following the player's recorded ray.
+export function viaCell(move: Move, joined: boolean): Position | undefined {
+  if (move.type !== 'move_stack' || !joined || !move.from || !move.to || !move.direction)
+    return undefined;
+  try {
+    const route = getPathOnBoard({ edges: 'joined' }, move.from, move.to, move.direction);
+    return route.length > 2 ? route[1] : undefined;
+  } catch {
+    // An incomplete recording cannot establish which path was taken.
+    return undefined;
+  }
+}
+
+// The log is newest first. Each jump needs its own source even if the
+// previous landing has already scrolled out of view.
+export function describeRecordedTravel(move: Move, options?: MoveNotationOptions, joined = false) {
+  const chain = move.type === 'continue_capture_segment';
+  const capture = chain || move.type === 'overtaking_capture';
+  // A log can carry the two axial coordinates of a hex cell. The third
+  // is fixed by the first two, unlike a missing jumped cell.
+  const hex = options?.boardType === 'hex8' || options?.boardType === 'hexagonal';
+  const cell = (pos?: Position) =>
+    historyCell(
+      hex && pos && pos.z == null ? { x: pos.x, y: pos.y, z: -pos.x - pos.y } : pos,
+      options
+    );
+  const from = cell(move.from);
+  const to = cell(move.to);
+  const over = capture && cell(move.captureTarget);
+  const via = cell(viaCell(move, joined));
+  const path = [
+    chain ? 'continued capture' : capture ? 'capture' : 'moved',
+    from && 'from ' + from,
+    via && 'via ' + via,
+    over && over !== from && over !== to && 'over ' + over,
+    to && 'to ' + to,
+  ];
+  const count = capture && move.overtakenRings?.length;
+  if (count) path.push('x' + count);
+  if (move.leaves === 'top' || move.leaves === 'bottom')
+    path.push('· left the ' + move.leaves + ' ring behind');
+  return path.filter(Boolean).join(' ');
 }
 
 // A recovery can offer the same path with several ways to pay. Use only
@@ -260,11 +307,64 @@ export function recordedArea(
     : 'chose the ' + size + '-space area containing ' + anchor;
 }
 
+// The last ring may have been taken. Use the recorded target even if
+// its stack is no longer on the board.
+function jumpedCell(move: Move, options: MoveNotationOptions, from: string, to: string) {
+  if (move.type !== 'overtaking_capture' && move.type !== 'continue_capture_segment') return;
+  const target = historyCell(move.captureTarget, options);
+  return move.captureTarget && from && to && target && target !== from && target !== to
+    ? positionToString(move.captureTarget)
+    : undefined;
+}
+
+// On a pass the settled arrow still shows a stack's path, but not the
+// cell it crossed. A fallback slide leaves a marker and has no stack
+// arrow, so keep both endpoints without repeating its payment.
+export function replayPassHighlights(
+  moves: readonly Move[],
+  board: BoardState
+): BoardDecisionHighlightsViewModel | undefined {
+  let i = moves.length - 1;
+  while (i >= 0 && positionlessMoveLabel(moves[i].type) && moves[i].type !== 'swap_sides') i--;
+  const last = moves[i];
+  if (i === moves.length - 1 || !last?.from) return undefined;
+  const options = { boardType: board.type };
+  const start = historyCell(last.from, options);
+  const end = historyCell(last.to, options);
+  if (!start || !end) return undefined;
+  const crossed = jumpedCell(last, options, start, end);
+  if (crossed)
+    return {
+      choiceKind: 'other',
+      highlights: [
+        {
+          positionKey: crossed,
+          intensity: 'secondary',
+          reviewLabel: 'Last jump crossed this cell',
+        },
+      ],
+    };
+
+  if (last.type !== 'recovery_slide' || last.recoveryMode !== 'fallback') return undefined;
+  const from = positionToString(last.from);
+  const to = positionToString(last.to);
+  const marker = board.markers.get(to);
+  if (from === to || marker?.type !== 'regular' || marker.player !== last.player) return undefined;
+  return {
+    choiceKind: 'other',
+    highlights: [
+      { positionKey: from, intensity: 'secondary', reviewLabel: 'Last marker slide started here' },
+      { positionKey: to, intensity: 'primary', reviewLabel: 'Last marker slide ended here' },
+    ],
+  };
+}
+
 // A recorded decision is never a live capture prompt. The board and
 // caption must use the same selection, not the engine's representative.
 export function reviewStepHighlights(
   move: Move | undefined,
-  boardType: MoveNotationOptions['boardType']
+  boardType: MoveNotationOptions['boardType'],
+  joined = false
 ): BoardDecisionHighlightsViewModel | undefined {
   if (!move || !boardType || positionlessMoveLabel(move.type)) return undefined;
   const options = { boardType };
@@ -290,20 +390,29 @@ export function reviewStepHighlights(
           intensity: 'secondary',
           reviewLabel: move.type === 'recovery_slide' ? 'Marker started here' : 'Move started here',
         });
-      if (move.type === 'place_ring') selectedLabel = 'Ring placement';
+      const via = viaCell(move, joined && boardType === 'square8');
+      if (via && from && to)
+        highlights.push({
+          positionKey: positionToString(via),
+          intensity: 'secondary',
+          reviewLabel: 'Move passed through here',
+        });
+      if (move.type === 'place_ring') {
+        // The resulting height also includes any rings already there.
+        const count = move.placementCount;
+        selectedLabel = 'Ring placement';
+        if (count === 1 || count === 2 || count === 3)
+          selectedLabel += `, ${count} ring${count === 1 ? '' : 's'} added`;
+      }
       if (move.type === 'forced_elimination') selectedLabel = 'Forced ring removal';
       if (move.type === 'eliminate_rings_from_stack') selectedLabel = 'Ring payment';
-      // A jump can remove the last ring. Use its recorded target even
-      // when the post-move board has no stack left there.
-      if (move.type === 'overtaking_capture' || move.type === 'continue_capture_segment') {
-        const target = historyCell(move.captureTarget, options);
-        if (move.captureTarget && from && to && target && target !== from && target !== to)
-          highlights.push({
-            positionKey: positionToString(move.captureTarget),
-            intensity: 'secondary',
-            reviewLabel: 'Jumped over this cell',
-          });
-      }
+      const crossed = jumpedCell(move, options, from, to);
+      if (crossed)
+        highlights.push({
+          positionKey: crossed,
+          intensity: 'secondary',
+          reviewLabel: 'Jumped over this cell',
+        });
       if (move.type === 'recovery_slide') {
         const line = recoveryLine(move, to, options);
         selected = line?.cells;

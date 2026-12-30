@@ -89,6 +89,83 @@ function createGameResult(winner: number | undefined, reason: GameResult['reason
   };
 }
 
+describe('VictoryModal result lesson lifetime', () => {
+  it.each(['ending', 'winner', 'game', 'hidden', 'withdrawn', 'closed'])(
+    'requires a new click after the result changes (%s)',
+    (change) => {
+      const players = createPlayers();
+      const state = createGameState(players);
+      const onClose = jest.fn();
+      const lobby = jest.fn();
+      const result = (changed: boolean) => {
+        const position = { ...state, id: changed && change === 'game' ? 'game-2' : state.id };
+        const model = toVictoryViewModel(
+          createGameResult(
+            changed && change === 'winner' ? 2 : 1,
+            changed && change === 'ending' ? 'game_completed' : 'last_player_standing'
+          ),
+          players,
+          position
+        );
+        if (!model) throw new Error('Expected a visible result');
+        return (
+          <VictoryModal
+            isOpen={!(changed && change === 'closed')}
+            viewModel={
+              changed && change === 'withdrawn'
+                ? null
+                : {
+                    ...model,
+                    isVisible: !(changed && change === 'hidden'),
+                  }
+            }
+            reviewPosition={position}
+            onClose={onClose}
+            onReturnToLobby={lobby}
+          />
+        );
+      };
+      const open = () => fireEvent.click(screen.getByRole('button', { name: 'What happened?' }));
+      const { rerender } = render(result(false));
+      open();
+      const dialogs = screen.getAllByRole('dialog');
+      expect(dialogs).toHaveLength(2);
+      rerender(result(false));
+      expect(screen.getAllByRole('dialog')[1]).toBe(dialogs[1]);
+
+      rerender(result(true));
+      expect(dialogs[1]).not.toBeInTheDocument();
+      rerender(result(false));
+      expect(screen.getAllByRole('dialog')).toHaveLength(1);
+      open();
+      expect(screen.getAllByRole('dialog')).toHaveLength(2);
+      expect(onClose).not.toHaveBeenCalled();
+      expect(lobby).not.toHaveBeenCalled();
+    }
+  );
+
+  it('removes the old explanation when a corrected raw result has no lesson', async () => {
+    const players = createPlayers();
+    const props = {
+      isOpen: true,
+      players,
+      gameState: createGameState(players),
+      onClose: jest.fn(),
+      onReturnToLobby: jest.fn(),
+    };
+    const { rerender } = render(
+      <VictoryModal {...props} gameResult={createGameResult(1, 'game_completed')} />
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'What happened?' }));
+    expect(screen.getAllByRole('dialog')).toHaveLength(2);
+    rerender(<VictoryModal {...props} gameResult={createGameResult(1, 'timeout')} />);
+    expect(screen.queryByText('What happened?')).toBeNull();
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    expect(screen.getByRole('dialog')).toContainElement(document.activeElement as HTMLElement);
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+});
+
 describe('VictoryModal – basic rendering', () => {
   it('does not render when isOpen is false', () => {
     const players = createPlayers();

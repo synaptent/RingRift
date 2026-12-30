@@ -10,7 +10,7 @@ import { getValidMoves } from '../../shared/engine/orchestration/turnOrchestrato
 import { isMoveValidInPhase } from '../../shared/engine/phaseValidation';
 import { moveMatchKey } from '../../shared/engine/serviceMove';
 import { hasJoinedEdges } from '../../shared/engine/standardRules';
-import type { GameState, Move } from '../../shared/types/game';
+import { isCaptureMove, type GameState, type Move } from '../../shared/types/game';
 import type { SubmitMove } from './useGameActions';
 
 /**
@@ -28,9 +28,12 @@ export const NO_ACTION_MOVE_TYPES = [
 
 // A stale or filtered offer is not proof of a forced move. Check the whole
 // position, including captures, against the same enumerator used by the host.
-function soleMovement(state: GameState, move: Move): boolean {
+function soleBoardMove(state: GameState, move: Move): boolean {
   if (
-    state.currentPhase !== 'movement' ||
+    !isMoveValidInPhase(move.type, state.currentPhase) ||
+    // A jump after a normal move is optional, even if the offer omits the skip.
+    (move.type === 'overtaking_capture' && state.currentPhase !== 'movement') ||
+    (isCaptureMove(move) && !move.captureTarget) ||
     !move.from ||
     !move.to ||
     move.direction ||
@@ -48,8 +51,14 @@ function soleMovement(state: GameState, move: Move): boolean {
     if (!stack.position) return false;
   }
   const legal = getValidMoves(state);
-  return legal.length === 1 && moveMatchKey(legal[0]) === moveMatchKey(move);
+  return (
+    legal.length === 1 &&
+    legal[0].type === move.type &&
+    moveMatchKey(legal[0]) === moveMatchKey(move)
+  );
 }
+
+const isBoardMove = (move: Move) => move.type === 'move_stack' || isCaptureMove(move);
 
 // Keep the confirmation timeout and the automatic send on the same decision.
 export function automaticStep(gameState: GameState | null, validMoves: Move[] | null) {
@@ -58,8 +67,8 @@ export function automaticStep(gameState: GameState | null, validMoves: Move[] | 
     gameState?.gameStatus === 'active' &&
     only &&
     only.player === gameState.currentPlayer &&
-    (only.type === 'move_stack'
-      ? soleMovement(gameState, only)
+    (isBoardMove(only)
+      ? soleBoardMove(gameState, only)
       : NO_ACTION_MOVE_TYPES.includes(only.type as (typeof NO_ACTION_MOVE_TYPES)[number]))
       ? only
       : null;
@@ -72,7 +81,7 @@ export function automaticStep(gameState: GameState | null, validMoves: Move[] | 
           gameState.currentPlayer,
           gameState.currentPhase,
           gameState.moveHistory.length,
-          pass.type === 'move_stack' ? moveMatchKey(pass) : pass.type,
+          isBoardMove(pass) ? moveMatchKey(pass) : pass.type,
         ])
       : null;
   return { pass, key };
@@ -80,7 +89,7 @@ export function automaticStep(gameState: GameState | null, validMoves: Move[] | 
 
 /** Pass-only callers must never mistake a movement for a pass. */
 export function automaticPass(gameState: GameState | null, validMoves: Move[] | null) {
-  if (validMoves?.[0]?.type === 'move_stack') return { pass: null, key: null };
+  if (validMoves?.[0] && isBoardMove(validMoves[0])) return { pass: null, key: null };
   return automaticStep(gameState, validMoves);
 }
 
@@ -144,7 +153,13 @@ export function usePassControls(
 
   const send = useCallback(() => {
     if (!key || !pass || blocked) return;
-    submitBoardMove({ type: pass.type, player: pass.player, to: pass.to, from: pass.from });
+    submitBoardMove({
+      type: pass.type,
+      player: pass.player,
+      to: pass.to,
+      from: pass.from,
+      ...(isCaptureMove(pass) && { captureTarget: pass.captureTarget }),
+    });
   }, [blocked, key, pass, submitBoardMove]);
 
   useEffect(() => {
@@ -170,7 +185,7 @@ export function usePassControls(
   return {
     retryPass,
     submitBoardMove,
-    movingAutomatically: pass?.type === 'move_stack' && !blocked,
+    movingAutomatically: !!pass && isBoardMove(pass) && !blocked,
   };
 }
 

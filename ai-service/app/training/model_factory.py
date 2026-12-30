@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
@@ -323,6 +326,42 @@ def get_effective_architecture(
     return effective_blocks, effective_filters
 
 
+_LOAD_ERRORS = (OSError, RuntimeError, ValueError, KeyError)
+
+
+@contextmanager
+def _optional_weights(
+    model: nn.Module,
+    path: str,
+    *,
+    is_main: bool,
+    errors: tuple[type[Exception], ...] = _LOAD_ERRORS,
+) -> Iterator[None]:
+    """Only fall back to the original model if we can restore all its weights.
+
+    PyTorch copies matching parameters and buffers before reporting a bad
+    shape, even for non-strict transfers. The state dict aliases those tensors.
+    Keep one independent CPU copy while loading, preserving module metadata.
+    """
+    original = model.state_dict()
+    for key, value in original.items():
+        original[key] = value.to("cpu", copy=True) if torch.is_tensor(value) else deepcopy(value)
+    try:
+        yield
+    except errors as exc:
+        # A failed restore must stop training, never continue with a mixed model.
+        model.load_state_dict(original, strict=True)
+        if is_main:
+            logger.warning("Could not load weights from %s: %s. Restored original weights.", path, exc)
+
+
+def _load_saved_weights(model: nn.Module, path: str, device: torch.device, strict: bool) -> None:
+    checkpoint = safe_load_checkpoint(path, map_location=device, warn_on_unsafe=False)
+    if isinstance(checkpoint, dict) and "model_state_dict" in checkpoint:
+        checkpoint = checkpoint["model_state_dict"]
+    model.load_state_dict(checkpoint, strict=strict)
+
+
 def load_model_weights(
     model: nn.Module,
     checkpoint_path: str,
@@ -340,33 +379,14 @@ def load_model_weights(
     Returns:
         True if loaded successfully, False otherwise
     """
-    import os
-
-    from app.utils.torch_utils import safe_load_checkpoint
-
     if not os.path.exists(checkpoint_path):
         return False
 
-    try:
-        checkpoint = safe_load_checkpoint(
-            checkpoint_path,
-            map_location=device,
-            warn_on_unsafe=False,
-        )
-
-        # Handle both raw state_dict and checkpoint dict formats
-        if isinstance(checkpoint, dict) and "model_state_dict" in checkpoint:
-            state_dict = checkpoint["model_state_dict"]
-        else:
-            state_dict = checkpoint
-
-        model.load_state_dict(state_dict, strict=strict)
-        logger.info(f"Loaded model weights from {checkpoint_path}")
+    with _optional_weights(model, checkpoint_path, is_main=True, errors=(*_LOAD_ERRORS, TypeError)):
+        _load_saved_weights(model, checkpoint_path, device, strict)
+        logger.info("Loaded model weights from %s", checkpoint_path)
         return True
-
-    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as e:
-        logger.warning(f"Could not load weights from {checkpoint_path}: {e}")
-        return False
+    return False
 
 
 def wrap_model_ddp(
@@ -775,7 +795,7 @@ def prepare_training_model_artifacts(
 
     if init_weights_path is not None and os.path.exists(init_weights_path):
         init_loaded = False
-        try:
+        with _optional_weights(model, init_weights_path, is_main=is_main):
             from app.training.checkpointing import load_weights_only
 
             load_result = load_weights_only(
@@ -797,33 +817,16 @@ def prepare_training_model_artifacts(
                         "  Unexpected keys (ignored): %d",
                         len(load_result["unexpected_keys"]),
                     )
-        except (OSError, RuntimeError, ValueError, KeyError) as exc:
-            if is_main:
-                logger.warning(
-                    "Could not load init weights from %s: %s. Starting fresh.",
-                    init_weights_path,
-                    exc,
-                )
         if init_loaded:
             validate_model_value_head(model, num_players, "after loading init_weights")
 
     if os.path.exists(save_path) and init_weights_path is None:
         save_loaded = False
-        try:
-            checkpoint = safe_load_checkpoint(
-                save_path,
-                map_location=device,
-                warn_on_unsafe=False,
-            )
-            if isinstance(checkpoint, dict) and "model_state_dict" in checkpoint:
-                model.load_state_dict(checkpoint["model_state_dict"])
-            else:
-                model.load_state_dict(checkpoint)
+        with _optional_weights(model, save_path, is_main=is_main):
+            _load_saved_weights(model, save_path, device, strict=True)
             save_loaded = True
             if is_main:
                 logger.info("Loaded existing model weights from %s", save_path)
-        except (OSError, RuntimeError, ValueError, KeyError):
-            pass
         if save_loaded:
             validate_model_value_head(model, num_players, "after loading checkpoint")
     elif os.path.exists(save_path) and init_weights_path is not None and is_main:

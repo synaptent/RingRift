@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 
 from app.db.game_replay_writer import GameWriter
 from app.db.replay_batch_queries import ReplayBatchQueriesMixin
+from app.db.replay_schema import GAME_MOVES_TABLE_SQL, MOVE_LOOKUP_INDEX_SQL as _MOVE_LOOKUP_INDEX_SQL
 from app.db.replay_serialization import (
     UnreadableMovesError,
     _compress_json,
@@ -101,8 +102,6 @@ try:
 except ImportError:
     # Fallback - no retry if retry module unavailable
     DATABASE_LOCK_RETRY_CONFIG = None
-
-_MOVE_LOOKUP_INDEX_SQL = "CREATE INDEX IF NOT EXISTS idx_moves_lookup ON game_moves(game_id, move_number)"
 
 SCHEMA_SQL = f"""
 -- Metadata table for schema versioning
@@ -198,33 +197,7 @@ CREATE TABLE IF NOT EXISTS game_initial_state (
 );
 
 -- Move history
-CREATE TABLE IF NOT EXISTS game_moves (
-    game_id TEXT NOT NULL,
-    move_number INTEGER NOT NULL,
-    turn_number INTEGER NOT NULL,
-    player INTEGER NOT NULL,
-    phase TEXT NOT NULL,
-    move_type TEXT NOT NULL,
-    move_json TEXT NOT NULL,
-    timestamp TEXT,
-    think_time_ms INTEGER,
-    -- v2 additions: time remaining and engine evaluation
-    time_remaining_ms INTEGER,
-    engine_eval REAL,
-    engine_eval_type TEXT,
-    engine_depth INTEGER,
-    engine_nodes INTEGER,
-    engine_pv TEXT,
-    engine_time_ms INTEGER,
-    -- v10 additions: soft policy targets from MCTS search
-    move_probs TEXT,
-    -- v11 additions: rich search statistics for auxiliary training
-    search_stats_json TEXT,
-    -- v18 additions: pre-computed heuristic features for v5 training
-    heuristic_features BLOB,
-    PRIMARY KEY (game_id, move_number),
-    FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
-);
+{GAME_MOVES_TABLE_SQL}
 
 CREATE INDEX IF NOT EXISTS idx_moves_game_turn ON game_moves(game_id, turn_number);
 -- Performance index for move lookup (v15)
@@ -1731,113 +1704,67 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
             Features are stored as raw bytes for efficient storage and retrieval.
             196 bytes per move (49 × 4 bytes) vs ~400+ bytes for JSON.
         """
+        with self._get_conn() as conn:
+            self._store_move_heuristics_conn(conn, game_id, move_number, features)
+
+    @staticmethod
+    def _store_move_heuristics_conn(
+        conn: sqlite3.Connection, game_id: str, move_number: int, features: np.ndarray
+    ) -> None:
         import numpy as np
 
-        features_blob = features.astype(np.float32).tobytes()
-        with self._get_conn() as conn:
-            conn.execute(
-                """
-                UPDATE game_moves
-                SET heuristic_features = ?
-                WHERE game_id = ? AND move_number = ?
-                """,
-                (features_blob, game_id, move_number),
-            )
+        conn.execute(
+            "UPDATE game_moves SET heuristic_features = ? WHERE game_id = ? AND move_number = ?",
+            (features.astype(np.float32).tobytes(), game_id, move_number),
+        )
 
-    @property
-    def _inline_moves_only(self) -> bool:
-        return not self._game_moves_columns and "moves" in (self._schema_columns or set())
+    def _cached_heuristics(
+        self, conn: sqlite3.Connection, game_id: str, move_number: int | None = None
+    ) -> Iterator[tuple[int, np.ndarray]]:
+        """Yield usable cache entries without decoding malformed SQLite text."""
+        # A read-only archive can have normalized moves but predate schema v18.
+        if not any(name.lower() == "heuristic_features" for name in self._game_moves_columns or ()):
+            return
+        import numpy as np
+
+        sql = """
+            SELECT move_number, heuristic_features FROM game_moves
+            WHERE game_id = ? AND typeof(heuristic_features) = 'blob'
+        """
+        params: tuple[str] | tuple[str, int] = (game_id,)
+        if move_number is not None:
+            sql += " AND move_number = ?"
+            params = (game_id, move_number)
+        for number, blob in conn.execute(sql + " ORDER BY move_number", params):
+            if not blob or len(blob) % 4:
+                continue
+            vector = np.frombuffer(blob, dtype=np.float32)
+            # Let the exporter recompute only this move. Feature widths vary
+            # by extractor, so callers still check the expected dimensions.
+            if np.isfinite(vector).all():
+                yield number, vector
 
     def get_move_heuristics(
         self,
         game_id: str,
         move_number: int,
     ) -> np.ndarray | None:
-        """Load pre-computed heuristic features for a move.
-
-        Args:
-            game_id: Game identifier
-            move_number: Move number (0-indexed)
-
-        Returns:
-            numpy float32 array of heuristic features, or None if not stored
-        """
-        if self._inline_moves_only:
+        """Read the float32 vector for a zero-based move, or None on a cache miss."""
+        if move_number is None:
             return None
-        import numpy as np
-
         with self._get_conn() as conn:
-            row = conn.execute(
-                """
-                SELECT heuristic_features
-                FROM game_moves
-                WHERE game_id = ? AND move_number = ?
-                """,
-                (game_id, move_number),
-            ).fetchone()
+            entry = next(self._cached_heuristics(conn, game_id, move_number), None)
+            return entry[1] if entry is not None else None
 
-            if row and row["heuristic_features"]:
-                return np.frombuffer(row["heuristic_features"], dtype=np.float32)
-            return None
-
-    def get_game_heuristics_batch(
-        self,
-        game_id: str,
-    ) -> dict[int, np.ndarray]:
-        """Load all pre-computed heuristics for a game.
-
-        Args:
-            game_id: Game identifier
-
-        Returns:
-            Dict mapping move_number -> numpy float32 array of heuristic features.
-            Only includes moves with stored heuristics.
-        """
-        if self._inline_moves_only:
-            return {}
-        import numpy as np
-
-        result: dict[int, np.ndarray] = {}
+    def get_game_heuristics_batch(self, game_id: str) -> dict[int, np.ndarray]:
+        """Map zero-based move numbers to usable cached vectors without closing gaps."""
         with self._get_conn() as conn:
-            rows = conn.execute(
-                """
-                SELECT move_number, heuristic_features
-                FROM game_moves
-                WHERE game_id = ? AND heuristic_features IS NOT NULL
-                ORDER BY move_number
-                """,
-                (game_id,),
-            ).fetchall()
-
-            for row in rows:
-                if row["heuristic_features"]:
-                    result[row["move_number"]] = np.frombuffer(
-                        row["heuristic_features"], dtype=np.float32
-                    )
-
-        return result
+            return dict(self._cached_heuristics(conn, game_id))
 
     def has_heuristics(self, game_id: str) -> bool:
-        """Check if a game has any pre-computed heuristics.
-
-        Args:
-            game_id: Game identifier
-
-        Returns:
-            True if at least one move has stored heuristics
-        """
-        if self._inline_moves_only:
-            return False
+        """Return whether the game has at least one usable cached vector."""
         with self._get_conn() as conn:
-            row = conn.execute(
-                """
-                SELECT 1 FROM game_moves
-                WHERE game_id = ? AND heuristic_features IS NOT NULL
-                LIMIT 1
-                """,
-                (game_id,),
-            ).fetchone()
-            return row is not None
+            return next(self._cached_heuristics(conn, game_id), None) is not None
 
     def get_choices_at_move(
         self,
@@ -2361,26 +2288,7 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
     def _create_placeholder_game(self, game_id: str, initial_state: GameState) -> None:
         """Create a placeholder games record for incremental writing."""
         with self._get_conn() as conn:
-            conn.execute(
-                """
-                INSERT INTO games
-                (game_id, board_type, num_players, rng_seed, created_at, game_status,
-                 total_moves, total_turns, source, schema_version)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    game_id,
-                    initial_state.board_type.value,
-                    len(initial_state.players),
-                    initial_state.rng_seed,
-                    initial_state.created_at.isoformat(),
-                    "active",  # Placeholder status
-                    0,
-                    0,
-                    "unknown",
-                    SCHEMA_VERSION,
-                ),
-            )
+            self._create_game_placeholder_conn(conn, game_id, initial_state, {}, incremental=True)
 
     def _store_initial_state(self, game_id: str, state: GameState) -> None:
         """Store initial state (standalone transaction)."""
@@ -2832,8 +2740,10 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         game_id: str,
         initial_state: GameState,
         metadata: dict,
+        *,
+        incremental: bool = False,
     ) -> None:
-        """Create a game placeholder with 'in_progress' status.
+        """Reserve a game ID, retaining 'active' and NULL metadata for incremental games.
 
         CRITICAL (Jan 2026): This method inserts a game record with 'in_progress' status
         BEFORE moves are inserted. This avoids the enforce_moves_on_insert trigger which
@@ -2859,12 +2769,12 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
                 len(initial_state.players),
                 initial_state.rng_seed,
                 initial_state.created_at.isoformat(),
-                "in_progress",  # CRITICAL: Not 'completed' to avoid trigger
+                "active" if incremental else "in_progress",
                 0,  # Placeholder - will be updated by _finalize_game_conn
                 0,  # Placeholder - will be updated by _finalize_game_conn
                 metadata.get("source", "unknown"),
                 SCHEMA_VERSION,
-                json.dumps(metadata, sort_keys=True),
+                None if incremental else json.dumps(metadata, sort_keys=True),
             ),
         )
 

@@ -1,5 +1,12 @@
 import type { BoardType } from '../../src/shared/types/game';
-import { describeLevel, matchingTier, readLevels } from '../../src/client/utils/aiLevels';
+import { rulesForNewGame } from '../../src/shared/engine/standardRules';
+import {
+  describeLevel,
+  matchingTier,
+  offeredLevels,
+  readLevels,
+} from '../../src/client/utils/aiLevels';
+import { DIFFICULTY_DESCRIPTORS } from '../../src/client/utils/difficultyUx';
 
 // The module does not export its Tier type; derive it from the function signature.
 type LevelArg = Parameters<typeof describeLevel>[0];
@@ -421,5 +428,44 @@ describe('describeLevel', () => {
     const snapshot = JSON.parse(JSON.stringify(tier));
     describeLevel(tier);
     expect(tier).toEqual(snapshot);
+  });
+});
+
+describe('offeredLevels', () => {
+  const rules = {
+    scoring: 'multiplier',
+    pointsTarget: 48,
+    ringsPerPlayer: 24,
+    territoryClaim: 'keep-a-stack',
+  };
+  const easy = (difficulty: number, player: string): Row =>
+    row({ difficulty, ai_type: 'easy', rules, artifacts: { new_ladder: { player } } });
+  const thirteen = [
+    row({ difficulty: 1, ai_type: 'random' }),
+    easy(2, 'best_of_6'),
+    ...Array.from({ length: 11 }, (_, i) => easy(i + 3, i ? 'tree' : 'someone new')),
+  ];
+  const standard = rulesForNewGame('square8', 2);
+
+  test('gives as many levels as the service reports, with their own names', () => {
+    const levels = offeredLevels({ tiers: [...thirteen].reverse() }, 'square8', 2, standard);
+    expect(levels.map(({ id }) => id)).toEqual(Array.from({ length: 13 }, (_, i) => i + 1));
+    expect(levels.slice(0, 4).map(({ name }) => name)).toEqual([
+      'Beginner',
+      'Newcomer',
+      'Level 3',
+      'Elite',
+    ]);
+  });
+
+  test.each<[string, unknown, ReturnType<typeof rulesForNewGame>]>([
+    ['no answer', null, standard],
+    ['today’s ladder', { tiers: [row({ difficulty: 1 }), row({ difficulty: 2 })] }, standard],
+    ['a gap', { tiers: thirteen.filter((r) => r.difficulty !== 7) }, standard],
+    ['older rules', { tiers: thirteen }, rulesForNewGame('square8', 2, { classic: true })],
+    ['joined sides', { tiers: thirteen }, rulesForNewGame('square8', 2, { edges: 'sides' })],
+    ['sudden death', { tiers: thirteen }, rulesForNewGame('square8', 2, { claim: 'last-stack' })],
+  ])('keeps the usual ten: %s', (_name, data, wanted) => {
+    expect(offeredLevels(data, 'square8', 2, wanted)).toBe(DIFFICULTY_DESCRIPTORS);
   });
 });

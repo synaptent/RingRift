@@ -147,11 +147,13 @@ describe('API Client', () => {
   describe('authApi', () => {
     describe('login', () => {
       it('should login successfully and return user with token', async () => {
+        const accessToken = `header.${btoa(JSON.stringify({ userId: mockUser.id }))}.example`;
         const mockResponse = {
           data: {
+            success: true,
             data: {
               user: mockUser,
-              accessToken: 'jwt-token-123',
+              accessToken,
             },
           },
         };
@@ -159,12 +161,16 @@ describe('API Client', () => {
 
         const result = await authApi.login('test@example.com', 'password123');
 
-        expect(mockAxiosInstance.post).toHaveBeenCalledWith('/auth/login', {
-          email: 'test@example.com',
-          password: 'password123',
-        });
+        expect(mockAxiosInstance.post).toHaveBeenCalledWith(
+          '/auth/login',
+          {
+            email: 'test@example.com',
+            password: 'password123',
+          },
+          { signal: expect.any(AbortSignal) }
+        );
         expect(result.user).toEqual(mockUser);
-        expect(result.token).toBe('jwt-token-123');
+        expect(result.token).toBe(accessToken);
       });
 
       it('should handle login failure with invalid credentials', async () => {
@@ -196,11 +202,13 @@ describe('API Client', () => {
 
     describe('register', () => {
       it('should register successfully and return user with token', async () => {
+        const accessToken = `header.${btoa(JSON.stringify({ userId: mockUser.id }))}.example`;
         const mockResponse = {
           data: {
+            success: true,
             data: {
               user: mockUser,
-              accessToken: 'jwt-token-new',
+              accessToken,
             },
           },
         };
@@ -213,14 +221,18 @@ describe('API Client', () => {
           'password123'
         );
 
-        expect(mockAxiosInstance.post).toHaveBeenCalledWith('/auth/register', {
-          email: 'new@example.com',
-          username: 'newuser',
-          password: 'password123',
-          confirmPassword: 'password123',
-        });
+        expect(mockAxiosInstance.post).toHaveBeenCalledWith(
+          '/auth/register',
+          {
+            email: 'new@example.com',
+            username: 'newuser',
+            password: 'password123',
+            confirmPassword: 'password123',
+          },
+          { signal: expect.any(AbortSignal) }
+        );
         expect(result.user).toEqual(mockUser);
-        expect(result.token).toBe('jwt-token-new');
+        expect(result.token).toBe(accessToken);
       });
 
       it('should handle registration failure with existing email', async () => {
@@ -266,7 +278,9 @@ describe('API Client', () => {
     describe('getProfile', () => {
       it('required profile recovery forwards only the requested signal', async () => {
         const { signal } = new AbortController();
-        mockAxiosInstance.get.mockResolvedValueOnce({ data: { data: { user: mockUser } } });
+        mockAxiosInstance.get.mockResolvedValueOnce({
+          data: { success: true, data: { user: mockUser } },
+        });
         expect(await authApi.getProfile(signal)).toEqual(mockUser);
         const [url, config] = mockAxiosInstance.get.mock.calls[0];
         expect(url).toBe('/users/profile');
@@ -276,6 +290,7 @@ describe('API Client', () => {
       it('should fetch user profile successfully', async () => {
         const mockResponse = {
           data: {
+            success: true,
             data: {
               user: mockUser,
             },
@@ -306,6 +321,7 @@ describe('API Client', () => {
         const updatedUser = { ...mockUser, username: 'updateduser' };
         const mockResponse = {
           data: {
+            success: true,
             data: {
               user: updatedUser,
             },
@@ -339,12 +355,18 @@ describe('API Client', () => {
 
     describe('deleteAccount', () => {
       it('asks once for the signed-in account and does not wait forever', async () => {
+        localStorageMock.getItem.mockReturnValue(
+          `header.${btoa(JSON.stringify({ userId: mockUser.id }))}.signature`
+        );
         mockAxiosInstance.delete.mockResolvedValue({ data: { success: true } });
 
-        await expect(authApi.deleteAccount()).resolves.toBeUndefined();
+        await expect(authApi.deleteAccount(mockUser.id)).resolves.toBeUndefined();
 
         expect(mockAxiosInstance.delete).toHaveBeenCalledTimes(1);
-        expect(mockAxiosInstance.delete).toHaveBeenCalledWith('/users/me', { timeout: 30_000 });
+        expect(mockAxiosInstance.delete).toHaveBeenCalledWith('/users/me', {
+          timeout: 30_000,
+          _sessionId: expect.any(Number),
+        });
       });
     });
   });
@@ -903,7 +925,7 @@ describe('API Client', () => {
     it('profile read boundaries forward the stats cancellation signal', async () => {
       const { signal } = new AbortController();
       const stats = { stats: { ratingHistory: [] } };
-      mockAxiosInstance.get.mockResolvedValueOnce({ data: { data: stats } });
+      mockAxiosInstance.get.mockResolvedValueOnce({ data: { success: true, data: stats } });
       expect(await userApi.getStats(signal)).toEqual(stats);
       const [url, config] = mockAxiosInstance.get.mock.calls[0];
       expect(url).toBe('/users/stats');

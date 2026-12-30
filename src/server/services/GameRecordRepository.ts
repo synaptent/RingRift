@@ -244,6 +244,7 @@ export class GameRecordRepository {
     const db = this.getDb();
     const batchSize = 100;
     const where = this.buildCompletedGamesWhereClause(filter);
+    let pageWhere = where;
     let offset = filter.offset ?? 0;
     const hasLimit = typeof filter.limit === 'number';
     let remaining = hasLimit ? (filter.limit as number) : 0;
@@ -256,14 +257,12 @@ export class GameRecordRepository {
       const take = hasLimit ? Math.min(batchSize, remaining) : batchSize;
 
       const games = await db.game.findMany({
-        where,
+        where: pageWhere,
         include: recordInclude,
-        orderBy: [{ endedAt: 'desc' }, { id: 'asc' }],
+        orderBy: [{ endedAt: { sort: 'desc', nulls: 'first' } }, { id: 'asc' }],
         take,
         skip: offset,
       });
-
-      if (games.length === 0) break;
 
       for (const game of games) {
         // Use type guard to verify complete record data
@@ -281,7 +280,22 @@ export class GameRecordRepository {
         }
       }
 
-      offset += games.length;
+      if (games.length < take) break;
+      // New completions shift offsets, and retention can remove the last row.
+      // Seek by both sort values. PostgreSQL sorts undated games first here.
+      const { endedAt, id } = games[games.length - 1];
+      offset = 0;
+      pageWhere = {
+        AND: [
+          where,
+          {
+            OR: [
+              { endedAt, id: { gt: id } },
+              { endedAt: endedAt === null ? { not: null } : { lt: endedAt } },
+            ],
+          },
+        ],
+      };
     }
   }
 
@@ -609,34 +623,52 @@ export class GameRecordRepository {
       where: { ...where, winnerId: { not: null } },
     });
 
-    // The winner FK points only to humans. A decisive result with no
-    // human winner represents an AI win. An abandoned game can be unawarded.
-    let aiWins = await db.game.count({
-      where: {
-        ...where,
-        winnerId: null,
-        outcome: {
-          in: [
-            'ring_elimination',
-            'territory_control',
-            'last_player_standing',
-            'timeout',
-            'resignation',
-          ],
-        },
+    // A removed account clears both the winner and its seat. This
+    // filter already requires a human in the first seat and AI in the
+    // last, so only an empty middle seat can hide another human.
+    const missingSeat = {
+      OR: [
+        { maxPlayers: 3, player2Id: null },
+        { maxPlayers: 4, player2Id: null },
+        { maxPlayers: 4, player3Id: null },
+      ],
+    };
+    const decisive = {
+      outcome: {
+        in: [
+          'ring_elimination',
+          'territory_control',
+          'last_player_standing',
+          'timeout',
+          'resignation',
+        ],
       },
+    };
+    let aiWins = await db.game.count({
+      where: { ...where, winnerId: null, ...decisive, NOT: missingSeat },
     });
 
-    // Hosted tiebreaks are stored as "draw" even with a winner. Human
-    // winners with an account were counted above. Read only the remaining
-    // ambiguous rows in small batches, using the same winner as replay.
+    // Tiebreaks are stored as draws. An abandonment can also award
+    // a win. Resolve these and missing seats from the recorded result.
     let draws = 0;
     const batchSize = 20;
     let after: string | undefined;
     while (true) {
       const games = await db.game.findMany({
-        where: { ...where, outcome: 'draw', winnerId: null, ...(after && { id: { gt: after } }) },
-        select: { id: true, status: true, maxPlayers: true, gameState: true, finalState: true },
+        where: {
+          ...where,
+          winnerId: null,
+          OR: [{ outcome: { in: ['draw', 'abandonment'] } }, { ...decisive, ...missingSeat }],
+          ...(after && { id: { gt: after } }),
+        },
+        select: {
+          id: true,
+          status: true,
+          maxPlayers: true,
+          outcome: true,
+          gameState: true,
+          finalState: true,
+        },
         orderBy: { id: 'asc' },
         take: batchSize,
       });
@@ -644,14 +676,13 @@ export class GameRecordRepository {
         try {
           const gameState = readGameSnapshot(game.gameState);
           const finalState = readGameSnapshot(game.finalState);
-          const inputs = replayMetadata({ ...game, gameState, finalState, outcome: 'draw' });
+          const inputs = replayMetadata({ ...game, gameState, finalState });
           const winner = 'result' in inputs ? inputs.result.winner : undefined;
           if (winner == null) {
-            draws++;
+            if (game.outcome === 'draw') draws++;
             continue;
           }
-          // A removed account can also leave a null winnerId. Use the
-          // final roster, since the seats can change with swap_sides.
+          // The final roster accounts for seats changed by swap_sides.
           const players = finalState.players ?? gameState.players;
           if (
             Array.isArray(players) &&

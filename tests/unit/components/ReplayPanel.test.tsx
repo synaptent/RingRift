@@ -342,7 +342,8 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
     await waitFor(() => {
       expect(mockGetUserGames).toHaveBeenCalledWith(
         'user-1',
-        expect.objectContaining({ status: 'completed' })
+        expect.objectContaining({ status: 'completed' }),
+        'user-1'
       );
     });
 
@@ -365,8 +366,8 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
     });
 
     await waitFor(() => {
-      expect(mockGetGameHistory).toHaveBeenCalledWith('game-1', expect.any(AbortSignal));
-      expect(mockGetGameDetails).toHaveBeenCalledWith('game-1', expect.any(AbortSignal));
+      expect(mockGetGameHistory).toHaveBeenCalledWith('game-1', expect.any(AbortSignal), 'user-1');
+      expect(mockGetGameDetails).toHaveBeenCalledWith('game-1', expect.any(AbortSignal), 'user-1');
       expect(mockAdaptHistoryToGameRecord).toHaveBeenCalled();
     });
 

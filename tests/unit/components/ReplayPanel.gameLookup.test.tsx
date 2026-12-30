@@ -467,6 +467,11 @@ describe('completed game browser', () => {
         expect(screen.getByText(/100 of 150/)).toBeVisible();
         await loadMore();
         expect(list.mock.calls.map(([, options]) => options?.offset)).toEqual([0, 100, 100]);
+        expect(list.mock.calls.map(([, , viewer]) => viewer)).toEqual([
+          'player',
+          'player',
+          'player',
+        ]);
         expect(screen.getByText('1–10 of 150')).toBeVisible();
         expect(screen.queryByText(/could not load older games/i)).toBeNull();
         expect(jest.getTimerCount()).toBe(0);
@@ -507,12 +512,17 @@ describe('completed game browser', () => {
       expect(screen.queryByText('g0')).toBeNull();
       expect(list).toHaveBeenCalledTimes(1);
       await loadMore();
-      expect(list).toHaveBeenNthCalledWith(2, 'player', {
-        limit: 100,
-        offset: 100,
-        status: 'completed',
-        signal: expect.any(AbortSignal),
-      });
+      expect(list).toHaveBeenNthCalledWith(
+        2,
+        'player',
+        {
+          limit: 100,
+          offset: 100,
+          status: 'completed',
+          signal: expect.any(AbortSignal),
+        },
+        'player'
+      );
       expect(screen.getByText('g149')).toBeVisible();
       expect(screen.queryByText('g0')).toBeNull();
       expect(screen.queryByRole('button', { name: 'Load older games' })).toBeNull();
@@ -553,8 +563,16 @@ describe('completed game browser', () => {
       await act(async () => {
         fireEvent.click(screen.getByRole('button', { name: /imported-002/ }));
       });
-      expect(gameApi.getGameHistory).toHaveBeenCalledWith('imported-002', expect.any(AbortSignal));
-      expect(gameApi.getGameDetails).toHaveBeenCalledWith('imported-002', expect.any(AbortSignal));
+      expect(gameApi.getGameHistory).toHaveBeenCalledWith(
+        'imported-002',
+        expect.any(AbortSignal),
+        'player'
+      );
+      expect(gameApi.getGameDetails).toHaveBeenCalledWith(
+        'imported-002',
+        expect.any(AbortSignal),
+        'player'
+      );
       expect(props.onReplayModeChange).toHaveBeenCalledWith(true);
       expect(list).toHaveBeenCalledTimes(1);
     });
@@ -888,7 +906,11 @@ describe('completed game browser', () => {
       expect(screen.getByText('1–10 of 199')).toBeVisible();
       expect(list).toHaveBeenCalledTimes(2);
       await loadMore();
-      expect(list).toHaveBeenLastCalledWith('player', expect.objectContaining({ offset: 200 }));
+      expect(list).toHaveBeenLastCalledWith(
+        'player',
+        expect.objectContaining({ offset: 200 }),
+        'player'
+      );
       expect(screen.getByText('1–10 of 200')).toBeVisible();
     });
 
@@ -1252,7 +1274,11 @@ describe('completed game browser', () => {
           finish(batch(100));
         });
         if (reason === 'viewer') {
-          expect(list).toHaveBeenLastCalledWith('next', expect.objectContaining({ offset: 0 }));
+          expect(list).toHaveBeenLastCalledWith(
+            'next',
+            expect.objectContaining({ offset: 0 }),
+            'next'
+          );
           expect(screen.getByText('first')).toBeVisible();
           expect(screen.queryByText('g0')).toBeNull();
           expect(screen.getByText('1–2 of 2')).toBeVisible();
@@ -2344,8 +2370,16 @@ describe('completed game browser', () => {
     await act(async () => {
       fireEvent.click(screen.getByText('second'));
     });
-    expect(gameApi.getGameHistory).toHaveBeenCalledWith('second', expect.any(AbortSignal));
-    expect(gameApi.getGameDetails).toHaveBeenCalledWith('second', expect.any(AbortSignal));
+    expect(gameApi.getGameHistory).toHaveBeenCalledWith(
+      'second',
+      expect.any(AbortSignal),
+      'player'
+    );
+    expect(gameApi.getGameDetails).toHaveBeenCalledWith(
+      'second',
+      expect.any(AbortSignal),
+      'player'
+    );
   });
   it.each(['empty', 'error'])(
     'settles a single %s response and retries on explicit re-expansion',
@@ -2489,7 +2523,8 @@ describe('completed game browser', () => {
     expect(screen.queryByText('first')).toBeNull();
     expect(list).toHaveBeenLastCalledWith(
       'other',
-      expect.objectContaining({ status: 'completed' })
+      expect.objectContaining({ status: 'completed' }),
+      'other'
     );
     await act(async () => {
       finish(rows('new'));

@@ -3,6 +3,7 @@
  * Delegates to Python AI microservice for move generation
  */
 
+import { MAX_AI_LEVEL, isAILevel } from '../../../shared/utils/aiLevels';
 import { servedModel } from '../../services/servedModel';
 import {
   GameState,
@@ -26,8 +27,7 @@ import {
   type MoveResponse,
 } from '../../services/AIServiceClient';
 import { logger } from '../../utils/logger';
-import { BoardManager } from '../BoardManager';
-import { RuleEngine } from '../RuleEngine';
+import { shouldOfferSwapSides } from '../../../shared/engine/swapSidesHelpers';
 import { getValidMoves as getSharedValidMoves } from '../../../shared/engine/orchestration/turnOrchestrator';
 import {
   chooseLocalMoveFromCandidates as chooseSharedLocalMoveFromCandidates,
@@ -97,11 +97,7 @@ export interface AIDiagnostics {
 }
 
 export type AIMoveTelemetrySource =
-  | 'python_service'
-  | 'local_heuristic'
-  | 'random'
-  | 'single_legal_move'
-  | 'no_legal_moves';
+  'python_service' | 'local_heuristic' | 'random' | 'single_legal_move' | 'no_legal_moves';
 
 export interface AIMoveTelemetry {
   /** Served NN architecture/checkpoint version when known. Null for non-NN and fallback paths. */
@@ -247,7 +243,7 @@ export class AIEngine {
   /**
    * Create/configure an AI player
    * @param playerNumber - The player number for this AI
-   * @param difficulty - Difficulty level (1-10)
+   * @param difficulty - Difficulty level (1 to MAX_AI_LEVEL)
    * @param type - AI type (optional, auto-selected based on difficulty if not provided)
    */
   createAI(playerNumber: number, difficulty: number = 5, type?: AIType, gameId?: string): void {
@@ -269,11 +265,11 @@ export class AIEngine {
     const difficulty = profile.difficulty;
 
     // Validate difficulty (reject NaN, Infinity, non-integers, and out-of-range values)
-    if (!Number.isInteger(difficulty) || difficulty < 1 || difficulty > 10) {
-      throw new Error('AI difficulty must be between 1 and 10');
+    if (!isAILevel(difficulty)) {
+      throw new Error(`AI difficulty must be between 1 and ${MAX_AI_LEVEL}`);
     }
 
-    const basePreset = AI_DIFFICULTY_PRESETS[difficulty] ?? AI_DIFFICULTY_PRESETS[5];
+    const basePreset = AI_DIFFICULTY_PRESETS[Math.min(10, difficulty)] ?? AI_DIFFICULTY_PRESETS[5];
 
     const aiType = profile.aiType
       ? this.mapAITacticToAIType(profile.aiType)
@@ -400,33 +396,7 @@ export class AIEngine {
     const configuredAiType = config.aiType ?? this.selectAITypeForDifficulty(config.difficulty);
     const configuredAiTypeLabel = String(configuredAiType);
 
-    // Get valid moves for validation
-    // The shared orchestrator's list is the one hosted games validate against;
-    // the older RuleEngine list had no skip_capture, so an AI that declined an
-    // optional capture was rejected and fell back to a weaker AI.
-    let validMoves = getSharedValidMoves(gameState);
-
-    // Layer in the swap_sides meta-move (pie rule) for Player 2 when
-    // enabled, mirroring backend GameEngine.shouldOfferSwapSidesMetaMove.
-    if (this.shouldOfferSwapSidesForGameState(gameState)) {
-      const alreadyHasSwap = validMoves.some((m) => m.type === 'swap_sides');
-
-      if (!alreadyHasSwap) {
-        const moveNumber = gameState.moveHistory.length + 1;
-        const swapMove: Move = {
-          id: `swap_sides-${moveNumber}`,
-          type: 'swap_sides',
-          player: 2,
-          to: { x: 0, y: 0 },
-          timestamp: new Date(),
-          thinkTime: 0,
-          moveNumber,
-        } as Move;
-
-        validMoves = [...validMoves, swapMove];
-      }
-    }
-
+    const validMoves = this.getCandidates(gameState);
     if (validMoves.length === 0) {
       logger.warn('No valid moves available for AI player', { playerNumber });
       return {
@@ -736,43 +706,35 @@ export class AIEngine {
     });
   }
 
-  /**
-   * Determine whether the given GameState should expose a swap_sides
-   * meta-move (pie rule) for Player 2, mirroring the gate in
-   * GameEngine.shouldOfferSwapSidesMetaMove.
-   */
-  private shouldOfferSwapSidesForGameState(state: GameState): boolean {
-    // Config gating: swap_sides is only offered when explicitly enabled
-    // via state.rulesOptions.swapRuleEnabled. When the flag is absent or
-    // false, the pie rule is considered disabled.
-    if (!state.rulesOptions?.swapRuleEnabled) {
-      return false;
-    }
+  /** The service and explicit fallback must choose from the same legal moves. */
+  private getCandidates(state: GameState): Move[] {
+    // Older saves can omit the placement binding. It applies to the first
+    // movement only. Subsequent jumps start at the previous landing.
+    const last = state.moveHistory[state.moveHistory.length - 1];
+    const fromPlacement =
+      state.currentPhase === 'movement' &&
+      !state.mustMoveFromStackKey &&
+      last?.type === 'place_ring' &&
+      last.player === state.currentPlayer &&
+      last.to;
+    const moves = getSharedValidMoves(
+      fromPlacement ? { ...state, mustMoveFromStackKey: positionToString(fromPlacement) } : state
+    );
+    if (!shouldOfferSwapSides(state) || moves.some((m) => m.type === 'swap_sides')) return moves;
 
-    if (state.gameStatus !== 'active') return false;
-    if (state.players.length !== 2) return false;
-    if (state.currentPlayer !== 2) return false;
-
-    // Only in interactive phases.
-    if (
-      state.currentPhase !== 'ring_placement' &&
-      state.currentPhase !== 'movement' &&
-      state.currentPhase !== 'capture' &&
-      state.currentPhase !== 'chain_capture'
-    ) {
-      return false;
-    }
-
-    if (state.moveHistory.length === 0) return false;
-
-    const hasSwapMove = state.moveHistory.some((m) => m.type === 'swap_sides');
-    if (hasSwapMove) return false;
-
-    const hasP1Move = state.moveHistory.some((m) => m.player === 1);
-    const hasP2Move = state.moveHistory.some((m) => m.player === 2 && m.type !== 'swap_sides');
-
-    // Exactly: at least one move from P1, none from P2 yet (excluding swap_sides).
-    return hasP1Move && !hasP2Move;
+    const moveNumber = state.moveHistory.length + 1;
+    return [
+      ...moves,
+      {
+        id: `swap_sides-${moveNumber}`,
+        type: 'swap_sides',
+        player: 2,
+        to: { x: 0, y: 0 },
+        timestamp: new Date(),
+        thinkTime: 0,
+        moveNumber,
+      },
+    ];
   }
 
   /**
@@ -811,12 +773,6 @@ export class AIEngine {
     return () => seeded.next();
   }
 
-  /**
-   * Generate a move using local heuristics when the AI service is unavailable.
-   * Uses RuleEngine to find valid moves and selects one randomly. The
-   * optional rng parameter allows test harnesses and parity tools to share
-   * a deterministic RNG stream with other AI callers (e.g. sandbox AI).
-   */
   private normalizePositionKeyForBoard(
     pos: { x: number; y: number; z?: number },
     boardType: GameState['boardType']
@@ -828,99 +784,10 @@ export class AIEngine {
     return positionToString(pos);
   }
 
-  private normalizeStackKeyStringForBoard(key: string, boardType: GameState['boardType']): string {
-    if (boardType === 'hex8' || boardType === 'hexagonal') {
-      const parts = key.split(',').map((part) => Number(part.trim()));
-      if (parts.length === 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
-        return `${parts[0]},${parts[1]},${-parts[0] - parts[1]}`;
-      }
-    }
-    return key;
-  }
-
   private getLocalAIMove(playerNumber: number, gameState: GameState, rng: LocalAIRng): Move | null {
     try {
-      const boardManager = new BoardManager(gameState.boardType);
-      const ruleEngine = new RuleEngine(boardManager, gameState.boardType);
-
-      let validMoves = ruleEngine.getValidMoves(gameState);
-
-      // Enforce the canonical "must move placed stack" rule when available.
-      // GameEngine/TurnEngine track the origin stack via mustMoveFromStackKey;
-      // RuleEngine itself is stateless, so we need to apply this constraint
-      // here before handing moves to the shared local-selection policy.
-      if (
-        gameState.currentPhase === 'movement' ||
-        gameState.currentPhase === 'capture' ||
-        gameState.currentPhase === 'chain_capture'
-      ) {
-        const mustMoveFromStackKey = gameState.mustMoveFromStackKey;
-
-        if (mustMoveFromStackKey) {
-          const normalizedMustMoveKey = this.normalizeStackKeyStringForBoard(
-            mustMoveFromStackKey,
-            gameState.boardType
-          );
-          validMoves = validMoves.filter((m) => {
-            const isMovementOrCaptureMove =
-              m.type === 'move_stack' ||
-              m.type === 'overtaking_capture' ||
-              m.type === 'continue_capture_segment';
-
-            if (!isMovementOrCaptureMove) {
-              return true;
-            }
-
-            if (!m.from) {
-              return false;
-            }
-
-            return (
-              this.normalizePositionKeyForBoard(m.from, gameState.boardType) ===
-              normalizedMustMoveKey
-            );
-          });
-        } else {
-          // Backwards-compatible fallback for older fixtures/states that do
-          // not populate mustMoveFromStackKey: infer the must-move origin
-          // from the last place_ring move by the current player.
-          const lastMove = gameState.moveHistory[gameState.moveHistory.length - 1];
-
-          if (
-            lastMove &&
-            lastMove.type === 'place_ring' &&
-            lastMove.player === gameState.currentPlayer &&
-            lastMove.to
-          ) {
-            const placedKey = this.normalizePositionKeyForBoard(lastMove.to, gameState.boardType);
-            validMoves = validMoves.filter((m) => {
-              const isMovementOrCaptureMove =
-                m.type === 'move_stack' ||
-                m.type === 'overtaking_capture' ||
-                m.type === 'continue_capture_segment';
-
-              if (!isMovementOrCaptureMove) {
-                return true;
-              }
-
-              if (!m.from) {
-                return false;
-              }
-
-              return this.normalizePositionKeyForBoard(m.from, gameState.boardType) === placedKey;
-            });
-          }
-        }
-      }
-
-      if (validMoves.length === 0) {
-        return null;
-      }
-
-      // Delegate to the shared selection policy so that local fallback and
-      // any external harnesses can share the same move preferences. When
-      // an explicit rng is provided, it is threaded through so parity
-      // harnesses can keep backend and sandbox AI on the same RNG stream.
+      const validMoves = this.getCandidates(gameState);
+      if (!validMoves.length) return null;
       return this.chooseLocalMoveFromCandidates(playerNumber, gameState, validMoves, rng);
     } catch (error) {
       logger.error('Failed to generate local AI move', {

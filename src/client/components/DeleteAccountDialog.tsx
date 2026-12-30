@@ -13,21 +13,21 @@ import { Input } from './ui/Input';
 const isGone = (error: unknown) => extractErrorCode(error) === 'AUTH_ACCOUNT_DEACTIVATED';
 
 /** Resolves once the account is gone. Otherwise the error says what is known. */
-async function deleteAccount(): Promise<void> {
+async function deleteAccount(userId: string): Promise<void> {
   try {
-    await authApi.deleteAccount();
+    await authApi.deleteAccount(userId);
   } catch (error) {
     // An earlier attempt whose answer got lost may have worked after all.
     if (isGone(error)) return;
-    if (!isUnconfirmed(error)) throw error;
+    if (!isUnconfirmed(error) || storedAccount() !== userId) throw error;
     // The server may have deleted the account before the connection failed.
     // Look instead of asking again.
     const stillThere = await readWithDeadline(
       new AbortController(),
       'Profile request timed out.',
-      (signal) => authApi.getProfile(signal)
+      (signal) => authApi.getProfile(signal, userId)
     ).then(
-      () => true,
+      (account) => (account.id === userId ? true : undefined),
       (readError: unknown) => (isGone(readError) ? false : undefined)
     );
     if (stillThere === false) return;
@@ -81,11 +81,21 @@ export function DeleteAccountDialog({
     deletingRef.current = true;
     setIsDeleting(true);
     try {
-      await deleteAccount();
+      await deleteAccount(userId);
+      // onDeleted signs out the current tab. A late reply from the previous
+      // account must never end a new sign-in.
+      // A confirmed deactivation can itself clear the token on a 401.
+      const current = storedAccount();
+      if (current !== undefined && current !== userId) throw new Error('Your sign-in changed.');
       onDeleted();
     } catch (failure: unknown) {
-      if (storedAccount() === userId) {
+      const current = storedAccount();
+      if (current === userId) {
         setError(extractErrorMessage(failure, 'Could not delete the account. Please try again.'));
+      } else if (current) {
+        toast.error('Your sign-in changed. Check the original account to confirm deletion.', {
+          duration: 15_000,
+        });
       } else {
         // The sign-in ended meanwhile, and this dialog goes away with the page.
         toast.error(

@@ -138,6 +138,58 @@ describe('useMatchmaking', () => {
       expect(mockSocket.emit).toHaveBeenCalledWith('matchmaking:leave');
     });
 
+    it.each(['leave', 'disconnect'])(
+      'reports failed cleanup during %s and allows an explicit fresh search',
+      (step) => {
+        const { result } = renderHook(() => useMatchmaking());
+        act(() => result.current.joinQueue(createPreferences()));
+        act(() => eventHandlers['matchmaking-status']({ inQueue: true, queuePosition: 2 }));
+        const late = eventHandlers['match-found'];
+        const fail = step === 'leave' ? mockSocket.emit : mockSocket.disconnect;
+        fail.mockImplementationOnce(() => {
+          throw new Error('transport');
+        });
+
+        act(() => result.current.leaveQueue());
+        expect(mockSocket.emit).toHaveBeenLastCalledWith('matchmaking:leave');
+        expect(mockSocket.disconnect).toHaveBeenCalledTimes(1);
+        expect(result.current).toMatchObject({
+          inQueue: false,
+          isConnecting: false,
+          queuePosition: null,
+          error: expect.stringMatching(/check your games/i),
+        });
+        expect(mockSocket.emit).toHaveBeenCalledTimes(2);
+
+        act(() => result.current.joinQueue(createPreferences()));
+        act(() => late({ gameId: previousGame }));
+        expect(mockNavigate).not.toHaveBeenCalled();
+        expect(result.current).toMatchObject({ isConnecting: true, error: null });
+        expect(mockSocket.emit).toHaveBeenCalledTimes(3);
+      }
+    );
+
+    it('still disconnects on unmount when the transport cannot send leave', () => {
+      const { result, unmount } = renderHook(() => useMatchmaking());
+      act(() => result.current.joinQueue(createPreferences()));
+      mockSocket.emit.mockImplementationOnce(() => {
+        throw new Error('transport');
+      });
+      unmount();
+      expect(mockSocket.disconnect).toHaveBeenCalledTimes(1);
+    });
+
+    it('opens a confirmed match even when disconnect throws', () => {
+      const { result } = renderHook(() => useMatchmaking());
+      act(() => result.current.joinQueue(createPreferences()));
+      mockSocket.disconnect.mockImplementationOnce(() => {
+        throw new Error('transport');
+      });
+      act(() => eventHandlers['match-found']({ gameId: previousGame }));
+      expect(mockNavigate).toHaveBeenCalledWith('/game/' + previousGame);
+      expect(result.current).toMatchObject({ matchFound: true, isConnecting: false, error: null });
+    });
+
     it('should reset queue state when leaving', () => {
       const { result } = renderHook(() => useMatchmaking());
 
@@ -921,6 +973,19 @@ describe('useMatchmaking', () => {
         act(() => late['match-found']({ gameId: previousGame }));
         expect(mockNavigate).not.toHaveBeenCalled();
         expect(result.current.isConnecting).toBe(true);
+      });
+
+      it('keeps the timeout warning when the transport cannot send leave', () => {
+        const { result } = renderHook(() => useMatchmaking());
+        act(() => result.current.joinQueue(createPreferences()));
+        mockSocket.emit.mockImplementationOnce(() => {
+          throw new Error('transport');
+        });
+        act(() => jest.advanceTimersByTime(30_000));
+        expect(mockSocket.disconnect).toHaveBeenCalledTimes(1);
+        expect(result.current.isConnecting).toBe(false);
+        expect(result.current.error).toMatch(/could not confirm matchmaking/i);
+        expect(jest.getTimerCount()).toBe(0);
       });
 
       it('never times out a confirmed ticket awaiting an opponent', () => {

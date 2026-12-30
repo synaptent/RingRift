@@ -271,6 +271,84 @@ describe('SelfPlayGameService', () => {
       }
     );
 
+    it.each([0, 1])('replays legacy move_json wrappers starting at row %i', (base) => {
+      const { detail } = selfPlayFixture();
+      const db = new Database(archive);
+      try {
+        db.prepare(
+          "UPDATE games SET board_type = ?, total_moves = ? WHERE game_id = 'game-003'"
+        ).run(detail.boardType, 3);
+        db.prepare("INSERT INTO game_initial_state VALUES ('game-003', ?, 0)").run(
+          JSON.stringify(detail.initialState)
+        );
+        const insert = db.prepare(`INSERT INTO game_moves
+          (game_id, move_number, turn_number, player, phase, move_type, move_json)
+          VALUES ('game-003', ?, ?, ?, ?, ?, ?)`);
+        for (const [i, row] of detail.moves.slice(0, 3).entries()) {
+          // Python's legacy reader accepts one nested JSON string or object.
+          // A native action can also carry a move_json annotation. Leave it alone.
+          const stored =
+            i === 2
+              ? { ...(row.move as object), move_json: 'annotation' }
+              : {
+                  player: row.player,
+                  move_type: row.moveType,
+                  move_number: base + i,
+                  move_json: i === 0 ? JSON.stringify(row.move) : row.move,
+                };
+          insert.run(
+            base + i,
+            row.turnNumber,
+            row.player,
+            row.phase,
+            row.moveType,
+            JSON.stringify(stored)
+          );
+        }
+      } finally {
+        db.close();
+      }
+      const end = service.getStateAtMove(archive, 'game-003', 3);
+      expect(end?.moveHistory.map((m) => m.moveNumber)).toEqual([1, 2, 3]);
+      const moves = service.getGame(archive, 'game-003')?.moves;
+      expect(moves?.slice(0, 2).map((row) => row.move)).toEqual(
+        detail.moves.slice(0, 2).map((row) => row.move)
+      );
+      expect(moves?.[2].move).toMatchObject({
+        move_json: 'annotation',
+        type: detail.moves[2].moveType,
+      });
+    });
+
+    it.each([
+      { move_json: '{' },
+      { move_json: null },
+      { move_json: { move_json: { type: 'PLACE_RING', player: 1 } } },
+      { player: 2 },
+      { move_type: 'other' },
+      { move_number: 2 },
+      { move_json: { player: 2, type: 'PLACE_RING' } },
+      { move_json: { player: 1, type: 'other' } },
+    ])('reports a damaged move wrapper without losing other games (case %#)', (change) => {
+      const stored = { move_json: { player: 1, type: 'PLACE_RING' }, ...change };
+      const db = new Database(archive);
+      try {
+        db.prepare(
+          "UPDATE game_moves SET move_json = ? WHERE game_id = 'game-001' AND move_number = 1"
+        ).run(JSON.stringify(stored));
+      } finally {
+        db.close();
+      }
+      expect(() => service.getGame(archive, 'game-001')).toThrow(
+        expect.objectContaining({
+          name: 'SelfPlayRecordDamagedError',
+          gameId: 'game-001',
+          part: 'move',
+        })
+      );
+      expect(service.getGame(archive, 'game-002')?.gameId).toBe('game-002');
+    });
+
     it('still opens an intact compressed recording', () => {
       const db = new Database(archive);
       try {
@@ -597,44 +675,48 @@ describe('SelfPlayGameService', () => {
     it('returns full game details', () => {
       const game = service.getGame(testDbPath, 'game-001');
 
-      expect(game).not.toBeNull();
-      expect(game!.gameId).toBe('game-001');
-      expect(game!.boardType).toBe('square8');
-      expect(game!.numPlayers).toBe(2);
-      expect(game!.winner).toBe(1);
-      expect(game!.totalMoves).toBe(50);
-      expect(game!.totalTurns).toBe(25);
-      expect(game!.terminationReason).toBe('ring_elimination');
+      expect(game).toMatchObject({
+        gameId: 'game-001',
+        boardType: 'square8',
+        numPlayers: 2,
+        winner: 1,
+        totalMoves: 50,
+        totalTurns: 25,
+        terminationReason: 'ring_elimination',
+      });
     });
 
     it('includes initial state', () => {
       const game = service.getGame(testDbPath, 'game-001');
 
-      expect(game!.initialState).toBeDefined();
-      expect((game!.initialState as any).boardType).toBe('square8');
+      expect(game?.initialState).toMatchObject({ boardType: 'square8' });
     });
 
     it('includes parsed moves', () => {
       const game = service.getGame(testDbPath, 'game-001');
 
-      expect(game!.moves).toHaveLength(2);
-      expect(game!.moves[0].moveNumber).toBe(1);
-      expect(game!.moves[0].player).toBe(1);
-      expect(game!.moves[0].phase).toBe('placement');
-      expect(game!.moves[0].moveType).toBe('PLACE_RING');
-      expect((game!.moves[0].move as any).position).toBe('a1');
+      expect(game?.moves).toHaveLength(2);
+      expect(game?.moves[0]).toMatchObject({
+        moveNumber: 1,
+        player: 1,
+        phase: 'placement',
+        moveType: 'PLACE_RING',
+        move: { type: 'PLACE_RING', position: 'a1' },
+      });
     });
 
     it('includes player data', () => {
       const game = service.getGame(testDbPath, 'game-001');
 
-      expect(game!.players).toHaveLength(2);
-      expect(game!.players[0].playerNumber).toBe(1);
-      expect(game!.players[0].playerType).toBe('ai');
-      expect(game!.players[0].aiType).toBe('mcts');
-      expect(game!.players[0].aiDifficulty).toBe(5);
-      expect(game!.players[0].finalEliminatedRings).toBe(3);
-      expect(game!.players[0].finalTerritorySpaces).toBe(10);
+      expect(game?.players).toHaveLength(2);
+      expect(game?.players[0]).toMatchObject({
+        playerNumber: 1,
+        playerType: 'ai',
+        aiType: 'mcts',
+        aiDifficulty: 5,
+        finalEliminatedRings: 3,
+        finalTerritorySpaces: 10,
+      });
     });
 
     it('returns null for non-existent game', () => {
@@ -717,14 +799,53 @@ describe('SelfPlayGameService', () => {
 
 describe('strict self-play import and fixture curation', () => {
   const { detail, final } = selfPlayFixture();
-  it.each([null, 'unknown', 'last_player_standing', 'max_moves_reached', 'timeout'])(
-    'refuses an unsupported or inconsistent reason %s',
-    (terminationReason) => {
-      expect(() => verifiedSelfPlayRecord({ ...detail, terminationReason }, final)).toThrow(
-        'termination reason'
-      );
+  it.each([
+    [2, 'elimination', 'ring_elimination'],
+    [2, 'status:completed:elimination', 'ring_elimination'],
+    [2, 'status:completed:ring_elimination', 'ring_elimination'],
+    [3, 'lps', 'last_player_standing'],
+    [3, 'status:completed:lps', 'last_player_standing'],
+    [4, 'status:completed:territory', 'territory_control'],
+  ] as const)(
+    'verifies a %ip replay labeled %s without rewriting its source',
+    (n, label, outcome) => {
+      const { detail } = selfPlayFixture(n);
+      const source = { ...detail, completed: true, terminationReason: label };
+      const service = new SelfPlayGameService();
+      jest.spyOn(service, 'getGame').mockReturnValue(source);
+      const state = service.getStateAtMove('test', source.gameId, source.totalMoves);
+      const record = verifiedSelfPlayRecord(source, state);
+      expect(record.outcome).toBe(outcome);
+      expect(record.winner).toBe(source.winner);
+      expect(record.metadata.eligibleForTraining).toBe(false);
+      expect(source.terminationReason).toBe(label);
     }
   );
+
+  it('cannot curate an explicitly unfinished game even with a last-move timestamp', () => {
+    expect(() => verifiedSelfPlayRecord({ ...detail, completed: false }, final)).toThrow(
+      'terminal result'
+    );
+  });
+
+  it.each([
+    null,
+    'unknown',
+    'last_player_standing',
+    'max_moves_reached',
+    'timeout',
+    'lps',
+    'status:completed:lps',
+    'status:completed:territory',
+    'status:completed:timeout',
+    'status:active:elimination',
+    'status:completed:elimination:extra',
+    'status:completed:stalemate',
+  ])('refuses an unsupported or inconsistent reason %s', (terminationReason) => {
+    expect(() => verifiedSelfPlayRecord({ ...detail, terminationReason }, final)).toThrow(
+      'termination reason'
+    );
+  });
 
   it('rejects invalid source scores and mismatched winners', () => {
     const players = detail.players.map((p) => ({ ...p, finalEliminatedRings: 99 }));

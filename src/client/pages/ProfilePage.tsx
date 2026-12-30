@@ -87,9 +87,9 @@ function statsByBoard(completedGames: GameSummary[], userId: string) {
   return computed;
 }
 
-function loadRatings(controller: AbortController) {
+function loadRatings(controller: AbortController, userId: string) {
   return readWithDeadline(controller, 'Ratings request timed out.', (signal) =>
-    userApi.getStats(signal)
+    userApi.getStats(signal, userId)
   )
     .then((data) => {
       // Reserve [] for an explicitly empty history. A partial chart can misstate the trend.
@@ -110,7 +110,7 @@ function loadRatings(controller: AbortController) {
 
 function loadGames(controller: AbortController, userId: string) {
   return readWithDeadline(controller, 'Recent games request timed out.', (signal) =>
-    gameApi.getUserGames(userId, { limit: PROFILE_GAME_LIMIT, status: 'completed', signal })
+    gameApi.getUserGames(userId, { limit: PROFILE_GAME_LIMIT, status: 'completed', signal }, userId)
   )
     .then((data) => (data && isProfileHistory(data, PROFILE_GAME_LIMIT) ? data : null))
     .catch(() => null);
@@ -179,7 +179,10 @@ function AccountProfile({
   // For each optional panel, undefined is pending, null is unavailable.
   const [ratingHistory, setRatingHistory] = useState<RatingHistoryEntry[] | null>();
   const [gamePage, setGamePage] = useState<UserGamesResponse | null>();
-  const retryRatings = usePanelRetry(loadRatings, setRatingHistory);
+  const retryRatings = usePanelRetry(
+    (controller) => loadRatings(controller, userId),
+    setRatingHistory
+  );
   const retryGames = usePanelRetry((controller) => loadGames(controller, userId), setGamePage);
   const ratingsPanel = useRef<HTMLDivElement>(null);
   const gamesHeading = useRef<HTMLHeadingElement>(null);
@@ -229,9 +232,9 @@ function AccountProfile({
         // Start together, but only the account read blocks the editor. Attach
         // failure handlers now, even if a panel fails before the account arrives.
         const accountRead = readWithDeadline(account, 'Profile request timed out.', (signal) =>
-          authApi.getProfile(signal)
+          authApi.getProfile(signal, userId)
         );
-        const ratingsRead = loadRatings(ratings);
+        const ratingsRead = loadRatings(ratings, userId);
         const gamesRead = loadGames(games, userId);
 
         const userData = await accountRead;
@@ -273,13 +276,13 @@ function AccountProfile({
     let unconfirmed = false;
     try {
       const updatedUser = await authApi
-        .updateProfile({ username: editForm.username })
+        .updateProfile({ username: editForm.username }, userId)
         .catch((error: unknown) => {
           if (!isUnconfirmed(error)) throw error;
           // The server may have saved the name. Look instead of sending it again.
           unconfirmed = true;
           return readWithDeadline(new AbortController(), 'Profile request timed out.', (signal) =>
-            authApi.getProfile(signal)
+            authApi.getProfile(signal, userId)
           ).catch(() => {
             throw new Error(
               'Could not confirm the change. Reload the page to see your saved username.'

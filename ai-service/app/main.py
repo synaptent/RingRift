@@ -86,7 +86,7 @@ from .board_manager import BoardManager
 from .errors import NetworkRequiredError
 from .game_engine import GameEngine
 from .ai.line_reward import line_reward_prefers_elimination
-from .ai.points_judgement import hand_judgement_is_better, log_missing_parts, missing_parts, new_ladder_level, points_level
+from .ai.points_judgement import MOST_LEVELS, hand_judgement_is_better, ladder_levels, level_of_today, log_missing_parts, missing_parts, points_level
 from .ladder_health import checked_board, new_ladder_row
 from .models import (
     AIConfig,
@@ -568,7 +568,7 @@ class MoveRequest(BaseModel):
     """Request model for AI move selection"""
     game_state: AIGameState
     player_number: int = Field(ge=1, description="Player number (1-indexed)")
-    difficulty: int = Field(ge=1, le=10, default=5)
+    difficulty: int = Field(ge=1, le=MOST_LEVELS, default=5)
     ai_type: AIType | None = None
     seed: int | None = Field(
         None,
@@ -1740,7 +1740,8 @@ async def _get_ai_move(
     # (difficulty, board_type, num_players) triple, its settings take
     # precedence so that live play and tier evaluation share the same
     # canonical ladder.
-    profile = _get_difficulty_profile(request.difficulty)
+    today = level_of_today(request.difficulty, request.game_state)
+    profile = _get_difficulty_profile(today)
 
     ladder_config: LadderTierConfig | None = None
     try:
@@ -1748,12 +1749,12 @@ async def _get_ai_move(
         players = getattr(request.game_state, "players", None)
         num_players = len(players) if players is not None else None
         if board_type is not None and num_players:
-            ladder_config = get_ladder_tier_config(request.difficulty, board_type, num_players)
+            ladder_config = get_ladder_tier_config(today, board_type, num_players)
     except (ValueError, KeyError, AttributeError, TypeError):
         ladder_config = None
     # A named search or persona keeps the judgement it asks for.
     if ladder_config is not None and request.ai_type is None and _resolve_persona_profile_id(request.persona_id) is None:
-        ladder_config = points_level(ladder_config, request.game_state)
+        ladder_config = points_level(ladder_config, request.game_state, request.difficulty)
 
     base_ai_type = (
         ladder_config.ai_type
@@ -1764,10 +1765,7 @@ async def _get_ai_move(
     if not _plays_as_named(ai_type):
         # 422, not 503: the service is healthy and asking again cannot help.
         raise HTTPException(status_code=422, detail="ai_type_unavailable")
-    labels_ai_type, labels_difficulty = observe_ai_move_start(
-        ai_type.value,
-        request.difficulty,
-    )
+    labels_ai_type, labels_difficulty = observe_ai_move_start(ai_type.value, request.difficulty)
 
     # Compute effective_seed according to the TS-aligned contract:
     #   1. request.seed (explicit override)
@@ -1887,12 +1885,12 @@ async def _get_ai_move(
             else:
                 gumbel_budget = 400
             if not eval_mode_override and (
-                request.difficulty >= 10 or gumbel_network_tree
+                today >= 10 or gumbel_network_tree
             ):
                 eval_mode = "nn"
 
         config = AIConfig(
-            difficulty=request.difficulty,
+            difficulty=today,
             randomness=randomness,
             think_time=think_time_ms,
             rngSeed=effective_seed,
@@ -1923,7 +1921,7 @@ async def _get_ai_move(
         voters: list[Any] = []
         if (
             _ensemble_feature_enabled()
-            and request.difficulty in (9, 10)
+            and today in (9, 10)
             and ai_type in (AIType.GUMBEL_MCTS, AIType.MCTS, AIType.DESCENT)
             and artifact and digest
         ):
@@ -3303,18 +3301,17 @@ async def ladder_health(
                 "overridden": False, "artifacts": {},
             })
 
-    for base in base_tiers:
-        if not 1 <= base.difficulty <= 10 or not _difficulty_matches(base.difficulty):
+    for level, new_level, base in ladder_levels(base_tiers):
+        if not _difficulty_matches(level):
             continue
         if not (_board_matches(base.board_type.value) and _players_matches(base.num_players)):
             continue
 
         effective = get_effective_ladder_config(base.difficulty, base.board_type, base.num_players)
-        new_level = new_ladder_level(base.board_type, base.num_players, base.difficulty)
         missing = await asyncio.to_thread(missing_parts, new_level) if new_level else []
         missing_new_ladder += len(missing)
         if new_level and not missing:
-            tiers.append(new_ladder_row(effective, new_level, WHOLE_TURN))
+            tiers.append(new_ladder_row(level, effective, new_level, WHOLE_TURN))
             continue
         overridden = (
             effective.model_id != base.model_id
@@ -3366,7 +3363,7 @@ async def ladder_health(
 
         tiers.append(
             {
-                "difficulty": effective.difficulty,
+                "difficulty": level,
                 "board_type": effective.board_type.value,
                 "num_players": effective.num_players,
                 "ai_type": effective.ai_type.value,

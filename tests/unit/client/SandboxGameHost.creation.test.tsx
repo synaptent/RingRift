@@ -454,7 +454,14 @@ describe('SandboxGameHost - Creation & Selection', () => {
       await waitFor(() => expect(configureOpponents).toHaveBeenCalledWith(false));
       expect(checkOpponents).toHaveBeenCalledTimes(1);
       // Both seats are people here, so there is no computer level to check.
-      expect(checkOpponents).toHaveBeenCalledWith('hex8', 2, [], false, expect.any(AbortSignal));
+      expect(checkOpponents).toHaveBeenCalledWith(
+        'hex8',
+        2,
+        [],
+        false,
+        expect.any(AbortSignal),
+        'setup'
+      );
       expect(initFromSerializedState).toHaveBeenCalledTimes(1);
       expect(initFromSerializedState.mock.calls[0][0]).toMatchObject({
         gameId: localId,

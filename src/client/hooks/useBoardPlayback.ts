@@ -51,6 +51,8 @@ export interface BoardPlayback {
   /** The state whose board and totals to draw. */
   shown: GameState | null;
   playing: boolean;
+  /** Finish the animation before working with the actual position. */
+  skipToLatest: (() => void) | undefined;
   /** Whose move is on show, or null when nothing is playing. */
   mover: number | null;
   /** The game is over but its last moves are still on show. */
@@ -223,9 +225,9 @@ export function useBoardPlayback(
   // Keep a press through normal animation steps, but not across a
   // correction that replaces the final position under the pointer.
   const endingStep = over ? steps[steps.length - 1] : undefined;
+  const skip = useCallback(() => setPlayback(skipAhead), []);
   useEffect(() => {
     if (!playing) return;
-    const skip = () => setPlayback(skipAhead);
     if (!over) {
       const onPress = (event: Event) => {
         if (!(event.target instanceof Element)) return;
@@ -272,7 +274,7 @@ export function useBoardPlayback(
       window.removeEventListener('click', onUp, true);
       window.removeEventListener('keyup', onUp, true);
     };
-  }, [playing, over, endingStep]);
+  }, [playing, over, endingStep, skip]);
 
   const slide = head?.slide;
   const animation = useMemo(() => {
@@ -287,6 +289,7 @@ export function useBoardPlayback(
 
   return {
     shown: head?.state ?? latest,
+    skipToLatest: playing ? skip : undefined,
     playing,
     mover: head?.player ?? null,
     ending: playing && over,

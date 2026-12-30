@@ -10,7 +10,7 @@ const reply = (config: Config, data: unknown): AxiosResponse => ({
   status: 200,
   statusText: 'OK',
   headers: {},
-  data: { data },
+  data: { success: true, data },
 });
 const refuse = (config: Config) =>
   Object.assign(new Error('Unauthorized'), { config, response: { status: 401 } });
@@ -96,13 +96,16 @@ describe('signing out', () => {
       if (!token || expired.has(token)) throw refuse(config);
       await held.get('profile:' + accountOf(token));
       served.push(accountOf(token));
-      return reply(config, { user: { id: accountOf(token) } });
+      const id = accountOf(token);
+      return reply(config, { user: { id, username: id } });
     };
   });
 
   afterEach(() => {
-    axios.defaults.adapter = globalAdapter;
-    api.defaults.adapter = apiAdapter;
+    if (globalAdapter === undefined) delete axios.defaults.adapter;
+    else axios.defaults.adapter = globalAdapter;
+    if (apiAdapter === undefined) delete api.defaults.adapter;
+    else api.defaults.adapter = apiAdapter;
   });
 
   const originalLocks = Object.getOwnPropertyDescriptor(navigator, 'locks');
@@ -399,6 +402,7 @@ describe('signing out', () => {
       const first = openTab();
       await signIn(first, 'ann');
       const second = openSecondTab();
+      if (!api.defaults.adapter) throw new Error('Missing test transport');
       second.default.defaults.adapter = api.defaults.adapter;
       const release = hold('/auth/logout');
       act(() => first.current.logout());

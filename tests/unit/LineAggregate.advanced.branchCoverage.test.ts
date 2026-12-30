@@ -949,8 +949,8 @@ describe('LineAggregate - Advanced Branch Coverage', () => {
   // applyLineCollapse wrapper
   // ==========================================================================
   describe('applyLineCollapse', () => {
-    it('returns success for valid collapse', () => {
-      const state = createTestGameState();
+    it('collapses three markers with four players', () => {
+      const state = createTestGameState({ boardType: 'square8', numPlayers: 4 });
       state.currentPhase = 'line_processing';
       state.currentPlayer = 1;
       state.board.markers.clear();
@@ -979,7 +979,7 @@ describe('LineAggregate - Advanced Branch Coverage', () => {
       const result = applyLineCollapse(state, decision);
       expect(result.success).toBe(true);
       if (result.success) {
-        expect(result.newState).toBeDefined();
+        expect(result.newState.board.collapsedSpaces.size).toBe(3);
       }
     });
 

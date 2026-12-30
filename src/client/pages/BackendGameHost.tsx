@@ -90,6 +90,7 @@ import { useBackendTelemetry } from '../hooks/useBackendTelemetry';
 import { useBackendConnectionShell } from '../hooks/useBackendConnectionShell';
 import { useBackendDiagnosticsLog } from '../hooks/useBackendDiagnosticsLog';
 import { usePassControls } from '../hooks/useAutoAdvancePhases';
+import { PAYMENT_PREVIEW_MS, solePayment } from '../hooks/solePayment';
 
 /** How long the board may take to catch up once a player's clock is running. */
 const TURN_LIMIT_MS = 2000;
@@ -353,6 +354,28 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   const sound = useSoundOptional();
   const isConnectionActive = connectionStatus === 'connected';
 
+  // The question can precede its board update. Answer the server's exact
+  // offer, never send a second board move for the highlighted stack.
+  const canAnswerPayment =
+    playing &&
+    !hasLeft &&
+    gameId === routeGameId &&
+    isConnectionActive &&
+    !playback.playing &&
+    !choiceUnavailable &&
+    !aiFallback?.offerId;
+  const seat = myPlayer?.playerNumber;
+  useEffect(() => {
+    if (!canAnswerPayment || !pendingChoice || !seat) return;
+    const option = solePayment(pendingChoice, routeGameId, seat);
+    if (!option) return;
+    const timer = window.setTimeout(
+      () => respondToChoice(pendingChoice, option),
+      PAYMENT_PREVIEW_MS
+    );
+    return () => window.clearTimeout(timer);
+  }, [canAnswerPayment, pendingChoice, routeGameId, seat, respondToChoice]);
+
   // A press belongs to one decision. Clear its hint before painting the next one.
   useLayoutEffect(clearInvalidMoveMessage, [
     clearInvalidMoveMessage,
@@ -373,6 +396,8 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       if (!isPlayer || hasLeft || !canResign) {
         return;
       }
+      // Keep the current decision or Controls in front, even during a focus change.
+      if (document.querySelector('[aria-modal="true"], dialog[open]')) return;
       setIsResignConfirmOpen(true);
     },
     onToggleMute: () => {
@@ -455,37 +480,6 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
 
   // Diagnostics for phase / choice / connection are handled by useBackendDiagnosticsLog.
   // Choice countdown is owned by useBackendDecisionUI.
-  //
-  // We handle most keyboard shortcuts via useGlobalGameShortcuts. Keep a
-  // narrow Escape handler here so the overlay closes even if it is mocked
-  // in tests or rendered outside the focus trap.
-  // NOTE: Ring placement keyboard shortcuts (Enter/Escape) are handled in a separate
-  // useEffect below after boardHandlers destructuring to avoid temporal dead zone issues.
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-
-      const target = event.target as HTMLElement | null;
-      if (target) {
-        const tagName = target.tagName;
-        const isEditableTag = tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT';
-        const isContentEditable = (target as HTMLElement).isContentEditable;
-        if (isEditableTag || isContentEditable) {
-          return;
-        }
-      }
-
-      if (event.key === 'Escape' && showBoardControls) {
-        event.preventDefault();
-        setShowBoardControls(false);
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [showBoardControls]);
 
   // ================== Memoized values (must be before early returns) ==================
   // Game end explanation - builds explanation from victory state
@@ -717,6 +711,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         event.defaultPrevented ||
         event.repeat ||
         event.isComposing ||
+        event.keyCode === 229 ||
         event.altKey ||
         event.ctrlKey ||
         event.metaKey ||
@@ -1318,7 +1313,8 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
                   },
                   signal,
                   announcedResult?.reason,
-                  announcedResult?.finalScore
+                  announcedResult?.finalScore,
+                  user?.id
                 )
             : undefined
         }
@@ -1436,6 +1432,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
                 />
               )}
               <BackendGameTools
+                viewerId={user?.id}
                 open={showAdvancedSidebarPanels}
                 onToggle={setShowAdvancedSidebarPanels}
                 gameId={gameId}

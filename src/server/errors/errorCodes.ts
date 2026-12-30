@@ -282,7 +282,7 @@ export const ErrorCodeMessages: Record<ErrorCode, string> = {
   [ErrorCodes.VALIDATION_SEARCH_QUERY_REQUIRED]: 'Search query required',
   [ErrorCodes.VALIDATION_INVALID_PROFILE_DATA]: 'Invalid profile data',
   [ErrorCodes.VALIDATION_INVALID_AI_CONFIG]: 'Must provide difficulty for each AI opponent',
-  [ErrorCodes.VALIDATION_INVALID_DIFFICULTY]: 'AI difficulty must be between 1 and 10',
+  [ErrorCodes.VALIDATION_INVALID_DIFFICULTY]: 'AI difficulty must be between 1 and 20',
 
   // Resource errors
   [ErrorCodes.RESOURCE_NOT_FOUND]: 'Resource not found',

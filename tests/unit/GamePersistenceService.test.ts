@@ -4,6 +4,8 @@ import {
   SaveMoveData,
 } from '../../src/server/services/GamePersistenceService';
 import { Move, GameState, GameResult, BoardType } from '../../src/shared/types/game';
+import { matchesCheckpoint } from '../../src/server/services/checkpointHash';
+import { verifyHostedHistory } from '../../src/server/services/hostedHistory';
 import { createInitialGameState } from '../../src/shared/engine/initialState';
 import { addCollapsedSpace, addMarker, addStack, createTestPlayer, pos } from '../utils/fixtures';
 
@@ -152,6 +154,25 @@ describe('GamePersistenceService', () => {
       moveNumber: 1,
       move: mockMove,
     };
+
+    it('does not write two different move numbers through either single-move API', async () => {
+      const wrong = { ...saveMoveData, moveNumber: 2 };
+      await expect(GamePersistenceService.saveMove(wrong)).resolves.toBeUndefined();
+      await expect(GamePersistenceService.saveMoveSync(wrong)).resolves.toBe(false);
+      expect(mockPrisma.move.create).not.toHaveBeenCalled();
+      expect(logger.error).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the timestamp column and JSON in sync after submission', async () => {
+      const timestamp = new Date(1000);
+      const row = { ...saveMoveData, move: { ...mockMove, timestamp } };
+      const pending = GamePersistenceService.saveMoveSync(row);
+      timestamp.setTime(2000);
+      await expect(pending).resolves.toBe(true);
+      const saved = mockPrisma.move.create.mock.calls[0][0].data;
+      expect(saved.timestamp.toISOString()).toBe(saved.moveData.timestamp);
+      expect(saved.timestamp.getTime()).toBe(1000);
+    });
 
     it('should save move to database', async () => {
       mockPrisma.move.create.mockResolvedValue({ id: 'db-move-id' });
@@ -1543,8 +1564,13 @@ describe('atomic turn checkpoint', () => {
     };
     (getDatabaseClient as jest.Mock).mockReturnValue(db);
     const save = (r?: GameResult) => GamePersistenceService.commitTurn('g', rows, state, {}, [], r);
-    await save(result);
+    const submitted = { ...result };
+    const pending = save(submitted);
+    submitted.winner = 2;
+    submitted.reason = 'resignation';
+    await pending;
     const stored = db.game.update.mock.calls[0][0].data;
+    expect(JSON.parse(stored.gameState).result).toEqual(result);
     expect(stored).toMatchObject({
       status: 'completed',
       outcome: result.reason,
@@ -1637,7 +1663,121 @@ describe('atomic turn checkpoint', () => {
     expect(db.game.update).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['game', 'history'] as const)(
+    'rejects a batch that disagrees with its %s',
+    async (field) => {
+      const { state, rows, db } = turnFixture();
+      if (field === 'game') rows[1].gameId = 'other';
+      else rows[1].move = { ...rows[1].move, to: { x: 1, y: -1, z: 0 } };
+      await expect(GamePersistenceService.commitTurn('g', rows, state, {}, [])).rejects.toThrow(
+        /game|history/i
+      );
+      expect(db.move.createMany).not.toHaveBeenCalled();
+      expect(db.game.update).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps a hosted checkpoint consistent while waiting for the transaction', async () => {
+    const { state, rows, db } = turnFixture();
+    const internal = { pendingLeavers: [2] };
+    const local = ['bot'];
+    const pending = GamePersistenceService.commitTurn('g', rows, state, internal, local);
+    rows[0].move.timestamp.setTime(42);
+    state.moveHistory.pop();
+    state.currentPlayer = 2;
+    internal.pendingLeavers.pop();
+    local.pop();
+    await pending;
+    const gameState = db.game.update.mock.calls[0][0].data.gameState;
+    const saved = JSON.parse(gameState);
+    const written = db.move.createMany.mock.calls[0][0].data;
+    await verifyHostedHistory(
+      {
+        gameState,
+        maxPlayers: 2,
+        player1Id: 'p1',
+        player2Id: null,
+        player3Id: null,
+        player4Id: null,
+      },
+      written
+    );
+    expect(matchesCheckpoint(saved, GamePersistenceService.deserializeGameState(gameState))).toBe(
+      true
+    );
+    expect(saved).toMatchObject({
+      _checkpoint: 4,
+      _internalState: { pendingLeavers: [2] },
+      _localOpponents: ['bot'],
+    });
+  });
+
+  it('checks replay insert counts against the submitted batch', async () => {
+    const { state, db } = turnFixture();
+    const history = state.moveHistory;
+    const pending = GamePersistenceService.insertReplayMoves(db, 'g', 'p1', history);
+    history.pop();
+    await expect(pending).resolves.toBeUndefined();
+    expect(db.move.createMany.mock.calls[0][0].data).toHaveLength(4);
+  });
+
+  it.each(['timestamp', 'position', 'moveType', 'moveNumber', 'mirror'] as const)(
+    'detects a conflicting retry with a changed %s',
+    async (field) => {
+      const { state, rows, db } = turnFixture();
+      const commit = () => GamePersistenceService.commitTurn('g', rows, state, {}, ['bot']);
+      await commit();
+      const written = db.move.createMany.mock.calls[0][0].data;
+      const saved = JSON.parse(db.game.update.mock.calls[0][0].data.gameState);
+      if (field === 'mirror') saved.moveHistory[0].placementCount = 3;
+      else
+        written[0][field] = {
+          timestamp: new Date(12),
+          position: {},
+          moveType: 'skip_capture',
+          moveNumber: 2,
+        }[field];
+      db.game.findUniqueOrThrow.mockResolvedValue({ gameState: saved, status: 'active' });
+      db.move.findFirst.mockResolvedValue(written[3]);
+      db.move.findMany.mockResolvedValue(written);
+      await expect(commit()).rejects.toThrow('Conflicting turn retry');
+      expect(db.game.update).toHaveBeenCalledTimes(1);
+    }
+  );
+
   it('stores every action, preserves creation metadata and rejects conflicting retries', async () => {
+    const { state, rows, db } = turnFixture();
+    const commit = () => GamePersistenceService.commitTurn('g', rows, state, {}, ['bot']);
+    db.$transaction.mockRejectedValueOnce({
+      name: 'DriverAdapterError',
+      cause: { kind: 'TransactionWriteConflict' },
+    });
+    await commit();
+    expect(db.$transaction).toHaveBeenCalledTimes(2);
+    const written = db.move.createMany.mock.calls[0][0].data;
+    expect(written.map((m: any) => m.moveNumber)).toEqual([1, 2, 3, 4]);
+    const saved = db.game.update.mock.calls[0][0].data.gameState;
+    expect(JSON.parse(saved)).toMatchObject({
+      _checkpoint: 4,
+      aiOpponents: { count: 1 },
+      _localOpponents: ['bot'],
+    });
+    expect(GamePersistenceService.deserializeGameState(saved)).toMatchObject({
+      moveHistory: state.moveHistory,
+      _checkpoint: 4,
+      aiOpponents: { count: 1 },
+      _localOpponents: ['bot'],
+    });
+    db.game.findUniqueOrThrow.mockResolvedValue({ gameState: saved, status: 'active' });
+    db.move.findFirst.mockResolvedValue(written[3]);
+    db.move.findMany.mockResolvedValue(written);
+    await commit();
+    expect(db.move.createMany).toHaveBeenCalledTimes(1);
+    rows[0].move.placementCount = 3;
+    await expect(commit()).rejects.toThrow('Conflicting turn retry');
+  });
+
+  function turnFixture() {
     const state = createInitialGameState(
       'g',
       'hex8',
@@ -1676,35 +1816,8 @@ describe('atomic turn checkpoint', () => {
       $transaction: jest.fn((fn) => fn(db)),
     };
     (getDatabaseClient as jest.Mock).mockReturnValue(db);
-    const commit = () => GamePersistenceService.commitTurn('g', rows, state, {}, ['bot']);
-    db.$transaction.mockRejectedValueOnce({
-      name: 'DriverAdapterError',
-      cause: { kind: 'TransactionWriteConflict' },
-    });
-    await commit();
-    expect(db.$transaction).toHaveBeenCalledTimes(2);
-    const written = db.move.createMany.mock.calls[0][0].data;
-    expect(written.map((m: any) => m.moveNumber)).toEqual([1, 2, 3, 4]);
-    const saved = db.game.update.mock.calls[0][0].data.gameState;
-    expect(JSON.parse(saved)).toMatchObject({
-      _checkpoint: 4,
-      aiOpponents: { count: 1 },
-      _localOpponents: ['bot'],
-    });
-    expect(GamePersistenceService.deserializeGameState(saved)).toMatchObject({
-      moveHistory: state.moveHistory,
-      _checkpoint: 4,
-      aiOpponents: { count: 1 },
-      _localOpponents: ['bot'],
-    });
-    db.game.findUniqueOrThrow.mockResolvedValue({ gameState: saved, status: 'active' });
-    db.move.findFirst.mockResolvedValue(written[3]);
-    db.move.findMany.mockResolvedValue(written);
-    await commit();
-    expect(db.move.createMany).toHaveBeenCalledTimes(1);
-    rows[0].move.placementCount = 3;
-    await expect(commit()).rejects.toThrow('Conflicting turn retry');
-  });
+    return { state, rows, db };
+  }
 });
 
 describe('Durable opponent offers', () => {

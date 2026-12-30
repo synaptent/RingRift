@@ -54,7 +54,14 @@ describe.each([false, true])('quick-start computer levels (existing board %s)', 
 
   it.each(['learn-basics', 'learn-basics-hex8'])('%s starts at level 2', async (id) => {
     const { board, initLocalSandboxEngine, setConfig } = await start(id, hasBoard);
-    expect(checked).toHaveBeenCalledWith(board, 2, [2], false, expect.anything());
+    expect(checked).toHaveBeenCalledWith(
+      board,
+      2,
+      [2],
+      false,
+      expect.anything(),
+      hasBoard ? 'preset' : 'setup'
+    );
     expect(initLocalSandboxEngine).toHaveBeenCalledWith(
       expect.objectContaining({ boardType: board, aiDifficulties: [2, 2] })
     );
@@ -68,6 +75,13 @@ describe.each([false, true])('quick-start computer levels (existing board %s)', 
     expect(initLocalSandboxEngine).toHaveBeenCalledWith(
       expect.objectContaining({ aiDifficulties: [4, 6] })
     );
-    expect(checked).toHaveBeenCalledWith('hex8', 2, [6], false, expect.anything());
+    expect(checked).toHaveBeenCalledWith(
+      'hex8',
+      2,
+      [6],
+      false,
+      expect.anything(),
+      hasBoard ? 'preset' : 'setup'
+    );
   });
 });

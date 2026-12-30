@@ -390,6 +390,36 @@ class EvaluationStatusTracker:
         Returns:
             Row ID if inserted, None if model already exists
         """
+        conn = self._get_connection()
+        try:
+            with conn:
+                return self._register_model(
+                    conn,
+                    model_path,
+                    board_type,
+                    num_players,
+                    source=source,
+                    harness_type=harness_type,
+                    model_sha256=model_sha256,
+                    now=time.time(),
+                )
+        except sqlite3.Error as e:
+            logger.error(f"Failed to register model {model_path}: {e}")
+            return None
+
+    def _register_model(
+        self,
+        conn: sqlite3.Connection,
+        model_path: str,
+        board_type: str,
+        num_players: int,
+        *,
+        source: str,
+        harness_type: str,
+        model_sha256: str | None,
+        now: float,
+    ) -> int | None:
+        """Register one model inside the caller's transaction, counting only inserts."""
         if not isinstance(model_path, str) or not model_path.strip():
             raise ValueError(f"model_path must be a non-empty string, got {model_path!r}")
         if not isinstance(board_type, str) or not board_type.strip():
@@ -404,63 +434,46 @@ class EvaluationStatusTracker:
         # Validate source enum value up front so _row_to_status never fails later
         validated_source = ModelSource(source).value
         priority = self._compute_priority(model_path, validated_source, board_type, num_players)
-        now = time.time()
+        values = {
+            "sha": model_sha256,
+            "path": model_path,
+            "board": board_type,
+            "players": num_players,
+            "harness": harness_type,
+            "now": now,
+            "source": validated_source,
+            "priority": priority,
+        }
 
-        conn = self._get_connection()
-        try:
-            existing = conn.execute(
-                """
-                SELECT id FROM model_evaluation_status
-                WHERE model_sha256 = ? AND board_type = ?
-                  AND num_players = ? AND harness_type = ?
-                """,
-                (model_sha256, board_type, num_players, harness_type),
-            ).fetchone()
+        # The insert takes the write lock before deciding whether this is
+        # new. A separate existence check can race another registration.
+        cursor = conn.execute(
+            """
+            INSERT INTO model_evaluation_status
+            (model_sha256, model_path, board_type, num_players, harness_type,
+             status, first_seen_at, source, priority)
+            VALUES (:sha, :path, :board, :players, :harness, 'pending', :now, :source, :priority)
+            ON CONFLICT(model_sha256, board_type, num_players, harness_type) DO NOTHING
+            """,
+            values,
+        )
+        if cursor.rowcount > 0:
+            return cursor.lastrowid
 
-            cursor = conn.execute(
-                """
-                INSERT INTO model_evaluation_status
-                (model_sha256, model_path, board_type, num_players, harness_type,
-                 status, first_seen_at, source, priority)
-                VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)
-                ON CONFLICT(model_sha256, board_type, num_players, harness_type)
-                DO UPDATE SET
-                    model_path = CASE
-                        WHEN excluded.source = 'local' AND model_evaluation_status.source != 'local'
-                        THEN excluded.model_path
-                        ELSE model_evaluation_status.model_path
-                    END,
-                    source = CASE
-                        WHEN excluded.source = 'local' AND model_evaluation_status.source != 'local'
-                        THEN excluded.source
-                        ELSE model_evaluation_status.source
-                    END,
-                    priority = MIN(model_evaluation_status.priority, excluded.priority)
-                """,
-                (
-                    model_sha256,
-                    model_path,
-                    board_type,
-                    num_players,
-                    harness_type,
-                    now,
-                    validated_source,
-                    priority,
-                ),
-            )
-            conn.commit()
-
-            if existing is None and cursor.rowcount > 0:
-                logger.debug(
-                    f"Registered model for evaluation: {model_path} "
-                    f"({board_type}_{num_players}p, source={validated_source})"
-                )
-                return cursor.lastrowid
-            return None
-
-        except sqlite3.Error as e:
-            logger.error(f"Failed to register model {model_path}: {e}")
-            return None
+        # Rediscovery may improve the location or priority, never reset an evaluation.
+        conn.execute(
+            """
+            UPDATE model_evaluation_status
+            SET model_path = CASE WHEN :source = 'local' AND source != 'local' THEN :path ELSE model_path END,
+                source = CASE WHEN :source = 'local' THEN 'local' ELSE source END,
+                priority = MIN(priority, :priority)
+            WHERE model_sha256 = :sha AND board_type = :board
+              AND num_players = :players AND harness_type = :harness
+              AND ((:source = 'local' AND source != 'local') OR priority > :priority)
+            """,
+            values,
+        )
+        return None
 
     def register_models_batch(
         self,
@@ -474,7 +487,7 @@ class EvaluationStatusTracker:
                 - Optional: source, harness_type, model_sha256
 
         Returns:
-            Number of models registered
+            Number of new rows. Existing records keep their evaluation results.
         """
         if not models:
             return 0
@@ -484,57 +497,27 @@ class EvaluationStatusTracker:
         now = time.time()
 
         try:
-            conn.execute("BEGIN IMMEDIATE")
-
-            for model in models:
-                model_path = model["model_path"]
-                board_type = model["board_type"]
-                num_players = model["num_players"]
-                source = ModelSource(model.get("source", "local")).value
-                harness_type = model.get("harness_type", "default")
-                model_sha256 = model.get("model_sha256") or self.compute_model_hash(
-                    model_path
-                )
-                priority = self._compute_priority(
-                    model_path, source, board_type, num_players
-                )
-
-                cursor = conn.execute(
-                    """
-                    INSERT INTO model_evaluation_status
-                    (model_sha256, model_path, board_type, num_players, harness_type,
-                     status, first_seen_at, source, priority)
-                    VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)
-                    ON CONFLICT(model_sha256, board_type, num_players, harness_type)
-                    DO NOTHING
-                    """,
-                    (
-                        model_sha256,
-                        model_path,
-                        board_type,
-                        num_players,
-                        harness_type,
-                        now,
-                        source,
-                        priority,
-                    ),
-                )
-                if cursor.rowcount > 0:
-                    registered += 1
-
-            conn.execute("COMMIT")
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                for model in models:
+                    row_id = self._register_model(
+                        conn,
+                        model["model_path"],
+                        model["board_type"],
+                        model["num_players"],
+                        source=model.get("source", "local"),
+                        harness_type=model.get("harness_type", "default"),
+                        model_sha256=model.get("model_sha256") or None,
+                        now=now,
+                    )
+                    if row_id is not None:
+                        registered += 1
             logger.info(f"Registered {registered} models for evaluation")
             return registered
 
         except sqlite3.Error as e:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
             logger.error(f"Failed to register models batch: {e}")
             return 0
-        except Exception:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
 
     # =========================================================================
     # Query APIs

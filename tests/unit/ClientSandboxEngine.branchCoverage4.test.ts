@@ -196,14 +196,14 @@ describe('ClientSandboxEngine Branch Coverage 4', () => {
       expect(engine.getAIDifficulty(2)).toBe(1);
     });
 
-    it('clamps AI difficulty above maximum to 10', () => {
+    it('clamps AI difficulty above maximum to 20', () => {
       const engine = new ClientSandboxEngine({
-        config: createAIConfig(2, [15, 100]),
+        config: createAIConfig(2, [25, 100]),
         interactionHandler: new ConfigurableMockHandler(),
       });
 
-      expect(engine.getAIDifficulty(1)).toBe(10);
-      expect(engine.getAIDifficulty(2)).toBe(10);
+      expect(engine.getAIDifficulty(1)).toBe(20);
+      expect(engine.getAIDifficulty(2)).toBe(20);
     });
 
     it('rounds fractional AI difficulty values', () => {

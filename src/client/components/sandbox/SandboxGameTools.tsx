@@ -32,8 +32,10 @@ export interface SyncState {
 }
 
 export interface SandboxGameToolsProps {
-  /** Current game state */
+  /** Live practice session, even while another game is on the board. */
   gameState: GameState | null;
+  /** A recording without rules options uses the standard rules. */
+  reviewPosition?: GameState | null;
   /** Game configuration */
   config: LocalConfig;
   /** Board state for move history notation */
@@ -113,6 +115,7 @@ export interface SandboxGameToolsProps {
   onReplayModeChange: (mode: boolean) => void;
   onReplayAnimationChange: (animation: MoveAnimationData | null) => void;
   onForkFromReplay: (state: GameState) => void;
+  forkRef?: React.Ref<HTMLButtonElement>;
   onHistoryIndexChange: (index: number) => void;
   onExitHistoryView: () => void;
   onEnterHistoryView: () => void;
@@ -143,6 +146,7 @@ export interface SandboxGameToolsProps {
   onRequestEvaluation: () => void;
 
   // Handlers - Saved positions
+  showLatestPosition?: (() => void) | undefined;
   onSaveState: () => void;
   onLoadScenario: () => void;
   onDeveloperMode: (on: boolean) => void;
@@ -154,6 +158,7 @@ export interface SandboxGameToolsProps {
  */
 export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
   gameState,
+  reviewPosition,
   config,
   boardState,
   isLoggedIn,
@@ -187,6 +192,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
   onReplayModeChange,
   onReplayAnimationChange,
   onForkFromReplay,
+  forkRef,
   onHistoryIndexChange,
   onExitHistoryView,
   onEnterHistoryView,
@@ -203,10 +209,12 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
   onExportScenario,
   onCopyTestFixture,
   onRequestEvaluation,
+  showLatestPosition,
   onSaveState,
   onLoadScenario,
   onDeveloperMode,
 }) => {
+  const rulesState = reviewPosition ?? gameState;
   // MorePanel only mounts its children while open. Avoid initializing the
   // replay client for hidden controls. This does not gate background saving.
   const panelOpen = showAdvancedSidebarPanels || isInReplayMode;
@@ -359,8 +367,8 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
         <WaysToWin
           ringGoal={ringGoal}
           territoryGoal={territoryGoal}
-          territoryAlone={!!gameState && usesLandTarget(gameState)}
-          realMovesOnly={!!gameState && countsRealMoves(gameState)}
+          territoryAlone={!!rulesState && usesLandTarget(rulesState)}
+          realMovesOnly={!!rulesState && countsRealMoves(rulesState)}
           pointsGoal={pointsGoal}
         />
       </MoreSection>
@@ -480,8 +488,16 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
           </div>
         )}
         <div className="flex flex-wrap gap-2">
-          <Button variant="secondary" onClick={onSaveState} onKeyDown={preventHeldEnter}>
-            Save this position
+          <Button
+            variant="secondary"
+            onClick={() => {
+              // A moving stack can be between spaces. Save only a real board.
+              showLatestPosition?.();
+              onSaveState();
+            }}
+            onKeyDown={preventHeldEnter}
+          >
+            {showLatestPosition ? 'Save latest position' : 'Save this position'}
           </Button>
           <Button variant="secondary" onClick={onLoadScenario} onKeyDown={preventHeldEnter}>
             Load a position
@@ -503,6 +519,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
         hostGame={gameState}
         hostHistoryIndex={isViewingHistory ? historyViewIndex : undefined}
         onForkFromPosition={onForkFromReplay}
+        forkRef={forkRef}
         onAnimationChange={onReplayAnimationChange}
         defaultCollapsed={true}
       />

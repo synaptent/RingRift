@@ -57,6 +57,13 @@ function matchesWhere(row: FakeRow, where: Record<string, unknown> | undefined):
   if (!where) return true;
   if ('status' in where && !matchesStatus(row.status, where.status)) return false;
   if ('allowSpectators' in where && row.allowSpectators !== where.allowSpectators) return false;
+  if ('maxPlayers' in where && row.maxPlayers !== where.maxPlayers) return false;
+  if ('player2Id' in where && row.player2Id !== where.player2Id) return false;
+  if ('player3Id' in where && row.player3Id !== where.player3Id) return false;
+  if ('player4Id' in where && row.player4Id !== where.player4Id) return false;
+  if (Array.isArray(where.OR) && !where.OR.some((clause) => matchesWhere(row, clause)))
+    return false;
+  if (where.NOT && matchesWhere(row, where.NOT as Record<string, unknown>)) return false;
   if ('winnerId' in where) {
     const wf = where.winnerId;
     if (wf === null && row.winnerId !== null) return false;
@@ -266,6 +273,47 @@ describe('finished game status parity in public stats and human-vs-AI export', (
     });
   });
 
+  it('counts awarded departures without awarding an undecided or hidden game', async () => {
+    const date = new Date('2026-12-04T10:00:00Z');
+    const bot = makeHumanVsAiRow('bot', 'completed', 'square8', null, 'abandonment', date);
+    bot.gameState = JSON.stringify({ result: { reason: 'abandonment', winner: 2 } });
+    const human = makeHumanVsAiRow('human', 'finished', 'square8', 'human-1', 'abandonment', date);
+    const undecided = { ...bot, id: 'none', maxPlayers: 3, gameState: {}, finalState: {} };
+    useGames([
+      bot,
+      human,
+      undecided,
+      { ...bot, id: 'hidden', allowSpectators: false },
+      { ...bot, id: 'dropped', status: 'abandoned' },
+    ]);
+
+    expect(await new GameRecordRepository().getHumanVsAiStats()).toMatchObject({
+      totalGames: 3,
+      humanWins: 1,
+      aiWins: 1,
+      draws: 0,
+    });
+  });
+
+  it.each([3, 4])('keeps a removed human winner in a decisive %ip game', async (maxPlayers) => {
+    const date = new Date('2026-12-04T10:00:00Z');
+    const row = makeHumanVsAiRow('removed', 'completed', 'square8', null, 'resignation', date);
+    row.maxPlayers = maxPlayers;
+    const winner = maxPlayers - 1;
+    row.player2Id = maxPlayers === 4 ? 'human-2' : null;
+    row.finalState = { winner, players: [{ playerNumber: winner, type: 'human' }] };
+    const bot = { ...row, id: 'bot', finalState: { winner: maxPlayers } };
+    const full = { ...bot, id: 'full', [`player${winner}Id`]: 'present' };
+    useGames([row, bot, full]);
+
+    expect(await new GameRecordRepository().getHumanVsAiStats()).toMatchObject({
+      totalGames: 3,
+      humanWins: 1,
+      aiWins: 2,
+      draws: 0,
+    });
+  });
+
   it('reads saved result seats across batches without including private games or guessing invalid winners', async () => {
     const date = new Date('2026-12-04T10:00:00Z');
     const rows = Array.from({ length: 21 }, (_, i) =>
@@ -291,7 +339,7 @@ describe('finished game status parity in public stats and human-vs-AI export', (
         recordMetadata: { path: ['source'], equals: 'human_vs_ai' },
         AND: expect.arrayContaining([expect.objectContaining({ endedAt: { gte: date } })]),
         winnerId: null,
-        outcome: 'draw',
+        OR: expect.arrayContaining([{ outcome: { in: ['draw', 'abandonment'] } }]),
       });
     }
   });

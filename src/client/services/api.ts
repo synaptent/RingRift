@@ -14,8 +14,8 @@ import { isUnconfirmed } from '../utils/errorReporting';
 import { configuredApiBase } from '../utils/apiBase';
 import { AUTH_UNAUTHORIZED_EVENT } from '../utils/authEvents';
 import { tokenAccount } from '../utils/tokenAccount';
-import { isTerminalReplayStatus } from '../utils/replayRead';
-import { readHumanSeats } from '../utils/roomSeats';
+import { isTerminalReplayStatus, readWithDeadline } from '../utils/replayRead';
+import { hasMatchingJoinSeat } from '../utils/roomSeats';
 
 /**
  * Response format for game history endpoint
@@ -539,40 +539,81 @@ api.interceptors.response.use(
   }
 );
 
+type AccountReply = {
+  success?: unknown;
+  error?: unknown;
+  data?: { user?: User; accessToken?: unknown };
+};
+
+// A successful HTTP status alone cannot confirm an account read or change.
+// A stale edit reply may even contain a valid profile with the old name.
+function profileFromReply(
+  body: AccountReply,
+  edit?: UpdateProfileRequest,
+  viewerId?: string
+): User {
+  const user = body?.data?.user;
+  if (
+    body?.success !== true ||
+    body.error != null ||
+    typeof user?.id !== 'string' ||
+    !user.id.trim() ||
+    typeof user.username !== 'string' ||
+    !user.username.trim() ||
+    (viewerId !== undefined && user.id !== viewerId) ||
+    (edit?.username !== undefined && user.username !== edit.username)
+  ) {
+    throw new Error(
+      edit
+        ? 'Could not confirm the profile change. Reload the page to check your saved details.'
+        : 'Could not load your profile. Please try again.'
+    );
+  }
+  return user;
+}
+
+async function submitCredentials(
+  path: '/auth/login' | '/auth/register',
+  fields: Record<string, string | boolean | undefined>
+): Promise<{ user: User; token: string }> {
+  const message =
+    path === '/auth/login'
+      ? 'Sign-in timed out. Please try again.'
+      : 'We couldn’t confirm account creation. Try signing in before registering again.';
+  const response = await readWithDeadline(new AbortController(), message, async (signal) => {
+    await signOutsFinished();
+    // The wait for a previous logout can outlive the form's deadline.
+    if (signal.aborted) throw new Error(message);
+    return api.post<AccountReply>(path, fields, { signal });
+  });
+  const body = response.data;
+  const { user, accessToken } = body?.data ?? {};
+  // The server authenticates the token. Before storing it, make sure the
+  // account shown in this tab is the one subsequent requests will use.
+  if (
+    body?.success !== true ||
+    body.error != null ||
+    typeof user?.id !== 'string' ||
+    !user.id.trim() ||
+    typeof accessToken !== 'string' ||
+    !/^[^.\s]+\.[^.\s]+\.[^.\s]+$/.test(accessToken) ||
+    tokenAccount(accessToken) !== user.id
+  ) {
+    throw new Error(
+      path === '/auth/login' ? 'We couldn’t confirm sign-in. Please try again.' : message
+    );
+  }
+  return { user, token: accessToken };
+}
+
 // Auth API
 export const authApi = {
-  async login(
-    email: string,
-    password: string,
-    rememberMe?: boolean
-  ): Promise<{ user: User; token: string }> {
-    await signOutsFinished();
-    const response = await api.post('/auth/login', { email, password, rememberMe });
-    const { data } = response.data;
-    return {
-      user: data.user as User,
-      token: data.accessToken as string,
-    };
+  login(email: string, password: string, rememberMe?: boolean) {
+    return submitCredentials('/auth/login', { email, password, rememberMe });
   },
 
-  async register(
-    email: string,
-    username: string,
-    password: string,
-    confirmPassword: string
-  ): Promise<{ user: User; token: string }> {
-    await signOutsFinished();
-    const response = await api.post('/auth/register', {
-      email,
-      username,
-      password,
-      confirmPassword,
-    });
-    const { data } = response.data;
-    return {
-      user: data.user as User,
-      token: data.accessToken as string,
-    };
+  register(email: string, username: string, password: string, confirmPassword: string) {
+    return submitCredentials('/auth/register', { email, username, password, confirmPassword });
   },
 
   /** Ends the session on the server. Never rejects: the caller has signed the page out. */
@@ -581,25 +622,52 @@ export const authApi = {
     return pendingSignOut;
   },
 
-  async getProfile(signal?: AbortSignal): Promise<User> {
+  async getProfile(signal?: AbortSignal, viewerId?: string): Promise<User> {
+    // An open profile belongs to a known player. A read after a lost
+    // response must not check a different account, even in the Axios queue.
+    if (viewerId !== undefined) {
+      const owner = gameViewerSession(viewerId);
+      if (owner === null) throw new Error('Your sign-in changed. Reload the page.');
+      const config = { _sessionId: owner, ...(signal && { signal }) };
+      const response = await api.get<AccountReply>('/users/profile', config);
+      // Check only on success. A deactivation refusal can clear the session
+      // and still confirm a deletion to the caller.
+      checkOwner(owner);
+      return profileFromReply(response.data, undefined, viewerId);
+    }
+
     // Backend exposes the authenticated user profile under /api/users/profile
     // and wraps it in the standard { success, data: { user } } envelope.
     const response = signal
-      ? await api.get('/users/profile', { signal })
-      : await api.get('/users/profile');
-    const { data } = response.data;
-    return data.user as User;
+      ? await api.get<AccountReply>('/users/profile', { signal })
+      : await api.get<AccountReply>('/users/profile');
+    return profileFromReply(response.data);
   },
 
-  async updateProfile(userData: UpdateProfileRequest): Promise<User> {
-    const response = await api.put('/users/profile', userData, { timeout: 30_000 });
-    const { data } = response.data;
-    return data.user as User;
+  async updateProfile(userData: UpdateProfileRequest, viewerId?: string): Promise<User> {
+    // Bind the edit before Axios attaches credentials. A storage event from
+    // a different tab may still be waiting when the player presses Save.
+    const response = await withGameViewer(
+      viewerId,
+      (sessionId) => {
+        const config = { timeout: 30_000, _sessionId: sessionId };
+        return api.put<AccountReply>('/users/profile', userData, config);
+      },
+      'Your sign-in changed. Reload the page to check your profile.'
+    );
+    return profileFromReply(response.data, userData, viewerId);
   },
 
   /** Deletes the signed-in account and ends its sessions on every device. */
-  async deleteAccount(): Promise<void> {
-    await api.delete('/users/me', { timeout: 30_000 });
+  async deleteAccount(userId: string): Promise<void> {
+    const owner = gameViewerSession(userId);
+    if (owner === null) throw new Error('Your sign-in changed. Reload the page.');
+    // Preserve deactivation errors even if the server has ended the session.
+    const config = { timeout: 30_000, _sessionId: owner };
+    const { data } = await api.delete<AccountReply>('/users/me', config);
+    if (data?.success !== true || data.error != null) {
+      throw new Error('Could not confirm the deletion. Reload the page to check your account.');
+    }
   },
 };
 
@@ -652,12 +720,17 @@ function confirmedGame<T extends { id: string }>(
   return game;
 }
 
-function confirmedJoin<T extends { id: string }>(body: GameReply<T>, expectedId?: string): T {
+function confirmedJoin<T extends { id: string }>(
+  body: GameReply<T>,
+  viewerId: string | undefined,
+  expectedId?: string
+): T {
   const message = 'Could not confirm your seat. Check your games in the lobby.';
   const game = confirmedGame(body, message);
-  // Already-seated invitees receive just an ID. When a roster is present,
-  // use the same human identity checks as the waiting room.
-  if ((expectedId !== undefined && game.id !== expectedId) || !readHumanSeats(game)) {
+  if (
+    (expectedId !== undefined && game.id !== expectedId) ||
+    !hasMatchingJoinSeat(game, viewerId)
+  ) {
     throw new Error(message);
   }
   return game;
@@ -670,6 +743,9 @@ export function gameViewerSession(viewerId: string): number | null {
   return viewerId && token && tokenAccount(token) === viewerId ? id : null;
 }
 
+// A retired viewer must not trigger the offline fallback for a failed game request.
+export class GameAccountChangedError extends Error {}
+
 // Another tab can change accounts before React sees the storage event.
 // Carry the session through the Axios queue, then check it again on both
 // success and failure. A request already sent may have committed.
@@ -681,9 +757,9 @@ async function withGameViewer<T>(
   if (viewerId === undefined) return send(undefined);
 
   const owner = gameViewerSession(viewerId);
-  if (owner === null) throw new Error(changedMessage);
+  if (owner === null) throw new GameAccountChangedError(changedMessage);
   return send(owner).finally(() => {
-    if (gameViewerSession(viewerId) !== owner) throw new Error(changedMessage);
+    if (gameViewerSession(viewerId) !== owner) throw new GameAccountChangedError(changedMessage);
   });
 }
 
@@ -800,6 +876,7 @@ export const gameApi = {
   async getAvailableGames(
     params?: {
       signal?: AbortSignal;
+      limit?: number;
       boardType?: string;
       maxPlayers?: number;
     },
@@ -833,7 +910,7 @@ export const gameApi = {
       body?.data === undefined && body?.success === undefined && body?.error == null
         ? { data: { game: body } }
         : body;
-    return confirmedJoin<Game>(envelope, gameId);
+    return confirmedJoin<Game>(envelope, viewerId, gameId);
   },
 
   async getGameByInvite(
@@ -856,7 +933,7 @@ export const gameApi = {
   ): Promise<{ id: string }> {
     const url = `/games/invite/${encodeURIComponent(inviteCode)}/join`;
     const response = await inviteRequest('post', url, signal, viewerId);
-    return confirmedJoin(response.data);
+    return confirmedJoin(response.data, viewerId);
   },
 
   async leaveGame(
@@ -888,9 +965,13 @@ export const gameApi = {
    * @param gameId - The ID of the game
    * @returns GameHistoryResponse with all moves
    */
-  async getGameHistory(gameId: string, signal?: AbortSignal): Promise<GameHistoryResponse> {
+  async getGameHistory(
+    gameId: string,
+    signal?: AbortSignal,
+    viewerId?: string
+  ): Promise<GameHistoryResponse> {
     const url = `/games/${encodeURIComponent(gameId)}/history`;
-    const response = signal ? await api.get(url, { signal }) : await api.get(url);
+    const response = await getForViewer(url, viewerId, signal ? { signal } : undefined);
     const history = response.data?.data as GameHistoryResponse | undefined;
     if (
       !gameReadSucceeded(response.data) ||
@@ -909,9 +990,13 @@ export const gameApi = {
    * @param gameId - The ID of the game
    * @returns GameDetailsResponse with full game details
    */
-  async getGameDetails(gameId: string, signal?: AbortSignal): Promise<GameDetailsResponse> {
+  async getGameDetails(
+    gameId: string,
+    signal?: AbortSignal,
+    viewerId?: string
+  ): Promise<GameDetailsResponse> {
     const url = `/games/${encodeURIComponent(gameId)}`;
-    const response = signal ? await api.get(url, { signal }) : await api.get(url);
+    const response = await getForViewer(url, viewerId, signal ? { signal } : undefined);
     const game = response.data?.data?.game;
     // Waiting rooms may have no moves field. A completed game needs an
     // explicit list, including [] for a genuine zero-move recording.
@@ -1047,10 +1132,13 @@ export const userApi = {
     return response.data.data as LeaderboardResponse;
   },
 
-  async getStats(signal?: AbortSignal): Promise<UserStatsResponse> {
-    const response = signal
-      ? await api.get('/users/stats', { signal })
-      : await api.get('/users/stats');
+  async getStats(signal?: AbortSignal, viewerId?: string): Promise<UserStatsResponse> {
+    // Stats are for the account in the request. The reply has no viewer ID
+    // that the profile can use to detect a change of player.
+    const response = await getForViewer('/users/stats', viewerId, signal ? { signal } : undefined);
+    if (response.data?.success !== true || response.data.error != null) {
+      throw new Error('Could not load rating history. Please try again.');
+    }
     return response.data.data as UserStatsResponse;
   },
 

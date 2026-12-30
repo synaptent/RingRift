@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import clsx from 'clsx';
+import { authDestination } from '../utils/authDestination';
 import { useAuth } from '../contexts/AuthContext';
 import { ThemeButton } from './game/ThemeButton';
 import { SettingsModal } from './SettingsModal';
@@ -32,11 +33,16 @@ export function SiteNav() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const links = user ? MEMBER_LINKS : PUBLIC_LINKS;
-  // Come back to this page after signing in, unless it is one of the account forms.
-  const onAccountForm = /^\/(login|register|forgot-password|reset-password|verify-email)/.test(
-    location.pathname
-  );
-  const signInState = onAccountForm ? undefined : { from: location.pathname };
+  // Switching forms should keep the original destination, never the
+  // form itself or an email address passed to password recovery.
+  const form = /^\/(login|register|forgot-password|reset-password|verify-email)(?:\/|$)/i
+    .exec(location.pathname)?.[1]
+    ?.toLowerCase();
+  let signInState;
+  if (!form) signInState = { from: location.pathname };
+  else if (form === 'register' || form === 'forgot-password') {
+    signInState = { from: authDestination(location.state) };
+  }
 
   useEffect(() => setMenuOpen(false), [location.pathname]);
 
@@ -115,7 +121,7 @@ export function SiteNav() {
                 </div>
               </>
             ) : (
-              location.pathname !== '/login' && (
+              form !== 'login' && (
                 <ButtonLink
                   to="/login"
                   state={signInState}

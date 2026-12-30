@@ -1,3 +1,4 @@
+import { isPieceOfLine } from '../joinedEdges';
 import { storedKey } from '../positionKeys';
 import { GameState, ProcessLineAction, ChooseLineRewardAction, ValidationResult } from '../types';
 import { positionToString, BoardType, MarkerInfo, Position } from '../../types/game';
@@ -28,6 +29,14 @@ function canonicalPosKey(pos: Position, isHex: boolean): string {
 }
 
 export function validateProcessLine(state: GameState, action: ProcessLineAction): ValidationResult {
+  return validateOwnedLine(state, action);
+}
+
+/** Common checks for the action engine and the aggregate's indexed decisions. */
+export function validateLineIndex(
+  state: GameState,
+  action: ProcessLineAction | ChooseLineRewardAction
+): ValidationResult {
   // 1. Phase Check
   if (state.currentPhase !== 'line_processing') {
     return { valid: false, reason: 'Not in line processing phase', code: 'INVALID_PHASE' };
@@ -39,7 +48,11 @@ export function validateProcessLine(state: GameState, action: ProcessLineAction)
   }
 
   // 3. Line Existence Check
-  if (action.lineIndex < 0 || action.lineIndex >= state.board.formedLines.length) {
+  if (
+    !Number.isInteger(action.lineIndex) ||
+    action.lineIndex < 0 ||
+    action.lineIndex >= state.board.formedLines.length
+  ) {
     return { valid: false, reason: 'Invalid line index', code: 'INVALID_LINE_INDEX' };
   }
 
@@ -49,6 +62,33 @@ export function validateProcessLine(state: GameState, action: ProcessLineAction)
   if (line.player !== action.playerId) {
     return { valid: false, reason: 'Cannot process opponent line', code: 'NOT_YOUR_LINE' };
   }
+
+  // A restored line index can predate player-aware detection. A repeated
+  // square (including an axial/cube alias) cannot supply another marker.
+  const requiredLength = getEffectiveLineLengthThreshold(
+    state.board.type,
+    state.players.length,
+    state.rulesOptions
+  );
+  const cells = new Set(line.positions.map(({ x, y }) => `${x},${y}`));
+  if (
+    line.length !== line.positions.length ||
+    cells.size !== line.length ||
+    line.length < requiredLength
+  ) {
+    return { valid: false, reason: 'Invalid line length for this game', code: 'INVALID_SELECTION' };
+  }
+
+  return { valid: true };
+}
+
+function validateOwnedLine(
+  state: GameState,
+  action: ProcessLineAction | ChooseLineRewardAction
+): ValidationResult {
+  const validation = validateLineIndex(state, action);
+  if (!validation.valid) return validation;
+  const line = state.board.formedLines[action.lineIndex];
 
   // 5. Marker Existence Check (RR-CANON-R120)
   // Per RR-CANON-R120: "Each pi currently contains a marker of P (no stacks, no collapsed spaces)."
@@ -79,49 +119,9 @@ export function validateChooseLineReward(
   state: GameState,
   action: ChooseLineRewardAction
 ): ValidationResult {
-  // 1. Phase Check
-  if (state.currentPhase !== 'line_processing') {
-    return { valid: false, reason: 'Not in line processing phase', code: 'INVALID_PHASE' };
-  }
-
-  // 2. Turn Check
-  if (action.playerId !== state.currentPlayer) {
-    return { valid: false, reason: 'Not your turn', code: 'NOT_YOUR_TURN' };
-  }
-
-  // 3. Line Existence Check
-  if (action.lineIndex < 0 || action.lineIndex >= state.board.formedLines.length) {
-    return { valid: false, reason: 'Invalid line index', code: 'INVALID_LINE_INDEX' };
-  }
-
+  const validation = validateOwnedLine(state, action);
+  if (!validation.valid) return validation;
   const line = state.board.formedLines[action.lineIndex];
-
-  // 4. Line Ownership Check
-  if (line.player !== action.playerId) {
-    return { valid: false, reason: 'Cannot process opponent line', code: 'NOT_YOUR_LINE' };
-  }
-
-  // 5. Marker Existence Check (RR-CANON-R120)
-  // Per RR-CANON-R120: "Each pi currently contains a marker of P (no stacks, no collapsed spaces)."
-  // Verify that markers actually exist at the line positions on the board.
-  for (const pos of line.positions) {
-    const marker = state.board.markers.get(storedKey(state.board.markers, pos, state.board.type));
-    const markerPlayer = getMarkerPlayer(marker);
-    if (markerPlayer === undefined) {
-      return {
-        valid: false,
-        reason: 'Line position does not have a marker on the board',
-        code: 'MISSING_MARKER',
-      };
-    }
-    if (markerPlayer !== action.playerId) {
-      return {
-        valid: false,
-        reason: 'Line position has opponent marker, not yours',
-        code: 'WRONG_MARKER_OWNER',
-      };
-    }
-  }
 
   // Effective threshold depends on board + player count (and rulesOptions if present).
   const requiredLength = getEffectiveLineLengthThreshold(
@@ -179,17 +179,17 @@ export function validateChooseLineReward(
       indices.push(idx);
     }
 
-    // Verify selected positions are consecutive (also rejects duplicates)
-    indices.sort((a, b) => a - b);
-
-    for (let i = 0; i < indices.length - 1; i++) {
-      if (indices[i + 1] !== indices[i] + 1) {
-        return {
-          valid: false,
-          reason: 'Selected positions must be consecutive',
-          code: 'NON_CONSECUTIVE',
-        };
-      }
+    // A full joined line has no endpoints. Use the same cyclic pieces as
+    // the move generator, including choices crossing the end of the array.
+    const consecutive = state.board.edges
+      ? isPieceOfLine(state.board, line.positions, action.collapsedPositions)
+      : indices.sort((a, b) => a - b).every((index, i) => index === indices[0] + i);
+    if (!consecutive) {
+      return {
+        valid: false,
+        reason: 'Selected positions must be consecutive',
+        code: 'NON_CONSECUTIVE',
+      };
     }
   }
 

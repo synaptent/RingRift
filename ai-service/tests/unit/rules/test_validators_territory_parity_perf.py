@@ -73,6 +73,35 @@ def test_line_validator_legacy_index_supports_hex_3d_marker_keys(
     assert LineValidator().validate(st, move) is True
 
 
+@pytest.mark.parametrize("board_type", [BoardType.SQUARE8, BoardType.HEX8])
+@pytest.mark.parametrize(
+    ("players", "length", "cells", "valid"),
+    [
+        (2, 3, [0, 1, 2], False),
+        (2, 4, [0, 1, 2], False),
+        (2, 4, [0, 1, 2, 2], False),
+        (2, 4, [0, 1, 2, 3], True),
+        (3, 3, [0, 1, 2], True),
+        (4, 3, [0, 1, 2], True),
+    ],
+)
+def test_legacy_line_index_requires_enough_distinct_markers(
+    board_type: BoardType, players: int, length: int, cells: list[int], valid: bool
+) -> None:
+    state = create_initial_state(board_type=board_type, num_players=players)
+    state.current_phase = GamePhase.LINE_PROCESSING
+    positions = [Position(x=x, y=0, z=-x if board_type == BoardType.HEX8 else None) for x in cells]
+    direction = Position(x=1, y=0, z=-1 if board_type == BoardType.HEX8 else None)
+    state.board.formed_lines.append(
+        LineInfo(positions=positions, player=1, length=length, direction=direction)
+    )
+    for pos in positions:
+        state.board.markers[pos.to_key()] = MarkerInfo(player=1, position=pos, type="regular")
+    for kind in (MoveType.PROCESS_LINE, MoveType.CHOOSE_LINE_OPTION, MoveType.CHOOSE_LINE_REWARD):
+        move = Move(id="legacy-line", player=1, type=kind, line_index=0)
+        assert LineValidator().validate(state, move) is valid
+
+
 # =============================================================================
 # Bug 2: LineValidator Option 1 accepts duplicate collapsed_markers positions
 # =============================================================================

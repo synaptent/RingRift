@@ -19,8 +19,10 @@ Usage:
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
+import sqlite3
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -47,10 +49,8 @@ ENOSPC_PATTERNS = (
     "disk full",
     "no space left",
     "database or disk is full",
-    "disk i/o error",
     "enospc",
     "errno 28",  # ENOSPC on Linux
-    "cannot allocate",
 )
 
 
@@ -207,6 +207,14 @@ def is_enospc_error(error: Exception) -> bool:
                 raise DiskSpaceError(...) from e
             raise  # Re-raise other errors
     """
+    # A generic I/O failure can mean a damaged or disconnected volume.
+    # Preserve its original exception instead of reporting a full disk.
+    if isinstance(error, OSError) and error.errno is not None:
+        return error.errno == errno.ENOSPC
+    if isinstance(error, sqlite3.Error):
+        code = getattr(error, "sqlite_errorcode", None)
+        if code is not None:
+            return (code & 0xFF) == sqlite3.SQLITE_FULL
     error_msg = str(error).lower()
     return any(pattern in error_msg for pattern in ENOSPC_PATTERNS)
 

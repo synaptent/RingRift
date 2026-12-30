@@ -1,6 +1,6 @@
 import { RulesPicker } from '../components/RulesPicker';
 import type { RulesChoice } from '../../shared/engine/standardRules';
-import { AILevelAvailability } from '../components/AILevelAvailability';
+import { LobbyLevelChoice } from '../components/LobbyLevelChoice';
 import { CopyInviteLinkButton } from '../components/CopyInviteLinkButton';
 import { useAuth } from '../contexts/AuthContext';
 import React, { useState, useRef } from 'react';
@@ -17,11 +17,7 @@ import { Dialog } from '../components/ui/Dialog';
 import { InlineAlert } from '../components/ui/InlineAlert';
 import { Select } from '../components/ui/Select';
 import { extractErrorMessage } from '../utils/errorReporting';
-import {
-  DIFFICULTY_DESCRIPTORS,
-  getDifficultyDescriptor,
-  calibrationLevels,
-} from '../utils/difficultyUx';
+import { DIFFICULTY_DESCRIPTORS, calibrationLevels } from '../utils/difficultyUx';
 import {
   sendDifficultyCalibrationEvent,
   storeDifficultyCalibrationSession,
@@ -85,6 +81,19 @@ const boardNames: Record<BoardType, string> = {
 };
 
 const SEAT_CONFIRMATION_MS = 30_000;
+const LIST_REFRESH = Symbol('list refresh');
+
+function startingTime(seconds: number) {
+  if (seconds < 60 || !Number.isInteger(seconds)) return seconds + 's';
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return rest ? minutes + 'm ' + rest + 's' : minutes + 'm';
+}
+
+function ratedLabel(isRated: unknown) {
+  if (typeof isRated !== 'boolean') return 'Rated status unknown';
+  return isRated ? 'Rated' : 'Unrated';
+}
 
 function GameCard({
   game,
@@ -95,6 +104,7 @@ function GameCard({
   onReturn,
   onCancel,
   onRefresh,
+  recoveryRef,
   leaving,
   currentUserId,
 }: {
@@ -105,7 +115,8 @@ function GameCard({
   onSpectate: (gameId: string) => void;
   onReturn: (gameId: string) => void;
   onCancel: (gameId: string, rediscover: boolean) => void;
-  onRefresh: () => void;
+  onRefresh: React.MouseEventHandler<HTMLButtonElement>;
+  recoveryRef: React.RefCallback<HTMLButtonElement>;
   leaving: boolean;
   currentUserId: string;
 }) {
@@ -118,6 +129,18 @@ function GameCard({
       </div>
     );
   }
+  const refresh = (
+    <Button
+      ref={recoveryRef}
+      type="button"
+      variant="outline"
+      size="sm"
+      onClick={onRefresh}
+      disabled={leaving}
+    >
+      Refresh games
+    </Button>
+  );
   const roster = roomSeats(game);
   if (!roster) {
     return (
@@ -128,9 +151,7 @@ function GameCard({
         <p role="status">
           {boardNames[game.boardType]} · Could not confirm the players in this game.
         </p>
-        <Button type="button" variant="outline" size="sm" onClick={onRefresh} disabled={leaving}>
-          Refresh games
-        </Button>
+        {refresh}
       </div>
     );
   }
@@ -138,7 +159,10 @@ function GameCard({
   const isCreator = Boolean(currentUserId) && hostId === currentUserId;
   const seated = humanIds.includes(currentUserId);
   const isFull = playerCount >= game.maxPlayers;
-  const canJoin = !seated && !isFull && game.status === 'waiting';
+  // Joining can start a rated clock. Keep existing seats and spectating
+  // available while the player refreshes an incomplete offer.
+  const openSeat = !seated && !isFull && game.status === 'waiting';
+  const termsKnown = typeof game.isRated === 'boolean' && game.timeControl != null;
 
   return (
     <div
@@ -150,8 +174,10 @@ function GameCard({
           <h4 className="font-semibold text-ink break-all">
             {`${game.player1?.username?.trim() || 'Unknown'}'s Game`}
           </h4>
-          {game.isRated && (
-            <span className="rounded-lg bg-ground px-2 py-0.5 text-soft">Rated</span>
+          {game.isRated !== false && (
+            <span className="rounded-lg bg-ground px-2 py-0.5 text-soft">
+              {ratedLabel(game.isRated)}
+            </span>
           )}
           {game.status === 'active' && (
             <span className="rounded-lg bg-ground px-2 py-0.5 text-soft">In Progress</span>
@@ -168,13 +194,15 @@ function GameCard({
           <span className="font-medium text-ink">Board:</span>{' '}
           <span className="text-soft">{boardNames[game.boardType]}</span>
         </div>
-        {game.timeControl && (
+        {game.timeControl ? (
           <div>
             <span className="font-medium text-ink">Time:</span>{' '}
             <span className="text-soft">
-              {Math.floor(game.timeControl.initialTime / 60)}m +{game.timeControl.increment}s
+              {startingTime(game.timeControl.initialTime)} +{game.timeControl.increment}s
             </span>
           </div>
+        ) : (
+          <div>Clock unavailable</div>
         )}
         <div>
           <span className="font-medium text-ink">Rating:</span>{' '}
@@ -185,15 +213,22 @@ function GameCard({
       <div className="flex flex-wrap gap-2">
         {leaving && <span role="status">Leaving game…</span>}
         {seated && !leaving && (
-          <Button type="button" size="sm" onClick={() => onReturn(game.id)}>
+          <Button ref={recoveryRef} type="button" size="sm" onClick={() => onReturn(game.id)}>
             Return to game
           </Button>
         )}
-        {canJoin && (
+        {openSeat && !termsKnown && refresh}
+        {openSeat && termsKnown && (
           <Button
+            ref={recoveryRef}
             type="button"
             className="flex-1"
             disabled={joinDisabled || leaving}
+            onKeyDown={(event) => {
+              // Holding the key used to refresh must not also take the seat.
+              if (event.repeat && (event.key === 'Enter' || event.key === ' '))
+                event.preventDefault();
+            }}
             onClick={() => onJoin(game.id)}
           >
             Join Game
@@ -413,10 +448,12 @@ function SortControls({
 }
 
 function EmptyLobby({
+  limited,
   hasFilters,
   onClearFilters,
   onCreate,
 }: {
+  limited: boolean;
   hasFilters: boolean;
   onClearFilters: () => void;
   onCreate: () => void;
@@ -424,7 +461,9 @@ function EmptyLobby({
   if (hasFilters) {
     return (
       <div className="text-center py-16 bg-raised rounded-2xl border-2 border-transparent">
-        <h3 className="text-xl font-semibold text-ink mb-2">No games match your filters</h3>
+        <h3 className="text-xl font-semibold text-ink mb-2">
+          {limited ? 'No matches in the loaded games' : 'No games match your filters'}
+        </h3>
         <p className="text-soft mb-4">Try adjusting your filters or create a new game</p>
         <Button type="button" onClick={onClearFilters}>
           Clear Filters
@@ -435,8 +474,10 @@ function EmptyLobby({
 
   return (
     <div className="text-center py-16 bg-raised rounded-2xl border-2 border-transparent">
-      <h3 className="text-xl font-semibold text-ink mb-2">No games available</h3>
-      <p className="text-soft mb-4">Be the first to create a game!</p>
+      <h3 className="text-xl font-semibold text-ink mb-2">
+        {limited ? 'No open games in this list' : 'No games available'}
+      </h3>
+      {!limited && <p className="text-soft mb-4">Be the first to create a game!</p>}
       <Button type="button" onClick={onCreate}>
         Create Game
       </Button>
@@ -506,7 +547,7 @@ function sortGames(games: Game[], sortBy: SortOption): Game[] {
     case 'board_type':
       return sorted.sort((a, b) => a.boardType.localeCompare(b.boardType));
     case 'rating':
-      return sorted.sort((a, b) => (b.isRated ? 1 : 0) - (a.isRated ? 1 : 0));
+      return sorted.sort((a, b) => Number(b.isRated === true) - Number(a.isRated === true));
     default:
       return sorted;
   }
@@ -558,11 +599,24 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
     isLoadingGames,
     isRefreshingGames,
     roomsIncomplete,
+    publicLimit,
     activeIncomplete,
     updatesPaused,
     fetchAvailableGames,
     removeGame,
   } = useLobbyGames(currentUserId);
+  // Refresh disables or removes the focused control. The new action can be in another list.
+  const focusTarget = useRef<string | typeof LIST_REFRESH | null>(null);
+  const recoveryRef = (id: string | typeof LIST_REFRESH) => (button: HTMLButtonElement | null) => {
+    if (!button || button.disabled || focusTarget.current !== id) return;
+    focusTarget.current = null;
+    if (document.activeElement === document.body) button.focus();
+  };
+  React.useLayoutEffect(() => {
+    // Expire an unmatched request after refs attach, before any later socket update.
+    if (!isRefreshingGames) focusTarget.current = null;
+  });
+
   // The seat deadline can fire before either the response or a storage event.
   // Refreshing also requests this player's private waiting rooms.
   const refreshSeats = (gameId: string) => {
@@ -587,11 +641,6 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
     leaveQueue,
   } = useMatchmaking();
 
-  const selectedDifficultyDescriptor =
-    getDifficultyDescriptor(form.aiDifficulty) ??
-    getDifficultyDescriptor(5) ??
-    DIFFICULTY_DESCRIPTORS.find((d) => d.id === 5);
-
   const hasAI = form.isCalibrationGame || form.aiCount > 0;
   const queueBusy = inQueue || connectingToQueue || matchFound;
   const launchDisabled = queueBusy || isSubmitting || isJoining;
@@ -607,10 +656,6 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
     launchBlocked.current = true;
     return true;
   };
-
-  const difficultyOptions = form.isCalibrationGame
-    ? DIFFICULTY_DESCRIPTORS.filter((d) => calibrationLevels.includes(d.id))
-    : DIFFICULTY_DESCRIPTORS;
 
   const handleChange = <K extends keyof FormState>(key: K, value: FormState[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -1262,44 +1307,14 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                   </p>
                 </div>
                 {(form.aiCount > 0 || form.isCalibrationGame) && (
-                  <div className="space-y-2">
-                    <div>
-                      <label
-                        htmlFor="create-aiDifficulty"
-                        className="block text-base font-medium mb-1 text-ink"
-                      >
-                        AI difficulty
-                      </label>
-                      <Select
-                        id="create-aiDifficulty"
-                        value={form.aiDifficulty}
-                        onChange={(e) => handleChange('aiDifficulty', Number(e.target.value))}
-                      >
-                        {difficultyOptions.map((descriptor) => (
-                          <option key={descriptor.id} value={descriptor.id}>
-                            {descriptor.name} (D{descriptor.id})
-                          </option>
-                        ))}
-                      </Select>
-                    </div>
-                    <AILevelAvailability
-                      board={form.isCalibrationGame ? 'square8' : form.boardType}
-                      players={form.isCalibrationGame ? 2 : form.maxPlayers}
-                      calibration={form.isCalibrationGame}
-                    />
-                    {selectedDifficultyDescriptor && (
-                      <div className="text-sm text-ink space-y-1">
-                        <div className="font-semibold text-ink">
-                          {selectedDifficultyDescriptor.name}{' '}
-                          <span className="text-soft">(D{selectedDifficultyDescriptor.id})</span>
-                        </div>
-                        <p>{selectedDifficultyDescriptor.shortDescription}</p>
-                        <p className="text-soft">
-                          {selectedDifficultyDescriptor.recommendedAudience}
-                        </p>
-                      </div>
-                    )}
-                  </div>
+                  <LobbyLevelChoice
+                    board={form.isCalibrationGame ? 'square8' : form.boardType}
+                    players={form.isCalibrationGame ? 2 : form.maxPlayers}
+                    rules={form.rules}
+                    calibration={form.isCalibrationGame}
+                    value={form.aiDifficulty}
+                    onChange={(level) => handleChange('aiDifficulty', level)}
+                  />
                 )}
               </div>
             </fieldset>
@@ -1376,8 +1391,13 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                   type="button"
                   size="sm"
                   variant="outline"
+                  ref={recoveryRef(LIST_REFRESH)}
                   disabled={isRefreshingGames}
-                  onClick={() => void fetchAvailableGames()}
+                  onClick={(event) => {
+                    focusTarget.current =
+                      event.currentTarget === document.activeElement ? LIST_REFRESH : null;
+                    void fetchAvailableGames();
+                  }}
                 >
                   Refresh games
                 </Button>
@@ -1399,13 +1419,14 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                       {boardNames[game.boardType]} · {game.playerCount} players · {game.moveCount}{' '}
                       actions
                       <div className="text-sm text-soft">
-                        {game.isRated ? 'Rated' : 'Unrated'} · {formatCreatedAt(game.createdAt)}
+                        {ratedLabel(game.isRated)} · {formatCreatedAt(game.createdAt)}
                       </div>
                     </div>
                     <Button
                       type="button"
                       size="sm"
                       variant="outline"
+                      ref={recoveryRef(game.id)}
                       onClick={() => navigate('/game/' + game.id)}
                     >
                       Resume game
@@ -1450,10 +1471,17 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                 <div className="text-soft text-base">
                   {isLoadingGames
                     ? 'Loading games…'
-                    : `${filteredGames.length} game${filteredGames.length === 1 ? '' : 's'} ${roomsIncomplete ? 'shown' : 'available'}`}
+                    : `${filteredGames.length} game${filteredGames.length === 1 ? '' : 's'} ${roomsIncomplete || publicLimit ? 'shown' : 'available'}`}
                 </div>
                 <SortControls sortBy={sortBy} onSortChange={setSortBy} />
               </div>
+
+              {publicLimit && (
+                <p className="mb-4 text-soft text-base">
+                  Search covers the newest {publicLimit} public games and your waiting rooms. For an
+                  older game, ask the host for an invite link.
+                </p>
+              )}
 
               {joinError && (
                 <InlineAlert variant="error" className="mb-4">
@@ -1468,6 +1496,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
               ) : sortedGames.length === 0 ? (
                 !roomsIncomplete && (
                   <EmptyLobby
+                    limited={Boolean(publicLimit)}
                     hasFilters={hasFilters}
                     onClearFilters={() => setFilters({})}
                     onCreate={() => setShowCreateForm(true)}
@@ -1485,7 +1514,12 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                       onSpectate={handleSpectate}
                       onReturn={(id) => navigate('/game/' + id)}
                       onCancel={handleCancelGame}
-                      onRefresh={() => refreshSeats(game.id)}
+                      recoveryRef={recoveryRef(game.id)}
+                      onRefresh={(event) => {
+                        focusTarget.current =
+                          event.currentTarget === document.activeElement ? game.id : null;
+                        refreshSeats(game.id);
+                      }}
                       leaving={leavingRooms.has(game.id)}
                       currentUserId={currentUserId}
                     />

@@ -65,8 +65,8 @@ function toIsoTimestamp(value: Date | string | null | undefined): string | null 
  *         name: status
  *         schema:
  *           type: string
- *           enum: [waiting, active, completed, abandoned, paused]
- *         description: Filter by game status
+ *           enum: [waiting, active, completed, abandoned, paused, finished, cancelled]
+ *         description: A completed page also includes older finished games, returned as completed. Other filters are exact.
  *     responses:
  *       200:
  *         description: User games retrieved successfully
@@ -178,7 +178,9 @@ export function registerUserGamesRoute(router: Router): void {
         ],
       };
 
-      if (status) {
+      if (status === 'completed') {
+        whereClause.status = { in: ['completed', 'finished'] };
+      } else if (status) {
         whereClause.status = status;
       }
 
@@ -236,7 +238,7 @@ export function registerUserGamesRoute(router: Router): void {
         // An AI may win without a winning account,
         // and missing result evidence alone does not establish a draw.
         const unavailable =
-          game.status === 'completed' &&
+          (game.status === 'completed' || game.status === 'finished') &&
           !game.winnerId &&
           winnerSeat == null &&
           resultReason !== 'draw' &&
@@ -256,7 +258,12 @@ export function registerUserGamesRoute(router: Router): void {
         return {
           id: game.id,
           boardType: game.boardType as BoardType,
-          status: game.status as GameStatus,
+          // The history and replay clients validate the whole completed page.
+          // Preserve the old spelling for explicit finished and unfiltered reads.
+          status:
+            status === 'completed' && game.status === 'finished'
+              ? 'completed'
+              : (game.status as GameStatus),
           playerCount,
           numPlayers: playerCount,
           maxPlayers: game.maxPlayers,

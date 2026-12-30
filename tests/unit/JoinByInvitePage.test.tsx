@@ -92,6 +92,50 @@ it('returns a player already waiting without another join', async () => {
   expect(submit).not.toHaveBeenCalled();
 });
 
+it.each(['initial', 'after a lost reply', 'manual check'])(
+  'stays off the board for a cancelled invitation with a listed seat (%s)',
+  async (stage) => {
+    if (stage !== 'initial') {
+      read.mockResolvedValueOnce(waiting);
+      submit.mockRejectedValueOnce(new Error('Lost reply'));
+    }
+    if (stage === 'manual check') read.mockRejectedValueOnce(new Error('Offline'));
+    read.mockResolvedValue({
+      ...waiting,
+      status: 'cancelled',
+      players: [me],
+      allowSpectators: true,
+    });
+    await act(async () => {
+      show();
+    });
+    if (stage === 'manual check') {
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Check my seat' }));
+      });
+    }
+    expect(screen.queryByText('Board expected')).toBeNull();
+    expect(screen.getByText('This game was cancelled.')).toBeVisible();
+    expect(screen.getByText(/go to (the )?lobby/i)).toBeVisible();
+    expect(
+      screen.queryByRole('button', {
+        name: /check my seat|try again|join this game|spectate|watch this game/i,
+      })
+    ).toBeNull();
+    expect(submit).toHaveBeenCalledTimes(stage === 'initial' ? 0 : 1);
+  }
+);
+
+it.each(['active', 'paused', 'completed', 'finished', 'abandoned'])(
+  'keeps access through an existing seat for a %s game',
+  async (status) => {
+    read.mockResolvedValue({ ...waiting, status, players: [me] });
+    show();
+    expect(await screen.findByText('Board expected')).toBeVisible();
+    expect(submit).not.toHaveBeenCalled();
+  }
+);
+
 describe('invite lifecycle', () => {
   type Lookup = Awaited<ReturnType<typeof gameApi.getGameByInvite>>;
   function pending<T>() {
@@ -204,7 +248,9 @@ describe('invite lifecycle', () => {
           </MemoryRouter>
         );
       });
-      expect(screen.getByText('You can’t join this game')).toBeVisible();
+      expect(
+        screen.getByText(mode === 'unconfirmed' ? 'Seat not confirmed' : 'You can’t join this game')
+      ).toBeVisible();
       expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
       expect(submit).toHaveBeenCalledTimes(mode === 'unconfirmed' ? 1 : 0);
       expect(read).toHaveBeenCalledTimes(mode === 'invalid' ? 0 : mode === 'unconfirmed' ? 2 : 1);
@@ -274,9 +320,136 @@ describe('invite lifecycle', () => {
       await act(async () => {
         render(visit());
       });
-      expect(screen.getByText('You can’t join this game')).toBeVisible();
+      expect(screen.getByText('Seat not confirmed')).toBeVisible();
       expect(screen.queryByText(/Board |undefined|Cannot read/)).toBeNull();
       expect(read).toHaveBeenCalledTimes(2);
+      expect(submit).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it.each(['retry', 'check', 'moved', 'switched'])(
+    'returns focus to the invitation response only for the requesting viewer (%s)',
+    async (stage) => {
+      const next = pending<Lookup>();
+      if (stage === 'check') {
+        read.mockResolvedValueOnce(waiting);
+        submit.mockRejectedValueOnce(new Error('Lost reply'));
+      }
+      read.mockRejectedValueOnce(new Error('Offline')).mockReturnValueOnce(next.promise);
+      const page = render(visit());
+      const button = await screen.findByRole('button', {
+        name: stage === 'check' ? 'Check my seat' : 'Try again',
+      });
+      expect(document.body).toHaveFocus();
+      button.focus();
+      fireEvent.click(button);
+      const leave = screen.getByText('Leave');
+      if (stage === 'moved') leave.focus();
+      if (stage === 'switched') {
+        read.mockRejectedValueOnce(new Error('New viewer'));
+        mockViewer = 'second';
+        page.rerender(visit());
+      }
+      await act(async () => {
+        next.reject(new Error('Still offline'));
+      });
+      if (stage === 'switched') {
+        expect(screen.getByText('New viewer')).toBeVisible();
+        expect(document.body).toHaveFocus();
+      } else if (stage === 'moved') expect(leave).toHaveFocus();
+      else expect(screen.getByText('Still offline')).toHaveFocus();
+      expect(submit).toHaveBeenCalledTimes(stage === 'check' ? 1 : 0);
+    }
+  );
+
+  describe('read-only seat checks after a lost response', () => {
+    const check = () => screen.getByRole('button', { name: 'Check my seat' });
+    async function loseJoin() {
+      read.mockResolvedValueOnce(waiting).mockRejectedValueOnce(new Error('Offline'));
+      submit.mockRejectedValueOnce(new Error('Lost reply'));
+      await act(async () => {
+        render(visit());
+      });
+      expect(screen.getByText('Lost reply')).toBeVisible();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(submit).toHaveBeenCalledTimes(1);
+    }
+
+    it('finds a late seat after another offline read and an open room without posting again', async () => {
+      await loseJoin();
+      const late = pending<Lookup>();
+      read
+        .mockRejectedValueOnce(new Error('Offline'))
+        .mockResolvedValueOnce(waiting)
+        .mockReturnValueOnce(late.promise);
+      for (const n of [3, 4]) {
+        await act(async () => {
+          fireEvent.click(check());
+        });
+        expect(screen.getByText('Seat not confirmed')).toBeVisible();
+        expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+        expect(read).toHaveBeenCalledTimes(n);
+        expect(submit).toHaveBeenCalledTimes(1);
+      }
+      fireEvent.click(check());
+      expect(screen.getByText('Checking your seat…')).toBeVisible();
+      expect(screen.queryByText(/seats taken|Players:|Check my seat/)).toBeNull();
+      expect(read.mock.calls[4]).toEqual([waiting.inviteCode, expect.any(AbortSignal), me.id]);
+      await act(async () => {
+        late.resolve({ ...waiting, status: 'active', players: [me] });
+      });
+      expect(screen.getByText('Board expected')).toBeVisible();
+      expect(submit).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      { id: 'other' },
+      { boardType: 'square8' },
+      { maxPlayers: 3 },
+      { inviteCode: 'ijklmnop' },
+    ])('stops when the room changes (%#)', async (changed) => {
+      await loseJoin();
+      read.mockResolvedValueOnce({
+        ...waiting,
+        ...changed,
+        players: [me],
+        status: 'active',
+        allowSpectators: true,
+      });
+      await act(async () => {
+        fireEvent.click(check());
+      });
+      expect(screen.getByText(/invitation changed/i)).toBeVisible();
+      expect(
+        screen.queryByText(
+          /Board |Check my seat|Try again|seats taken|Players:|Spectate|Watch this game/
+        )
+      ).toBeNull();
+      expect(submit).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps a changed sign-in visible on a manual check', async () => {
+      await loseJoin();
+      read.mockRejectedValueOnce(new Error('Your sign-in changed.'));
+      await act(async () => {
+        fireEvent.click(check());
+      });
+      expect(screen.getByText('Your sign-in changed.')).toBeVisible();
+      expect(screen.queryByText('Lost reply')).toBeNull();
+      expect(submit).toHaveBeenCalledTimes(1);
+    });
+
+    it('aborts a check on departure and ignores a late seat', async () => {
+      await loseJoin();
+      const late = pending<Lookup>();
+      read.mockReturnValueOnce(late.promise);
+      fireEvent.click(check());
+      fireEvent.click(screen.getByText('Leave'));
+      expect(read.mock.calls[2][1]?.aborted).toBe(true);
+      await act(async () => {
+        late.resolve({ ...waiting, players: [me] });
+      });
+      expect(screen.getByText('Elsewhere')).toBeVisible();
       expect(submit).toHaveBeenCalledTimes(1);
     });
   });
@@ -287,6 +460,31 @@ describe('invite lifecycle', () => {
     });
     afterEach(() => {
       jest.useRealTimers();
+    });
+
+    it('aborts a stalled manual seat check without renewing the join', async () => {
+      const late = pending<Lookup>();
+      read
+        .mockResolvedValueOnce(waiting)
+        .mockResolvedValueOnce(waiting)
+        .mockReturnValueOnce(late.promise);
+      submit.mockRejectedValueOnce(new Error('Lost reply'));
+      await act(async () => {
+        render(visit());
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Check my seat' }));
+      await act(async () => {
+        jest.advanceTimersByTime(15_000);
+      });
+      expect(read.mock.calls[2][1]?.aborted).toBe(true);
+      expect(screen.getByText(/seat check timed out/i)).toBeVisible();
+      await act(async () => {
+        late.resolve({ ...waiting, players: [me] });
+      });
+      expect(screen.queryByText('Board expected')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Check my seat' })).toBeVisible();
+      expect(submit).toHaveBeenCalledTimes(1);
+      expect(jest.getTimerCount()).toBe(0);
     });
 
     it.each(['initial', 'recovery'])(
@@ -306,7 +504,9 @@ describe('invite lifecycle', () => {
         await act(async () => {
           jest.advanceTimersByTime(15_000);
         });
-        expect(screen.getByText('You can’t join this game')).toBeVisible();
+        expect(
+          screen.getByText(stage === 'recovery' ? 'Seat not confirmed' : 'You can’t join this game')
+        ).toBeVisible();
         expect(
           screen.getByText(stage === 'initial' ? /reopen the link/i : 'Could not confirm your seat')
         ).toBeVisible();
@@ -498,6 +698,7 @@ describe('invite lifecycle', () => {
     return (
       <>
         <Link to="/join/ijklmnop">Another invitation</Link>
+        <Link to="/join/abcdefgh/">Same invitation</Link>
         <Link to="/elsewhere">Leave</Link>
         <Routes>
           <Route path="/join/:inviteCode" element={<JoinByInvitePage />} />
@@ -514,6 +715,48 @@ describe('invite lifecycle', () => {
       </MemoryRouter>
     );
   }
+
+  it.each(['pending', 'lost', 'recovering'])(
+    'keeps a single %s seat request across equivalent invitation paths',
+    async (stage) => {
+      const join = pending<{ id: string }>();
+      const recovery = pending<Lookup>();
+      read.mockResolvedValue(waiting);
+      if (stage === 'recovering')
+        read.mockResolvedValueOnce(waiting).mockReturnValueOnce(recovery.promise);
+      if (stage === 'pending') submit.mockReturnValueOnce(join.promise);
+      else submit.mockRejectedValue(new Error('Lost reply'));
+      await act(async () => {
+        render(visit());
+      });
+      expect(submit).toHaveBeenCalledTimes(1);
+      const count = stage === 'pending' ? 1 : 2;
+      expect(read).toHaveBeenCalledTimes(count);
+      await act(async () => {
+        fireEvent.click(screen.getByText('Same invitation'));
+      });
+      expect(submit).toHaveBeenCalledTimes(1);
+      expect(read).toHaveBeenCalledTimes(count);
+      if (stage === 'lost') {
+        expect(screen.getByText('Lost reply')).toBeVisible();
+        expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+        return;
+      }
+      if (stage === 'pending') {
+        expect(submit.mock.calls[0][1]?.aborted).toBe(false);
+        await act(async () => {
+          join.resolve({ id: waiting.id });
+        });
+      } else {
+        expect(read.mock.calls[1][1]?.aborted).toBe(false);
+        await act(async () => {
+          recovery.resolve({ ...waiting, players: [me] });
+        });
+      }
+      expect(screen.getByText('Board expected')).toBeVisible();
+      expect(submit).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it.each(['lookup', 'join', 'recovery'])(
     'ignores late %s after leaving the invite',

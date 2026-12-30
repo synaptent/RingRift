@@ -1,8 +1,9 @@
-import React, { useId, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 import clsx from 'clsx';
 import { LocalConfig, LocalPlayerType } from '../contexts/SandboxContext';
 import { QUICK_START_PRESETS, type QuickStartPreset } from '../config/quickStartPresets';
-import { DIFFICULTY_DESCRIPTORS, getDifficultyDescriptor } from '../utils/difficultyUx';
+import { useOfferedLevels } from '../hooks/useOfferedLevels';
+import type { OfferedLevel } from '../utils/aiLevels';
 import { AILevelAvailability } from './AILevelAvailability';
 import { BOARD_CHOICES, BoardPicker } from './BoardPicker';
 import { RulesPicker, rulesName } from './RulesPicker';
@@ -49,20 +50,27 @@ const SEAT_LABELS: Record<LocalPlayerType, string> = { human: 'Person', ai: 'Com
 
 function LevelPicker({
   label = 'Computer’s level',
+  levels,
   value,
   onChange,
 }: {
   label?: string;
+  levels: readonly OfferedLevel[];
   value: number;
   onChange: (level: number) => void;
 }) {
   const name = useId();
-  const level = getDifficultyDescriptor(value);
+  const level = levels.find(({ id }) => id === value);
   return (
     <fieldset className="min-w-0">
       <legend className="mb-3 font-display text-xl font-bold">{label}</legend>
-      <div className="grid grid-cols-5 gap-2 sm:grid-cols-10">
-        {DIFFICULTY_DESCRIPTORS.map(({ id, name: title }) => (
+      <div
+        className={clsx(
+          'grid grid-cols-5 gap-2',
+          levels.length > 10 ? 'sm:grid-cols-7' : 'sm:grid-cols-10'
+        )}
+      >
+        {levels.map(({ id, name: title }) => (
           <label
             key={id}
             className="choice flex min-h-12 items-center justify-center font-display text-lg font-bold"
@@ -118,6 +126,14 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
   const moreId = useId();
   const opponentName = useId();
 
+  const { levels, loaded } = useOfferedLevels(config.boardType, config.numPlayers, config.rules);
+  useEffect(() => {
+    if (!loaded) return;
+    config.aiDifficulties.forEach((level, i) => {
+      if (level > levels.length) onAIDifficultyChange(i, levels.length);
+    });
+  }, [loaded, levels.length, config.aiDifficulties, onAIDifficultyChange]);
+
   const seats = config.playerTypes.slice(0, config.numPlayers);
   const aiSeats = seats.flatMap((type, i) => (type === 'ai' ? [i] : []));
   const opponent = ({ 'human,ai': 'computer', 'human,human': 'friend', 'ai,ai': 'watch' } as const)[
@@ -155,7 +171,9 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
 
   return (
     <div className="mx-auto max-w-5xl space-y-8 pb-28 sm:pb-6">
-      <h1 className="text-4xl leading-none font-extrabold sm:text-5xl">Start a game</h1>
+      <h1 tabIndex={-1} className="text-4xl leading-none font-extrabold sm:text-5xl">
+        Start a game
+      </h1>
 
       {backendSandboxError && <InlineAlert variant="error">{backendSandboxError}</InlineAlert>}
 
@@ -186,7 +204,12 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
         <div className="grid gap-3 sm:grid-cols-3">
           {(
             [
-              ['computer', 'You and the computer', 'Pick a level from 1 to 10.', ['human', 'ai']],
+              [
+                'computer',
+                'You and the computer',
+                `Pick a level from 1 to ${levels.length}.`,
+                ['human', 'ai'],
+              ],
               [
                 'friend',
                 'You and a friend',
@@ -219,6 +242,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
 
       {opponent === 'computer' && (
         <LevelPicker
+          levels={levels}
           value={config.aiDifficulties[1]}
           onChange={(level) => onAIDifficultyChange(1, level)}
         />
@@ -228,6 +252,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
           <LevelPicker
             key={label}
             label={label}
+            levels={levels}
             value={config.aiDifficulties[seat]}
             onChange={(level) => onAIDifficultyChange(seat, level)}
           />
@@ -335,7 +360,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
                         onChange={(e) => onAIDifficultyChange(i, Number(e.target.value))}
                         className="max-w-56"
                       >
-                        {DIFFICULTY_DESCRIPTORS.map((level) => (
+                        {levels.map((level) => (
                           <option key={level.id} value={level.id}>
                             {level.id}, {level.name}
                           </option>

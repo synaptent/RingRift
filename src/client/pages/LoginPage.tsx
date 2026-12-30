@@ -20,7 +20,7 @@ function signInReason(from: string) {
   return 'You only need an account to play other people. Games against the computer work without one.';
 }
 
-export default function LoginPage() {
+export default function LoginPage({ onSubmission }: { onSubmission?: (pending: boolean) => void }) {
   useDocumentTitle('Sign in');
   const { login } = useAuth();
   const location = useLocation();
@@ -46,11 +46,13 @@ export default function LoginPage() {
 
     submittingRef.current = true;
     setIsSubmitting(true);
+    onSubmission?.(true);
     setError(null);
 
     try {
       await login(trimmedEmail, password, rememberMe);
     } catch (error: unknown) {
+      onSubmission?.(false);
       const errorCode = extractErrorCode(error);
       const serverMessage = extractErrorMessage(error, '');
 
@@ -129,7 +131,7 @@ export default function LoginPage() {
 
         <div className="space-y-2 pt-2">
           <p>
-            <Link to="/forgot-password" className={accountLinkClasses}>
+            <Link to="/forgot-password" state={{ from: redirectTo }} className={accountLinkClasses}>
               Forgot your password?
             </Link>
           </p>

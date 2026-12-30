@@ -178,9 +178,23 @@ export function BackendTurnGuide({
       };
     }
     if (movingAutomatically && canAct && !choice) {
+      if (phase === 'chain_capture' || only?.type === 'overtaking_capture') {
+        const chain = phase === 'chain_capture';
+        return {
+          title: 'Only one jump',
+          text: retryPass
+            ? 'The jump was not confirmed. Try again.'
+            : chain
+              ? 'The chain continues automatically.'
+              : 'Your only move is a jump. It plays automatically.',
+          topic: chain ? 'chain_capture' : 'capturing',
+        };
+      }
       return {
         title: 'Only one legal move',
-        text: retryPass ? 'The move was not confirmed. Try again.' : 'Your stack moves automatically.',
+        text: retryPass
+          ? 'The move was not confirmed. Try again.'
+          : 'Your stack moves automatically.',
         topic: null,
       };
     }
@@ -260,7 +274,7 @@ export function BackendTurnGuide({
         }
         timed={canAct && !!choice && isAnsweredOnPage(choice)}
         timeoutAction={choice?.timeoutAction}
-        onHelp={topic ? () => help.showTopic(topic) : undefined}
+        onHelp={topic ? (event) => help.showTopic(topic, event) : undefined}
         actions={
           result?.onShow ? (
             <Button onClick={result.onShow}>See the result</Button>
@@ -341,8 +355,8 @@ export function BackendTurnGuide({
             <p>
               <b>{help.situation.title}.</b> {help.situation.body}
             </p>
-            {help.showSituation && (
-              <Button variant="ghost" onClick={help.showSituation}>
+            {help.situationButton && (
+              <Button variant="ghost" {...help.situationButton}>
                 Why this happens
               </Button>
             )}

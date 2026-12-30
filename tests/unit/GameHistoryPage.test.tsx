@@ -52,15 +52,24 @@ function page() {
 
 describe('GameHistoryPage', () => {
   let consoleError: jest.SpyInstance;
+  let priorToken: string | null;
+
+  function storeAccount(userId: string, version = 1) {
+    localStorage.setItem('token', 'mock.' + btoa(JSON.stringify({ userId, version })) + '.test');
+  }
 
   beforeEach(() => {
     jest.clearAllMocks();
+    priorToken = localStorage.getItem('token');
+    storeAccount('user-1');
     getUserGames.mockReset();
     consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
   });
 
   afterEach(() => {
     consoleError.mockRestore();
+    if (priorToken === null) localStorage.removeItem('token');
+    else localStorage.setItem('token', priorToken);
   });
 
   async function downloadBoth(filenames: string[] = []) {
@@ -784,12 +793,16 @@ describe('GameHistoryPage', () => {
       expect(getUserGames).toHaveBeenCalledTimes(1);
       fireEvent.click(screen.getByText('Next'));
       await screen.findByText('Page 2 of 3');
-      expect(getUserGames).toHaveBeenLastCalledWith('user-1', {
-        offset: 20,
-        limit: 20,
-        status: 'completed',
-        signal: expect.any(AbortSignal),
-      });
+      expect(getUserGames).toHaveBeenLastCalledWith(
+        'user-1',
+        {
+          offset: 20,
+          limit: 20,
+          status: 'completed',
+          signal: expect.any(AbortSignal),
+        },
+        'user-1'
+      );
       expect(screen.getAllByText('View')).toHaveLength(2);
       expect(screen.getAllByRole('combobox')[0]).toHaveValue('hex8');
     });
@@ -810,7 +823,8 @@ describe('GameHistoryPage', () => {
       await screen.findByText('Page 1 of 3');
       expect(getUserGames).toHaveBeenLastCalledWith(
         'user-1',
-        expect.objectContaining({ offset: 0 })
+        expect.objectContaining({ offset: 0 }),
+        'user-1'
       );
       expect(screen.getByText('Defeat')).toBeInTheDocument();
       expect(screen.getAllByRole('combobox')[1]).toHaveValue('losses');
@@ -927,7 +941,8 @@ describe('GameHistoryPage', () => {
         await waitFor(() => expect(getUserGames).toHaveBeenCalledTimes(3));
         expect(getUserGames).toHaveBeenLastCalledWith(
           'user-1',
-          expect.objectContaining({ offset: 20 })
+          expect.objectContaining({ offset: 20 }),
+          'user-1'
         );
         expect(screen.queryByText('View')).not.toBeInTheDocument();
         expect(screen.queryByText('JSON')).not.toBeInTheDocument();
@@ -954,6 +969,57 @@ describe('GameHistoryPage', () => {
           expect.objectContaining({ gameId: 'target', moves: 71 }),
         ]);
         expect(csv).not.toMatch(/old|hidden/);
+      });
+
+      it.each([1, 2])(
+        'returns to the same View link after retrying %i time(s)',
+        async (failures) => {
+          const user = userEvent.setup();
+          await openGame();
+          for (let i = 0; i < failures; i++)
+            getUserGames.mockRejectedValueOnce(new Error('offline'));
+          getUserGames.mockResolvedValueOnce(
+            reply([makeGame('newer', match), makeGame('target', match), makeGame('other')], 23, 20)
+          );
+          fireEvent.click(screen.getByText('Go back'));
+          for (let i = 0; i < failures; i++) {
+            expect(await screen.findByRole('alert')).toHaveFocus();
+            await user.tab();
+            expect(screen.getByRole('button', { name: 'Try Again' })).toHaveFocus();
+            await user.keyboard('{Enter}');
+          }
+          expect(await screen.findByText('Page 2 of 2')).toBeVisible();
+          expect(document.activeElement).toHaveAttribute('href', '/game/target');
+          expect(getUserGames).toHaveBeenCalledTimes(3 + failures);
+        }
+      );
+
+      it('does not take focus back from outside the page when retry succeeds', async () => {
+        const user = userEvent.setup();
+        await openGame();
+        getUserGames.mockRejectedValueOnce(new Error('offline'));
+        const retry = pending();
+        fireEvent.click(screen.getByText('Go back'));
+        (await screen.findByText('Try Again')).focus();
+        await user.keyboard('{Enter}');
+        const outside = screen.getByRole('button', { name: 'Outside' });
+        outside.focus();
+        await act(async () => retry.resolve(reply([makeGame('target', match)], 21, 20)));
+        expect(screen.getByText('View')).toHaveAttribute('href', '/game/target');
+        expect(outside).toHaveFocus();
+      });
+
+      it('ends the return when the player chooses the first page instead of retrying', async () => {
+        const user = userEvent.setup();
+        await openGame();
+        getUserGames
+          .mockRejectedValueOnce(new Error('offline'))
+          .mockResolvedValueOnce(reply([makeGame('target', match)]));
+        fireEvent.click(screen.getByText('Go back'));
+        (await screen.findByText('Back to first page')).focus();
+        await user.keyboard('{Enter}');
+        expect(screen.getByText('View')).toHaveAttribute('href', '/game/target');
+        expect(screen.getByRole('region', { name: 'Game history results' })).toHaveFocus();
       });
 
       it('retries the selected page after a failed return without exporting stale rows', async () => {
@@ -1036,7 +1102,8 @@ describe('GameHistoryPage', () => {
           expect(await screen.findByText('View')).toHaveAttribute('href', '/game/fresh');
           expect(getUserGames).toHaveBeenLastCalledWith(
             mockAuth.user?.id,
-            expect.objectContaining({ offset: 0 })
+            expect.objectContaining({ offset: 0 }),
+            mockAuth.user?.id
           );
           expect(screen.getByLabelText('Board type')).toHaveValue('all');
           expect(screen.getByLabelText('Result')).toHaveValue('all');
@@ -1243,7 +1310,8 @@ describe('GameHistoryPage', () => {
       await screen.findByText('3 total games');
       expect(getUserGames).toHaveBeenLastCalledWith(
         second.id,
-        expect.objectContaining({ offset: 0 })
+        expect.objectContaining({ offset: 0 }),
+        second.id
       );
       expect(screen.getAllByText('View')).toHaveLength(3);
     });
@@ -1263,10 +1331,36 @@ describe('GameHistoryPage', () => {
       expect(screen.getByText('Page 2 of 2')).toBeInTheDocument();
     });
 
+    it.each(['account switch', 'sign-out', 'unreadable token'])(
+      'protects already displayed history from a download after %s in another tab',
+      async (change) => {
+        getUserGames.mockResolvedValueOnce(reply([makeGame('first-only')]));
+        renderPage();
+        await screen.findByText('CSV');
+        // No storage event has reached this tab yet.
+        if (change === 'account switch') storeAccount(second.id);
+        else if (change === 'sign-out') localStorage.removeItem('token');
+        else localStorage.setItem('token', 'invalid');
+
+        const filenames: string[] = [];
+        expect(await downloadBoth(filenames)).toEqual([]);
+        expect(filenames).toEqual([]);
+        expect(screen.getByRole('alert')).toHaveTextContent(/reload/i);
+
+        storeAccount('user-1', 2);
+        const [json, csv] = await downloadBoth();
+        expect(JSON.parse(json)[0].gameId).toBe('first-only');
+        expect(csv).toContain('first-only');
+        expect(screen.queryByRole('alert')).toBeNull();
+        expect(getUserGames).toHaveBeenCalledTimes(1);
+      }
+    );
+
     it('exports both formats for the active account only', async () => {
       const old = pending();
       getUserGames.mockResolvedValueOnce(current);
       const view = renderPage();
+      storeAccount(second.id);
       mockAuth.user = second;
       view.rerender(page());
       await screen.findByText('JSON');
@@ -1381,7 +1475,8 @@ describe('GameHistoryPage', () => {
     // Retry asked for the page that failed (offset 20), not page 1.
     expect(getUserGames).toHaveBeenLastCalledWith(
       'user-1',
-      expect.objectContaining({ offset: 20 })
+      expect.objectContaining({ offset: 20 }),
+      'user-1'
     );
   });
 });

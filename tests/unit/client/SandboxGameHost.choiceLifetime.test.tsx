@@ -13,6 +13,7 @@ import { gameApi } from '../../../src/client/services/api';
 import { checkOpponents } from '../../../src/client/utils/aiOpponent';
 import { MemoryRouter, useNavigate, Route, Routes } from 'react-router-dom';
 import { addCornerClaim } from '../../helpers/territoryChoices';
+import { setUpSoleJump } from '../../helpers/soleJump';
 import { SandboxProvider, useSandbox } from '../../../src/client/contexts/SandboxContext';
 import { SandboxGameHost } from '../../../src/client/pages/SandboxGameHost';
 import * as lifecycle from '../../../src/client/hooks/useSandboxGameLifecycle';
@@ -1017,6 +1018,119 @@ describe('sandbox choice lifetime across game boundaries', () => {
     }
   );
 
+  const waitForPayment = () =>
+    act(async () => {
+      await jest.advanceTimersByTimeAsync(1500);
+    });
+
+  it('keeps the free alternative and then pays exactly one ring for the chosen line', async () => {
+    jest.useFakeTimers();
+    const game = await restoredLine(5);
+    const original = game.engine().getGameState();
+    const takeLine = async () => {
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Take a6–e6 for a ring' }));
+      });
+      // Skip the claim animation, not the payment preview.
+      fireEvent.keyDown(screen.getByTestId('board-view'), { key: ' ' });
+    };
+    await waitForPayment();
+    expect(game.engine().getGameState().moveHistory).toHaveLength(0);
+    await takeLine();
+    expect(game.engine().getGameState().board.stacks.get('5,4')?.rings).toEqual([1, 1]);
+    expect(game.state().sandboxPendingChoice?.type).toBe('ring_elimination');
+    await waitForPayment();
+    const after = game.engine().getGameState();
+    expect(after.board.stacks.get('5,4')?.rings).toEqual([1]);
+    expect(after.moveHistory[0].type).toBe('choose_line_option');
+    const payments = after.moveHistory.filter((m) => m.type === 'eliminate_rings_from_stack');
+    expect(payments).toHaveLength(1);
+    expect(game.state().sandboxPendingChoice).toBeNull();
+    await game.restore(false, original);
+    await takeLine();
+    await act(async () => {
+      fireEvent.click(getSquareCell(stack.x, stack.y));
+    });
+    await waitForPayment();
+    const manual = game.engine().getGameState();
+    const notation = (moves: Move[]) =>
+      serializeGameNotation({ boardType: 'square8', numPlayers: 2, moves });
+    expect(notation(after.moveHistory)).toBe(notation(manual.moveHistory));
+    expect(fingerprintGameState(after)).toBe(fingerprintGameState(manual));
+  });
+
+  it('records a single blocked cap as a forced elimination, not a line payment', async () => {
+    jest.useFakeTimers();
+    const game = setup(2, true);
+    const state = game.engine().getGameState();
+    state.currentPhase = 'forced_elimination';
+    state.players[0].ringsInHand = 0;
+    addStack(state.board, { x: 0, y: 0 }, 1, 2);
+    for (const key of ['0,1', '1,0', '1,1']) state.board.collapsedSpaces.set(key, 2);
+    state.players[1].territorySpaces = 3;
+    await game.restore(false, state);
+    expect(game.engine().getValidMoves(1)).toMatchObject([{ type: 'forced_elimination' }]);
+    await waitForPayment();
+    const after = game.engine().getGameState();
+    expect(after.moveHistory).toMatchObject([{ type: 'forced_elimination', to: { x: 0, y: 0 } }]);
+    expect(after.totalRingsEliminated).toBe(2);
+  });
+
+  it('restores one payment and records exactly the same cap as a manual press', async () => {
+    jest.useFakeTimers();
+    const game = setup(2, true);
+    const opening = game.engine().getGameState();
+    await game.restore();
+    const engine = game.engine();
+    const record = () => {
+      const state = game.engine().getGameState();
+      return {
+        board: fingerprintGameState(state),
+        notation: serializeGameNotation({
+          boardType: 'square8',
+          numPlayers: 2,
+          moves: state.moveHistory,
+        }),
+      };
+    };
+    const apply = jest.spyOn(engine, 'applyCanonicalMove');
+    await waitForPayment();
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(engine.getGameState().totalRingsEliminated).toBe(2);
+    const automatic = record();
+    await game.restore(true, opening);
+    await act(async () => {
+      fireEvent.click(getSquareCell(stack.x, stack.y));
+    });
+    await waitForPayment();
+    expect(record()).toEqual(automatic);
+  });
+
+  it('does not pay for a lesson', async () => {
+    jest.useFakeTimers();
+    const game = setup(2, true, 'Choose the stack to pay from.');
+    await game.restore();
+    const engine = game.engine();
+    await waitForPayment();
+    expect(engine.getGameState().totalRingsEliminated).toBe(0);
+    expect(game.state().sandboxPendingChoice?.type).toBe('ring_elimination');
+  });
+
+  it('drops a replaced payment and waits on the new board when two stacks can pay', async () => {
+    jest.useFakeTimers();
+    const game = setup(2, true);
+    const next = game.engine().getGameState();
+    await game.restore();
+    const old = game.engine();
+    next.players[0].ringsInHand--;
+    addStack(next.board, { x: 4, y: 5 }, 1);
+    await game.restore(true, next);
+    expect(game.state().sandboxPendingChoice?.options).toHaveLength(2);
+    await waitForPayment();
+    expect(old.getGameState().totalRingsEliminated).toBe(0);
+    expect(game.engine().getGameState().totalRingsEliminated).toBe(0);
+  });
+
   it('retires the payment prompt once the engine has applied the payment', async () => {
     const game = setup();
     await game.restore();
@@ -1328,6 +1442,149 @@ describe('sandbox choice lifetime across game boundaries', () => {
     });
     expect(game.state().sandboxEngine).toBeNull();
     expect(game.state().config).toEqual(prior);
+  });
+
+  it('records the same forced first jump as a manual jump after Undo', async () => {
+    const game = setup(2, true);
+    const state = game.engine().getGameState();
+    const jump = setUpSoleJump(state);
+    jest.useFakeTimers();
+    await game.restore(false, state);
+    expect(game.engine().getValidMoves(1)).toMatchObject([{ type: 'overtaking_capture', ...jump }]);
+    await waitForLanding();
+    const automatic = game.engine().getGameState();
+    const jumps = automatic.moveHistory.filter((m) => m.type === 'overtaking_capture');
+    expect(jumps).toMatchObject([jump]);
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await waitForLanding();
+    expect(game.engine().getGameState().moveHistory).toHaveLength(0);
+    for (const { x, y } of [jump.from, jump.to]) {
+      await act(async () => {
+        fireEvent.click(getSquareCell(x, y));
+      });
+    }
+    await waitForLanding();
+    const manual = game.engine().getGameState();
+    const notation = (moves: Move[]) =>
+      serializeGameNotation({ boardType: 'square8', numPlayers: 2, moves });
+    expect(notation(automatic.moveHistory)).toBe(notation(manual.moveHistory));
+    expect(fingerprintGameState(automatic)).toBe(fingerprintGameState(manual));
+  });
+
+  it('starts a forced jump after placing on an occupied stack', async () => {
+    const game = setup(2, true);
+    const state = game.engine().getGameState();
+    const jump = setUpSoleJump(state);
+    state.currentPhase = 'ring_placement';
+    addStack(state.board, jump.from, 1);
+    state.players[0].ringsInHand++;
+    jest.useFakeTimers();
+    await game.restore(false, state);
+    // Select the occupied stack, then place the one permitted ring on it.
+    for (let i = 0; i < 2; i++) {
+      await act(async () => {
+        fireEvent.click(getSquareCell(0, 0));
+      });
+    }
+    expect(game.engine().getGameState().moveHistory).toMatchObject([{ type: 'place_ring' }]);
+    await act(() => jest.advanceTimersByTimeAsync(2500));
+    expect(game.engine().getGameState().moveHistory[1]).toMatchObject({
+      type: 'overtaking_capture',
+      ...jump,
+    });
+  });
+
+  it('waits when the first jump can leave a ring or a marker', async () => {
+    const game = setup(2, true);
+    const state = game.engine().getGameState();
+    setUpSoleJump(state);
+    state.rulesOptions = { ...state.rulesOptions, leaveRing: 'either' };
+    jest.useFakeTimers();
+    await game.restore(false, state);
+    expect(game.engine().getValidMoves(1).map((m) => m.leaves)).toEqual([undefined, 'top']);
+    await waitForLanding();
+    expect(game.engine().getGameState().moveHistory).toHaveLength(0);
+  });
+
+  function midChain(game: ReturnType<typeof setup>) {
+    const state = game.engine().getGameState();
+    state.currentPhase = 'chain_capture';
+    state.chainCapturePosition = { x: 5, y: 0 };
+    addStack(state.board, state.chainCapturePosition, 1, 2);
+    addStack(state.board, { x: 6, y: 0 }, 2);
+    state.players[0].ringsInHand -= 2;
+    state.players[1].ringsInHand--;
+    return state;
+  }
+
+  it('records a sole jump once and lets Undo restore the manual landing', async () => {
+    const game = setup(2, true);
+    jest.useFakeTimers();
+    await game.restore(false, midChain(game));
+    const record = () => {
+      const state = game.engine().getGameState();
+      return {
+        notation: serializeGameNotation({
+          boardType: 'square8',
+          numPlayers: 2,
+          moves: state.moveHistory,
+        }),
+        board: fingerprintGameState(state),
+      };
+    };
+    expect(game.engine().getValidMoves(1)).toMatchObject([{ type: 'continue_capture_segment' }]);
+    await waitForLanding();
+    const automatic = record();
+    const { moveHistory } = game.engine().getGameState();
+    expect(moveHistory.filter((m) => m.type === 'continue_capture_segment')).toMatchObject([
+      { captureTarget: { x: 6, y: 0 }, to: { x: 7, y: 0 } },
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await waitForLanding();
+    expect(game.engine().getGameState().moveHistory).toHaveLength(0);
+    await act(async () => {
+      fireEvent.click(getSquareCell(7, 0));
+    });
+    await waitForLanding();
+    expect(record()).toEqual(automatic);
+  });
+
+  it('stops and highlights the next jump when the chain branches', async () => {
+    const game = setup(2, true);
+    const state = midChain(game);
+    addStack(state.board, { x: 7, y: 1 }, 2);
+    state.players[1].ringsInHand--;
+    jest.useFakeTimers();
+    await game.restore(false, state);
+    await waitForLanding();
+    // The first jump is animated. The board hides its marks until it lands.
+    await act(() => jest.advanceTimersByTimeAsync(1800));
+    expect(game.engine().getGameState().moveHistory).toMatchObject([
+      { type: 'continue_capture_segment', to: { x: 7, y: 0 } },
+    ]);
+    expect(game.engine().getValidMoves(1).length).toBeGreaterThan(1);
+    expect(getSquareCell(7, 4)).toHaveAttribute(
+      'aria-label',
+      expect.stringContaining('Capture landing, valid move target')
+    );
+    await act(async () => {
+      fireEvent.click(getSquareCell(7, 4));
+    });
+    expect(game.engine().getGameState().moveHistory[1]).toMatchObject({
+      type: 'continue_capture_segment',
+      to: { x: 7, y: 4 },
+    });
+  });
+
+  it('keeps a mandatory jump manual when the player can choose what to leave', async () => {
+    const game = setup(2, true);
+    const state = midChain(game);
+    state.rulesOptions = { ...state.rulesOptions, leaveRing: 'either' };
+    jest.useFakeTimers();
+    await game.restore(false, state);
+    expect(game.engine().getValidMoves(1).map((m) => m.leaves)).toEqual([undefined, 'top']);
+    await waitForLanding();
+    expect(game.engine().getGameState().moveHistory).toHaveLength(0);
   });
 
   function oneLanding(game: ReturnType<typeof setup>) {

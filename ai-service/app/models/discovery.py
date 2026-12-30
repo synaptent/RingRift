@@ -29,6 +29,7 @@ import math
 import os
 import re
 import threading
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -54,7 +55,7 @@ class ModelInfo:
     path: str
     name: str
     model_type: str  # "nn" or "nnue"
-    board_type: str  # "square8", "square19", "hexagonal"
+    board_type: str  # "square8", "square19", "hex8", "hexagonal"
     num_players: int = 2
     elo: float | None = None
     architecture_version: str | None = None
@@ -82,11 +83,14 @@ def detect_board_type_from_name(name: str) -> tuple[str | None, int | None]:
 
     # Board type patterns
     board_type = None
-    if any(p in name_lower for p in ["sq8", "square8", "_8x8"]):
+    if any(p in name_lower for p in ["sq8", "square8", "square_8", "square-8", "_8x8"]):
         board_type = "square8"
-    elif any(p in name_lower for p in ["sq19", "square19", "_19x19"]):
+    elif any(p in name_lower for p in ["sq19", "square19", "square_19", "square-19", "_19x19"]):
         board_type = "square19"
-    elif any(p in name_lower for p in ["hex", "hexagonal"]):
+    # Resolve small-board aliases before the legacy "hex" fallback.
+    elif re.search(r"(?<![a-z0-9])(?:hex[_-]?8|small_?hex)(?![a-z0-9])", name_lower):
+        board_type = "hex8"
+    elif "hex" in name_lower:
         board_type = "hexagonal"
     elif "ringrift_v" in name_lower and "sq" not in name_lower and "hex" not in name_lower:
         # Legacy ringrift_v* models are typically square8
@@ -249,35 +253,32 @@ def get_model_info(model_path: Path, model_type: str = "nn") -> ModelInfo | None
     if not model_path.exists():
         return None
 
-    board_type = None
-    num_players = 2
-    elo = None
-    architecture_version = None
-    source = "filename"
+    # Use each sidecar field independently. A partial sidecar can still
+    # identify a board or a player count authoritatively.
+    sidecar = read_model_sidecar(model_path) or {}
+    board_type = sidecar.get("board_type")
+    num_players = sidecar.get("num_players")
+    elo = sidecar.get("elo")
+    architecture_version = sidecar.get("architecture_version")
+    source = "sidecar"
 
-    # 1. Try sidecar JSON first (fastest)
-    sidecar = read_model_sidecar(model_path)
-    if sidecar:
-        board_type = sidecar.get("board_type")
-        num_players = sidecar.get("num_players", 2)
-        elo = sidecar.get("elo")
-        architecture_version = sidecar.get("architecture_version")
-        source = "sidecar"
+    if not board_type or num_players is None:
+        parsed_board, parsed_players = detect_board_type_from_name(model_path.stem)
+        if not board_type:
+            board_type = parsed_board
+            source = "filename"
+        if num_players is None:
+            num_players = parsed_players or 2
 
-    # 2. Try filename parsing (fast)
-    if not board_type:
-        board_type, parsed_players = detect_board_type_from_name(model_path.stem)
-        if parsed_players:
-            num_players = parsed_players
-        source = "filename"
-
-    # 3. Try checkpoint metadata (slow - only as last resort)
+    # Avoid loading model weights when the board is already known.
     if not board_type:
         checkpoint_meta = extract_metadata_from_checkpoint(model_path)
         if checkpoint_meta:
             board_type = checkpoint_meta.get("board_type")
-            num_players = checkpoint_meta.get("num_players", 2)
-            architecture_version = checkpoint_meta.get("architecture_version")
+            if sidecar.get("num_players") is None:
+                num_players = checkpoint_meta.get("num_players", num_players)
+            if architecture_version is None:
+                architecture_version = checkpoint_meta.get("architecture_version")
             source = "checkpoint"
 
     if not board_type:
@@ -302,6 +303,34 @@ def get_model_info(model_path: Path, model_type: str = "nn") -> ModelInfo | None
     )
 
 
+def _model_files(models_dir: Path, model_type: str | None = None) -> Iterator[tuple[Path, str]]:
+    """Use the same file selection for discovery and sidecar generation."""
+    for kind, folder, pattern in (("nn", models_dir, "*.pth"), ("nnue", models_dir / "nnue", "*.pt")):
+        if model_type is not None and model_type != kind:
+            continue
+        for path in folder.glob(pattern):
+            if path.name.startswith("."):
+                continue
+            try:
+                if path.is_file():
+                    yield path, kind
+            except OSError:
+                continue
+
+
+def _has_sidecar(path: Path) -> bool:
+    # Discovery is only allowed to fill gaps. A partial, unreadable or
+    # dangling sidecar can still contain (or point to) curated metadata.
+    sidecar = Path(f"{path}.json")
+    try:
+        sidecar.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True  # Cannot confirm the sidecar is missing.
+    return True
+
+
 def discover_models(
     models_dir: Path | None = None,
     board_type: str | None = None,
@@ -316,7 +345,7 @@ def discover_models(
 
     Args:
         models_dir: Directory to scan (default: AI_SERVICE_ROOT/models)
-        board_type: Filter by board type ("square8", "square19", "hexagonal")
+        board_type: Filter by board type ("square8", "square19", "hex8", "hexagonal")
         num_players: Filter by number of players (2, 3, 4)
         model_type: Filter by model type ("nn", "nnue", or None for both)
         include_unknown: Include models with unknown board type
@@ -331,91 +360,42 @@ def discover_models(
     models_dir = Path(models_dir)
     results = []
 
-    # Discover NN models (.pth files)
-    if model_type in (None, "nn"):
-        for f in models_dir.glob("*.pth"):
-            if f.stem.startswith("."):
+    for path, kind in _model_files(models_dir, model_type):
+        info = get_model_info(path, kind)
+        if info is None:
+            if not include_unknown:
                 continue
-
-            info = get_model_info(f, "nn")
-            if info is None:
-                if include_unknown:
-                    # Create placeholder with unknown board type
-                    try:
-                        size_bytes = f.stat().st_size
-                    except (FileNotFoundError, OSError):
-                        # File was deleted/moved during discovery
-                        continue
-                    info = ModelInfo(
-                        path=str(f),
-                        name=f.stem,
-                        model_type="nn",
-                        board_type="unknown",
-                        size_bytes=size_bytes,
-                    )
-                else:
-                    continue
-
-            # Apply filters
-            if board_type and info.board_type != board_type:
+            try:
+                size_bytes = path.stat().st_size
+            except OSError:
                 continue
-            if num_players and info.num_players != num_players:
-                continue
+            info = ModelInfo(
+                path=str(path),
+                name=path.stem,
+                model_type=kind,
+                board_type="unknown",
+                size_bytes=size_bytes,
+            )
 
-            # Generate sidecar if requested and missing
-            if generate_sidecars and info.source == "filename":
-                write_model_sidecar(
-                    f,
-                    board_type=info.board_type,
-                    num_players=info.num_players,
-                    architecture_version=info.architecture_version,
-                )
-                info.source = "sidecar"
+        if board_type and info.board_type != board_type:
+            continue
+        if num_players and info.num_players != num_players:
+            continue
 
-            results.append(info)
-
-    # Discover NNUE models (.pt files in nnue subdirectory)
-    if model_type in (None, "nnue"):
-        nnue_dir = models_dir / "nnue"
-        if nnue_dir.exists():
-            for f in nnue_dir.glob("*.pt"):
-                if f.stem.startswith("."):
-                    continue
-
-                info = get_model_info(f, "nnue")
-                if info is None:
-                    if include_unknown:
-                        try:
-                            size_bytes = f.stat().st_size
-                        except (FileNotFoundError, OSError):
-                            # File was deleted/moved during discovery
-                            continue
-                        info = ModelInfo(
-                            path=str(f),
-                            name=f.stem,
-                            model_type="nnue",
-                            board_type="unknown",
-                            size_bytes=size_bytes,
-                        )
-                    else:
-                        continue
-
-                # Apply filters
-                if board_type and info.board_type != board_type:
-                    continue
-                if num_players and info.num_players != num_players:
-                    continue
-
-                if generate_sidecars and info.source == "filename":
-                    write_model_sidecar(
-                        f,
-                        board_type=info.board_type,
-                        num_players=info.num_players,
-                        architecture_version=info.architecture_version,
-                    )
-                    info.source = "sidecar"
-
-                results.append(info)
+        if (
+            generate_sidecars
+            and info.source == "filename"
+            and info.board_type != "unknown"
+            and not _has_sidecar(path)
+        ):
+            write_model_sidecar(
+                path,
+                board_type=info.board_type,
+                num_players=info.num_players,
+                architecture_version=info.architecture_version,
+            )
+            info.source = "sidecar"
+        results.append(info)
 
     return results
 
@@ -522,48 +502,20 @@ def generate_all_sidecars(models_dir: Path | None = None, overwrite: bool = Fals
     models_dir = Path(models_dir)
     count = 0
 
-    for f in models_dir.glob("*.pth"):
-        if f.stem.startswith("."):
+    for path, kind in _model_files(models_dir):
+        if not overwrite and _has_sidecar(path):
             continue
-
-        sidecar_path = Path(str(f) + ".json")
-        if sidecar_path.exists() and not overwrite:
-            continue
-
-        info = get_model_info(f, "nn")
+        info = get_model_info(path, kind)
         if info and info.board_type != "unknown":
             write_model_sidecar(
-                f,
+                path,
                 board_type=info.board_type,
                 num_players=info.num_players,
                 elo=info.elo,
                 architecture_version=info.architecture_version,
             )
             count += 1
-            logger.info(f"Generated sidecar for {f.name}")
-
-    # NNUE models
-    nnue_dir = models_dir / "nnue"
-    if nnue_dir.exists():
-        for f in nnue_dir.glob("*.pt"):
-            if f.stem.startswith("."):
-                continue
-
-            sidecar_path = Path(str(f) + ".json")
-            if sidecar_path.exists() and not overwrite:
-                continue
-
-            info = get_model_info(f, "nnue")
-            if info and info.board_type != "unknown":
-                write_model_sidecar(
-                    f,
-                    board_type=info.board_type,
-                    num_players=info.num_players,
-                    elo=info.elo,
-                    architecture_version=info.architecture_version,
-                )
-                count += 1
-                logger.info(f"Generated sidecar for {f.name}")
+            logger.info(f"Generated sidecar for {path.name}")
 
     return count
 

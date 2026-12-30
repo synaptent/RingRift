@@ -414,6 +414,33 @@ def encode_state_with_history(
 # =============================================================================
 
 
+def validate_sample_counts(
+    features: np.ndarray,
+    arrays: dict[str, np.ndarray],
+    optional_arrays: dict[str, np.ndarray | None] | None = None,
+) -> int:
+    """Check row alignment before combining positions, labels or metadata."""
+
+    def rows(name: str, array: np.ndarray) -> int:
+        try:
+            return len(array)
+        except TypeError as exc:
+            raise ValueError(f"Sample count mismatch: {name} has no sample axis") from exc
+
+    expected = rows("features", features)
+    mismatches = []
+    checks = dict(arrays)
+    if optional_arrays:
+        checks.update({key: array for key, array in optional_arrays.items() if array is not None})
+    for name, array in checks.items():
+        count = rows(name, array)
+        if count != expected:
+            mismatches.append(f"{name}={count}")
+    if mismatches:
+        raise ValueError(f"Sample count mismatch: features={expected}, " + ", ".join(mismatches))
+    return expected
+
+
 class NPZDatasetWriter:
     """Unified NPZ dataset writer with consistent metadata handling.
 
@@ -468,25 +495,16 @@ class NPZDatasetWriter:
         optional_arrays: dict[str, np.ndarray | None] | None = None,
     ) -> int:
         """Validate that all sample-indexed arrays share the same leading dimension."""
-        expected = len(features)
-        checks: dict[str, np.ndarray] = {
-            "globals": globals_,
-            "values": values,
-            "policy_indices": policy_indices,
-            "policy_values": policy_values,
-        }
-        if optional_arrays:
-            for name, arr in optional_arrays.items():
-                if arr is not None:
-                    checks[name] = arr
-        mismatches = [
-            f"{name}={len(arr)}" for name, arr in checks.items() if len(arr) != expected
-        ]
-        if mismatches:
-            raise ValueError(
-                f"Sample count mismatch: features={expected}, " + ", ".join(mismatches)
-            )
-        return expected
+        return validate_sample_counts(
+            features,
+            {
+                "globals": globals_,
+                "values": values,
+                "policy_indices": policy_indices,
+                "policy_values": policy_values,
+            },
+            optional_arrays,
+        )
 
     @staticmethod
     def save(
@@ -768,6 +786,7 @@ __all__ = [
     "encode_state_with_history",
     "merge_policy_targets",
     "resolve_multiplayer_outcome",
+    "validate_sample_counts",
     "value_from_final_ranking",
     "value_from_final_winner",
 ]

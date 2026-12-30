@@ -32,7 +32,7 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset, IterableDataset, Sampler
 
-from app.db.replay_serialization import UnreadableMovesError, read_all_moves
+from app.db.replay_serialization import UnreadableMovesError, read_numbered_moves
 from app.game_engine import GameEngine
 from app.training.checked_games import VERSION, file_problem
 from app.training.replay_filter import REPLAY_FILTER_VERSION
@@ -606,17 +606,9 @@ def _replay_positions(
         start = conn.execute(
             "SELECT initial_state_json, compressed FROM game_initial_state WHERE game_id = ?", (game_id,)
         ).fetchone()
-        rows = conn.execute(
-            "SELECT move_number, move_json FROM game_moves WHERE game_id = ? ORDER BY move_number", (game_id,)
-        ).fetchall()
+        rows, moves = read_numbered_moves(conn, game_id, total_moves)
     except sqlite3.OperationalError as e:  # A table or column that this database doesn't have
         raise UnreadableMovesError(game_id, e) from e
-    moves = read_all_moves(game_id, [row[1] for row in rows], total_moves)
-    if [row[0] for row in rows] != list(range(total_moves)):
-        raise UnreadableMovesError(
-            game_id, f"it should have moves 0 to {total_moves - 1}, but has {len(rows)}, "
-            f"numbered from {rows[0][0]} to {rows[-1][0]}"
-        )
     state = _parse_state(*start) if start else None
     if state is None:
         raise UnreadableMovesError(game_id, "its start position is missing or can't be read")

@@ -23,6 +23,7 @@ import { useEffect, useEffectEvent, useLayoutEffect, useRef } from 'react';
 import type { Position, PlayerChoice, PlayerChoiceResponseFor } from '../../shared/types/game';
 import { positionsEqual, positionToString } from '../../shared/types/game';
 import { hasJoinedEdges } from '../../shared/engine/standardRules';
+import { didCurrentTurnIncludeRecoverySlide } from '../../shared/engine/turnHistory';
 import { useSandbox } from '../contexts/SandboxContext';
 import type { ClientSandboxEngine } from '../sandbox/ClientSandboxEngine';
 import { missedDropReason, useInvalidMoveFeedback } from './useInvalidMoveFeedback';
@@ -31,6 +32,7 @@ import { useSandboxDecisionHandlers } from './useSandboxDecisionHandlers';
 import { useSandboxRingPlacement } from './useSandboxRingPlacement';
 import { useSandboxMoveHandlers } from './useSandboxMoveHandlers';
 import { useRingToLeave } from './useRingToLeave';
+import { PAYMENT_PREVIEW_MS, solePayment } from './solePayment';
 
 interface UseSandboxInteractionsOptions {
   selected: Position | undefined;
@@ -64,6 +66,7 @@ export function useSandboxInteractions({
     useSandbox();
 
   const applyingPayment = useRef<PlayerChoice | null>(null);
+  const paymentTimer = useRef<number | undefined>(undefined);
   const activeEngine = useRef(sandboxEngine);
   const applyingForced = useRef<typeof sandboxEngine>(null);
   useLayoutEffect(() => {
@@ -160,15 +163,15 @@ export function useSandboxInteractions({
   const pauseAtUndo = (engine: ClientSandboxEngine) => {
     undone.current = { engine, length: engine.getGameState().moveHistory.length };
   };
-  const canAdvance =
+  const liveHuman =
     autoPlay &&
     !aiPaused &&
-    !sandboxPendingChoice &&
     !ringPlacementCountPrompt &&
     !recoveryChoicePromptOpen &&
     !territoryRegionPrompt &&
     position?.gameStatus === 'active' &&
     position.players.some((p) => p.playerNumber === position.currentPlayer && p.type === 'human');
+  const canAdvance = liveHuman && !sandboxPendingChoice;
   const timer = useRef<number | undefined>(undefined);
   const advance = useEffectEvent(async (engine: ClientSandboxEngine, expected: string) => {
     if (!canAdvance || activeEngine.current !== engine || choiceResolverRef.current) return;
@@ -187,19 +190,28 @@ export function useSandboxInteractions({
     // or one of the stack's rings. The engine lists each choice separately.
     if (moves.length !== 1) return;
     const [move] = moves;
-    const simple =
+    const ordinaryMovement =
       state.currentPhase === 'movement' &&
-      move.type === 'move_stack' &&
       !move.direction &&
       !state.board.edges &&
       !hasJoinedEdges(state.rulesOptions);
-    if (!simple && !move.type.startsWith('no_')) return;
+    const simple = ordinaryMovement && move.type === 'move_stack';
+    // An initial jump can be forced in movement, never in the optional capture phase.
+    const jump =
+      ((ordinaryMovement && move.type === 'overtaking_capture') ||
+        (state.currentPhase === 'chain_capture' && move.type === 'continue_capture_segment')) &&
+      move.player === state.currentPlayer &&
+      !!move.from &&
+      !!move.captureTarget &&
+      !!move.to;
+    if (!simple && !jump && !move.type.startsWith('no_')) return;
     applyingForced.current = engine;
     try {
       await engine.applyCanonicalMove(move);
       if (activeEngine.current !== engine) return;
       clearSelection();
       bumpSandboxTurn();
+      if (jump) maybeRunSandboxAiIfNeeded();
     } catch {
       if (activeEngine.current === engine) triggerInvalidMove(move.to, 'unknown');
     } finally {
@@ -253,7 +265,10 @@ export function useSandboxInteractions({
     const phaseBefore = stateBefore.currentPhase;
     // A manual landing or pass can start before the timer fires. Do not
     // race it while the adapter is still waiting for a decision.
-    if (phaseBefore !== 'movement' || validTargets.some((to) => positionsEqual(to, pos))) {
+    if (
+      (phaseBefore !== 'movement' && phaseBefore !== 'chain_capture') ||
+      validTargets.some((to) => positionsEqual(to, pos))
+    ) {
       window.clearTimeout(timer.current);
     }
 
@@ -267,6 +282,7 @@ export function useSandboxInteractions({
           (move) => move.type === 'forced_elimination' && move.to && positionsEqual(move.to, pos)
         );
       if (!choice) return;
+      window.clearTimeout(paymentTimer.current);
       applyingForced.current = engine;
       void (async () => {
         try {
@@ -424,6 +440,7 @@ export function useSandboxInteractions({
       if (eliminationMoves.length > 0) {
         const matchingElim = eliminationMoves.find((m) => m.to && positionsEqual(m.to, pos));
         if (matchingElim) {
+          window.clearTimeout(paymentTimer.current);
           const payment =
             sandboxPendingChoice?.type === 'ring_elimination' ? sandboxPendingChoice : null;
           applyingPayment.current = payment;
@@ -491,6 +508,7 @@ export function useSandboxInteractions({
       if (eliminationMoves.length > 0) {
         const matchingElim = eliminationMoves.find((m) => m.to && positionsEqual(m.to, pos));
         if (matchingElim) {
+          window.clearTimeout(paymentTimer.current);
           void (async () => {
             await engine.applyCanonicalMove(matchingElim);
             bumpSandboxTurn();
@@ -561,6 +579,58 @@ export function useSandboxInteractions({
       triggerInvalidMove(pos, reason);
     }
   };
+
+  // A live prompt owns its decision, even when the move that opened it
+  // is still awaiting a reply. A saved board has no resolver: recheck the
+  // canonical action list before going through the normal board handler.
+  const pay = useEffectEvent((engine: ClientSandboxEngine, expected: string) => {
+    if (!liveHuman || activeEngine.current !== engine || applyingPayment.current) return;
+    const state = engine.getGameState();
+    if (
+      state.gameStatus !== 'active' ||
+      expected !== `${state.currentPlayer}:${state.moveHistory.length}:${state.currentPhase}` ||
+      (undone.current?.engine === engine && undone.current.length === state.moveHistory.length)
+    ) {
+      return;
+    }
+    const option = solePayment(sandboxPendingChoice, state.id, state.currentPlayer);
+    if (sandboxPendingChoice && !option) return;
+    if (choiceResolverRef.current) {
+      if (option) handleDecisionClick(option.stackPosition);
+      return;
+    }
+    if (applyingForced.current === engine) return;
+    const moves = engine.getValidMoves(state.currentPlayer);
+    if (moves.length !== 1) return;
+    const [move] = moves;
+    if (
+      (move.type !== 'forced_elimination' && move.type !== 'eliminate_rings_from_stack') ||
+      move.player !== state.currentPlayer ||
+      !move.to ||
+      (option && !positionsEqual(move.to, option.stackPosition)) ||
+      // Recovery can require a buried ring rather than the highlighted cap.
+      // Only a live request above identifies the exact extraction to answer.
+      (state.currentPhase === 'territory_processing' &&
+        didCurrentTurnIncludeRecoverySlide(state, state.currentPlayer))
+    ) {
+      return;
+    }
+    handleCellClick(move.to);
+  });
+
+  const paymentPhase =
+    position?.currentPhase === 'forced_elimination' ||
+    position?.currentPhase === 'line_processing' ||
+    position?.currentPhase === 'territory_processing';
+  useEffect(() => {
+    if (!liveHuman || !paymentPhase || !sandboxEngine || !step) return;
+    if (sandboxPendingChoice && sandboxPendingChoice.type !== 'ring_elimination') return;
+    const resolve = choiceResolverRef.current;
+    paymentTimer.current = window.setTimeout(() => {
+      if (choiceResolverRef.current === resolve) pay(sandboxEngine, step);
+    }, PAYMENT_PREVIEW_MS);
+    return () => window.clearTimeout(paymentTimer.current);
+  }, [liveHuman, paymentPhase, sandboxEngine, step, sandboxPendingChoice, choiceResolverRef]);
 
   /** A dragged stack was let go over a space it cannot land on. */
   const handleMissedDrop = (pos: Position) => {

@@ -498,7 +498,7 @@ function checkRecordedAction(game: GameState, move: Move, index: number, prefix 
 
 export type GameReviewLoader = (signal: AbortSignal) => Promise<GameReview>;
 
-async function readHostedRecording(id: string, parent?: AbortSignal) {
+async function readHostedRecording(id: string, parent?: AbortSignal, viewerId?: string) {
   const cancelled = () => new DOMException('Review cancelled.', 'AbortError');
   if (parent?.aborted) throw cancelled();
 
@@ -508,8 +508,8 @@ async function readHostedRecording(id: string, parent?: AbortSignal) {
   parent?.addEventListener('abort', abort, { once: true });
   try {
     const reads = Promise.all([
-      gameApi.getGameHistory(id, signal),
-      gameApi.getGameDetails(id, signal),
+      gameApi.getGameHistory(id, signal, viewerId),
+      gameApi.getGameDetails(id, signal, viewerId),
     ]);
     // Do not start reconstruction if an adapter ignores the cancellation.
     const stopped = new Promise<never>((_, reject) => {
@@ -560,9 +560,10 @@ export async function loadOnlineReview(
   game: GameState,
   signal?: AbortSignal,
   announcedReason?: GameResult['reason'],
-  announcedScore?: GameResult['finalScore']
+  announcedScore?: GameResult['finalScore'],
+  viewerId?: string
 ): Promise<GameReview> {
-  const [history, details] = await readHostedRecording(game.id, signal);
+  const [history, details] = await readHostedRecording(game.id, signal, viewerId);
   if (
     !history ||
     history.gameId !== game.id ||

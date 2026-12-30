@@ -30,11 +30,11 @@ struct Samp:Turn<NoCB>{Rng&r;Samp(int p,Rng&r):Turn<NoCB>(p,nocb,hsD),r(r){}stru
   if(nc&&(!nm||r.u()<0.5)){at=doCap(s,at,C[r.i(nc)]);chain=true;}else{at=doMove(s,at,M[r.i(nm)]);if(at>=0){victory(s,p);if(s.win<0){opts(s,at,M,nm,C,nc);if(nc&&r.u()<0.5){at=doCap(s,at,C[r.i(nc)]);chain=true;}}}}
   victory(s,p);while(s.win<0&&chain&&at>=0){opts(s,at,M,nm,C,nc);if(!nc)break;at=doCap(s,at,C[r.i(nc)]);victory(s,p);}
   while(s.win<0){u64 m=s.m[p];int bc=-1,bd=0,bl=0,k=0;for(int e=0;e<NLD;e++){int d=LD[e],o=OPP(d);u64 mm=m;while(mm){int c=__builtin_ctzll(mm);mm&=mm-1;if(WRAP&&isLoop(m,c,d)){if(!lowest(c,d))continue;}else if(RL[c][o]&&(m>>RAY[c][o][0]&1))continue;int len=1;while(len<=RL[c][d]&&(m>>RAY[c][d][len-1]&1))len++;if(len>=LL&&r.i(++k)==0){bc=c;bd=d;bl=len;}}}
-   if(bc<0)break;int a=0,b=bl;bool part=bl>LL&&r.u()<.5;if(part){a=r.i(bl-LL+1);b=a+LL;}for(int j=a;j<b;j++){u64 x=BIT(j?RAY[bc][bd][j-1]:bc);s.m[p]&=~x;s.c[p]|=x;}victory(s,p);
+   if(bc<0)break;s.rl.line|=1;int a=0,b=bl;bool part=bl>LL&&r.u()<.5;if(part){a=r.i(bl-LL+1);b=a+LL;}for(int j=a;j<b;j++){u64 x=BIT(j?RAY[bc][bd][j-1]:bc);s.m[p]&=~x;s.c[p]|=x;}victory(s,p);
    if(s.win<0&&!part){int o[MAXS],q=0;for(int i=0;i<s.n;i++)if(top(s.st[i])==p)o[q++]=i;if(q){elimTop(s,o[r.i(q)]);victory(s,p);}}}
   while(s.win<0&&s.n&&ctrl(s,p)){u64 A[2]={0,0};bool act[2]={false,false};for(int i=0;i<s.n;i++){A[top(s.st[i])]|=BIT(s.st[i].cell);int pc=__builtin_popcountll(s.st[i].bits);if(pc)act[1]=true;if(pc<s.st[i].h)act[0]=true;}
    int na=act[0]+act[1],k=0;u64 col=s.c[0]|s.c[1],pick=0;for(int bc=0;bc<3;bc++){if(bc<2&&!s.m[bc])continue;u64 rem=VALID&~(col|(bc<2?s.m[bc]:0)),fre=rem;while(rem){u64 g=flood(rem&-rem,fre);rem&=~g;int rep=((g&A[0])!=0)+((g&A[1])!=0);if(rep>=na||!(A[p]&~g)||(RU.ta==3&&__builtin_popcountll(A[p]&~g)<2))continue;if(r.i(++k)==0)pick=g;}}
-   if(!pick||r.u()<.15)break;u64 mk=s.m[0]|s.m[1],bd=nbT(pick)&~pick&mk;for(int i=s.n-1;i>=0;i--)if(pick>>s.st[i].cell&1){s.elim[p]+=s.st[i].h;delS(s,i);}s.m[0]&=~(pick|bd);s.m[1]&=~(pick|bd);s.c[p]|=pick|bd;victory(s,p);if(s.win>=0)break;int o[MAXS],q=0;for(int i=0;i<s.n;i++)if(top(s.st[i])==p)o[q++]=i;if(!q)break;elimCap(s,o[r.i(q)]);victory(s,p);}
+   if(!pick||r.u()<.15)break;s.rl.line|=2;u64 mk=s.m[0]|s.m[1],bd=nbT(pick)&~pick&mk;for(int i=s.n-1;i>=0;i--)if(pick>>s.st[i].cell&1){s.elim[p]+=s.st[i].h;delS(s,i);}s.m[0]&=~(pick|bd);s.m[1]&=~(pick|bd);s.c[p]|=pick|bd;victory(s,p);if(s.win>=0)break;int o[MAXS],q=0;for(int i=0;i<s.n;i++)if(top(s.st[i])==p)o[q++]=i;if(!q)break;elimCap(s,o[r.i(q)]);victory(s,p);}
   path.n=0;fin(s);}
 };
 // playout: both sides take the best of 4 random legal turns by val()
@@ -117,6 +117,6 @@ int main(int ac,char**av){initTables();for(auto&a:ARMS)if(!strcmp(a.name,"mul36"
  std::string l;std::getline(std::cin,l);int ty=-1,lv=-1,tg,rg,jn=8,kp=0;unsigned long long seed=0;if(sscanf(l.c_str(),"%*d %*d %*u wrap %d %d %d %d",&tg,&rg,&jn,&kp)>=2){WRAP=true;KING=jn!=4;initTables();RU={2,tg,rg,"wrap"};if(kp)RU.ta=3;} // RU.ta 3: a claim paid with a cap needs another stack of yours that stays
  if(sscanf(l.c_str(),"%*d %*d %*u reg %d %d %d",&tg,&rg,&kp)>=2){RU={2,tg,rg,"reg"};if(kp)RU.ta=3;}
  if(sscanf(l.c_str(),"%d %d %llu",&ty,&lv,&seed)!=3||!okStyle(ty)||lv<1||lv>5)return 2;
- S s;bool any=false;while(std::getline(std::cin,l)){size_t k=l.find(" | ");if(k==std::string::npos)continue;S n=parse(l.substr(0,k));int a,b;if(sscanf(l.c_str()+k+3,"%d,%d",&a,&b)!=2)return 3;n.pt[0]=a;n.pt[1]=b;if(any)memcpy(n.ct,s.ct,sizeof(n.ct));s=n;any=true;lpsStart(s);if(s.win>=0){puts("OVER");return 0;}}
+ S s;bool any=false;while(std::getline(std::cin,l)){size_t k=l.find(" | ");if(k==std::string::npos)continue;S n=parse(l.substr(0,k));int a,b;if(sscanf(l.c_str()+k+3,"%d,%d",&a,&b)!=2)return 3;n.pt[0]=a;n.pt[1]=b;if(any)memcpy(n.ct,s.ct,sizeof(n.ct));readReal(n,l.c_str()+k);s=n;any=true;lpsStart(s);if(s.win>=0){puts("OVER");return 0;}}
  if(!any)return 4;Rng r{mix(seed)};QL=~0ULL;if(lv==5&&WRAP){STRONG=true;ATTN=60;DEFN=40;} // no win at once is missed; level 5 looks two turns ahead on the wrap-around board too
  Cand c=turnOf(s,ty,lv,r);printf("%s | %d,%d | %s\n",dump(c.s).c_str(),c.s.pt[0],c.s.pt[1],pstr(c.p).c_str());}

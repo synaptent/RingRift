@@ -138,6 +138,8 @@ def test_canonical_game_serialization_sqlite_replay_and_validation_e2e(
         # Losing those payloads used to report success with the starting board.
         rows = reopened.get_move_records(game_id)
         result = replay_with_legacy_fallback({"initial_state": initial, "moves": rows}, strict=True)
+        assert not result.used_legacy
+        assert result.warnings is None
         assert result.final_state is not None
         assert result.final_state.board == states[-1].board
         assert result.final_state.current_phase == states[-1].current_phase
@@ -151,6 +153,27 @@ def test_canonical_game_serialization_sqlite_replay_and_validation_e2e(
     contract_a["synthetic_key"] = ()
     contract_b = phase_move_contract()
     assert "synthetic_key" not in contract_b
+
+
+def test_database_numbers_restart_even_when_the_opening_carries_history(tmp_path: Path) -> None:
+    _, moves, states = _play_canonical_game(BoardType.SQUARE8, 2, 10)
+    opening = states[1]
+    assert len(opening.move_history) == 1
+    actions = [move.model_copy(update={"move_number": i + 1}) for i, move in enumerate(moves[1:])]
+    db = GameReplayDB(str(tmp_path / "fork.db"))
+    try:
+        db.store_game(game_id="fork", initial_state=opening, final_state=states[-1], moves=actions)
+        expected = db.get_state_at_move("fork", len(actions) - 1)
+        assert expected is not None
+        rows = db.get_move_records("fork")
+        record = {"initial_state": db.get_initial_state("fork"), "moves": rows}
+        result = replay_with_legacy_fallback(record, strict=True)
+        assert result.final_state == expected
+        assert not result.used_legacy
+        rows[-1]["move"]["moveNumber"] += 1
+        assert not replay_with_legacy_fallback(record).success
+    finally:
+        db.close()
 
 
 def test_hex_2d_3d_placement_global_actions_and_legacy_replay_e2e() -> None:

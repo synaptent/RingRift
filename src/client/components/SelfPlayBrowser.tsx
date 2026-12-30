@@ -463,6 +463,10 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
         const completion = recordedCompletion(game);
         const updatedCompletion = recordedCompletion(detail);
         if (
+          // A replacement archive can reuse an ID. Finalizing a game can
+          // change its source, so compare that only when filtered.
+          (game.createdAt && detail.createdAt !== game.createdAt) ||
+          (sourceFilter && detail.source !== sourceFilter) ||
           detail.totalMoves < game.totalMoves ||
           (completion === true && updatedCompletion !== true) ||
           (completion === null && updatedCompletion === false) ||
@@ -519,13 +523,16 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
           sanitizedState.history = [];
         }
 
+        const moveCount = `${detail.totalMoves} ${detail.totalMoves === 1 ? 'move' : 'moves'}`;
+        const outcome = hasCompletedWin(detail) ? `Winner: P${detail.winner}` : outcomeNote(detail);
+
         // Convert to LoadableScenario format. We attach selfPlayMeta so hosts
         // can distinguish recorded self-play scenarios from other vectors and
         // optionally wire them into the ReplayPanel / history playback.
         const scenario: LoadableScenario = {
           id: `selfplay-${detail.gameId}`,
           name: `${detail.source || 'Self-Play'} Game (${detail.boardType}, ${detail.numPlayers}P)`,
-          description: `Recorded ${formatDate(detail.createdAt)}. ${detail.totalMoves} moves, ${formatDuration(detail.durationMs)}. ${detail.winner != null ? `Winner: P${detail.winner}` : winnerlessOutcome(detail)}`,
+          description: `Recorded ${formatDate(detail.createdAt)}. ${moveCount}, ${formatDuration(detail.durationMs)}. ${outcome}`,
           category: 'custom',
           tags: [
             detail.source || 'selfplay',
@@ -573,7 +580,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
         }
       }
     },
-    [selectedDb, onSelectGame, onClose]
+    [selectedDb, sourceFilter, onSelectGame, onClose]
   );
 
   function changePage(button: HTMLButtonElement, nextOffset: number) {
@@ -875,10 +882,10 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
                     <td className="py-2 px-2 text-ink">{game.numPlayers}P</td>
                     <td className="py-2 px-2 text-slate-300">{game.totalMoves}</td>
                     <td className="py-2 px-2">
-                      {game.winner != null ? (
+                      {hasCompletedWin(game) ? (
                         <span className="text-emerald-400">P{game.winner}</span>
                       ) : (
-                        <span className="text-slate-400">{winnerlessOutcome(game)}</span>
+                        <span className="text-slate-400">{outcomeNote(game)}</span>
                       )}
                     </td>
                     <td className="py-2 px-2 text-slate-400">{game.source || '-'}</td>
@@ -920,7 +927,17 @@ function recordedCompletion(game: SelfPlayGameSummary): boolean | null {
   return game.completed === undefined ? Boolean(game.completedAt) : game.completed;
 }
 
-function winnerlessOutcome(game: SelfPlayGameSummary): string {
+function hasCompletedWin(game: SelfPlayGameSummary): boolean {
+  return game.winner != null && recordedCompletion(game) === true;
+}
+
+function outcomeNote(game: SelfPlayGameSummary): string {
+  // Keep the listed seat for replay verification even when the archive
+  // reports it before the game ends or cannot confirm a finish.
+  if (game.winner != null) {
+    const status = game.completed === false ? 'Unfinished' : 'Completion unknown';
+    return `${status} (P${game.winner} listed as winner)`;
+  }
   const completed = recordedCompletion(game);
   if (completed === null) return 'Completion unknown';
   if (!completed) return 'Unfinished';

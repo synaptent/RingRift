@@ -1,5 +1,7 @@
 import '@testing-library/jest-dom';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { createTestBoard } from '../../utils/fixtures';
 import { GuestReplays } from '../../../src/client/components/GuestReplays';
 import {
   listGuestGames,
@@ -31,6 +33,128 @@ describe('guest replay listing', () => {
     expect(list).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText('Saved on this device'));
   }
+
+  describe('return from review', () => {
+    it.each(['Back to saves', 'Escape'])(
+      'refocuses the same older save with %s',
+      async (action) => {
+        const user = userEvent.setup();
+        const first = Array.from({ length: 9 }, (_, i) => ({ ...saved, id: String(i) }));
+        list.mockResolvedValueOnce(first).mockResolvedValueOnce([first[8], saved]);
+        if (action === 'Back to saves') {
+          review.mockResolvedValueOnce({ moves: [], boardAt: () => createTestBoard('hex8') });
+        }
+        open();
+        await user.click(await screen.findByRole('button', { name: 'Older' }));
+        const target = () => within(screen.getAllByRole('listitem')[1]).getByRole('button');
+        target().focus();
+        await user.keyboard('{Enter}');
+        expect(review).toHaveBeenCalledWith('good');
+        if (action === 'Back to saves') {
+          expect(await screen.findByTestId('review-step')).toBeVisible();
+          screen.getByRole('button', { name: action }).focus();
+          await user.keyboard('{Enter}');
+        } else {
+          expect(await screen.findByRole('alert')).toBeVisible();
+          await user.keyboard('{Escape}');
+        }
+        expect(target()).toHaveFocus();
+        expect(fireEvent.keyDown(target(), { key: 'Enter', repeat: true })).toBe(false);
+        expect(list.mock.calls).toEqual([
+          [0, 9],
+          [8, 9],
+        ]);
+        expect(review).toHaveBeenCalledTimes(1);
+        await user.keyboard('{Enter}');
+        expect(review).toHaveBeenCalledTimes(2);
+        expect(review).toHaveBeenLastCalledWith('good');
+      }
+    );
+
+    it('requires a fresh Enter to reopen the list after Close', async () => {
+      const user = userEvent.setup();
+      list.mockResolvedValue([saved]);
+      render(<GuestReplays />);
+      const opener = screen.getByRole('button', { name: 'Saved on this device' });
+      await user.click(opener);
+      await user.click(within(await screen.findByRole('listitem')).getByRole('button'));
+      await user.click(screen.getByRole('button', { name: 'Back to saves' }));
+      screen.getByRole('button', { name: 'Close' }).focus();
+      await user.keyboard('{Enter}');
+      expect(opener).toHaveFocus();
+      expect(fireEvent.keyDown(opener, { key: 'Enter', repeat: true })).toBe(false);
+      await user.keyboard('{Enter}');
+      expect(screen.getByRole('heading', { name: 'Saved on this device' })).toHaveFocus();
+    });
+  });
+
+  describe('paging focus', () => {
+    const full = Array.from({ length: 9 }, (_, i) => ({ ...saved, id: String(i) }));
+
+    it('keeps the first save one Tab away in both directions', async () => {
+      const user = userEvent.setup();
+      list.mockResolvedValueOnce(full).mockResolvedValueOnce([saved]).mockResolvedValueOnce(full);
+      open();
+      for (const name of ['Older', 'Newer']) {
+        const button = await screen.findByRole('button', { name });
+        button.focus();
+        await user.keyboard('{Enter}');
+        const items = await screen.findAllByRole('listitem');
+        expect(items).toHaveLength(name === 'Older' ? 1 : 8);
+        await user.tab();
+        expect(within(items[0]).getByRole('button')).toHaveFocus();
+      }
+      expect(review).not.toHaveBeenCalled();
+    });
+
+    it('keeps Tab on the retry path when a page fails, then on the recovered saves', async () => {
+      const user = userEvent.setup();
+      list
+        .mockResolvedValueOnce(full)
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce([saved]);
+      open();
+      (await screen.findByRole('button', { name: 'Older' })).focus();
+      await user.keyboard('{Enter}');
+      const retry = await screen.findByRole('button', { name: 'Try again' });
+      await user.tab();
+      expect(retry).toHaveFocus();
+      await user.keyboard('{Enter}');
+      const item = await screen.findByRole('listitem');
+      await user.tab();
+      expect(within(item).getByRole('button')).toHaveFocus();
+    });
+
+    it.each(['Newer', 'Close'])(
+      'respects focus on %s when an empty older page redirects',
+      async (name) => {
+        let finish!: (rows: GuestGameSummary[]) => void;
+        list
+          .mockResolvedValueOnce(full)
+          .mockReturnValueOnce(
+            new Promise((resolve) => {
+              finish = resolve;
+            })
+          )
+          .mockResolvedValueOnce([saved]);
+        open();
+        fireEvent.click(await screen.findByRole('button', { name: 'Older' }));
+        const action = screen.getByRole('button', { name });
+        action.focus();
+        await act(async () => finish([]));
+        expect(screen.queryByRole('button', { name: 'Newer' })).toBeNull();
+        if (name === 'Close') {
+          expect(action).toHaveFocus();
+        } else {
+          expect(screen.getByRole('dialog')).toContainElement(
+            document.activeElement as HTMLElement
+          );
+          await userEvent.setup().tab();
+          expect(within(screen.getByRole('listitem')).getByRole('button')).toHaveFocus();
+        }
+      }
+    );
+  });
 
   it('offers a retry if listing stalls and ignores the old results after recovery', async () => {
     jest.useFakeTimers();

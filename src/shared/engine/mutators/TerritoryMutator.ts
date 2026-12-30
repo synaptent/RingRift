@@ -1,6 +1,6 @@
 import { positionKeys, storedPosition } from '../positionKeys';
 import { GameState, ProcessTerritoryAction, EliminateStackAction } from '../types';
-import { positionToString } from '../../types/game';
+import { positionToString, type GameState as CanonicalState } from '../../types/game';
 import { eliminateFromStack, type EliminationContext } from '../aggregates/EliminationAggregate';
 import { getBorderMarkerPositionsForRegion } from '../territoryBorders';
 
@@ -87,7 +87,15 @@ export function mutateProcessTerritory(
   return newState;
 }
 
-export function mutateEliminateStack(state: GameState, action: EliminateStackAction): GameState {
+export function mutateEliminateStack(
+  state: CanonicalState,
+  action: EliminateStackAction
+): CanonicalState;
+export function mutateEliminateStack(state: GameState, action: EliminateStackAction): GameState;
+export function mutateEliminateStack(
+  state: GameState | CanonicalState,
+  action: EliminateStackAction
+): GameState | CanonicalState {
   const stackPosition = storedPosition(state.board.stacks, action.stackPosition, state.board.type);
   const key = positionToString(stackPosition);
   const stack = state.board.stacks.get(key);
@@ -127,28 +135,16 @@ export function mutateEliminateStack(state: GameState, action: EliminateStackAct
     return state;
   }
 
-  // Create new state with the updated board from EliminationAggregate
-  const newState = {
+  return {
     ...state,
     board: eliminationResult.updatedBoard,
-    players: state.players.map((p) => ({ ...p })),
+    players: state.players.map((p) =>
+      p.playerNumber === creditedPlayer
+        ? { ...p, eliminatedRings: p.eliminatedRings + eliminationResult.ringsEliminated }
+        : { ...p }
+    ),
     moveHistory: [...state.moveHistory],
-  } as GameState & {
-    totalRingsEliminated: number;
-    lastMoveAt: Date;
+    totalRingsEliminated: (state.totalRingsEliminated || 0) + eliminationResult.ringsEliminated,
+    lastMoveAt: new Date(),
   };
-
-  // Update player's eliminatedRings count
-  const player = newState.players.find((p) => p.playerNumber === creditedPlayer);
-  if (player) {
-    player.eliminatedRings += eliminationResult.ringsEliminated;
-  }
-
-  // Update total rings eliminated (guard undefined against NaN)
-  newState.totalRingsEliminated =
-    ((state as GameState & { totalRingsEliminated?: number }).totalRingsEliminated || 0) +
-    eliminationResult.ringsEliminated;
-
-  newState.lastMoveAt = new Date();
-  return newState;
 }

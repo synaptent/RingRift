@@ -32,7 +32,14 @@ export function usePositionCheck(
       const before = levels.length ? activeHumanGame(engine?.getGameState()) : null;
       pending.current = { signal, before };
       try {
-        const mode = await checkOpponents(board, count, levels, false, signal);
+        const mode = await checkOpponents(
+          board,
+          count,
+          levels,
+          false,
+          signal,
+          engine ? 'load' : 'setup'
+        );
         // A move may already be on the board before React renders it.
         if (mode && before && engine && !signal.aborted) cancelIfPlayed(engine.getGameState());
         return signal.aborted ? null : mode;

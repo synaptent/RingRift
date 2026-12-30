@@ -1,5 +1,5 @@
 import React from 'react';
-import { reviewStepHighlights } from '../../adapters/decisionHistory';
+import { replayPassHighlights, reviewStepHighlights } from '../../adapters/decisionHistory';
 import { BoardView, type MoveAnimationData } from '../BoardView';
 import type { BoardClaim, BoardDeparture } from '../../utils/boardPlayback';
 import type { PathStep } from '../board/geometry';
@@ -30,6 +30,8 @@ export interface SandboxBoardSectionProps {
   replayAnimation: MoveAnimationData | null;
   /** The recorded action stays selected after the board clears the animation. */
   replayMove?: Move | undefined;
+  /** Only the moves through the current replay step. */
+  replayMoves?: readonly Move[] | undefined;
   /** What the live game shows happening besides a move. */
   claim?: BoardClaim | undefined;
   leaving?: BoardDeparture | undefined;
@@ -70,6 +72,7 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
   pendingAnimation,
   replayAnimation,
   replayMove,
+  replayMoves,
   claim,
   leaving,
   chainCapturePath,
@@ -106,8 +109,10 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
       replayMove?.type === 'recovery_slide' ||
       replayMove?.type === 'eliminate_rings_from_stack' ||
       replayMove?.type === 'forced_elimination')
-      ? reviewStepHighlights(replayMove, boardState.type)
-      : undefined;
+      ? reviewStepHighlights(replayMove, boardState.type, boardState.edges === 'joined')
+      : isInReplayMode && !isViewingHistory && replayMoves
+        ? replayPassHighlights(replayMoves, boardState)
+        : undefined;
   return (
     <div className="flex min-w-0 justify-center overflow-clip">
       <BoardView

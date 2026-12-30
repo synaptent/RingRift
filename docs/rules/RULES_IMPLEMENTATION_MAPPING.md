@@ -303,7 +303,7 @@ Status legend:
 
 - **Primary implementation**
   - Shared placement validation helper [`TypeScript.validatePlacementOnBoard()`](../../src/shared/engine/validators/PlacementValidator.ts) encodes empty/stack placement legality, capacity, and no‑dead‑placement preconditions given a `PlacementContext`.
-  - Backend placement validation in [`TypeScript.RuleEngine.validateRingPlacement`](../../src/server/game/RuleEngine.ts), which now delegates to `PlacementAggregate.validatePlacement`, and enumeration in [`TypeScript.RuleEngine.getValidRingPlacements`](../../src/server/game/RuleEngine.ts).
+  - [`RuleEngine.validateRingPlacement`](../../src/server/game/RuleEngine.ts) checks placement through the shared validator. [`RuleEngine.getValidMoves`](../../src/server/game/RuleEngine.ts) uses the [orchestrator](../../src/shared/engine/orchestration/turnOrchestrator.ts), which calls `PlacementAggregate.enumeratePlacementOptions` for legal counts.
   - Backend skip semantics in [`TypeScript.RuleEngine.validateSkipPlacement`](../../src/server/game/RuleEngine.ts) and placement-phase move generation in [`TypeScript.RuleEngine.getValidMoves`](../../src/server/game/RuleEngine.ts), both delegating to `PlacementAggregate.validateSkipPlacement` / `evaluateSkipPlacementEligibility` and producing explicit `skip_placement` moves when R080 conditions are met.
   - Shared no‑dead‑placement helper [`TypeScript.hasAnyLegalMoveOrCaptureFromOnBoard()`](../../src/shared/engine/core.ts).
   - Shared placement mutators in [`TypeScript.applyPlacementOnBoard()` / `mutatePlacement()` / `applyPlacementMove()`](../../src/shared/engine/aggregates/PlacementAggregate.ts) act as the single source of truth for placement side‑effects and are consumed by backend `RuleEngine.processRingPlacement`, backend `GameEngine.applyMove`, and sandbox `ClientSandboxEngine.tryPlaceRings()` / canonical move application.
@@ -324,7 +324,7 @@ Status legend:
 - **Primary implementation**
   - Shared movement target enumeration in [`TypeScript.enumerateSimpleMoveTargetsFromStack()`](../../src/shared/engine/movementLogic.ts) using `MovementBoardView`, consolidated in [`TypeScript.MovementAggregate`](../../src/shared/engine/aggregates/MovementAggregate.ts) (`validateMovement`, `enumerateMovementTargets`, `enumerateSimpleMovesForPlayer`, `applySimpleMovement`, `applyMovement`).
   - Shared legality checks in [`TypeScript.hasAnyLegalMoveOrCaptureFromOnBoard()`](../../src/shared/engine/core.ts) and `MovementAggregate.validateMovement`.
-  - Backend movement validation in [`TypeScript.RuleEngine.validateStackMovement`](../../src/server/game/RuleEngine.ts) (delegating to shared movement helpers) and backend movement application in [`TypeScript.RuleEngine.processStackMovement`](../../src/server/game/RuleEngine.ts) / [`TypeScript.GameEngine.applyMove`](../../src/server/game/GameEngine.ts), both wired through `MovementAggregate.applySimpleMovement`.
+  - The backend adapter [`RuleEngine.validateMove`](../../src/server/game/RuleEngine.ts) uses [`validateMoveWithFSM`](../../src/shared/engine/fsm/FSMAdapter.ts) for movement. [Backend parity tests](../../tests/unit/RuleEngine.choiceParity.test.ts) cover alternate routes, ring choices and axial saves.
   - Sandbox movement enumeration in [`TypeScript.sandboxMovement.enumerateSimpleMovementLandings`](../../src/client/sandbox/sandboxMovement.ts) and click-driven movement host [`TypeScript.ClientSandboxEngine.handleLegacyMovementClick`](../../src/client/sandbox/ClientSandboxEngine.ts).
 - **Supporting / tests**
   - Shared movement/aggregate tests in [`tests/unit/movement.shared.test.ts`](../../tests/unit/movement.shared.test.ts) and [`tests/unit/MovementAggregate.shared.test.ts`](../../tests/unit/MovementAggregate.shared.test.ts).
@@ -353,7 +353,7 @@ Status legend:
 - **Primary implementation**
   - Shared segment validator [`TypeScript.validateCaptureSegmentOnBoard()`](../../src/shared/engine/core.ts).
   - Shared capture-move generator [`TypeScript.enumerateCaptureMoves()`](../../src/shared/engine/captureLogic.ts).
-  - Backend validation in [`TypeScript.RuleEngine.validateCapture`](../../src/server/game/RuleEngine.ts) and [`TypeScript.RuleEngine.validateChainCaptureContinuation`](../../src/server/game/RuleEngine.ts).
+  - [`RuleEngine.validateMove`](../../src/server/game/RuleEngine.ts) checks the initial jump and chain continuations through [`validateMoveWithFSM`](../../src/shared/engine/fsm/FSMAdapter.ts) and [`validateCaptureMove`](../../src/shared/engine/aggregates/CaptureAggregate.ts).
   - Backend application in [`TypeScript.GameEngine`](../../src/server/game/GameEngine.ts) via `performOvertakingCapture()`.
   - Sandbox capture enumeration in [`TypeScript.sandboxCaptures.enumerateCaptureSegmentsFromBoard`](../../src/client/sandbox/sandboxCaptures.ts).
   - Sandbox application in [`TypeScript.sandboxCaptures.applyCaptureSegmentOnBoard`](../../src/client/sandbox/sandboxCaptures.ts) and movement host [`TypeScript.ClientSandboxEngine.applyCaptureSegment`](../../src/client/sandbox/ClientSandboxEngine.ts).
@@ -450,7 +450,7 @@ Status legend:
 - **Primary implementation**
   - Shared canonical region-application logic [`TypeScript.territoryProcessing.applyTerritoryRegion`](../../src/shared/engine/territoryProcessing.ts) and end-to-end decision helpers [`TypeScript.territoryDecisionHelpers.enumerateProcessTerritoryRegionMoves`](../../src/shared/engine/territoryDecisionHelpers.ts) (canonical `choose_territory_option` MoveType; legacy alias: `process_territory_region`) and `applyProcessTerritoryRegionDecision()`.
   - Backend integration:
-    - RuleEngine decision move generation for `choose_territory_option` (legacy alias: `process_territory_region`) and `eliminate_rings_from_stack` (territory context) in [`TypeScript.RuleEngine.getValidMoves`](../../src/server/game/RuleEngine.ts).
+    - [`RuleEngine.getValidMoves`](../../src/server/game/RuleEngine.ts) delegates to the orchestrator for region choices, `skip_territory_processing` and mandatory payments.
     - Legacy automatic processor `TypeScript.territoryProcessing.processDisconnectedRegionsForCurrentPlayer` (module removed; replaced by move-driven phases in `GameEngine`).
   - Sandbox integration:
     - Region discovery and automatic processing in [`TypeScript.ClientSandboxEngine.processDisconnectedRegionsForCurrentPlayer`](../../src/client/sandbox/ClientSandboxEngine.ts), which now drives `choose_territory_option` (legacy alias: `process_territory_region`) and in-loop self-elimination via shared `applyProcessTerritoryRegionDecision()` and `applyEliminateRingsFromStackDecision()`.
@@ -701,7 +701,7 @@ This section lists the major rules-related components and the canonical rules th
 
 - [`TypeScript.RuleEngine`](../../src/server/game/RuleEngine.ts)
   - **Rules:** R070–R072 (phase-specific move generation), R080–R082 (placement and skip), R090–R092 (movement legality), R100–R103 (capture legality and chain continuation), R120–R122 (line decision move enumeration), R140–R145 (territory decision move enumeration), R170–R173 (end-of-turn victory check), R191 (via S‑invariant fields passed to Python backend).
-  - **Notes:** This class is the canonical move generator/validator for the TS backend.
+  - **Notes:** The legacy adapter delegates move generation to the shared orchestrator and checks moves through the FSM before applying its remaining compatibility checks.
 
 - [`TypeScript.GameEngine`](../../src/server/game/GameEngine.ts)
   - **Rules:** Orchestrates many clusters via shared helpers:

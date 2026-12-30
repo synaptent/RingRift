@@ -1872,6 +1872,28 @@ def _play_single_gauntlet_game(
         }
 
 
+def _record_gauntlet_elo(
+    model_id: str, baseline: str, won: bool, board_type: Any, num_players: int, harness_type: str, moves: int,
+) -> None:
+    """Use the same rating path for serial and parallel games."""
+    try:
+        from app.training.elo_recording import HarnessType, record_gauntlet_match
+
+        record_gauntlet_match(
+            model_id=model_id,
+            baseline=baseline,
+            model_won=won,
+            board_type=getattr(board_type, "value", str(board_type)),
+            num_players=num_players,
+            harness_type=HarnessType.from_string(harness_type) if harness_type else HarnessType.GUMBEL_MCTS,
+            game_length=moves,
+        )
+    except ImportError as e:
+        logger.warning(f"[gauntlet] Failed to import elo_recording: {e}")
+    except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error) as e:
+        logger.error(f"[gauntlet] Failed to record gauntlet Elo: {e}")
+
+
 def _evaluate_single_opponent(
     baseline: BaselineOpponent,
     model_path: str | Path | None,
@@ -1892,6 +1914,7 @@ def _evaluate_single_opponent(
     use_search: bool = True,  # Jan 2026: Enable MCTS search to align with training
     model_version: str | None = None,  # Jan 2026: Architecture version for non-v2 models
     network_must_answer: bool = False,
+    report_only: bool = False,
 ) -> dict[str, Any]:
     """Evaluate a model against a single baseline opponent.
 
@@ -2004,37 +2027,11 @@ def _evaluate_single_opponent(
                             f"({current_win_rate:.1f}% win rate)"
                         )
 
-                        # Jan 2026: Record Elo for parallel games (was missing, causing empty gauntlet DBs)
-                        try:
-                            from app.training.elo_recording import (
-                                HarnessType,
-                                record_gauntlet_match,
+                        if not report_only:
+                            _record_gauntlet_elo(
+                                effective_model_id, baseline_name, game_result["candidate_won"],
+                                board_type, num_players, harness_type, game_result["move_count"],
                             )
-
-                            board_value = getattr(board_type, "value", str(board_type))
-                            harness_enum = HarnessType.from_string(harness_type) if harness_type else HarnessType.GUMBEL_MCTS
-
-                            record_gauntlet_match(
-                                model_id=effective_model_id,
-                                baseline=baseline_name,
-                                model_won=game_result["candidate_won"],
-                                board_type=board_value,
-                                num_players=num_players,
-                                harness_type=harness_enum,
-                                game_length=game_result["move_count"],
-                            )
-                        except ImportError as e:
-                            logger.warning(f"[gauntlet] Failed to import elo_recording: {e}")
-                        except (
-                            AttributeError,
-                            KeyError,
-                            OSError,
-                            RuntimeError,
-                            TypeError,
-                            ValueError,
-                            sqlite3.Error,
-                        ) as e:
-                            logger.error(f"[gauntlet] Failed to record gauntlet Elo: {e}")
 
                         if verbose:
                             outcome = "WIN" if game_result["candidate_won"] else "LOSS"
@@ -2140,42 +2137,11 @@ def _evaluate_single_opponent(
             else:
                 result["draws"] += 1
 
-            # Record match to unified Elo database (December 2025 fix for 3p/4p tracking)
-            # January 12, 2026: Migrated to elo_recording facade for better error handling
-            try:
-                from app.training.elo_recording import (
-                    HarnessType,
-                    record_gauntlet_match,
+            if not report_only:
+                _record_gauntlet_elo(
+                    effective_model_id, baseline_name, game_result.candidate_won,
+                    board_type, num_players, harness_type, game_result.move_count,
                 )
-
-                board_value = getattr(board_type, "value", str(board_type))
-                model_id = result.get("model_id", "candidate_model")
-
-                # Map harness_type string to HarnessType enum
-                harness_enum = HarnessType.from_string(harness_type) if harness_type else HarnessType.GUMBEL_MCTS
-
-                # Use facade - handles composite IDs, validation, error logging, DLQ
-                record_gauntlet_match(
-                    model_id=model_id,
-                    baseline=baseline_name,
-                    model_won=game_result.candidate_won,
-                    board_type=board_value,
-                    num_players=num_players,
-                    harness_type=harness_enum,
-                    game_length=game_result.move_count,
-                )
-            except ImportError as e:
-                logger.warning(f"[gauntlet] Failed to import elo_recording: {e}")
-            except (
-                AttributeError,
-                KeyError,
-                OSError,
-                RuntimeError,
-                TypeError,
-                ValueError,
-                sqlite3.Error,
-            ) as e:
-                logger.error(f"[gauntlet] Failed to record gauntlet Elo: {e}")
 
             if verbose:
                 outcome = "WIN" if game_result.candidate_won else "LOSS"
@@ -2185,13 +2151,14 @@ def _evaluate_single_opponent(
                     f"W:{result['wins']} L:{result['losses']} D:{result['draws']} ({current_win_rate:.1f}%)"
                 )
 
-            _publish_evaluation_progress(
-                board_type=board_type,
-                baseline_name=baseline_name,
-                result=result,
-                games_per_opponent=games_per_opponent,
-                num_players=num_players,
-            )
+            if not report_only:
+                _publish_evaluation_progress(
+                    board_type=board_type,
+                    baseline_name=baseline_name,
+                    result=result,
+                    games_per_opponent=games_per_opponent,
+                    num_players=num_players,
+                )
 
             # Check for early stopping
             if early_stopping:
@@ -2324,6 +2291,7 @@ def run_baseline_gauntlet(
     model_version: str | None = None,  # Jan 2026: Support non-v2 architectures (v4, v5-heavy, etc.)
     network_must_answer: bool = False,
     network_name: str | None = None,
+    report_only: bool = False,
 ) -> GauntletResult:
     """Run a gauntlet evaluation against baseline opponents.
 
@@ -2371,6 +2339,8 @@ def run_baseline_gauntlet(
             loaded or chooses a move without its scores, instead of rating the player's fallback.
         network_name: Name of the network in the recorded games, instead of the model id.
             A model_id in recording_config goes before both.
+        report_only: Return the diagnostic scores without recording games, ratings, results
+            or progress and completion events. Overrides the storage options.
 
     Returns:
         GauntletResult with aggregated statistics and harness metadata
@@ -2404,7 +2374,10 @@ def run_baseline_gauntlet(
             return result
 
     # Dec 29, 2025: Create default recording config if saving enabled and not provided
-    if save_games_for_training and recording_config is None and board_type is not None:
+    if report_only:
+        recording_config = None
+        store_results = False
+    elif save_games_for_training and recording_config is None and board_type is not None:
         recording_config = _create_gauntlet_recording_config(board_type, num_players, source="gauntlet")
         if recording_config is not None:
             logger.info(f"[gauntlet] Saving games to {recording_config.db_path}")
@@ -2521,6 +2494,7 @@ def run_baseline_gauntlet(
                     use_search,  # Jan 2026: Use MCTS search for candidate model
                     model_version,  # Jan 2026: Architecture version for non-v2 models
                     network_must_answer,
+                    report_only,
                 ): baseline
                 for baseline in opponents
             }
@@ -2584,6 +2558,7 @@ def run_baseline_gauntlet(
                     use_search,  # Jan 2026: Use MCTS search for candidate model
                     model_version,  # Jan 2026: Architecture version for non-v2 models
                     network_must_answer,
+                    report_only,
                 )
                 opponent_eval_results.append(eval_result)
             except NetworkCouldNotAnswerError:
@@ -2716,7 +2691,7 @@ def run_baseline_gauntlet(
     # Feb 2026: Skip event emission when 0 games completed - the evaluation
     # didn't produce meaningful results and should not trigger downstream
     # promotion/curriculum/feedback consumers.
-    if result.total_games > 0:
+    if not report_only and result.total_games > 0:
         board_type_str = board_type.value if hasattr(board_type, "value") else str(board_type)
 
         # Extract baseline-specific win rates for promotion daemon (Dec 28, 2025)
@@ -2736,7 +2711,7 @@ def run_baseline_gauntlet(
             vs_random_rate=vs_random_rate,
             vs_heuristic_rate=vs_heuristic_rate,
         )
-    else:
+    elif result.total_games == 0:
         logger.warning(
             "[gauntlet] Skipping EVALUATION_COMPLETED event emission: 0 games played"
         )

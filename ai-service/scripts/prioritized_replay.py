@@ -13,9 +13,9 @@ Benefits:
 Reference: Schaul et al., "Prioritized Experience Replay" (2015)
 
 Usage:
-    # Build prioritized buffer from game database
+    # Build a new buffer from a trusted local game database
     python scripts/prioritized_replay.py --build \
-        --db data/games/selfplay.db \
+        --db path/to/verified-games.db \
         --output data/replay_buffer.pkl
 
     # Sample batch from buffer
@@ -23,10 +23,11 @@ Usage:
         --buffer data/replay_buffer.pkl \
         --batch-size 256
 
-    # Update priorities after training
+    # Update priorities using the tree indices returned by sample()
+    # (the first leaf of a 100000-slot buffer is 99999)
     python scripts/prioritized_replay.py --update \
         --buffer data/replay_buffer.pkl \
-        --indices 0,1,2,3 \
+        --indices 99999,100000,100001,100002 \
         --priorities 0.5,0.2,0.8,0.1
 """
 
@@ -34,7 +35,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import pickle
 import sqlite3
@@ -42,9 +42,15 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+if __name__ == "__main__":
+    # Pickle must record an importable module for SumTree and ReplayExperience.
+    from scripts.prioritized_replay import main as run_cli
+
+    sys.exit(run_cli())
 
 import numpy as np
 
@@ -52,6 +58,7 @@ AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 
 # Unified logging setup
 from scripts.lib.logging_config import setup_script_logging
+from scripts.priority_tree import positive_size, priority_for_error, priority_leaf, sample_leaves, set_priorities
 
 logger = setup_script_logging("prioritized_replay")
 
@@ -87,31 +94,11 @@ class SumTree:
     """
 
     def __init__(self, capacity: int):
-        self.capacity = capacity
-        self.tree = np.zeros(2 * capacity - 1)
-        self.data = [None] * capacity
+        self.capacity = positive_size(capacity, "capacity")
+        self.tree = np.zeros(2 * self.capacity - 1)
+        self.data = [None] * self.capacity
         self.write_ptr = 0
         self.n_entries = 0
-
-    def _propagate(self, idx: int, change: float):
-        """Propagate priority change up the tree."""
-        parent = (idx - 1) // 2
-        self.tree[parent] += change
-        if parent != 0:
-            self._propagate(parent, change)
-
-    def _retrieve(self, idx: int, s: float) -> int:
-        """Find leaf node for a given cumulative priority."""
-        left = 2 * idx + 1
-        right = left + 1
-
-        if left >= len(self.tree):
-            return idx
-
-        if s <= self.tree[left]:
-            return self._retrieve(left, s)
-        else:
-            return self._retrieve(right, s - self.tree[left])
 
     def total(self) -> float:
         """Return total priority sum."""
@@ -121,24 +108,22 @@ class SumTree:
         """Add experience with given priority."""
         idx = self.write_ptr + self.capacity - 1
 
+        set_priorities(self.tree, self.capacity, [(idx, priority)])
         self.data[self.write_ptr] = data
-        self.update(idx, priority)
 
         self.write_ptr = (self.write_ptr + 1) % self.capacity
         self.n_entries = min(self.n_entries + 1, self.capacity)
 
     def update(self, idx: int, priority: float):
         """Update priority at given index."""
-        change = priority - self.tree[idx]
-        self.tree[idx] = priority
-        self._propagate(idx, change)
+        set_priorities(self.tree, self.n_entries, [(idx, priority)])
 
     def get(self, s: float) -> tuple[int, float, Any]:
         """Sample leaf by cumulative priority.
 
         Returns (tree_index, priority, data).
         """
-        idx = self._retrieve(0, s)
+        idx = priority_leaf(self.tree, s)
         data_idx = idx - self.capacity + 1
         return idx, self.tree[idx], self.data[data_idx]
 
@@ -162,19 +147,19 @@ class PrioritizedReplayBuffer:
         beta_increment: float = DEFAULT_BETA_INCREMENT,
         epsilon: float = DEFAULT_EPSILON,
     ):
-        self.capacity = capacity
         self.alpha = alpha
         self.beta = beta
         self.beta_increment = beta_increment
         self.epsilon = epsilon
 
         self.tree = SumTree(capacity)
+        self.capacity = self.tree.capacity
         self.max_priority = DEFAULT_MAX_PRIORITY
 
     def add(self, experience: ReplayExperience):
         """Add experience with max priority (will be updated after training)."""
-        priority = self.max_priority ** self.alpha
-        self.tree.add(priority, experience)
+        # max_priority is already in tree units, including in saved buffers.
+        self.tree.add(self.max_priority, experience)
 
     def sample(self, batch_size: int) -> tuple[list[int], list[ReplayExperience], np.ndarray]:
         """Sample batch with priorities.
@@ -182,73 +167,32 @@ class PrioritizedReplayBuffer:
         Returns:
             (indices, experiences, importance_sampling_weights)
         """
-        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size <= 0:
-            raise ValueError(f"batch_size must be a positive integer, got {batch_size!r}")
-        if self.tree.n_entries == 0:
-            raise ValueError("Cannot sample from an empty replay buffer")
-        total_priority = float(self.tree.total())
-        if not math.isfinite(total_priority) or total_priority <= 0.0:
-            raise ValueError(f"Invalid SumTree total priority: {total_priority!r}")
+        indices = sample_leaves(self.tree.tree, self.tree.n_entries, batch_size)
+        experiences = [self.tree.data[index - self.capacity + 1] for index in indices]
+        if any(item is None for item in experiences):
+            raise ValueError("Missing experience at sampled leaf")
 
-        indices = []
-        experiences = []
-        priorities = []
-
-        # Divide priority range into segments for stratified sampling
-        segment = total_priority / batch_size
-
-        # Anneal beta
+        # Divide by the largest importance weight before exponentiating.
         self.beta = min(1.0, self.beta + self.beta_increment)
-
-        for i in range(batch_size):
-            # Sample from segment
-            a = segment * i
-            b = segment * (i + 1)
-            s = np.random.uniform(a, b)
-
-            idx, priority, experience = self.tree.get(s)
-
-            if experience is not None:
-                indices.append(idx)
-                experiences.append(experience)
-                priorities.append(priority)
-
-        if not experiences:
-            return [], [], np.empty(0, dtype=np.float32)
-
-        # Compute importance sampling weights
-        priorities_arr = np.array(priorities, dtype=np.float64) + self.epsilon
-        min_prob = (self.tree.min_priority() + self.epsilon) / (total_priority + self.epsilon)
-        max_weight = (min_prob * self.tree.n_entries) ** (-self.beta)
-
-        probs = priorities_arr / (total_priority + self.epsilon)
-        weights = (probs * self.tree.n_entries) ** (-self.beta)
-        if math.isfinite(max_weight) and max_weight > 0.0:
-            weights = weights / max_weight  # Normalize
-
+        priorities = self.tree.tree[indices] + self.epsilon
+        weights = ((self.tree.min_priority() + self.epsilon) / priorities) ** self.beta
         return indices, experiences, weights.astype(np.float32)
 
     def update_priorities(self, indices: list[int], td_errors: np.ndarray):
         """Update priorities based on TD errors (rejecting non-finite/bool/OOB inputs)."""
-        leaf_start = self.capacity - 1
-        leaf_end = len(self.tree.tree)
-        for idx, error in zip(indices, td_errors, strict=False):
-            if isinstance(idx, bool) or not isinstance(idx, int) or not (leaf_start <= idx < leaf_end):
-                raise ValueError(f"Invalid SumTree leaf index: {idx!r}")
-            if isinstance(error, bool):
-                raise ValueError(f"Boolean TD error is not allowed: {error!r}")
-            err_val = float(error)
-            if not math.isfinite(err_val):
-                raise ValueError(f"Non-finite TD error cannot update SumTree: {error!r}")
-            priority = (abs(err_val) + self.epsilon) ** self.alpha
-            self.tree.update(idx, priority)
+        updates = [
+            (index, priority_for_error(error, self.alpha, self.epsilon))
+            for index, error in zip(indices, td_errors, strict=True)
+        ]
+        set_priorities(self.tree.tree, self.tree.n_entries, updates)
+        for _, priority in updates:
             self.max_priority = max(self.max_priority, priority)
 
     def __len__(self) -> int:
         return self.tree.n_entries
 
-    def save(self, path: Path):
-        """Save buffer to disk atomically."""
+    def save(self, path: Path, *, require_absent: bool = False):
+        """Publish a complete buffer. Updates replace, new builds never replace."""
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp_fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
         try:
@@ -264,7 +208,15 @@ class PrioritizedReplayBuffer:
                 }, f)
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(tmp_name, path)
+            if require_absent:
+                # Linking in the same directory fails atomically if someone else published first.
+                os.link(tmp_name, path)
+                try:
+                    os.unlink(tmp_name)
+                except OSError as error:
+                    logger.warning("Buffer published, could not remove temporary link %s: %s", tmp_name, error)
+            else:
+                os.replace(tmp_name, path)
         except Exception:
             try:
                 os.unlink(tmp_name)
@@ -281,7 +233,7 @@ class PrioritizedReplayBuffer:
         Only load files created by this application's save() method.
         """
         with open(path, "rb") as f:
-            data = pickle.load(f)
+            data = _BufferReader(f).load()
 
         # Validate expected structure
         if not isinstance(data, dict):
@@ -303,6 +255,15 @@ class PrioritizedReplayBuffer:
         return buffer
 
 
+class _BufferReader(pickle.Unpickler):
+    """Read trusted buffers written before the CLI used importable class names."""
+
+    def find_class(self, module, name):
+        if module == "__main__" and name in {"SumTree", "ReplayExperience"}:
+            return SumTree if name == "SumTree" else ReplayExperience
+        return super().find_class(module, name)
+
+
 def compute_td_error(
     experience: ReplayExperience,
     model_value: float,
@@ -321,15 +282,22 @@ def build_buffer_from_database(
     num_players: int | None = None,
     capacity: int = 100000,
     max_games: int = 1000,
+    *,
+    alpha: float = DEFAULT_ALPHA,
+    beta: float = DEFAULT_BETA,
 ) -> PrioritizedReplayBuffer:
     """Build prioritized replay buffer from game database."""
-    buffer = PrioritizedReplayBuffer(capacity=capacity)
+    if capacity <= 0 or max_games <= 0:
+        raise ValueError("Capacity and max-games must be positive")
+    if not np.isfinite(alpha) or alpha < 0 or not 0 <= beta <= 1:
+        raise ValueError("Expected finite alpha >= 0 and beta between 0 and 1")
+    buffer = PrioritizedReplayBuffer(capacity=capacity, alpha=alpha, beta=beta)
 
     if not db_path.exists():
         logger.warning(f"Database not found: {db_path}")
         return buffer
 
-    conn = sqlite3.connect(str(db_path))
+    conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     try:
         cols = {row[1] for row in conn.execute("PRAGMA table_info(games)").fetchall()}
@@ -369,6 +337,8 @@ def build_buffer_from_database(
 
         cursor = conn.execute(query, params)
         total_experiences = 0
+        unreadable_games = 0
+        unencodable_moves = 0
 
         for row in cursor:
             winner = row["winner"]
@@ -382,40 +352,26 @@ def build_buffer_from_database(
             ):
                 continue
 
-            if use_game_moves_table:
-                move_rows = conn.execute(
-                    "SELECT move_number, player, move_json FROM game_moves WHERE game_id = ? ORDER BY move_number",
-                    (game_id,),
-                ).fetchall()
-                move_entries: list[tuple[int, int, int]] = []
-                for idx, mrow in enumerate(move_rows):
-                    player = int(mrow["player"]) if mrow["player"] is not None else ((idx % row_num_players) + 1)
-                    action_idx = 0
-                    if mrow["move_json"]:
-                        try:
-                            parsed = json.loads(mrow["move_json"])
-                            if isinstance(parsed, dict):
-                                action_idx = int(parsed.get("action_idx", 0) or 0)
-                        except (json.JSONDecodeError, TypeError, ValueError):
-                            pass
-                    move_entries.append((int(mrow["move_number"]), player, action_idx))
-            else:
-                try:
-                    move_history = json.loads(row["move_history"] or "[]")
-                except json.JSONDecodeError:
-                    continue
-                move_entries = []
-                for idx, move in enumerate(move_history):
-                    if not isinstance(move, dict):
-                        continue
-                    raw_player = move.get("player")
-                    # Use 1-based player number to match RingRift 1-based winner
-                    player = (
-                        int(raw_player)
-                        if isinstance(raw_player, int) and not isinstance(raw_player, bool) and 1 <= raw_player <= row_num_players
-                        else (idx % row_num_players) + 1
-                    )
-                    move_entries.append((idx, player, int(move.get("action_idx", 0) or 0)))
+            try:
+                if use_game_moves_table:
+                    move_rows = [
+                        (record["move_number"], record["player"], record["move_json"])
+                        for record in conn.execute(
+                            "SELECT move_number, player, move_json FROM game_moves WHERE game_id = ? ORDER BY move_number",
+                            (game_id,),
+                        )
+                    ]
+                else:
+                    history = json.loads(row["move_history"] or "[]")
+                    if not isinstance(history, list):
+                        raise ValueError("Expected a list of moves")
+                    move_rows = [(idx, None, move) for idx, move in enumerate(history)]
+                move_entries = _stored_actions(move_rows, row_board_type, row_num_players)
+            except (TypeError, ValueError):
+                # Never add a partial game if a stored record is corrupt.
+                unreadable_games += 1
+                continue
+            unencodable_moves += len(move_rows) - len(move_entries)
 
             for move_idx, player, action_idx in move_entries:
                 # Compute value target (1.0 if won, 0.0 if lost, 0.5 if true draw)
@@ -446,8 +402,62 @@ def build_buffer_from_database(
                 break
     finally:
         conn.close()
-    logger.info(f"Built buffer with {len(buffer)} experiences from {max_games} games")
+    if unreadable_games or unencodable_moves:
+        logger.warning(
+            "Skipped replay records (unreadable games=%d, unencodable moves=%d)",
+            unreadable_games,
+            unencodable_moves,
+        )
+    logger.info("Built buffer with %d experiences (game limit %d)", len(buffer), max_games)
     return buffer
+
+
+def _stored_actions(
+    rows: list[tuple[int, int | None, object]], board_name: str, players: int
+) -> list[tuple[int, int, int]]:
+    """Use recorded policy labels or the board encoder, never a default placement."""
+    from app.ai.canonical_move_encoding import encode_move_for_board
+    from app.ai.neural_net.constants import INVALID_MOVE_INDEX, get_policy_size_for_board, get_spatial_size_for_board
+    from app.db.replay_serialization import _unwrap_move_record
+    from app.models import BoardState, BoardType, Move
+    from app.rules.move_validation import validate_move_positions_strict
+
+    board_type = BoardType(board_name)
+    board = BoardState(type=board_type, size=get_spatial_size_for_board(board_type))
+    policy_size = get_policy_size_for_board(board_type)
+    entries = []
+    for number, actor, payload in rows:
+        raw = _unwrap_move_record(json.loads(payload) if isinstance(payload, (str, bytes)) else payload)
+        if not isinstance(raw, dict):
+            raise ValueError("Invalid saved move")
+        player = actor if actor is not None else raw.get("player")
+        if type(player) is not int or not 1 <= player <= players:
+            raise ValueError("Invalid player")
+        if "player" in raw and (type(raw["player"]) is not int or raw["player"] != player):
+            raise ValueError("Contradictory player")
+
+        if "action_idx" in raw:
+            # Earlier exports stored just the policy index, including valid zero.
+            action = raw["action_idx"]
+            if isinstance(action, str) and action.isdecimal():
+                action = int(action)
+            if type(action) is not int or not 0 <= action < policy_size:
+                raise ValueError("Invalid policy index")
+        else:
+            # GameReplayDB stores a serialized Move, not a policy index.
+            move = Move.model_validate(raw)
+            validate_move_positions_strict(move)
+            # A standard policy cannot distinguish the two paths over joined
+            # edges or which ring the player chose to leave behind.
+            if raw.get("direction") is not None or move.leaves is not None:
+                continue
+            action = encode_move_for_board(move, board)
+            if action == INVALID_MOVE_INDEX:
+                continue
+            if not 0 <= action < policy_size:
+                raise ValueError("Encoded action outside board policy")
+        entries.append((int(number), player, action))
+    return entries
 
 
 def demonstrate_prioritized_sampling(buffer: PrioritizedReplayBuffer, batch_size: int = 32):
@@ -520,7 +530,7 @@ def main():
     parser.add_argument(
         "--output",
         type=str,
-        help="Output path (for --build)",
+        help="New output path for --build (must not exist)",
     )
     parser.add_argument(
         "--board",
@@ -554,18 +564,18 @@ def main():
         "--alpha",
         type=float,
         default=DEFAULT_ALPHA,
-        help="Priority exponent",
+        help="Initial priority exponent for --build",
     )
     parser.add_argument(
         "--beta",
         type=float,
         default=DEFAULT_BETA,
-        help="Importance sampling exponent",
+        help="Initial importance sampling exponent for --build",
     )
     parser.add_argument(
         "--indices",
         type=str,
-        help="Comma-separated indices for update",
+        help="Comma-separated tree indices from sample() for update",
     )
     parser.add_argument(
         "--priorities",
@@ -577,14 +587,24 @@ def main():
 
     if args.build:
         output_path = Path(args.output or args.buffer)
-        buffer = build_buffer_from_database(
-            db_path=Path(args.db),
-            board_type=args.board,
-            num_players=args.players,
-            capacity=args.capacity,
-            max_games=args.max_games,
-        )
-        buffer.save(output_path)
+        try:
+            if os.path.lexists(output_path):
+                raise FileExistsError(f"Choose a new output path, {output_path} already exists")
+            buffer = build_buffer_from_database(
+                db_path=Path(args.db),
+                board_type=args.board,
+                num_players=args.players,
+                capacity=args.capacity,
+                max_games=args.max_games,
+                alpha=args.alpha,
+                beta=args.beta,
+            )
+            if not buffer:
+                raise ValueError("No matching replay samples")
+            buffer.save(output_path, require_absent=True)
+        except (OSError, sqlite3.Error, ValueError) as error:
+            logger.error("Cannot build replay buffer: %s", error)
+            return 1
         print(f"\nBuffer saved to {output_path}")
         return 0
 
@@ -618,7 +638,3 @@ def main():
 
     parser.print_help()
     return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

@@ -114,6 +114,7 @@ describe('ProfilePage: deleting the account', () => {
     await user.click(inDialog.getByRole('button', { name: 'Keep my account' }));
     expect(screen.getByRole('alertdialog')).toBeInTheDocument();
     expect(deleteAccount).toHaveBeenCalledTimes(1);
+    expect(deleteAccount).toHaveBeenCalledWith('u1');
     expect(mockLogout).not.toHaveBeenCalled();
 
     await act(async () => finish());
@@ -148,8 +149,35 @@ describe('ProfilePage: deleting the account', () => {
     expect(deleteAccount).not.toHaveBeenCalled();
   });
 
+  it.each(['success', 'deactivated', 'timeout'])(
+    'does not sign the replacement account out after a late %s reply',
+    async (result) => {
+      deleteAccount.mockImplementationOnce(async () => {
+        signInAs('u2');
+        if (result === 'deactivated') throw refusal('AUTH_ACCOUNT_DEACTIVATED');
+        if (result === 'timeout') throw { code: 'ECONNABORTED' };
+      });
+      await confirm();
+      await waitFor(() =>
+        expect(toast.error).toHaveBeenCalledWith(
+          expect.stringContaining('sign-in changed'),
+          expect.anything()
+        )
+      );
+      expect(getProfile).toHaveBeenCalledTimes(1);
+      expect(mockLogout).not.toHaveBeenCalled();
+      expect(toast.success).not.toHaveBeenCalled();
+    }
+  );
+
+  // A 401 ends the session before the caller receives the server's reason.
+  async function deactivated() {
+    localStorage.removeItem('token');
+    throw refusal('AUTH_ACCOUNT_DEACTIVATED');
+  }
+
   it('knows from the refusal that an earlier attempt has worked', async () => {
-    deleteAccount.mockRejectedValue(refusal('AUTH_ACCOUNT_DEACTIVATED'));
+    deleteAccount.mockImplementationOnce(deactivated);
     await confirm();
     await waitFor(() => expect(mockLogout).toHaveBeenCalledTimes(1));
     expect(toast.success).toHaveBeenCalledTimes(1);
@@ -172,7 +200,8 @@ describe('ProfilePage: deleting the account', () => {
     });
 
     it('counts the account as deleted only if the server says so', async () => {
-      const inDialog = await confirmAfter(refusal('AUTH_ACCOUNT_DEACTIVATED'));
+      getProfile.mockResolvedValueOnce(mockAccount).mockImplementationOnce(deactivated);
+      const inDialog = await confirm();
       await waitFor(() => expect(mockLogout).toHaveBeenCalledTimes(1));
       expect(inDialog.queryByText(/Could not confirm/)).not.toBeInTheDocument();
       expect(deleteAccount).toHaveBeenCalledTimes(1);
@@ -189,6 +218,17 @@ describe('ProfilePage: deleting the account', () => {
       );
       expect(toast.success).not.toHaveBeenCalled();
       expect(mockLogout).not.toHaveBeenCalled();
+    });
+
+    it('does not suggest trying again on evidence from a different account', async () => {
+      getProfile
+        .mockResolvedValueOnce(mockAccount)
+        .mockResolvedValueOnce({ ...mockAccount, id: 'u2' });
+      const inDialog = await confirm();
+      expect(await inDialog.findByRole('alert')).toHaveTextContent('Reload the page to see');
+      expect(getProfile).toHaveBeenLastCalledWith(expect.any(AbortSignal), mockAccount.id);
+      expect(mockLogout).not.toHaveBeenCalled();
+      expect(deleteAccount).toHaveBeenCalledTimes(1);
     });
 
     it('says that the account still exists', async () => {

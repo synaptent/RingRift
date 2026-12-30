@@ -47,11 +47,14 @@ def finished_4p():
 
 
 @pytest.fixture(autouse=True)
-def _no_cluster_manifest(monkeypatch: pytest.MonkeyPatch) -> None:
+def _isolate_export(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
     def no_manifest():
         raise RuntimeError("tests must not touch the real cluster manifest")
 
     monkeypatch.setattr("app.distributed.cluster_manifest.get_cluster_manifest", no_manifest)
+    monkeypatch.setattr("app.coordination.event_emission_helpers.safe_emit_event_async", AsyncMock(return_value=False))
 
 
 def _export_sequential(tmp_path: Path, initial, moves, final, winner: int, players: int, *extra: str):
@@ -383,3 +386,30 @@ def test_bad_sqlite_policy_rows_block_publication(finished_4p, tmp_path, monkeyp
     with pytest.raises(ValueError, match="move_probs"):
         _export_sequential(tmp_path, initial, moves, final, final.winner, 4)
     assert out.read_bytes() == b"previous"
+
+
+@pytest.mark.parametrize(("flag", "width", "extractor"), [
+    ("--include-heuristics", 21, "extract_heuristic_features"),
+    ("--full-heuristics", 49, "extract_full_heuristic_features"),
+])
+def test_recompute_only_the_damaged_cached_vector(finished_4p, tmp_path, monkeypatch, flag, width, extractor):
+    initial, moves, final = finished_4p
+    db_path = tmp_path / "experimental_features.db"
+    out = tmp_path / "experimental_features.npz"
+    valid = np.full(width, 0.25, dtype=np.float32)
+    recomputed = np.full(width, 0.75, dtype=np.float32)
+    with GameReplayDB(str(db_path)) as db:
+        db.store_game("game", initial, final, moves, store_history_entries=False, snapshot_interval=0)
+        db.store_move_heuristics("game", 0, valid)
+        db.store_move_heuristics("game", 1, np.full(width, np.nan, dtype=np.float32))
+
+    monkeypatch.setattr(f"scripts.export_replay_dataset.{extractor}", lambda *args, **kwargs: recomputed)
+    export_main([
+        "--db", str(db_path), "--board-type", "hex8", "--num-players", "4",
+        "--output", str(out), "--encoder-version", "v2", "--board-aware-encoding",
+        "--single-threaded", "--allow-noncanonical", "--no-strict", "--min-moves", "2",
+        "--max-move-index", "1", flag,
+    ])
+    with safe_load_npz(out) as data:
+        np.testing.assert_array_equal(data["move_numbers"], [0, 1])
+        np.testing.assert_array_equal(data["heuristics"], np.stack([valid, recomputed]))

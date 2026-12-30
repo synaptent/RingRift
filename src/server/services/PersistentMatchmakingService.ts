@@ -25,6 +25,7 @@ interface QueueEntry {
   preferences: MatchmakingPreferences;
   rating: number;
   joinedAt: Date;
+  joinOrder: number;
   matchCreationInProgress?: boolean;
 }
 
@@ -38,6 +39,7 @@ interface QueueEntry {
  */
 export class PersistentMatchmakingService {
   private localQueue: Map<string, QueueEntry> = new Map(); // userId -> entry
+  private nextJoinOrder = 0;
   private matchCheckInterval: NodeJS.Timeout | null = null;
   private heartbeatInterval: NodeJS.Timeout | null = null;
   private matchCheckInFlight = false;
@@ -121,6 +123,8 @@ export class PersistentMatchmakingService {
       if (!db) throw new Error('Matchmaking database unavailable');
       const ticketId = uuidv4();
       const joinedAt = new Date();
+      // Writes can finish in reverse order, even for tickets in the same millisecond.
+      const joinOrder = this.nextJoinOrder++;
       const stored = await serializableWrite(db, async (tx) => {
         const row = await tx.matchmakingQueue.create({
           data: {
@@ -162,7 +166,12 @@ export class PersistentMatchmakingService {
         preferences,
         rating,
         joinedAt,
+        joinOrder,
       };
+      if (this.hasExpired(entry, Date.now())) {
+        await this.expireEntry(entry);
+        return;
+      }
       this.localQueue.set(userId, entry);
       this.admissions.delete(userId);
       this.emitStatus(entry);
@@ -183,7 +192,18 @@ export class PersistentMatchmakingService {
     const entry = this.localQueue.get(userId);
     if (!entry || (socketId && entry.socketId !== socketId)) return;
     this.localQueue.delete(userId);
+    if (outcome === 'expired') return this.expireEntry(entry);
     await this.cancelQueueEntry(entry, outcome);
+  }
+
+  private async expireEntry(entry: QueueEntry) {
+    // No ticket ID goes over the wire. End the local search before an await
+    // lets a new search (or even a match) reach this socket first.
+    try {
+      this.emitStatus(entry, false);
+    } finally {
+      await this.cancelQueueEntry(entry, 'expired');
+    }
   }
 
   private async cancelQueueEntry(
@@ -274,9 +294,7 @@ export class PersistentMatchmakingService {
   private async processQueue() {
     await this.cleanupStaleEntries();
 
-    const entries = Array.from(this.localQueue.values()).sort(
-      (a, b) => a.joinedAt.getTime() - b.joinedAt.getTime()
-    );
+    const entries = Array.from(this.localQueue.values()).sort((a, b) => a.joinOrder - b.joinOrder);
 
     const matchedUserIds = new Set<string>();
 
@@ -294,41 +312,42 @@ export class PersistentMatchmakingService {
     }
   }
 
+  private hasExpired(entry: QueueEntry, now: number): boolean {
+    return now - entry.joinedAt.getTime() > this.MAX_WAIT_TIME_MS * 2;
+  }
+
   private async cleanupStaleEntries(): Promise<void> {
     for (const entry of [...this.localQueue.values()]) {
       if (this.localQueue.get(entry.userId) !== entry) continue;
       const connected = this.isCurrent(entry);
       // A direct join can still be awaiting a committed match when the expiry timer fires.
       if (connected && entry.matchCreationInProgress) continue;
-      if (connected && Date.now() - entry.joinedAt.getTime() <= this.MAX_WAIT_TIME_MS * 2) continue;
+      if (connected && !this.hasExpired(entry, Date.now())) continue;
       await this.removeFromQueue(
         entry.userId,
         entry.socketId,
         connected ? 'expired' : 'cancelled_disconnect'
       );
-      if (connected) this.emitStatus(entry, false);
     }
   }
 
+  private acceptsRating(entry: QueueEntry, rating: number, now: number): boolean {
+    const wait = Math.min(this.MAX_WAIT_TIME_MS, Math.max(0, now - entry.joinedAt.getTime()));
+    const buffer = this.RATING_EXPANSION_RATE * Math.floor(wait / this.MATCH_CHECK_INTERVAL_MS);
+    const { min, max } = entry.preferences.ratingRange;
+    return rating >= min - buffer && rating <= max + buffer;
+  }
+
   private async findMatch(player: QueueEntry): Promise<QueueEntry | null> {
-    if (!this.isCurrent(player) || player.matchCreationInProgress) return null;
     const now = Date.now();
-    const waitTime = Math.max(0, now - player.joinedAt.getTime());
-
-    const cappedWait = Math.min(
-      waitTime,
-      this.MATCH_CHECK_INTERVAL_MS * Math.ceil(this.MAX_WAIT_TIME_MS / this.MATCH_CHECK_INTERVAL_MS)
-    );
-    const expansionFactor = Math.floor(cappedWait / this.MATCH_CHECK_INTERVAL_MS);
-    const ratingBuffer = this.RATING_EXPANSION_RATE * expansionFactor;
-
-    const minRating = player.preferences.ratingRange.min - ratingBuffer;
-    const maxRating = player.preferences.ratingRange.max + ratingBuffer;
+    if (!this.isCurrent(player) || player.matchCreationInProgress || this.hasExpired(player, now))
+      return null;
 
     let opponent: QueueEntry | null = null;
 
     for (const other of this.localQueue.values()) {
-      if (other.userId === player.userId) continue;
+      if (other.userId === player.userId || this.hasExpired(other, now)) continue;
+      if (opponent && opponent.joinOrder < other.joinOrder) continue;
       if (other.matchCreationInProgress || !this.isCurrent(other)) continue;
       if (other.preferences.boardType !== player.preferences.boardType) continue;
 
@@ -338,22 +357,11 @@ export class PersistentMatchmakingService {
         other.preferences.timeControl.min <= player.preferences.timeControl.max;
       if (!tcOverlap) continue;
 
-      const otherWaitTime = Math.min(
-        this.MAX_WAIT_TIME_MS,
-        Math.max(0, now - other.joinedAt.getTime())
-      );
-      const otherExpansion = Math.floor(otherWaitTime / this.MATCH_CHECK_INTERVAL_MS);
-      const otherBuffer = this.RATING_EXPANSION_RATE * otherExpansion;
-
-      const otherMin = other.preferences.ratingRange.min - otherBuffer;
-      const otherMax = other.preferences.ratingRange.max + otherBuffer;
-
-      const playerFitsOther = player.rating >= otherMin && player.rating <= otherMax;
-      const otherFitsPlayer = other.rating >= minRating && other.rating <= maxRating;
-
-      if (playerFitsOther && otherFitsPlayer) {
+      if (
+        this.acceptsRating(player, other.rating, now) &&
+        this.acceptsRating(other, player.rating, now)
+      ) {
         opponent = other;
-        break;
       }
     }
 
@@ -497,8 +505,13 @@ export class PersistentMatchmakingService {
   private emitStatus(entry: QueueEntry, inQueue = true) {
     const now = Date.now();
     const waitTime = Math.max(0, now - entry.joinedAt.getTime());
-    const entries = Array.from(this.localQueue.values());
-    const position = entries.findIndex((e) => e.userId === entry.userId) + 1;
+    let position = 0;
+    if (inQueue) {
+      position = 1;
+      for (const other of this.localQueue.values()) {
+        if (other.joinOrder < entry.joinOrder && !this.hasExpired(other, now)) position++;
+      }
+    }
 
     const baseEstimate = 30000;
     const estimatedWaitTime = Math.max(5000, baseEstimate - waitTime);

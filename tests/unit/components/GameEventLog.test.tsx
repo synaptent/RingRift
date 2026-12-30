@@ -371,9 +371,9 @@ describe('GameEventLog', () => {
           }),
         }),
       ];
-      // With squareRankFromBottom: d5 = (3,3), e4 = (4,4)
+      // With squareRankFromBottom: c6 = (2,2), d5 = (3,3), e4 = (4,4)
       render(<GameEventLog history={history} />);
-      expect(screen.getByText(/P1 continued capture over d5 to e4 x1/)).toBeInTheDocument();
+      expect(screen.getByText(/P1 continued capture from c6 over d5 to e4 x1/)).toBeInTheDocument();
     });
 
     describe('recorded decisions', () => {

@@ -1,10 +1,6 @@
 """Checkpoint utility functions for atomic file operations.
 
-This module consolidates the atomic save pattern that was previously
-duplicated across:
-- app/training/checkpointing.py (lines 204-218, 361-370)
-- app/training/model_versioning.py (lines 529-557, 885-896)
-- app/training/checkpoint_unified.py (lines 370-382)
+Use these helpers for single-file checkpoint writers that take a path.
 
 Usage:
     from app.training.checkpoint_utils import atomic_save, atomic_torch_save
@@ -32,13 +28,15 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from app.utils.file_utils import atomic_output_path
+
 logger = logging.getLogger(__name__)
 
 # Default temp file suffix
-TEMP_SUFFIX = '.tmp'
+TEMP_SUFFIX = ".tmp"
 
 # Hash algorithms supported
-HASH_SHA256 = 'sha256'
+HASH_SHA256 = "sha256"
 
 
 def compute_file_hash(file_path: Path, algorithm: str = HASH_SHA256) -> str:
@@ -55,9 +53,9 @@ def compute_file_hash(file_path: Path, algorithm: str = HASH_SHA256) -> str:
         raise ValueError(f"Unsupported hash algorithm: {algorithm}")
 
     hasher = hashlib.sha256()
-    with open(file_path, 'rb') as f:
+    with open(file_path, "rb") as f:
         # Read in chunks for memory efficiency with large files
-        for chunk in iter(lambda: f.read(8192), b''):
+        for chunk in iter(lambda: f.read(8192), b""):
             hasher.update(chunk)
     return hasher.hexdigest()
 
@@ -75,18 +73,16 @@ def fsync_file(file_path: Path) -> bool:
         True if fsync succeeded, False if fell back to global sync
     """
     try:
-        with open(file_path, 'rb') as f:
+        with open(file_path, "rb") as f:
             os.fsync(f.fileno())
         return True
     except OSError as e:
         # fsync may fail on some filesystems (e.g., NFS without sync option)
         # Fall back to global sync as a last resort
         logger.debug(f"fsync failed ({e}), using os.sync() fallback")
-        try:
+        # os.sync() is unavailable on some platforms.
+        with contextlib.suppress(OSError, AttributeError):
             os.sync()
-        except (OSError, AttributeError):
-            # os.sync() not available on all platforms (e.g., Windows)
-            pass
         return False
 
 
@@ -105,11 +101,11 @@ def atomic_save(
     - Network filesystem issues
 
     Args:
-        save_func: Function that writes data to a path (receives temp path)
+        save_func: Write and close one file at the supplied private path
         file_path: Final destination path
         temp_suffix: Suffix for temporary file (default: '.tmp')
         sync_to_disk: Whether to fsync before rename (default: True)
-        verify_hash: Whether to compute and return hash after save
+        verify_hash: Whether to hash the staged output before replacement
 
     Returns:
         File hash if verify_hash=True, else None
@@ -123,33 +119,17 @@ def atomic_save(
         ...     file_path=Path("model.pth"),
         ... )
     """
-    file_path = Path(file_path)
-    temp_path = file_path.with_suffix(file_path.suffix + temp_suffix)
-
     try:
-        # Ensure parent directory exists
-        file_path.parent.mkdir(parents=True, exist_ok=True)
-
-        # Save to temp file
-        save_func(temp_path)
-
-        # Sync to disk to ensure durability
-        if sync_to_disk:
-            fsync_file(temp_path)
-
-        # Atomically rename temp to final
-        temp_path.rename(file_path)
-
-        # Compute hash if requested
-        if verify_hash:
-            return compute_file_hash(file_path)
-        return None
-
+        with atomic_output_path(file_path, temp_suffix=temp_suffix) as temp_path:
+            save_func(temp_path)
+            if not temp_path.is_file():
+                raise FileNotFoundError(f"Writer did not create {temp_path.name}")
+            if sync_to_disk:
+                fsync_file(temp_path)
+            # A later writer can replace the destination as soon as we publish.
+            # Return the hash of this writer's bytes, or keep the old file on error.
+            return compute_file_hash(temp_path) if verify_hash else None
     except Exception as e:
-        # Clean up temp file on failure
-        if temp_path.exists():
-            with contextlib.suppress(OSError):
-                temp_path.unlink()
         raise RuntimeError(f"Failed to save {file_path}: {e}") from e
 
 
@@ -218,10 +198,7 @@ def load_with_validation(
 
     # Validate hash if expected
     if expected_hash and actual_hash != expected_hash:
-        raise ValueError(
-            f"Checkpoint hash mismatch: expected {expected_hash[:16]}..., "
-            f"got {actual_hash[:16]}..."
-        )
+        raise ValueError(f"Checkpoint hash mismatch: expected {expected_hash[:16]}..., got {actual_hash[:16]}...")
 
     # Load the checkpoint using safe loading utility
     data = safe_load_checkpoint(file_path, map_location="cpu", warn_on_unsafe=False)
@@ -230,14 +207,14 @@ def load_with_validation(
 
 
 __all__ = [
-    'HASH_SHA256',
+    "HASH_SHA256",
     # Constants
-    'TEMP_SUFFIX',
+    "TEMP_SUFFIX",
     # Core functions
-    'atomic_save',
-    'atomic_torch_save',
+    "atomic_save",
+    "atomic_torch_save",
     # Utilities
-    'compute_file_hash',
-    'fsync_file',
-    'load_with_validation',
+    "compute_file_hash",
+    "fsync_file",
+    "load_with_validation",
 ]

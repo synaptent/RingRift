@@ -1,3 +1,4 @@
+import { clampAILevel } from '../../shared/utils/aiLevels';
 import { verifyHostedHistory, HostedHistoryConflict } from '../services/hostedHistory';
 import { servedModel } from '../services/servedModel';
 import { readGameSnapshot, replayMetadata, replayOpponents } from '../services/replayMetadata';
@@ -452,7 +453,7 @@ sandboxHelperRoutes.post(
     const difficultyRaw = body.difficulty;
     const difficulty =
       typeof difficultyRaw === 'number' && Number.isFinite(difficultyRaw)
-        ? Math.max(1, Math.min(10, Math.round(difficultyRaw)))
+        ? clampAILevel(difficultyRaw)
         : 5;
 
     const aiClient = getAIServiceClient();
@@ -575,9 +576,7 @@ sandboxHelperRoutes.get(
         ? Math.max(2, Math.min(4, parseInt(rawNumPlayers, 10)))
         : undefined;
     const difficulty =
-      rawDifficulty !== undefined
-        ? Math.max(1, Math.min(10, parseInt(rawDifficulty, 10)))
-        : undefined;
+      rawDifficulty !== undefined ? clampAILevel(parseInt(rawDifficulty, 10)) : undefined;
 
     const aiClient = getAIServiceClient();
     try {
@@ -1082,7 +1081,7 @@ router.get(
  *                   success: false
  *                   error:
  *                     code: VALIDATION_INVALID_DIFFICULTY
- *                     message: AI difficulty must be between 1 and 10
+ *                     message: AI difficulty must be between 1 and 20
  *       401:
  *         $ref: '#/components/responses/Unauthorized'
  *       429:

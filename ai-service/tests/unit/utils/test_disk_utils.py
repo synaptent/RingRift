@@ -6,6 +6,8 @@ when disk fills up.
 
 from __future__ import annotations
 
+import errno
+import sqlite3
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -18,7 +20,31 @@ from app.utils.disk_utils import (
     check_disk_space_available,
     ensure_disk_space,
     get_available_disk_space,
+    is_enospc_error,
 )
+
+
+@pytest.mark.parametrize(
+    ("error", "full"),
+    [
+        (sqlite3.OperationalError("disk I/O error"), False),
+        (sqlite3.OperationalError("database or disk is full"), True),
+        (OSError(errno.ENOMEM, "Cannot allocate memory"), False),
+        (OSError(errno.ENOSPC, "write failed"), True),
+        (OSError(errno.EIO, "read failed", "disk full.txt"), False),
+    ],
+)
+def test_only_space_failures_get_reclassified(error, full):
+    assert is_enospc_error(error) is full
+
+
+def test_sqlite_result_code_takes_precedence_over_message():
+    error = sqlite3.OperationalError("write failed")
+    error.sqlite_errorcode = sqlite3.SQLITE_FULL
+    assert is_enospc_error(error)
+    error = sqlite3.OperationalError("disk full")
+    error.sqlite_errorcode = sqlite3.SQLITE_IOERR_WRITE
+    assert not is_enospc_error(error)
 
 
 class TestGetAvailableDiskSpace:

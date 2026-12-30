@@ -369,34 +369,13 @@ class TestModelFactoryLiveBugs:
         # Matching expected_players=2 passes cleanly
         validate_model_value_head(model, expected_players=2)
 
-    def test_prepare_training_model_artifacts_does_not_swallow_value_head_mismatch_after_load(
-        self, tmp_path
-    ) -> None:
-        """Value head mismatch after loading init_weights must raise ValueError, not be silently swallowed."""
+    def _prepare(self, tmp_path, fake_model, ckpt_file, *, initial=True, strict=False):
         from app.training.config import TrainConfig
         from app.training.model_factory import prepare_training_model_artifacts
-
-        ckpt_file = tmp_path / "init.pth"
-        ckpt_file.write_bytes(b"placeholder")
-
-        class FakeModel(nn.Module):
-            def __init__(self) -> None:
-                super().__init__()
-                self.num_players = 2
-                self.conv1 = nn.Conv2d(40, 8, 1)
-                self.value_fc2 = nn.Linear(8, 2)
-
-        fake_model = FakeModel()
-
-        def corrupt_value_head(*args, **kwargs):
-            # Simulate checkpoint load changing value head / num_players mismatch
-            fake_model.num_players = 4
-            return {"missing_keys": [], "unexpected_keys": []}
 
         cfg = TrainConfig(board_type=BoardType.HEX8, epochs_per_iter=1, batch_size=4)
         with (
             patch("app.training.model_factory.create_training_model", return_value=fake_model),
-            patch("app.training.checkpointing.load_weights_only", side_effect=corrupt_value_head),
             patch(
                 "app.ai.neural_net.architecture_registry.get_encoder_version_from_checkpoint",
                 return_value="v2",
@@ -405,9 +384,8 @@ class TestModelFactoryLiveBugs:
                 "app.ai.neural_net.architecture_registry.get_model_version_from_checkpoint",
                 return_value="v2",
             ),
-            pytest.raises(ValueError, match="Model value head mismatch"),
         ):
-            prepare_training_model_artifacts(
+            return prepare_training_model_artifacts(
                 config=cfg,
                 model_version="v2",
                 model_type="cnn",
@@ -436,9 +414,9 @@ class TestModelFactoryLiveBugs:
                 auto_tune_batch_size=False,
                 target_memory_fraction=None,
                 safe_mode=False,
-                save_path=str(tmp_path / "missing_save.pth"),
-                init_weights_path=str(ckpt_file),
-                init_weights_strict=False,
+                save_path=str(tmp_path / "unused.pth" if initial else ckpt_file),
+                init_weights_path=str(ckpt_file) if initial else None,
+                init_weights_strict=strict,
                 resume_path=None,
                 find_unused_parameters=False,
                 warmup_epochs=0,
@@ -455,3 +433,83 @@ class TestModelFactoryLiveBugs:
                 has_training_enhancements=False,
                 evaluation_feedback_handler_cls=None,
             )
+
+    def test_prepare_training_model_artifacts_does_not_swallow_value_head_mismatch_after_load(
+        self, tmp_path
+    ) -> None:
+        """Value head mismatch after loading init_weights must raise ValueError, not be silently swallowed."""
+        ckpt_file = tmp_path / "init.pth"
+        ckpt_file.write_bytes(b"placeholder")
+        fake_model = _TinyNetwork()
+
+        def corrupt_value_head(*args, **kwargs):
+            fake_model.num_players = 4
+            return {"missing_keys": [], "unexpected_keys": []}
+
+        with (
+            patch("app.training.checkpointing.load_weights_only", side_effect=corrupt_value_head),
+            pytest.raises(ValueError, match="Model value head mismatch"),
+        ):
+            self._prepare(tmp_path, fake_model, ckpt_file)
+
+    @pytest.mark.parametrize("source", ["transfer", "strict", "save", "public"])
+    def test_rejected_weights_leave_every_parameter_and_buffer_fresh(self, tmp_path, source):
+        from app.training.model_factory import load_model_weights
+
+        model = _TinyNetwork()
+        before = {k: v.clone() for k, v in model.state_dict().items()}
+        # A compatible trunk is copied before PyTorch reports the incompatible head,
+        # even when strict=False. The fallback must not train on that partial copy.
+        weights = {k: torch.full_like(v, 7) for k, v in before.items()}
+        weights["value_fc2.weight"] = torch.ones(4, 8)
+        path = tmp_path / "mixed.pth"
+        torch.save({"model_state_dict": weights}, path)
+        if source == "public":
+            assert not load_model_weights(model, str(path), torch.device("cpu"))
+        else:
+            artifacts = self._prepare(
+                tmp_path, model, path, initial=source != "save", strict=source == "strict"
+            )
+            assert artifacts.model is model
+        for name, value in model.state_dict().items():
+            assert torch.equal(value, before[name]), name
+
+    def test_failed_restore_cannot_report_a_fresh_start(self, tmp_path):
+        from app.training.model_factory import load_model_weights
+
+        model = _TinyNetwork()
+        path = tmp_path / "init.pth"
+        torch.save(model.state_dict(), path)
+        with (
+            patch.object(
+                model, "load_state_dict",
+                side_effect=[RuntimeError("load failed"), RuntimeError("restore failed")],
+            ),
+            pytest.raises(RuntimeError, match="restore failed"),
+        ):
+            load_model_weights(model, str(path), torch.device("cpu"))
+
+    @pytest.mark.parametrize("initial", [True, False])
+    def test_accepted_weights_stay_loaded(self, tmp_path, initial):
+        model = _TinyNetwork()
+        bias = model.value_fc2.bias.detach().clone()
+        weights = {k: torch.full_like(v, 7) for k, v in model.state_dict().items()}
+        if initial:
+            # A deliberately partial transfer is allowed without strict matching.
+            del weights["value_fc2.bias"]
+        path = tmp_path / "accepted.pth"
+        torch.save(weights, path)
+        artifacts = self._prepare(tmp_path, model, path, initial=initial)
+        if initial:
+            assert torch.equal(model.value_fc2.bias, bias)
+        for name, value in weights.items():
+            assert torch.equal(artifacts.model.state_dict()[name], value), name
+
+
+class _TinyNetwork(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.num_players = 2
+        self.conv1 = nn.Conv2d(40, 8, 1)
+        self.value_fc2 = nn.Linear(8, 2)
+        self.register_buffer("seen", torch.zeros(1))

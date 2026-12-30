@@ -45,6 +45,8 @@ jest.mock('../../src/client/hooks/useSandboxInteractions', () => ({
 }));
 
 jest.mock('../../src/client/services/api', () => ({
+  GameAccountChangedError: jest.requireActual('../../src/client/services/api')
+    .GameAccountChangedError,
   gameApi: {
     createGame: jest.fn(),
   },
@@ -452,10 +454,41 @@ describe('SandboxGameHost', () => {
         );
       });
 
+      it('can decline an offline preset and return to the previous result', async () => {
+        const user = userEvent.setup();
+        const previous = finishGame(['human', 'ai'], 1, 1);
+        previous.unmount();
+        const savedFetch = global.fetch;
+        global.fetch = jest.fn().mockRejectedValue(new TypeError('offline'));
+        try {
+          jest
+            .mocked(checkOpponents)
+            .mockImplementationOnce(
+              jest.requireActual('../../src/client/utils/aiOpponent').checkOpponents
+            );
+          previous.remount('/sandbox?preset=learn-basics-hex8');
+          const cancel = await screen.findByRole('button', { name: 'Cancel new game' });
+          await user.click(cancel);
+          expect(cancel).not.toBeInTheDocument();
+          expect(screen.getByRole('dialog')).toBeVisible();
+          expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+          expect(gameApi.createGame).not.toHaveBeenCalled();
+        } finally {
+          global.fetch = savedFetch;
+        }
+      });
+
       it('restores the result on cancellation and ignores the late check', async () => {
         const finish = openPreset('learn-basics-hex8');
         await waitFor(() => expect(checkOpponents).toHaveBeenCalledTimes(1));
-        expect(checkOpponents).toHaveBeenCalledWith('hex8', 2, [2], false, expect.any(AbortSignal));
+        expect(checkOpponents).toHaveBeenCalledWith(
+          'hex8',
+          2,
+          [2],
+          false,
+          expect.any(AbortSignal),
+          'preset'
+        );
         expect(screen.queryByRole('dialog')).toBeNull();
         fireEvent.click(screen.getByRole('button', { name: /cancel check/i }));
         expect(screen.getByRole('dialog')).toBeVisible();
@@ -499,6 +532,7 @@ describe('SandboxGameHost', () => {
           );
         fireEvent.click(again());
         const prompt = await screen.findByText('Try again');
+        expect(screen.getByRole('button', { name: 'Cancel rematch' })).toBeVisible();
         expect(prompt).toHaveFocus();
         await act(async () => {
           fireEvent.keyDown(prompt, { key: 'Escape' });
@@ -1624,7 +1658,14 @@ describe('SandboxGameHost', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
     await waitFor(() =>
-      expect(checkOpponents).toHaveBeenCalledWith('square8', 2, [5], false, expect.any(AbortSignal))
+      expect(checkOpponents).toHaveBeenCalledWith(
+        'square8',
+        2,
+        [5],
+        false,
+        expect.any(AbortSignal),
+        'setup'
+      )
     );
     expect(gameApi.createGame).not.toHaveBeenCalled();
     expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
@@ -1799,7 +1840,8 @@ describe('SandboxGameHost', () => {
         isRated: false,
         isPrivate: true,
         aiOpponents: { count: 1, difficulty: [5], mode: 'service' },
-      })
+      }),
+      'user-1'
     );
   });
 

@@ -19,8 +19,8 @@ import type {
 } from '../../../src/client/services/api';
 
 // Mock the game API so we can control the history payload returned to the panel
-const mockGetGameHistory = jest.fn<Promise<GameHistoryResponse>, [string, AbortSignal?]>();
-const mockGetGameDetails = jest.fn<Promise<GameDetailsResponse>, [string, AbortSignal?]>();
+const mockGetGameHistory = jest.fn<Promise<GameHistoryResponse>, [string, AbortSignal?, string?]>();
+const mockGetGameDetails = jest.fn<Promise<GameDetailsResponse>, [string, AbortSignal?, string?]>();
 
 jest.mock('../../../src/client/services/api', () => {
   const actual = jest.requireActual('../../../src/client/services/api');
@@ -28,8 +28,8 @@ jest.mock('../../../src/client/services/api', () => {
     ...actual,
     gameApi: {
       ...actual.gameApi,
-      getGameHistory: (...args: [string, AbortSignal?]) => mockGetGameHistory(...args),
-      getGameDetails: (...args: [string, AbortSignal?]) => mockGetGameDetails(...args),
+      getGameHistory: (...args: [string, AbortSignal?, string?]) => mockGetGameHistory(...args),
+      getGameDetails: (...args: [string, AbortSignal?, string?]) => mockGetGameDetails(...args),
     },
   };
 });
@@ -3510,7 +3510,11 @@ describe('GameHistoryPanel', () => {
     fireEvent.click(headerButton);
 
     await waitFor(() => {
-      expect(mockGetGameHistory).toHaveBeenCalledWith('lazy-game', expect.any(AbortSignal));
+      expect(mockGetGameHistory).toHaveBeenCalledWith(
+        'lazy-game',
+        expect.any(AbortSignal),
+        undefined
+      );
       expect(screen.getByText('Player One')).toBeInTheDocument();
     });
   });
@@ -3733,12 +3737,26 @@ describe('GameHistoryPanel', () => {
     return { history, details };
   }
 
-  async function openTwoMoveReplay(onRender?: React.ProfilerOnRenderCallback) {
+  it('passes the spectator viewer for both replay requests', async () => {
+    await openTwoMoveReplay(undefined, 'spectator');
+    expect(mockGetGameHistory).toHaveBeenCalledWith(
+      'replay-game',
+      expect.any(AbortSignal),
+      'spectator'
+    );
+    expect(mockGetGameDetails).toHaveBeenCalledWith(
+      'replay-game',
+      expect.any(AbortSignal),
+      'spectator'
+    );
+  });
+
+  async function openTwoMoveReplay(onRender?: React.ProfilerOnRenderCallback, viewerId?: string) {
     const { history, details } = twoMoveRecording();
     mockGetGameHistory.mockResolvedValueOnce(history);
     mockGetGameDetails.mockResolvedValueOnce(details);
 
-    const panel = <GameHistoryPanel gameId="replay-game" />;
+    const panel = <GameHistoryPanel gameId="replay-game" viewerId={viewerId} />;
     render(
       onRender ? (
         <React.Profiler id="history" onRender={onRender}>
@@ -3760,7 +3778,11 @@ describe('GameHistoryPanel', () => {
 
     // Ensure we fetched game details to construct the GameRecord adapter
     await waitFor(() => {
-      expect(mockGetGameDetails).toHaveBeenCalledWith('replay-game', expect.any(AbortSignal));
+      expect(mockGetGameDetails).toHaveBeenCalledWith(
+        'replay-game',
+        expect.any(AbortSignal),
+        viewerId
+      );
     });
 
     // Backend replay panel and playback controls should be visible

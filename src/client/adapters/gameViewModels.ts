@@ -36,7 +36,7 @@ import type {
 } from '../../shared/types/game';
 import { territoryChoiceSpaces } from '../utils/territoryChoiceSpaces';
 import { BOARD_CONFIGS, isSquareBoard, positionToString } from '../../shared/types/game';
-import { describeRecordedDecision } from './decisionHistory';
+import { describeRecordedDecision, describeRecordedTravel } from './decisionHistory';
 import {
   computeRingEliminationVictoryThreshold,
   computeTerritoryVictoryMinimum,
@@ -1441,9 +1441,12 @@ function getDecisionTagForMove(action: Move): string | null {
   return `[${vm.copy.shortLabel}] `;
 }
 
+type EventLogMove = Pick<GameHistoryEntry, 'moveNumber' | 'action'>;
+
 function describeHistoryEntry(
-  entry: GameHistoryEntry,
-  notationOptions?: MoveNotationOptions
+  entry: EventLogMove,
+  notationOptions: MoveNotationOptions,
+  joined: boolean
 ): string {
   const { action } = entry;
   const moveLabel = `#${entry.moveNumber}`;
@@ -1471,21 +1474,12 @@ function describeHistoryEntry(
       return `${moveLabel} — ${playerLabel} placed ${count} ring${count === 1 ? '' : 's'} at ${formatPosition(action.to, notationOptions)}`;
     }
     case 'move_ring':
-    case 'move_stack': {
-      return `${moveLabel} — ${playerLabel} moved from ${formatPosition(action.from, notationOptions)} to ${formatPosition(action.to, notationOptions)}`;
-    }
+    case 'move_stack':
+    case 'overtaking_capture':
+    case 'continue_capture_segment':
+      return `${moveLabel} — ${playerLabel} ${describeRecordedTravel(action, notationOptions, joined)}`;
     case 'build_stack': {
       return `${moveLabel} — ${playerLabel} built stack at ${formatPosition(action.to, notationOptions)} (Δ=${action.buildAmount ?? 1})`;
-    }
-    case 'overtaking_capture': {
-      const capturedCount = action.overtakenRings?.length ?? 0;
-      const captureSuffix = capturedCount > 0 ? ` x${capturedCount}` : '';
-      return `${moveLabel} — ${playerLabel} capture from ${formatPosition(action.from, notationOptions)} over ${formatPosition(action.captureTarget, notationOptions)} to ${formatPosition(action.to, notationOptions)}${captureSuffix}`;
-    }
-    case 'continue_capture_segment': {
-      const capturedCount = action.overtakenRings?.length ?? 0;
-      const captureSuffix = capturedCount > 0 ? ` x${capturedCount}` : '';
-      return `${moveLabel} — ${playerLabel} continued capture over ${formatPosition(action.captureTarget, notationOptions)} to ${formatPosition(action.to, notationOptions)}${captureSuffix}`;
     }
     case 'process_line':
     case 'choose_line_reward': {
@@ -1606,16 +1600,42 @@ export interface ToEventLogViewModelOptions {
   squareRankFromBottom?: boolean;
 }
 
+const RECENT_MOVES = 40;
+
+// The slider counts actions from the opening. A frame can predate its
+// own history entry, and loading a save can restart the structured log.
+export function toSandboxEventLogViewModel(
+  state: GameState | null,
+  through: number | undefined,
+  victory: GameResult | null,
+  scoreEnding: ScoreEnding | undefined
+): EventLogViewModel {
+  const moves = state?.moveHistory ?? [];
+  const history = state?.history ?? [];
+  const end = through ?? (moves.length || history.length);
+  const start = Math.max(0, end - RECENT_MOVES);
+  const entries =
+    !moves.length || history.length === moves.length
+      ? history.slice(start, end)
+      : moves.slice(start, end).map((action, i) => ({ action, moveNumber: start + i + 1 }));
+  return toEventLogViewModel(entries, [], through === undefined ? victory : null, {
+    boardType: state?.boardType ?? 'square8',
+    squareRankFromBottom: true,
+    rulesOptions: state?.rulesOptions,
+    scoreEnding,
+  });
+}
+
 /**
  * Transform game history into EventLogViewModel
  */
 export function toEventLogViewModel(
-  history: GameHistoryEntry[],
+  history: EventLogMove[],
   systemEvents: string[],
   victoryState: GameResult | null | undefined,
   options: ToEventLogViewModelOptions = {}
 ): EventLogViewModel {
-  const { maxEntries = 40, boardType, squareRankFromBottom } = options;
+  const { maxEntries = RECENT_MOVES, boardType, squareRankFromBottom } = options;
 
   // Build notation options for position formatting
   const notationOptions: MoveNotationOptions = {
@@ -1641,7 +1661,11 @@ export function toEventLogViewModel(
     if (entry?.moveNumber == null) continue;
     entries.push({
       key: `move-${entry.moveNumber}`,
-      text: describeHistoryEntry(entry, notationOptions),
+      text: describeHistoryEntry(
+        entry,
+        notationOptions,
+        options.rulesOptions?.boardEdges === 'joined'
+      ),
       type: 'move',
       moveNumber: entry.moveNumber,
     });

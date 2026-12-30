@@ -164,12 +164,35 @@ describe('waiting detail integrity', () => {
     expect(get).toHaveBeenCalledTimes(1);
   });
 
-  it('ignores a terminal response for another room and lets the player retry', async () => {
-    get.mockResolvedValueOnce({ ...details, id: 'other', status: 'abandoned' });
-    render(view([host]));
-    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
-    expect(await screen.findByText(/join\/invite-a/)).toBeVisible();
-  });
+  it.each(['roster update', 'reconnect'])(
+    'closes the room on database cancellation after a %s',
+    async (trigger) => {
+      const room = render(view([host]));
+      expect(await screen.findByText(/join\/invite-a/)).toBeVisible();
+      if (trigger === 'reconnect') room.rerender(view([host], 'A', false));
+      // GET /games/:id can return the database-only status without a host.
+      get.mockResolvedValueOnce({ id: 'room', status: 'cancelled' } as unknown as Game);
+      room.rerender(view(trigger === 'reconnect' ? [host] : [host, guest]));
+      await act(async () => {});
+      expect(screen.getByRole('heading')).toHaveTextContent('Room closed');
+      expect(screen.getByRole('link', { name: 'Back to lobby' })).toHaveAttribute('href', '/lobby');
+      expect(screen.queryByRole('link', { name: 'Reload game' })).toBeNull();
+      expect(screen.queryByRole('button')).toBeNull();
+      expect(screen.queryByText(/join\//)).toBeNull();
+      expect(screen.queryByText(/could not refresh/i)).toBeNull();
+      expect(leave).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['abandoned', 'cancelled'])(
+    'ignores a terminal response for another room (%s) and lets the player retry',
+    async (status) => {
+      get.mockResolvedValueOnce({ ...details, id: 'other', status } as Game);
+      render(view([host]));
+      fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+      expect(await screen.findByText(/join\/invite-a/)).toBeVisible();
+    }
+  );
 
   it.each([401, 403, 404])('withdraws an earlier invite on a %i refresh', async (status) => {
     const room = render(view([host]));
@@ -243,6 +266,9 @@ describe('waiting detail integrity', () => {
     { player2Id: '   ' },
     { player2Id: 42 },
     { player2: { id: 'A', username: 'Host A' } },
+    { maxPlayers: 2, player3Id: 'C' },
+    { player4Id: 'C' },
+    { player4: { id: 'C', username: 'Extra' } },
   ])(
     'keeps the live seats and offers a retry instead of an unusable link (case %#)',
     async (invalid) => {

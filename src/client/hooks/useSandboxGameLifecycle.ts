@@ -34,7 +34,7 @@ import type {
 } from '../sandbox/ClientSandboxEngine';
 import type { LoadedScenario } from './useSandboxScenarios';
 import type { QuickStartPreset } from '../config/quickStartPresets';
-import { gameApi } from '../services/api';
+import { gameApi, GameAccountChangedError } from '../services/api';
 import {
   rulesForNewGame,
   staysOnDevice,
@@ -260,7 +260,14 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
         );
         const mode = onDevice
           ? 'local_heuristic'
-          : await checkOpponents(snapshot.boardType, snapshot.numPlayers, levels, false, signal);
+          : await checkOpponents(
+              snapshot.boardType,
+              snapshot.numPlayers,
+              levels,
+              false,
+              signal,
+              hasBoard ? 'preset' : 'setup'
+            );
         if (!mode || signal.aborted) return;
         // Preset links can open over an existing board. Keep it playable
         // until this launch actually replaces it with another local game.
@@ -306,11 +313,17 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
           };
 
           launch.submitting(signal);
-          const game = await gameApi.createGame(payload);
+          const game = await gameApi.createGame(payload, user.id);
           if (!signal.aborted) navigate(`/game/${game.id}`);
           return;
         } catch (err) {
           if (signal.aborted) return;
+          // Keep the existing board and choices until the current player starts a game.
+          if (err instanceof GameAccountChangedError) {
+            setBackendSandboxError(err.message);
+            if (hasBoard) toast.error(err.message, { id: 'sandbox-account-changed' });
+            return;
+          }
           console.error(
             'Could not confirm the backend sandbox game, falling back to a local board',
             err
@@ -326,6 +339,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
     },
     [
       launch,
+      hasBoard,
       clockEnabled,
       timeControl,
       user,
@@ -405,7 +419,14 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
         rulesForNewGame(config.boardType, config.numPlayers, config.rules)
       )
         ? 'local_heuristic'
-        : await checkOpponents(config.boardType, config.numPlayers, levels, false, signal);
+        : await checkOpponents(
+            config.boardType,
+            config.numPlayers,
+            levels,
+            false,
+            signal,
+            'rematch'
+          );
       if (!mode || signal.aborted) return;
 
       // Reset state and start a new game with the same configuration.

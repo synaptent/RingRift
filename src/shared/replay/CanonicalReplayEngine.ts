@@ -255,9 +255,9 @@ export class CanonicalReplayEngine {
    * Check if the game has ended.
    */
   isGameOver(): boolean {
-    return (
-      this.currentState.gameStatus === 'completed' || this.currentState.gameStatus === 'abandoned'
-    );
+    // Older recordings use 'finished' and can retain the last playable phase.
+    const { gameStatus } = this.currentState;
+    return gameStatus === 'completed' || gameStatus === 'finished' || gameStatus === 'abandoned';
   }
 
   /**
@@ -291,11 +291,23 @@ export class CanonicalReplayEngine {
    * The caller must provide explicit moves for every phase transition,
    * exactly as they appear in the recording.
    */
-  async applyMove(move: Move): Promise<ReplayStepResult> {
+  async applyMove(submitted: Move): Promise<ReplayStepResult> {
     this.debugHook?.(`before-applyMove-${this.appliedMoveCount + 1}`, this.currentState);
 
     try {
       if (this.isGameOver()) throw new Error('Cannot replay another action after game over');
+      // The adapter can retain coordinates in the board, and history keeps
+      // the action. Both must refer to the same snapshot of the caller's input.
+      // Older browsers can copy the plain move data in its saved JSON form.
+      const move: Move =
+        typeof structuredClone === 'function'
+          ? structuredClone(submitted)
+          : JSON.parse(JSON.stringify(submitted));
+      // JSON stringifies Dates and a native clone may carry a foreign Date
+      // prototype. Rebuild only actual timestamps, preserving non-Date input.
+      if (typeof submitted.timestamp?.getTime === 'function') {
+        move.timestamp = new Date(submitted.timestamp.getTime());
+      }
       const result: AdapterMoveResult = await this.adapter.processMove(move);
 
       if (!result.success) {

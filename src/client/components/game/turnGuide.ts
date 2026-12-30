@@ -179,30 +179,31 @@ function opening(actor: TurnGuideInput['actor'], action: string): string {
   return `${actor.kind === 'you' ? 'Your turn' : actor.name}: ${action}`;
 }
 
-function forPayment(reason: RingEliminationChoice['eliminationContext']): TurnGuide {
+function forPayment(reason: RingEliminationChoice['eliminationContext'], single = false): TurnGuide {
+  const target = single ? 'Only the marked stack can pay.' : 'Press a marked stack.';
   switch (reason) {
     case 'territory':
       return {
         title: 'Pay for your territory',
-        text: 'Press a marked stack. All your rings on top of it leave the board and count as rings you took out.',
+        text: `${target} All your rings on top of it leave the board and count as rings you took out.`,
         topic: 'territory',
       };
     case 'forced':
       return {
         title: 'You are stuck',
-        text: 'None of your stacks can move. Press a marked stack. All your rings on top of it leave the board.',
+        text: `None of your stacks can move. ${target} All your rings on top of it leave the board.`,
         topic: 'forced_elimination',
       };
     case 'recovery':
       return {
         title: 'Pay with a buried ring',
-        text: 'Press a marked stack. One of your rings inside it leaves the board and counts as one you took out.',
+        text: `${target} One of your rings inside it leaves the board and counts as one you took out.`,
         topic: 'recovery_action',
       };
     default:
       return {
         title: 'Pay for your line',
-        text: 'Press a marked stack. Its top ring leaves the board and counts as one you took out.',
+        text: `${target} Its top ring leaves the board and counts as one you took out.`,
         topic: 'line_bonus',
       };
   }
@@ -229,7 +230,7 @@ function forChoice(
         topic: 'line_bonus',
       };
     case 'ring_elimination':
-      return forPayment(choice.eliminationContext);
+      return forPayment(choice.eliminationContext, choice.options.length === 1);
     case 'region_order':
       return {
         title: optional ? 'You can claim an area' : 'Claim an area',

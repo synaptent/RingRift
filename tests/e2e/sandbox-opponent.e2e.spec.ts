@@ -1,4 +1,7 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Route } from '@playwright/test';
+
+/** The setup also asks once for the whole list of levels; only a question about one level is a check. */
+const isCheck = (route: Route) => new URL(route.request().url()).searchParams.has('difficulty');
 
 test('teaching scenarios ask before starting with a weaker opponent', async ({ page }) => {
   await page.addInitScript(() =>
@@ -10,7 +13,7 @@ test('teaching scenarios ask before starting with a weaker opponent', async ({ p
   const probes: URL[] = [];
   const moves: string[] = [];
   await page.route('**/sandbox/ai/ladder/health*', (route) => {
-    probes.push(new URL(route.request().url()));
+    if (isCheck(route)) probes.push(new URL(route.request().url()));
     return route.fulfill({ status: 503, json: { error: 'Unavailable' } });
   });
   await page.route('**/sandbox/ai/move*', (route) => {
@@ -55,8 +58,10 @@ test('slow opponent check can be cancelled with the keyboard before a game start
   });
   let requests = 0;
   await page.route('**/sandbox/ai/ladder/health*', async (route) => {
-    requests++;
-    if (requests === 1) await gate;
+    if (isCheck(route)) {
+      requests++;
+      if (requests === 1) await gate;
+    }
     await route.fulfill({ status: 503, json: { error: 'Unavailable' } });
   });
   await page.goto('/sandbox');
@@ -88,7 +93,7 @@ test('a direct AI preset asks exactly once and starts only after consent', async
   );
   let checks = 0;
   await page.route('**/sandbox/ai/ladder/health*', (route) => {
-    checks++;
+    if (isCheck(route)) checks++;
     return route.fulfill({ status: 503, json: { error: 'Unavailable' } });
   });
   await page.goto('/sandbox?preset=sq8-1h-1ai');

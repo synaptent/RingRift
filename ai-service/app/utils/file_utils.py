@@ -28,6 +28,22 @@ from pathlib import Path
 
 
 @contextmanager
+def atomic_output_path(path: str | Path, *, temp_suffix: str | None = None) -> Generator[Path, None, None]:
+    """Stage one output privately on the target volume, then publish on success.
+
+    With a suffix, preserve the callback's expected filename inside the private
+    directory. Close the output before leaving the context.
+    """
+    path = Path(path).absolute()
+    name = "payload" if temp_suffix is None else path.with_suffix(path.suffix + temp_suffix).name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".atomic-") as staging:
+        staged = Path(staging) / name
+        yield staged
+        os.replace(staged, path)
+
+
+@contextmanager
 def atomic_write(
     path: str | Path,
     mode: str = "w",
@@ -55,25 +71,19 @@ def atomic_write(
         with atomic_write("data.bin", mode="wb") as f:
             f.write(binary_data)
     """
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-
-    # Create the file normally inside a private directory on the same volume.
+    path = Path(path).absolute()
     # The kernel applies the current umask without a process-wide change.
-    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".atomic-") as staging:
-        tmp_path = Path(staging) / "payload"
-        with tmp_path.open(mode, encoding=None if "b" in mode else encoding) as f:
-            yield f
-            f.flush()
-            try:
-                target_mode = stat.S_IMODE(path.stat().st_mode)
-            except FileNotFoundError:
-                pass  # Keep the mode assigned at creation.
-            else:
-                os.fchmod(f.fileno(), target_mode)
-            if sync:
-                os.fsync(f.fileno())
-        os.replace(tmp_path, path)
+    with atomic_output_path(path) as tmp_path, tmp_path.open(mode, encoding=None if "b" in mode else encoding) as f:
+        yield f
+        f.flush()
+        try:
+            target_mode = stat.S_IMODE(path.stat().st_mode)
+        except FileNotFoundError:
+            pass  # Keep the mode assigned at creation.
+        else:
+            os.fchmod(f.fileno(), target_mode)
+        if sync:
+            os.fsync(f.fileno())
 
 
 def write_atomic(
@@ -258,6 +268,7 @@ def get_file_mtime(path: str | Path) -> float:
 
 
 __all__ = [
+    "atomic_output_path",
     "atomic_write",
     "backup_file",
     "ensure_file_dir",

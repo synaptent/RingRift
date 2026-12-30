@@ -637,6 +637,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
       if (
         (activatesCell || e.key === 'Escape') &&
         (e.nativeEvent.isComposing ||
+          e.nativeEvent.keyCode === 229 ||
           e.ctrlKey ||
           e.metaKey ||
           e.altKey ||
@@ -782,13 +783,12 @@ export const BoardView: React.FC<BoardViewProps> = ({
     [animations]
   );
 
-  // Equal snapshots (for example, a clock update) must not cancel a
-  // placement animation or enqueue another render. Keep one timer per board.
-  const slideEnd = useRef<string | undefined>(undefined);
-  slideEnd.current =
-    pendingAnimation?.settled && pendingAnimation.from
-      ? positionToString(pendingAnimation.to)
-      : undefined;
+  // Read the cue on board changes only. The host clearing it after
+  // arrival should neither cancel a placement nor start another one.
+  const boardCue = useRef(pendingAnimation);
+  React.useLayoutEffect(() => {
+    boardCue.current = pendingAnimation;
+  }, [pendingAnimation]);
   const animationTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(
     () => () => {
@@ -798,12 +798,12 @@ export const BoardView: React.FC<BoardViewProps> = ({
     []
   );
   useEffect(() => {
-    const prevBoard = prevBoardRef.current;
-    prevBoardRef.current = board;
-    if (!prevBoard) return;
-    // A stack that slid into place has been seen to arrive.
-    const slidTo = slideEnd.current;
+    // A seek can undo a payment or skip dozens of moves. Compare only
+    // consecutive live boards, including when returning from a review.
+    const prevBoard = traceMode === 'live' ? prevBoardRef.current : null;
+    prevBoardRef.current = traceMode === 'live' ? board : null;
     if (
+      prevBoard &&
       board.type === prevBoard.type &&
       board.stacks.size === prevBoard.stacks.size &&
       Array.from(board.stacks).every(([key, stack]) => {
@@ -820,37 +820,25 @@ export const BoardView: React.FC<BoardViewProps> = ({
     animationTimer.current = undefined;
     const newAnimations: AnimationState[] = [];
 
-    // Detect new stacks (pieces placed or moved to new positions)
-    board.stacks.forEach((currentStack, posKey) => {
-      if (posKey === slidTo) return;
-      const prevStack = prevBoard.stacks.get(posKey);
-
-      if (!prevStack) {
-        // New stack at this position - could be a placement or move destination
-        // Check if this stack existed elsewhere before (would indicate a move)
-        let foundSource = false;
-        prevBoard.stacks.forEach((_, prevPosKey) => {
-          if (!board.stacks.has(prevPosKey)) {
-            // A stack disappeared from another position - this is likely a move
-            foundSource = true;
-          }
-        });
-
-        if (foundSource) {
-          // This is likely the destination of a move
-          newAnimations.push({ position: posKey, type: 'move' });
-        } else {
-          // This is a new placement
-          newAnimations.push({ position: posKey, type: 'place' });
-        }
-      } else if (currentStack.stackHeight !== prevStack.stackHeight) {
-        // Stack height changed - could be a capture or stacking
-        if (currentStack.stackHeight > prevStack.stackHeight) {
-          // Stack grew - likely a capture or rings stacking
+    const cue = boardCue.current;
+    if (prevBoard) {
+      const slidTo = cue?.settled && cue.from ? positionToString(cue.to) : undefined;
+      const moved = Array.from(prevBoard.stacks.keys()).some((key) => !board.stacks.has(key));
+      board.stacks.forEach((stack, posKey) => {
+        if (posKey === slidTo) return;
+        const before = prevBoard.stacks.get(posKey);
+        if (!before) {
+          newAnimations.push({ position: posKey, type: moved ? 'move' : 'place' });
+        } else if (stack.stackHeight > before.stackHeight) {
           newAnimations.push({ position: posKey, type: 'capture' });
         }
+      });
+    } else if (traceMode === 'replay' && cue?.type === 'place' && !cue.settled) {
+      const position = positionToString(cue.to);
+      if (board.stacks.get(position)?.controllingPlayer === cue.playerNumber) {
+        newAnimations.push({ position, type: 'place' });
       }
-    });
+    }
 
     if (newAnimations.length > 0) {
       debugLog(
@@ -872,7 +860,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
     } else if (active) {
       setAnimations([]);
     }
-  }, [board]);
+  }, [board, traceMode]);
 
   // The travelling stack is drawn once. The settled one stays hidden until it arrives.
   const [arrivedAnimationId, setArrivedAnimationId] = useState<string | null>(null);

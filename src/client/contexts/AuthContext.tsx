@@ -10,6 +10,7 @@ import {
 import { User } from '../../shared/types/user';
 import { authApi } from '../services/api';
 import { AUTH_UNAUTHORIZED_EVENT } from '../utils/authEvents';
+import { readWithDeadline } from '../utils/replayRead';
 import { tokenAccount } from '../utils/tokenAccount';
 
 interface AuthContextType {
@@ -68,6 +69,13 @@ export function AuthProvider({ children }: AuthProviderProps) {
   const [isLoading, setIsLoading] = useState(true);
   // A newer account lookup or local auth action supersedes earlier profile reads.
   const sessionVersionRef = useRef(0);
+  const pendingProfile = useRef<AbortController | null>(null);
+  const retireProfile = useCallback(() => {
+    pendingProfile.current?.abort();
+    pendingProfile.current = null;
+    return ++sessionVersionRef.current;
+  }, []);
+
   // Separate generation for explicit auth actions (login/register/logout) so
   // a late prior-session 401 event does not discard an in-flight sign-in.
   const authActionVersionRef = useRef(0);
@@ -81,7 +89,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     let active = true;
     mountedRef.current = true;
     const loadStoredProfile = async (token: string | null) => {
-      const version = ++sessionVersionRef.current;
+      const version = retireProfile();
       setUser(null);
       if (!token) {
         observedAccount.current = null;
@@ -91,12 +99,20 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
       const account = tokenAccount(token);
       observedAccount.current = account;
+      // App waits for this lookup even on public routes. On timeout follow
+      // the transient failure path and keep the credential for a reload.
+      const controller = new AbortController();
+      pendingProfile.current = controller;
       let profile: User | undefined;
       let rejected = false;
       try {
-        profile = await authApi.getProfile();
+        profile = await readWithDeadline(controller, 'Profile request timed out.', (signal) =>
+          authApi.getProfile(signal)
+        );
       } catch (error) {
         rejected = isRejectedCredentials(error);
+      } finally {
+        if (pendingProfile.current === controller) pendingProfile.current = null;
       }
       if (!active || sessionVersionRef.current !== version) return;
       setIsLoading(false);
@@ -138,17 +154,18 @@ export function AuthProvider({ children }: AuthProviderProps) {
     return () => {
       active = false;
       mountedRef.current = false;
+      retireProfile();
       window.removeEventListener('storage', handleStorage);
     };
-  }, []);
+  }, [retireProfile]);
 
   const clearSession = useCallback(() => {
-    sessionVersionRef.current += 1;
+    retireProfile();
     observedAccount.current = null;
     clearStoredToken();
     setUser(null);
     setIsLoading(false);
-  }, []);
+  }, [retireProfile]);
 
   useEffect(() => {
     window.addEventListener(AUTH_UNAUTHORIZED_EVENT, clearSession);
@@ -156,7 +173,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
   }, [clearSession]);
 
   const signIn = async (request: () => Promise<{ user: User; token: string }>) => {
-    sessionVersionRef.current += 1;
+    retireProfile();
     // Retiring a pending profile leaves no shared session in a guest tab.
     if (!user) observedAccount.current = null;
     const actionVersion = ++authActionVersionRef.current;
@@ -166,7 +183,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       if (!current()) return;
       writeStoredToken(token);
       // Another tab may have started a profile lookup while the form was submitting.
-      sessionVersionRef.current += 1;
+      retireProfile();
       observedAccount.current = userData.id;
       setUser(userData);
     } finally {

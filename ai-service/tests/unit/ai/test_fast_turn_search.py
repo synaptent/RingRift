@@ -109,6 +109,23 @@ def test_points_and_the_claim_rule_match_the_engine(core, board):
 
 
 @pytest.mark.parametrize("board", BOARDS)
+def test_rounds_of_real_moves_match_the_engine(core, board):
+    compare = tsc.Comparison(core)
+    for seed in range(8):
+        rng = random.Random(seed)
+        state = tsc.start(board, rng, explicit=seed % 5 == 4, points=seed % 2 == 0, real=True)
+        tsc.play(compare, state, rng, limit=6, steps=500)
+    for seed in range(500):
+        rng = random.Random(seed)
+        state = tsc.random_board(board, rng, explicit=seed % 6 == 5, points=seed % 2 == 0, real=True)
+        tsc.play(compare, state, rng, limit=5, steps=8)
+    _same(compare)
+    for name in ("ended by round without a real move", "ended by last player standing", "move forced_elimination",
+                 "a ring lost", "a ring lost by choice"):
+        assert compare.count[name], name
+
+
+@pytest.mark.parametrize("board", BOARDS)
 def test_the_core_does_differ_when_it_is_not_told_the_options(core, board, monkeypatch):
     encode = fts.encode
 
@@ -119,12 +136,12 @@ def test_the_core_does_differ_when_it_is_not_told_the_options(core, board, monke
             return out
         return encoded
 
-    for option in ("points_target", "keep_stack"):
+    for option in ("points_target", "keep_stack", "real_moves"):
         monkeypatch.setattr(fts, "encode", without(option))
         compare = tsc.Comparison(core)
         for seed in range(300):
             rng = random.Random(seed)
-            tsc.play(compare, tsc.random_board(board, rng, points=True), rng, limit=5, steps=8)
+            tsc.play(compare, tsc.random_board(board, rng, points=True, real=option == "real_moves"), rng, limit=5, steps=8)
         assert compare.differences, option
 
 

@@ -6,6 +6,12 @@ import request from 'supertest';
 import { AuthenticatedRequest } from '../../src/server/middleware/auth';
 import { errorHandler } from '../../src/server/middleware/errorHandler';
 import { registerUserGamesRoute } from '../../src/server/routes/game/userGamesRoute';
+import {
+  historyResult,
+  isCompletedPage,
+  isProfileHistory,
+  isReplayPage,
+} from '../../src/client/utils/completedGames';
 import { useLoopbackApp } from '../helpers/loopbackApp';
 
 // Mock database client
@@ -217,15 +223,83 @@ describe('Game History API Routes', () => {
       expect(res.body.data.pagination).toEqual({ total: 25, limit: 5, offset: 10, hasMore: true });
     });
 
-    it('should filter by status when provided', async () => {
-      mockFindMany.mockResolvedValue([]);
-      mockCount.mockResolvedValue(0);
-
-      await getUserGames(viewerId, '?status=completed').expect(200);
-
-      expect(mockFindMany.mock.calls[0][0].where).toMatchObject({ status: 'completed' });
-      expect(mockCount.mock.calls[0][0].where).toMatchObject({ status: 'completed' });
+    it('includes older finished games in completed pages, totals and replay results', async () => {
+      const base = { ...mockGameWithCount, player1Id: viewerId, status: 'finished' };
+      const rows = [
+        { ...base, id: 'older-win', winnerId: viewerId },
+        { ...base, id: 'current', status: 'completed', outcome: 'draw' },
+        { ...base, id: 'in-progress', status: 'active' },
+        { ...base, id: 'older-missing' },
+      ];
+      const matching = (status: string | { in: string[] }) =>
+        rows.filter((row) =>
+          (typeof status === 'string' ? [status] : status.in).includes(row.status)
+        );
+      for (const offset of [0, 2]) {
+        mockFindMany.mockImplementationOnce(({ where, skip, take }) =>
+          matching(where.status).slice(skip, skip + take)
+        );
+        mockCount.mockImplementationOnce(({ where }) => matching(where.status).length);
+        const res = await getUserGames(
+          viewerId,
+          `?status=completed&limit=2&offset=${offset}`
+        ).expect(200);
+        const { data } = res.body;
+        expect(data.pagination).toEqual({ offset, limit: 2, total: 3, hasMore: offset === 0 });
+        expect(isCompletedPage(data, 2, offset)).toBe(true);
+        expect(isReplayPage(data, 2, offset)).toBe(true);
+        if (offset === 0) {
+          expect(isProfileHistory(data, 2)).toBe(true);
+          expect(data.games[0].id).toBe('older-win');
+          expect(historyResult(data.games[0], viewerId)).toBe('Win');
+          expect(historyResult(data.games[1], viewerId)).toBe('Draw');
+        } else {
+          expect(data.games[0].id).toBe('older-missing');
+          expect(historyResult(data.games[0], viewerId)).toBe('Unavailable');
+        }
+      }
+      for (const query of [mockFindMany, mockCount]) {
+        for (const [args] of query.mock.calls) {
+          expect(args.where.status).toEqual({ in: ['completed', 'finished'] });
+        }
+      }
     });
+
+    it('keeps the spectator restriction on both queries for another player’s completed games', async () => {
+      mockFindMany.mockResolvedValueOnce([]);
+      mockCount.mockResolvedValueOnce(0);
+      await getUserGames(otherUserId, '?status=completed').expect(200);
+      for (const query of [mockFindMany, mockCount]) {
+        expect(query.mock.calls[0][0].where).toMatchObject({
+          status: { in: ['completed', 'finished'] },
+          allowSpectators: true,
+        });
+      }
+    });
+
+    it('keeps the original status on an unfiltered read', async () => {
+      mockFindMany.mockResolvedValueOnce([
+        { ...mockGameWithCount, player1Id: viewerId, status: 'finished' },
+      ]);
+      mockCount.mockResolvedValueOnce(1);
+      const res = await getUserGames(viewerId).expect(200);
+      expect(res.body.data.games[0]).toMatchObject({ status: 'finished', outcomeAvailable: false });
+    });
+
+    it.each(['finished', 'active', 'abandoned'])(
+      'keeps an explicit %s filter exact',
+      async (status) => {
+        mockFindMany.mockResolvedValueOnce([
+          { ...mockGameWithCount, status, player1Id: otherUserId },
+        ]);
+        mockCount.mockResolvedValueOnce(1);
+        const res = await getUserGames(otherUserId, `?status=${status}`).expect(200);
+        for (const query of [mockFindMany, mockCount]) {
+          expect(query.mock.calls[0][0].where).toMatchObject({ status, allowSpectators: true });
+        }
+        expect(res.body.data.games[0].status).toBe(status);
+      }
+    );
 
     describe('pagination and filter parsing (real route)', () => {
       beforeEach(() => {

@@ -15,6 +15,7 @@ import {
   processTurn,
 } from '../../../src/shared/engine/orchestration/turnOrchestrator';
 import { addCollapsedSpace, addStack, createTestGameState } from '../../utils/fixtures';
+import { setUpSoleJump } from '../../helpers/soleJump';
 
 jest.mock('socket.io-client', () => ({ io: jest.fn() }));
 jest.mock('../../../src/client/contexts/AuthContext', () => ({ useAuth: jest.fn() }));
@@ -120,6 +121,114 @@ afterEach(() => {
 });
 
 describe.each(['square8', 'hex8'] as const)('%s automatic pass', (boardType) => {
+  it.each(['timer', 'press'])('sends the only initial jump once by %s', (via) => {
+    const state = createTestGameState({ boardType, currentPlayer: 1 });
+    const jump = setUpSoleJump(state);
+    const moves = getValidMoves(state);
+    expect(moves).toMatchObject([{ type: 'overtaking_capture', ...jump }]);
+    const { sent, container, publish, refuse } = open(boardType, state);
+    expect(screen.getByText('Only one jump')).toBeVisible();
+    advance(149);
+    expect(sent).not.toHaveBeenCalled();
+    if (via === 'press') {
+      fireEvent.click(container.querySelector<HTMLElement>('[data-x="2"][data-y="0"]')!);
+      expect(sent).toHaveBeenCalledTimes(1);
+    }
+    tick();
+    publish(1, 'refresh', [], 'movement', [{ ...moves[0], id: 'refreshed' }]);
+    tick();
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(sent.mock.calls[0][0].move).toEqual({
+      moveType: 'overtaking_capture',
+      moveNumber: 1,
+      position: JSON.stringify(jump),
+    });
+    refuse();
+    tick();
+    expect(sent).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry move' }));
+    expect(sent.mock.calls[1]).toEqual(sent.mock.calls[0]);
+  });
+
+  it('does not start a jump on a wrong target, filtered offer or optional capture', () => {
+    const state = createTestGameState({ boardType, currentPlayer: 1 });
+    setUpSoleJump(state);
+    const [jump] = getValidMoves(state);
+    const { sent, publish } = open(boardType, state);
+    publish(1, 'optional', [], 'capture', [jump]);
+    tick();
+    publish(1, 'wrong', [], 'movement', [{ ...jump, captureTarget: jump.to }]);
+    tick();
+    state.rulesOptions = { ...state.rulesOptions, leaveRing: 'either' };
+    expect(getValidMoves(state)).toHaveLength(2);
+    publish(1, 'ring', [], 'movement', [jump]);
+    tick();
+    delete state.rulesOptions.leaveRing;
+    state.board.collapsedSpaces.clear();
+    expect(getValidMoves(state).some((m) => m.type === 'move_stack')).toBe(true);
+    publish(1, 'filtered', [], 'movement', [jump]);
+    tick();
+    expect(sent).not.toHaveBeenCalled();
+  });
+
+  function singleJump() {
+    const state = createTestGameState({
+      boardType,
+      currentPlayer: 1,
+      currentPhase: 'chain_capture',
+    });
+    const at = (x: number) => (boardType === 'square8' ? { x: x + 5, y: 0 } : { x, y: 0, z: -x });
+    const from = at(0);
+    const captureTarget = at(1);
+    const to = at(2);
+    state.chainCapturePosition = from;
+    addStack(state.board, from, 1, 2);
+    addStack(state.board, captureTarget, 2);
+    if (boardType === 'hex8') addCollapsedSpace(state.board, at(3), 2);
+    const moves = getValidMoves(state);
+    expect(moves).toMatchObject([{ type: 'continue_capture_segment', from, to, captureTarget }]);
+    return { state, move: moves[0], position: JSON.stringify({ from, to, captureTarget }) };
+  }
+
+  it.each(['timer', 'press'])('sends a mandatory jump once by %s, including the target', (via) => {
+    const { state, move, position } = singleJump();
+    const { sent, container, publish, refuse } = open(boardType, state);
+    expect(screen.getByText('Only one jump')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Why is this forced?' })).toBeVisible();
+    advance(149);
+    expect(sent).not.toHaveBeenCalled();
+    if (via === 'press') {
+      fireEvent.click(container.querySelector<HTMLElement>(`[data-x="${move.to.x}"][data-y="0"]`)!);
+      expect(sent).toHaveBeenCalledTimes(1);
+    }
+    tick();
+    publish(1, 'refresh', [], 'chain_capture', [{ ...move, id: 'new' }]);
+    tick();
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(sent.mock.calls[0][0].move).toEqual({
+      moveType: 'continue_capture_segment',
+      moveNumber: 1,
+      position,
+    });
+    refuse();
+    tick();
+    expect(sent).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry move' }));
+    expect(sent.mock.calls[1]).toEqual(sent.mock.calls[0]);
+  });
+
+  it('never trusts a lone jump offer with a wrong target or a hidden ring choice', () => {
+    const { state, move } = singleJump();
+    const { sent, publish } = open(boardType, state);
+    publish(1, 'wrong', [], 'chain_capture', [{ ...move, captureTarget: move.to }]);
+    tick();
+    state.rulesOptions = { ...state.rulesOptions, leaveRing: 'either' };
+    expect(getValidMoves(state).length).toBeGreaterThan(1);
+    publish(1, 'filtered', [], 'chain_capture', [move]);
+    tick();
+    expect(sent).not.toHaveBeenCalled();
+  });
+
   function singleLanding() {
     const state = createTestGameState({ boardType, currentPlayer: 1, currentPhase: 'movement' });
     const east = (x: number) => (boardType === 'square8' ? { x, y: 0 } : { x, y: 0, z: -x });
@@ -469,6 +578,8 @@ describe('optional passes during an online decision', () => {
         },
       ] as Move[];
       publish(1, 'optional', [], phase, moves);
+      tick();
+      expect(sent).not.toHaveBeenCalled();
       const prior = button();
       if (!prior) throw new Error('Missing ' + step + ' button');
       expect(prior).toBeEnabled();

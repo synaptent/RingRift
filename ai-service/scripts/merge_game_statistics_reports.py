@@ -5,6 +5,10 @@ This is useful for distributed selfplay setups where each host analyzes its own
 last-24h JSONL files locally (fast, low bandwidth), then the coordinator merges
 the resulting small JSON summaries into a combined view.
 
+Each input file counts once, even through links. A previous combined JSON at
+the same output path is excluded on rerun. Use separate output paths for
+other combined reports you want to include.
+
 Example:
   python scripts/merge_game_statistics_reports.py \\
     --inputs logs/selfplay/collected_last24h/20251212_181004/reports/*.json \\
@@ -31,6 +35,31 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _file_key(path: Path) -> tuple[int, int] | Path:
+    """Identify aliases without conflating identical reports from separate hosts."""
+    try:
+        info = path.stat()
+    except OSError:
+        # Leave unreadable inputs to the existing strict/skip handling.
+        return path.absolute()
+    return (info.st_dev, info.st_ino) if info.st_ino else path.resolve()
+
+
+def _previous_merge(path: Path) -> bool:
+    """Distinguish our own output from an analyzer report in the same folder."""
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (
+        isinstance(report, dict)
+        and isinstance(report.get("inputs"), list)
+        and isinstance(report.get("merge_warnings"), list)
+        and isinstance(report.get("summary"), dict)
+        and isinstance(report.get("configurations"), dict)
+    )
+
+
 def _iter_input_paths(inputs: list[Path]) -> list[Path]:
     paths: list[Path] = []
     for p in inputs:
@@ -38,16 +67,7 @@ def _iter_input_paths(inputs: list[Path]) -> list[Path]:
             paths.extend(sorted(p.glob("*.json")))
         else:
             paths.append(p)
-    # De-duplicate while preserving order.
-    seen: set[str] = set()
-    result: list[Path] = []
-    for p in paths:
-        key = str(p)
-        if key in seen:
-            continue
-        seen.add(key)
-        result.append(p)
-    return result
+    return paths
 
 
 def _merge_counter_dict(target: dict[str, int], source: dict[str, Any] | None) -> None:
@@ -494,7 +514,34 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    report_paths = _iter_input_paths(args.inputs)
+    json_path = md_path = None
+    if args.output:
+        if args.format in ("json", "both"):
+            json_path = args.output if args.format == "json" else args.output.with_suffix(".json")
+        if args.format in ("markdown", "both"):
+            md_path = args.output if args.format == "markdown" else args.output.with_suffix(".md")
+
+    json_key = _file_key(json_path) if json_path else None
+    md_key = _file_key(md_path) if md_path else None
+    if md_key is not None and md_key == json_key:
+        print("Error: JSON and Markdown outputs refer to the same file", file=sys.stderr)
+        return 1
+
+    sources: dict[tuple[int, int] | Path, Path] = {}
+    for path in _iter_input_paths(args.inputs):
+        key = _file_key(path)
+        if (
+            json_path
+            and key == json_key
+            and path.absolute() == json_path.absolute()
+            and _previous_merge(path)
+        ):
+            continue
+        if key in (json_key, md_key):
+            print(f"Error: Refusing to overwrite input report {path}", file=sys.stderr)
+            return 1
+        sources.setdefault(key, path)  # Count aliases once, keeping the first spelling.
+    report_paths = list(sources.values())
     if not report_paths:
         print("Error: No input reports found", file=sys.stderr)
         return 1
@@ -502,17 +549,15 @@ def main(argv: list[str] | None = None) -> int:
     merged = merge_reports(report_paths, strict=args.strict)
 
     if args.format in ("json", "both"):
-        if args.output:
-            out_path = args.output if args.format == "json" else args.output.with_suffix(".json")
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            out_path.write_text(json.dumps(merged, indent=2), encoding="utf-8")
+        if json_path:
+            json_path.parent.mkdir(parents=True, exist_ok=True)
+            json_path.write_text(json.dumps(merged, indent=2), encoding="utf-8")
         else:
             print(json.dumps(merged, indent=2))
 
     if args.format in ("markdown", "both"):
         md = _format_markdown_summary(merged)
-        if args.output:
-            md_path = args.output if args.format == "markdown" else args.output.with_suffix(".md")
+        if md_path:
             md_path.parent.mkdir(parents=True, exist_ok=True)
             md_path.write_text(md, encoding="utf-8")
         else:

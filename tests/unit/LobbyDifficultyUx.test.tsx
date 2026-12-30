@@ -147,9 +147,10 @@ describe('Lobby difficulty UX and calibration integration', () => {
     });
 
     it('blocks calibration if the chosen opponent is unavailable', async () => {
-      (globalThis.fetch as jest.Mock).mockResolvedValueOnce({ ok: false });
       setupLobbyWithNoGames();
       fireEvent.click(screen.getByLabelText(/Contribute to AI difficulty calibration/i));
+      // The form has asked for the list of levels; the next request checks the opponent.
+      (globalThis.fetch as jest.Mock).mockResolvedValueOnce({ ok: false });
       fireEvent.click(screen.getByRole('button', { name: 'Create Game' }));
       expect(
         await screen.findByText(/needs the chosen level at full strength/)
@@ -160,9 +161,10 @@ describe('Lobby difficulty UX and calibration integration', () => {
     });
 
     it('does not carry a heuristic override from a failed calibration into a retry at D6', async () => {
-      (globalThis.fetch as jest.Mock).mockResolvedValueOnce({ ok: false });
       setupLobbyWithNoGames();
       fireEvent.click(screen.getByLabelText(/Contribute to AI difficulty calibration/i));
+      // The form has asked for the list of levels; the next request checks the opponent.
+      (globalThis.fetch as jest.Mock).mockResolvedValueOnce({ ok: false });
       fireEvent.click(screen.getByRole('button', { name: 'Create Game' }));
       await screen.findByText(/needs the chosen level at full strength/);
       fireEvent.change(screen.getByRole('combobox', { name: 'AI difficulty' }), {
