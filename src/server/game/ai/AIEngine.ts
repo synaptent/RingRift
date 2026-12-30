@@ -3,6 +3,7 @@
  * Delegates to Python AI microservice for move generation
  */
 
+import { MAX_AI_LEVEL, isAILevel } from '../../../shared/utils/aiLevels';
 import { servedModel } from '../../services/servedModel';
 import {
   GameState,
@@ -242,7 +243,7 @@ export class AIEngine {
   /**
    * Create/configure an AI player
    * @param playerNumber - The player number for this AI
-   * @param difficulty - Difficulty level (1-10)
+   * @param difficulty - Difficulty level (1 to MAX_AI_LEVEL)
    * @param type - AI type (optional, auto-selected based on difficulty if not provided)
    */
   createAI(playerNumber: number, difficulty: number = 5, type?: AIType, gameId?: string): void {
@@ -264,11 +265,11 @@ export class AIEngine {
     const difficulty = profile.difficulty;
 
     // Validate difficulty (reject NaN, Infinity, non-integers, and out-of-range values)
-    if (!Number.isInteger(difficulty) || difficulty < 1 || difficulty > 10) {
-      throw new Error('AI difficulty must be between 1 and 10');
+    if (!isAILevel(difficulty)) {
+      throw new Error(`AI difficulty must be between 1 and ${MAX_AI_LEVEL}`);
     }
 
-    const basePreset = AI_DIFFICULTY_PRESETS[difficulty] ?? AI_DIFFICULTY_PRESETS[5];
+    const basePreset = AI_DIFFICULTY_PRESETS[Math.min(10, difficulty)] ?? AI_DIFFICULTY_PRESETS[5];
 
     const aiType = profile.aiType
       ? this.mapAITacticToAIType(profile.aiType)

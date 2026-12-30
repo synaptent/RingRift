@@ -55,7 +55,9 @@ function LevelList({ board, players, calibration }: Props) {
     };
   }, [board, players, refresh]);
   const title = BOARD_DISPLAY_NAMES[board] + ' · ' + players + ' players';
-  const levels = DIFFICULTY_DESCRIPTORS.filter(
+  const rows = (result.data as { tiers?: { difficulty?: number }[] } | undefined)?.tiers ?? [];
+  const most = Math.max(DIFFICULTY_DESCRIPTORS.length, ...rows.map((row) => row?.difficulty ?? 0));
+  const levels = Array.from({ length: most }, (_, i) => ({ id: i + 1 })).filter(
     (d) => !calibration || calibrationLevels.includes(d.id)
   );
   return (

@@ -450,6 +450,8 @@ def test_the_level_check_reports_the_new_players_and_what_they_lack(new_ladder, 
     assert {rows[d]["ai_type"] for d in range(9, 14)} == {"whole_turn"}
     assert [d for d in rows if rows[d]["use_neural_net"]] == [13]
     assert levels_reported(difficulty=13)[0] == {13: rows[13]}
+    assert rows[2]["artifacts"]["new_ladder"]["player"] == "best_of_5"
+    assert rows[2]["rules"] == {"scoring": "multiplier", "pointsTarget": 48, "ringsPerPlayer": 24, "territoryClaim": "keep-a-stack"}
 
     monkeypatch.setattr(bot_program, "_BOTS", tmp_path / "none")
     monkeypatch.setattr(points_judgement, "MODELS_DIR", tmp_path / "none")

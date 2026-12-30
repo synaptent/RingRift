@@ -8,7 +8,7 @@ from dataclasses import replace
 
 from ..config.ladder_config import LadderTierConfig
 from ..models import AIType, BoardType, GameState
-from ..rules.multiplier_scoring import points_target, uses_multiplier_scoring
+from ..rules.multiplier_scoring import uses_multiplier_scoring
 from ..utils.paths import MODELS_DIR
 from . import fast_turn_search
 from .bot_program import program_of
@@ -123,10 +123,15 @@ def log_missing_parts() -> None:
         logger.error("[New ladder] Missing, its level plays as without the new ladder: %s", part)
 
 
+def new_ladder_rules(board: BoardType) -> dict:
+    """The rules options a game needs for the new ladder of ``board``."""
+    return {"scoring": "multiplier", "pointsTarget": NEW_LADDERS[board][0], "ringsPerPlayer": 24, "territoryClaim": "keep-a-stack"}
+
+
 def _new_ladder_covers(state: GameState) -> bool:
     options = state.rules_options or {}
-    return (_two_player_points(state, *NEW_LADDERS) and points_target(state) == NEW_LADDERS[state.board.type][0]
-            and options.get("ringsPerPlayer") == 24 and options.get("territoryClaim") == "keep-a-stack")
+    return (_two_player_points(state, *NEW_LADDERS)
+            and all(options.get(name) == value for name, value in new_ladder_rules(state.board.type).items()))
 
 
 def hand_judgement_is_better(state: GameState, ai_type: AIType) -> bool:

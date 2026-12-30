@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from .ai.easy_turn import EASY
-from .ai.points_judgement import NEW_LADDERS, new_ladder_enabled
+from .ai.points_judgement import NEW_LADDERS, new_ladder_enabled, new_ladder_rules
 from .config.ladder_config import LadderTierConfig
 from .models import AI_BOARDS
 
@@ -50,6 +50,7 @@ def new_ladder_row(level: int, tier: LadderTierConfig, fields: dict, whole_turn:
         "heuristic_profile_id": None,
         "availability": "available",
         "overridden": False,
+        "rules": new_ladder_rules(tier.board_type),
         "artifacts": {"new_ladder": {
             "player": tier.whole_turn_bot or (tier.whole_turn_style if tier.whole_turn_ms else kind),
             "missing": [],

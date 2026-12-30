@@ -56,7 +56,7 @@ describe('AI Game Creation Integration', () => {
       expect(result.success).toBe(false);
     });
 
-    it('should reject AI difficulty above 10', () => {
+    it('should reject AI difficulty above 20', () => {
       const request: CreateGameRequest = {
         boardType: 'square8',
         timeControl: {
@@ -69,7 +69,7 @@ describe('AI Game Creation Integration', () => {
         maxPlayers: 2,
         aiOpponents: {
           count: 1,
-          difficulty: [11], // Invalid
+          difficulty: [21], // Invalid
           mode: 'service',
         },
       };

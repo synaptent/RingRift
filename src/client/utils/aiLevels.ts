@@ -1,5 +1,6 @@
-import type { BoardType } from '../../shared/types/game';
+import type { BoardType, RulesOptions } from '../../shared/types/game';
 import { apiPath } from './apiBase';
+import { DIFFICULTY_DESCRIPTORS } from './difficultyUx';
 
 interface Tier {
   difficulty: number;
@@ -9,6 +10,9 @@ interface Tier {
   ai_type?: string;
   use_neural_net?: boolean;
   think_time_ms?: number;
+  /** Rules a level of the new ladder is for. In other games the board has its ten usual levels. */
+  rules?: Partial<RulesOptions>;
+  artifacts?: { new_ladder?: { player?: string | null } };
 }
 
 export function matchingTier(
@@ -53,6 +57,7 @@ const engines = new Map([
   ['gumbel_mcts', 'Gumbel MCTS'],
   ['brs', 'Best reply'],
   ['whole_turn', 'Whole-turn search'],
+  ['easy', 'Mostly random'],
 ]);
 
 export function describeLevel(tier: Tier | undefined) {
@@ -82,4 +87,62 @@ export function describeLevel(tier: Tier | undefined) {
   const time = typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? ms / 1000 + ' s' : null;
   const method = engine && tier?.use_neural_net === true ? engine + ' + network' : engine;
   return { status, method: method || '—', time };
+}
+
+export interface OfferedLevel {
+  id: number;
+  name: string;
+  shortDescription: string;
+  recommendedAudience?: string;
+}
+
+/** The players of the new ladder, by the name the AI service gives them. */
+const PLAYERS: Record<string, [name: string, what: string]> = {
+  random: ['Beginner', 'Plays at random.'],
+  best_of_2: ['First steps', 'Picks the better of two random turns.'],
+  best_of_5: ['Newcomer', 'Picks the best of a few random turns.'],
+  quarter: ['Learner', 'Thinks about one turn in four and plays the others at random.'],
+  half: ['Casual', 'Thinks about half of its turns and plays the others at random.'],
+  heuristic: ['Apprentice', 'Looks for the best next step.'],
+  greedy: ['Steady', 'Plays the best whole turn it finds, without looking ahead.'],
+  brs: ['Challenging', 'Looks ahead at your strongest reply.'],
+  minimax: ['Tough', 'Looks several steps ahead.'],
+  styles: ['Many faces', 'Plays each game in one of six styles.'],
+  alpha_beta: ['Expert', 'Compares whole turns and your answers to them.'],
+  descent: ['Strong Expert', 'Follows the most promising turns further than the others.'],
+  tree: ['Elite', 'Tries out thousands of ways the game could go on.'],
+  gumbel: ['Master', 'Searches whole turns with a small trained network.'],
+  best_first: [
+    'Max Challenge',
+    'Searches the best whole turns longer, with a small trained network.',
+  ],
+};
+
+/**
+ * The levels to choose from: the new ladder's, if the AI service reports one for exactly these
+ * rules, otherwise the usual ten.
+ */
+export function offeredLevels(
+  data: unknown,
+  board: BoardType,
+  count: number,
+  rules: RulesOptions
+): readonly OfferedLevel[] {
+  const all = (data as { tiers?: unknown } | null | undefined)?.tiers;
+  if (!Array.isArray(all)) return DIFFICULTY_DESCRIPTORS;
+  const rows = all
+    .filter((row: Tier | null) => row?.board_type === board && row.num_players === count)
+    .sort((a: Tier, b: Tier) => a.difficulty - b.difficulty) as Tier[];
+  const needed = Object.entries(rows.find((row) => row.rules)?.rules ?? {});
+  const fits = needed.every(([name, value]) => rules[name as keyof RulesOptions] === value);
+  if (!needed.length || !fits || rows.some((row, i) => row.difficulty !== i + 1)) {
+    return DIFFICULTY_DESCRIPTORS;
+  }
+  return rows.map(({ difficulty: id, ai_type, artifacts }) => {
+    const [name, shortDescription] = PLAYERS[artifacts?.new_ladder?.player ?? ai_type ?? ''] ?? [
+      `Level ${id}`,
+      '',
+    ];
+    return { id, name, shortDescription };
+  });
 }

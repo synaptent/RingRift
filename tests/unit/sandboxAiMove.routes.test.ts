@@ -117,21 +117,21 @@ describe('POST /api/games/sandbox/ai/move (contract)', () => {
       .post('/api/games/sandbox/ai/move')
       .send({
         state: serialized,
-        difficulty: 11, // should clamp to 10
+        difficulty: 21, // should clamp to 20
         playerNumber: 2,
       })
       .expect(200);
 
     expect(mockGetAIMove).toHaveBeenCalledTimes(1);
     expect(mockGetAIMove.mock.calls[0][1]).toBe(2);
-    expect(mockGetAIMove.mock.calls[0][2]).toBe(10);
+    expect(mockGetAIMove.mock.calls[0][2]).toBe(20);
 
     expect(res.body).toMatchObject({
       move: expect.objectContaining({ type: 'skip_placement', player: 2 }),
       evaluation: null,
       thinkingTimeMs: 12,
       aiType: 'mcts',
-      difficulty: 10,
+      difficulty: 20,
       heuristicProfileId: 'heuristic_sq8_2p_v1',
       useNeuralNet: true,
       nnModelId: 'ringrift_best_sq8_2p',
@@ -140,7 +140,7 @@ describe('POST /api/games/sandbox/ai/move (contract)', () => {
       modelVersion: 'v2.0.0',
       modelSha256: 'c'.repeat(64),
       modelPath: 'models/canonical_square8_2p.pth',
-      aiTier: 10,
+      aiTier: 20,
       latencyMs: expect.any(Number),
       fallbackUsed: false,
     });

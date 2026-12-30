@@ -1,3 +1,4 @@
+import { MAX_AI_LEVEL } from '../utils/aiLevels';
 import { z } from 'zod';
 import { Request } from 'express';
 import type { AITacticType } from '../types/game';
@@ -322,7 +323,7 @@ const createGameFields = z.object({
   aiOpponents: z
     .object({
       count: z.number().int().min(0).max(3),
-      difficulty: z.array(z.number().int().min(1).max(10)),
+      difficulty: z.array(z.number().int().min(1).max(MAX_AI_LEVEL)),
       mode: z.enum(['local_heuristic', 'service']).optional(),
       aiType: z
         .enum([
@@ -688,7 +689,7 @@ export const GameStateSchema = z.object({
       rating: z.number().optional(),
       isReady: z.boolean(),
       timeRemaining: z.number(),
-      aiDifficulty: z.number().min(1).max(10).optional(),
+      aiDifficulty: z.number().min(1).max(MAX_AI_LEVEL).optional(),
     })
   ),
   currentPhase: z.enum([

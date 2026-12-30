@@ -1,6 +1,6 @@
 import { RulesPicker } from '../components/RulesPicker';
 import type { RulesChoice } from '../../shared/engine/standardRules';
-import { AILevelAvailability } from '../components/AILevelAvailability';
+import { LobbyLevelChoice } from '../components/LobbyLevelChoice';
 import { CopyInviteLinkButton } from '../components/CopyInviteLinkButton';
 import { useAuth } from '../contexts/AuthContext';
 import React, { useState, useRef } from 'react';
@@ -17,11 +17,7 @@ import { Dialog } from '../components/ui/Dialog';
 import { InlineAlert } from '../components/ui/InlineAlert';
 import { Select } from '../components/ui/Select';
 import { extractErrorMessage } from '../utils/errorReporting';
-import {
-  DIFFICULTY_DESCRIPTORS,
-  getDifficultyDescriptor,
-  calibrationLevels,
-} from '../utils/difficultyUx';
+import { DIFFICULTY_DESCRIPTORS, calibrationLevels } from '../utils/difficultyUx';
 import {
   sendDifficultyCalibrationEvent,
   storeDifficultyCalibrationSession,
@@ -645,11 +641,6 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
     leaveQueue,
   } = useMatchmaking();
 
-  const selectedDifficultyDescriptor =
-    getDifficultyDescriptor(form.aiDifficulty) ??
-    getDifficultyDescriptor(5) ??
-    DIFFICULTY_DESCRIPTORS.find((d) => d.id === 5);
-
   const hasAI = form.isCalibrationGame || form.aiCount > 0;
   const queueBusy = inQueue || connectingToQueue || matchFound;
   const launchDisabled = queueBusy || isSubmitting || isJoining;
@@ -665,10 +656,6 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
     launchBlocked.current = true;
     return true;
   };
-
-  const difficultyOptions = form.isCalibrationGame
-    ? DIFFICULTY_DESCRIPTORS.filter((d) => calibrationLevels.includes(d.id))
-    : DIFFICULTY_DESCRIPTORS;
 
   const handleChange = <K extends keyof FormState>(key: K, value: FormState[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -1320,44 +1307,14 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                   </p>
                 </div>
                 {(form.aiCount > 0 || form.isCalibrationGame) && (
-                  <div className="space-y-2">
-                    <div>
-                      <label
-                        htmlFor="create-aiDifficulty"
-                        className="block text-base font-medium mb-1 text-ink"
-                      >
-                        AI difficulty
-                      </label>
-                      <Select
-                        id="create-aiDifficulty"
-                        value={form.aiDifficulty}
-                        onChange={(e) => handleChange('aiDifficulty', Number(e.target.value))}
-                      >
-                        {difficultyOptions.map((descriptor) => (
-                          <option key={descriptor.id} value={descriptor.id}>
-                            {descriptor.name} (D{descriptor.id})
-                          </option>
-                        ))}
-                      </Select>
-                    </div>
-                    <AILevelAvailability
-                      board={form.isCalibrationGame ? 'square8' : form.boardType}
-                      players={form.isCalibrationGame ? 2 : form.maxPlayers}
-                      calibration={form.isCalibrationGame}
-                    />
-                    {selectedDifficultyDescriptor && (
-                      <div className="text-sm text-ink space-y-1">
-                        <div className="font-semibold text-ink">
-                          {selectedDifficultyDescriptor.name}{' '}
-                          <span className="text-soft">(D{selectedDifficultyDescriptor.id})</span>
-                        </div>
-                        <p>{selectedDifficultyDescriptor.shortDescription}</p>
-                        <p className="text-soft">
-                          {selectedDifficultyDescriptor.recommendedAudience}
-                        </p>
-                      </div>
-                    )}
-                  </div>
+                  <LobbyLevelChoice
+                    board={form.isCalibrationGame ? 'square8' : form.boardType}
+                    players={form.isCalibrationGame ? 2 : form.maxPlayers}
+                    rules={form.rules}
+                    calibration={form.isCalibrationGame}
+                    value={form.aiDifficulty}
+                    onChange={(level) => handleChange('aiDifficulty', level)}
+                  />
                 )}
               </div>
             </fieldset>

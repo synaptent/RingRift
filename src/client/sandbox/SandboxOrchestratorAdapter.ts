@@ -31,6 +31,7 @@
  * - Supports "preview" mode for what-if analysis
  */
 
+import { clampAILevel } from '../../shared/utils/aiLevels';
 import type { GameState, Move, GameResult, Position } from '../../shared/engine';
 import { hashGameState, chooseLocalMoveFromCandidates } from '../../shared/engine';
 import { matchServiceMove } from '../../shared/engine/serviceMove';
@@ -936,10 +937,7 @@ export class SandboxOrchestratorAdapter {
 
         if (playerInfo.type === 'ai') {
           const difficultyRaw = playerInfo.aiDifficulty;
-          const difficulty =
-            typeof difficultyRaw === 'number'
-              ? Math.max(1, Math.min(10, Math.round(difficultyRaw)))
-              : 5;
+          const difficulty = typeof difficultyRaw === 'number' ? clampAILevel(difficultyRaw) : 5;
 
           const recordSandboxAiDiagnostics = captureSandboxAiRecorder();
           const stateForService = this.stateAccessor.getGameState();
