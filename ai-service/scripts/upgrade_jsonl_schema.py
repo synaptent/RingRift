@@ -113,12 +113,10 @@ def infer_termination_reason(game: dict[str, Any]) -> str:
         tr = game["termination_reason"] or ""
         if tr.startswith("status:completed:"):
             return tr
-        if tr.lower() in VICTORY_TYPE_TO_TERMINATION:
-            return VICTORY_TYPE_TO_TERMINATION[tr.lower()]
 
     # Check nested config
     config = game.get("config") or {}
-    if config.get("termination_reason"):
+    if isinstance(config, dict) and config.get("termination_reason"):
         return config["termination_reason"]
 
     # Map from old victory_type
@@ -138,6 +136,12 @@ def infer_termination_reason(game: dict[str, Any]) -> str:
     winner_reason = (game.get("winner_reason") or "").lower()
     if winner_reason in VICTORY_TYPE_TO_TERMINATION:
         return VICTORY_TYPE_TO_TERMINATION[winner_reason]
+
+    # Keep the existing victory and tiebreaker precedence before falling
+    # back to an unprefixed reason saved by older writers.
+    reason = (game.get("termination_reason") or "").lower()
+    if reason in VICTORY_TYPE_TO_TERMINATION:
+        return VICTORY_TYPE_TO_TERMINATION[reason]
 
     # If we have a winner but unknown termination, mark as unknown
     if game.get("winner") is not None:
@@ -169,7 +173,7 @@ def upgrade_game(game: dict[str, Any]) -> dict[str, Any]:
     # Supply num_players when the old record has enough information.
     if "num_players" not in upgraded:
         config = game.get("config") or {}
-        if "num_players" in config:
+        if isinstance(config, dict) and "num_players" in config:
             upgraded["num_players"] = config["num_players"]
         elif game.get("moves"):
             # Infer from max player number in moves

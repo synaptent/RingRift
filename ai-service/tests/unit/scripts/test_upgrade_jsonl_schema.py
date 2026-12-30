@@ -198,3 +198,18 @@ def test_missing_in_place_input_creates_nothing(tmp_path):
 def test_keep_known_unprefixed_termination(old, reason):
     game = upgrade.upgrade_game({"termination_reason": old, "winner": 2})
     assert game["termination_reason"] == f"status:completed:{reason}"
+
+
+def test_keep_legacy_tiebreak_precedence_with_a_string_config():
+    game = upgrade.upgrade_game(
+        {
+            "config": "hex8_2p",
+            "board_size": 9,
+            "termination_reason": "stalemate",
+            "victory_type": "stalemate",
+            "stalemate_tiebreaker": "territory",
+        }
+    )
+    assert game["board_type"] == "hex8"
+    assert game["termination_reason"] == "status:completed:territory"
+    assert game["config"] == "hex8_2p"
