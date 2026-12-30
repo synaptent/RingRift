@@ -1,6 +1,6 @@
 """Move ordering and search trees must preserve distinct decisions on the same squares."""
 
-from datetime import UTC, datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import patch
 
 import pytest
@@ -9,6 +9,7 @@ from app.ai.minimax_ai import MinimaxAI
 from app.ai.move_ordering import KillerMoveTable, moves_equal, order_moves
 from app.game_engine import GameEngine
 from app.models import AIConfig, BoardType, GamePhase, GameStatus, Move, MoveType, Position, RingStack
+from app.rules.exact_mutable_state import ExactMutableGameState
 from app.training.initial_state import create_initial_state
 
 
@@ -87,7 +88,9 @@ def test_only_the_cached_choice_jumps_ahead(choices, minimax):
     assert all(moves_equal(m, cached) == (m is bottom) for m in moves)
 
 
-def test_legacy_cutoff_applies_the_current_legal_choice(choices, minimax):
+@pytest.mark.parametrize("seat", [1, 2])
+def test_legacy_cutoff_applies_the_current_legal_choice(choices, seat):
+    minimax = MinimaxAI(seat, AIConfig(difficulty=3, use_neural_net=False))
     state, moves = choices
     minimax._store_killer_move(regenerated(moves[-1]), 2)
     minimax.nodes_visited = 0
@@ -96,9 +99,33 @@ def test_legacy_cutoff_applies_the_current_legal_choice(choices, minimax):
         patch.object(minimax.rules_engine, "get_valid_moves", return_value=moves),
         patch.object(minimax.rules_engine, "apply_move", return_value=end) as apply,
     ):
-        minimax._minimax(state, 2, float("-inf"), 0, True)
+        # A win for seat one triggers a beta cutoff for that seat and an alpha cutoff for the other.
+        minimax._minimax(state, 2, -1, 1, seat == 1)
     assert apply.call_count == 1
     assert apply.call_args.args[1] is moves[-1]
+
+
+@pytest.mark.parametrize("seat", [1, 2])
+def test_limited_incremental_search_keeps_the_right_branch_and_undoes_it(choices, seat):
+    state, moves = choices
+    minimax = MinimaxAI(seat, AIConfig(difficulty=3, use_neural_net=False))
+    minimax.max_branching_factor = 1
+    minimax.turn_based_depth = False
+    minimax.quiescence_enabled = False
+    minimax.start_time, minimax.time_limit = 0, float("inf")
+    minimax.nodes_visited = 0
+    minimax._store_killer_move(regenerated(moves[-1]), 1)
+    mutable = ExactMutableGameState.from_immutable(state)
+    with (
+        patch.object(minimax.rules_engine, "get_valid_moves", return_value=moves),
+        patch.object(mutable, "make_move", wraps=mutable.make_move) as make,
+        patch.object(minimax, "_evaluate_mutable", return_value=2 if seat == 1 else -2),
+    ):
+        minimax._alpha_beta_mutable(mutable, 1, -1, 1, seat == 1)
+    assert make.call_count == 1
+    assert make.call_args.args[0] is moves[-1]
+    assert mutable.to_immutable() == state
+    assert len(minimax.killer_moves.get(1)) == 1
 
 
 def test_regeneration_does_not_evict_a_different_cutoff(minimax):
