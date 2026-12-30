@@ -137,7 +137,7 @@ function printUsage(): void {
  *   --mode import --db /path/to/games.db [--limit N] [--tag TAG] [--dry-run]
  */
 export function parseArgs(argv: string[]): CliArgs | null {
-  let mode: Mode = 'replay';
+  let mode: Mode | undefined;
   let dbPath = '';
   let gameId = '';
   let limit: number | undefined;
@@ -146,55 +146,59 @@ export function parseArgs(argv: string[]): CliArgs | null {
   const dumpStateAt: number[] = [];
   const skipGameIds: Set<string> = new Set();
 
+  // Unknown or incomplete options must never turn a preview or a
+  // restricted selection into an unrestricted import.
+  const invalid = (option: string): null => {
+    console.error(`Invalid, missing or repeated option: ${option}`);
+    return null;
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-
-    if ((arg === '--db' || arg === '--dbPath') && argv[i + 1]) {
-      dbPath = argv[i + 1];
-      i += 1;
-    } else if ((arg === '--game' || arg === '--gameId') && argv[i + 1]) {
-      gameId = argv[i + 1];
-      i += 1;
-    } else if (arg === '--mode' && argv[i + 1]) {
-      const value = argv[i + 1];
-      if (value === 'replay' || value === 'import') {
-        mode = value;
-      } else {
-        console.error(`Unknown --mode value: ${value}`);
-        return null;
-      }
-      i += 1;
-    } else if (arg === '--limit' && argv[i + 1]) {
-      const raw = argv[i + 1];
-      const parsed = Number.parseInt(raw, 10);
-      if (!Number.isFinite(parsed) || parsed <= 0) {
-        console.error(`Invalid --limit value: ${raw}`);
-        return null;
-      }
-      limit = parsed;
-      i += 1;
-    } else if (arg === '--tag' && argv[i + 1]) {
-      tags.push(argv[i + 1]);
-      i += 1;
-    } else if (arg === '--dry-run') {
+    if (arg === '--dry-run') {
       dryRun = true;
-    } else if ((arg === '--dump-state-at' || arg === '--dump-at') && argv[i + 1]) {
-      const raw = argv[i + 1];
-      // Support comma-separated list: --dump-state-at 10,20,30
-      const parts = raw.split(',').map((s) => s.trim());
-      for (const part of parts) {
-        const parsed = Number.parseInt(part, 10);
-        if (Number.isFinite(parsed) && parsed >= 0) {
-          dumpStateAt.push(parsed);
-        } else {
-          console.error(`Invalid --dump-state-at value: ${part}`);
-          return null;
+      continue;
+    }
+
+    const value = argv[++i];
+    // Replay IDs are opaque. They are never allowed in import mode.
+    const takesId = arg === '--game' || arg === '--gameId' || arg === '--skip-game';
+    if (!value?.trim() || (!takesId && value.startsWith('--'))) return invalid(arg);
+
+    switch (arg) {
+      case '--db':
+      case '--dbPath':
+        if (dbPath) return invalid(arg);
+        dbPath = value;
+        break;
+      case '--game':
+      case '--gameId':
+        if (gameId) return invalid(arg);
+        gameId = value;
+        break;
+      case '--mode':
+        if (mode !== undefined || (value !== 'replay' && value !== 'import')) return invalid(arg);
+        mode = value;
+        break;
+      case '--limit':
+        if (limit !== undefined || !/^\d+$/.test(value)) return invalid(arg);
+        limit = Number(value);
+        if (!Number.isSafeInteger(limit) || limit < 1) return invalid(arg);
+        break;
+      case '--tag':
+        tags.push(value);
+        break;
+      case '--dump-state-at':
+      case '--dump-at':
+        for (const part of value.split(',').map((s) => s.trim())) {
+          if (!/^\d+$/.test(part) || !Number.isSafeInteger(Number(part))) return invalid(arg);
+          dumpStateAt.push(Number(part));
         }
-      }
-      i += 1;
-    } else if (arg === '--skip-game' && argv[i + 1]) {
-      skipGameIds.add(argv[i + 1]);
-      i += 1;
+        break;
+      case '--skip-game':
+        skipGameIds.add(value);
+        break;
+      default:
+        return invalid(arg);
     }
   }
 
@@ -205,7 +209,9 @@ export function parseArgs(argv: string[]): CliArgs | null {
 
   const resolvedDb = path.isAbsolute(dbPath) ? dbPath : path.resolve(process.cwd(), dbPath);
 
-  if (mode === 'replay') {
+  if (mode !== 'import') {
+    if (dryRun || limit !== undefined || tags.length)
+      return invalid('import options in replay mode');
     if (!gameId) {
       console.error('Missing required --game for replay mode');
       return null;
@@ -220,7 +226,8 @@ export function parseArgs(argv: string[]): CliArgs | null {
     };
   }
 
-  // Import mode
+  if (gameId || dumpStateAt.length || skipGameIds.size)
+    return invalid('replay options in import mode');
   return {
     mode: 'import' as const,
     dbPath: resolvedDb,
@@ -1567,30 +1574,18 @@ async function hasExistingSelfPlayImport(
   prisma: PrismaClient,
   selfPlayGameId: string
 ): Promise<boolean> {
-  try {
-    // Use JSON-path filters on recordMetadata to detect existing imports with
-    // matching (source='self_play', sourceId=selfPlayGameId). This keeps the
-    // check local to this admin script without changing repository helpers.
-    const existing = await prisma.game.findFirst({
-      where: {
-        AND: [
-          {
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            recordMetadata: { path: ['source'], equals: 'self_play' } as any,
-          },
-          {
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            recordMetadata: { path: ['sourceId'], equals: selfPlayGameId } as any,
-          },
-        ],
-      } as any,
-    });
-    return Boolean(existing);
-  } catch {
-    // On any error, fall back to treating the game as not-yet-imported so the
-    // caller can decide how to handle failures.
-    return false;
-  }
+  // Propagate lookup errors so the caller can report a failed candidate
+  // without creating a possible duplicate.
+  const existing = await prisma.game.findFirst({
+    where: {
+      AND: [
+        { recordMetadata: { path: ['source'], equals: 'self_play' } },
+        { recordMetadata: { path: ['sourceId'], equals: selfPlayGameId } },
+      ],
+    },
+    select: { id: true },
+  });
+  return Boolean(existing);
 }
 
 async function runImportMode(args: ImportCliArgs): Promise<void> {
@@ -1598,14 +1593,12 @@ async function runImportMode(args: ImportCliArgs): Promise<void> {
 
   const service = getSelfPlayGameService();
   const allGames = service.listGames(dbPath);
-  const completed = allGames.filter((g) => g.completedAt !== null);
-
-  const sortedCompleted = completed
-    .slice()
+  // For an active game completed_at can be the latest move time.
+  // Match the importer before applying the limit, including older archives.
+  const completed = allGames
+    .filter((g) => g.completed !== false && Boolean(g.completedAt))
     .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
-
-  const candidates =
-    typeof limit === 'number' && limit >= 0 ? sortedCompleted.slice(0, limit) : sortedCompleted;
+  const candidates = completed.slice(0, limit);
 
   // eslint-disable-next-line no-console
   console.log(
@@ -1642,17 +1635,17 @@ async function runImportMode(args: ImportCliArgs): Promise<void> {
   let failedCount = 0;
 
   for (const g of candidates) {
-    const alreadyImported = await hasExistingSelfPlayImport(prisma, g.gameId);
-    if (alreadyImported) {
-      skippedExisting += 1;
-      // eslint-disable-next-line no-console
-      console.log(
-        `[selfplay-import] Skipping self-play game ${g.gameId} from ${dbPath}: already imported`
-      );
-      continue;
-    }
-
     try {
+      const alreadyImported = await hasExistingSelfPlayImport(prisma, g.gameId);
+      if (alreadyImported) {
+        skippedExisting += 1;
+        // eslint-disable-next-line no-console
+        console.log(
+          `[selfplay-import] Skipping self-play game ${g.gameId} from ${dbPath}: already imported`
+        );
+        continue;
+      }
+
       await importSelfPlayGameAsGameRecord({
         dbPath,
         gameId: g.gameId,
