@@ -789,10 +789,12 @@ describe('User HTTP routes', () => {
       const res = await request(createTestApp())
         .get('/api/users/leaderboard?limit=2&offset=4')
         .expect(200);
-      expect(mockTransaction).toHaveBeenCalledWith(
-        [mockFindMany.mock.results[0].value, mockCount.mock.results[0].value],
-        { isolationLevel: 'RepeatableRead' }
-      );
+      expect(mockTransaction).toHaveBeenCalledWith(expect.any(Array), {
+        isolationLevel: 'RepeatableRead',
+      });
+      const [page, count] = mockTransaction.mock.calls[0][0];
+      expect(page).toBe(mockFindMany.mock.results[0].value);
+      expect(count).toBe(mockCount.mock.results[0].value);
       expect(mockCount).toHaveBeenCalledWith({ where: mockFindMany.mock.calls[0][0].where });
       expect(res.body.data).toEqual({
         users: [],
