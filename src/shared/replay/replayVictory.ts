@@ -1,4 +1,6 @@
 import type { GameState } from '../types/game';
+import { recordedDeparture } from '../engine/recordedDeparture';
+import { startsNextTurn, trackTurnStartLps } from '../engine/turnStartLps';
 import { evaluateVictory, hasAnyRealAction, playerHasMaterial } from '../engine';
 import {
   evaluateLpsVictory,
@@ -36,12 +38,15 @@ export function checkReplayVictory(
 ): GameState {
   // R170–173 require finishing a chain, processing lines and territory, and
   // recording any forced elimination before a victory is decided.
-  if (
-    state.gameStatus !== 'active' ||
-    state.currentPhase !== 'ring_placement' ||
-    before.currentPhase === 'ring_placement'
-  )
+  if (state.gameStatus !== 'active' || state.currentPhase !== 'ring_placement') return state;
+  const last = state.moveHistory?.at(-1);
+  if (last && recordedDeparture(state, last.type)) {
+    // R185. processTurn already settled any departure victory or stalemate.
+    // Play-on starts fresh rounds even when the same seat is still to move.
+    if (startsNextTurn(state, last)) trackTurnStartLps(state, lps);
     return state;
+  }
+  if (before.currentPhase === 'ring_placement') return state;
   const verdict = evaluateVictory(state);
   let winner = verdict.isGameOver ? verdict.winner : undefined;
   if (!verdict.isGameOver) {
