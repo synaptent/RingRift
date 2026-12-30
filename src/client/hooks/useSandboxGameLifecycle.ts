@@ -260,7 +260,14 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
         );
         const mode = onDevice
           ? 'local_heuristic'
-          : await checkOpponents(snapshot.boardType, snapshot.numPlayers, levels, false, signal);
+          : await checkOpponents(
+              snapshot.boardType,
+              snapshot.numPlayers,
+              levels,
+              false,
+              signal,
+              hasBoard ? 'preset' : 'setup'
+            );
         if (!mode || signal.aborted) return;
         // Preset links can open over an existing board. Keep it playable
         // until this launch actually replaces it with another local game.
@@ -412,7 +419,14 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
         rulesForNewGame(config.boardType, config.numPlayers, config.rules)
       )
         ? 'local_heuristic'
-        : await checkOpponents(config.boardType, config.numPlayers, levels, false, signal);
+        : await checkOpponents(
+            config.boardType,
+            config.numPlayers,
+            levels,
+            false,
+            signal,
+            'rematch'
+          );
       if (!mode || signal.aborted) return;
 
       // Reset state and start a new game with the same configuration.

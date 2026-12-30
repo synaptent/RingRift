@@ -33,6 +33,12 @@ function alignDialogLayers() {
   }
 }
 
+/** The return target of the dialog that currently owns keyboard focus. */
+export function activeDialogOpener(): HTMLElement | null {
+  const top = openDialogs[openDialogs.length - 1];
+  return top?.container.contains(document.activeElement) ? top.opener : null;
+}
+
 /** Whether page-wide keys may act on this element: no dialog is open, or the last one holds it. */
 export function isInTopDialog(element: Element | null): boolean {
   const top = openDialogs[openDialogs.length - 1];

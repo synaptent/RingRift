@@ -115,6 +115,7 @@ export interface SandboxGameToolsProps {
   onReplayModeChange: (mode: boolean) => void;
   onReplayAnimationChange: (animation: MoveAnimationData | null) => void;
   onForkFromReplay: (state: GameState) => void;
+  forkRef?: React.Ref<HTMLButtonElement>;
   onHistoryIndexChange: (index: number) => void;
   onExitHistoryView: () => void;
   onEnterHistoryView: () => void;
@@ -191,6 +192,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
   onReplayModeChange,
   onReplayAnimationChange,
   onForkFromReplay,
+  forkRef,
   onHistoryIndexChange,
   onExitHistoryView,
   onEnterHistoryView,
@@ -517,6 +519,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
         hostGame={gameState}
         hostHistoryIndex={isViewingHistory ? historyViewIndex : undefined}
         onForkFromPosition={onForkFromReplay}
+        forkRef={forkRef}
         onAnimationChange={onReplayAnimationChange}
         defaultCollapsed={true}
       />
