@@ -50,6 +50,10 @@ def _requested_rows(conn: sqlite3.Connection, table: str, fields: str, ids: list
         )
 
 
+class UnreadableOpeningReason(str):
+    """Distinguish openings in unreadable_games while keeping its string values."""
+
+
 class ReplayBatchQueriesMixin:
     """Batch-access helpers shared by GameReplayDB."""
 
@@ -103,7 +107,7 @@ class ReplayBatchQueriesMixin:
             if strict:
                 raise UnreadableInitialStateError(reason) from exc
             states[game_id] = None
-            unreadable[game_id] = reason
+            unreadable[game_id] = UnreadableOpeningReason(reason)
 
         with self._get_conn() as conn:
             columns = {row[1].lower() for row in conn.execute("PRAGMA table_info(game_initial_state)")}

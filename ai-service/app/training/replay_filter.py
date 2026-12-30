@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from app.models import GameState, Move
-    from app.training.equal_games import Copy
+    from app.training.equal_games import Copy, Tally
 
 # Written into every training file. Raise it when a change of the check, or of the
 # rules, could make it decide differently, so that cached exports are made again.
@@ -253,6 +253,34 @@ def filter_marks(left_out: Mapping[str, int], copies: Mapping[str, int]) -> dict
 def add_left_out(first: str, second: str) -> str:
     """Add up two games_left_out or copies_left_out texts, for a file that gets more rows."""
     return json.dumps(dict(sorted((Counter(json.loads(first)) + Counter(json.loads(second))).items())))
+
+
+def unreadable_report(db_path: str | Path, unreadable: Mapping[str, str], tally: Tally | None = None) -> str:
+    """Report one reason per omitted game, before the replay filter sees it."""
+    from app.db.replay_batch_queries import UnreadableOpeningReason
+
+    openings, moves = [], []
+    for game_id, reason in unreadable.items():
+        if isinstance(reason, UnreadableOpeningReason):
+            openings.append(game_id)
+        else:
+            moves.append(game_id)
+
+    messages = []
+    for ids, problem in ((openings, UNREADABLE_POSITION), (moves, UNREADABLE_MOVES)):
+        if not ids:
+            continue
+        if tally is not None:
+            # Copy.game_id is text even in an archive with integer IDs.
+            tally.failed(map(str, ids), problem)
+        if problem == UNREADABLE_MOVES:
+            summary = f"{len(ids)} games have moves that can't be read"
+        elif len(ids) == 1:
+            summary = "1 game has an initial state that can't be read"
+        else:
+            summary = f"{len(ids)} games have initial states that can't be read"
+        messages.append(f"{summary}, such as {ids[0]}: {unreadable[ids[0]]}")
+    return f"{db_path}: " + ". ".join(messages)
 
 
 def left_out_report(left_out: Mapping[str, int], checked: int, copies: Mapping[str, int]) -> str:
