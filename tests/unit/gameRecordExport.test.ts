@@ -22,6 +22,7 @@ import {
   type CliArgs,
 } from '../../scripts/export-game-records-jsonl';
 import * as SelfPlayService from '../../src/server/services/SelfPlayGameService';
+import type { SerializedGameState } from '../../src/shared/engine/contracts/serialization';
 import { selfPlayFixture } from '../utils/selfPlayDetail';
 
 // Mock database client used by GameRecordRepository and self-play import
@@ -218,7 +219,7 @@ describe('GameRecordRepository.exportAsJsonl mapping', () => {
 
     const filter: GameRecordFilter = {
       // BoardType is a string union under the hood; using string literal here is sufficient.
-      boardType: 'square8' as any,
+      boardType: 'square8',
       isRated: true,
       limit: 1,
     };
@@ -357,22 +358,19 @@ describe('export-game-records-jsonl CLI helpers', () => {
 });
 
 describe('SelfPlayGameService.importSelfPlayGameAsGameRecord', () => {
+  beforeEach(() => {
+    mockTransaction.mockClear();
+    mockGameCreate.mockReset().mockResolvedValue({ id: 'imported-game-1' });
+    mockGameUpdate.mockReset().mockResolvedValue({});
+    mockUserFindUnique.mockReset().mockResolvedValue({ id: 'ai-user-1' });
+    mockReplayBatch.mockReset();
+  });
+
   it('imports a self-play game and saves a GameRecord with source "self_play"', async () => {
     const { detail, final } = selfPlayFixture();
 
-    // Arrange database mocks for create/update/move + AI user.
-    mockGameCreate.mockResolvedValue({ id: 'imported-game-1' } as any);
-
-    const updateCalls: Array<{ data: unknown }> = [];
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    mockGameUpdate.mockImplementation(async (args: any) => {
-      updateCalls.push(args);
-      return {} as any;
-    });
-
-    mockMoveCreate.mockResolvedValue({} as any);
     mockUserFindUnique.mockResolvedValueOnce(null);
-    mockUserCreate.mockResolvedValueOnce({ id: 'ai-user-1' } as any);
+    mockUserCreate.mockResolvedValueOnce({ id: 'ai-user-1' });
 
     const stubService = {
       getGame: jest.fn().mockReturnValue(detail),
@@ -406,15 +404,14 @@ describe('SelfPlayGameService.importSelfPlayGameAsGameRecord', () => {
         stubService
       )
     ).rejects.toThrow('Incomplete replay import');
-    expect(updateCalls).toHaveLength(0);
-    mockUserFindUnique.mockResolvedValue({ id: 'ai-user-1' });
+    expect(mockGameUpdate).not.toHaveBeenCalled();
 
     const gameId = await SelfPlayService.importSelfPlayGameAsGameRecord(
       {
         dbPath: '/tmp/selfplay/games.db',
         gameId: 'sp-1',
       },
-      stubService as any
+      stubService
     );
 
     expect(gameId).toBe('imported-game-1');
@@ -428,16 +425,10 @@ describe('SelfPlayGameService.importSelfPlayGameAsGameRecord', () => {
 
     // One of the Game.update calls should be the GameRecordRepository.saveGameRecord
     // write, which includes recordMetadata with source/tags for self-play.
-    const recordUpdate = updateCalls.find(
-      (call) => (call.data as any).recordMetadata !== undefined
-    );
-    expect(recordUpdate).toBeDefined();
-
-    const metadata = (recordUpdate!.data as any).recordMetadata as {
-      source: string;
-      tags: string[];
-    };
-
+    const metadata = mockGameUpdate.mock.calls
+      .map(([arg]) => arg.data.recordMetadata)
+      .find(Boolean);
+    expect(metadata).toBeDefined();
     expect(metadata.source).toBe('self_play');
     expect(metadata.tags).toEqual(
       expect.arrayContaining([
@@ -451,6 +442,71 @@ describe('SelfPlayGameService.importSelfPlayGameAsGameRecord', () => {
         'termination:ring_elimination',
       ])
     );
+  });
+
+  it.each([2, 3, 4])(
+    'keeps all %i AI seats through a compact replay, import and read',
+    async (count) => {
+      const { detail } = selfPlayFixture(count);
+      const start = detail.initialState as SerializedGameState;
+      const service = new SelfPlayService.SelfPlayGameService();
+      jest.spyOn(service, 'getGame').mockReturnValue(detail);
+      const options = { dbPath: 'synthetic.db', gameId: detail.gameId };
+      mockReplayBatch.mockResolvedValue({ count: detail.totalMoves });
+
+      const id = await SelfPlayService.importSelfPlayGameAsGameRecord(options, service);
+      // No human accounts own these seats. Read the actual writes as a completed row.
+      mockGameFindUnique.mockResolvedValueOnce({
+        id,
+        player1Id: null,
+        player2Id: null,
+        player3Id: null,
+        player4Id: null,
+        ...mockGameCreate.mock.calls[0][0].data,
+        ...Object.assign({}, ...mockGameUpdate.mock.calls.map(([arg]) => arg.data)),
+        moves: mockReplayBatch.mock.calls[0][0].data,
+      });
+      const record = await gameRecordRepository.getGameRecord(id);
+      expect(record?.players.map((p) => [p.playerType, p.username])).toEqual(
+        detail.players.map((p) => ['ai', 'AI Player ' + p.playerNumber])
+      );
+      expect(record?.winner).toBe(detail.winner);
+      expect(record?.totalMoves).toBe(detail.totalMoves);
+      expect(record?.metadata.eligibleForTraining).toBe(false);
+      expect(start.players.every((p) => p.type === undefined)).toBe(true);
+    }
+  );
+
+  it('does not infer AI seats from missing, repeated or mixed player rows', async () => {
+    const { detail } = selfPlayFixture();
+    const [first, second] = detail.players;
+    const service = new SelfPlayService.SelfPlayGameService();
+    const read = jest.spyOn(service, 'getGame');
+    const options = { dbPath: 'synthetic.db', gameId: detail.gameId };
+    for (const players of [[first], [first, first], [first, { ...second, playerType: 'human' }]]) {
+      read.mockReturnValue({ ...detail, players });
+      const start = service.getStateAtMove(options.dbPath, detail.gameId, 0);
+      expect(start?.players.map((p) => p.type)).toEqual(['human', 'human']);
+      await expect(
+        SelfPlayService.importSelfPlayGameAsGameRecord(options, service)
+      ).rejects.toThrow(/player|seat/i);
+    }
+    expect(mockTransaction).not.toHaveBeenCalled();
+  });
+
+  it('does not replace an explicit human with a bot during strict import', async () => {
+    const { detail } = selfPlayFixture();
+    const start = detail.initialState as SerializedGameState;
+    start.players[0].type = 'human';
+    const service = new SelfPlayService.SelfPlayGameService();
+    jest.spyOn(service, 'getGame').mockReturnValue(detail);
+    mockReplayBatch.mockResolvedValue({ count: detail.totalMoves });
+    const options = { dbPath: 'synthetic.db', gameId: detail.gameId };
+    expect(service.getStateAtMove(options.dbPath, detail.gameId, 0)?.players[0].type).toBe('human');
+    await expect(SelfPlayService.importSelfPlayGameAsGameRecord(options, service)).rejects.toThrow(
+      /player|seat/i
+    );
+    expect(mockTransaction).not.toHaveBeenCalled();
   });
 });
 
