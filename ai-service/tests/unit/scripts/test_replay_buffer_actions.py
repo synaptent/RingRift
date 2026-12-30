@@ -110,3 +110,34 @@ def test_unrepresentable_moves_never_become_the_first_placement(tmp_path, caplog
     }
     assert samples(tmp_path / "synthetic.db", BoardType.SQUARE8, games) == {("ok", 1): (0, 0.0)}
     assert "unreadable games=1, unencodable moves=5" in caplog.text
+
+
+def test_inline_history_uses_the_same_encodings_and_never_guesses_the_mover(tmp_path):
+    path = tmp_path / "synthetic-inline.db"
+    pos = Position(x=2, y=1)
+    move = Move(id="place", type=MoveType.PLACE_RING, player=1, to=pos, placement_count=1)
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute(
+            "CREATE TABLE games (game_id TEXT, board_type TEXT, num_players INTEGER, status TEXT, "
+            "winner INTEGER, move_history TEXT)"
+        )
+        conn.executemany(
+            "INSERT INTO games VALUES (?, 'square8', 2, 'completed', 1, ?)",
+            [
+                ("good", json.dumps([json.loads(_serialize_move(move)), {"player": 1, "action_idx": 0}])),
+                ("bad", '[{"player":1,"action_idx":4},{"action_idx":11}]'),
+                ("missing", '[{"player":1}]'),
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    buffer = build_buffer_from_database(path, capacity=8)
+    assert [
+        (item.game_id, item.move_idx, item.action, item.value_target) for item in buffer.tree.data[: len(buffer)]
+    ] == [
+        ("good", 0, 30, 1.0),
+        ("good", 1, 0, 1.0),
+    ]

@@ -384,35 +384,26 @@ def build_buffer_from_database(
             ):
                 continue
 
-            if use_game_moves_table:
-                move_rows = conn.execute(
-                    "SELECT move_number, player, move_json FROM game_moves WHERE game_id = ? ORDER BY move_number",
-                    (game_id,),
-                ).fetchall()
-                try:
-                    move_entries = _stored_actions(move_rows, row_board_type, row_num_players)
-                except (TypeError, ValueError):
-                    # Never add a partial game if a stored record is corrupt.
-                    unreadable_games += 1
-                    continue
-                unencodable_moves += len(move_rows) - len(move_entries)
-            else:
-                try:
-                    move_history = json.loads(row["move_history"] or "[]")
-                except json.JSONDecodeError:
-                    continue
-                move_entries = []
-                for idx, move in enumerate(move_history):
-                    if not isinstance(move, dict):
-                        continue
-                    raw_player = move.get("player")
-                    # Use 1-based player number to match RingRift 1-based winner
-                    player = (
-                        int(raw_player)
-                        if isinstance(raw_player, int) and not isinstance(raw_player, bool) and 1 <= raw_player <= row_num_players
-                        else (idx % row_num_players) + 1
-                    )
-                    move_entries.append((idx, player, int(move.get("action_idx", 0) or 0)))
+            try:
+                if use_game_moves_table:
+                    move_rows = [
+                        (record["move_number"], record["player"], record["move_json"])
+                        for record in conn.execute(
+                            "SELECT move_number, player, move_json FROM game_moves WHERE game_id = ? ORDER BY move_number",
+                            (game_id,),
+                        )
+                    ]
+                else:
+                    history = json.loads(row["move_history"] or "[]")
+                    if not isinstance(history, list):
+                        raise ValueError("Expected a list of moves")
+                    move_rows = [(idx, None, move) for idx, move in enumerate(history)]
+                move_entries = _stored_actions(move_rows, row_board_type, row_num_players)
+            except (TypeError, ValueError):
+                # Never add a partial game if a stored record is corrupt.
+                unreadable_games += 1
+                continue
+            unencodable_moves += len(move_rows) - len(move_entries)
 
             for move_idx, player, action_idx in move_entries:
                 # Compute value target (1.0 if won, 0.0 if lost, 0.5 if true draw)
@@ -445,7 +436,7 @@ def build_buffer_from_database(
         conn.close()
     if unreadable_games or unencodable_moves:
         logger.warning(
-            "Skipped game_moves records (unreadable games=%d, unencodable moves=%d)",
+            "Skipped replay records (unreadable games=%d, unencodable moves=%d)",
             unreadable_games,
             unencodable_moves,
         )
@@ -453,7 +444,9 @@ def build_buffer_from_database(
     return buffer
 
 
-def _stored_actions(rows: list[sqlite3.Row], board_name: str, players: int) -> list[tuple[int, int, int]]:
+def _stored_actions(
+    rows: list[tuple[int, int | None, object]], board_name: str, players: int
+) -> list[tuple[int, int, int]]:
     """Use recorded policy labels or the board encoder, never a default placement."""
     from app.ai.canonical_move_encoding import encode_move_for_board
     from app.ai.neural_net.constants import INVALID_MOVE_INDEX, get_policy_size_for_board, get_spatial_size_for_board
@@ -465,11 +458,11 @@ def _stored_actions(rows: list[sqlite3.Row], board_name: str, players: int) -> l
     board = BoardState(type=board_type, size=get_spatial_size_for_board(board_type))
     policy_size = get_policy_size_for_board(board_type)
     entries = []
-    for row in rows:
-        raw = _unwrap_move_record(json.loads(row["move_json"]))
+    for number, actor, payload in rows:
+        raw = _unwrap_move_record(json.loads(payload) if isinstance(payload, (str, bytes)) else payload)
         if not isinstance(raw, dict):
             raise ValueError("Invalid saved move")
-        player = row["player"] if row["player"] is not None else raw.get("player")
+        player = actor if actor is not None else raw.get("player")
         if type(player) is not int or not 1 <= player <= players:
             raise ValueError("Invalid player")
         if "player" in raw and (type(raw["player"]) is not int or raw["player"] != player):
@@ -495,7 +488,7 @@ def _stored_actions(rows: list[sqlite3.Row], board_name: str, players: int) -> l
                 continue
             if not 0 <= action < policy_size:
                 raise ValueError("Encoded action outside board policy")
-        entries.append((int(row["move_number"]), player, action))
+        entries.append((int(number), player, action))
     return entries
 
 
