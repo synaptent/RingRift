@@ -15,7 +15,7 @@ import { configuredApiBase } from '../utils/apiBase';
 import { AUTH_UNAUTHORIZED_EVENT } from '../utils/authEvents';
 import { tokenAccount } from '../utils/tokenAccount';
 import { isTerminalReplayStatus } from '../utils/replayRead';
-import { readHumanSeats } from '../utils/roomSeats';
+import { hasMatchingJoinSeat } from '../utils/roomSeats';
 
 /**
  * Response format for game history endpoint
@@ -652,12 +652,17 @@ function confirmedGame<T extends { id: string }>(
   return game;
 }
 
-function confirmedJoin<T extends { id: string }>(body: GameReply<T>, expectedId?: string): T {
+function confirmedJoin<T extends { id: string }>(
+  body: GameReply<T>,
+  viewerId: string | undefined,
+  expectedId?: string
+): T {
   const message = 'Could not confirm your seat. Check your games in the lobby.';
   const game = confirmedGame(body, message);
-  // Already-seated invitees receive just an ID. When a roster is present,
-  // use the same human identity checks as the waiting room.
-  if ((expectedId !== undefined && game.id !== expectedId) || !readHumanSeats(game)) {
+  if (
+    (expectedId !== undefined && game.id !== expectedId) ||
+    !hasMatchingJoinSeat(game, viewerId)
+  ) {
     throw new Error(message);
   }
   return game;
@@ -800,6 +805,7 @@ export const gameApi = {
   async getAvailableGames(
     params?: {
       signal?: AbortSignal;
+      limit?: number;
       boardType?: string;
       maxPlayers?: number;
     },
@@ -833,7 +839,7 @@ export const gameApi = {
       body?.data === undefined && body?.success === undefined && body?.error == null
         ? { data: { game: body } }
         : body;
-    return confirmedJoin<Game>(envelope, gameId);
+    return confirmedJoin<Game>(envelope, viewerId, gameId);
   },
 
   async getGameByInvite(
@@ -856,7 +862,7 @@ export const gameApi = {
   ): Promise<{ id: string }> {
     const url = `/games/invite/${encodeURIComponent(inviteCode)}/join`;
     const response = await inviteRequest('post', url, signal, viewerId);
-    return confirmedJoin(response.data);
+    return confirmedJoin(response.data, viewerId);
   },
 
   async leaveGame(

@@ -229,4 +229,63 @@ describe('invite copy feedback', () => {
     unmount();
     expect(jest.getTimerCount()).toBe(0);
   });
+
+  describe('manual invite visibility', () => {
+    const originalScroll = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'scrollIntoView'
+    );
+    const reveal = jest.fn();
+    beforeEach(() => {
+      reveal.mockClear();
+      Object.defineProperty(HTMLInputElement.prototype, 'scrollIntoView', {
+        configurable: true,
+        value: reveal,
+      });
+    });
+    afterEach(() => {
+      if (originalScroll)
+        Object.defineProperty(HTMLInputElement.prototype, 'scrollIntoView', originalScroll);
+      else Reflect.deleteProperty(HTMLInputElement.prototype, 'scrollIntoView');
+    });
+
+    it('reveals the manual field once without moving focus or announcing the code', async () => {
+      const { container } = render(invite('Old1-a_7'));
+      const prompt = container.querySelector('[aria-live="polite"]');
+      writeText.mockRejectedValueOnce(new Error('Denied'));
+      button().focus();
+      await copy();
+      expect(reveal).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+      expect(reveal.mock.contexts[0]).toBe(screen.getByRole('textbox'));
+      expect(button()).toHaveFocus();
+      expect(prompt).toHaveTextContent(/copy manually/i);
+      expect(prompt).not.toHaveTextContent('Old1-a_7');
+      await copy();
+      advance(2000);
+      expect(reveal).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['focus', 'scroll'])(
+      'does not pull the player back after they move %s',
+      async (action) => {
+        render(
+          <>
+            {invite()}
+            <a href="#elsewhere">Other room</a>
+          </>
+        );
+        delayWrite();
+        button().focus();
+        await copy();
+        if (action === 'focus') screen.getByRole('link').focus();
+        else
+          jest
+            .spyOn(button(), 'getBoundingClientRect')
+            .mockReturnValue({ ...button().getBoundingClientRect(), top: -200, bottom: -156 });
+        advance(1500);
+        expect(screen.getByRole('textbox')).toBeVisible();
+        expect(reveal).not.toHaveBeenCalled();
+      }
+    );
+  });
 });

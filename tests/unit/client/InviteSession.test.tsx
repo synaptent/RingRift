@@ -168,3 +168,63 @@ it.each(['failed preview', 'duplicate seats', 'verified seat'])(
     }
   }
 );
+
+it.each([
+  ['someone else', { player2Id: 'bob' }, false],
+  ['an empty seat', { player2Id: null }, false],
+  ['a display profile for an empty seat', { player2Id: null, player2: { id: 'alice' } }, false],
+  ['a roster of empty profiles', { player1Id: undefined, player1: null, player2: null }, false],
+  ['a player beyond capacity', { player2Id: null, player3Id: 'alice' }, false],
+  ['an extra ID after my seat', { player2Id: 'alice', player3Id: 'bob' }, false],
+  ['an extra profile after my seat', { player2Id: 'alice', player4: { id: 'bob' } }, false],
+  ['a different profile', { player2: { id: 'bob' } }, false],
+  ['a late seat', { player2Id: 'bob' }, true],
+] as const)(
+  'rechecks a numbered invite roster showing %s before opening the board',
+  async (_, seats, recovered) => {
+    transport((method) => {
+      if (method === 'post') return { id: waiting.id, maxPlayers: 2, player1Id: 'host', ...seats };
+      return sent.length === 3 && recovered
+        ? { ...waiting, playerCount: 2, players: [{ id: 'host' }, { id: 'alice' }] }
+        : waiting;
+    });
+    await openInvite();
+    expect(sent.map(([method]) => method)).toEqual(['get', 'post', 'get']);
+    if (recovered) expect(screen.getByText('Game board')).toBeVisible();
+    else {
+      expect(screen.queryByText('Game board')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Check my seat' })).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    }
+  }
+);
+
+it.each([
+  { id: waiting.id },
+  { id: waiting.id, maxPlayers: 2, player1Id: 'host', player2Id: 'alice' },
+  { id: waiting.id, player1Id: 'host', player2Id: 'alice' },
+  {
+    id: waiting.id,
+    maxPlayers: 2,
+    player1Id: 'host',
+    player2Id: 'alice',
+    player3Id: null,
+    player4: null,
+  },
+  { id: waiting.id, maxPlayers: 2, player1: { id: 'host' }, player2: { id: 'alice' } },
+  {
+    id: waiting.id,
+    maxPlayers: 4,
+    player1Id: 'host',
+    player2Id: 'alice',
+    player3Id: null,
+    player4Id: null,
+    gameState: { aiOpponents: { count: 2 } },
+  },
+])('keeps a confirmed invite reply on the fast path (%#)', async (game) => {
+  const preview = 'gameState' in game ? { ...waiting, maxPlayers: 4, playerCount: 3 } : waiting;
+  transport((method) => (method === 'post' ? game : preview));
+  await openInvite();
+  expect(sent.map(([method]) => method)).toEqual(['get', 'post']);
+  expect(screen.getByText('Game board')).toBeVisible();
+});

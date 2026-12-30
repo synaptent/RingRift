@@ -1,6 +1,13 @@
 import { z } from 'zod';
 import { InviteCodeSchema } from '../../shared/validation/schemas';
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react';
 import { useLocation, useParams, useNavigate } from 'react-router-dom';
 import { gameApi } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
@@ -76,6 +83,7 @@ function Invitation({ inviteCode }: { inviteCode: string | undefined }) {
   // The link owns the room across retries and confirmations. Never carry
   // players, occupancy or spectator permissions across attempts.
   const expectedRoom = useRef<InviteRoom | null>(null);
+  const focusFor = useRef<string | null>(null);
   const location = useLocation();
   const navigate = useNavigate();
   const marked = location.state?.confirmInvitation === true;
@@ -131,6 +139,7 @@ function Invitation({ inviteCode }: { inviteCode: string | undefined }) {
       confirmJoin={needsConfirmation ? () => setJoinAs(userId) : undefined}
       username={user?.username}
       expectedRoom={expectedRoom}
+      focusFor={focusFor}
       onRetry={() => setAttempt(attempt + 1)}
       inviteCode={inviteCode}
       userId={userId}
@@ -140,6 +149,7 @@ function Invitation({ inviteCode }: { inviteCode: string | undefined }) {
 
 function InviteAttempt({
   expectedRoom,
+  focusFor,
   confirmJoin,
   username,
   inviteCode,
@@ -147,6 +157,7 @@ function InviteAttempt({
   onRetry,
 }: {
   expectedRoom: RefObject<InviteRoom | null>;
+  focusFor: RefObject<string | null>;
   confirmJoin: (() => void) | undefined;
   username: string | undefined;
   onRetry: () => void;
@@ -154,10 +165,16 @@ function InviteAttempt({
   userId: string | undefined;
 }) {
   const navigate = useNavigate();
+  // An equivalent path (e.g. a trailing slash) changes navigate's identity.
+  // Use the current router without restarting a possibly committed join.
+  const redirect = useEffectEvent((to: string, state?: { from: string }) =>
+    navigate(to, { replace: true, state })
+  );
   const needsConfirmation = !!confirmJoin;
   const [error, setError] = useState<string | null>(null);
   const [gameInfo, setGameInfo] = useState<InviteInfo | null>(null);
-  const [canRetry, setCanRetry] = useState(false);
+  const [retry, setRetry] = useState<'join' | 'check' | null>(null);
+  const [seatChecks, setSeatChecks] = useState(0);
   const [isJoining, setIsJoining] = useState(false);
   useEffect(() => {
     if (!inviteCode || !InviteCodeSchema.safeParse(inviteCode).success) {
@@ -165,7 +182,7 @@ function InviteAttempt({
       return;
     }
     if (!userId) {
-      navigate('/login', { replace: true, state: { from: '/join/' + inviteCode } });
+      redirect('/login', { from: '/join/' + inviteCode });
       return;
     }
 
@@ -200,7 +217,9 @@ function InviteAttempt({
       const reply = await bounded(
         (signal) => gameApi.getGameByInvite(code, signal, userId),
         INVITE_READ_TIMEOUT_MS,
-        'The invitation took too long to load. Check your connection and reopen the link.'
+        seatChecks > 0
+          ? 'The seat check timed out. You can check again without requesting another seat.'
+          : 'The invitation took too long to load. Check your connection and reopen the link.'
       );
       const parsed = inviteDetails.safeParse(reply);
       if (!parsed.success) {
@@ -219,7 +238,7 @@ function InviteAttempt({
       expectedRoom.current ??= { id, inviteCode: info.inviteCode, boardType, maxPlayers };
       setGameInfo(info);
       if (info.players.some((p) => p.id === userId)) {
-        navigate('/game/' + info.id, { replace: true });
+        redirect('/game/' + info.id);
         return true;
       }
       if (info.status === 'waiting') return false;
@@ -231,12 +250,27 @@ function InviteAttempt({
       return true;
     }
 
+    // A write may have committed even if the automatic read failed. All
+    // further checks for this attempt are reads, even when a seat is open.
+    async function checkSeat(code: string, failed?: { id: string; error: unknown }) {
+      const latest = await lookup(code).catch((error) => {
+        if (!cancelled) setRetry('check');
+        throw failed ? failed.error : error;
+      });
+      if (cancelled) return;
+      if (failed && latest.id !== failed.id) throw failed.error;
+      if (resolveSeat(latest)) return;
+      setRetry('check');
+      if (failed) throw failed.error;
+      throw new Error('Your name isn’t on the player list yet.');
+    }
+
     async function join(code: string) {
       setIsJoining(true);
-      // Only the initial lookup can be retried. A failed recovery read may
+      // Only the initial lookup can lead to a new join. A failed read may
       // follow a committed seat request, so never restart the flow from there.
       const info = await lookup(code).catch((error) => {
-        if (!cancelled) setCanRetry(true);
+        if (!cancelled) setRetry('join');
         throw error;
       });
       if (resolveSeat(info)) return;
@@ -244,7 +278,7 @@ function InviteAttempt({
       // offer another attempt, never the recovery after an uncertain write.
       if (info.playerCount === info.maxPlayers) {
         setIsJoining(false);
-        setCanRetry(true);
+        setRetry('join');
         setError('This game is full. Try again if a seat opens up.');
         return;
       }
@@ -259,20 +293,16 @@ function InviteAttempt({
           'Could not confirm your seat. Check your games in the lobby.'
         );
         if (!cancelled && result && matchesRoom(info, result)) {
-          navigate('/game/' + info.id, { replace: true });
+          redirect('/game/' + info.id);
         } else if (!cancelled) throw new Error('The invitation changed. Please reopen the link.');
       } catch (error) {
         if (cancelled) return;
-        // A different tab may have taken this seat, or the server may have
-        // committed the join before losing its reply. Never post a second time.
-        // Only a verified recovery read can describe the seats after a join.
         setGameInfo(null);
-        const latest = await lookup(code).catch(() => null);
-        if (latest?.id === info.id && resolveSeat(latest)) return;
-        throw error;
+        return checkSeat(code, { id: info.id, error });
       }
     }
-    void join(inviteCode).catch((err) => {
+    const request = seatChecks > 0 ? checkSeat(inviteCode) : join(inviteCode);
+    void request.catch((err) => {
       if (!cancelled) {
         setIsJoining(false);
         setError(extractErrorMessage(err, 'Failed to join game'));
@@ -282,13 +312,45 @@ function InviteAttempt({
       cancelled = true;
       cancelRequest?.();
     };
-  }, [inviteCode, userId, navigate, needsConfirmation, expectedRoom]);
+  }, [inviteCode, userId, needsConfirmation, expectedRoom, seatChecks]);
+
+  // The focused button disappears while loading, sometimes across a new
+  // attempt. Put the answer before the next action in the keyboard path.
+  function requestFrom(action: () => void) {
+    return (event: React.MouseEvent<HTMLButtonElement>) => {
+      focusFor.current = event.currentTarget === document.activeElement ? (userId ?? null) : null;
+      action();
+    };
+  }
+
+  function focusAnswer(node: HTMLParagraphElement | null) {
+    if (!node || !focusFor.current) return;
+    const sameViewer = focusFor.current === userId;
+    focusFor.current = null;
+    if (sameViewer && document.activeElement === document.body) node.focus();
+  }
+
+  function recheck() {
+    setRetry(null);
+    setError(null);
+    setGameInfo(null);
+    setIsJoining(true);
+    setSeatChecks((n) => n + 1);
+  }
+  const checkOnly = retry === 'check';
+  const retryLabel = checkOnly ? 'Check my seat' : 'Try again';
 
   const askToJoin = !isJoining && !error && gameInfo ? confirmJoin : undefined;
   if (!error && !askToJoin) {
     return (
       <AccountPage
-        title={isJoining && !needsConfirmation ? 'Joining the game…' : 'Opening the invitation…'}
+        title={
+          seatChecks > 0
+            ? 'Checking your seat…'
+            : isJoining && !needsConfirmation
+              ? 'Joining the game…'
+              : 'Opening the invitation…'
+        }
       >
         <LoadingSpinner size="lg" />
       </AccountPage>
@@ -298,13 +360,17 @@ function InviteAttempt({
   const board = BOARD_CHOICES.find(({ value }) => value === gameInfo?.boardType);
   return (
     <AccountPage
-      title={askToJoin ? 'Confirm your seat' : 'You can’t join this game'}
+      title={
+        askToJoin
+          ? 'Confirm your seat'
+          : checkOnly
+            ? 'Seat not confirmed'
+            : 'You can’t join this game'
+      }
       intro={
-        askToJoin ? (
-          <p className="break-words">Join this game as {username || 'the current player'}?</p>
-        ) : (
-          error
-        )
+        <p ref={focusAnswer} tabIndex={-1} className="break-words">
+          {askToJoin ? <>Join this game as {username || 'the current player'}?</> : error}
+        </p>
       }
     >
       {gameInfo && (
@@ -314,12 +380,12 @@ function InviteAttempt({
         </p>
       )}
       <div className="flex flex-wrap gap-3">
-        {(askToJoin || canRetry) && (
-          <Button type="button" onClick={askToJoin ?? onRetry}>
-            {askToJoin ? 'Join this game' : 'Try again'}
+        {(askToJoin || retry) && (
+          <Button type="button" onClick={requestFrom(askToJoin ?? (checkOnly ? recheck : onRetry))}>
+            {askToJoin ? 'Join this game' : retryLabel}
           </Button>
         )}
-        <ButtonLink to="/lobby" variant={askToJoin || canRetry ? 'secondary' : 'primary'}>
+        <ButtonLink to="/lobby" variant={askToJoin || retry ? 'secondary' : 'primary'}>
           Go to the lobby
         </ButtonLink>
         {gameInfo?.allowSpectators && gameInfo.status === 'active' && (

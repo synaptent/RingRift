@@ -85,6 +85,14 @@ const boardNames: Record<BoardType, string> = {
 };
 
 const SEAT_CONFIRMATION_MS = 30_000;
+const LIST_REFRESH = Symbol('list refresh');
+
+function startingTime(seconds: number) {
+  if (seconds < 60 || !Number.isInteger(seconds)) return seconds + 's';
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return rest ? minutes + 'm ' + rest + 's' : minutes + 'm';
+}
 
 function GameCard({
   game,
@@ -95,6 +103,7 @@ function GameCard({
   onReturn,
   onCancel,
   onRefresh,
+  recoveryRef,
   leaving,
   currentUserId,
 }: {
@@ -105,7 +114,8 @@ function GameCard({
   onSpectate: (gameId: string) => void;
   onReturn: (gameId: string) => void;
   onCancel: (gameId: string, rediscover: boolean) => void;
-  onRefresh: () => void;
+  onRefresh: React.MouseEventHandler<HTMLButtonElement>;
+  recoveryRef: React.RefCallback<HTMLButtonElement>;
   leaving: boolean;
   currentUserId: string;
 }) {
@@ -128,7 +138,14 @@ function GameCard({
         <p role="status">
           {boardNames[game.boardType]} · Could not confirm the players in this game.
         </p>
-        <Button type="button" variant="outline" size="sm" onClick={onRefresh} disabled={leaving}>
+        <Button
+          ref={recoveryRef}
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={onRefresh}
+          disabled={leaving}
+        >
           Refresh games
         </Button>
       </div>
@@ -172,7 +189,7 @@ function GameCard({
           <div>
             <span className="font-medium text-ink">Time:</span>{' '}
             <span className="text-soft">
-              {Math.floor(game.timeControl.initialTime / 60)}m +{game.timeControl.increment}s
+              {startingTime(game.timeControl.initialTime)} +{game.timeControl.increment}s
             </span>
           </div>
         )}
@@ -185,7 +202,7 @@ function GameCard({
       <div className="flex flex-wrap gap-2">
         {leaving && <span role="status">Leaving game…</span>}
         {seated && !leaving && (
-          <Button type="button" size="sm" onClick={() => onReturn(game.id)}>
+          <Button ref={recoveryRef} type="button" size="sm" onClick={() => onReturn(game.id)}>
             Return to game
           </Button>
         )}
@@ -413,10 +430,12 @@ function SortControls({
 }
 
 function EmptyLobby({
+  limited,
   hasFilters,
   onClearFilters,
   onCreate,
 }: {
+  limited: boolean;
   hasFilters: boolean;
   onClearFilters: () => void;
   onCreate: () => void;
@@ -424,7 +443,9 @@ function EmptyLobby({
   if (hasFilters) {
     return (
       <div className="text-center py-16 bg-raised rounded-2xl border-2 border-transparent">
-        <h3 className="text-xl font-semibold text-ink mb-2">No games match your filters</h3>
+        <h3 className="text-xl font-semibold text-ink mb-2">
+          {limited ? 'No matches in the loaded games' : 'No games match your filters'}
+        </h3>
         <p className="text-soft mb-4">Try adjusting your filters or create a new game</p>
         <Button type="button" onClick={onClearFilters}>
           Clear Filters
@@ -435,8 +456,10 @@ function EmptyLobby({
 
   return (
     <div className="text-center py-16 bg-raised rounded-2xl border-2 border-transparent">
-      <h3 className="text-xl font-semibold text-ink mb-2">No games available</h3>
-      <p className="text-soft mb-4">Be the first to create a game!</p>
+      <h3 className="text-xl font-semibold text-ink mb-2">
+        {limited ? 'No open games in this list' : 'No games available'}
+      </h3>
+      {!limited && <p className="text-soft mb-4">Be the first to create a game!</p>}
       <Button type="button" onClick={onCreate}>
         Create Game
       </Button>
@@ -558,11 +581,24 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
     isLoadingGames,
     isRefreshingGames,
     roomsIncomplete,
+    publicLimit,
     activeIncomplete,
     updatesPaused,
     fetchAvailableGames,
     removeGame,
   } = useLobbyGames(currentUserId);
+  // Refresh disables or removes the focused control. The new action can be in another list.
+  const focusTarget = useRef<string | typeof LIST_REFRESH | null>(null);
+  const recoveryRef = (id: string | typeof LIST_REFRESH) => (button: HTMLButtonElement | null) => {
+    if (!button || button.disabled || focusTarget.current !== id) return;
+    focusTarget.current = null;
+    if (document.activeElement === document.body) button.focus();
+  };
+  React.useLayoutEffect(() => {
+    // Expire an unmatched request after refs attach, before any later socket update.
+    if (!isRefreshingGames) focusTarget.current = null;
+  });
+
   // The seat deadline can fire before either the response or a storage event.
   // Refreshing also requests this player's private waiting rooms.
   const refreshSeats = (gameId: string) => {
@@ -1376,8 +1412,13 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                   type="button"
                   size="sm"
                   variant="outline"
+                  ref={recoveryRef(LIST_REFRESH)}
                   disabled={isRefreshingGames}
-                  onClick={() => void fetchAvailableGames()}
+                  onClick={(event) => {
+                    focusTarget.current =
+                      event.currentTarget === document.activeElement ? LIST_REFRESH : null;
+                    void fetchAvailableGames();
+                  }}
                 >
                   Refresh games
                 </Button>
@@ -1406,6 +1447,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                       type="button"
                       size="sm"
                       variant="outline"
+                      ref={recoveryRef(game.id)}
                       onClick={() => navigate('/game/' + game.id)}
                     >
                       Resume game
@@ -1450,10 +1492,17 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                 <div className="text-soft text-base">
                   {isLoadingGames
                     ? 'Loading games…'
-                    : `${filteredGames.length} game${filteredGames.length === 1 ? '' : 's'} ${roomsIncomplete ? 'shown' : 'available'}`}
+                    : `${filteredGames.length} game${filteredGames.length === 1 ? '' : 's'} ${roomsIncomplete || publicLimit ? 'shown' : 'available'}`}
                 </div>
                 <SortControls sortBy={sortBy} onSortChange={setSortBy} />
               </div>
+
+              {publicLimit && (
+                <p className="mb-4 text-soft text-base">
+                  Search covers the newest {publicLimit} public games and your waiting rooms. For an
+                  older game, ask the host for an invite link.
+                </p>
+              )}
 
               {joinError && (
                 <InlineAlert variant="error" className="mb-4">
@@ -1468,6 +1517,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
               ) : sortedGames.length === 0 ? (
                 !roomsIncomplete && (
                   <EmptyLobby
+                    limited={Boolean(publicLimit)}
                     hasFilters={hasFilters}
                     onClearFilters={() => setFilters({})}
                     onCreate={() => setShowCreateForm(true)}
@@ -1485,7 +1535,12 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                       onSpectate={handleSpectate}
                       onReturn={(id) => navigate('/game/' + id)}
                       onCancel={handleCancelGame}
-                      onRefresh={() => refreshSeats(game.id)}
+                      recoveryRef={recoveryRef(game.id)}
+                      onRefresh={(event) => {
+                        focusTarget.current =
+                          event.currentTarget === document.activeElement ? game.id : null;
+                        refreshSeats(game.id);
+                      }}
                       leaving={leavingRooms.has(game.id)}
                       currentUserId={currentUserId}
                     />

@@ -3,13 +3,22 @@ import { io, type Socket } from 'socket.io-client';
 import { BOARD_CONFIGS, type Game } from '../../shared/types/game';
 import { InviteCodeSchema } from '../../shared/validation/schemas';
 import type { ClientToServerEvents, ServerToClientEvents } from '../../shared/types/websocket';
-import { gameApi, gameViewerSession, type GameSummary } from '../services/api';
+import {
+  gameApi,
+  gameViewerSession,
+  type GameSummary,
+  type UserGamesResponse,
+} from '../services/api';
 import { bindSocketSession } from '../services/socketSession';
 import { extractErrorCode } from '../utils/errorReporting';
 import { getSocketBaseUrl } from '../utils/socketBaseUrl';
+import { roomSeats } from '../utils/roomSeats';
 import { storedAccount, tokenAccount } from '../utils/tokenAccount';
 
 const LOBBY_READ_TIMEOUT_MS = 15_000;
+// Public discovery returns the newest rooms with no offset or total. Use the
+// route's full window once and keep creator and game ID searches local.
+const PUBLIC_GAME_LIMIT = 100;
 
 // Abort the transport and also settle the caller if the transport ignores cancellation.
 function lobbyDeadline(controller: AbortController) {
@@ -151,22 +160,54 @@ function lobbyRows<T, Row>(
   return { games: valid, incomplete: valid.length !== rows.length };
 }
 
+// The route uses offsets in newest-first order. If a concurrent change shifts
+// a page, keep usable links and offer Refresh rather than chasing a moving end.
+function activePageStatus(
+  { games, pagination }: UserGamesResponse,
+  offset: number,
+  limit: number,
+  expectedTotal: number | undefined,
+  distinctGames: number
+) {
+  if (!pagination) return offset === 0 ? 'done' : 'incomplete';
+  const { total, hasMore } = pagination;
+  const end = offset + games.length;
+  const more = end < total;
+  if (
+    pagination.offset !== offset ||
+    pagination.limit !== limit ||
+    !Number.isSafeInteger(total) ||
+    (expectedTotal !== undefined && total !== expectedTotal) ||
+    end !== Math.min(offset + limit, total) ||
+    (hasMore ?? false) !== more ||
+    ((offset > 0 || more) && distinctGames !== end)
+  )
+    return 'incomplete';
+  return more ? 'more' : 'done';
+}
+
 type LobbyActions = {
   refresh: (uncertainRoomId?: string) => Promise<void>;
   remove: (id: string) => void;
 };
 type WaitingRooms = {
+  publicLimit: number | null;
   availableGames: Game[];
   checkingSeatIds: ReadonlySet<string>;
   missingSeatIds: ReadonlySet<string>;
 };
 function emptyWaitingRooms(): WaitingRooms {
-  return { availableGames: [], checkingSeatIds: new Set(), missingSeatIds: new Set() };
+  return {
+    publicLimit: null,
+    availableGames: [],
+    checkingSeatIds: new Set(),
+    missingSeatIds: new Set(),
+  };
 }
 
 export function useLobbyGames(userId: string) {
   const [activeGames, setActiveGames] = useState<ResumeCard[]>([]);
-  const [{ availableGames, checkingSeatIds, missingSeatIds }, setWaitingRooms] =
+  const [{ publicLimit, availableGames, checkingSeatIds, missingSeatIds }, setWaitingRooms] =
     useState(emptyWaitingRooms);
   const [isLoadingGames, setLoading] = useState(true);
   const [isRefreshingGames, setRefreshing] = useState(false);
@@ -185,10 +226,11 @@ export function useLobbyGames(userId: string) {
     // A late room update must not offer Join or Leave alongside Resume.
     // Keep the last successful active list through failed refreshes, just as
     // the resume links themselves survive until that list is replaced.
-    let activeIds = new Set<string>();
-    let cancellationsDuringRead: Set<string> | undefined;
+    let activeRooms = new Map<string, ResumeCard | undefined>();
+    const waitingSeats = new Set<string>();
+    let activeNotices: Map<string, 'started' | 'cancelled'> | undefined;
     let activeOnly: AbortController | undefined;
-    let loading: Set<string> | undefined;
+    let loading: Map<string, 'updated' | 'start'> | undefined;
     let lists: AbortController | undefined;
     const pending = new Map<string, AbortController>();
     function stopSeatReads() {
@@ -196,7 +238,7 @@ export function useLobbyGames(userId: string) {
       pending.clear();
     }
     function stopActiveRead() {
-      cancellationsDuringRead = undefined;
+      activeNotices = undefined;
       activeOnly?.abort();
       activeOnly = undefined;
     }
@@ -220,7 +262,8 @@ export function useLobbyGames(userId: string) {
         loading = undefined;
         stopActiveRead();
         stopSeatReads();
-        activeIds.clear();
+        activeRooms.clear();
+        waitingSeats.clear();
         setWaitingRooms(emptyWaitingRooms());
         setActiveGames([]);
         setLoading(false);
@@ -234,14 +277,24 @@ export function useLobbyGames(userId: string) {
       return viewerSession !== null;
     }
 
+    function rememberSeat(id: string, game?: Game) {
+      if (game?.status === 'waiting' && roomSeats(game)?.humanIds.includes(userId)) {
+        waitingSeats.add(id);
+      } else {
+        waitingSeats.delete(id);
+      }
+    }
+
     // A live update after a list request takes precedence over that list.
     // A newer event also invalidates an outstanding lookup of the same room.
     function replace(id: string, game?: Game, missing = false) {
       if (closed) return;
-      loading?.add(id);
+      loading?.set(id, 'updated');
       pending.get(id)?.abort();
       pending.delete(id);
-      const waiting = game?.status === 'waiting' && !activeIds.has(id) ? game : undefined;
+      const waiting = game?.status === 'waiting' && !activeRooms.has(id) ? game : undefined;
+      // A failed lookup withdraws the card without disproving the seat.
+      if (!missing) rememberSeat(id, waiting);
       setWaitingRooms((previous) => {
         const rest = previous.availableGames.filter((g) => g.id !== id);
         const checking = new Set(previous.checkingSeatIds);
@@ -250,6 +303,7 @@ export function useLobbyGames(userId: string) {
         if (missing) unresolved.add(id);
         else unresolved.delete(id);
         return {
+          publicLimit: previous.publicLimit,
           availableGames: waiting ? [waiting, ...rest] : rest,
           checkingSeatIds: checking,
           missingSeatIds: unresolved,
@@ -270,31 +324,58 @@ export function useLobbyGames(userId: string) {
       signal: AbortSignal,
       bounded: ReturnType<typeof lobbyDeadline>['bounded']
     ) {
-      const notices = new Set<string>();
-      cancellationsDuringRead = notices;
+      const notices = new Map<string, 'started' | 'cancelled'>();
+      activeNotices = notices;
       try {
-        const result = await bounded(
-          gameApi.getUserGames(userId, { status: 'active', limit: 20, signal }, userId)
-        );
-        if (closed || notices !== cancellationsDuringRead || !checkViewer('read')) return;
-        const list = lobbyRows(result, 'active', readResumeCard);
-        setActiveIncomplete(list?.incomplete ?? true);
-        if (!list) return;
-        const live = list.games.filter((game) => game.status === 'active');
-        // Show Resume and retire waiting controls even if discovery stalls.
-        activeIds = new Set(live.map((game) => game.id));
-        for (const game of live) replace(game.id);
-        setActiveGames(live);
+        const live = new Map<string, ResumeCard | undefined>();
+        let incomplete = false;
+        let offset = 0;
+        let total: number | undefined;
+        // Keep the usual small first read. Older pages share its deadline and viewer.
+        for (;;) {
+          const limit = offset === 0 ? 20 : 100;
+          const result = await bounded(
+            gameApi.getUserGames(
+              userId,
+              { status: 'active', limit, ...(offset ? { offset } : {}), signal },
+              userId
+            )
+          );
+          if (closed || notices !== activeNotices || !checkViewer('read')) return;
+          const list = lobbyRows(result, 'active', (game) => {
+            const card = readResumeCard(game);
+            if (game?.status === 'active' && usableRoomId(game.id)) {
+              // Even an unreadable active card retires stale Join and Leave.
+              live.set(game.id, card ?? live.get(game.id) ?? activeRooms.get(game.id));
+              replace(game.id);
+            }
+            return card;
+          });
+          const page = list
+            ? activePageStatus(result, offset, limit, total, live.size)
+            : 'incomplete';
+          incomplete ||= !list || list.incomplete || page === 'incomplete';
+          setActiveIncomplete(incomplete);
+          // Show new links immediately. Only a complete read can retire older links.
+          activeRooms = page === 'done' ? live : new Map([...activeRooms, ...live]);
+          setActiveGames(
+            [...activeRooms.values()].filter((card): card is ResumeCard => card !== undefined)
+          );
+          if (page !== 'more') return;
+          total = result.pagination.total;
+          offset += limit;
+        }
       } catch (error) {
-        if (!closed && notices === cancellationsDuringRead && checkViewer('read'))
-          setActiveIncomplete(true);
+        if (!closed && notices === activeNotices && checkViewer('read')) setActiveIncomplete(true);
         throw error;
       } finally {
-        if (!closed && notices === cancellationsDuringRead && checkViewer('read')) {
-          cancellationsDuringRead = undefined;
-          // A personal refresh often cleared the game already. Only check
-          // again if a Resume affected by a later notice survived the read.
-          if ([...activeIds].some((id) => notices.has(id))) void recheckActive();
+        if (!closed && notices === activeNotices && checkViewer('read')) {
+          activeNotices = undefined;
+          // A personal read can straddle a public start or cancellation.
+          // Check once more only if it missed a change for this viewer.
+          if ([...notices].some(([id, event]) => activeRooms.has(id) !== (event === 'started'))) {
+            void recheckActive();
+          }
         }
       }
     }
@@ -314,6 +395,22 @@ export function useLobbyGames(userId: string) {
       }
     }
 
+    // The personal start notification is best effort. A public start
+    // can prompt a read for a seated viewer, but cannot grant Resume.
+    function checkStart(id: string) {
+      if (activeNotices) activeNotices.set(id, 'started');
+      else void recheckActive();
+    }
+
+    function started(id: string, detail?: Game) {
+      const seated =
+        waitingSeats.has(id) || (detail && roomSeats(detail)?.humanIds.includes(userId));
+      replace(id);
+      if (activeRooms.has(id)) return;
+      if (seated) checkStart(id);
+      else loading?.set(id, 'start');
+    }
+
     async function refresh(uncertainRoomId?: string) {
       if (closed || !checkViewer('refresh')) return;
       setRefreshing(true);
@@ -325,7 +422,7 @@ export function useLobbyGames(userId: string) {
       const controller = new AbortController();
       lists = controller;
       const { signal } = controller;
-      const changed = new Set<string>();
+      const changed = new Map<string, 'updated' | 'start'>();
       loading = changed;
       stopSeatReads();
 
@@ -333,11 +430,56 @@ export function useLobbyGames(userId: string) {
       const { bounded, clear } = lobbyDeadline(controller);
       // Public discovery excludes participants. Fetch the signed-in
       // player's own waiting rooms separately, including private invitations.
+      let ownPartial = false;
+      async function readOwn() {
+        const first = await bounded(gameApi.getGames({ status: 'waiting', signal }, userId));
+        if (!Array.isArray(first?.games) || !(first.totalPages > 1)) return first;
+
+        // getGames translates a one-based page into an offset. Keep the default
+        // page size and merge only contiguous pages before applying socket changes.
+        const limit = 20;
+        const { total, totalPages } = first;
+        const games = first.games.slice();
+        const seen = new Set(games.map((game) => game?.id));
+        ownPartial = true;
+        if (
+          first.page !== 1 ||
+          games.length !== limit ||
+          !Number.isSafeInteger(total) ||
+          totalPages !== Math.ceil(total / limit)
+        )
+          return { games };
+        for (let page = 2; page <= totalPages; page++) {
+          if (closed || changed !== loading || signal.aborted || !checkViewer('read'))
+            return { games };
+          try {
+            const next = await bounded(
+              gameApi.getGames({ status: 'waiting', page, limit, signal }, userId)
+            );
+            if (
+              next?.page !== page ||
+              next.total !== total ||
+              next.totalPages !== totalPages ||
+              !Array.isArray(next.games) ||
+              next.games.length !== Math.min(limit, total - games.length)
+            )
+              return { games };
+            for (const game of next.games) seen.add(game?.id);
+            if (seen.size !== games.length + next.games.length) return { games };
+            games.push(...next.games);
+          } catch {
+            // A lost page must not hide already confirmed seats.
+            return { games };
+          }
+        }
+        ownPartial = false;
+        return { games };
+      }
       const [available, own, active] = await Promise.allSettled([
-        bounded(gameApi.getAvailableGames({ signal }, userId || undefined)),
-        userId
-          ? bounded(gameApi.getGames({ status: 'waiting', signal }, userId))
-          : Promise.resolve(undefined),
+        bounded(
+          gameApi.getAvailableGames({ signal, limit: PUBLIC_GAME_LIMIT }, userId || undefined)
+        ),
+        userId ? readOwn() : Promise.resolve(undefined),
         userId ? readActive(signal, bounded) : Promise.resolve(undefined),
       ]);
       clear();
@@ -347,7 +489,7 @@ export function useLobbyGames(userId: string) {
       if (active.status === 'rejected')
         console.error('Failed to fetch active games:', active.reason);
       const byId = new Map<string, Game>();
-      let incomplete = false;
+      let incomplete = ownPartial;
       for (const [source, result] of [
         ['public', available],
         ['own', own],
@@ -361,11 +503,26 @@ export function useLobbyGames(userId: string) {
         const rooms = lobbyRows(result.value, source, readRoomCard);
         if (!rooms || rooms.incomplete) incomplete = true;
         for (const game of rooms?.games ?? []) {
-          if (!changed.has(game.id) && !activeIds.has(game.id)) byId.set(game.id, game);
+          if (activeRooms.has(game.id)) continue;
+          if (!changed.has(game.id)) byId.set(game.id, game);
+          // The initial list may be our first evidence of a seat. Never
+          // restore the stale waiting card after the start announcement.
+          else if (changed.get(game.id) === 'start' && roomSeats(game)?.humanIds.includes(userId)) {
+            checkStart(game.id);
+          }
         }
       }
+      for (const id of waitingSeats) {
+        if (!changed.has(id)) waitingSeats.delete(id);
+      }
+      for (const game of byId.values()) rememberSeat(game.id, game);
+      const publicGames = available.status === 'fulfilled' ? available.value?.games : undefined;
       const checking = new Set(pending.keys());
       setWaitingRooms((previous) => ({
+        publicLimit:
+          Array.isArray(publicGames) && publicGames.length >= PUBLIC_GAME_LIMIT
+            ? PUBLIC_GAME_LIMIT
+            : null,
         checkingSeatIds: checking,
         // An older list cannot resolve a seat lookup that failed after it started.
         missingSeatIds: new Set([...previous.missingSeatIds].filter((id) => changed.has(id))),
@@ -416,13 +573,16 @@ export function useLobbyGames(userId: string) {
       if (pending.get(gameId) !== request || !checkViewer('read')) return;
       pending.delete(gameId);
       const matched = game?.id === gameId ? game : undefined;
+      if (matched?.status === 'active') {
+        started(gameId, matched);
+        return;
+      }
       const waiting = matched?.status === 'waiting' ? readRoomCard(matched) : undefined;
       const noLongerWaiting =
-        matched &&
-        ['active', 'finished', 'paused', 'abandoned', 'completed'].includes(matched.status);
+        matched && ['finished', 'paused', 'abandoned', 'completed'].includes(matched.status);
       // Withdraw stale actions in every case. Keep Refresh available if the
       // lookup could not establish whether this room is still waiting.
-      replace(gameId, waiting, !waiting && !gone && !noLongerWaiting && !activeIds.has(gameId));
+      replace(gameId, waiting, !waiting && !gone && !noLongerWaiting && !activeRooms.has(gameId));
     }
 
     actions.current = { refresh, remove: replace };
@@ -486,14 +646,14 @@ export function useLobbyGames(userId: string) {
         const room = readRoomCard(game);
         if (room) replace(room.id, room);
       };
-      const removed = (event: { gameId: string }) => {
-        if (current() && usableRoomId(event?.gameId)) replace(event.gameId);
+      const onStart = (event: { gameId: string }) => {
+        if (current() && usableRoomId(event?.gameId)) started(event.gameId);
       };
       const cancelled = (event: { gameId: string }) => {
         if (!current() || !usableRoomId(event?.gameId)) return;
         replace(event.gameId);
-        if (cancellationsDuringRead) cancellationsDuringRead.add(event.gameId);
-        else if (activeIds.has(event.gameId)) void recheckActive();
+        if (activeNotices) activeNotices.set(event.gameId, 'cancelled');
+        else if (activeRooms.has(event.gameId)) void recheckActive();
       };
 
       // Install cleanup before attaching the first callback. Each release
@@ -504,7 +664,7 @@ export function useLobbyGames(userId: string) {
         () => socket.off?.('lobby:my_games_changed', changed),
         () => socket.off?.('lobby:game_created', created),
         () => socket.off?.('lobby:game_joined', joined),
-        () => socket.off?.('lobby:game_started', removed),
+        () => socket.off?.('lobby:game_started', onStart),
         () => socket.off?.('lobby:game_cancelled', cancelled),
       ];
       stopSocket = () => {
@@ -541,7 +701,7 @@ export function useLobbyGames(userId: string) {
       socket.on('lobby:my_games_changed', changed);
       socket.on('lobby:game_created', created);
       socket.on('lobby:game_joined', joined);
-      socket.on('lobby:game_started', removed);
+      socket.on('lobby:game_started', onStart);
       socket.on('lobby:game_cancelled', cancelled);
     }
 
@@ -568,6 +728,7 @@ export function useLobbyGames(userId: string) {
     activeGames: current ? activeGames : [],
     isLoadingGames: !current || isLoadingGames,
     isRefreshingGames: current && isRefreshingGames,
+    publicLimit: current ? publicLimit : null,
     roomsIncomplete: current && (roomsIncomplete || missingSeatIds.size > 0),
     activeIncomplete: current && activeIncomplete,
     updatesPaused: current && updatesPaused,

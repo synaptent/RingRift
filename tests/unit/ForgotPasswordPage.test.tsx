@@ -291,4 +291,86 @@ describe('ForgotPasswordPage', () => {
       expect(screen.getByText(SUCCESS_MESSAGE)).toBeInTheDocument();
     });
   });
+
+  describe('delayed reset requests', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it.each(['request', 'success body', 'error body'])(
+      'releases the form after a stalled %s and ignores a late reply during a manual retry',
+      async (stage) => {
+        let finishFirst!: () => void;
+        const first = new Promise<void>((resolve) => {
+          finishFirst = resolve;
+        });
+        const lateBody = { error: { message: 'Old response' } };
+        fetchMock.mockImplementationOnce(async () => {
+          if (stage === 'request') await first;
+          return { ok: stage !== 'error body', json: () => first.then(() => lateBody) };
+        });
+        let finishRetry!: (response: unknown) => void;
+        fetchMock.mockReturnValueOnce(
+          new Promise((resolve) => {
+            finishRetry = resolve;
+          })
+        );
+
+        renderPage();
+        submit('player@example.com');
+        const email = screen.getByLabelText('Email');
+        const form = email.closest('form');
+        if (!form) throw new Error('Expected a password recovery form');
+        expect(email).toHaveAttribute('readonly');
+        fireEvent.submit(form);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        await act(async () => {
+          await Promise.resolve();
+          jest.advanceTimersByTime(14_999);
+        });
+        expect(screen.getByRole('button', { name: /Sending/ })).toBeDisabled();
+        await act(async () => {
+          jest.advanceTimersByTime(1);
+        });
+        expect(screen.getByText(/check your inbox before trying again/i)).toBeVisible();
+        expect(screen.getByRole('button', { name: /send reset link/i })).toBeEnabled();
+        expect(email).not.toHaveAttribute('readonly');
+        expect(email).toHaveValue('player@example.com');
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
+
+        submit('retry@example.com');
+        await act(async () => {
+          finishFirst();
+        });
+        expect(screen.getByRole('button', { name: /Sending/ })).toBeDisabled();
+        expect(screen.queryByText('Old response')).not.toBeInTheDocument();
+        expect(screen.queryByText(/check your inbox before trying again/i)).not.toBeInTheDocument();
+        expect(fetchMock.mock.calls[1][1].signal.aborted).toBe(false);
+        expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ email: 'retry@example.com' });
+        await act(async () => {
+          finishRetry(jsonResponse(true, { success: true }));
+        });
+        expect(screen.getByText(SUCCESS_MESSAGE)).toBeVisible();
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+      }
+    );
+
+    it('abandons a pending request when leaving the page', async () => {
+      fetchMock.mockReturnValue(new Promise(() => {}));
+      const page = renderPage();
+      submit('player@example.com');
+      const signal = fetchMock.mock.calls[0][1].signal;
+      page.unmount();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(signal?.aborted).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+  });
 });
