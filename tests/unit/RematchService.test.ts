@@ -164,6 +164,82 @@ describe('RematchService', () => {
       expect(createGameFn).toHaveBeenCalledWith('game-1', mockPrisma);
     });
 
+    it.each([3, 4])('waits for every other human in a %i-player rematch', async (seats) => {
+      const game = { ...mockGame, player3Id: 'user-3', player4Id: seats === 4 ? 'user-4' : null };
+      const pending = { ...mockRequest, game };
+      const acceptedSeats = new Set<number>();
+      mockPrisma.rematchRequest.updateMany.mockImplementation(async ({ data }) => {
+        if (data.acceptedSeats) {
+          const seat = data.acceptedSeats.push;
+          if (acceptedSeats.has(seat)) return { count: 0 };
+          acceptedSeats.add(seat);
+        }
+        return { count: 1 };
+      });
+      mockPrisma.rematchRequest.findUnique.mockImplementation(async ({ select }) =>
+        select ? { acceptedSeats: [...acceptedSeats] } : pending
+      );
+      mockPrisma.rematchRequest.update.mockResolvedValue({
+        ...pending,
+        status: 'accepted',
+        newGameId: 'new-game-id',
+      });
+
+      // Repeating a reply cannot fill another seat.
+      for (const user of seats === 4 ? [2, 2, 3] : [2, 2]) {
+        const result = await service.acceptRematch('request-1', 'user-' + user, createGameFn);
+        expect(createGameFn).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ success: true, request: { status: 'pending' } });
+        expect(result.newGameId).toBeUndefined();
+        expect(result.request).not.toHaveProperty('acceptedSeats');
+        expect(mockPrisma.rematchRequest.updateMany).toHaveBeenLastCalledWith({
+          where: {
+            id: 'request-1',
+            status: 'pending',
+            expiresAt: { gt: expect.any(Date) },
+            NOT: { acceptedSeats: { has: user } },
+          },
+          data: { acceptedSeats: { push: user } },
+        });
+      }
+      const result = await service.acceptRematch('request-1', 'user-' + seats, createGameFn);
+      expect(result).toMatchObject({ success: true, newGameId: 'new-game-id' });
+      expect(createGameFn).toHaveBeenCalledTimes(1);
+    });
+
+    it('counts human seats at their original indices and ignores computer seats', async () => {
+      const game = { ...mockGame, player2Id: null, player3Id: 'user-3', player4Id: 'user-4' };
+      const pending = { ...mockRequest, game, requesterId: 'user-3' };
+      mockPrisma.rematchRequest.findUnique.mockImplementation(async ({ select }) =>
+        select ? { acceptedSeats: [1, 4] } : pending
+      );
+      mockPrisma.rematchRequest.update.mockResolvedValue({
+        ...pending,
+        status: 'accepted',
+        newGameId: 'new-game-id',
+      });
+      const result = await service.acceptRematch('request-1', 'user-4', createGameFn);
+      expect(mockPrisma.rematchRequest.updateMany).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ data: { acceptedSeats: { push: 4 } } })
+      );
+      expect(result.newGameId).toBe('new-game-id');
+    });
+
+    it('does not acknowledge a partial vote after another transaction closed the offer', async () => {
+      mockPrisma.rematchRequest.findUnique
+        .mockResolvedValueOnce({ ...mockRequest, game: { ...mockGame, player3Id: 'user-3' } })
+        .mockResolvedValueOnce(null);
+      mockPrisma.rematchRequest.updateMany.mockResolvedValueOnce({ count: 0 });
+      const result = await service.acceptRematch('request-1', 'user-2', createGameFn);
+      expect(result.success).toBe(false);
+      expect(mockPrisma.rematchRequest.findUnique).toHaveBeenLastCalledWith({
+        where: { id: 'request-1', status: 'pending', expiresAt: { gt: expect.any(Date) } },
+        select: { acceptedSeats: true },
+      });
+      expect(createGameFn).not.toHaveBeenCalled();
+    });
+
     it('never creates a game after another transaction wins the response', async () => {
       mockPrisma.rematchRequest.findUnique.mockResolvedValue(mockRequest);
       mockPrisma.rematchRequest.updateMany.mockResolvedValueOnce({ count: 0 });

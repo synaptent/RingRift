@@ -1,4 +1,8 @@
-import { RematchRequest as PrismaRematchRequest, RematchRequestStatus } from '@prisma/client';
+import type {
+  Game,
+  RematchRequest as PrismaRematchRequest,
+  RematchRequestStatus,
+} from '@prisma/client';
 import { getDatabaseClient, type TransactionClient } from '../database/connection';
 import { getDisplayUsername } from '../routes/user';
 import { logger } from '../utils/logger';
@@ -7,6 +11,13 @@ import { logger } from '../utils/logger';
  * Rematch request timeout in milliseconds (30 seconds)
  */
 const REMATCH_TIMEOUT_MS = 30_000;
+
+const seats = { player1Id: true, player2Id: true, player3Id: true, player4Id: true } as const;
+
+// Use the original seats even after a colour swap. Never renumber around a computer.
+function occupants(game: Pick<Game, keyof typeof seats>) {
+  return [game.player1Id, game.player2Id, game.player3Id, game.player4Id];
+}
 
 /**
  * DTO for rematch request data sent to clients
@@ -48,7 +59,7 @@ export interface RematchResponseResult {
  * Rematch flow:
  * 1. After a game ends, any player can request a rematch
  * 2. For 2-player games: single accept starts a new game immediately
- * 3. For 3-4 player games: all other players must accept within 30 seconds
+ * 3. For 3-4 player games: all other human players must accept within 30 seconds
  * 4. Requests expire after 30 seconds if not fully accepted
  */
 export class RematchService {
@@ -75,10 +86,7 @@ export class RematchService {
         select: {
           id: true,
           status: true,
-          player1Id: true,
-          player2Id: true,
-          player3Id: true,
-          player4Id: true,
+          ...seats,
         },
       });
 
@@ -91,10 +99,7 @@ export class RematchService {
       }
 
       // Verify the requester was a player in the game
-      const playerIds = [game.player1Id, game.player2Id, game.player3Id, game.player4Id].filter(
-        Boolean
-      );
-      if (!playerIds.includes(requesterId)) {
+      if (!occupants(game).includes(requesterId)) {
         return { success: false, error: 'Only players in the game can request a rematch' };
       }
 
@@ -165,17 +170,7 @@ export class RematchService {
       const request = await prisma.rematchRequest.findUnique({
         where: { id: requestId },
         include: {
-          game: {
-            select: {
-              id: true,
-              boardType: true,
-              maxPlayers: true,
-              player1Id: true,
-              player2Id: true,
-              player3Id: true,
-              player4Id: true,
-            },
-          },
+          game: { select: seats },
           requester: {
             select: { username: true },
           },
@@ -195,14 +190,9 @@ export class RematchService {
       }
 
       // Verify the accepter was a player in the game before any state mutation
-      const playerIds = [
-        request.game.player1Id,
-        request.game.player2Id,
-        request.game.player3Id,
-        request.game.player4Id,
-      ].filter(Boolean);
-
-      if (!playerIds.includes(accepterId)) {
+      const players = occupants(request.game);
+      const seat = players.indexOf(accepterId) + 1;
+      if (!seat) {
         return { success: false, error: 'Only players in the game can accept a rematch' };
       }
 
@@ -220,9 +210,32 @@ export class RematchService {
         return { success: false, error: 'Rematch request has expired' };
       }
 
-      // Claim and create in one transaction. A concurrent decline, expiry
-      // or second accept must never leave an orphan game.
+      const required = players.flatMap((id, i) =>
+        id && id !== request.requesterId ? [i + 1] : []
+      );
+      // Record partial replies, claim and create in one transaction. A concurrent
+      // decline, expiry or second accept must never leave an orphan game.
       const response = await prisma.$transaction(async (tx) => {
+        if (required.length > 1) {
+          // PostgreSQL serializes appends on this row. A retried reply adds no
+          // vote. Read after the write so concurrent replies see each other.
+          await tx.rematchRequest.updateMany({
+            where: {
+              id: requestId,
+              status: 'pending',
+              expiresAt: { gt: new Date() },
+              NOT: { acceptedSeats: { has: seat } },
+            },
+            data: { acceptedSeats: { push: seat } },
+          });
+          const votes = await tx.rematchRequest.findUnique({
+            where: { id: requestId, status: 'pending', expiresAt: { gt: new Date() } },
+            select: { acceptedSeats: true },
+          });
+          if (!votes) return null;
+          if (!required.every((n) => votes.acceptedSeats.includes(n)))
+            return { updatedRequest: request, newGameId: undefined };
+        }
         const now = new Date();
         const claim = await tx.rematchRequest.updateMany({
           where: { id: requestId, status: 'pending', expiresAt: { gt: now } },
@@ -239,6 +252,7 @@ export class RematchService {
       });
       if (!response) return { success: false, error: 'Rematch request is no longer pending' };
       const { newGameId, updatedRequest } = response;
+      if (!newGameId) return { success: true, request: this.toDTO(updatedRequest) };
 
       logger.info('Rematch accepted', {
         requestId,
@@ -277,14 +291,7 @@ export class RematchService {
       const request = await prisma.rematchRequest.findUnique({
         where: { id: requestId },
         include: {
-          game: {
-            select: {
-              player1Id: true,
-              player2Id: true,
-              player3Id: true,
-              player4Id: true,
-            },
-          },
+          game: { select: seats },
           requester: {
             select: { username: true },
           },
@@ -304,14 +311,7 @@ export class RematchService {
       }
 
       // Verify the decliner was a player in the game
-      const playerIds = [
-        request.game.player1Id,
-        request.game.player2Id,
-        request.game.player3Id,
-        request.game.player4Id,
-      ].filter(Boolean);
-
-      if (!playerIds.includes(declinerId)) {
+      if (!occupants(request.game).includes(declinerId)) {
         return { success: false, error: 'Only players in the game can decline a rematch' };
       }
 
