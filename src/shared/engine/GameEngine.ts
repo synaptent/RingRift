@@ -252,48 +252,6 @@ export class GameEngine {
       this.state = { ...this.state, mustMoveFromStackKey: undefined };
     }
 
-    // Example: After movement, end turn (unless lines formed)
-    if (action.type === 'MOVE_STACK') {
-      // Check lines formed by the acting player (preserves legacy GameEngine default threshold)
-      const lines = findLinesForPlayer(this.state.board, action.playerId);
-      if (lines.length > 0) {
-        this.state = {
-          ...this.state,
-          board: {
-            ...this.state.board,
-            formedLines: lines,
-          },
-        };
-        this.state = mutatePhaseChange(this.state, 'line_processing');
-      } else {
-        // Check territory disconnection - filter to processable regions for this player
-        const processableRegions = getProcessableTerritoryRegions(this.state.board, {
-          player: action.playerId,
-          eliminationContext: 'territory',
-          ...claimLimits(this.state),
-        });
-        if (processableRegions.length > 0) {
-          // Populate territories map with disconnected regions
-          const newTerritories = new Map(this.state.board.territories);
-          processableRegions.forEach((region, index) => {
-            newTerritories.set(`disconnected-${index}`, region);
-          });
-
-          this.state = {
-            ...this.state,
-            board: {
-              ...this.state.board,
-              territories: newTerritories,
-            },
-          };
-          this.state = mutatePhaseChange(this.state, 'territory_processing');
-        } else {
-          this.state = mutateTurnChange(this.state);
-        }
-      }
-    }
-
-    // Example: After capture, check for chain or end turn
     if (action.type === 'OVERTAKING_CAPTURE' || action.type === 'CONTINUE_CHAIN') {
       // Check if chain continues
       const boardType = this.state.board.type;
@@ -313,45 +271,43 @@ export class GameEngine {
           chainCapturePosition: { ...action.to },
           currentPlayer: action.playerId,
         };
-      } else {
-        // Check lines formed by the acting player (preserves legacy GameEngine default threshold)
-        const lines = findLinesForPlayer(this.state.board, action.playerId);
-        if (lines.length > 0) {
-          this.state = {
-            ...this.state,
-            board: {
-              ...this.state.board,
-              formedLines: lines,
-            },
-          };
-          this.state = mutatePhaseChange(this.state, 'line_processing');
-        } else {
-          // Check territory disconnection - filter to processable regions for this player
-          // This matches the orchestrator's behavior which only enters territory_processing
-          // if there are regions the player can actually process (has elimination target outside)
-          const processableRegions = getProcessableTerritoryRegions(this.state.board, {
-            player: action.playerId,
-            eliminationContext: 'territory',
-            ...claimLimits(this.state),
-          });
-          if (processableRegions.length > 0) {
-            const newTerritories = new Map(this.state.board.territories);
-            processableRegions.forEach((region, index) => {
-              newTerritories.set(`disconnected-${index}`, region);
-            });
+        return;
+      }
+    }
 
-            this.state = {
-              ...this.state,
-              board: {
-                ...this.state.board,
-                territories: newTerritories,
-              },
-            };
-            this.state = mutatePhaseChange(this.state, 'territory_processing');
-          } else {
-            this.state = mutateTurnChange(this.state);
-          }
-        }
+    // Movement and the last jump use the same R120 threshold. The detector's
+    // default is for three players, even on a two-player square8 or hex8.
+    if (
+      action.type === 'MOVE_STACK' ||
+      action.type === 'OVERTAKING_CAPTURE' ||
+      action.type === 'CONTINUE_CHAIN'
+    ) {
+      const { board, players } = this.state;
+      const formedLines = findLinesForPlayer(board, action.playerId, players.length);
+      if (formedLines.length > 0) {
+        this.state = mutatePhaseChange(
+          { ...this.state, board: { ...board, formedLines } },
+          'line_processing'
+        );
+        return;
+      }
+
+      const regions = getProcessableTerritoryRegions(board, {
+        player: action.playerId,
+        eliminationContext: 'territory',
+        ...claimLimits(this.state),
+      });
+      if (regions.length > 0) {
+        const territories = new Map(board.territories);
+        regions.forEach((region, index) => {
+          territories.set(`disconnected-${index}`, region);
+        });
+        this.state = mutatePhaseChange(
+          { ...this.state, board: { ...board, territories } },
+          'territory_processing'
+        );
+      } else {
+        this.state = mutateTurnChange(this.state);
       }
     }
 

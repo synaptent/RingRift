@@ -16,6 +16,7 @@ import {
 } from '../../src/shared/engine/aggregates/CaptureAggregate';
 import {
   applyChooseLineRewardDecision,
+  applyLineCollapse,
   applyProcessLineDecision,
   findAllLines,
   findLineInDirection,
@@ -243,7 +244,7 @@ describe('LineAggregate correctness and hex parity', () => {
     expect(line).toHaveLength(1);
   });
 
-  it('rejects MINIMUM_COLLAPSE with INVALID_SELECTION when line length is below requiredLength', () => {
+  it('rejects an indexed short line for either collapse option and for processing', () => {
     const state = makeGameState('square8', 2); // requiredLength = 4 for 2p square8
     state.currentPhase = 'line_processing';
     state.board.formedLines = [
@@ -259,6 +260,18 @@ describe('LineAggregate correctness and hex parity', () => {
       },
     ];
 
+    for (const position of state.board.formedLines[0].positions) {
+      state.board.markers.set(positionToString(position), { player: 1, position, type: 'regular' });
+    }
+    const collapse = applyLineCollapse(state, {
+      player: 1,
+      line: state.board.formedLines[0],
+      lineIndex: 0,
+      selection: 'COLLAPSE_ALL',
+    });
+    expect(collapse.success).toBe(false);
+    expect(state.board.collapsedSpaces.size).toBe(0);
+
     const res = validateChooseLineReward(state, {
       type: 'CHOOSE_LINE_REWARD',
       playerId: 1,
@@ -269,7 +282,7 @@ describe('LineAggregate correctness and hex parity', () => {
     expect(res.code).toBe('INVALID_SELECTION');
     expect(
       validateProcessLine(state, { type: 'PROCESS_LINE', playerId: 1, lineIndex: 0 }).valid
-    ).toBe(true);
+    ).toBe(false);
     // Keep mutateProcessLine imported/exercised on a valid 4-marker line
     const state4 = makeGameState('square8', 2);
     state4.board.formedLines = [
@@ -285,6 +298,9 @@ describe('LineAggregate correctness and hex parity', () => {
         ],
       },
     ];
+    expect(
+      validateProcessLine(state4, { type: 'PROCESS_LINE', playerId: 1, lineIndex: 0 }).valid
+    ).toBe(true);
     expect(
       mutateProcessLine(state4, { type: 'PROCESS_LINE', playerId: 1, lineIndex: 0 }).board
         .collapsedSpaces.size
