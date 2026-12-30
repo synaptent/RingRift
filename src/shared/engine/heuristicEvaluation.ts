@@ -1299,6 +1299,13 @@ function evaluateStackMobility(
 // Main Evaluation Function
 // ============================================================================
 
+// Python records completed games as 'completed'. Older TS saves use 'finished'.
+function terminalHeuristicScore(state: GameState, playerNumber: number): number | undefined {
+  if (state.gameStatus !== 'completed' && state.gameStatus !== 'finished') return undefined;
+  if (state.winner == null) return 0;
+  return state.winner === playerNumber ? 100_000 : -100_000;
+}
+
 /**
  * Complete heuristic evaluation matching Python HeuristicAI.evaluate_position().
  * Evaluates all factors and returns a comprehensive score.
@@ -1308,14 +1315,9 @@ export function evaluateHeuristicState(
   playerNumber: number,
   weights: HeuristicWeights = HEURISTIC_WEIGHTS_V1_BALANCED
 ): number {
+  const terminalScore = terminalHeuristicScore(state, playerNumber);
+  if (terminalScore !== undefined) return terminalScore;
   state = withCubeKeys(state);
-  // Terminal handling: mirror the Python heuristic convention where
-  // finished games dominate all other considerations.
-  if (state.gameStatus === 'finished') {
-    if (state.winner === playerNumber) return 100_000;
-    if (state.winner !== undefined && state.winner !== null) return -100_000;
-    return 0;
-  }
 
   let score = 0;
 
@@ -1418,9 +1420,8 @@ export function evaluateHeuristicStateWithBreakdown(
   playerNumber: number,
   weights: HeuristicWeights = HEURISTIC_WEIGHTS_V1_BALANCED
 ): FactorBreakdown {
-  state = withCubeKeys(state);
-  if (state.gameStatus === 'finished') {
-    const terminalScore = state.winner === playerNumber ? 100_000 : -100_000;
+  const terminalScore = terminalHeuristicScore(state, playerNumber);
+  if (terminalScore !== undefined) {
     return {
       stackControl: terminalScore,
       territory: 0,
@@ -1446,6 +1447,7 @@ export function evaluateHeuristicStateWithBreakdown(
     };
   }
 
+  state = withCubeKeys(state);
   const breakdown: FactorBreakdown = {
     stackControl: evaluateStackControl(state, playerNumber, weights),
     territory: evaluateTerritory(state, playerNumber, weights),
