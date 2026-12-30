@@ -366,6 +366,29 @@ def test_parallel_loader_closes_opened_replay_dbs(tmp_path, game, monkeypatch) -
     assert len(closed) == 2
 
 
+@pytest.mark.parametrize("reserved", [False, True])
+def test_append_recognizes_shifted_game_keys(tmp_path, game, monkeypatch, reserved) -> None:
+    from app.ai import mcts_tree
+
+    out = tmp_path / "experimental_shifted.npz"
+    first = _store(tmp_path / "first.db", game, "old")
+    original = mcts_tree.policy_move_key
+    with monkeypatch.context() as patch:
+        patch.setattr(mcts_tree, "policy_move_key", lambda move, **_: original(move, shifted_fields=True))
+        assert _export([first], out, "--single-threaded") == 0
+    assert game_key(*game[:2]) not in _names(out)
+    before = out.read_bytes()
+
+    if reserved:
+        evaluation = _store(tmp_path / "evaluation.db", game, "match", source="tournament")
+        with pytest.raises(ValueError, match="now excluded from training"):
+            _export([evaluation], out, "--sources", "selfplay", "--single-threaded", "--append")
+    else:
+        copy = _store(tmp_path / "copy.db", game, "new")
+        assert _export([copy], out, "--single-threaded", "--append") == 1
+    assert out.read_bytes() == before
+
+
 def test_appending_does_not_repeat_a_game(tmp_path, game, other_game) -> None:
     out = tmp_path / "experimental_out.npz"
     first = _store(tmp_path / "first.db", game, "g")
