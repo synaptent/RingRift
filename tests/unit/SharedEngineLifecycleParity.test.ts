@@ -1,3 +1,4 @@
+import { positionToString } from '../../src/shared/types/game';
 import { GameEngine } from '../../src/shared/engine/GameEngine';
 import { createInitialGameState } from '../../src/shared/engine/initialState';
 import {
@@ -64,6 +65,146 @@ describe('Shared engine lifecycle parity regressions (Wave 31)', () => {
   });
 
   describe('GameEngine rules parity and lifecycle guards', () => {
+    function rowBeforeStep(
+      boardType: 'square8' | 'hex8',
+      players: number,
+      markers: number,
+      rules?: GameState['rulesOptions']
+    ) {
+      const state = makeActiveState(boardType, players, rules);
+      state.currentPhase = 'movement';
+      state.currentPlayer = 1;
+      const cell = (x: number, y: number) =>
+        boardType === 'hex8' ? { x, y, z: -x - y } : { x, y };
+      const from = cell(0, 0);
+      state.board.stacks.set(positionToString(from), {
+        position: from,
+        rings: [1, 2],
+        stackHeight: 2,
+        capHeight: 1,
+        controllingPlayer: 1,
+      });
+      for (let i = 1; i <= markers; i++) {
+        // The departure marker completes the row across the seam on joined boards.
+        const position = cell(state.board.edges ? 8 - i : i, 0);
+        state.board.markers.set(positionToString(position), {
+          player: 1,
+          position,
+          type: 'regular',
+        });
+      }
+      return { state, from, to: cell(0, 2), captureTarget: cell(0, 1) };
+    }
+
+    describe.each([
+      ['standard', 'square8', {}],
+      ['hex', 'hex8', {}],
+      ['either ring', 'square8', { leaveRing: 'either' }],
+      ['joined sides', 'square8', { boardEdges: 'joined' }],
+      ['joined corners', 'square8', { boardEdges: 'joined', territoryJoins: 'corners' }],
+    ] as const)('R120 on %s', (_, boardType, rules) => {
+      it.each(['move', 'jump'] as const)('requires four markers after a two-player %s', (step) => {
+        for (const count of [3, 4]) {
+          const { state, from, to, captureTarget } = rowBeforeStep(boardType, 2, count - 1, rules);
+          const path = {
+            playerId: 1,
+            from,
+            to,
+            ...(state.board.edges && { direction: { x: 0, y: 1 } }),
+          };
+          if (step === 'jump') {
+            state.board.stacks.set(positionToString(captureTarget), {
+              position: captureTarget,
+              rings: [2],
+              stackHeight: 1,
+              capHeight: 1,
+              controllingPlayer: 2,
+            });
+          }
+          const engine = new GameEngine(state);
+          const result = engine.processAction(
+            step === 'jump'
+              ? { type: 'OVERTAKING_CAPTURE', ...path, captureTarget }
+              : { type: 'MOVE_STACK', ...path }
+          );
+          expect(result.type).toBe('ACTION_PROCESSED');
+          const next = engine.getGameState();
+          if (count === 3) {
+            expect(next.board.formedLines).toEqual([]);
+            expect(next).toMatchObject({ currentPlayer: 2, currentPhase: 'ring_placement' });
+          } else {
+            expect(next.board.formedLines).toMatchObject([{ player: 1, length: 4 }]);
+            expect(next.currentPhase).toBe('line_processing');
+          }
+        }
+      });
+    });
+
+    it.each(['square8', 'hex8'] as const)(
+      'still offers three markers on %s with three or four players',
+      (boardType) => {
+        for (const players of [3, 4]) {
+          const { state, from, to } = rowBeforeStep(boardType, players, 2);
+          const engine = new GameEngine(state);
+          expect(engine.processAction({ type: 'MOVE_STACK', playerId: 1, from, to }).type).toBe(
+            'ACTION_PROCESSED'
+          );
+          expect(engine.getGameState().board.formedLines).toMatchObject([{ player: 1, length: 3 }]);
+        }
+      }
+    );
+
+    it.each([3, 4])('checks a row of %i after the final jump of a restored chain', (length) => {
+      const { state, from, to, captureTarget } = rowBeforeStep('square8', 2, 2);
+      const secondTarget = { x: 0, y: 3 };
+      for (const position of [captureTarget, secondTarget]) {
+        state.board.stacks.set(positionToString(position), {
+          position,
+          rings: [2],
+          stackHeight: 1,
+          capHeight: 1,
+          controllingPlayer: 2,
+        });
+      }
+      for (let x = 1; x < length; x++) {
+        state.board.markers.set(`${x},2`, { player: 1, position: { x, y: 2 }, type: 'regular' });
+      }
+      const engine = new GameEngine(state);
+      expect(
+        engine.processAction({ type: 'OVERTAKING_CAPTURE', playerId: 1, from, to, captureTarget })
+          .type
+      ).toBe('ACTION_PROCESSED');
+      expect(engine.getGameState().currentPhase).toBe('chain_capture');
+      const restored = new GameEngine(engine.getGameState());
+      expect(
+        restored.processAction({
+          type: 'CONTINUE_CHAIN',
+          playerId: 1,
+          from: to,
+          to: { x: 0, y: 5 },
+          captureTarget: secondTarget,
+        }).type
+      ).toBe('ACTION_PROCESSED');
+      const next = restored.getGameState();
+      expect(next.currentPhase).toBe(length === 3 ? 'ring_placement' : 'line_processing');
+      expect(next.board.formedLines.map((line) => line.length)).toEqual(length === 3 ? [] : [4]);
+    });
+
+    it.each(['top', 'bottom'] as const)(
+      'leaving the %s ring does not supply the fourth marker',
+      (leaves) => {
+        const { state, from, to } = rowBeforeStep('square8', 2, 3, { leaveRing: 'either' });
+        const engine = new GameEngine(state);
+        expect(
+          engine.processAction({ type: 'MOVE_STACK', playerId: 1, from, to, leaves }).type
+        ).toBe('ACTION_PROCESSED');
+        expect(engine.getGameState().board.formedLines).toEqual([]);
+        expect(engine.getGameState().board.stacks.get('0,0')?.rings).toEqual([
+          leaves === 'top' ? 1 : 2,
+        ]);
+      }
+    );
+
     it('ignores opponent-only formed lines instead of deadlocking the acting player in line_processing', () => {
       const state = makeActiveState('square8', 2);
       state.currentPhase = 'movement';

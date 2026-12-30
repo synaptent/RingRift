@@ -41,6 +41,7 @@ import { BOARD_CONFIGS, positionToString, stringToPosition } from '../../types/g
 import type { ProcessLineAction, ChooseLineRewardAction } from '../types';
 import { isPieceOfLine, piecesOfLine, squareOn } from '../joinedEdges';
 import { getEffectiveLineLengthThreshold } from '../rulesConfig';
+import { validateLineIndex } from '../validators/LineValidator';
 
 /**
  * RR-PARITY-FIX-2025-12-21: Get alternate key formats for hex board lookups.
@@ -756,35 +757,13 @@ export function findLinesContainingPosition(state: GameState, position: Position
  * - Phase must be 'line_processing'
  * - Must be the player's turn
  * - Line index must be valid
- * - Line must belong to the acting player
+ * - Line must belong to the acting player and meet the game's length threshold
  */
 export function validateProcessLine(
   state: GameState,
   action: ProcessLineAction
 ): LineValidationResult {
-  // 1. Phase Check
-  if (state.currentPhase !== 'line_processing') {
-    return { valid: false, reason: 'Not in line processing phase', code: 'INVALID_PHASE' };
-  }
-
-  // 2. Turn Check
-  if (action.playerId !== state.currentPlayer) {
-    return { valid: false, reason: 'Not your turn', code: 'NOT_YOUR_TURN' };
-  }
-
-  // 3. Line Existence Check
-  if (action.lineIndex < 0 || action.lineIndex >= state.board.formedLines.length) {
-    return { valid: false, reason: 'Invalid line index', code: 'INVALID_LINE_INDEX' };
-  }
-
-  const line = state.board.formedLines[action.lineIndex];
-
-  // 4. Line Ownership Check
-  if (line.player !== action.playerId) {
-    return { valid: false, reason: 'Cannot process opponent line', code: 'NOT_YOUR_LINE' };
-  }
-
-  return { valid: true };
+  return validateLineIndex(state, action);
 }
 
 /**
@@ -794,7 +773,7 @@ export function validateProcessLine(
  * - Phase must be 'line_processing'
  * - Must be the player's turn
  * - Line index must be valid
- * - Line must belong to the acting player
+ * - Line must belong to the acting player and meet the game's length threshold
  * - Selection must be valid for the line length
  * - For MINIMUM_COLLAPSE, positions must be valid and consecutive
  */
@@ -802,27 +781,9 @@ export function validateChooseLineReward(
   state: GameState,
   action: ChooseLineRewardAction
 ): LineValidationResult {
-  // 1. Phase Check
-  if (state.currentPhase !== 'line_processing') {
-    return { valid: false, reason: 'Not in line processing phase', code: 'INVALID_PHASE' };
-  }
-
-  // 2. Turn Check
-  if (action.playerId !== state.currentPlayer) {
-    return { valid: false, reason: 'Not your turn', code: 'NOT_YOUR_TURN' };
-  }
-
-  // 3. Line Existence Check
-  if (action.lineIndex < 0 || action.lineIndex >= state.board.formedLines.length) {
-    return { valid: false, reason: 'Invalid line index', code: 'INVALID_LINE_INDEX' };
-  }
-
+  const validation = validateLineIndex(state, action);
+  if (!validation.valid) return validation;
   const line = state.board.formedLines[action.lineIndex];
-
-  // 4. Line Ownership Check
-  if (line.player !== action.playerId) {
-    return { valid: false, reason: 'Cannot process opponent line', code: 'NOT_YOUR_LINE' };
-  }
 
   const requiredLength = getEffectiveLineLengthThreshold(
     state.board.type as BoardType,

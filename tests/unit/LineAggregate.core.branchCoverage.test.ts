@@ -308,8 +308,8 @@ describe('LineAggregate - Core Branch Coverage', () => {
       expect(result.valid).toBe(false);
     });
 
-    it('accepts valid line processing', () => {
-      const state = createTestGameState();
+    it('accepts three markers in a three-player game', () => {
+      const state = createTestGameState({ boardType: 'square8', numPlayers: 3 });
       state.currentPhase = 'line_processing';
       state.currentPlayer = 1;
       state.board.formedLines = [

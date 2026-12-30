@@ -187,14 +187,53 @@ describe('LineValidator', () => {
       expect(result.code).toBe('NOT_YOUR_LINE');
     });
 
+    it.each([
+      [2, 3, [0, 1, 2], false],
+      [2, 4, [0, 1, 2], false],
+      [2, 4, [0, 1, 2, 2], false],
+      [2, 4, [0, 1, 2, 3], true],
+      [3, 3, [0, 1, 2], true],
+      [4, 3, [0, 1, 2], true],
+    ] as const)(
+      'checks cached line lengths for %i players, length %i, cells %j',
+      (playerCount, length, cells, valid) => {
+        const positions = cells.map((x) => ({ x, y: 0 }));
+        const state = createMinimalState({
+          playerCount,
+          formedLines: [{ player: 1, length, positions }],
+        });
+        const action = { playerId: 1, lineIndex: 0 };
+        expect(validateProcessLine(state, { ...action, type: 'PROCESS_LINE' }).valid).toBe(valid);
+        expect(
+          validateChooseLineReward(state, {
+            ...action,
+            type: 'CHOOSE_LINE_REWARD',
+            selection: 'COLLAPSE_ALL',
+          }).valid
+        ).toBe(valid);
+      }
+    );
+
+    it.each([Number.NaN, 0.5])('rejects a non-integer line index %s', (lineIndex) => {
+      const state = createMinimalState({
+        formedLines: [{ player: 1, length: 4, positions: [0, 1, 2, 3].map((x) => ({ x, y: 0 })) }],
+      });
+      expect(
+        validateProcessLine(state, { type: 'PROCESS_LINE', playerId: 1, lineIndex })
+      ).toMatchObject({
+        valid: false,
+        code: 'INVALID_LINE_INDEX',
+      });
+    });
+
     it('allows valid process line action', () => {
       const state = createMinimalState({
         currentPhase: 'line_processing',
         currentPlayer: 1,
-        formedLines: [{ player: 1, length: 4, positions: [] }],
+        formedLines: [{ player: 1, length: 4, positions: [0, 1, 2, 3].map((x) => ({ x, y: 0 })) }],
       });
       const action: ProcessLineAction = {
-        type: 'processLine',
+        type: 'PROCESS_LINE',
         lineIndex: 0,
         playerId: 1,
       };

@@ -121,6 +121,16 @@ class LineValidator(Validator):
         if line.player != move.player:
             return False
 
+        # Older saved lines may use the three-player threshold. Axial and
+        # cube keys for a hex cell still count as a single marker.
+        required = get_effective_line_length(state.board_type, len(state.players))
+        if (
+            line.length < required
+            or line.length != len(line.positions)
+            or line.length != len({(p.x, p.y) for p in line.positions})
+        ):
+            return False
+
         # 6. Marker Existence Check (RR-CANON-R120)
         # Per RR-CANON-R120: "Each pi currently contains a marker of P"
         # Check canonical key first (supports 3D hex keys), falling back to legacy 2D x,y key.

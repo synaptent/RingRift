@@ -32,7 +32,8 @@ export function validateProcessLine(state: GameState, action: ProcessLineAction)
   return validateOwnedLine(state, action);
 }
 
-function validateOwnedLine(
+/** Common checks for the action engine and the aggregate's indexed decisions. */
+export function validateLineIndex(
   state: GameState,
   action: ProcessLineAction | ChooseLineRewardAction
 ): ValidationResult {
@@ -47,7 +48,11 @@ function validateOwnedLine(
   }
 
   // 3. Line Existence Check
-  if (action.lineIndex < 0 || action.lineIndex >= state.board.formedLines.length) {
+  if (
+    !Number.isInteger(action.lineIndex) ||
+    action.lineIndex < 0 ||
+    action.lineIndex >= state.board.formedLines.length
+  ) {
     return { valid: false, reason: 'Invalid line index', code: 'INVALID_LINE_INDEX' };
   }
 
@@ -57,6 +62,33 @@ function validateOwnedLine(
   if (line.player !== action.playerId) {
     return { valid: false, reason: 'Cannot process opponent line', code: 'NOT_YOUR_LINE' };
   }
+
+  // A restored line index can predate player-aware detection. A repeated
+  // square (including an axial/cube alias) cannot supply another marker.
+  const requiredLength = getEffectiveLineLengthThreshold(
+    state.board.type,
+    state.players.length,
+    state.rulesOptions
+  );
+  const cells = new Set(line.positions.map(({ x, y }) => `${x},${y}`));
+  if (
+    line.length !== line.positions.length ||
+    cells.size !== line.length ||
+    line.length < requiredLength
+  ) {
+    return { valid: false, reason: 'Invalid line length for this game', code: 'INVALID_SELECTION' };
+  }
+
+  return { valid: true };
+}
+
+function validateOwnedLine(
+  state: GameState,
+  action: ProcessLineAction | ChooseLineRewardAction
+): ValidationResult {
+  const validation = validateLineIndex(state, action);
+  if (!validation.valid) return validation;
+  const line = state.board.formedLines[action.lineIndex];
 
   // 5. Marker Existence Check (RR-CANON-R120)
   // Per RR-CANON-R120: "Each pi currently contains a marker of P (no stacks, no collapsed spaces)."

@@ -361,58 +361,26 @@ describe('Refactored GameEngine', () => {
 
   describe('Line Formation', () => {
     it('should detect and process a line', () => {
-      // Setup: Create a line of 3 markers for P1 on row 0.
-      // For square8, lineLength = 3 (minimum), so this is an exact-length line.
-      // Exact-length lines can use PROCESS_LINE (no choice needed).
-      // Overlength (4+) lines would require CHOOSE_LINE_REWARD action.
+      // The departure marker completes a four-marker row in two-player square8.
+      for (let x = 0; x < 3; x++) {
+        initialState.board.markers.set(`${x},0`, {
+          player: 1,
+          position: { x, y: 0 },
+          type: 'regular',
+        });
+      }
+      const from = { x: 3, y: 0 };
+      expect(
+        engine.processAction({ type: 'PLACE_RING', playerId: 1, position: from, count: 1 }).type
+      ).toBe('ACTION_PROCESSED');
+      expect(
+        engine.processAction({ type: 'MOVE_STACK', playerId: 1, from, to: { x: 3, y: 1 } }).type
+      ).toBe('ACTION_PROCESSED');
 
-      // Manually inject markers (3 for exact-length on square8)
-      initialState.board.markers.set('0,0', {
-        player: 1,
-        position: { x: 0, y: 0 },
-        type: 'regular',
-      });
-      initialState.board.markers.set('1,0', {
-        player: 1,
-        position: { x: 1, y: 0 },
-        type: 'regular',
-      });
-      initialState.board.markers.set('2,0', {
-        player: 1,
-        position: { x: 2, y: 0 },
-        type: 'regular',
-      });
-
-      // We need to trigger line detection.
-      // Usually this happens after a move.
-      // Let's make a dummy move that doesn't disturb the line.
-      // P1 places at (0,1) and moves to (1,1).
-      engine = new GameEngine(initialState);
-
-      engine.processAction({ type: 'PLACE_RING', playerId: 1, position: { x: 0, y: 1 }, count: 1 });
-      engine.processAction({
-        type: 'MOVE_STACK',
-        playerId: 1,
-        from: { x: 0, y: 1 },
-        to: { x: 1, y: 1 },
-      });
-
-      // After move, engine should detect lines.
-      // Check state.formedLines
       let state = engine.getGameState();
-      expect(state.board.formedLines.length).toBeGreaterThan(0);
-      expect(state.board.formedLines[0].player).toBe(1);
-      expect(state.board.formedLines[0].length).toBe(3);
+      expect(state.board.formedLines).toMatchObject([{ player: 1, length: 4 }]);
 
-      // Now process the line
-      // Action: PROCESS_LINE (valid for exact-length lines)
-      const action = {
-        type: 'PROCESS_LINE',
-        playerId: 1,
-        lineIndex: 0,
-      } as any; // Cast to any because we might need to import ProcessLineAction
-
-      const result = engine.processAction(action);
+      const result = engine.processAction({ type: 'PROCESS_LINE', playerId: 1, lineIndex: 0 });
       expect(result.type).toBe('ACTION_PROCESSED');
 
       state = engine.getGameState();
@@ -420,6 +388,7 @@ describe('Refactored GameEngine', () => {
       expect(state.board.markers.get('0,0')).toBeUndefined();
       expect(state.board.collapsedSpaces.get('0,0')).toBe(1);
       expect(state.board.collapsedSpaces.get('2,0')).toBe(1);
+      expect(state.board.collapsedSpaces.get('3,0')).toBe(1);
 
       // P1 should have eliminated a ring (mandatory elimination)
       // Current implementation of LineMutator seems to only handle collapse.
