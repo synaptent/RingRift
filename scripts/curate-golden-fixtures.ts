@@ -4,14 +4,16 @@
  *
  * Extracts completed games from selfplay databases, replays them through the
  * FSM-enabled TypeScript engine, and exports them as GameRecord JSON files
- * for use in golden replay tests.
+ * for use in golden replay tests. Inspect up to 100 games with a winner per DB.
+ * A rejected game does not consume a slot. Both modes report failures with
+ * exit code 1 even when other candidates succeed.
  *
  * Usage:
  *   TS_NODE_PROJECT=tsconfig.server.json npx ts-node scripts/curate-golden-fixtures.ts
  *
  * Options:
  *   --db <path>           Path to a specific selfplay database
- *   --limit <n>           Maximum games to curate per category (default: 3)
+ *   --limit <n>           Maximum verified games per category (default: 3)
  *   --output <dir>        Output directory (default: tests/fixtures/golden-games)
  *   --dry-run             List games that would be curated without writing files
  *   --categories <list>   Comma-separated list of categories to curate
@@ -19,80 +21,57 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { getSelfPlayGameService } from '../src/server/services/SelfPlayGameService';
+import { parseArgs } from 'node:util';
+import { SelfPlayGameService } from '../src/server/services/SelfPlayGameService';
 import type { SelfPlayGameDetail } from '../src/server/services/SelfPlayGameService';
-import type { BoardType } from '../src/shared/types/game';
+import type { GameRecord } from '../src/shared/types/gameRecord';
 import { verifiedSelfPlayRecord } from '../src/server/services/verifiedSelfPlayRecord';
 
-// Categories for golden games - each should have at least one representative game
-type GoldenCategory =
-  | 'basic_placement'
-  | 'movement'
-  | 'captures'
-  | 'chain_captures'
-  | 'line_formation'
-  | 'territory'
-  | 'elimination'
-  | 'full_game';
-
-interface CuratedGame {
-  category: GoldenCategory;
-  dbPath: string;
-  gameId: string;
-  boardType: BoardType;
-  numPlayers: number;
-  totalMoves: number;
-  hasCaptures: boolean;
-  hasLines: boolean;
-  hasTerritory: boolean;
-  winner: number | null;
-}
+const CATEGORIES = [
+  'basic_placement',
+  'movement',
+  'captures',
+  'chain_captures',
+  'line_formation',
+  'territory',
+  'elimination',
+  'full_game',
+] as const;
+type GoldenCategory = (typeof CATEGORIES)[number];
 
 interface CliArgs {
-  dbPath?: string;
+  dbPath: string | undefined;
   limit: number;
   outputDir: string;
   dryRun: boolean;
-  categories: GoldenCategory[];
+  categories: readonly GoldenCategory[];
 }
 
-function parseArgs(argv: string[]): CliArgs {
-  const args: CliArgs = {
-    limit: 3,
-    outputDir: 'tests/fixtures/golden-games',
-    dryRun: false,
-    categories: [
-      'basic_placement',
-      'movement',
-      'captures',
-      'chain_captures',
-      'line_formation',
-      'territory',
-      'elimination',
-      'full_game',
-    ],
+function readOptions(argv: string[]): CliArgs {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      db: { type: 'string' },
+      output: { type: 'string', default: 'tests/fixtures/golden-games' },
+      'dry-run': { type: 'boolean', default: false },
+      categories: { type: 'string' },
+      limit: { type: 'string', default: '3' },
+    },
+  });
+  const limit = Number(values.limit);
+  if (!/^\d+$/.test(values.limit) || !Number.isSafeInteger(limit) || limit < 1)
+    throw new Error('--limit requires a positive integer');
+  if (values.db === '' || !values.output) throw new Error('Empty database or output path');
+  const categories = values.categories?.split(',').map((name) => name.trim()) ?? CATEGORIES;
+  if (!categories.every((name): name is GoldenCategory => CATEGORIES.some((c) => c === name)))
+    throw new Error('Unknown golden fixture category');
+  return {
+    dbPath: values.db,
+    limit,
+    outputDir: values.output,
+    dryRun: values['dry-run'],
+    categories,
   };
-
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === '--db' && argv[i + 1]) {
-      args.dbPath = argv[i + 1];
-      i++;
-    } else if (arg === '--limit' && argv[i + 1]) {
-      args.limit = parseInt(argv[i + 1], 10);
-      i++;
-    } else if (arg === '--output' && argv[i + 1]) {
-      args.outputDir = argv[i + 1];
-      i++;
-    } else if (arg === '--dry-run') {
-      args.dryRun = true;
-    } else if (arg === '--categories' && argv[i + 1]) {
-      args.categories = argv[i + 1].split(',') as GoldenCategory[];
-      i++;
-    }
-  }
-
-  return args;
 }
 
 /**
@@ -160,170 +139,103 @@ function categorizeGame(detail: SelfPlayGameDetail): GoldenCategory[] {
   return categories;
 }
 
-async function main(): Promise<void> {
-  const args = parseArgs(process.argv.slice(2));
-  const service = getSelfPlayGameService();
-
-  console.debug('[curate] Golden fixture curation starting...');
-  console.debug(`[curate] Output directory: ${args.outputDir}`);
-  console.debug(`[curate] Limit per category: ${args.limit}`);
-  console.debug(`[curate] Categories: ${args.categories.join(', ')}`);
-  console.debug(`[curate] Dry run: ${args.dryRun}`);
-
-  // Find databases to search
-  const dbPaths: string[] = [];
-  if (args.dbPath) {
-    dbPaths.push(path.resolve(args.dbPath));
-  } else {
-    // Search for databases in standard locations
-    const rootDir = process.cwd();
-    const databases = service.listDatabases(rootDir);
-    dbPaths.push(...databases.map((db) => db.path));
+function saveFixture(
+  record: GameRecord,
+  category: GoldenCategory,
+  args: CliArgs,
+  filenames: Set<string>
+): void {
+  const filename = `${category}_${record.boardType}_${record.numPlayers}p_${record.id.slice(0, 8)}.json`;
+  const outputPath = path.resolve(args.outputDir, filename);
+  // The legacy filename uses only the first eight characters of an ID.
+  // Check collisions within this batch even when preview creates no files.
+  if (filenames.has(filename)) throw new Error(`Duplicate output name ${filename}`);
+  const content = JSON.stringify(record, null, 2);
+  if (fs.existsSync(outputPath)) {
+    if (fs.readFileSync(outputPath, 'utf8').trim() !== content) {
+      throw new Error(`Refused to overwrite a different record at ${filename}`);
+    }
+  } else if (!args.dryRun) {
+    fs.mkdirSync(args.outputDir, { recursive: true });
+    fs.writeFileSync(outputPath, content, { flag: 'wx' });
   }
+  filenames.add(filename);
+  console.debug(`[curate] ${args.dryRun ? 'Would curate' : 'Verified'} ${filename} (${record.id})`);
+}
 
-  console.debug(`[curate] Found ${dbPaths.length} database(s) to search`);
+function curate(args: CliArgs, service: SelfPlayGameService): number {
+  const dbPaths = args.dbPath
+    ? [path.resolve(args.dbPath)]
+    : service.listDatabases(process.cwd()).map((db) => db.path);
+  const counts = new Map<GoldenCategory, number>();
+  for (const category of args.categories) counts.set(category, 0);
+  const selected = new Set<string>();
+  const filenames = new Set<string>();
+  const full = () => [...counts.values()].every((count) => count >= args.limit);
+  let failed = 0;
 
-  // Track games by category
-  const gamesByCategory = new Map<GoldenCategory, CuratedGame[]>();
-  for (const cat of args.categories) {
-    gamesByCategory.set(cat, []);
-  }
-
-  // Search each database for candidate games
   for (const dbPath of dbPaths) {
+    if (full()) break;
     console.debug(`[curate] Searching ${path.basename(dbPath)}...`);
-
     try {
       const games = service.listGames(dbPath, { hasWinner: true, limit: 100 });
+      for (const { gameId } of games) {
+        if (full()) break;
+        if (selected.has(gameId)) continue;
+        try {
+          const detail = service.getGame(dbPath, gameId);
+          if (!detail) throw new Error('Missing recording');
+          const categories = categorizeGame(detail);
+          const matches = [...counts].filter(
+            ([category, count]) => categories.includes(category) && count < args.limit
+          );
+          const [first] = matches;
+          if (!first) continue;
+          const [fileCategory] = first;
+          if (detail.completed === false) throw new Error('Unfinished game');
+          const state = service.getStateAtMove(dbPath, gameId, detail.totalMoves);
+          const record = verifiedSelfPlayRecord(detail, state);
+          record.metadata.tags.push('golden', 'fsm-canonical');
 
-      for (const gameSummary of games) {
-        // Get full game details for categorization
-        const detail = service.getGame(dbPath, gameSummary.gameId);
-        if (!detail || !detail.moves || detail.moves.length === 0) continue;
-
-        const categories = categorizeGame(detail);
-
-        for (const category of categories) {
-          if (!args.categories.includes(category)) continue;
-
-          const categoryGames = gamesByCategory.get(category)!;
-          if (categoryGames.length >= args.limit) continue;
-
-          categoryGames.push({
-            category,
-            dbPath,
-            gameId: detail.gameId,
-            boardType: detail.boardType as BoardType,
-            numPlayers: detail.numPlayers,
-            totalMoves: detail.moves.length,
-            hasCaptures: detail.moves.some(
-              (m) =>
-                m.moveType === 'overtaking_capture' || m.moveType === 'continue_capture_segment'
-            ),
-            hasLines: detail.moves.some(
-              (m) => m.moveType === 'process_line' || m.moveType === 'choose_line_option'
-            ),
-            hasTerritory: detail.moves.some(
-              (m) =>
-                m.moveType === 'choose_territory_option' ||
-                m.moveType === 'eliminate_rings_from_stack'
-            ),
-            winner: detail.winner,
-          });
+          // One file covers all matching categories. Use the first requested
+          // one in its name, and spend the slots only after successful replay
+          // and output checks. A bad row must not hide the next candidate.
+          saveFixture(record, fileCategory, args, filenames);
+          selected.add(gameId);
+          for (const [category, count] of matches) counts.set(category, count + 1);
+        } catch (error) {
+          failed++;
+          console.error(`[curate] Rejected ${gameId}`, error);
         }
       }
     } catch (error) {
-      process.exitCode = 1;
+      failed++;
       console.error(`[curate] Error searching ${dbPath}:`, error);
     }
   }
 
-  // Report what was found
-  console.debug('\n[curate] Games found by category:');
-  let totalFound = 0;
-  for (const [category, games] of gamesByCategory) {
-    console.debug(`  ${category}: ${games.length} game(s)`);
-    totalFound += games.length;
-  }
-
-  if (totalFound === 0) {
-    if (!args.dryRun) process.exitCode = 1;
-    console.debug('[curate] No suitable games found for curation.');
-    return;
-  }
-
-  if (args.dryRun) {
-    console.debug('\n[curate] Dry run - would curate the following games:');
-    for (const [category, games] of gamesByCategory) {
-      for (const game of games) {
-        console.debug(`  [${category}] ${game.gameId} (${game.boardType}, ${game.numPlayers}p)`);
-      }
-    }
-    return;
-  }
-
-  // Create output directory
-  const outputDir = path.resolve(args.outputDir);
-  fs.mkdirSync(outputDir, { recursive: true });
-
-  // Process and write games
-  let curatedCount = 0;
-  let failedCount = 0;
-  const processedGameIds = new Set<string>();
-
-  for (const [category, games] of gamesByCategory) {
-    for (const game of games) {
-      // Skip if already processed (game may be in multiple categories)
-      if (processedGameIds.has(game.gameId)) continue;
-      processedGameIds.add(game.gameId);
-
-      console.debug(`[curate] Processing ${game.gameId} (${category})...`);
-
-      const detail = service.getGame(game.dbPath, game.gameId);
-      if (!detail) {
-        console.error(`[curate] Could not load game ${game.gameId}`);
-        failedCount++;
-        continue;
-      }
-
-      let gameRecord;
-      try {
-        const state = service.getStateAtMove(game.dbPath, detail.gameId, detail.totalMoves);
-        gameRecord = verifiedSelfPlayRecord(detail, state);
-        gameRecord.metadata.tags.push('golden', 'fsm-canonical');
-      } catch (error) {
-        console.error(`[curate] Rejected ${detail.gameId}`, error);
-        failedCount++;
-        continue;
-      }
-
-      // Generate filename: category_boardtype_numplayers_gameid.json
-      const filename = `${category}_${game.boardType}_${game.numPlayers}p_${game.gameId.slice(0, 8)}.json`;
-      const outputPath = path.join(outputDir, filename);
-
-      const content = JSON.stringify(gameRecord, null, 2);
-      if (!fs.existsSync(outputPath)) {
-        fs.writeFileSync(outputPath, content, { flag: 'wx' });
-      } else if (fs.readFileSync(outputPath, 'utf8').trim() !== content) {
-        console.error(`[curate] Refused to overwrite a different record at ${filename}`);
-        failedCount++;
-        continue;
-      }
-      console.debug(`[curate] Verified ${filename}`);
-      curatedCount++;
-    }
-  }
-
+  for (const [category, count] of counts) console.debug(`  ${category}: ${count} game(s)`);
   console.debug(
-    `\n[curate] Curation complete: ${curatedCount} games curated, ${failedCount} failed`
+    `[curate] ${args.dryRun ? 'Dry run' : 'Curation complete'}: ${selected.size} games, ${failed} failed`
   );
-
-  if (failedCount > 0 || !curatedCount) process.exitCode = 1;
+  return failed > 0 || (!args.dryRun && !selected.size) ? 1 : 0;
 }
 
-main()
-  .finally(() => getSelfPlayGameService().closeAll())
-  .catch((error) => {
+export function curateGoldenFixtures(argv: string[]): number {
+  const args = readOptions(argv);
+  const service = new SelfPlayGameService();
+  try {
+    return curate(args, service);
+  } finally {
+    service.closeAll();
+  }
+}
+
+if (require.main === module) {
+  try {
+    process.exitCode = curateGoldenFixtures(process.argv.slice(2));
+  } catch (error) {
     console.error('[curate] Fatal error:', error);
     process.exitCode = 1;
-  });
+  }
+}
