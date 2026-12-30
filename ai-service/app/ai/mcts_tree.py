@@ -149,6 +149,13 @@ def _move_key(move: Move) -> tuple:
         getattr(move, "leaves", None),
         getattr(move, "placement_count", None),
         getattr(move, "placed_on_stack", None),
+        *_decision_fields(move),
+    )
+
+
+def _decision_fields(move: Move) -> tuple:
+    """Shared in this order by the tree and the stored policy suffix."""
+    return (
         getattr(move, "line_index", None),
         _pos_seq_key(getattr(move, "collapsed_markers", None)),
         _pos_seq_key(getattr(move, "collapse_positions", None)),
@@ -175,7 +182,7 @@ def _moves_match(m1: Move, m2: Move) -> bool:
     return _move_key(m1) == _move_key(m2)
 
 
-def policy_move_key(move: Move) -> str:
+def policy_move_key(move: Move, *, shifted_fields: bool = False) -> str:
     """Share policy keys across search, statistics and self-play export.
 
     Keep the familiar keys for simple moves. Endpoints alone cannot identify
@@ -190,10 +197,19 @@ def policy_move_key(move: Move) -> str:
     count = f"_{move.placement_count}" if getattr(move, "placement_count", None) else ""
     key = f"{move_type}_{src}_{dst}{count}"
     if isinstance(move, Move):
-        identity = _move_key(move)
-        # The player and whether the placement covers a stack are determined
-        # by the root. Preserve explicit zero choices (e.g. line_index=0).
-        details = (identity[4], *identity[7:])
+        # The persisted fields are independent of offsets in the tree's key.
+        target = _pos_key(getattr(move, "capture_target", None))
+        choices = _decision_fields(move)
+        # The first leaveRing writer skipped leaves and included placed_on_stack
+        # instead. Reconstruct that layout only when reading existing exports.
+        if shifted_fields:
+            details = (target, getattr(move, "placed_on_stack", None), *choices)
+        else:
+            # Keep the previous field order for every ordinary move.
+            details = (target, *choices)
+            leaves = getattr(move, "leaves", None)
+            if leaves is not None:
+                details += (leaves,)
         if any(field is not None and field != () for field in details):
             key += "|" + json.dumps(details, separators=(",", ":"))
     return key

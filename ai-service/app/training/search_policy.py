@@ -123,13 +123,16 @@ def policy_slots(choices: Iterable[tuple[Move, int]]) -> dict[tuple[str, int | N
     A historical SQLite move repr supplies the placement count separately.
     Never use the played move's count to infer the alternative moves.
     """
+    from app.ai.mcts_tree import policy_move_key
     from app.training.mcts_labeling import build_move_key
 
     slots: dict[tuple[str, int | None], int] = {}
     ambiguous: set[tuple[str, int | None]] = set()
     for move, slot in choices:
         short = build_move_key(move)
-        for key in ((search_key(move), None), (short, None), (short, move.placement_count)):
+        current = search_key(move)
+        shifted = policy_move_key(move, shifted_fields=True)
+        for key in ((current, None), (shifted, None), (short, None), (short, move.placement_count)):
             if slots.setdefault(key, slot) != slot:
                 ambiguous.add(key)
     for key in ambiguous:
