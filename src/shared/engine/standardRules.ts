@@ -50,7 +50,7 @@ const STANDARD: Record<BoardType, Record<2 | 3 | 4, Numbers>> = {
 
 /** Boards on which three and four players have the claim rule R147. On the others it is still open. */
 export const claimsNeedOneOwner = (boardType: BoardType, numPlayers: number): boolean =>
-  numPlayers > 2 && (boardType === 'square8' || boardType === 'hex8');
+  numPlayers > 2 && ['square8', 'square10', 'hex8'].includes(boardType);
 
 const JOINED_TARGET = { sides: 36, corners: 60 } as const;
 /** Leaving rings makes more stacks, so points come faster. */

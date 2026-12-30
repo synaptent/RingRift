@@ -21,7 +21,7 @@ _STANDARD: dict[BoardType, tuple[tuple[int, int], tuple[int, int], tuple[int, in
     BoardType.HEXAGONAL: ((96, 336), (96, 240), (96, 168)),
 }
 # Boards on which three and four players have the claim rule RR-CANON-R147. On the others it is still open.
-_ONE_OWNER_CLAIMS = frozenset({BoardType.SQUARE8, BoardType.HEX8})
+_ONE_OWNER_CLAIMS = frozenset({BoardType.SQUARE8, BoardType.SQUARE10, BoardType.HEX8})
 
 
 def rules_for_new_game(

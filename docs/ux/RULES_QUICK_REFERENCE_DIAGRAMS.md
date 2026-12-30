@@ -235,7 +235,7 @@ A line costs nothing if you collapse only the required part of a longer line, or
 
 In a classic game there are no points: eliminating enough rings wins instead (RR-CANON-R061).
 
-With three and four players on the 8×8 and the small hex board a region can be claimed only if at most one player has stacks in it (RR-CANON-R147).
+With three and four players on the 8×8, the 10×10 and the small hex board a region can be claimed only if at most one player has stacks in it (RR-CANON-R147).
 
 With three and four players a full round without a real move also ends the game, and the most territory wins. Placing one ring on an empty space and losing it on a marker is not a real move, unless the turn also forms a line or claims a region. It counts toward that ending only if you had no real move (RR-CANON-R174).
 

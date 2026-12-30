@@ -61,11 +61,12 @@ describe('the 10x10 board', () => {
     expect(state.players.map((player) => player.ringsInHand)).toEqual(Array(count).fill(36));
   });
 
-  it('has the land target with three or four players, and not the claim rule', () => {
+  it('has the land target and the claim rule with three or four players', () => {
     for (const count of [2, 3, 4]) {
       const { landTarget, claimStacks, territoryRules } = rulesForNewGame('square10', count);
       expect(landTarget).toBe(count > 2 ? 'alone' : undefined);
-      expect([claimStacks, territoryRules]).toEqual([undefined, undefined]);
+      expect(claimStacks).toBe(count > 2 ? 'one-player' : undefined);
+      expect(territoryRules).toBeUndefined();
     }
   });
 

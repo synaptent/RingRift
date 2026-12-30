@@ -43,7 +43,7 @@ def test_the_rules_are_written_as_typescript_writes_them():
     assert rules_for_new_game(board, 3, "classic") == more
     claims = {"claimStacks": "one-player"}
     for name in BoardType:
-        small = name in (BoardType.SQUARE8, BoardType.HEX8)
+        small = name in (BoardType.SQUARE8, BoardType.SQUARE10, BoardType.HEX8)
         assert "claimStacks" not in rules_for_new_game(name, 2, claim_stacks=True)
         assert "claimStacks" not in rules_for_new_game(name, 3, "classic", claim_stacks=True)
         for players in (3, 4):

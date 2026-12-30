@@ -411,7 +411,7 @@ For region `R`, define `RegionColors` = set of players that control at least one
 
 - At least one active player has no stack in `R`.
 
-**Standard games with 3 or 4 players on `square8` and `hex8` (RR-CANON-R147):** `|RegionColors| ≤ 1` is needed as well: at most one player may control stacks in `R`.
+**Standard games with 3 or 4 players on `square8`, `square10` and `hex8` (RR-CANON-R147):** `|RegionColors| ≤ 1` is needed as well: at most one player may control stacks in `R`.
 
 **Empty regions:** If a region contains no stacks at all (only empty cells and/or markers), then `RegionColors = {}` (empty set). Since the empty set is always a proper subset of any non-empty `ActiveColors` set, an empty region automatically satisfies the color-disconnection criterion. Such regions are fully eligible for processing, subject to physical disconnection (Section 6.1) and the self-elimination prerequisite (Section 6.3).
 
