@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
-from app.ai.neural_net.architecture_registry import get_encoder_for_model
+import pytest
+
+from app.ai.neural_net.architecture_registry import (
+    get_encoder_class_for_channels,
+    get_encoder_for_model,
+    get_validated_encoder,
+)
+from app.ai.neural_net.constants import BOARD_POLICY_SIZES, BOARD_SPATIAL_SIZES
 from app.ai.neural_net.hex_architectures import HexNeuralNet_v4
+from app.ai.neural_net.model_factory import create_model_for_board
 from app.ai.neural_net.square_architectures import RingRiftCNN_v4
-from app.ai.neural_net.v5_heavy import HexNeuralNet_v5_Heavy
-from app.models import BoardType
+from app.ai.neural_net.v5_heavy import HexNeuralNet_v5_Heavy, RingRiftCNN_v5_Heavy
+from app.models import BoardType, Move, MoveType, Position
 from app.training.encoding import HexStateEncoderV3, SquareStateEncoder
+from app.training.initial_state import create_initial_state
 
 
 def test_get_encoder_for_square_model_uses_square_encoder() -> None:
@@ -112,7 +121,6 @@ def test_checkpoint_version_helpers_handle_none_metadata_and_initial_conv(tmp_pa
 
 def test_get_validated_encoder_applies_board_type_and_consistent_sizes() -> None:
     from app.ai.neural_net import POLICY_SIZE_HEX8
-    from app.ai.neural_net.architecture_registry import get_validated_encoder
 
     sq_model = RingRiftCNN_v4(board_size=8, num_players=2)
     sq_enc = get_validated_encoder(sq_model, board_type="square19")
@@ -132,3 +140,123 @@ def test_create_batched_gumbel_mcts_strips_board_type_and_forwards_device() -> N
     assert mcts.board_type == BoardType.HEX8
     assert mcts.num_players == 3
     assert mcts.device == "mps"
+
+
+@pytest.mark.parametrize(
+    ("source", "overrides", "target", "cells"),
+    [
+        (25, {"board_size": 9}, BoardType.HEX8, 61),
+        (25, {"board_type": " HEX8 "}, BoardType.HEX8, 61),
+        (9, {"board_type": "hex"}, BoardType.HEXAGONAL, 469),
+        (9, {"board_size": 25, "policy_size": 92000}, BoardType.HEXAGONAL, 469),
+        (9, {"policy_size": 4600}, BoardType.HEX8, 61),
+    ],
+)
+def test_hex_overrides_rebuild_mask_and_action_indices(source, overrides, target, cells):
+    model = HexNeuralNet_v4(board_size=source, num_players=2)
+    encoder = get_validated_encoder(model, **overrides)
+    board = create_initial_state(target, num_players=2).board
+    center = Position(x=0, y=0, z=0)
+    move = Move(id="p", type=MoveType.PLACE_RING, player=1, to=center, placementCount=1)
+    size = BOARD_SPATIAL_SIZES[target]
+    radius = size // 2
+
+    assert encoder.encode_position(center, board) == (radius, radius)
+    assert encoder.get_valid_mask().shape == (size, size)
+    assert encoder.get_valid_mask().sum() == cells
+    assert encoder.encode_move(move, board) == (radius * size + radius) * 3
+    assert encoder.policy_size == overrides.get("policy_size", BOARD_POLICY_SIZES[target])
+    assert encoder.action_encoder.policy_size == encoder.policy_size
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"board_type": "square8"},
+        {"board_type": "hex8", "board_size": 25},
+        {"board_size": 10},
+        {"board_type": "typo"},
+        {"policy_size": 0},
+    ],
+)
+def test_reject_contradictory_or_unknown_boards(overrides):
+    with pytest.raises(ValueError):
+        get_validated_encoder(HexNeuralNet_v4(board_size=9), **overrides)
+
+
+def _check_hex_forward(model, channels):
+    import torch
+
+    encoder = get_validated_encoder(model)
+    state = create_initial_state(BoardType.HEX8, num_players=2)
+    planes, globals_vec = encoder.encode(state)
+    assert planes.shape == (channels, 9, 9)
+    with torch.inference_mode():
+        result = model.eval()(torch.from_numpy(planes[None]), torch.from_numpy(globals_vec[None]))
+    assert result[1].shape == (1, encoder.policy_size)
+
+
+@pytest.mark.parametrize(("tier", "channels"), [("low", 40), ("v3-low", 64)])
+def test_factory_lite_encoders_follow_actual_model_inputs(tier, channels):
+    model = create_model_for_board(
+        BoardType.HEX8,
+        in_channels=channels // 4,
+        memory_tier=tier,
+        num_players=2,
+        num_filters=16,
+        num_res_blocks=1,
+    )
+    state = create_initial_state(BoardType.HEX8, num_players=2)
+    assert get_encoder_for_model(model).encode(state)[0].shape == (channels, 9, 9)
+    _check_hex_forward(model, channels)
+
+
+@pytest.mark.parametrize("channels", [40, 64])
+@pytest.mark.parametrize("geometry", [False, True])
+def test_heavy_encoders_supply_only_external_planes(channels, geometry):
+    model = HexNeuralNet_v5_Heavy(
+        board_size=9,
+        in_channels=channels,
+        num_filters=16,
+        num_se_blocks=1,
+        num_attention_blocks=1,
+        use_geometry_encoding=geometry,
+    )
+    _check_hex_forward(model, channels)
+
+
+@pytest.mark.parametrize("channels", [36, 44])
+def test_unsupported_lite_widths_do_not_substitute_forty_planes(channels):
+    model = create_model_for_board(
+        BoardType.HEX8,
+        in_channels=channels // 4,
+        memory_tier="v3-low",
+        num_players=2,
+        num_filters=16,
+        num_res_blocks=1,
+    )
+    assert get_encoder_class_for_channels(channels) is None
+    assert get_encoder_for_model(model) is None
+    with pytest.raises(ValueError, match=f"{channels}-channel"):
+        get_validated_encoder(model)
+
+
+def test_square_geometry_planes_are_also_internal():
+    model = RingRiftCNN_v5_Heavy(
+        board_size=8,
+        in_channels=56,
+        num_filters=16,
+        num_se_blocks=1,
+        num_attention_blocks=1,
+        use_geometry_encoding=True,
+    )
+    encoder = get_validated_encoder(model, board_type=BoardType.SQUARE8)
+    assert isinstance(encoder, SquareStateEncoder)
+    assert encoder.encode(create_initial_state(BoardType.SQUARE8, num_players=2))[0].shape == (56, 8, 8)
+
+
+def test_square_width_cannot_turn_a_hex_model_into_a_square_model():
+    model = HexNeuralNet_v4(board_size=9, in_channels=56)
+    assert get_encoder_for_model(model) is None
+    with pytest.raises(ValueError, match="incompatible"):
+        get_validated_encoder(model, board_type="square8")

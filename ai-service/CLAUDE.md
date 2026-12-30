@@ -195,28 +195,24 @@ Active runtime fleet:
 
 **Architecture Registry** (`app/ai/neural_net/architecture_registry.py`):
 
-Single source of truth for mapping neural net architectures to their encoders:
+Choose the encoder using the model's external input width. Lite and v5-heavy
+classes can have different widths. The v5-heavy model adds any optional
+geometry planes internally.
 
-| Channels | Architecture | Encoder               | Description                      |
-| -------- | ------------ | --------------------- | -------------------------------- |
-| 40       | v2           | HexStateEncoder       | 10 base × 4 frames (standard)    |
-| 64       | v3/v4        | HexStateEncoderV3     | 16 base × 4 frames (enhanced)    |
-| 56       | v5-heavy     | HexStateEncoderV5     | 14 base × 4 frames (heuristics)  |
-| 36       | v2-lite      | HexStateEncoder       | 12 base × 3 frames (lightweight) |
-| 44       | v3-lite      | HexStateEncoderV3Lite | 12 base × 3 frames + 8 extras    |
+| Channels | Board  | Encoder            | Description        |
+| -------- | ------ | ------------------ | ------------------ |
+| 40       | Hex    | HexStateEncoder    | 10 base × 4 frames |
+| 64       | Hex    | HexStateEncoderV3  | 16 base × 4 frames |
+| 56       | Square | SquareStateEncoder | 14 base × 4 frames |
+
+The registry retains metadata for old 36- and 44-channel Lite models.
+These widths have no matching encoder. Use the validated lookup to reject
+unsupported widths before inference.
 
 ```python
-from app.ai.neural_net.architecture_registry import (
-    get_encoder_for_model,        # Auto-detect encoder from model weights
-    get_encoder_class_for_channels,  # Get encoder class by channel count
-    validate_encoder_model_match,    # Verify encoder/model compatibility
-)
+from app.ai.neural_net.architecture_registry import get_validated_encoder
 
-# Auto-detect correct encoder for a loaded model
-encoder = get_encoder_for_model(loaded_model)
-
-# Manual validation
-is_valid, error = validate_encoder_model_match(encoder, model)
+encoder = get_validated_encoder(loaded_model)
 ```
 
 **Harness Types** (for model evaluation):
