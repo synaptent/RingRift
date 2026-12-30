@@ -232,6 +232,7 @@ function applyRecordedMoves(
       // Spatial metadata
       ...(rec.from !== undefined ? { from: rec.from } : {}),
       ...(rec.to !== undefined ? { to: rec.to } : {}),
+      ...(rec.direction !== undefined ? { direction: rec.direction } : {}),
       ...(rec.captureTarget !== undefined ? { captureTarget: rec.captureTarget } : {}),
       ...(rec.leaves ? { leaves: rec.leaves } : {}),
       // Placement metadata

@@ -30,6 +30,7 @@ const moveData = z.object({
   moveNumber: z.number().int().positive(),
   from: storedPosition.optional(),
   to: storedPosition.optional(),
+  direction: storedPosition.optional(),
   captureTarget: storedPosition.optional(),
   leaves: z.enum(['top', 'bottom']).optional(),
   // Python historically emits a zero placement count on forced eliminations.
