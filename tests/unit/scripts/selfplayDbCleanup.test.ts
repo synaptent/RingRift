@@ -101,6 +101,29 @@ describe.each(['bad', 'empty'] as const)('cleanup-%s-selfplay-dbs', (kind) => {
     expect(fs.existsSync(keep)).toBe(true);
   });
 
+  if (kind === 'bad') {
+    it('checks stacks but only in the latest 25 openings', () => {
+      const older = copy(roots[1], 'older.db');
+      for (const file of [candidate, older]) {
+        const db = new Database(file);
+        try {
+          db.prepare('UPDATE game_initial_state SET initial_state_json=?, compressed=0').run(
+            JSON.stringify({ board: { stacks: { '0,0': { rings: [1] } } } })
+          );
+          const insert = db.prepare('INSERT INTO games VALUES(?, ?)');
+          const newer = file === candidate ? 24 : 25;
+          for (let n = 0; n < newer; n++) insert.run(`new-${n}`, n + 2);
+        } finally {
+          db.close();
+        }
+      }
+      const result = run(['--delete']);
+      expect(result.status).toBe(0);
+      expect(fs.existsSync(candidate)).toBe(false);
+      expect(fs.existsSync(older)).toBe(true);
+    });
+  }
+
   it('does not mistake a view for a games table or follow a hard link', () => {
     const view = copy(roots[1], 'view.db');
     const db = new Database(view);

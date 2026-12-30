@@ -5,8 +5,19 @@ import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 function* databases(dir: string, depth = 7): Generator<string> {
-  if (!depth || !fs.existsSync(dir) || fs.realpathSync(dir) !== dir) return;
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+  if (!depth || !fs.existsSync(dir)) return;
+  let entries: fs.Dirent[];
+  try {
+    if (fs.realpathSync(dir) !== dir) {
+      console.warn('Skipping linked directory', dir);
+      return;
+    }
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch (error) {
+    console.warn('Skipping unreadable directory', dir, error);
+    return;
+  }
+  for (const entry of entries) {
     const file = path.join(dir, entry.name);
     if (entry.isDirectory()) yield* databases(file, depth - 1);
     else if (entry.isFile() && entry.name.endsWith('.db')) yield file;
@@ -39,7 +50,8 @@ function inspectFile(file: string, inspect: Inspect): string | undefined {
     const games = db
       .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='games' COLLATE NOCASE")
       .get();
-    return games ? inspect(db) : undefined;
+    if (!games) throw new Error('Missing games table');
+    return inspect(db);
   } finally {
     db.close();
   }
