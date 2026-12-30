@@ -3,6 +3,31 @@ import '@testing-library/jest-dom';
 import { RingPlacementCountDialog } from '../../../src/client/components/RingPlacementCountDialog';
 
 describe('RingPlacementCountDialog', () => {
+  it.each([{ repeat: true }, { isComposing: true }, { keyCode: 229 }])(
+    'prevents Enter from activating the count form during %j',
+    (init) => {
+      const onClose = jest.fn();
+      const onConfirm = jest.fn();
+      render(
+        <RingPlacementCountDialog
+          isOpen
+          maxCount={3}
+          legalCounts={[3, 1]}
+          onClose={onClose}
+          onConfirm={onConfirm}
+        />
+      );
+
+      const input = screen.getByRole('spinbutton');
+      for (const control of [input, ...screen.getAllByRole('button')]) {
+        expect(fireEvent.keyDown(control, { key: 'Enter', ...init })).toBe(false);
+      }
+      expect(fireEvent.keyDown(input, { key: 'ArrowUp', repeat: true })).toBe(true);
+      expect(onConfirm).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+    }
+  );
+
   it('shows the default count and confirms valid input', async () => {
     const onClose = jest.fn();
     const onConfirm = jest.fn();

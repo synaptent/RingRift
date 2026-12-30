@@ -396,6 +396,8 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       if (!isPlayer || hasLeft || !canResign) {
         return;
       }
+      // Keep the current decision or Controls in front, even during a focus change.
+      if (document.querySelector('[aria-modal="true"], dialog[open]')) return;
       setIsResignConfirmOpen(true);
     },
     onToggleMute: () => {

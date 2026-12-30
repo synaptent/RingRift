@@ -57,6 +57,16 @@ export function RingPlacementCountDialog({
         ? `Place ${choices} on this cell.`
         : `Place 1–${max} rings on this cell.`;
 
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLFormElement>) => {
+    // Focus can move here while Enter is still held or committing an IME edit.
+    if (
+      event.key === 'Enter' &&
+      (event.repeat || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)
+    ) {
+      event.preventDefault();
+    }
+  };
+
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
     if (unavailable) return;
@@ -93,7 +103,7 @@ export function RingPlacementCountDialog({
         </p>
       </div>
 
-      <form onSubmit={handleSubmit} className="space-y-3">
+      <form onSubmit={handleSubmit} onKeyDown={handleKeyDown} className="space-y-3">
         <div className="space-y-1">
           <label
             htmlFor="ring-placement-count-input"

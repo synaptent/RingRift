@@ -941,6 +941,32 @@ describe('BackendGameHost (React host behaviour)', () => {
     );
   });
 
+  it('requires a fresh Enter press after reopening a corrected placement menu', async () => {
+    const user = userEvent.setup();
+    const to = { x: 3, y: 4 };
+    setBackendHostState({ phase: 'ring_placement', validMoves: placementOffer(to, 1, 2, 3) });
+    const { rerender } = render(<BackendGameHost gameId="game-123" />);
+    const openMenu = () => fireEvent.contextMenu(getSquareCell(to.x, to.y));
+    openMenu();
+    expect(screen.getByLabelText('Number of rings')).toBeInTheDocument();
+    mockValidMoves = placementOffer(to, 3, 1);
+    rerender(<BackendGameHost gameId="game-123" />);
+    expect(screen.queryByLabelText('Number of rings')).toBeNull();
+
+    openMenu();
+    const input = screen.getByLabelText('Number of rings');
+    expect(input).toHaveFocus();
+    expect(fireEvent.keyDown(input, { key: 'Enter', repeat: true })).toBe(false);
+    expect(mockSubmitMove).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: '3' } });
+    await user.keyboard('{Enter}');
+    expect(mockSubmitMove).toHaveBeenCalledTimes(1);
+    expect(mockSubmitMove).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'place_ring', to, placementCount: 3 })
+    );
+    expect(screen.queryByLabelText('Number of rings')).toBeNull();
+  });
+
   it('submits one ring from the placement menu even when the largest offer arrives first', () => {
     const to = { x: 3, y: 4 };
     const validMoves = placementOffer(to, 3, 1);
@@ -2174,6 +2200,45 @@ describe('BackendGameHost (React host behaviour)', () => {
     expect(log).toHaveTextContent(
       /Last Player Standing: P2 won after three complete rounds where only they had real moves available\./
     );
+  });
+
+  it.each(['input', 'button'])(
+    'requires a fresh Enter on the chat %s to retry a refused message',
+    async (target) => {
+      const user = userEvent.setup();
+      setBackendHostState({ phase: 'movement', validMoves: [] });
+      mockChatMessages = [{ sender: 'Alice', text: 'Hello' }];
+      mockSendChatMessage.mockReturnValueOnce(false).mockReturnValue(true);
+      render(<BackendGameHost gameId="game-123" />);
+
+      const input = screen.getByLabelText('Chat message');
+      await user.type(input, 'Draft');
+      const control = target === 'input' ? input : screen.getByRole('button', { name: 'Send' });
+      control.focus();
+      await user.keyboard('{Enter>}');
+      expect(mockSendChatMessage).toHaveBeenCalledTimes(1);
+      expect(input).toHaveValue('Draft');
+
+      // A held key can repeat after the connection returns.
+      expect(fireEvent.keyDown(control, { key: 'Enter', repeat: true })).toBe(false);
+      await user.keyboard('{/Enter}');
+      expect(mockSendChatMessage).toHaveBeenCalledTimes(1);
+      expect(input).toHaveValue('Draft');
+      await user.keyboard('{Enter}');
+      expect(mockSendChatMessage).toHaveBeenCalledTimes(2);
+      expect(mockSendChatMessage).toHaveBeenLastCalledWith('Draft');
+      expect(input).toHaveValue('');
+    }
+  );
+
+  it('leaves chat editing and input composition to the browser', () => {
+    setBackendHostState({ phase: 'movement', validMoves: [] });
+    mockChatMessages = [{ sender: 'Alice', text: 'Hello' }];
+    render(<BackendGameHost gameId="game-123" />);
+    const input = screen.getByLabelText('Chat message');
+    expect(fireEvent.keyDown(input, { key: 'Backspace', repeat: true })).toBe(true);
+    expect(fireEvent.keyDown(input, { key: 'Enter', repeat: true, isComposing: true })).toBe(true);
+    expect(fireEvent.keyDown(input, { key: 'Enter', repeat: true, keyCode: 229 })).toBe(true);
   });
 
   it('renders chat log and calls sendChatMessage when submitting a message', () => {
