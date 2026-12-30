@@ -198,6 +198,16 @@ describe('userApi envelope unwrapping', () => {
       expect(mockGet).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+      { success: false },
+      { success: 'true' },
+      {},
+      { success: true, error: { code: 'OFFLINE' } },
+    ])('does not present ratings from an unconfirmed stats reply %p', async (body) => {
+      mockGet.mockResolvedValueOnce({ data: { ...body, data: statsPayload } });
+      await expect(userApi.getStats()).rejects.toThrow(/could not load rating history/i);
+    });
+
     it('requests /users/stats with no params argument', async () => {
       mockGet.mockResolvedValue({ data: { success: true, data: statsPayload } });
 

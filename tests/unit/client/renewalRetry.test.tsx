@@ -111,7 +111,8 @@ describe('a renewal that fails', () => {
       if (config.url?.startsWith('/auth')) return auth(config.url, config);
       const token = String(config.headers.Authorization ?? '').replace('Bearer ', '');
       if (!token || expired.has(token)) throw refused(401)(config);
-      return answer(config, 200, { data: { user: { id: accountOf(token) } } });
+      const id = accountOf(token);
+      return answer(config, 200, { success: true, data: { user: { id, username: id } } });
     };
     // Grants the lock in order, as the browser does. jsdom has none.
     let last: Promise<unknown> = Promise.resolve();
@@ -182,7 +183,7 @@ describe('a renewal that fails', () => {
       expect(tab.current.user).toEqual({ id: 'ann' });
       fault = null;
       await pass(2_500);
-      expect(request.value).toEqual({ id: 'ann' });
+      expect(request.value).toEqual({ id: 'ann', username: 'ann' });
       expect(renewals).toHaveLength(2);
       expect(tab.current.user).toEqual({ id: 'ann' });
       expect(alarms).toBe(0);
@@ -205,7 +206,7 @@ describe('a renewal that fails', () => {
       await pass(10_000);
       const later = follow(authApi.getProfile());
       await pass(1);
-      expect(later.value).toEqual({ id: 'ann' });
+      expect(later.value).toEqual({ id: 'ann', username: 'ann' });
       expect(alarms).toBe(0);
     });
   });
@@ -285,7 +286,7 @@ describe('a renewal that fails', () => {
 
     const later = follow(authApi.getProfile());
     await pass(1);
-    expect(later.value).toEqual({ id: 'ann' });
+    expect(later.value).toEqual({ id: 'ann', username: 'ann' });
     expect(alarms).toBe(0);
   });
 
@@ -294,7 +295,7 @@ describe('a renewal that fails', () => {
     localStorage.setItem('renewalPause', 'null');
     const request = follow(authApi.getProfile());
     await pass(1);
-    expect(request.value).toEqual({ id: 'ann' });
+    expect(request.value).toEqual({ id: 'ann', username: 'ann' });
   });
 
   it('is tried with the same pauses when the storage is full', async () => {

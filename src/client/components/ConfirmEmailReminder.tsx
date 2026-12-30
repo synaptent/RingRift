@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { authApi } from '../services/api';
+import { readWithDeadline } from '../utils/replayRead';
 import { accountLinkClasses } from './AccountPage';
 
 /**
@@ -13,15 +14,27 @@ export function ConfirmEmailReminder() {
   const { user, updateUser } = useAuth();
   // Only a clear "not confirmed" from the server shows the reminder.
   const userId = user?.emailVerified === false ? user.id : null;
+  const email = user?.email;
 
   useEffect(() => {
-    if (!userId) return;
-    let current = true;
+    if (!userId || !email) return;
+    let pending: AbortController | undefined;
     const check = () => {
-      authApi
-        .getProfile()
+      // A new focus can see a different confirmation status. Only the
+      // latest check for the address on screen can dismiss the reminder.
+      pending?.abort();
+      const controller = new AbortController();
+      pending = controller;
+      void readWithDeadline(controller, 'Profile request timed out.', (signal) =>
+        authApi.getProfile(signal, userId)
+      )
         .then((profile) => {
-          if (current && profile.id === userId && profile.emailVerified) {
+          if (
+            !controller.signal.aborted &&
+            profile.id === userId &&
+            profile.email === email &&
+            profile.emailVerified === true
+          ) {
             updateUser({ emailVerified: true });
           }
         })
@@ -32,10 +45,10 @@ export function ConfirmEmailReminder() {
     check();
     window.addEventListener('focus', check);
     return () => {
-      current = false;
+      pending?.abort();
       window.removeEventListener('focus', check);
     };
-  }, [userId, updateUser]);
+  }, [userId, email, updateUser]);
 
   if (!user || !userId) return null;
 

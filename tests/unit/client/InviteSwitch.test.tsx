@@ -81,7 +81,7 @@ it.each([
       if (id === 'alice' && posting === joining) await inFlight;
     }
     const data = profile ? { user: { id, username: id } } : { game };
-    return { config, status: 200, statusText: 'OK', headers: {}, data: { data } };
+    return { config, status: 200, statusText: 'OK', headers: {}, data: { success: true, data } };
   };
   try {
     const app = (load: number) => (

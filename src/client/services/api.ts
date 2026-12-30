@@ -539,11 +539,38 @@ api.interceptors.response.use(
   }
 );
 
-type SignInReply = {
+type AccountReply = {
   success?: unknown;
   error?: unknown;
   data?: { user?: User; accessToken?: unknown };
 };
+
+// A successful HTTP status alone cannot confirm an account read or change.
+// A stale edit reply may even contain a valid profile with the old name.
+function profileFromReply(
+  body: AccountReply,
+  edit?: UpdateProfileRequest,
+  viewerId?: string
+): User {
+  const user = body?.data?.user;
+  if (
+    body?.success !== true ||
+    body.error != null ||
+    typeof user?.id !== 'string' ||
+    !user.id.trim() ||
+    typeof user.username !== 'string' ||
+    !user.username.trim() ||
+    (viewerId !== undefined && user.id !== viewerId) ||
+    (edit?.username !== undefined && user.username !== edit.username)
+  ) {
+    throw new Error(
+      edit
+        ? 'Could not confirm the profile change. Reload the page to check your saved details.'
+        : 'Could not load your profile. Please try again.'
+    );
+  }
+  return user;
+}
 
 async function submitCredentials(
   path: '/auth/login' | '/auth/register',
@@ -557,7 +584,7 @@ async function submitCredentials(
     await signOutsFinished();
     // The wait for a previous logout can outlive the form's deadline.
     if (signal.aborted) throw new Error(message);
-    return api.post<SignInReply>(path, fields, { signal });
+    return api.post<AccountReply>(path, fields, { signal });
   });
   const body = response.data;
   const { user, accessToken } = body?.data ?? {};
@@ -595,14 +622,26 @@ export const authApi = {
     return pendingSignOut;
   },
 
-  async getProfile(signal?: AbortSignal): Promise<User> {
+  async getProfile(signal?: AbortSignal, viewerId?: string): Promise<User> {
+    // An open profile belongs to a known player. A read after a lost
+    // response must not check a different account, even in the Axios queue.
+    if (viewerId !== undefined) {
+      const owner = gameViewerSession(viewerId);
+      if (owner === null) throw new Error('Your sign-in changed. Reload the page.');
+      const config = { _sessionId: owner, ...(signal && { signal }) };
+      const response = await api.get<AccountReply>('/users/profile', config);
+      // Check only on success. A deactivation refusal can clear the session
+      // and still confirm a deletion to the caller.
+      checkOwner(owner);
+      return profileFromReply(response.data, undefined, viewerId);
+    }
+
     // Backend exposes the authenticated user profile under /api/users/profile
     // and wraps it in the standard { success, data: { user } } envelope.
     const response = signal
-      ? await api.get('/users/profile', { signal })
-      : await api.get('/users/profile');
-    const { data } = response.data;
-    return data.user as User;
+      ? await api.get<AccountReply>('/users/profile', { signal })
+      : await api.get<AccountReply>('/users/profile');
+    return profileFromReply(response.data);
   },
 
   async updateProfile(userData: UpdateProfileRequest, viewerId?: string): Promise<User> {
@@ -612,12 +651,11 @@ export const authApi = {
       viewerId,
       (sessionId) => {
         const config = { timeout: 30_000, _sessionId: sessionId };
-        return api.put('/users/profile', userData, config);
+        return api.put<AccountReply>('/users/profile', userData, config);
       },
       'Your sign-in changed. Reload the page to check your profile.'
     );
-    const { data } = response.data;
-    return data.user as User;
+    return profileFromReply(response.data, userData, viewerId);
   },
 
   /** Deletes the signed-in account and ends its sessions on every device. */
@@ -626,7 +664,10 @@ export const authApi = {
     if (owner === null) throw new Error('Your sign-in changed. Reload the page.');
     // Preserve deactivation errors even if the server has ended the session.
     const config = { timeout: 30_000, _sessionId: owner };
-    await api.delete('/users/me', config);
+    const { data } = await api.delete<AccountReply>('/users/me', config);
+    if (data?.success !== true || data.error != null) {
+      throw new Error('Could not confirm the deletion. Reload the page to check your account.');
+    }
   },
 };
 
@@ -1080,10 +1121,13 @@ export const userApi = {
     return response.data.data as LeaderboardResponse;
   },
 
-  async getStats(signal?: AbortSignal): Promise<UserStatsResponse> {
-    const response = signal
-      ? await api.get('/users/stats', { signal })
-      : await api.get('/users/stats');
+  async getStats(signal?: AbortSignal, viewerId?: string): Promise<UserStatsResponse> {
+    // Stats are for the account in the request. The reply has no viewer ID
+    // that the profile can use to detect a change of player.
+    const response = await getForViewer('/users/stats', viewerId, signal ? { signal } : undefined);
+    if (response.data?.success !== true || response.data.error != null) {
+      throw new Error('Could not load rating history. Please try again.');
+    }
     return response.data.data as UserStatsResponse;
   },
 

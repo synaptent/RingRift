@@ -220,6 +220,17 @@ describe('ProfilePage: deleting the account', () => {
       expect(mockLogout).not.toHaveBeenCalled();
     });
 
+    it('does not suggest trying again on evidence from a different account', async () => {
+      getProfile
+        .mockResolvedValueOnce(mockAccount)
+        .mockResolvedValueOnce({ ...mockAccount, id: 'u2' });
+      const inDialog = await confirm();
+      expect(await inDialog.findByRole('alert')).toHaveTextContent('Reload the page to see');
+      expect(getProfile).toHaveBeenLastCalledWith(expect.any(AbortSignal), mockAccount.id);
+      expect(mockLogout).not.toHaveBeenCalled();
+      expect(deleteAccount).toHaveBeenCalledTimes(1);
+    });
+
     it('says that the account still exists', async () => {
       const inDialog = await confirm();
       expect(await inDialog.findByRole('alert')).toHaveTextContent('Your account still exists');

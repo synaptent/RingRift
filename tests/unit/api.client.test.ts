@@ -278,7 +278,9 @@ describe('API Client', () => {
     describe('getProfile', () => {
       it('required profile recovery forwards only the requested signal', async () => {
         const { signal } = new AbortController();
-        mockAxiosInstance.get.mockResolvedValueOnce({ data: { data: { user: mockUser } } });
+        mockAxiosInstance.get.mockResolvedValueOnce({
+          data: { success: true, data: { user: mockUser } },
+        });
         expect(await authApi.getProfile(signal)).toEqual(mockUser);
         const [url, config] = mockAxiosInstance.get.mock.calls[0];
         expect(url).toBe('/users/profile');
@@ -288,6 +290,7 @@ describe('API Client', () => {
       it('should fetch user profile successfully', async () => {
         const mockResponse = {
           data: {
+            success: true,
             data: {
               user: mockUser,
             },
@@ -318,6 +321,7 @@ describe('API Client', () => {
         const updatedUser = { ...mockUser, username: 'updateduser' };
         const mockResponse = {
           data: {
+            success: true,
             data: {
               user: updatedUser,
             },
@@ -921,7 +925,7 @@ describe('API Client', () => {
     it('profile read boundaries forward the stats cancellation signal', async () => {
       const { signal } = new AbortController();
       const stats = { stats: { ratingHistory: [] } };
-      mockAxiosInstance.get.mockResolvedValueOnce({ data: { data: stats } });
+      mockAxiosInstance.get.mockResolvedValueOnce({ data: { success: true, data: stats } });
       expect(await userApi.getStats(signal)).toEqual(stats);
       const [url, config] = mockAxiosInstance.get.mock.calls[0];
       expect(url).toBe('/users/stats');

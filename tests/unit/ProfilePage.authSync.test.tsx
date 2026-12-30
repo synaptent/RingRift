@@ -145,6 +145,10 @@ describe('ProfilePage username update', () => {
       });
       expect(authApi.updateProfile).toHaveBeenCalledTimes(1);
       expect(authApi.getProfile).toHaveBeenCalledTimes(2);
+      expect(authApi.getProfile).toHaveBeenLastCalledWith(
+        expect.any(AbortSignal),
+        mockInitialUser.id
+      );
     }
 
     it('shows the new name if the server has saved it', async () => {
