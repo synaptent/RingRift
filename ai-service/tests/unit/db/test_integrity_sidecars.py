@@ -233,6 +233,67 @@ def test_full_disk_while_archiving_leaves_the_original(tmp_path: Path) -> None:
         writer.close()
 
 
+def _hold_archive_open(archive: Path, sync) -> None:
+    reader = sqlite3.connect(archive)
+    try:
+        assert set(reader.execute("SELECT id FROM games")) == {("old",), ("new",)}
+        sync.wait()
+        sync.wait()
+    finally:
+        reader.close()
+
+
+def test_last_archive_reader_does_not_discard_a_late_commit(tmp_path: Path) -> None:
+    """Any commit acknowledged by the original writer must survive the last close."""
+    import multiprocessing
+
+    source = tmp_path / "games.db"
+    archive = tmp_path / "games.db.corrupted"
+    context = multiprocessing.get_context("spawn")
+    sync = context.Barrier(2, timeout=10)
+    reader = context.Process(target=_hold_archive_open, args=(archive, sync))
+    expected = {"old", "new"}
+    writer = _wal_database(source)
+    try:
+        with integrity._writers_blocked(source):
+            integrity._archive_with_sidecars(source, archive)
+        reader.start()
+        sync.wait()
+        try:
+            writer.execute("INSERT INTO games VALUES ('later')")
+        except sqlite3.OperationalError as exc:
+            # macOS can report VNODE for this moved file. A refused write
+            # must leave exactly the original rows, including the WAL row.
+            if getattr(exc, "sqlite_errorname", None) not in {"SQLITE_READONLY_DBMOVED", "SQLITE_IOERR_VNODE"}:
+                raise
+        else:
+            assert not writer.in_transaction
+            expected.add("later")
+    finally:
+        writer.close()
+        if reader.pid is not None:
+            try:
+                sync.wait()
+            finally:
+                reader.join(12)
+                if reader.is_alive():
+                    reader.terminate()
+                    reader.join(2)
+    assert reader.exitcode == 0
+    assert _games(archive) == expected
+
+
+def _sqlite(path: Path, sql: str) -> set[str]:
+    result = subprocess.run(
+        ["sqlite3", "-batch", "-bail", str(path), sql],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+    )
+    return set(result.stdout.splitlines())
+
+
 def test_no_game_is_lost_wherever_the_repair_stops(tmp_path: Path) -> None:
     """Stop before each step that adds or removes a file name, then let a new process open the old name."""
 
@@ -267,13 +328,19 @@ def test_no_game_is_lost_wherever_the_repair_stops(tmp_path: Path) -> None:
         except Stopped:
             finished = None
 
-        newcomer = sqlite3.connect(db_path)
-        newcomer.execute("CREATE TABLE IF NOT EXISTS games (id TEXT PRIMARY KEY)")
-        newcomer.commit()
-        newcomer.close()
-        kept = _games(db_path).union(*(_games(p) for p in _archives(folder)))
-        writer.close()
-        assert kept == {"old", "new"}, f"stopped before step {stop_at}"
+        # A second connection in this process can reuse the writer's open
+        # files. Exercise a real newcomer while the writer still holds its WAL.
+        try:
+            live = _sqlite(
+                db_path, "CREATE TABLE IF NOT EXISTS games (id TEXT PRIMARY KEY); SELECT id FROM games"
+            )
+            archived = [_sqlite(p, "SELECT id FROM games") for p in _archives(folder)]
+            assert live.union(*archived) == {"old", "new"}, f"stopped before step {stop_at}"
+        finally:
+            writer.close()
+        # Closing the last writer can checkpoint or remove sidecars. Check again.
+        assert _games(db_path) == live
+        assert [_games(p) for p in _archives(folder)] == archived
         if finished is not None:
             assert finished is True
             assert stop_at > 6
