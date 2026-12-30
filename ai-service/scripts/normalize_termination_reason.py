@@ -1,17 +1,12 @@
 #!/usr/bin/env python
-"""Normalize termination_reason values to canonical format.
+"""Normalize known completion labels in offline replay databases.
 
-Per GAME_RECORD_SPEC.md, canonical termination reasons are:
-- "ring_elimination": Winner reached ring elimination threshold
-- "territory": Winner reached territory threshold
-- "timeout": Game hit max_moves limit
-- "stalemate": Last-player-standing or trapped stalemate
-- "resignation": Player resigned (not in selfplay)
+Keep the short victory labels used by replay tools as well as the full
+GameOutcome names in GAME_REPLAY_DATABASE_SPEC.md. A last-player win
+(lps) is distinct from a stalemate. Unrecognized values are left intact.
 
-This script normalizes legacy format values like:
-- "status:completed:lps" -> "stalemate"
-- "status:completed:elimination" -> "ring_elimination"
-- "status:completed:territory" -> "territory"
+Preview runs queries only. Each database commits separately.
+On a file error the command continues with the next path and returns 1.
 
 Usage:
     python scripts/normalize_termination_reason.py [--dry-run] [db_path...]
@@ -25,39 +20,38 @@ import glob
 import os
 import sqlite3
 import sys
+from contextlib import closing
+from pathlib import Path
 
-# Mapping from legacy to canonical values
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.utils.sqlite_utils import open_readonly_sqlite
+from app.utils.victory_type import VICTORY_TYPES
+
+# Only unwrap formats produced by the legacy replay and JSONL writers.
+# Matching just the final word could turn an interrupted run into a win.
+_COMPLETIONS = VICTORY_TYPES | {"resignation", "draw"}
+CANONICAL_VALUES = _COMPLETIONS | {"last_player_standing", "territory_control", "abandonment"}
 NORMALIZATION_MAP = {
-    "status:completed:lps": "lps",
+    **{f"status:completed:{value}": value for value in _COMPLETIONS},
     "status:completed:elimination": "ring_elimination",
-    "status:completed:territory": "territory",
-    "status:completed:timeout": "timeout",
-    "status:completed:resignation": "resignation",
-    # Also handle partial matches
     "elimination": "ring_elimination",
-}
-
-# Canonical values that don't need normalization
-CANONICAL_VALUES = {
-    "ring_elimination",
-    "territory",
-    "timeout",
-    "stalemate",
-    "lps",
-    "resignation",
 }
 
 
 def normalize_value(value: str | None) -> str | None:
-    """Normalize a termination_reason value to canonical format."""
+    """Normalize only known legacy labels, preserving unknowns and nulls."""
     if value is None:
         return None
-    if value in CANONICAL_VALUES:
-        return value
-    if value in NORMALIZATION_MAP:
-        return NORMALIZATION_MAP[value]
-    # Unknown value, leave as-is
-    return value
+    return NORMALIZATION_MAP.get(value, value)
+
+
+def _counts(conn: sqlite3.Connection) -> dict:
+    # Preview and write must compare the same exact labels even on a NOCASE column.
+    return dict(
+        conn.execute("SELECT termination_reason, COUNT(*) FROM games GROUP BY termination_reason COLLATE BINARY")
+    )
 
 
 def normalize_db(db_path: str, dry_run: bool = False) -> dict:
@@ -69,71 +63,52 @@ def normalize_db(db_path: str, dry_run: bool = False) -> dict:
         print(f"Error: Database not found: {db_path}", file=sys.stderr)
         return {"error": "not_found"}
 
-    conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
+    path = Path(db_path)
+    if dry_run:
+        connection = open_readonly_sqlite(path)
+    else:
+        if not path.stat().st_size:
+            # Opening an empty database could delete its sibling WAL.
+            raise sqlite3.DatabaseError("empty file, not opened")
+        connection = sqlite3.connect(f"{path.absolute().as_uri()}?mode=rw", uri=True)
+    with closing(connection) as conn, conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='games'").fetchone():
+            return {"error": "no_games_table"}
 
-    # Check if games table exists
-    cursor.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='games'"
-    )
-    if not cursor.fetchone():
-        conn.close()
-        return {"error": "no_games_table"}
+        if not dry_run:
+            conn.execute("BEGIN IMMEDIATE")
+        before_counts = _counts(conn)
+        stats = {
+            "db": db_path,
+            "before": before_counts,
+            "updates": {},
+            "already_canonical": 0,
+            "updated": 0,
+            "unknown": 0,
+        }
 
-    # Get current distribution of termination_reason values
-    cursor.execute(
-        "SELECT termination_reason, COUNT(*) FROM games GROUP BY termination_reason"
-    )
-    before_counts = dict(cursor.fetchall())
-
-    stats = {
-        "db": db_path,
-        "before": before_counts,
-        "updates": {},
-        "already_canonical": 0,
-        "updated": 0,
-        "unknown": 0,
-    }
-
-    # Count what needs updating
-    for old_value, count in before_counts.items():
-        new_value = normalize_value(old_value)
-        if old_value == new_value:
-            if old_value in CANONICAL_VALUES:
+        for old_value, count in before_counts.items():
+            new_value = normalize_value(old_value)
+            if new_value != old_value:
+                stats["updates"][old_value] = {"new": new_value, "count": count}
+                stats["updated"] += count
+            elif old_value in CANONICAL_VALUES:
                 stats["already_canonical"] += count
             else:
                 stats["unknown"] += count
-        else:
-            stats["updates"][old_value] = {"new": new_value, "count": count}
-            stats["updated"] += count
 
-    if dry_run:
-        conn.close()
+        if not dry_run:
+            for old_value, info in stats["updates"].items():
+                conn.execute(
+                    "UPDATE games SET termination_reason = ? WHERE termination_reason COLLATE BINARY = ?",
+                    (info["new"], old_value),
+                )
+            stats["after"] = _counts(conn)
         return stats
 
-    # Apply updates
-    for old_value, info in stats["updates"].items():
-        cursor.execute(
-            "UPDATE games SET termination_reason = ? WHERE termination_reason = ?",
-            (info["new"], old_value),
-        )
 
-    conn.commit()
-
-    # Verify
-    cursor.execute(
-        "SELECT termination_reason, COUNT(*) FROM games GROUP BY termination_reason"
-    )
-    stats["after"] = dict(cursor.fetchall())
-
-    conn.close()
-    return stats
-
-
-def main():
-    parser = argparse.ArgumentParser(
-        description="Normalize termination_reason values to canonical format"
-    )
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Normalize termination_reason values to canonical format")
     parser.add_argument(
         "db_paths",
         nargs="*",
@@ -167,12 +142,20 @@ def main():
     total_updated = 0
     total_already_canonical = 0
     total_unknown = 0
+    failed = False
 
     for db_path in db_paths:
-        stats = normalize_db(db_path, dry_run=args.dry_run)
+        try:
+            stats = normalize_db(db_path, dry_run=args.dry_run)
+        except (sqlite3.Error, OSError) as exc:
+            print(f"  ERROR {db_path}: {exc}", file=sys.stderr)
+            failed = True
+            continue
 
         if "error" in stats:
             print(f"  SKIP {db_path}: {stats['error']}")
+            if not args.all or stats["error"] != "no_games_table":
+                failed = True
             continue
 
         if stats["updates"]:
@@ -181,6 +164,8 @@ def main():
             for old, info in stats["updates"].items():
                 print(f"    {old} -> {info['new']} ({info['count']} rows)")
             total_updated += stats["updated"]
+        elif stats["unknown"]:
+            print(f"  {db_path}: {stats['already_canonical']} already canonical, {stats['unknown']} unknown")
         else:
             print(f"  OK {db_path}: all {stats['already_canonical']} already canonical")
 
@@ -193,7 +178,8 @@ def main():
     print(f"  Updated: {total_updated}")
     if total_unknown:
         print(f"  Unknown values: {total_unknown}")
+    return int(failed)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
