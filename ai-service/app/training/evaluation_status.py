@@ -19,25 +19,20 @@ Usage:
     tracker = get_evaluation_tracker()
 
     # Register a newly discovered model
-    tracker.register_model(
-        model_path="/path/to/model.pth",
+    path = "/path/to/model.pth"
+    key = dict(
+        model_sha256=tracker.compute_model_hash(path),
         board_type="hex8",
         num_players=2,
-        source="owc",
+        harness_type="gumbel_mcts",
     )
+    tracker.register_model(model_path=path, source="owc", **key)
 
     # Get unevaluated models for a config
     pending = tracker.get_unevaluated_models("hex8", 2, limit=10)
 
-    # Record evaluation result
-    tracker.record_evaluation_result(
-        model_sha256="abc123...",
-        board_type="hex8",
-        num_players=2,
-        harness_type="gumbel_mcts",
-        elo_rating=1450.0,
-        games_evaluated=50,
-    )
+    # After evaluating this model, use the same key to record its result.
+    tracker.record_evaluation_result(**key, elo_rating=1450.0, games_evaluated=50)
 
     # Get coverage summary
     summary = tracker.get_coverage_summary()
@@ -331,13 +326,7 @@ class EvaluationStatusTracker:
                 sha256.update(chunk)
         return sha256.hexdigest()
 
-    def _compute_priority(
-        self,
-        model_path: str,
-        source: str,
-        board_type: str,
-        num_players: int,
-    ) -> int:
+    def _compute_priority(self, model_path: str, source: str) -> int:
         """Compute priority score for a model (lower = higher priority)."""
         priority = self.PRIORITY_BASE
         path_lower = model_path.lower()
@@ -351,20 +340,6 @@ class EvaluationStatusTracker:
         # Boost for local models
         if source == ModelSource.LOCAL.value:
             priority += self.PRIORITY_LOCAL
-
-        # Additional boost for underserved configs
-        try:
-            from app.config.thresholds import get_config_staleness_tier
-
-            tier = get_config_staleness_tier(board_type, num_players)
-            if tier == "ULTRA":
-                priority -= 50
-            elif tier == "EMERGENCY":
-                priority -= 30
-            elif tier == "CRITICAL":
-                priority -= 20
-        except ImportError:
-            pass
 
         return max(0, min(200, priority))  # Clamp to 0-200
 
@@ -433,7 +408,7 @@ class EvaluationStatusTracker:
 
         # Validate source enum value up front so _row_to_status never fails later
         validated_source = ModelSource(source).value
-        priority = self._compute_priority(model_path, validated_source, board_type, num_players)
+        priority = self._compute_priority(model_path, validated_source)
         values = {
             "sha": model_sha256,
             "path": model_path,
@@ -931,92 +906,55 @@ class EvaluationStatusTracker:
     def backfill_from_elo_ratings(self) -> int:
         """Backfill evaluation status from existing elo_ratings table.
 
-        Finds models in elo_ratings that don't have evaluation status records
-        and creates them as 'evaluated'.
+        Import played ratings missing for the same participant, board, player
+        count and harness. Older ratings without a harness use 'default'.
+        Never overwrite or relabel existing evaluations.
 
         Returns:
             Number of records backfilled
         """
         conn = self._get_connection()
-
-        # Check if elo_ratings table exists
-        cursor = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='elo_ratings'"
-        )
-        if cursor.fetchone() is None:
+        rating_columns = {row["name"] for row in conn.execute("PRAGMA table_info(elo_ratings)")}
+        if not rating_columns:
             return 0
 
-        now = time.time()
+        # The Elo writer records a composite participant ID as well as the
+        # harness. Keep the ID intact and use the explicit harness when known.
+        harness = "'default'"
+        if "harness_type" in rating_columns:
+            harness = "COALESCE(NULLIF(e.harness_type, ''), 'default')"
 
-        # Check whether participants table has a model_path column
-        part_cols = {
-            row["name"]
-            for row in conn.execute("PRAGMA table_info(participants)").fetchall()
-        }
-        has_participants_model_path = "model_path" in part_cols
+        participant_columns = {row["name"] for row in conn.execute("PRAGMA table_info(participants)")}
+        join = ""
+        path = "e.participant_id"
+        if {"participant_id", "model_path"} <= participant_columns:
+            join = "LEFT JOIN participants p ON p.participant_id = e.participant_id"
+            path = "COALESCE(p.model_path, e.participant_id)"
 
-        if has_participants_model_path:
-            select_sql = """
-                SELECT
-                    e.participant_id,
-                    COALESCE(p.model_path, e.participant_id),
-                    e.board_type,
-                    e.num_players,
-                    'default',
-                    'evaluated',
-                    e.rating,
-                    e.games_played,
-                    COALESCE(e.last_update, ?),
-                    COALESCE(e.last_update, ?),
-                    'local',
-                    100
-                FROM elo_ratings e
-                LEFT JOIN participants p ON e.participant_id = p.participant_id
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM model_evaluation_status m
-                    WHERE m.model_sha256 = e.participant_id
-                      AND m.board_type = e.board_type
-                      AND m.num_players = e.num_players
-                )
-                AND e.games_played > 0
-            """
-        else:
-            select_sql = """
-                SELECT
-                    e.participant_id,
-                    e.participant_id,
-                    e.board_type,
-                    e.num_players,
-                    'default',
-                    'evaluated',
-                    e.rating,
-                    e.games_played,
-                    COALESCE(e.last_update, ?),
-                    COALESCE(e.last_update, ?),
-                    'local',
-                    100
-                FROM elo_ratings e
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM model_evaluation_status m
-                    WHERE m.model_sha256 = e.participant_id
-                      AND m.board_type = e.board_type
-                      AND m.num_players = e.num_players
-                )
-                AND e.games_played > 0
-            """
-
-        # Find elo_ratings entries without corresponding evaluation_status
-        cursor = conn.execute(
-            f"""
+        # Both current schemas enforce the same four-part key as register_model.
+        # The explicit match also keeps older tables without a unique index idempotent.
+        sql = f"""
             INSERT OR IGNORE INTO model_evaluation_status
             (model_sha256, model_path, board_type, num_players, harness_type,
              status, elo_rating, games_evaluated, first_seen_at, last_evaluated_at,
              source, priority)
-            {select_sql}
-            """,
-            (now, now),
-        )
-        conn.commit()
+            SELECT e.participant_id, {path}, e.board_type, e.num_players, {harness},
+                   'evaluated', e.rating, e.games_played,
+                   COALESCE(e.last_update, ?), COALESCE(e.last_update, ?), 'local', ?
+            FROM elo_ratings e
+            {join}
+            WHERE e.games_played > 0
+              AND NOT EXISTS (
+                SELECT 1 FROM model_evaluation_status m
+                WHERE m.model_sha256 = e.participant_id
+                  AND m.board_type = e.board_type
+                  AND m.num_players = e.num_players
+                  AND m.harness_type = {harness}
+              )
+        """
+        now = time.time()
+        with conn:
+            cursor = conn.execute(sql, (now, now, self.PRIORITY_BASE))
 
         backfilled = cursor.rowcount
         if backfilled > 0:

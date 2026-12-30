@@ -46,7 +46,6 @@ app/training/curriculum_feedback.py app.events.bus
 app/training/enhancements/training_facade.py app.training.enhancements.hot_buffer
 app/training/enhancements/training_facade.py app.training.enhancements.quality_bridge
 app/training/enhancements/training_facade.py app.training.training_enhancements:IntegratedEnhancementsManager
-app/training/evaluation_status.py app.config.thresholds:get_config_staleness_tier
 app/training/lifecycle_integration.py app.training.data_coordinator:DataCoordinator
 app/training/loss_monitor.py app.training.train_events
 app/training/post_epoch_handler.py app.monitoring.prometheus_metrics
