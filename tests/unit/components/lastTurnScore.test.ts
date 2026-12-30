@@ -1,0 +1,103 @@
+import { lastTurnScore } from '../../../src/client/components/sandbox/lastTurnScore';
+import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
+import { rulesForNewGame } from '../../../src/shared/engine/standardRules';
+import type { GameState, Move } from '../../../src/shared/types/game';
+import {
+  addStack,
+  createTestGameState,
+  createTestMove,
+  createTestPlayer,
+} from '../../utils/fixtures';
+
+it('explains a marker payment after a complete reply including automatic phase records', async () => {
+  const game = new ClientSandboxEngine({
+    config: {
+      boardType: 'square8',
+      numPlayers: 2,
+      playerKinds: ['human', 'human'],
+      rulesOptions: rulesForNewGame('square8', 2),
+    },
+    interactionHandler: { requestChoice: jest.fn() },
+  });
+  // As in the engine scoring example, the single ring landing back on h5
+  // disappears, leaving the stack on h3. Play the reply by hand as well.
+  for (const [x, y, toX, toY, count] of [
+    [7, 4, 7, 2, 1],
+    [6, 5, 0, 5, 2],
+    [1, 4, 7, 4, 1],
+    [3, 7, 3, 6, 1],
+  ]) {
+    expect(await game.tryPlaceRings({ x, y }, count)).toBe(true);
+    await game.handleHumanCellClick({ x: toX, y: toY });
+  }
+  expect(game.getGameState().currentPlayer).toBe(1);
+  expect(lastTurnScore(game.getGameState(), (step) => game.getStateAtMoveIndex(step))).toBe(
+    'Your last turn: 1 ring out × 1 stack = 1 point.'
+  );
+});
+
+function position(rings = 2, stacks = 3) {
+  const moves: Move[] = [
+    { ...createTestMove(1), type: 'move_stack' },
+    { ...createTestMove(1), type: 'eliminate_rings_from_stack' },
+    { ...createTestMove(2), type: 'place_ring' },
+    { ...createTestMove(2), type: 'move_stack' },
+  ];
+  const frame = (step: number, score: number, out: number, start: number) =>
+    createTestGameState({
+      players: [
+        createTestPlayer(1, { eliminatedRings: out }),
+        createTestPlayer(2, { type: 'ai' }),
+      ],
+      rulesOptions: { scoring: 'multiplier', pointsTarget: 48 },
+      currentPlayer: step === 2 ? 2 : 1,
+      currentPhase: step === 1 ? 'territory_processing' : 'ring_placement',
+      moveHistory: moves.slice(0, step),
+      turnPoints: { points: [score, 0], ringsAtTurnStart: start },
+    });
+  const earned = rings * stacks;
+  const before = frame(1, 4, 2 + rings - 1, 2);
+  const after = frame(2, 4 + earned, 2 + rings, 0);
+  for (let x = 0; x < stacks; x++) addStack(after.board, { x, y: 0 }, 1);
+  addStack(after.board, { x: 4, y: 4 }, 2);
+  const live = frame(4, 4 + earned, 2 + rings, 2 + rings);
+  addStack(live.board, { x: 0, y: 0 }, 1);
+  const at = (step: number): GameState | null => [null, before, after][step] ?? null;
+  return { before, after, live, at };
+}
+
+it('counts the final payment and uses the stacks before the reply, not the current board', () => {
+  const { live, at } = position();
+  expect(lastTurnScore(live, at)).toBe('Your last turn: 2 rings out × 3 stacks = 6 points.');
+});
+
+it('uses singular units and follows the seat across reordered snapshots', () => {
+  const { live, at, after } = position(1, 1);
+  after.players.reverse();
+  after.turnPoints?.points.reverse();
+  expect(lastTurnScore(live, at)).toBe('Your last turn: 1 ring out × 1 stack = 1 point.');
+});
+
+it('omits a missing or inconsistent score instead of guessing', () => {
+  const { live, at, after, before } = position();
+  expect(lastTurnScore(live, () => null)).toBeNull();
+  expect(lastTurnScore(live, (step) => (step === 1 ? before : null))).toBeNull();
+  after.board.stacks.clear();
+  expect(lastTurnScore(live, at)).toBeNull();
+  delete before.turnPoints;
+  expect(lastTurnScore(live, at)).toBeNull();
+});
+
+it('does not report a previous gain twice or explain an unfinished or classic turn', () => {
+  const { live, at } = position(0, 2);
+  expect(lastTurnScore(live, at)).toBeNull();
+  const { live: next, at: read } = position();
+  expect(lastTurnScore({ ...next, currentPhase: 'movement' }, read)).toBeNull();
+  expect(lastTurnScore({ ...next, rulesOptions: {} }, read)).toBeNull();
+});
+
+it.each(['forced_elimination', 'swap_sides', 'resign'] as const)('skips %s', (type) => {
+  const { live, at } = position();
+  live.moveHistory[1].type = type;
+  expect(lastTurnScore(live, at)).toBeNull();
+});
