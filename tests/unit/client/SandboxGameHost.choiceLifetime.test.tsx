@@ -1381,15 +1381,23 @@ describe('sandbox choice lifetime across game boundaries', () => {
     jest.useFakeTimers();
     await game.restore(false, state);
     await waitForLanding();
-    await waitForLanding();
+    // The first jump is animated. The board hides its marks until it lands.
+    await act(() => jest.advanceTimersByTimeAsync(1800));
     expect(game.engine().getGameState().moveHistory).toMatchObject([
       { type: 'continue_capture_segment', to: { x: 7, y: 0 } },
     ]);
     expect(game.engine().getValidMoves(1).length).toBeGreaterThan(1);
     expect(getSquareCell(7, 4)).toHaveAttribute(
       'aria-label',
-      expect.stringContaining('Valid move target')
+      expect.stringContaining('Capture landing, valid move target')
     );
+    await act(async () => {
+      fireEvent.click(getSquareCell(7, 4));
+    });
+    expect(game.engine().getGameState().moveHistory[1]).toMatchObject({
+      type: 'continue_capture_segment',
+      to: { x: 7, y: 4 },
+    });
   });
 
   it('keeps a mandatory jump manual when the player can choose what to leave', async () => {

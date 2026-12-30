@@ -49,7 +49,7 @@ test('the only jump is logged and Undo leaves it for the guest', async ({ page }
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Why is this forced?' })).toBeVisible();
   const landing = page.getByTestId('board-view').locator('[data-x="7"][data-y="0"]');
-  await expect(landing).toHaveAttribute('aria-label', /Valid move target/);
+  await expect(landing).toHaveAttribute('aria-label', /Capture landing, valid move target/);
   await landing.click();
   await expect(jump).toHaveCount(1);
   expect(await jump.innerText()).toBe(automatic);
