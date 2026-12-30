@@ -29,6 +29,17 @@ describe('synthetic user queries used by the profile and registration routes', (
     expect(await lookup('two_a')).toBeNull();
   });
 
+  it('applies the active-account filter to both registration alternatives', async () => {
+    const query = (email: string, name: string) =>
+      find({
+        where: { OR: [{ email }, { username: usernameIgnoringCase(name) }], deletedAt: null },
+      });
+    mockDb.users[0] = { ...current, deletedAt: new Date(1) };
+    expect(await query(current.email, 'TWO_A')).toBe(other);
+    expect(await query(other.email, 'FIRST')).toBe(other);
+    expect(await query(current.email, 'FIRST')).toBeNull();
+  });
+
   it('honours each alternative without combining fields from different branches', async () => {
     expect(await find({ where: { OR: [{ email: current.email }, { email: other.email }] } })).toBe(
       current
