@@ -1240,6 +1240,25 @@ describe('WebSocket Server - Error Paths', () => {
       );
     });
 
+    it('keeps the offer open without announcing acceptance while another player must reply', async () => {
+      mockRematchService.acceptRematch.mockResolvedValueOnce({
+        success: true,
+        request: { id: 'req-1', gameId, status: 'pending' },
+      });
+      connectionHandler?.(socket);
+      const respond = socket.on.mock.calls.find(
+        ([event]: [string]) => event === 'rematch_respond'
+      )?.[1];
+      await respond({ requestId: 'req-1', accept: true });
+      expect(mockRematchService.acceptRematch).toHaveBeenCalledWith(
+        'req-1',
+        userId,
+        expect.any(Function)
+      );
+      expect(wsServer['io'].to).not.toHaveBeenCalledWith(gameId);
+      expect(socket.emit).not.toHaveBeenCalledWith('error', expect.anything());
+    });
+
     it('should broadcast declined rematch_response when accept=false', async () => {
       mockRematchService.declineRematch.mockResolvedValue({
         success: true,
