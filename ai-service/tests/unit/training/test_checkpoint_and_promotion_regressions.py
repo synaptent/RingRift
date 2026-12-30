@@ -29,6 +29,100 @@ from app.training.promotion_controller import (
 
 
 class TestCheckpointUnifiedRegressions:
+    def test_reusing_inputs_cannot_rewrite_the_best_checkpoint(self, tmp_path):
+        manager = UnifiedCheckpointManager(UnifiedCheckpointConfig(checkpoint_dir=tmp_path))
+        metrics = {"loss": 0.25}
+        config = {"params": {"lr": 0.01}}
+        model_config = {"layers": [16, 8]}
+        first = manager.save_checkpoint(
+            {"w": [4]}, TrainingProgress(epoch=4), metrics=metrics,
+            training_config=config, model_config=model_config,
+        )
+        metrics["loss"] = 0.8
+        config["params"]["lr"] = 0.02
+        model_config["layers"][0] = 32
+        manager.save_checkpoint({"w": [5]}, TrainingProgress(epoch=5), metrics={"loss": 0.4})
+
+        restored = UnifiedCheckpointManager(manager.config)
+        best = restored.load_checkpoint(best_by_metric="loss")
+        assert best["metadata"].checkpoint_id == first.checkpoint_id
+        assert best["metadata"].metrics == best["metrics"] == {"loss": 0.25}
+        assert best["metadata"].training_config == best["training_config"] == {"params": {"lr": 0.01}}
+        assert best["metadata"].model_config == best["_versioning_metadata"]["config"] == {"layers": [16, 8]}
+
+    def test_async_save_records_submission_step_and_tensor_values(self, tmp_path):
+        import torch
+
+        manager = UnifiedCheckpointManager(UnifiedCheckpointConfig(checkpoint_dir=tmp_path, async_save=True))
+        weights = torch.tensor([4.0])
+        optimizer = {"state": {0: {"step": torch.tensor(10)}}}
+        scheduler = {"milestones": [3]}
+        progress = TrainingProgress(epoch=4, global_step=10, extra_state={"last": [9]})
+        metrics = {"loss": 0.25}
+        config = {"layers": [16]}
+
+        # The training loop advances while the worker is waiting for a previous write.
+        with manager._save_lock:
+            pending = manager.save_checkpoint(
+                {"w": weights}, progress, optimizer_state=optimizer, scheduler_state=scheduler,
+                metrics=metrics, training_config=config,
+            )
+            weights.add_(1)
+            optimizer["state"][0]["step"].add_(1)
+            scheduler["milestones"].append(5)
+            progress.epoch = 5
+            progress.global_step = 11
+            progress.extra_state["last"].append(10)
+            metrics["loss"] = 0.8
+            config["layers"].append(32)
+        manager.wait_for_async_save()
+        saved = manager.load_checkpoint()
+        assert saved["progress"]["epoch"] == saved["metadata"].epoch == pending.epoch == 4
+        assert saved["progress"]["global_step"] == saved["metadata"].global_step == 10
+        assert saved["progress"]["extra_state"] == {"last": [9]}
+        assert saved["model_state_dict"]["w"].item() == 4
+        assert saved["optimizer_state_dict"]["state"][0]["step"].item() == 10
+        assert saved["scheduler_state_dict"] == {"milestones": [3]}
+        assert pending.metrics == saved["metrics"] == {"loss": 0.25}
+        assert pending.training_config == saved["training_config"] == {"layers": [16]}
+
+    @pytest.mark.parametrize("background", [False, True])
+    def test_editing_save_result_does_not_change_the_stored_metrics(self, tmp_path, background):
+        manager = UnifiedCheckpointManager(
+            UnifiedCheckpointConfig(checkpoint_dir=tmp_path, async_save=background)
+        )
+        reply = manager.save_checkpoint({"w": [4]}, TrainingProgress(), metrics={"loss": 0.25})
+        reply.metrics["loss"] = 99.0
+        manager.wait_for_async_save()
+        assert manager.get_best_checkpoint().metrics == {"loss": 0.25}
+
+    def test_checkpoint_reads_do_not_expose_the_managers_index(self, tmp_path):
+        manager = UnifiedCheckpointManager(UnifiedCheckpointConfig(checkpoint_dir=tmp_path))
+        first = manager.save_checkpoint({"w": [4]}, TrainingProgress(epoch=4), metrics={"loss": 0.25})
+        for result in (
+            manager.get_latest_checkpoint(),
+            manager.get_best_checkpoint(),
+            manager.list_checkpoints()[0],
+            manager.list_checkpoints(CheckpointType.REGULAR)[0],
+            manager.load_checkpoint()["metadata"],
+        ):
+            result.metrics["loss"] = 99.0
+        manager.save_checkpoint({"w": [5]}, TrainingProgress(epoch=5), metrics={"loss": 0.4})
+        assert UnifiedCheckpointManager(manager.config).get_best_checkpoint().checkpoint_id == first.checkpoint_id
+
+    def test_synchronous_save_passes_weights_through_without_cloning(self, tmp_path):
+        manager = UnifiedCheckpointManager(UnifiedCheckpointConfig(checkpoint_dir=tmp_path))
+        weights = {"w": [4]}
+        optimizer = {"step": [10]}
+
+        def save(data, path):
+            assert data["model_state_dict"] is weights
+            assert data["optimizer_state_dict"] is optimizer
+            Path(path).write_bytes(b"synthetic")
+
+        with patch("app.training.checkpoint_unified.get_torch", return_value=SimpleNamespace(save=save)):
+            manager.save_checkpoint(weights, TrainingProgress(), optimizer_state=optimizer)
+
     def test_save_checkpoint_same_second_generates_unique_ids_without_overwriting(self, tmp_path):
         """Two saves at identical epoch/step/type within 1 second must not collide or overwrite."""
         mgr = UnifiedCheckpointManager(

@@ -43,6 +43,7 @@ import logging
 import math
 import os
 import threading
+from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -375,6 +376,10 @@ class UnifiedCheckpointManager:
         """
         Save a training checkpoint with full metadata.
 
+        The index owns its metadata. Public reads and save results are copies.
+        Async saves also snapshot the state dictionaries before returning,
+        so callers may continue to update their weights while the file is written.
+
         Args:
             model_state: Model state dict
             progress: Training progress state
@@ -392,23 +397,33 @@ class UnifiedCheckpointManager:
         """
         torch = get_torch()
 
-        metrics = metrics or {}
+        # The caller reuses these dictionaries between epochs. The index must
+        # describe the file even after a later save rewrites checkpoints.json.
+        metrics, training_config, model_config = deepcopy((metrics or {}, training_config or {}, model_config))
+        progress_data = progress.to_dict()
+        epoch, global_step = progress.epoch, progress.global_step
+        background = self.config.async_save
+        if background:
+            # state_dict tensors can share storage with the running model.
+            # Snapshot before dispatch, preserving references within the state.
+            model_state, optimizer_state, scheduler_state = deepcopy(
+                (model_state, optimizer_state, scheduler_state)
+            )
 
         def _do_save():
-            # metrics is read from enclosing scope, no nonlocal needed
             with self._save_lock:
                 checkpoint_id = self._generate_checkpoint_id(
-                    progress.epoch, progress.global_step, checkpoint_type
+                    epoch, global_step, checkpoint_type
                 )
                 file_path = self.checkpoint_dir / f"{checkpoint_id}.pt"
 
                 # Build checkpoint data
                 checkpoint_data = {
                     'model_state_dict': model_state,
-                    'progress': progress.to_dict(),
+                    'progress': progress_data,
                     'checkpoint_type': checkpoint_type.value,
                     'metrics': metrics,
-                    'training_config': training_config or {},
+                    'training_config': training_config,
                     'timestamp': datetime.now().isoformat(),
                     'adaptive_state': {
                         'interval': self._adaptive_interval,
@@ -461,11 +476,11 @@ class UnifiedCheckpointManager:
                 metadata = CheckpointMetadata(
                     checkpoint_id=checkpoint_id,
                     checkpoint_type=checkpoint_type,
-                    epoch=progress.epoch,
-                    global_step=progress.global_step,
+                    epoch=epoch,
+                    global_step=global_step,
                     timestamp=datetime.now(),
                     metrics=metrics,
-                    training_config=training_config or {},
+                    training_config=training_config,
                     file_path=str(file_path),
                     file_hash=file_hash,
                     parent_checkpoint=parent,
@@ -479,8 +494,8 @@ class UnifiedCheckpointManager:
                 self.checkpoints.append(metadata)
 
                 # Update adaptive state (never poison _last_loss with NaN/Inf)
-                self._last_save_epoch = progress.epoch
-                self._last_save_step = progress.global_step
+                self._last_save_epoch = epoch
+                self._last_save_step = global_step
                 loss_val = metrics.get('loss')
                 if isinstance(loss_val, (int, float)) and math.isfinite(loss_val):
                     self._last_loss = float(loss_val)
@@ -500,8 +515,8 @@ class UnifiedCheckpointManager:
                         task = loop.create_task(emit_checkpoint_saved(
                             config=(getattr(self.config, 'board_type', None) or ""),
                             checkpoint_path=str(file_path),
-                            epoch=progress.epoch,
-                            step=progress.global_step,
+                            epoch=epoch,
+                            step=global_step,
                             metrics=metrics,
                             source="checkpoint_unified",
                         ))
@@ -515,7 +530,7 @@ class UnifiedCheckpointManager:
 
                 return metadata
 
-        if self.config.async_save:
+        if background:
             # Run save in background thread
             self._save_thread = threading.Thread(target=_do_save, daemon=True)
             self._save_thread.start()
@@ -523,16 +538,15 @@ class UnifiedCheckpointManager:
             return CheckpointMetadata(
                 checkpoint_id="pending",
                 checkpoint_type=checkpoint_type,
-                epoch=progress.epoch,
-                global_step=progress.global_step,
+                epoch=epoch,
+                global_step=global_step,
                 timestamp=datetime.now(),
-                metrics=metrics,
-                training_config=training_config or {},
+                metrics=deepcopy(metrics),
+                training_config=deepcopy(training_config),
                 file_path="",
                 file_hash="",
             )
-        else:
-            return _do_save()
+        return deepcopy(_do_save())
 
     def _calculate_improvement_rate(self, current_loss: float | None) -> float | None:
         """Calculate improvement rate from last checkpoint."""
@@ -665,13 +679,7 @@ class UnifiedCheckpointManager:
                     metadata = c
                     break
         elif best_by_metric:
-            valid = [
-                c for c in self.checkpoints
-                if isinstance(c.metrics.get(best_by_metric), (int, float))
-                and math.isfinite(c.metrics[best_by_metric])
-            ]
-            if valid:
-                metadata = min(valid, key=lambda c: c.metrics[best_by_metric])
+            metadata = self.get_best_checkpoint(best_by_metric)
         elif checkpoint_type:
             for c in reversed(self.checkpoints):
                 if c.checkpoint_type == checkpoint_type:
@@ -697,7 +705,7 @@ class UnifiedCheckpointManager:
                 logger.warning(f"Checkpoint hash mismatch for {metadata.checkpoint_id}")
 
         checkpoint_data = safe_load_checkpoint(file_path, map_location=device, warn_on_unsafe=False)
-        checkpoint_data['metadata'] = metadata
+        checkpoint_data['metadata'] = deepcopy(metadata)
 
         # Validate architecture version if requested
         versioning_meta = checkpoint_data.get('_versioning_metadata', {})
@@ -757,20 +765,22 @@ class UnifiedCheckpointManager:
         if not valid:
             return None
 
-        return min(valid, key=lambda c: c.metrics[metric_name] * (1 if lower_is_better else -1))
+        select = min if lower_is_better else max
+        return deepcopy(select(valid, key=lambda c: c.metrics[metric_name]))
 
     def get_latest_checkpoint(self) -> CheckpointMetadata | None:
         """Get the most recent checkpoint."""
-        return self.checkpoints[-1] if self.checkpoints else None
+        return deepcopy(self.checkpoints[-1]) if self.checkpoints else None
 
     def list_checkpoints(
         self,
         checkpoint_type: CheckpointType | None = None
     ) -> list[CheckpointMetadata]:
         """List checkpoints, optionally filtered by type."""
-        if checkpoint_type:
-            return [c for c in self.checkpoints if c.checkpoint_type == checkpoint_type]
-        return list(self.checkpoints)
+        return [
+            deepcopy(c) for c in self.checkpoints
+            if checkpoint_type is None or c.checkpoint_type == checkpoint_type
+        ]
 
     def get_stats(self) -> dict[str, Any]:
         """Get checkpoint manager statistics."""
