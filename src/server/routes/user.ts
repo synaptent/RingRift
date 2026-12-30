@@ -1708,7 +1708,7 @@ router.get(
       game.winnerId == null &&
       !(game.outcome != null && OUTCOMES_WITH_A_WINNER.has(game.outcome));
     const unclearIds = games.filter(isUnclearResult).map((game) => game.id);
-    const winsWithoutAccount = new Set<string>();
+    const savedOutcomes = new Map<string, 'loss' | 'abandoned'>();
     const exportSnapshot = (raw: unknown, gameId: string) => {
       try {
         return readGameSnapshot(raw);
@@ -1744,7 +1744,10 @@ router.get(
             gameState: exportSnapshot(gameState, id),
             finalState: exportSnapshot(finalState, id),
           });
-          if ('result' in metadata && metadata.result.winner != null) winsWithoutAccount.add(id);
+          if ('result' in metadata) {
+            if (metadata.result.winner != null) savedOutcomes.set(id, 'loss');
+            else if (metadata.result.reason === 'abandonment') savedOutcomes.set(id, 'abandoned');
+          }
         } catch {
           httpLogger.warn(req, 'Exported game result unavailable', { gameId: id });
         }
@@ -1758,14 +1761,10 @@ router.get(
       if (game.status === 'completed' || game.status === 'finished') {
         if (game.winnerId === userId) {
           result = 'win';
-        } else if (
-          game.winnerId != null ||
-          !isUnclearResult(game) ||
-          winsWithoutAccount.has(game.id)
-        ) {
+        } else if (!isUnclearResult(game)) {
           result = 'loss';
         } else {
-          result = 'draw';
+          result = savedOutcomes.get(game.id) ?? 'draw';
         }
       } else if (game.status === 'abandoned' || game.status === 'cancelled') {
         result = 'abandoned';

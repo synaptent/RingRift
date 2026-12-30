@@ -177,6 +177,22 @@ describe('GET /api/users/me/export AI loss vs draw regression (RR15-1)', () => {
       },
       {
         ...baseGame,
+        id: 'unawarded',
+        winnerId: null,
+        outcome: null,
+        gameState: {},
+        finalState: { gameResult: { reason: 'abandonment' } },
+      },
+      {
+        ...baseGame,
+        id: 'explicit-draw',
+        winnerId: null,
+        outcome: 'draw',
+        gameState: { result: { winner: null, reason: 'draw' } },
+        finalState: { winner: 2 },
+      },
+      {
+        ...baseGame,
         id: 'bad-final',
         winnerId: null,
         outcome: null,
@@ -234,6 +250,8 @@ describe('GET /api/users/me/export AI loss vs draw regression (RR15-1)', () => {
       'game-ai-loss-snapshot-only',
       'old-tiebreak',
       'awarded',
+      'unawarded',
+      'explicit-draw',
       'bad-final',
       'game-true-draw',
     ]);
@@ -252,6 +270,9 @@ describe('GET /api/users/me/export AI loss vs draw regression (RR15-1)', () => {
       'loss',
       'loss',
     ]);
+
+    expect(byId['explicit-draw']).toBe('draw');
+    expect(byId.unawarded).toBe('abandoned');
 
     // Controls: true draw, human win, and human loss remain accurate.
     expect(byId['game-true-draw']).toBe('draw');
