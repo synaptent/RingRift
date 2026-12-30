@@ -1,13 +1,27 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from '@prisma/client';
 import { departureRulesForNewGame } from '../../shared/engine/departures';
+import { rulesForNewGame } from '../../shared/engine/standardRules';
+import type { BoardType, RulesOptions } from '../../shared/types/game';
 import { CreateGameSchema } from '../../shared/validation/schemas';
 import { config } from '../config';
 import { readGameSnapshot } from './replayMetadata';
+
+/** The later settings that a new online game gets: only three and four players have them. */
+function standardLaterRules(boardType: BoardType, numPlayers: number): RulesOptions {
+  const { landTarget, claimStacks, realMoves } = rulesForNewGame(boardType, numPlayers);
+  return {
+    ...(landTarget && { landTarget }),
+    ...(claimStacks && { claimStacks }),
+    ...(realMoves && { realMoves }),
+  };
+}
 
 // A completed snapshot also contains the old board, runtime protocols,
 // calibration and fallback consent. Only validated creation settings belong here.
 export function rematchSetup(original: {
   gameState: unknown;
+  boardType: BoardType;
   maxPlayers: number;
   isRated: boolean;
 }) {
@@ -28,12 +42,17 @@ export function rematchSetup(original: {
     scoring,
     pointsTarget,
     territoryClaim,
-    landTarget,
-    claimStacks,
-    territoryRules,
-    realMoves,
-    leaveRing,
+    ...laterRules
   } = CreateGameSchema.shape.rulesOptions.parse(saved.rulesOptions) ?? {};
+  // A game from before these settings has none of them and stays as it was. Any other set than the
+  // standard one is for practice only: dropping it would change the game, copying it would put
+  // trial rules online.
+  if (
+    Object.keys(laterRules).length > 0 &&
+    !isDeepStrictEqual(laterRules, standardLaterRules(original.boardType, original.maxPlayers))
+  ) {
+    throw new Error('Practice rules are not available in online rematches');
+  }
   if (
     config.isProduction &&
     ((ringsPerPlayer !== undefined && !scoring) || lpsRoundsRequired !== undefined)
@@ -47,11 +66,7 @@ export function rematchSetup(original: {
     ...(scoring && { scoring }),
     ...(pointsTarget !== undefined && { pointsTarget }),
     ...(territoryClaim && { territoryClaim }),
-    ...(landTarget && { landTarget }),
-    ...(claimStacks && { claimStacks }),
-    ...(territoryRules && { territoryRules }),
-    ...(realMoves && { realMoves }),
-    ...(leaveRing && { leaveRing }),
+    ...laterRules,
     ...departureRulesForNewGame(original.maxPlayers),
   };
   return {
