@@ -55,7 +55,7 @@ import type {
   PlayerChoiceResponseFor,
 } from '../../shared/types/game';
 import { chooseLineDecisionMove } from '../../shared/engine/lineDecisionChoices';
-import { hasInvalidSquareRecoveryCoordinates } from '../../shared/engine/aggregates/RecoveryAggregate';
+import { hasInvalidRecoveryCoordinates } from '../../shared/engine/aggregates/RecoveryAggregate';
 import { getValidMoves as getSharedValidMoves } from '../../shared/engine/orchestration/turnOrchestrator';
 import { BoardManager } from './BoardManager';
 import { RuleEngine } from './RuleEngine';
@@ -1356,7 +1356,7 @@ export class GameEngine {
           throw new Error('Invalid replay sequence at move ' + (index + 1));
         if (
           move.type === 'recovery_slide' &&
-          hasInvalidSquareRecoveryCoordinates(this.gameState.board, move)
+          hasInvalidRecoveryCoordinates(this.gameState.board, move)
         ) {
           throw new Error('Invalid recovery coordinates at move ' + (index + 1));
         }
