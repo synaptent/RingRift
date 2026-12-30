@@ -41,7 +41,7 @@
 import type { GameState, BoardState, Position, Move, LineInfo, RingStack } from '../../types/game';
 import { isSquareBoard, positionToString, stringToPosition } from '../../types/game';
 
-import { hasBoardCoordinates } from '../validators/utils';
+import { hasBoardCoordinates, isValidPosition as inBounds } from '../validators/utils';
 import { getEffectiveLineLengthThreshold } from '../rulesConfig';
 import { isEligibleForRecovery, countBuriedRings } from '../playerStateHelpers';
 import { calculateCapHeight } from '../core';
@@ -477,20 +477,19 @@ export function calculateRecoveryCost(option: RecoveryOption): number {
 // ===============================================================================
 
 /**
- * Square adjacency ignores z, but the board maps use it in their keys. Check
- * before paying for the slide. Old square records can have an explicit null.
- * Hex records support both axial and cube coordinates.
+ * Adjacency alone can step off the board. Square records allow a null z,
+ * while legacy axial hex records omit z. Infer it only for validation, so
+ * replay keeps the original keys and rejects inconsistent cube triples.
  */
-export function hasInvalidSquareRecoveryCoordinates(
+export function hasInvalidRecoveryCoordinates(
   board: BoardState,
   move: Pick<Move, 'from' | 'to'>
 ): boolean {
-  return (
-    isSquareBoard(board.type) &&
-    [move.from, move.to].some(
-      (pos) => !hasBoardCoordinates(pos, board.type) || !isValidPosition(pos, board)
-    )
-  );
+  return [move.from, move.to].some((pos) => {
+    if (!pos) return true;
+    const cell = !isSquareBoard(board.type) && pos.z == null ? { ...pos, z: -pos.x - pos.y } : pos;
+    return !hasBoardCoordinates(cell, board.type) || !isValidPosition(cell, board);
+  });
 }
 
 /**
@@ -517,7 +516,7 @@ export function validateRecoverySlide(
     };
   }
 
-  if (hasInvalidSquareRecoveryCoordinates(state.board, move)) {
+  if (hasInvalidRecoveryCoordinates(state.board, move)) {
     return {
       valid: false,
       reason: 'Invalid recovery coordinates',
@@ -867,7 +866,7 @@ export function applyRecoverySlide(
 ): RecoveryApplicationOutcome {
   const { player, from, to, option, collapsePositions, extractionStacks, recoveryMode } = move;
 
-  if (hasInvalidSquareRecoveryCoordinates(state.board, move)) {
+  if (hasInvalidRecoveryCoordinates(state.board, move)) {
     throw new Error('Invalid recovery coordinates');
   }
 
@@ -1132,19 +1131,7 @@ function addPositions(a: Position, b: Position): Position {
  * Check if a position is valid on the board.
  */
 function isValidPosition(position: Position, board: BoardState): boolean {
-  const size = board.size;
-  if (board.type === 'hexagonal' || board.type === 'hex8') {
-    // boardSize is the bounding box (2*radius + 1)
-    const radius = (size - 1) / 2;
-    const q = position.x;
-    const r = position.y;
-    const s = position.z ?? (-q - r || 0);
-    return (
-      Math.abs(q) <= radius && Math.abs(r) <= radius && Math.abs(s) <= radius && q + r + s === 0
-    );
-  } else {
-    return position.x >= 0 && position.x < size && position.y >= 0 && position.y < size;
-  }
+  return inBounds(position, board.type, board.size);
 }
 
 /**
