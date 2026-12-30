@@ -73,7 +73,7 @@ export interface InvalidMoveFeedbackResult {
   shakingCellKey: string | null;
   /** Why the last press did nothing, for a few seconds afterwards */
   invalidMoveMessage: string | null;
-  /** Forget the last reason, because the game has moved on */
+  /** Clear the stale reason and its cell animation when the decision changes */
   clearInvalidMoveMessage: () => void;
   /** Trigger invalid move feedback for a position with a reason */
   triggerInvalidMove: (position: Position, reason: InvalidMoveReason) => void;
@@ -126,19 +126,19 @@ export function getReasonExplanation(reason: InvalidMoveReason): string {
     case 'opponent_stack':
       return 'You can only move a stack with your ring on top.';
     case 'out_of_range':
-      return 'That stack cannot land there. Press a marked space.';
+      return 'That stack cannot land there.';
     case 'blocked_path':
       return 'Something is in the way.';
     case 'invalid_placement_position':
-      return 'You cannot place a ring there. Press a marked space.';
+      return 'You cannot place a ring there. Try another space.';
     case 'stack_on_stack_not_allowed':
-      return 'You cannot place a ring on that stack. Press a marked space.';
+      return 'You cannot place a ring on that stack. Try another space.';
     case 'no_valid_moves_from_here':
       return 'That stack cannot move. Pick another one.';
     case 'must_move_forced_stack':
       return 'You have to move the marked stack.';
     case 'chain_capture_must_continue':
-      return 'You have to keep jumping. Press a marked space.';
+      return 'You have to keep jumping. Choose where to land beyond the next stack.';
     case 'unknown':
     default:
       return 'You cannot do that now.';
@@ -299,7 +299,6 @@ export function useInvalidMoveFeedback(
 
   // Ensure pending shake timeout is cleared on unmount
   useEffect(() => clearExistingTimeout, [clearExistingTimeout]);
-  const clearInvalidMoveMessage = useCallback(() => setInvalidMoveMessage(null), []);
   useEffect(
     () => () => {
       if (messageTimeoutRef.current) clearTimeout(messageTimeoutRef.current);
@@ -312,6 +311,13 @@ export function useInvalidMoveFeedback(
     clearExistingTimeout();
     setShakingCellKey(null);
   }, [clearExistingTimeout]);
+
+  const clearInvalidMoveMessage = useCallback(() => {
+    clearShake();
+    if (messageTimeoutRef.current) clearTimeout(messageTimeoutRef.current);
+    messageTimeoutRef.current = null;
+    setInvalidMoveMessage(null);
+  }, [clearShake]);
 
   // Trigger invalid move feedback
   const triggerInvalidMove = useCallback(

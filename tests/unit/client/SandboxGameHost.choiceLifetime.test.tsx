@@ -1488,6 +1488,44 @@ describe('sandbox choice lifetime across game boundaries', () => {
     expect(game.state().config).toEqual(prior);
   });
 
+  it('guides a second landing attempt with the move marks off', async () => {
+    const game = setup(2, true);
+    const panel = screen.getByTestId('sandbox-advanced-sidebar-panels');
+    if (!panel.hasAttribute('open')) {
+      fireEvent.click(within(panel).getByText('More'));
+      fireEvent(panel, new Event('toggle'));
+    }
+    const marks = within(panel).getByLabelText('Mark the spaces I can use');
+    fireEvent.click(marks);
+    const guide = screen.getByTestId('turn-guide');
+    expect(guide).toHaveTextContent('Choose where to place your ring');
+    const tap = async (x: number) => {
+      const button = screen
+        .getByTestId('board-view')
+        .querySelector(`button[data-x="${x}"][data-y="0"]`);
+      if (!button) throw new Error('Missing board cell');
+      await act(async () => {
+        fireEvent.click(button);
+      });
+    };
+    await tap(0);
+    await act(async () => {
+      fireEvent.click(within(guide).getByRole('button', { name: '3' }));
+    });
+    expect(guide).toHaveTextContent('Now move 3 or more spaces');
+    expect(guide).toHaveTextContent('straight line');
+    await tap(1);
+    expect(guide).toHaveTextContent('That stack cannot land there');
+    expect(guide).not.toHaveTextContent('marked space');
+    expect(game.engine().getGameState().moveHistory).toHaveLength(1);
+    await tap(3);
+    expect(game.engine().getGameState().moveHistory[1]).toMatchObject({
+      type: 'move_stack',
+      to: { x: 3, y: 0 },
+    });
+    expect(marks).not.toBeChecked();
+  });
+
   it('records the same forced first jump as a manual jump after Undo', async () => {
     const game = setup(2, true);
     const state = game.engine().getGameState();
@@ -1705,6 +1743,49 @@ describe('sandbox choice lifetime across game boundaries', () => {
       }
       await waitForLanding();
       expect(record()).toEqual(automatic);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('clears a missed landing only when the placed count actually changes', async () => {
+    const game = setup(2, true);
+    jest.useFakeTimers();
+    try {
+      const click = async (target: HTMLElement) => {
+        await act(async () => {
+          fireEvent.click(target);
+        });
+      };
+      await click(getSquareCell(0, 0));
+      const choose = (name: string) =>
+        click(
+          within(screen.getByRole('group', { name: 'Rings to place' })).getByRole('button', {
+            name,
+          })
+        );
+      await choose('3');
+      await click(getSquareCell(1, 0));
+      expect(screen.getByTestId('invalid-move-reason')).toHaveTextContent('cannot land');
+      expect(getSquareCell(1, 0)).toHaveClass('invalid-move-shake');
+      await choose('3');
+      expect(screen.getByTestId('invalid-move-reason')).toHaveTextContent('cannot land');
+      jest.spyOn(game.engine(), 'changePlacementCount').mockResolvedValueOnce(false);
+      await choose('1');
+      expect(screen.getByTestId('invalid-move-reason')).toHaveTextContent('cannot land');
+
+      await choose('1');
+      expect(game.engine().getGameState().moveHistory).toMatchObject([
+        { type: 'place_ring', placementCount: 1 },
+      ]);
+      expect(screen.queryByTestId('invalid-move-reason')).toBeNull();
+      expect(getSquareCell(1, 0)).not.toHaveClass('invalid-move-shake');
+      expect(getSquareCell(1, 0)).toHaveClass('valid-move-cell');
+      await click(getSquareCell(1, 0));
+      expect(game.engine().getGameState().moveHistory[1]).toMatchObject({
+        type: 'move_stack',
+        to: { x: 1, y: 0 },
+      });
     } finally {
       jest.useRealTimers();
     }

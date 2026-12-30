@@ -1,0 +1,76 @@
+import { fireEvent, render, screen } from '@testing-library/react';
+import { TurnGuidePanel } from '../../../src/client/components/game/TurnGuidePanel';
+
+const warning = 'That stack cannot land there. Press a marked space.';
+const guide = { title: 'Now move 3 or more spaces', text: 'Press a marked space.', topic: null };
+
+function showGuide(boardTop: number, boardBottom: number, messageTop: number) {
+  const height = window.innerHeight;
+  const box = (top: number, bottom: number) => ({ top, bottom, height: bottom - top }) as DOMRect;
+  jest.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+    this: HTMLElement
+  ) {
+    if (this.classList.contains('game-table-board')) return box(boardTop, boardBottom);
+    if (this.dataset.testid === 'invalid-move-reason') return box(messageTop, messageTop + 48);
+    return box(0, 0);
+  });
+  render(
+    <div className="game-table">
+      <div className="game-table-board" />
+      <TurnGuidePanel phase="movement" guide={guide} warning={warning} />
+    </div>
+  );
+  const message = screen.getByText(warning);
+  expect(screen.getByRole('status').contains(message)).toBe(true);
+  return {
+    height,
+    message,
+    resizeBoard: (top: number, bottom: number) => {
+      boardTop = top;
+      boardBottom = bottom;
+      fireEvent.resize(window);
+    },
+    scrollToGuide: () => {
+      messageTop = height - 60;
+      fireEvent.scroll(window);
+    },
+  };
+}
+
+afterEach(() => jest.restoreAllMocks());
+
+it('keeps a clipped reason above the board without capturing the next tap', () => {
+  const { message, scrollToGuide } = showGuide(
+    148,
+    window.innerHeight + 35,
+    window.innerHeight + 78
+  );
+  expect(message.classList.contains('pointer-events-none')).toBe(true);
+  expect(parseFloat(message.style.top) + window.innerHeight + 78 + 48).toBeLessThan(148);
+  scrollToGuide();
+  expect(message.style.top).toBe('');
+});
+
+it('uses the gap below a scrolled board when the last line of feedback is cut off', () => {
+  const { message, height } = showGuide(-25, window.innerHeight - 92, window.innerHeight - 17);
+  const top = height - 17 + parseFloat(message.style.top);
+  expect(top).toBeGreaterThan(height - 92);
+  expect(top + 48).toBeLessThanOrEqual(height);
+});
+
+it('leaves an already readable reason inline', () => {
+  const { message } = showGuide(70, 400, 480);
+  expect(message.style.top).toBe('');
+});
+
+it('falls back to the inline reason when resizing leaves no room clear of the board', () => {
+  const { message, height, resizeBoard } = showGuide(
+    148,
+    window.innerHeight,
+    window.innerHeight + 10
+  );
+  expect(message.style.top).not.toBe('');
+  resizeBoard(0, height);
+  expect(message.style.top).toBe('');
+  expect(message.classList.contains('pointer-events-none')).toBe(false);
+});

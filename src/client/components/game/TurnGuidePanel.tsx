@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { MouseEventHandler, ReactNode } from 'react';
 import { preventHeldEnter } from '../../utils/playbackShortcuts';
 import clsx from 'clsx';
@@ -34,7 +35,7 @@ export interface TurnGuidePanelProps {
 
 function RingCount({ counts, current, onChoose }: PlacementCount) {
   return (
-    <fieldset className="flex items-center gap-2">
+    <fieldset aria-live="off" className="flex items-center gap-2">
       <legend className="float-left mr-1 text-base text-soft">Rings to place</legend>
       {counts.map((count) => (
         <button
@@ -51,6 +52,58 @@ function RingCount({ counts, current, onChoose }: PlacementCount) {
         </button>
       ))}
     </fieldset>
+  );
+}
+
+function MoveWarning({ reason }: { reason: string }) {
+  const slot = useRef<HTMLParagraphElement>(null);
+  const [offset, setOffset] = useState(0);
+
+  useLayoutEffect(() => {
+    const anchor = slot.current;
+    const board = anchor?.closest('.game-table')?.querySelector('.game-table-board');
+    if (!anchor || !board) return;
+
+    // Measure the original slot, never the displaced text. Keep a single live
+    // announcement and leave the board under the player's finger.
+    const position = () => {
+      const message = anchor.getBoundingClientRect();
+      const bounds = board.getBoundingClientRect();
+      const viewport = window.innerHeight;
+      if (message.bottom <= viewport || bounds.bottom <= 0 || bounds.top >= viewport) {
+        setOffset(0);
+        return;
+      }
+
+      const gap = 12;
+      const above = bounds.top - gap - message.height;
+      const below = bounds.bottom + gap;
+      if (above >= gap) setOffset(above - message.top);
+      else if (below + message.height + gap <= viewport) setOffset(below - message.top);
+      else setOffset(0);
+    };
+    position();
+    window.addEventListener('resize', position);
+    window.addEventListener('scroll', position, true);
+    return () => {
+      window.removeEventListener('resize', position);
+      window.removeEventListener('scroll', position, true);
+    };
+  }, [reason]);
+
+  return (
+    <p ref={slot} className="font-medium text-red-300" data-testid="invalid-move-reason">
+      <span
+        className={clsx(
+          'block',
+          offset !== 0 &&
+            'pointer-events-none relative z-20 rounded bg-slate-950 text-center text-white ring-4 ring-slate-950'
+        )}
+        style={offset ? { top: offset } : undefined}
+      >
+        {reason}
+      </span>
+    </p>
   );
 }
 
@@ -72,6 +125,7 @@ export function TurnGuidePanel({
   actions,
   children,
 }: TurnGuidePanelProps) {
+  const adjustable = placement && placement.counts.length > 1 ? placement : null;
   const timeLeft = countdownMs == null ? null : formatDecisionCountdown(countdownMs);
   return (
     <section
@@ -80,12 +134,17 @@ export function TurnGuidePanel({
       data-testid="turn-guide"
       data-phase={phase}
     >
-      <div role="status" className="grid gap-1.5 lg:gap-3">
+      <div
+        role="status"
+        aria-atomic={adjustable ? false : undefined}
+        className={clsx('grid gap-1.5 lg:gap-3', adjustable && 'justify-self-stretch')}
+      >
         <h2 className="text-[1.6rem] leading-[1.05] lg:text-4xl">{guide.title}</h2>
+        {/* A warning can expire between touch-down and release. Keep its wrapping
+            text below the choices so the pressed button stays under the finger. */}
+        {adjustable && <RingCount {...adjustable} />}
         {warning ? (
-          <p className="font-medium text-red-300" data-testid="invalid-move-reason">
-            {warning}
-          </p>
+          <MoveWarning reason={warning} />
         ) : (
           guide.text && <p className="text-pretty text-soft lg:text-lg">{guide.text}</p>
         )}
@@ -102,7 +161,6 @@ export function TurnGuidePanel({
           {timeLeft} left to choose
         </p>
       )}
-      {placement && placement.counts.length > 1 && <RingCount {...placement} />}
       {children}
       {(actions || onHelp || liveTimeMs != null) && (
         <div className="flex flex-wrap items-center gap-2">

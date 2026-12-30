@@ -11,7 +11,7 @@ import { GameProvider } from '../../../src/client/contexts/GameContext';
 import { BackendGameHost } from '../../../src/client/pages/BackendGameHost';
 import { serializeBoardState } from '../../../src/shared/engine/contracts/serialization';
 import type { GameState, Move, Position } from '../../../src/shared/types/game';
-import { addStack, createTestGameState } from '../../utils/fixtures';
+import { addMarker, addStack, createTestGameState } from '../../utils/fixtures';
 
 jest.mock('socket.io-client', () => ({ io: jest.fn() }));
 jest.mock('../../../src/client/contexts/AuthContext', () => ({ useAuth: jest.fn() }));
@@ -99,6 +99,33 @@ afterEach(() => {
 });
 
 describe('the turn guide while a move is on its way to the server', () => {
+  it('respects hidden move marks without disabling the legal landing', () => {
+    const key = 'ringrift_backend_show_valid_targets';
+    localStorage.setItem(key, 'false');
+    try {
+      const { sent } = mustMove();
+      const board = screen.getByTestId('board-view');
+      expect(board.querySelector('.valid-move-cell')).toBeNull();
+      expect(guide()).not.toHaveTextContent('marked space');
+      fireEvent.click(screen.getByText('More'));
+      fireEvent(screen.getByTestId('backend-advanced-sidebar-panels'), new Event('toggle'));
+      const marks = screen.getByLabelText('Mark the spaces I can use');
+      fireEvent.click(marks);
+      expect(board.querySelector('.valid-move-cell')).not.toBeNull();
+      expect(guide()).toHaveTextContent('marked space');
+      fireEvent.click(marks);
+      expect(board.querySelector('.valid-move-cell')).toBeNull();
+      press({ x: 3, y: 4 });
+      expect(sent).not.toHaveBeenCalled();
+      expect(guide()).toHaveTextContent('That stack cannot land there');
+      expect(guide()).not.toHaveTextContent('marked space');
+      press(landing);
+      expect(sent).toHaveBeenCalledTimes(1);
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
   it('explains an out-of-turn tap without carrying the hint into later turns', () => {
     const move = slide(from, landing);
     const { sent, snapshot } = open({ currentPlayer: 2 }, []);
@@ -137,6 +164,46 @@ describe('the turn guide while a move is on its way to the server', () => {
     press(landing);
     expect(guide()).toHaveTextContent('Sending your move');
   });
+
+  it.each(['button', 'stack'])(
+    'clears a missed landing when changing the pending count by %s',
+    (method) => {
+      const { game, sent, snapshot } = open({ currentPhase: 'ring_placement' }, [
+        place,
+        { ...place, id: 'place-2', placementCount: 2 } as Move,
+        { ...place, id: 'place-3', placementCount: 3 } as Move,
+      ]);
+      // A marker can be a landing but cannot start another placement.
+      const near = { x: 2, y: 3 };
+      addMarker(game.board, near, 2);
+      snapshot();
+      const choose = (name: string) =>
+        fireEvent.click(screen.getByRole('button', { name, pressed: false }));
+      press(from);
+      choose('3');
+      press(near);
+      expect(screen.getByTestId('invalid-move-reason')).toBeVisible();
+      expect(guide().querySelector('button[aria-pressed="true"]')).toHaveTextContent('3');
+      fireEvent.click(screen.getByRole('button', { name: '3', pressed: true }));
+      expect(screen.getByTestId('invalid-move-reason')).toBeVisible();
+
+      if (method === 'stack') press(from);
+      else choose('1');
+      expect(sent).not.toHaveBeenCalled();
+      expect(screen.queryByTestId('invalid-move-reason')).toBeNull();
+      const target = screen
+        .getByTestId('board-view')
+        .querySelector('button[data-x="2"][data-y="3"]');
+      expect(target).not.toHaveClass('invalid-move-shake');
+      expect(target).toHaveClass('valid-move-cell');
+      press(near);
+      expect(screen.getByRole('alertdialog', { name: /costs you your last stack/ })).toBeVisible();
+      expect(sent).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'Move anyway' }));
+      expect(sent).toHaveBeenCalledTimes(1);
+      expect(guide()).toHaveTextContent('Sending your move');
+    }
+  );
 
   it('says so for a ring, and for the move that follows it by itself', () => {
     const { game, sent, snapshot } = open({ currentPhase: 'ring_placement' }, [

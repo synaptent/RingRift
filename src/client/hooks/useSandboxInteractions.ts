@@ -89,7 +89,9 @@ export function useSandboxInteractions({
   const position = sandboxEngine?.getGameState();
   const step =
     position && `${position.currentPlayer}:${position.moveHistory.length}:${position.currentPhase}`;
-  useEffect(clearInvalidMoveMessage, [step, clearInvalidMoveMessage]);
+  // Changing the ring count replaces the placement without adding a step.
+  const placedCount = position?.moveHistory[position.moveHistory.length - 1]?.placementCount;
+  useLayoutEffect(clearInvalidMoveMessage, [step, placedCount, clearInvalidMoveMessage]);
 
   const ringToLeave = useRingToLeave(position, selected);
 
