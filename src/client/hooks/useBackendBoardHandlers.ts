@@ -50,10 +50,13 @@ import type { TerritoryRegionOption } from '../components/TerritoryRegionChoiceD
 import { lineRewardFromClick } from '../utils/lineRewardClick';
 import { territoryChoicesAt } from '../utils/territoryChoiceSpaces';
 import {
+  lineRewardTouchKey,
   onlineBoardCell,
   onlineCellMatch,
   onlinePlacementTargets,
   onlineRegionForDisplay,
+  onlineTerritoryMoves,
+  territoryTouchKey,
 } from '../utils/onlineChoice';
 import { useOnlineRecovery } from './useOnlineRecovery';
 import { usePendingMovement } from './usePendingMovement';
@@ -391,10 +394,11 @@ export interface TerritoryRegionPromptState {
  * Return type for useBackendBoardHandlers hook.
  */
 export interface UseBackendBoardHandlersReturn {
-  /** Which placement or payment this touch can commit. */
+  /** Which placement, claim or payment this touch can commit. */
   placementTouchKey: (pos: Position) => string | null;
   /** Server moves shared by board highlights and direct elimination clicks. */
   eliminationMoves: readonly Move[];
+  territoryMoves: ReturnType<typeof onlineTerritoryMoves>;
   /** Current ring placement count prompt state */
   ringPlacementCountPrompt: RingPlacementPrompt | null;
   /** Current territory region prompt state (for disambiguation) */
@@ -487,9 +491,25 @@ export function useBackendBoardHandlers(
   const [ringPlacementCountPrompt, setRingPlacementCountPrompt] =
     useState<RingPlacementPrompt | null>(null);
 
+  const answeringChoice = !!pendingChoice || choiceUnavailable;
+  const territoryMoves = useMemo(() => {
+    if (
+      answeringChoice ||
+      !validMoves ||
+      !isMyTurn ||
+      !isPlayer ||
+      !isConnectionActive ||
+      gameState?.gameStatus !== 'active' ||
+      gameState.currentPhase !== 'territory_processing'
+    )
+      return null;
+    return onlineTerritoryMoves(validMoves, gameState.board.type);
+  }, [answeringChoice, validMoves, isMyTurn, isPlayer, isConnectionActive, gameState]);
+
   // Territory region prompt state (for disambiguation when multiple regions overlap)
   const [territoryRegionPrompt, setTerritoryRegionPrompt] = useState<
     | (TerritoryRegionPromptState & { choice: PlayerChoice; originals: TerritoryRegionOption[] })
+    | (TerritoryRegionPromptState & { moves: NonNullable<typeof territoryMoves> })
     | null
   >(null);
   const openRegionPrompt = useRef(territoryRegionPrompt);
@@ -498,11 +518,13 @@ export function useBackendBoardHandlers(
     // these options may receive the answer.
     if (
       territoryRegionPrompt &&
-      (territoryRegionPrompt.choice !== pendingChoice ||
-        pendingChoice?.gameId !== gameState?.id ||
-        !isPlayer ||
-        !isConnectionActive ||
-        !onRespondToChoice)
+      ('moves' in territoryRegionPrompt
+        ? territoryRegionPrompt.moves !== territoryMoves
+        : territoryRegionPrompt.choice !== pendingChoice ||
+          pendingChoice?.gameId !== gameState?.id ||
+          !isPlayer ||
+          !isConnectionActive ||
+          !onRespondToChoice)
     ) {
       setTerritoryRegionPrompt(null);
       openRegionPrompt.current = null;
@@ -514,6 +536,7 @@ export function useBackendBoardHandlers(
     };
   }, [
     territoryRegionPrompt,
+    territoryMoves,
     pendingChoice,
     gameState?.id,
     isPlayer,
@@ -533,7 +556,6 @@ export function useBackendBoardHandlers(
   // and store the intended movement here. After phase changes to movement, the hook auto-submits.
   // A server question can precede the board update. Retire both placement
   // controls and any queued landing even if the old legal moves still match.
-  const answeringChoice = !!pendingChoice || choiceUnavailable;
   const movementOwner = useMemo(() => {
     if (answeringChoice) return null;
     if (
@@ -555,10 +577,15 @@ export function useBackendBoardHandlers(
   }, [gameState, isPlayer, isMyTurn, isConnectionActive, answeringChoice]);
 
   // A server question and its legal moves can arrive separately, even
-  // while a finger is on a stack. Never spend a ring on a different offer.
+  // while a finger is down. Never claim or pay for a different offer.
   const placementTouchKey = useCallback(
     (pos: Position) => {
       if (!gameState || !isPlayer || !isConnectionActive) return null;
+      if (pendingChoice?.type === 'line_reward_option') {
+        return lineRewardTouchKey(gameState, pendingChoice);
+      }
+      const regions = pendingChoice?.type === 'region_order' ? pendingChoice : territoryMoves;
+      if (regions) return territoryTouchKey(gameState, regions);
       if (pendingChoice?.type === 'ring_elimination' || eliminationMoves.length > 0) {
         // Reconnects may reorder offers. A move ID can name the same stack
         // even after the number of rings it costs has changed.
@@ -624,6 +651,7 @@ export function useBackendBoardHandlers(
       gameState,
       validMoves,
       pendingChoice,
+      territoryMoves,
       eliminationMoves,
       isPlayer,
       isMyTurn,
@@ -858,19 +886,32 @@ export function useBackendBoardHandlers(
     setTerritoryRegionPrompt(null);
   }, [territoryRegionPrompt]);
 
+  const submitTerritory = useCallback(
+    (option: TerritoryRegionOption) => {
+      submitMoveById(option.moveId);
+      setSelected(undefined);
+      setValidTargets([]);
+    },
+    [submitMoveById, setSelected, setValidTargets]
+  );
+
   // Handle confirming territory region selection from dialog
   const handleConfirmTerritoryRegion = useCallback(
     (selectedOption: TerritoryRegionOption) => {
       if (!territoryRegionPrompt || openRegionPrompt.current !== territoryRegionPrompt) return;
-      const { choice, options, originals } = territoryRegionPrompt;
       closeTerritoryRegionPrompt();
+      if ('moves' in territoryRegionPrompt) {
+        if (territoryRegionPrompt.options.includes(selectedOption)) submitTerritory(selectedOption);
+        return;
+      }
+      const { choice, options, originals } = territoryRegionPrompt;
       // Only a button from this prompt can select the corresponding wire option.
       const original = originals[options.indexOf(selectedOption)];
       if (choice.type === 'region_order' && original) {
         onRespondToChoiceRef.current?.(choice, original);
       }
     },
-    [territoryRegionPrompt, closeTerritoryRegionPrompt]
+    [territoryRegionPrompt, closeTerritoryRegionPrompt, submitTerritory]
   );
 
   // Handle cell click
@@ -1259,31 +1300,21 @@ export function useBackendBoardHandlers(
         return;
       }
 
-      // Territory choices are already canonical moves supplied by the backend.
-      // Match the clicked cell against the move's region payload and submit that
-      // exact move rather than re-deriving any territory rules in the adapter.
-      if (gameState.currentPhase === 'territory_processing') {
-        const territoryMoves = Array.isArray(validMoves)
-          ? validMoves.filter((m) => m.type === 'choose_territory_option')
-          : [];
-        const territoryMove = territoryMoves.find((move) => {
-          const regionSpaces = move.disconnectedRegions?.[0]?.spaces ?? [];
-          return (
-            regionSpaces.some((space) => positionsEqual(space, pos)) ||
-            (move.to != null && positionsEqual(move.to, pos))
-          );
-        });
-
-        if (territoryMove) {
-          submitMoveById(territoryMove.id);
-          setSelected(undefined);
-          setValidTargets([]);
-          return;
-        }
-
-        // While a region decision is pending, clicks outside its canonical
-        // region are invalid and must not fall through to elimination handling.
-        if (territoryMoves.length > 0) {
+      // A shared cell must not silently choose the first region in wire order.
+      if (territoryMoves) {
+        if (currentPendingChoice) return;
+        const matches = territoryMoves.options.filter((option) =>
+          option.spaces.some((space) => sameCell(space, pos))
+        );
+        if (matches.length === 1 && matches[0]) {
+          submitTerritory(matches[0]);
+        } else if (matches.length > 1) {
+          setTerritoryRegionPrompt({
+            moves: territoryMoves,
+            options: matches,
+            clickedPosition: pos,
+          });
+        } else {
           const reason = analyzeInvalid(gameState, pos, {
             isPlayer,
             isMyTurn,
@@ -1293,8 +1324,8 @@ export function useBackendBoardHandlers(
             mustMoveFrom,
           });
           triggerInvalidMove(pos, reason);
-          return;
         }
+        return;
       }
 
       if (canEliminateInPhase(gameState.currentPhase)) {
@@ -1439,6 +1470,8 @@ export function useBackendBoardHandlers(
       triggerInvalidMove,
       chooseRecovery,
       eliminationMoves,
+      territoryMoves,
+      submitTerritory,
       movementOwner,
       submitWithLanding,
       pendingChoice,
@@ -1625,6 +1658,7 @@ export function useBackendBoardHandlers(
   return {
     placementTouchKey,
     eliminationMoves,
+    territoryMoves,
     ringPlacementCountPrompt,
     territoryRegionPrompt,
     pendingRingPlacement,

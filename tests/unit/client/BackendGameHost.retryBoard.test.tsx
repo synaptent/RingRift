@@ -1521,6 +1521,114 @@ it.each([
 it.each([
   ['hex8', 'pulse'],
   ['hex8', 'press'],
+  ['hexagonal', 'press'],
+  ['hex8', 'representative'],
+  ['hex8', 'overlap'],
+  ['hex8', 'unavailable'],
+  ['hex8', 'replaced'],
+  ['hex8', 'cube'],
+] as const)('handles a %s restored claim without a question (%s)', (boardType, check) => {
+  const game = createTestGameState({
+    boardType,
+    currentPlayer: 1,
+    currentPhase: 'territory_processing',
+    numPlayers: 2,
+  });
+  addStack(game.board, { x: -1, y: 0, z: 1 }, 1, 2);
+  const { gameId, socket } = openReturningGame(undefined, game);
+  const sent = jest.fn();
+  const replied = jest.fn();
+  socket.on('player_move_by_id', sent);
+  socket.on('player_choice_response', replied);
+  const start = { x: 1, y: 0 };
+  const end = check === 'cube' ? { x: 2, y: 0, z: -2 } : { x: 2, y: 0 };
+  const claim = {
+    type: 'choose_territory_option',
+    id: 'area',
+    player: 1,
+    moveNumber: 1,
+    to: check === 'representative' ? end : start,
+    ...(check === 'representative'
+      ? {}
+      : {
+          disconnectedRegions: [
+            { spaces: [start, end], controllingPlayer: 1, isDisconnected: true },
+          ],
+        }),
+  };
+  const other = { type: claim.type, id: 'other', player: 1, moveNumber: 1, to: { ...end, z: -2 } };
+  const skip = {
+    type: 'skip_territory_processing',
+    id: 'skip',
+    player: 1,
+    moveNumber: 1,
+    to: { x: 0, y: 0 },
+  };
+  const restore = (shared: boolean) =>
+    act(() => {
+      socket.emit('game_state', {
+        type: 'game_update',
+        data: {
+          gameId,
+          gameState: { ...game, board: serializeBoardState(game.board) },
+          validMoves: shared ? [claim, other, skip] : [claim, { ...other, player: 2 }, skip],
+        },
+        timestamp: new Date().toISOString(),
+      });
+    });
+  const shared = check === 'overlap' || check === 'replaced';
+  restore(shared);
+  const button = (x: number) => {
+    const cell = screen
+      .getByTestId('board-view')
+      .querySelector(`button[data-x="${x}"][data-y="0"][data-z="${-x}"]`);
+    if (!cell) throw new Error('Missing region cell');
+    return cell;
+  };
+  if (check === 'unavailable') {
+    act(() => {
+      socket.emit('player_choice_required', {
+        gameId,
+        playerNumber: 1,
+        id: 'missing',
+        type: 'region_order',
+        options: [],
+      });
+    });
+    expect(button(2)).not.toHaveClass('decision-pulse-territory');
+    fireEvent.click(button(2));
+    expect(sent).not.toHaveBeenCalled();
+    return;
+  }
+  expect(button(0)).not.toHaveClass('decision-pulse-territory');
+  fireEvent.click(button(0));
+  expect(sent).not.toHaveBeenCalled();
+  if (check === 'pulse') {
+    expect(button(1)).toHaveClass('decision-pulse-territory');
+    expect(button(2)).toHaveClass('decision-pulse-territory');
+  }
+  fireEvent.click(button(2));
+  if (shared) {
+    expect(sent).not.toHaveBeenCalled();
+    const dialog = within(screen.getByTestId('territory-region-choice-overlay'));
+    const [first, second] = dialog.getAllByRole('button');
+    if (!first || !second) throw new Error('Missing territory choices');
+    if (check === 'replaced') {
+      restore(false);
+      expect(screen.queryByTestId('territory-region-choice-overlay')).toBeNull();
+      fireEvent.click(second);
+      expect(sent).not.toHaveBeenCalled();
+      fireEvent.click(button(2));
+    } else fireEvent.click(second);
+  }
+  expect(sent.mock.calls).toEqual([[{ gameId, moveId: check === 'overlap' ? 'other' : 'area' }]]);
+  expect(replied).not.toHaveBeenCalled();
+  expect(start).not.toHaveProperty('z');
+});
+
+it.each([
+  ['hex8', 'pulse'],
+  ['hex8', 'press'],
   ['hex8', 'mapped'],
   ['hex8', 'representative'],
   ['hex8', 'overlap'],
@@ -1616,6 +1724,105 @@ it.each([
   expect(replied.mock.calls[0][0].selectedOption).toBe(claim);
   expect(claim.representativePosition).not.toHaveProperty('z');
   expect(moved).not.toHaveBeenCalled();
+});
+
+describe.each(['square8', 'hex8'] as const)('%s line touch', (boardType) => {
+  it.each([
+    'late question',
+    'new question',
+    'new move',
+    'different markers',
+    'paid line',
+    'same choices',
+    'overlap',
+  ])('only claims the markers touched after a reconnect (%s)', (change) => {
+    const game = createTestGameState({
+      boardType,
+      currentPlayer: 1,
+      currentPhase: 'line_processing',
+      numPlayers: 2,
+    });
+    const hex = boardType === 'hex8';
+    addStack(game.board, hex ? { x: 2, y: -1, z: -1 } : { x: 2, y: 1 }, 1, 2);
+    const row = Array.from({ length: 6 }, (_, i) => ({ x: hex ? i - 3 : i, y: 0 }));
+    const markers = row.map(({ x, y }) => (hex ? { x, y, z: -x } : { x, y }));
+    for (const pos of markers) addMarker(game.board, pos, 1);
+    const { gameId, socket, snapshot } = openReturningGame(undefined, game);
+    snapshot(socket);
+    const answer = jest.fn();
+    socket.on('player_choice_response', answer);
+    const offer = (fresh: boolean) => {
+      const cells = fresh ? markers : row;
+      const left = { optionId: 'left', positions: cells.slice(0, 4), isCollapseAll: false };
+      const right = {
+        optionId: fresh && change === 'new move' ? 'other' : 'right',
+        positions: fresh && change === 'different markers' ? cells.slice(1, 5) : cells.slice(2),
+        isCollapseAll: false,
+      };
+      const paid = { optionId: 'right', positions: cells, isCollapseAll: true };
+      const segments =
+        fresh && change === 'paid line'
+          ? [paid]
+          : change === 'overlap'
+            ? [{ ...paid, optionId: 'all' }, left, right]
+            : fresh
+              ? [right, left]
+              : [left, right];
+      const id = fresh && change === 'new question' ? 'another' : 'line';
+      act(() => {
+        socket.emit('player_choice_required', {
+          gameId,
+          id,
+          playerNumber: 1,
+          prompt: 'Which markers?',
+          type: 'line_reward_option',
+          options: segments.map((segment) =>
+            segment.isCollapseAll
+              ? 'option_1_collapse_all_and_eliminate'
+              : 'option_2_min_collapse_no_elimination'
+          ),
+          segments,
+          linePositions: cells,
+        });
+      });
+      return {
+        choiceId: id,
+        choiceType: 'line_reward_option',
+        playerNumber: 1,
+        selectedOption: right.optionId,
+      };
+    };
+    if (change !== 'late question') offer(false);
+    const target = () =>
+      screen.getByTestId('board-view').querySelector(`button[data-x="${row[4].x}"][data-y="0"]`);
+    const cell = target();
+    if (!cell) throw new Error('Missing marker');
+    const down = () => fireEvent.touchStart(cell, { touches: [{ clientX: 5, clientY: 5 }] });
+    const up = () => fireEvent.touchEnd(cell, { touches: [] });
+    const click = () => {
+      const event = new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 });
+      Object.defineProperty(event, 'pointerType', { value: 'touch' });
+      fireEvent(cell, event);
+    };
+    down();
+    const held = change === 'paid line' || change === 'new question';
+    if (!held) up();
+    const expected = offer(true);
+    expect(target()).toBe(cell);
+    if (held) up();
+    act(() => {
+      jest.advanceTimersByTime(350);
+    });
+    click();
+    if (change !== 'same choices') {
+      expect(answer).not.toHaveBeenCalled();
+      if (change === 'overlap') return;
+      down();
+      up();
+      click();
+    }
+    expect(answer.mock.calls).toEqual([[expected]]);
+  });
 });
 
 it.each([

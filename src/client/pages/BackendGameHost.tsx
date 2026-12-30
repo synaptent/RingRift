@@ -933,10 +933,12 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   // Derive decision-phase board highlights (if any) from the current GameState
   // and pending PlayerChoice, then feed them into the BoardViewModel so the
   // BoardView can render consistent geometry overlays for all roles.
-  const baseDecisionHighlights = deriveBoardDecisionHighlights(
-    gameState,
-    onlineChoiceForHighlights(pendingChoice, gameState.board)
-  );
+  const baseDecisionHighlights =
+    boardHandlers.territoryMoves?.marks ??
+    deriveBoardDecisionHighlights(
+      gameState,
+      onlineChoiceForHighlights(pendingChoice, gameState.board)
+    );
 
   // Optional-capture visibility (backend): when the game is in capture phase
   // with no explicit PlayerChoice but canonical overtaking_capture moves
