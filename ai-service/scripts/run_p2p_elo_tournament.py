@@ -34,6 +34,7 @@ import sys
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import closing
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -49,6 +50,7 @@ from app.config.thresholds import ELO_K_FACTOR, INITIAL_ELO_RATING
 from app.models import BoardType
 from app.models.discovery import discover_models
 from app.config.cluster_auth import cluster_auth_headers
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 # ============================================
 # AI Type Calibration Configurations
@@ -451,7 +453,7 @@ class P2PEloTournament:
         """Save Elo ratings to the leaderboard database."""
         self.elo_db_path.parent.mkdir(parents=True, exist_ok=True)
 
-        with sqlite3.connect(str(self.elo_db_path)) as conn:
+        with closing(sqlite3.connect(str(self.elo_db_path))) as conn, conn:
             cursor = conn.cursor()
 
             # Create tables if needed
@@ -616,7 +618,7 @@ class P2PEloTournament:
         if not self.state or not self.state.ratings:
             # Try loading from DB
             if self.elo_db_path.exists():
-                with sqlite3.connect(str(self.elo_db_path)) as conn:
+                with closing(open_readonly_sqlite(self.elo_db_path, recover_hot_journal=True)) as conn:
                     cursor = conn.cursor()
                     cursor.execute("""
                         SELECT agent_id, rating, games_played, wins, losses, draws

@@ -31,6 +31,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -39,6 +40,7 @@ from typing import Any, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
+from app.utils.sqlite_utils import open_readonly_sqlite
 from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("hot_data_path")
@@ -158,7 +160,7 @@ class HotDataPath:
         total = 0
         for db_path in db_paths:
             try:
-                with sqlite3.connect(db_path) as conn:
+                with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
                     cursor = conn.execute("SELECT COUNT(*) FROM games")
                     total += cursor.fetchone()[0]
             except (sqlite3.Error, OSError, IndexError):
