@@ -25,9 +25,10 @@
 
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { toast } from 'react-hot-toast';
-import type { Position, GameState } from '../../shared/types/game';
+import type { Position, GameState, MoveType } from '../../shared/types/game';
 import { positionToString } from '../../shared/types/game';
 import { useSoundOptional } from '../contexts/SoundContext';
+import { onlineCellMatch } from '../utils/onlineChoice';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Types
@@ -95,9 +96,13 @@ export interface AnalyzeInvalidMoveOptions {
   isConnected?: boolean;
   // Allow undefined explicitly for exactOptionalPropertyTypes compatibility
   selectedPosition?: Position | null | undefined;
-  // Accept Move[]: `from` and `to` can be undefined (e.g. skip_placement / no_*_action)
   validMoves?:
-    | Array<{ type?: string; from?: Position | undefined; to?: Position | undefined }>
+    | Array<{
+        type?: string;
+        player?: number;
+        from?: Position | undefined;
+        to?: Position | undefined;
+      }>
     | undefined;
   mustMoveFrom?: Position | undefined;
 }
@@ -190,10 +195,20 @@ export function analyzeInvalidMove(
   const posKey = positionToString(position);
   const hasStack = !!board.stacks.get(posKey);
 
+  // Passes can carry a placeholder destination at (0, 0), also a real board cell.
+  const sameCell = onlineCellMatch(board.type);
+  const offeredAtCell = (type: MoveType) =>
+    validMoves.some(
+      (move) =>
+        move.type === type &&
+        (move.player === undefined || move.player === gameState.currentPlayer) &&
+        !!move.to &&
+        sameCell(move.to, position)
+    );
+
   // Chain capture phase: must continue the chain
   if (phase === 'chain_capture') {
-    const isValidChainTarget = validMoves.some((m) => !!m.to && positionToString(m.to) === posKey);
-    if (!isValidChainTarget) {
+    if (!offeredAtCell('continue_capture_segment') && !offeredAtCell('overtaking_capture')) {
       return 'chain_capture_must_continue';
     }
   }
@@ -211,8 +226,7 @@ export function analyzeInvalidMove(
 
   // Ring placement phase
   if (phase === 'ring_placement') {
-    const isValidPlacement = validMoves.some((m) => !!m.to && positionToString(m.to) === posKey);
-    if (!isValidPlacement) {
+    if (!offeredAtCell('place_ring')) {
       if (hasStack) {
         return 'stack_on_stack_not_allowed';
       }

@@ -695,7 +695,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     choosePlacementCount,
   } = boardHandlers;
 
-  // A press belongs to one decision. Clear its hint before painting the next one.
+  // A different stack or ring count changes legal landings within the same turn.
   useLayoutEffect(clearInvalidMoveMessage, [
     clearInvalidMoveMessage,
     gameState?.id,
@@ -703,6 +703,8 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     gameState?.currentPhase,
     gameState?.moveHistory.length,
     pendingChoice?.id,
+    selected?.x,
+    selected?.y,
     pendingRingPlacement?.positionKey,
     pendingRingPlacement?.currentCount,
     isMyTurn,
@@ -720,8 +722,6 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     play: (to) => gameState && handleBackendCellClick(to, gameState.board),
   });
 
-  // Ring placement keyboard shortcuts (Enter to confirm, Escape to cancel)
-  // This effect is placed after boardHandlers destructuring to avoid temporal dead zone issues.
   useEffect(() => {
     if (!pendingRingPlacement) return;
 
