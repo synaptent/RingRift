@@ -19,6 +19,7 @@ Usage:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import socket
 import time
@@ -195,7 +196,7 @@ async def get_cluster_status():
     - Peer connectivity
     - Active job counts
     """
-    p2p_status = _get_p2p_status()
+    p2p_status = await asyncio.to_thread(_get_p2p_status)
 
     if p2p_status is None:
         # P2P daemon not running - return degraded status
@@ -304,7 +305,10 @@ async def list_nodes():
     - Activity status
     """
     manifest = _require_cluster_manifest()
-    peers = {peer.get("node_id"): peer for peer in _read_peers(_get_p2p_status() or {})}
+    peers = {
+        peer.get("node_id"): peer
+        for peer in _read_peers((await asyncio.to_thread(_get_p2p_status)) or {})
+    }
 
     return [_describe_node(manifest, node_id, peers) for node_id in manifest.get_all_nodes()]
 
@@ -321,7 +325,7 @@ async def get_node_details(node_id: str):
     """
     manifest = _require_cluster_manifest()
 
-    p2p_status = _get_p2p_status() or {}
+    p2p_status = (await asyncio.to_thread(_get_p2p_status)) or {}
     peers = {peer.get("node_id"): peer for peer in _read_peers(p2p_status)}
     node = _describe_node(manifest, node_id, peers)
 
@@ -351,8 +355,6 @@ async def trigger_sync(request: SyncTriggerRequest | None = None):
         )
 
     try:
-        import asyncio
-
         # Start daemon if not running
         if not daemon._running:
             await daemon.start()
@@ -386,7 +388,7 @@ async def cluster_health_check():
     Returns 200 if cluster is healthy, 503 otherwise.
     Suitable for load balancer health checks.
     """
-    p2p_status = _get_p2p_status()
+    p2p_status = await asyncio.to_thread(_get_p2p_status)
 
     if p2p_status is None:
         raise HTTPException(status_code=503, detail="P2P daemon not running")
@@ -417,7 +419,7 @@ async def get_cluster_config():
 
         # This debug endpoint should reflect the current on-disk config instead
         # of any cached bootstrap snapshot.
-        cluster_cfg = load_cluster_config(force_reload=True)
+        cluster_cfg = await asyncio.to_thread(load_cluster_config, force_reload=True)
 
         if not cluster_cfg.hosts_raw:
             return {"configured": False, "hosts": [], "sync_routing": {}}
@@ -517,7 +519,7 @@ async def get_aggregated_health():
     not_running = response.not_running
 
     # 1. P2P mesh health
-    p2p_status = _get_p2p_status()
+    p2p_status = await asyncio.to_thread(_get_p2p_status)
     if p2p_status is not None:
         response.p2p_healthy = True
         response.p2p_leader = p2p_status.get("leader_id")
