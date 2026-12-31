@@ -167,8 +167,10 @@ class TestOnRegressionCritical:
     """Tests for _on_regression_critical handler."""
 
     @pytest.mark.asyncio
-    async def test_regression_critical_logs_event(self):
-        """Test that critical regression is logged."""
+    async def test_regression_critical_logs_event(self, caplog):
+        """Test that critical regression is logged and emits cluster alert."""
+        import logging
+
         from app.coordination.daemon_event_handlers import DaemonEventHandlers
 
         mock_manager = MagicMock()
@@ -185,10 +187,14 @@ class TestOnRegressionCritical:
             }
         )
 
-        with patch.object(handlers, "_emit_cluster_alert", new_callable=AsyncMock):
+        with (
+            caplog.at_level(logging.INFO, logger="app.coordination.daemon_event_handlers"),
+            patch.object(handlers, "_emit_cluster_alert", new_callable=AsyncMock) as mock_emit,
+        ):
             await handlers._on_regression_critical(event)
 
-        # Should not raise any errors
+        mock_emit.assert_awaited_once()
+        assert any("hex8_2p" in rec.message for rec in caplog.records)
 
     @pytest.mark.asyncio
     async def test_regression_critical_emits_alert(self):
@@ -265,18 +271,22 @@ class TestOnRegressionCritical:
             "previous_elo": 1500,
         }
 
-        with patch.object(handlers, "_emit_cluster_alert", new_callable=AsyncMock):
+        with patch.object(handlers, "_emit_cluster_alert", new_callable=AsyncMock) as mock_emit:
             await handlers._on_regression_critical(event)
 
-        # Should not raise any errors
+        mock_emit.assert_awaited_once()
+        assert mock_emit.call_args.kwargs["config_key"] == "hex8_2p"
+        assert mock_emit.call_args.kwargs["alert_type"] == "regression_critical"
 
 
 class TestOnSelfplayTargetUpdated:
     """Tests for _on_selfplay_target_updated handler."""
 
     @pytest.mark.asyncio
-    async def test_selfplay_target_updated_logs_event(self):
+    async def test_selfplay_target_updated_logs_event(self, caplog):
         """Test that target update is logged."""
+        import logging
+
         from app.coordination.daemon_event_handlers import DaemonEventHandlers
 
         mock_manager = MagicMock()
@@ -292,9 +302,10 @@ class TestOnSelfplayTargetUpdated:
             }
         )
 
-        await handlers._on_selfplay_target_updated(event)
+        with caplog.at_level(logging.INFO, logger="app.coordination.daemon_event_handlers"):
+            await handlers._on_selfplay_target_updated(event)
 
-        # Should not raise any errors
+        assert any("hex8_2p" in rec.message for rec in caplog.records)
 
     @pytest.mark.asyncio
     async def test_selfplay_target_triggers_immediate_check_on_high_priority(self):
@@ -361,8 +372,10 @@ class TestOnExplorationBoost:
     """Tests for _on_exploration_boost handler."""
 
     @pytest.mark.asyncio
-    async def test_exploration_boost_logs_event(self):
+    async def test_exploration_boost_logs_event(self, caplog):
         """Test that exploration boost is logged."""
+        import logging
+
         from app.coordination.daemon_event_handlers import DaemonEventHandlers
 
         mock_manager = MagicMock()
@@ -378,9 +391,10 @@ class TestOnExplorationBoost:
             }
         )
 
-        await handlers._on_exploration_boost(event)
+        with caplog.at_level(logging.INFO, logger="app.coordination.daemon_event_handlers"):
+            await handlers._on_exploration_boost(event)
 
-        # Should not raise any errors
+        assert any("hex8_2p" in rec.message for rec in caplog.records)
 
     @pytest.mark.asyncio
     async def test_exploration_boost_applies_to_scheduler(self):
@@ -422,8 +436,10 @@ class TestOnDaemonStatusChanged:
     """Tests for _on_daemon_status_changed handler."""
 
     @pytest.mark.asyncio
-    async def test_daemon_status_changed_logs_event(self):
+    async def test_daemon_status_changed_logs_event(self, caplog):
         """Test that status change is logged."""
+        import logging
+
         from app.coordination.daemon_event_handlers import DaemonEventHandlers
 
         mock_manager = MagicMock()
@@ -439,9 +455,10 @@ class TestOnDaemonStatusChanged:
             }
         )
 
-        await handlers._on_daemon_status_changed(event)
+        with caplog.at_level(logging.DEBUG, logger="app.coordination.daemon_event_handlers"):
+            await handlers._on_daemon_status_changed(event)
 
-        # Should not raise any errors
+        assert any("AUTO_SYNC" in rec.message for rec in caplog.records)
 
     @pytest.mark.asyncio
     async def test_daemon_status_changed_restarts_failed_daemon(self):
@@ -502,11 +519,13 @@ class TestOnDaemonStatusChanged:
 
     @pytest.mark.asyncio
     async def test_daemon_status_changed_ignores_unknown_type(self):
-        """Test that unknown daemon type is handled gracefully."""
+        """Test that unknown daemon type is ignored without triggering restart."""
         from app.coordination.daemon_event_handlers import DaemonEventHandlers
 
+        mock_lifecycle = AsyncMock()
         mock_manager = MagicMock()
         mock_manager._daemons = {}
+        mock_manager._lifecycle = mock_lifecycle
         handlers = DaemonEventHandlers(mock_manager)
 
         event = MockEvent(
@@ -517,8 +536,9 @@ class TestOnDaemonStatusChanged:
             }
         )
 
-        # Should not raise
         await handlers._on_daemon_status_changed(event)
+
+        mock_lifecycle.restart_daemon.assert_not_awaited()
 
 
 class TestOnHostOffline:
@@ -738,8 +758,10 @@ class TestOnBackpressureActivated:
     """Tests for _on_backpressure_activated handler."""
 
     @pytest.mark.asyncio
-    async def test_backpressure_activated_logs_event(self):
+    async def test_backpressure_activated_logs_event(self, caplog):
         """Test that backpressure activation is logged without errors."""
+        import logging
+
         from app.coordination.daemon_event_handlers import DaemonEventHandlers
 
         mock_manager = MagicMock()
@@ -754,8 +776,10 @@ class TestOnBackpressureActivated:
             }
         )
 
-        # Should not raise, just log
-        await handlers._on_backpressure_activated(event)
+        with caplog.at_level(logging.INFO, logger="app.coordination.daemon_event_handlers"):
+            await handlers._on_backpressure_activated(event)
+
+        assert any("backpressure" in rec.message.lower() for rec in caplog.records)
 
     @pytest.mark.asyncio
     async def test_backpressure_activated_pauses_daemons(self):
@@ -826,8 +850,10 @@ class TestOnBackpressureReleased:
     """Tests for _on_backpressure_released handler."""
 
     @pytest.mark.asyncio
-    async def test_backpressure_released_logs_event(self):
+    async def test_backpressure_released_logs_event(self, caplog):
         """Test that backpressure release is logged without errors."""
+        import logging
+
         from app.coordination.daemon_event_handlers import DaemonEventHandlers
 
         mock_manager = MagicMock()
@@ -836,8 +862,10 @@ class TestOnBackpressureReleased:
 
         event = MockEvent(payload={"duration_seconds": 120.5})
 
-        # Should not raise, just log
-        await handlers._on_backpressure_released(event)
+        with caplog.at_level(logging.INFO, logger="app.coordination.daemon_event_handlers"):
+            await handlers._on_backpressure_released(event)
+
+        assert any("backpressure" in rec.message.lower() for rec in caplog.records)
 
     @pytest.mark.asyncio
     async def test_backpressure_released_resumes_daemons(self):
@@ -871,8 +899,10 @@ class TestOnDiskSpaceLow:
     """Tests for _on_disk_space_low handler."""
 
     @pytest.mark.asyncio
-    async def test_disk_space_low_logs_critical(self):
+    async def test_disk_space_low_logs_critical(self, caplog):
         """Test that critical disk space is logged."""
+        import logging
+
         from app.coordination.daemon_event_handlers import DaemonEventHandlers
 
         mock_manager = MagicMock()
@@ -889,8 +919,10 @@ class TestOnDiskSpaceLow:
             }
         )
 
-        # Should not raise, just log
-        await handlers._on_disk_space_low(event)
+        with caplog.at_level(logging.WARNING, logger="app.coordination.daemon_event_handlers"):
+            await handlers._on_disk_space_low(event)
+
+        assert any("disk" in rec.message.lower() or "90" in rec.message for rec in caplog.records)
 
     @pytest.mark.asyncio
     async def test_disk_space_low_pauses_daemons_at_critical(self):
