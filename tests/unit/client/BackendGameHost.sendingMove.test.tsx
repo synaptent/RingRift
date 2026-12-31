@@ -112,6 +112,21 @@ describe('the turn guide while a move is on its way to the server', () => {
     }
   }
 
+  it('keeps a second tap closing How this works from moving the selected stack', () => {
+    const { sent } = mustMove();
+    const opener = screen.getByTestId('turn-guide-help');
+    opener.focus();
+    fireEvent.click(opener);
+    const close = screen.getByRole('button', { name: 'Close' });
+    tap(close, 1000);
+    expect(close.isConnected).toBe(false);
+    expect(opener).toHaveFocus();
+    tap(landingCell(), 1080, 62);
+    expect(sent).not.toHaveBeenCalled();
+    tap(landingCell(), 1430);
+    expect(sent).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['button', 'backdrop'])(
     'does not send a move on a second tap closing the controls via the %s',
     (via) => {

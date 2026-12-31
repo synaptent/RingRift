@@ -1440,6 +1440,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
               optionalStep={optionalStep}
               onDecline={unlessHeld(declineOptionalStep)}
               controlsOpen={showBoardControls}
+              guardDismiss={controlsPress.guardDismiss}
               onSwapColours={
                 canSwapColours
                   ? unlessHeld(() =>
