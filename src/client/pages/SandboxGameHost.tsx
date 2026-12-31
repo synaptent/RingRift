@@ -139,6 +139,7 @@ import { useGameSoundEffects } from '../hooks/useGameSoundEffects';
 import { continueClock, useSandboxClock } from '../hooks/useSandboxClock';
 import { useSandboxAITracking } from '../hooks/useSandboxAITracking';
 import { useSandboxAIServiceStatus } from '../hooks/useSandboxAIServiceStatus';
+import { useLocalLinePayment } from '../hooks/useLineRewardVisibility';
 import { useSandboxBoardSelection } from '../hooks/useSandboxBoardSelection';
 import { launchNotices, useSandboxGameLifecycle } from '../hooks/useSandboxGameLifecycle';
 import { useGlobalGameShortcuts } from '../hooks/useKeyboardNavigation';
@@ -1851,11 +1852,9 @@ export const SandboxGameHost: React.FC = () => {
 
   const displayedValidTargets = overlays.showValidTargets ? primaryValidTargets : [];
 
-  // Derive decision-phase highlights from the current sandbox GameState and
-  // whichever PlayerChoice is currently active. Capture-direction choices
-  // take precedence over generic pending choices so that landing/target
-  // geometry is always visible while the capture UI is open.
+  // Capture choices take priority over other prompts.
   const activePendingChoice: PlayerChoice | null = sandboxCaptureChoice ?? sandboxPendingChoice;
+  useLocalLinePayment(table.ref, !reviewing && isPersonsTurn ? activePendingChoice : null);
 
   const stackDrag =
     isPersonsTurn &&

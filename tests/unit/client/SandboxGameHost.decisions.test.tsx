@@ -112,7 +112,7 @@ jest.mock('../../../src/client/components/BoardView', () => {
       }
       return React.createElement(
         'div',
-        { 'data-testid': 'board-view', 'data-board-type': boardType },
+        { role: 'grid', 'data-testid': 'board-view', 'data-board-type': boardType },
         cells
       );
     }),
@@ -783,6 +783,62 @@ describe('SandboxGameHost - Pending Decisions', () => {
       expect(lastBoardViewProps.validTargets).toEqual([]);
       expect(lastBoardViewProps.selectedPosition).toBeUndefined();
     }
+  });
+
+  it('brings a hidden board back once when a line needs a stack, without taking focus', () => {
+    const state = createSandboxGameState({ currentPhase: 'line_processing', gameStatus: 'active' });
+    const payment = {
+      id: 'payment',
+      gameId: state.id,
+      playerNumber: 1,
+      type: 'ring_elimination',
+      eliminationContext: 'line',
+      prompt: 'Pick a stack',
+      options: [0, 1].map((x) => ({
+        moveId: String(x),
+        stackPosition: { x, y: 0 },
+        capHeight: 1,
+        totalHeight: 1,
+        ringsToEliminate: 1,
+      })),
+    } as const;
+    mockSandboxValue = createMockSandboxContext({
+      isConfigured: true,
+      sandboxEngine: {
+        getGameState: () => state,
+        getVictoryResult: () => null,
+        getGameEndExplanation: () => null,
+      },
+    });
+    const game = () => (
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
+    const { rerender } = render(game());
+    const board = screen.getByTestId('board-view');
+    const scroll = jest.fn();
+    board.scrollIntoView = scroll;
+    const bounds = jest.spyOn(board, 'getBoundingClientRect');
+    const focus = document.activeElement;
+    bounds.mockReturnValue({ top: -320, bottom: -26, height: 294 } as DOMRect);
+    mockSandboxValue.sandboxPendingChoice = { ...payment, eliminationContext: 'territory' };
+    rerender(game());
+    mockSandboxValue.sandboxPendingChoice = { ...payment, options: payment.options.slice(0, 1) };
+    rerender(game());
+    expect(scroll).not.toHaveBeenCalled();
+
+    mockSandboxValue.sandboxPendingChoice = payment;
+    rerender(game());
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(focus);
+    rerender(game());
+    expect(scroll).toHaveBeenCalledTimes(1);
+
+    bounds.mockReturnValue({ top: 20, bottom: 314, height: 294 } as DOMRect);
+    mockSandboxValue.sandboxPendingChoice = { ...payment, id: 'next' };
+    rerender(game());
+    expect(scroll).toHaveBeenCalledTimes(1);
   });
 
   it('applies decision-phase highlights to the sandbox BoardView when a pending choice is active', () => {
