@@ -295,6 +295,13 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   // A retained board can still look active while the room reconnects.
   // An open computer offer also pauses play until the host replies.
   const liveTurn = playing && gameId === routeGameId && connectionStatus === 'connected';
+  // The connection banner may be above a phone's viewport while the player
+  // is looking at their next move. Offer the same retry there, once needed.
+  const retryAtBoard =
+    playing && gameId === routeGameId && connectionStatus === 'disconnected' && !isConnecting
+      ? connection.reconnect
+      : undefined;
+
   const announceTurn = liveTurn && !aiFallback?.offerId;
 
   const finalScoring = scoreEnding(victoryState, gameState);
@@ -1423,6 +1430,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
               isMyTurn={isMyTurn}
               isConnected={isConnectionActive}
               isSendingMove={isSendingMove}
+              onReconnect={retryAtBoard}
               onRetryPass={retryPass}
               movingAutomatically={movingAutomatically}
               result={turnStatus}

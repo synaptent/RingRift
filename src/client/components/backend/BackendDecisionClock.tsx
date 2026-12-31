@@ -1,4 +1,5 @@
 import React, { createContext, useContext } from 'react';
+import { LineClockReady } from '../../hooks/useLineRewardVisibility';
 import { useGameState } from '../../hooks/useGameState';
 import {
   useBackendDecisionUI,
@@ -104,7 +105,7 @@ export function TimedTurnGuide({
       {timed && timeoutAction && (
         <p className="text-soft">If time runs out, the game will {timeoutAction}.</p>
       )}
-      {children}
+      <LineClockReady.Provider value={timeRemainingMs !== null}>{children}</LineClockReady.Provider>
     </TurnGuidePanel>
   );
 }

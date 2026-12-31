@@ -18,6 +18,7 @@ import { useTurnHelp, type RulesUxHelpContext } from '../../hooks/useTurnHelp';
 import { AIThinkTimeProgress } from '../AIThinkTimeProgress';
 import { TeachingOverlay } from '../TeachingOverlay';
 import { lineCostsRing } from '../../utils/lineRewardDisplay';
+import { describeChoiceTimeout } from '../../utils/choiceTimeout';
 import { LineRewardChoices } from '../game/LineRewardChoices';
 import {
   DECLINE_LABEL,
@@ -47,6 +48,7 @@ export interface BackendTurnGuideProps {
   isConnected: boolean;
   /** The player's move has left, and the server has yet to answer. */
   isSendingMove: boolean;
+  onReconnect?: (() => void) | undefined;
   onRetryPass?: (() => void) | null;
   movingAutomatically?: boolean;
   /** Set once the game has ended. */
@@ -123,6 +125,7 @@ export function BackendTurnGuide({
   isMyTurn,
   isConnected,
   isSendingMove,
+  onReconnect,
   onRetryPass,
   movingAutomatically,
   result,
@@ -175,7 +178,9 @@ export function BackendTurnGuide({
     if (!isConnected) {
       return {
         title: isPlaying ? 'Moves are paused' : 'The picture is paused',
-        text: 'The game carries on when the connection is back.',
+        text: onReconnect
+          ? 'Check your connection, then rejoin the game.'
+          : 'The game carries on when the connection is back.',
         topic: null,
       };
     }
@@ -282,11 +287,13 @@ export function BackendTurnGuide({
             : null
         }
         timed={canAct && !!choice && isAnsweredOnPage(choice)}
-        timeoutAction={choice?.timeoutAction}
+        timeoutAction={choice ? describeChoiceTimeout(choice, gameState.boardType) : undefined}
         onHelp={topic ? (event) => help.showTopic(topic, event) : undefined}
         actions={
           result?.onShow ? (
             <Button onClick={result.onShow}>See the result</Button>
+          ) : !isConnected && !result && onReconnect ? (
+            <Button onClick={onReconnect}>Reconnect</Button>
           ) : retryPass ? (
             <Button onClick={retryPass} onKeyDown={preventRepeatedChoice}>
               {movingAutomatically ? 'Retry move' : 'Retry pass'}
