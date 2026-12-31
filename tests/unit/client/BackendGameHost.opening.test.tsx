@@ -247,3 +247,21 @@ it('can undo a tentative stack before swapping without committing any rings', ()
   expect(sent).toHaveBeenCalledTimes(1);
   expect(sent.mock.calls[0][0].move.moveType).toBe('swap_sides');
 });
+
+it('keeps a full-length opponent name readable alongside the turn and clock', () => {
+  const { game, publish, sent } = open(1);
+  const name = 'RhythmAndBluesPlayerOfTheYear123';
+  publish({
+    ...game,
+    players: game.players.map((player) =>
+      player.playerNumber === 2 ? { ...player, username: name, timeRemaining: 600000 } : player
+    ),
+  });
+  const heading = screen.getByRole('heading', { name: 'Waiting for ' + name });
+  const panel = screen.getByTestId('player-panel-2');
+  expect(panel).toHaveAccessibleName(name);
+  expect(panel).toContainElement(screen.getByTitle(name));
+  expect(panel).toContainElement(screen.getByTestId('player-clock-2'));
+  expect(heading.closest('[data-testid="turn-guide"]')).toHaveClass('[overflow-wrap:anywhere]');
+  expect(sent).not.toHaveBeenCalled();
+});
