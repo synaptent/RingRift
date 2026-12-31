@@ -721,6 +721,9 @@ def _get_python_state_for_ts_k(
     return state
 
 
+_CLEANUP_JOIN_TIMEOUT_SECONDS = 5.0
+
+
 def run_ts_replay(
     db_path: Path,
     game_id: str,
@@ -974,13 +977,13 @@ def run_ts_replay(
         with contextlib.suppress(Exception):
             proc.wait(timeout=5)
         if stderr_thread is not None:
-            stderr_thread.join(timeout=5)
+            stderr_thread.join(timeout=_CLEANUP_JOIN_TIMEOUT_SECONDS)
         raise
     finally:
         if proc.stdout is not None:
             with contextlib.suppress(OSError):
                 proc.stdout.close()
-        if proc.stderr is not None:
+        if proc.stderr is not None and (stderr_thread is None or not stderr_thread.is_alive()):
             with contextlib.suppress(OSError):
                 proc.stderr.close()
 

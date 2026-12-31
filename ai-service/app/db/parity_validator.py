@@ -529,7 +529,6 @@ def _run_ts_replay(db_path: Path, game_id: str) -> tuple[int, dict[int, StateSum
             stdout, stderr = proc.communicate(timeout=120)
         except BaseException:
             proc.kill()
-            proc.communicate()
             raise
 
     if proc.returncode != 0:
