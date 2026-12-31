@@ -97,6 +97,25 @@ describe('BoardView accessibility announcements', () => {
     expect(announcement).toHaveTextContent('Piece selected. 2 valid moves available');
   });
 
+  it('clears the move count on Undo and announces the same placement again', () => {
+    const placed = (
+      <BoardView
+        boardType="square8"
+        board={emptyBoard()}
+        selectedPosition={{ x: 1, y: 1 }}
+        validTargets={[{ x: 1, y: 2 }]}
+      />
+    );
+    const { rerender } = render(placed);
+    const status = screen.getByRole('status');
+    expect(status).toHaveTextContent('Piece selected. 1 valid move available');
+
+    rerender(<BoardView boardType="square8" board={emptyBoard()} />);
+    expect(status).toBeEmptyDOMElement();
+    rerender(placed);
+    expect(status).toHaveTextContent('Piece selected. 1 valid move available');
+  });
+
   it.each([
     ['ArrowUp', -1],
     ['ArrowDown', 1],

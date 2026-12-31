@@ -488,8 +488,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
     cancelTouchGesture();
   }, [canTap, canDoubleTap, cancelTouchGesture]);
 
-  // Screen reader announcements
-  const [announcement, setAnnouncement] = useState<string>('');
+  // Keyboard feedback can temporarily replace the current selection's move count.
+  const [keyAnnouncement, setKeyAnnouncement] = useState<string | null>(null);
 
   // Precompute a lookup map for view-model cells when provided
   const cellByKey = useMemo(() => {
@@ -762,13 +762,13 @@ export const BoardView: React.FC<BoardViewProps> = ({
             const stack = board.stacks.get(positionToString(focusedPosition));
             if (decisionChoiceKind === 'line_reward') {
               // The focused menu announces itself. No empty cell was selected.
-              setAnnouncement('');
+              setKeyAnnouncement('');
             } else if (stack) {
-              setAnnouncement(
+              setKeyAnnouncement(
                 `Selected stack at position. Height ${stack.stackHeight}, controlled by player ${stack.controllingPlayer}`
               );
             } else {
-              setAnnouncement('Selected empty cell');
+              setKeyAnnouncement('Selected empty cell');
             }
           }
           break;
@@ -778,7 +778,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
           e.preventDefault();
           if (e.repeat) return;
           onClearSelection();
-          setAnnouncement('Selection cleared');
+          setKeyAnnouncement('Selection cleared');
           break;
         case 'Home': {
           e.preventDefault();
@@ -833,14 +833,14 @@ export const BoardView: React.FC<BoardViewProps> = ({
     ]
   );
 
-  // Announce valid moves when selection changes
+  // Undo and pointer input can clear a selection without pressing Escape.
+  const selectionAnnouncement =
+    selectedPosition && validTargets.length > 0
+      ? `Piece selected. ${validTargets.length} valid move${validTargets.length === 1 ? '' : 's'} available`
+      : '';
   useEffect(() => {
-    if (selectedPosition && validTargets.length > 0) {
-      setAnnouncement(
-        `Piece selected. ${validTargets.length} valid move${validTargets.length === 1 ? '' : 's'} available`
-      );
-    }
-  }, [selectedPosition, validTargets.length]);
+    if (selectionAnnouncement) setKeyAnnouncement(null);
+  }, [selectedPosition, selectionAnnouncement]);
 
   // Register cell ref for keyboard navigation
   const registerCellRef = useCallback((key: string, ref: HTMLButtonElement | null) => {
@@ -1508,7 +1508,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
         />
       )}
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
-        {announcement}
+        {keyAnnouncement ?? selectionAnnouncement}
       </div>
     </div>
   );
