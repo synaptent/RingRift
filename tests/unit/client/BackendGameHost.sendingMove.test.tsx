@@ -721,6 +721,23 @@ describe('presses on the board while a jump is on its way to the server', () => 
     expect(guide()).not.toHaveTextContent('You have to keep jumping');
   });
 
+  it.each(['capture', 'chain_capture'] as const)(
+    'explains the price of a marker only while it is a jump landing (%s)',
+    (phase) => {
+      const { game, sent, snapshot } = jumping(phase);
+      const warning = 'Landing on a marker costs your top ring.';
+      addMarker(game.board, elsewhere, 1);
+      snapshot();
+      expect(guide()).not.toHaveTextContent(warning);
+      addMarker(game.board, landing, 2);
+      snapshot();
+      expect(guide()).toHaveTextContent(warning);
+      press(further);
+      expect(sent).toHaveBeenCalledTimes(1);
+      expect(guide()).not.toHaveTextContent(warning);
+    }
+  );
+
   it('drops the complaint about an earlier press once the jump leaves', () => {
     const { sent } = jumping();
     press(elsewhere);

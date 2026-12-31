@@ -25,7 +25,7 @@ import { LineRewardChoices } from '../game/LineRewardChoices';
 import {
   DECLINE_LABEL,
   areasOnOffer,
-  describeChain,
+  describeJumps,
   describeClaimCost,
   describeLandings,
   describeLastTurn,
@@ -311,7 +311,7 @@ export function BackendTurnGuide({
         ),
       isSending: isSendingMove,
       mustSlide: validMoves.some((move) => move.type === 'recovery_slide'),
-      chain: describeChain(validMoves, board),
+      ...describeJumps(gameState, validMoves, choice),
       ...(mustPay && { owesRingsFor: PAYMENT_REASON[phase] ?? 'line' }),
       optionalStep,
       claimReason: whyClaimable(board, areasOnOffer(choice), nameOf),
