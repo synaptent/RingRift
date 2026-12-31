@@ -168,7 +168,10 @@ it('does not count another room as a previous connection when the first join ret
     socket.emit('game_state', snapshot);
   });
   expect(toast.success).toHaveBeenCalledTimes(1);
-  expect(toast.success).toHaveBeenCalledWith('Reconnected!', { id: 'reconnecting' });
+  expect(toast.success).toHaveBeenCalledWith('Reconnected!', {
+    id: 'reconnecting',
+    className: 'room-reconnected',
+  });
 });
 
 it.each([9999, 10000])(

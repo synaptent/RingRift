@@ -4,6 +4,7 @@
 
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: 'others' 'board' 'guide' 'near' 'tools';
   gap: 0.625rem;
   width: 100%;
   max-width: 85rem;
@@ -20,19 +21,60 @@
   padding-inline: 0.25rem;
 }
 
-@media (min-width: 64rem) {
-  .game-table {
-    --board-max-height: calc(100dvh - 6.5rem);
-
-    grid-template:
-      'board others' auto
-      'board guide' minmax(15rem, 1fr)
-      'board near' auto
-      'board tools' auto / minmax(0, 1fr) 22.5rem;
-    gap: 1.25rem 3.25rem;
-    padding: 0 max(1rem, 4vw) 1.5rem;
+/* The near panel can sit a full screen below the board. Place its one
+   running clock beside the instruction, outside the live announcement. */
+@media (width < 64rem) {
+  .game-table:has(.game-table-near [data-turn-clock]) {
+    position: relative;
   }
 
+  .game-table:has(.game-table-guide h2) .game-table-near [data-turn-clock] {
+    position: absolute;
+    grid-area: guide;
+    top: 0;
+    right: 0.25rem;
+    font-size: 1rem;
+    line-height: 1.25;
+  }
+
+  html[data-look]:not([data-look='tabletop']) .game-table-near [data-turn-clock] {
+    top: 0.75rem;
+    right: 1rem;
+  }
+
+  .game-table:has(.game-table-near [data-turn-clock]) .game-table-guide h2 {
+    margin-inline-end: 4rem;
+  }
+}
+
+@media (width < 22rem) {
+  html[data-look]:not([data-look='tabletop'])
+    .game-table:has(.game-table-near [data-turn-clock])
+    .game-table-guide {
+    padding: 0.25rem 0.375rem;
+  }
+
+  html[data-look]:not([data-look='tabletop']) .game-table-near [data-turn-clock] {
+    top: 0.25rem;
+    right: 0.375rem;
+  }
+}
+
+/* Put the next action beside the board on short phones. The scores may
+   need several rows, so show them below the guide and give tools the full width. */
+@media (35rem <= width < 64rem) and (max-height: 32rem) {
+  .game-table {
+    --board-max-height: calc(100dvh - 4rem);
+
+    grid-template:
+      'board guide' auto
+      'board others' auto
+      'board near' 1fr
+      'tools tools' auto / min(52%, 100% - 18rem) minmax(0, 1fr);
+  }
+}
+
+@media (min-width: 64rem), (min-width: 35rem) and (max-height: 32rem) {
   .game-table-others {
     grid-area: others;
   }
@@ -47,9 +89,6 @@
 
   .game-table-guide {
     grid-area: guide;
-    align-self: center;
-    min-height: 0;
-    padding: 0;
   }
 
   .game-table-near {
@@ -58,6 +97,26 @@
 
   .game-table-tools {
     grid-area: tools;
+  }
+}
+
+@media (min-width: 64rem) {
+  .game-table {
+    --board-max-height: calc(100dvh - 6.5rem);
+
+    grid-template:
+      'board others' auto
+      'board guide' minmax(15rem, 1fr)
+      'board near' auto
+      'board tools' auto / minmax(0, 1fr) 22.5rem;
+    gap: 1.25rem 3.25rem;
+    padding: 0 max(1rem, 4vw) 1.5rem;
+  }
+
+  .game-table-guide {
+    align-self: center;
+    min-height: 0;
+    padding: 0;
   }
 }
 
@@ -93,5 +152,30 @@
 @media (prefers-reduced-motion: reduce) {
   .result-ring-drop {
     animation: none;
+  }
+}
+
+/* A return can coincide with a timed choice. Keep the toast's live region
+   but show its message alongside the clock so it can't cover the board or
+   time left. Reserve the space so the choices stay still when it expires. */
+.choice-connection {
+  visibility: hidden;
+}
+
+body:has(.room-reconnected) .choice-connection {
+  visibility: visible;
+}
+
+body:has(.choice-connection) .room-reconnected {
+  clip-path: inset(50%);
+  pointer-events: none;
+}
+
+/* Narrow side panels wrap the five-space choice. Keep the clock above all
+   three answers in landscape. Buttons keep their 44px minimum height. */
+@media (35rem <= width < 64rem) and (max-height: 22rem) {
+  .game-table-guide button:has(.choice-swatch) {
+    padding: 0.25rem 0.5rem;
+    line-height: 1.375;
   }
 }

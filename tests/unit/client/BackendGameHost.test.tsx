@@ -133,6 +133,7 @@ let mockDecisionPhaseTimeoutWarning: any = null;
 
 let mockConnectionStatus: 'connected' | 'connecting' | 'reconnecting' | 'disconnected' =
   'connected';
+const mockJoinRoom = jest.fn();
 let mockIsConnecting = false;
 let mockConnectionError: string | null = null;
 let mockLastHeartbeatAt: number | null = Date.now();
@@ -175,7 +176,7 @@ jest.mock('@/client/hooks/useGameConnection', () => ({
     statusLabel: 'Connected',
     statusColorClass: 'text-emerald-300',
     timeSinceHeartbeat: mockLastHeartbeatAt ? Date.now() - mockLastHeartbeatAt : null,
-    connectToGame: jest.fn(),
+    connectToGame: mockJoinRoom,
     disconnect: jest.fn(),
     error: mockConnectionError,
     lastHeartbeatAt: mockLastHeartbeatAt,
@@ -2074,6 +2075,30 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     // The clicked cell should receive the invalid-move shake class for visual feedback
     expect(invalidCell.className).toContain('invalid-move-shake');
+  });
+
+  it('offers a retry beside the board only after automatic reconnection stops', () => {
+    setBackendHostState({ phase: 'ring_placement', validMoves: [] });
+    mockConnectionStatus = 'disconnected';
+    const { rerender } = render(<BackendGameHost gameId="game-123" />);
+    mockJoinRoom.mockClear();
+
+    const label = 'Reconnect';
+    const retry = screen.getByRole('button', { name: label });
+    expect(screen.getByTestId('turn-guide')).toContainElement(retry);
+    fireEvent.click(retry);
+    expect(mockJoinRoom.mock.calls).toEqual([['game-123']]);
+    expect(mockSubmitMove).not.toHaveBeenCalled();
+
+    mockConnectionStatus = 'reconnecting';
+    mockIsConnecting = true;
+    rerender(<BackendGameHost gameId="game-123" />);
+    expect(screen.queryByRole('button', { name: label })).toBeNull();
+
+    mockConnectionStatus = 'connected';
+    mockIsConnecting = false;
+    rerender(<BackendGameHost gameId="game-123" />);
+    expect(screen.queryByRole('button', { name: label })).toBeNull();
   });
 
   it('drives reconnect UX from reconnecting to fresh game_state with a clean HUD', () => {

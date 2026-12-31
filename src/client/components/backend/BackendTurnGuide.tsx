@@ -1,3 +1,4 @@
+import { SwapOffer } from '../SwapOffer';
 import { useState } from 'react';
 import { isMoveValidInPhase } from '../../../shared/engine/phaseValidation';
 import { didCurrentTurnIncludeRecoverySlide } from '../../../shared/engine/turnHistory';
@@ -18,6 +19,7 @@ import { useTurnHelp, type RulesUxHelpContext } from '../../hooks/useTurnHelp';
 import { AIThinkTimeProgress } from '../AIThinkTimeProgress';
 import { TeachingOverlay } from '../TeachingOverlay';
 import { lineCostsRing } from '../../utils/lineRewardDisplay';
+import { describeChoiceTimeout } from '../../utils/choiceTimeout';
 import { LineRewardChoices } from '../game/LineRewardChoices';
 import {
   DECLINE_LABEL,
@@ -47,6 +49,7 @@ export interface BackendTurnGuideProps {
   isConnected: boolean;
   /** The player's move has left, and the server has yet to answer. */
   isSendingMove: boolean;
+  onReconnect?: (() => void) | undefined;
   onRetryPass?: (() => void) | null;
   movingAutomatically?: boolean;
   /** Set once the game has ended. */
@@ -65,6 +68,7 @@ export interface BackendTurnGuideProps {
   optionalStep: OptionalStep | null;
   onDecline: () => void;
   onSwapColours: (() => void) | undefined;
+  controlsOpen?: boolean;
   /** Why the last press did nothing. */
   warning: string | null;
   /** The server is about to choose for the player. */
@@ -123,6 +127,7 @@ export function BackendTurnGuide({
   isMyTurn,
   isConnected,
   isSendingMove,
+  onReconnect,
   onRetryPass,
   movingAutomatically,
   result,
@@ -139,6 +144,7 @@ export function BackendTurnGuide({
   optionalStep,
   onDecline,
   onSwapColours,
+  controlsOpen,
   warning,
   isTimeNearlyUp,
   autoResolved,
@@ -175,7 +181,9 @@ export function BackendTurnGuide({
     if (!isConnected) {
       return {
         title: isPlaying ? 'Moves are paused' : 'The picture is paused',
-        text: 'The game carries on when the connection is back.',
+        text: onReconnect
+          ? 'Check your connection, then rejoin the game.'
+          : 'The game carries on when the connection is back.',
         topic: null,
       };
     }
@@ -253,8 +261,14 @@ export function BackendTurnGuide({
 
   const { topic } = guide;
   const showSwap = canAct && onSwapColours;
+  // An automatic move needs no landing tap. Keep its progress or retry instruction visible.
   const showHint =
-    isPlaying && isConnected && !result && gameState.gameStatus === 'active' && !passTitle;
+    isPlaying &&
+    isConnected &&
+    !result &&
+    gameState.gameStatus === 'active' &&
+    !passTitle &&
+    !movingAutomatically;
   return (
     <>
       <TimedTurnGuide
@@ -272,24 +286,23 @@ export function BackendTurnGuide({
                 counts: placement.placeMovesAtPos.map((move) => move.placementCount ?? 1),
                 current: placement.currentCount,
                 onChoose: onPlacementCount,
+                ...(!retryPass && { onCancel: onCancelPlacement }),
               }
             : null
         }
         timed={canAct && !!choice && isAnsweredOnPage(choice)}
-        timeoutAction={choice?.timeoutAction}
+        timeoutAction={choice ? describeChoiceTimeout(choice, gameState.boardType) : undefined}
         onHelp={topic ? (event) => help.showTopic(topic, event) : undefined}
         actions={
           result?.onShow ? (
             <Button onClick={result.onShow}>See the result</Button>
+          ) : !isConnected && !result && onReconnect ? (
+            <Button onClick={onReconnect}>Reconnect</Button>
           ) : retryPass ? (
             <Button onClick={retryPass} onKeyDown={preventRepeatedChoice}>
               {movingAutomatically ? 'Retry move' : 'Retry pass'}
             </Button>
-          ) : canAct && placement ? (
-            <Button variant="outline" onClick={onCancelPlacement}>
-              Take it back
-            </Button>
-          ) : canAct && optionalStep ? (
+          ) : canAct && !placement && optionalStep ? (
             <Button
               variant="outline"
               key={JSON.stringify([
@@ -323,16 +336,7 @@ export function BackendTurnGuide({
             Time is nearly up. If you don't choose, the game chooses for you.
           </p>
         )}
-        {showSwap && (
-          <div className="flex flex-wrap items-center gap-3">
-            <p className="text-soft">
-              Or take over the first player's position. You can only do this now.
-            </p>
-            <Button variant="outline" onKeyDown={preventRepeatedChoice} onClick={onSwapColours}>
-              Swap colours
-            </Button>
-          </div>
-        )}
+        {showSwap && <SwapOffer onSwap={showSwap} covered={controlsOpen || !!help.overlay} />}
         {!result && isConnected && thinkingAI && (
           <ComputerProgress
             key={[

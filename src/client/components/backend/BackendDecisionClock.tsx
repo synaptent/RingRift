@@ -1,4 +1,5 @@
 import React, { createContext, useContext } from 'react';
+import { LineClockReady, useLinePaymentVisibility } from '../../hooks/useLineRewardVisibility';
 import { useGameState } from '../../hooks/useGameState';
 import {
   useBackendDecisionUI,
@@ -99,12 +100,19 @@ export function TimedTurnGuide({
   timeoutAction?: string | undefined;
 }) {
   const { timeRemainingMs } = useClock();
+  const { pendingChoice } = useCurrentDecision();
+  const paymentNotice = useLinePaymentVisibility(
+    pendingChoice,
+    timed && timeRemainingMs !== null && timeRemainingMs > 0
+  );
   return (
     <TurnGuidePanel {...props} countdownMs={timed ? timeRemainingMs : null}>
       {timed && timeoutAction && (
-        <p className="text-soft">If time runs out, the game will {timeoutAction}.</p>
+        <p ref={paymentNotice} className="text-soft">
+          If time runs out, the game will {timeoutAction}.
+        </p>
       )}
-      {children}
+      <LineClockReady.Provider value={timeRemainingMs !== null}>{children}</LineClockReady.Provider>
     </TurnGuidePanel>
   );
 }

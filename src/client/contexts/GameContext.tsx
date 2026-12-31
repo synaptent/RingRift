@@ -635,6 +635,7 @@ export function GameProvider({
       setGameState(board);
     };
 
+    let rejoinNotice: string | undefined;
     const handlers: GameEventHandlers = {
       onGameState: (payload: GameStateUpdateMessage) => {
         const { data } = payload || ({} as GameStateUpdateMessage);
@@ -858,7 +859,13 @@ export function GameProvider({
         const retry = retryRef.current;
         retryRef.current =
           status === 'reconnecting' ? (joinedRoom.current ? 'rejoin' : 'join') : null;
-        if (status !== 'connected') retireLiveBoard();
+        if (status !== 'connected') {
+          // The toast outlives the room. Remove it before showing a new
+          // offline warning, even when both events share a render.
+          if (rejoinNotice) toast.remove(rejoinNotice);
+          rejoinNotice = undefined;
+          retireLiveBoard();
+        }
 
         setConnectionStatus(status);
         setIsConnecting(status === 'connecting' || status === 'reconnecting');
@@ -875,7 +882,10 @@ export function GameProvider({
             setError(null);
           }
           if (retry === 'rejoin') {
-            toast.success('Reconnected!', { id: 'reconnecting' });
+            rejoinNotice = toast.success('Reconnected!', {
+              id: 'reconnecting',
+              className: 'room-reconnected',
+            });
           }
         }
       },

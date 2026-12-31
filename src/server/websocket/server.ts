@@ -1231,8 +1231,8 @@ export class WebSocketServer {
       return false;
     const choiceId = pending.choice.id;
 
-    // An observer can wait for the lock. A deciding player switching back
-    // needs the prompt to release that lock, so verify their seat here.
+    // Only observers can wait for the move lock if the prompt changes.
+    // Verify the returning decider's seat here so they can answer the current prompt.
     const maySwitch = () =>
       !!socket.gameId &&
       !watching &&
@@ -1279,7 +1279,7 @@ export class WebSocketServer {
           (p) => p.id === userId && p.type === 'human' && p.playerNumber === number
         ) ||
         !live ||
-        live.choice.id !== choiceId ||
+        (watching && live.choice.id !== choiceId) ||
         live.choice.gameId !== gameId ||
         live.choice.playerNumber !== decider ||
         !canResume() ||

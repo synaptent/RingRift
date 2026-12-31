@@ -1082,6 +1082,55 @@ it('lets a failed fork stay on the same recording and frame', async () => {
   expect(pending.engine()).toBe(pending.original);
 });
 
+it.each(['immediate', 'delayed', 'move away', 'decline'])(
+  'keeps play reachable after an offscreen position picker returns (%s)',
+  async (path) => {
+    const { user, engine, before, opener, check } = await openSavedPosition();
+    jest.spyOn(opener, 'getBoundingClientRect').mockReturnValue({
+      top: window.innerHeight + 120,
+      bottom: window.innerHeight + 164,
+    } as DOMRect);
+    let finish!: () => void;
+    if (path === 'immediate') check.mockResolvedValueOnce('local_heuristic');
+    else {
+      check.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = () => resolve(path === 'decline' ? null : 'local_heuristic');
+        })
+      );
+    }
+
+    await user.keyboard('{Enter}');
+    if (path !== 'immediate') {
+      expect(screen.getByRole('button', { name: 'Cancel check' })).toHaveFocus();
+      if (path === 'move away') {
+        const other = render(<button type="button">Outside game</button>).getByText('Outside game');
+        other.focus();
+        await act(async () => finish());
+        expect(engine()).not.toBe(before);
+        expect(other).toHaveFocus();
+        return;
+      }
+      await act(async () => finish());
+    }
+    if (path === 'decline') {
+      expect(engine()).toBe(before);
+      expect(opener).toHaveFocus();
+      return;
+    }
+
+    const board = screen.getByTestId('board-view');
+    expect(engine()).not.toBe(before);
+    expect(board).toHaveFocus();
+    expect(fireEvent.keyDown(board, { key: 'Enter', repeat: true })).toBe(false);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(check).toHaveBeenCalledTimes(1);
+    await user.keyboard('{Home}');
+    expect(board).not.toHaveFocus();
+    expect(board).toContainElement(document.activeElement as HTMLElement);
+  }
+);
+
 it('loads once without reopening the picker when the opponent replies immediately', async () => {
   const { user, engine, before, opener, check } = await openSavedPosition();
   await user.keyboard('{Enter}');

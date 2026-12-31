@@ -4,6 +4,7 @@ import { formatPosition } from '../../shared/engine/notation';
 import { getChoiceViewModel, type ChoiceViewModel } from '../adapters/choiceViewModels';
 import { useChoiceRevision } from '../hooks/useChoiceRevision';
 import { getCountdownSeverity } from '../utils/countdown';
+import { describeChoiceTimeout } from '../utils/choiceTimeout';
 import { SpacesPicture, eachSpaceOnce } from './SpacesPicture';
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
@@ -270,7 +271,7 @@ export const ChoiceDialog: React.FC<ChoiceDialogProps> = ({
 
         {choice.timeoutAction && (
           <p className="text-sm text-soft">
-            When time runs out, the game will {choice.timeoutAction}.
+            When time runs out, the game will {describeChoiceTimeout(choice, boardType)}.
           </p>
         )}
 

@@ -74,3 +74,16 @@ it('falls back to the inline reason when resizing leaves no room clear of the bo
   expect(message.style.top).toBe('');
   expect(message.classList.contains('pointer-events-none')).toBe(false);
 });
+
+it('offers an inline return label only beside the choice clock without announcing it twice', () => {
+  const { rerender } = render(
+    <TurnGuidePanel phase="line_processing" guide={guide} countdownMs={30000} />
+  );
+  const timer = screen.getByTestId('decision-countdown');
+  const confirmation = screen.getByText(/Online/);
+  expect(timer.contains(confirmation)).toBe(true);
+  expect(confirmation.classList.contains('choice-connection')).toBe(true);
+  expect(confirmation.getAttribute('aria-hidden')).toBe('true');
+  rerender(<TurnGuidePanel phase="movement" guide={guide} />);
+  expect(screen.queryByText(/Online/)).toBeNull();
+});
