@@ -173,6 +173,9 @@ class TestReadonlyCallers:
         assert checker.check_schema_consistency(db) is True
         assert checker.check_data_integrity(db) is True
         assert checker.check_game_quality(db) is True
+        moves_ok, moves_stats = checker.check_games_with_moves(db)
+        assert moves_ok is True
+        assert moves_stats["games_with_moves"] == 2
         report = checker._generate_full_report(db)
         assert report.total_games == 2
         assert report.valid_games == 2
@@ -182,6 +185,11 @@ class TestReadonlyCallers:
         assert checker.check_schema_consistency(empty) is False
         assert checker.check_data_integrity(empty) is False
         assert checker.check_game_quality(empty) is False
+        empty_moves_ok, _ = checker.check_games_with_moves(empty)
+        assert empty_moves_ok is False
+        empty_export_ok, _ = validate_database_for_export(empty, board_type="hex8", num_players=2)
+        assert empty_export_ok is False
+        assert wal.exists()
         assert wal.read_bytes() == b"unsaved games in wal"
 
     def test_canonical_sources_reads_wal_without_wal_and_preserves_empty_wal(
