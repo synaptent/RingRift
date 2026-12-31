@@ -759,9 +759,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
             const cell = cellRefs.current.get(positionToString(focusedPosition));
             if (cell !== e.currentTarget.ownerDocument.activeElement) return;
             onCellClick(focusedPosition);
-            // Announce selection
             const stack = board.stacks.get(positionToString(focusedPosition));
-            if (stack) {
+            if (decisionChoiceKind === 'line_reward') {
+              // The focused menu announces itself. No empty cell was selected.
+              setAnnouncement('');
+            } else if (stack) {
               setAnnouncement(
                 `Selected stack at position. Height ${stack.stackHeight}, controlled by player ${stack.controllingPlayer}`
               );
@@ -822,6 +824,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
       focusedPosition,
       onCellClick,
       isSpectator,
+      decisionChoiceKind,
       board.stacks,
       moveFocus,
       onClearSelection,
