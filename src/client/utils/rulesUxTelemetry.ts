@@ -443,7 +443,7 @@ export const TEACHING_TOPICS_COPY: Record<string, TeachingTopicCopy> = {
   stack_movement: {
     topicId: 'stack_movement',
     heading: 'Moving a stack',
-    body: 'Move any stack with your ring on top in a straight line, at least as many spaces as it has rings. It leaves one of your markers where it started.',
+    body: 'If you placed a ring this turn, only that stack can move. Otherwise, pick one with your ring on top. Move straight at least one space per ring in the stack. You leave a marker behind.',
   },
   capturing: {
     topicId: 'capturing',

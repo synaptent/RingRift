@@ -166,6 +166,7 @@ Description (used in [`TeachingOverlay.TEACHING_CONTENT.victory_stalemate`](../.
 
 **Canonical rule (R090–R092)**
 
+- If you placed rings this turn, only the stack you placed them on may move or jump. Otherwise, you may use any stack you control that has a legal move or jump.
 - A stack with height `H` moves in a straight line.
 - It must move **at least** `H` spaces and may move farther if the path stays legal.
 - The path cannot pass through other stacks or collapsed territory spaces; markers do not block movement.
@@ -176,7 +177,7 @@ Description (used in [`TeachingOverlay.TEACHING_CONTENT.victory_stalemate`](../.
 **TeachingOverlay – Stack Movement description**
 Used in [`TeachingOverlay.TEACHING_CONTENT.stack_movement`](../../src/client/components/TeachingOverlay.tsx):
 
-- `"Move any stack with your ring on top in a straight line, at least as many spaces as it has rings. It leaves one of your markers where it started."`
+- `"If you placed a ring this turn, only that stack can move. Otherwise, pick one with your ring on top. Move straight at least one space per ring in the stack. You leave a marker behind."`
 
 **Turn guide – Movement**
 See section 8.
