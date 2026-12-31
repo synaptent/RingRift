@@ -2435,12 +2435,12 @@ export const SandboxGameHost: React.FC = () => {
         sandboxGameState.currentPlayer
       ),
     });
-
     const { topic } = guide;
     return (
       <SandboxTurnGuide
         state={sandboxGameState}
         engine={sandboxEngine}
+        placementTargets={placementTargets}
         nameOf={nameOf}
         guide={guide}
         paused={isPaused && !stepping}
