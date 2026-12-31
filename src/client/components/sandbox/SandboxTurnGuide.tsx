@@ -99,7 +99,9 @@ function useLocalGuide(state: GameState, engine: Props['engine'], title: string)
 
   useLayoutEffect(() => {
     const before = previous.current;
-    previous.current = engine && human ? { engine, seat, moves, title } : null;
+    // Declining a jump can end the computer's turn without another animation.
+    // Remember the outgoing seat even when only the next player is human.
+    previous.current = engine ? { engine, seat, moves, title } : null;
     if (!before || before.engine !== engine || !human) return;
 
     const handoff = before.seat !== seat && moves > before.moves && phase === 'ring_placement';

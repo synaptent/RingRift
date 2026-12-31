@@ -1,5 +1,10 @@
 import { test, expect } from '@playwright/test';
-import { goToSandbox, assertNoErrors, startSharedDeviceGame } from './helpers/test-utils';
+import {
+  goToSandbox,
+  assertNoErrors,
+  startAgainstLevel2,
+  startSharedDeviceGame,
+} from './helpers/test-utils';
 
 /**
  * E2E Test Suite: Sandbox Touch-First Flows (Mobile)
@@ -210,6 +215,50 @@ test.describe('First turn on a landscape phone', () => {
     await next.tap();
     await expect(next).toHaveAttribute('aria-pressed', 'true');
     expect(await board.boundingBox()).toEqual(start);
+  });
+
+  test('shows the next turn when the computer passes up a jump', async ({ page }) => {
+    const board = page.getByTestId('board-view');
+    const guide = page.getByTestId('turn-guide').getByRole('heading');
+    const from = { x: 5, y: 4 };
+    const to = { x: 5, y: 0 };
+    let pinned: Awaited<ReturnType<typeof board.boundingBox>> = null;
+    // Leave a jump over d8, then decline it. There is no final animation.
+    await page.route('**/sandbox/ai/move', async (route) => {
+      const phase = route.request().postDataJSON().state.currentPhase;
+      if (phase === 'capture') {
+        // Read further down the side while the computer is thinking.
+        await guide.evaluate((el) =>
+          window.scrollBy({
+            top: Math.ceil(el.getBoundingClientRect().bottom) + 16,
+            behavior: 'instant',
+          })
+        );
+        await expect(guide).not.toBeInViewport();
+        await expect(board).toBeInViewport({ ratio: 1 });
+        pinned = await board.boundingBox();
+        return route.fulfill({ json: { move: { type: 'skip_capture', player: 2, to } } });
+      }
+      const move =
+        phase === 'ring_placement'
+          ? { type: 'place_ring', player: 2, to: from, placementCount: 1 }
+          : { type: 'move_stack', player: 2, from, to };
+      return route.fulfill({ json: { move } });
+    });
+    await startAgainstLevel2(page, 'square8');
+    await expect(guide).toContainText('Your turn: place a ring');
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+    await board.locator('button[data-x="3"][data-y="4"]').tap();
+    const landing = board.locator('button[data-x="3"][data-y="0"]');
+    await expect(landing).toHaveClass(/valid-move-cell/);
+    await landing.tap();
+    await expect(guide).toContainText('Your turn:');
+    expect(pinned).not.toBeNull();
+    await expect(guide).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('player-clock-1')).toBeInViewport({ ratio: 1 });
+    expect(await board.boundingBox()).toEqual(pinned);
   });
 
   test('closing help after rotation brings the local board back into view', async ({ page }) => {
