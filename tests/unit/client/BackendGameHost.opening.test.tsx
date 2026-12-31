@@ -1,4 +1,5 @@
 /** @jest-environment jsdom */
+import { createTestGameState } from '../../utils/fixtures';
 import { EventEmitter } from 'events';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -24,12 +25,12 @@ jest.mock('../../../src/client/utils/errorReporting', () => ({
 }));
 
 const swap = () => screen.queryByRole('button', { name: 'Swap colours' });
-function open(viewer = 2) {
+function open(viewer = 2, opening?: GameState) {
   // Rebuild the exact offer before the recorded swap, including both no-actions.
   const record = source as unknown as GameRecord;
   const before = record.moves.findIndex((m) => m.type === 'swap_sides');
-  const game = reconstructStateAtMove(record, before);
-  expect(shouldOfferSwapSides(game)).toBe(true);
+  const game = opening ?? reconstructStateAtMove(record, before);
+  expect(shouldOfferSwapSides(game)).toBe(!opening);
   const user = game.players[viewer - 1];
   jest.mocked(useAuth).mockReturnValue({ user } as unknown as ReturnType<typeof useAuth>);
   const socket = Object.assign(new EventEmitter(), {
@@ -407,3 +408,39 @@ it('warns in the header without inserting a row above the opening move when a ch
     jest.useRealTimers();
   }
 });
+
+it.each([
+  [4, 1, 0, 134],
+  [3, 1, 0, 134],
+  [4, 2, 0, 0],
+  [3, 1, 29, 29],
+])(
+  'shows the first move at a %i-seat table for viewer %i with scroll %i',
+  (numPlayers, viewer, scroll, expected) => {
+    const descriptor = Object.getOwnPropertyDescriptor(document, 'scrollingElement');
+    const page = document.createElement('div');
+    page.scrollTop = scroll;
+    Object.defineProperty(document, 'scrollingElement', { configurable: true, value: page });
+    const bounds = jest
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.getAttribute('role') === 'grid')
+          return { top: 280, bottom: window.innerHeight - 18 } as DOMRect;
+        return { top: window.innerHeight - 8, bottom: window.innerHeight + 126 } as DOMRect;
+      });
+    try {
+      const first = createTestGameState({ numPlayers, currentPlayer: 1 });
+      const { publish, sent } = open(viewer, first);
+      expect(swap()).toBeNull();
+      expect(page.scrollTop).toBe(expected);
+      page.scrollTop = 0;
+      publish({ ...first });
+      expect(page.scrollTop).toBe(0);
+      expect(sent).not.toHaveBeenCalled();
+    } finally {
+      bounds.mockRestore();
+      if (descriptor) Object.defineProperty(document, 'scrollingElement', descriptor);
+      else Reflect.deleteProperty(document, 'scrollingElement');
+    }
+  }
+);
