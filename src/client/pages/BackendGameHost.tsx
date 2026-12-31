@@ -1253,15 +1253,6 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
             />
           )}
 
-        {/* Opponents have disconnected but the game continues */}
-        {awaitedOpponents.length > 0 && !gameEndedByAbandonment && !victoryState && (
-          <StatusBanner variant="warning">
-            {awaitedOpponents.length === 1
-              ? `${awaitedOpponents[0].username || 'A player'} has lost their connection. Waiting for them to come back…`
-              : `${awaitedOpponents.length} players have lost their connection. Waiting for them to come back…`}
-          </StatusBanner>
-        )}
-
         {gameEndedByAbandonment && (
           <StatusBanner
             variant="error"
@@ -1462,6 +1453,14 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
           }
           tools={
             <>
+              {/* Keep the persistent notice after the board and turn controls. */}
+              {awaitedOpponents.length > 0 && !gameEndedByAbandonment && !victoryState && (
+                <StatusBanner variant="warning" className="mb-2 [overflow-wrap:anywhere]">
+                  {awaitedOpponents.length === 1
+                    ? `${awaitedOpponents[0].username || 'A player'} has lost their connection. Waiting for them to come back…`
+                    : `${awaitedOpponents.length} players have lost their connection. Waiting for them to come back…`}
+                </StatusBanner>
+              )}
               {showChat && (
                 <ChatPanel
                   messages={chatMessages}
