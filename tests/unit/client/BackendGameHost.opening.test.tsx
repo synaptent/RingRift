@@ -265,3 +265,24 @@ it('keeps a full-length opponent name readable alongside the turn and clock', ()
   expect(heading.closest('[data-testid="turn-guide"]')).toHaveClass('[overflow-wrap:anywhere]');
   expect(sent).not.toHaveBeenCalled();
 });
+
+it.each([1, 2])('brings only my running clock to the turn guide when I am seat %i', (viewer) => {
+  const { game, publish, sent } = open(viewer);
+  const timed = {
+    ...game,
+    players: game.players.map((player) => ({ ...player, timeRemaining: 600000 })),
+  };
+  publish(timed);
+  const mine = screen.getByTestId('player-clock-' + viewer);
+  expect(screen.getByTestId('player-panel-' + viewer)).toContainElement(mine);
+  expect(screen.getAllByRole('timer')).toHaveLength(2);
+  if (viewer === game.currentPlayer) {
+    expect(mine).toHaveAttribute('data-turn-clock');
+  } else {
+    expect(mine).not.toHaveAttribute('data-turn-clock');
+  }
+  expect(screen.getByTestId('player-clock-' + (3 - viewer))).not.toHaveAttribute('data-turn-clock');
+  publish({ ...timed, timeControl: { ...game.timeControl, initialTime: 0 } });
+  expect(screen.queryByTestId('player-clock-' + viewer)).not.toBeInTheDocument();
+  expect(sent).not.toHaveBeenCalled();
+});
