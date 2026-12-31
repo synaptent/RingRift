@@ -1,7 +1,8 @@
 import type { GameState } from '../../shared/types/game';
 import type { ChatMessagePersisted } from '../../shared/types/websocket';
 import type { ChatMessageDTO } from '../services/ChatPersistenceService';
-import type { RematchRequestDTO } from '../services/RematchService';
+import { getRematchService, type RematchRequestDTO } from '../services/RematchService';
+import { logger } from '../utils/logger';
 import type { AuthenticatedSocket } from './server';
 
 // Live broadcasts and restored room events must share their wire format.
@@ -54,4 +55,44 @@ export function rematchPayload(request: RematchRequestDTO) {
     requesterUsername: request.requesterUsername,
     expiresAt: request.expiresAt.toISOString(),
   };
+}
+
+/** Restore the live offer first, or an answer missed by this returning seat. */
+export async function restoreRematch(
+  socket: AuthenticatedSocket,
+  gameId: string,
+  playerId: string,
+  requestId: string | undefined,
+  shouldSend: (id: string) => boolean
+) {
+  const present = (id: string) =>
+    !socket.disconnected && socket.userId === playerId && shouldSend(id);
+  try {
+    const service = getRematchService();
+    const offer = await service.getPendingRequest(gameId, playerId);
+    if (offer) {
+      if (
+        offer.gameId === gameId &&
+        offer.status === 'pending' &&
+        offer.expiresAt.getTime() > Date.now() &&
+        present(offer.id)
+      ) {
+        socket.emit('rematch_requested', {
+          ...rematchPayload(offer),
+          ...(offer.alreadyAccepted && { alreadyAccepted: true }),
+        });
+      }
+      return;
+    }
+    if (!requestId || !present(requestId)) return;
+    const newGameId = await service.getAcceptedGameId(gameId, requestId, playerId);
+    if (newGameId && present(requestId)) {
+      socket.emit('rematch_response', { gameId, requestId, status: 'accepted', newGameId });
+    }
+  } catch (error) {
+    logger.warn('Failed to restore rematch on join', {
+      gameId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }

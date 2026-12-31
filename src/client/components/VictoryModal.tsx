@@ -42,6 +42,7 @@ import type { ColorVisionMode } from '../utils/playerTheme';
 
 const replyText = {
   accept: 'Accepting the rematch…',
+  waiting: 'You accepted. Waiting for the other players…',
   decline: 'Declining the rematch…',
 };
 
@@ -51,8 +52,8 @@ const replyText = {
 export interface RematchStatus {
   /** Whether a rematch request is currently pending */
   isPending: boolean;
-  /** Local answer awaiting confirmation from the server. */
-  reply?: 'accept' | 'decline';
+  /** Local reply in flight or a recorded vote awaiting the other players. */
+  reply?: keyof typeof replyText;
   /** ID of the pending rematch request */
   requestId?: string;
   /** Identity of the player who made the offer. */

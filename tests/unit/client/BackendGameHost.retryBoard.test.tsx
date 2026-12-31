@@ -557,6 +557,18 @@ it('returns keyboard focus to the result after a corrected inviter during a pres
   expect(within(dialog).getByRole('heading', { level: 1 })).toHaveFocus();
 });
 
+it('shows a confirmed rematch vote instead of asking again when the saved offer arrives', () => {
+  const { socket, sent, request } = openRematchOffer();
+  act(() => {
+    socket.emit('rematch_requested', { ...request, alreadyAccepted: true });
+    socket.emit('rematch_requested', request);
+  });
+  const dialog = screen.getByRole('dialog');
+  expect(dialog).toHaveTextContent('You accepted. Waiting for the other players');
+  expect(within(dialog).queryAllByRole('button', { name: /^(Accept|Decline)$/ })).toHaveLength(0);
+  expect(sent).not.toHaveBeenCalled();
+});
+
 it('keeps a held answer valid through a repeat, a new deadline and a rematch countdown tick', async () => {
   const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
   const { socket, sent, request } = openRematchOffer();

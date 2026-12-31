@@ -23,6 +23,7 @@ function occupants(game: Pick<Game, keyof typeof seats>) {
  * DTO for rematch request data sent to clients
  */
 export interface RematchRequestDTO {
+  alreadyAccepted?: true;
   id: string;
   gameId: string;
   requesterId: string;
@@ -351,13 +352,42 @@ export class RematchService {
     }
   }
 
+  /** Recover an acceptance missed in transit, without creating a second game. */
+  async getAcceptedGameId(
+    gameId: string,
+    requestId: string,
+    playerId: string
+  ): Promise<string | null> {
+    const prisma = getDatabaseClient();
+    if (!prisma) throw new Error('Database not available');
+    const offer = await prisma.rematchRequest.findUnique({
+      where: { id: requestId },
+      select: { gameId: true, status: true, newGameId: true },
+    });
+    if (
+      offer?.gameId !== gameId ||
+      offer.status !== 'accepted' ||
+      !offer.newGameId ||
+      offer.newGameId === gameId
+    )
+      return null;
+    const next = await prisma.game.findUnique({
+      where: { id: offer.newGameId },
+      select: { ...seats, status: true },
+    });
+    if (!next || !occupants(next).includes(playerId)) return null;
+    return next.status === 'waiting' || next.status === 'active' || next.status === 'paused'
+      ? offer.newGameId
+      : null;
+  }
+
   /**
    * Get the current pending rematch request for a game, if any.
    *
    * @param gameId - The game ID
    * @returns The pending request or null
    */
-  async getPendingRequest(gameId: string): Promise<RematchRequestDTO | null> {
+  async getPendingRequest(gameId: string, playerId?: string): Promise<RematchRequestDTO | null> {
     const prisma = getDatabaseClient();
     if (!prisma) {
       throw new Error('Database not available');
@@ -371,6 +401,7 @@ export class RematchService {
           expiresAt: { gt: new Date() },
         },
         include: {
+          game: { select: seats },
           requester: {
             select: { username: true },
           },
@@ -379,7 +410,10 @@ export class RematchService {
 
       if (!request) return null;
 
-      return this.toDTO(request);
+      const offer = this.toDTO(request);
+      const seat = playerId && request.game ? occupants(request.game).indexOf(playerId) + 1 : 0;
+      if (seat > 0 && request.acceptedSeats.includes(seat)) offer.alreadyAccepted = true;
+      return offer;
     } catch (error) {
       logger.error('Failed to get pending rematch request', { error, gameId });
       throw error;
