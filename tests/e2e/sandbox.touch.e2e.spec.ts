@@ -208,7 +208,13 @@ test.describe('Keeping the opening cell under a finger', () => {
 
       // Read the instruction from the top, before a tap can scroll the choices into view.
       const heading = page.getByTestId('turn-guide').getByRole('heading');
-      await heading.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+      // Rounding a half-pixel position up can clip the top of the heading.
+      await heading.evaluate((el) => {
+        window.scrollTo({
+          top: Math.floor(window.scrollY + el.getBoundingClientRect().top),
+          behavior: 'instant',
+        });
+      });
       await expect(heading).toBeInViewport({ ratio: 1 });
       await expect(counts).toBeInViewport({ ratio: 1 });
       await expect(two).toHaveAttribute('aria-pressed', 'true');
