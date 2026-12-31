@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 
 # Import the centralized connection limiter
 from app.distributed.db_utils import get_connection_limiter
+from app.utils.sqlite_utils import open_readonly_sqlite, sqlite_cantopen_error
 
 
 @contextmanager
@@ -35,19 +36,23 @@ def p2p_db_connection(
     db_path: str | Path,
     timeout: float = 30.0,
     row_factory: bool = False,
+    read_only: bool = False,
 ):
     """Context manager for SQLite connections with global fd limiting.
 
     Acquires a slot from SQLiteConnectionLimiter before opening the connection,
-    sets WAL mode and NORMAL synchronous pragmas, and releases the slot on exit.
+    sets WAL mode and NORMAL synchronous pragmas (when writable), and releases
+    the slot on exit.
 
     Args:
         db_path: Path to SQLite database file.
         timeout: Timeout for both slot acquisition and SQLite busy_timeout.
         row_factory: If True, set row_factory to sqlite3.Row.
+        read_only: If True, open read-only via open_readonly_sqlite without
+            modifying WAL/synchronous pragmas.
 
     Yields:
-        sqlite3.Connection with WAL mode and NORMAL synchronous.
+        sqlite3.Connection (read-only or with WAL mode and NORMAL synchronous).
 
     Raises:
         TimeoutError: If a connection slot cannot be acquired.
@@ -65,11 +70,27 @@ def p2p_db_connection(
             )
         acquired = True
 
-        conn = sqlite3.connect(db_path_str, timeout=timeout)
-        if row_factory:
-            conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
+        if read_only:
+            conn = open_readonly_sqlite(
+                db_path_str, timeout=timeout, recover_hot_journal=True
+            )
+            if row_factory:
+                conn.row_factory = sqlite3.Row
+        else:
+            path_obj = Path(db_path_str)
+            wal_path = Path(f"{db_path_str}-wal")
+            if (
+                path_obj.exists()
+                and path_obj.stat().st_size == 0
+                and wal_path.exists()
+                and wal_path.stat().st_size > 0
+            ):
+                raise sqlite_cantopen_error(db_path_str)
+            conn = sqlite3.connect(db_path_str, timeout=timeout)
+            if row_factory:
+                conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
         yield conn
     finally:
         if conn is not None:
@@ -95,6 +116,6 @@ def p2p_db_query(
     Returns:
         List of result rows as tuples.
     """
-    with p2p_db_connection(db_path, timeout=timeout) as conn:
+    with p2p_db_connection(db_path, timeout=timeout, read_only=True) as conn:
         cursor = conn.execute(query, params or ())
         return cursor.fetchall()
