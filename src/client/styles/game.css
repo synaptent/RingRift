@@ -78,11 +78,13 @@
        the board and put a neighbouring cell under the player's finger. */
     --board-max-height: calc(100svh - 4rem);
 
+    /* Enlarging the root text grows the 18rem guide without moving the
+       media breakpoint. Reserve space for the board even at 200% text. */
     grid-template:
       'board guide' auto
       'board others' auto
       'board near' 1fr
-      'tools tools' auto / min(52%, 100% - 18rem) minmax(0, 1fr);
+      'tools tools' auto / clamp(40%, 100% - 18rem, 52%) minmax(0, 1fr);
   }
 }
 
@@ -116,11 +118,12 @@
   .game-table {
     --board-max-height: calc(100dvh - 6.5rem);
 
+    /* Cap the side column for the same reason on wider screens. */
     grid-template:
       'board others' auto
       'board guide' minmax(15rem, 1fr)
       'board near' auto
-      'board tools' auto / minmax(0, 1fr) 22.5rem;
+      'board tools' auto / minmax(0, 1fr) min(45%, 22.5rem);
     gap: 1.25rem 3.25rem;
     padding: 0 max(1rem, 4vw) 1.5rem;
   }

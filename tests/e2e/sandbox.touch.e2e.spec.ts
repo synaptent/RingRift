@@ -125,6 +125,23 @@ test.describe('Keeping the opening cell under a finger', () => {
     ['sq8-2h', 3],
     ['hex8-2h', 0],
   ] as const) {
+    test(`${preset} accepts a first tap after rotation with large text`, async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 568 });
+      await goToSandbox(page, '/sandbox?preset=' + preset);
+      const board = page.getByTestId('board-view');
+      await expect(board).toBeVisible();
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '200%';
+      });
+      await page.setViewportSize({ width: 568, height: 320 });
+
+      const cell = board.locator(`button[data-x="${coordinate}"][data-y="${coordinate}"]`);
+      await expect(cell).toBeVisible();
+      await cell.tap();
+      await expect(cell).toHaveAttribute('aria-pressed', 'true');
+      await expect(board.locator('.valid-move-cell').first()).toBeVisible();
+    });
+
     test(`${preset} on a short landscape screen takes the tap at the original point`, async ({
       page,
       browserName,
