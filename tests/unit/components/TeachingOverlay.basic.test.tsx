@@ -256,6 +256,22 @@ describe('teaching card alongside play', () => {
     }
   );
 
+  it.each(['bottom-right', 'center'] as const)(
+    'keeps one visible Close action at the foot of a long %s lesson',
+    (position) => {
+      const close = jest.fn();
+      render(<TeachingOverlay topic="ring_placement" isOpen onClose={close} position={position} />);
+      const card = screen.getByRole('dialog');
+      const button = screen.getByRole('button', { name: 'Close' });
+      expect(card).toHaveClass('overflow-y-auto', 'overscroll-contain', 'wrap-anywhere');
+      expect(button).toHaveTextContent('Close');
+      expect(button).toHaveClass('sticky', 'bottom-0', 'min-h-11');
+      expect(card.lastElementChild).toBe(button);
+      fireEvent.click(button);
+      expect(close).toHaveBeenCalledTimes(1);
+    }
+  );
+
   it('leaves the board clickable outside the teaching card', () => {
     const close = jest.fn();
     render(lesson(close));

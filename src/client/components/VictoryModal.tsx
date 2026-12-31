@@ -1096,6 +1096,7 @@ export function VictoryModal({
                 <Button
                   type="button"
                   variant="secondary"
+                  data-rematch-choice={isSandbox ? '' : undefined}
                   onClick={() => {
                     onCancelRematchCheck?.();
                     openReview();
@@ -1107,6 +1108,7 @@ export function VictoryModal({
               <Button
                 type="button"
                 variant="secondary"
+                data-rematch-choice={isSandbox ? '' : undefined}
                 onClick={(event) => {
                   onShowBoard?.(event);
                   onClose();
@@ -1119,7 +1121,12 @@ export function VictoryModal({
                   Keep reviewing
                 </Button>
               )}
-              <Button type="button" variant="secondary" onClick={onReturnToLobby}>
+              <Button
+                type="button"
+                variant="secondary"
+                data-rematch-choice={isSandbox ? '' : undefined}
+                onClick={onReturnToLobby}
+              >
                 {isSandbox ? 'Change the game' : 'Back to lobby'}
               </Button>
             </div>

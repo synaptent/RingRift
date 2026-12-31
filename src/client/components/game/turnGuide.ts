@@ -11,7 +11,7 @@ import {
   type RingEliminationChoice,
 } from '../../../shared/types/game';
 import { isDeparture } from '../../../shared/engine/departures';
-import { formatPosition } from '../../../shared/engine/notation';
+import { formatPosition, formatWay } from '../../../shared/engine/notation';
 import { claimCostsLastStack } from '../../utils/lastStack';
 import type { RingToLeave } from '../../hooks/useRingToLeave';
 import type { TeachingTopic } from '../TeachingOverlay';
@@ -61,15 +61,7 @@ export interface TurnGuideInput {
   /** The player may move without placing first. */
   canMoveNow: boolean;
   /** The stack that is picked, with what it can do from here. */
-  picked?:
-    | {
-        height: number;
-        canLand: boolean;
-        canJump: boolean;
-        canLandOnMarker: boolean;
-      }
-    | null
-    | undefined;
+  picked?: ({ height: number } & LandingOptions) | null | undefined;
   /** Pressing the picked stack again puts another ring on it. */
   canAddRing?: boolean | undefined;
   /** What the stack will leave behind, from `describeLeaving`. */
@@ -105,16 +97,19 @@ const listed = (names: string[]) =>
     ? names.join('')
     : `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}`;
 
+function boardLabel(board: Pick<BoardState, 'type'>, position: Position): string {
+  return formatPosition(position, {
+    boardType: board.type,
+    squareRankFromBottom: isSquareBoard(board.type),
+  });
+}
+
 /** Which stack has to go on jumping, and over what. The board shows both, but not which is which. */
 export function describeChain(moves: readonly Move[], board: BoardState): TurnGuideInput['chain'] {
   const jumps = moves.filter((move) => move.type === 'continue_capture_segment');
   const from = jumps[0]?.from;
   if (!from) return null;
-  const name = (p: Position) =>
-    formatPosition(p, {
-      boardType: board.type,
-      squareRankFromBottom: isSquareBoard(board.type),
-    });
+  const name = (p: Position) => boardLabel(board, p);
   const over = new Set(
     jumps.flatMap((move) => (move.captureTarget ? [name(move.captureTarget)] : []))
   );
@@ -181,7 +176,10 @@ function opening(actor: TurnGuideInput['actor'], action: string): string {
   return `${actor.kind === 'you' ? 'Your turn' : actor.name}: ${action}`;
 }
 
-function forPayment(reason: RingEliminationChoice['eliminationContext'], single = false): TurnGuide {
+function forPayment(
+  reason: RingEliminationChoice['eliminationContext'],
+  single = false
+): TurnGuide {
   const target = single ? 'Only the marked stack can pay.' : 'Press a marked stack.';
   switch (reason) {
     case 'territory':
@@ -375,14 +373,31 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
         topic: 'stack_movement',
       };
     }
+    const details = sentences(
+      picked.canLandOnMarker && 'Landing on a marker costs your top ring.',
+      input.leaving,
+      input.canAddRing && 'To add a ring instead, press the stack again.'
+    );
+    const over = picked.jumpOnlyOver;
+    if (over) {
+      const single = over.length === 1;
+      const press = marks ? 'Press a marked space' : 'Press a space in a straight line';
+      return {
+        title: single ? `Jump over ${over[0]}` : 'Jump a stack',
+        text: sentences(
+          `${press} beyond ${single ? 'it' : listed(over)} to take the top ring.`,
+          picked.height > 2 && `Travel at least ${picked.height} spaces from your start.`,
+          details
+        ),
+        topic: 'capturing',
+      };
+    }
     return {
       title: `Now move ${picked.height} or more spaces`,
       text: sentences(
         marks ? 'Press a marked space.' : 'Choose a landing in a straight line from your stack.',
         picked.canJump && 'Jumping over a stack takes its top ring.',
-        picked.canLandOnMarker && 'Landing on a marker costs your top ring.',
-        input.leaving,
-        input.canAddRing && 'To add a ring instead, press the stack again.'
+        details
       ),
       topic: 'stack_movement',
     };
@@ -491,13 +506,21 @@ export function describeClaimCost(
   return costly === areas.length ? 'all' : 'some';
 }
 
+interface LandingOptions {
+  canLand: boolean;
+  canJump: boolean;
+  canLandOnMarker: boolean;
+  /** Stacks to jump over, only when this stack has no ordinary move. */
+  jumpOnlyOver?: string[];
+}
+
 /** What the landings on offer involve, so the guide only names costs that apply. */
 export function describeLandings(
-  board: Pick<BoardState, 'stacks' | 'markers'>,
+  board: Pick<BoardState, 'stacks' | 'markers' | 'type' | 'edges'>,
   from: Position,
   landings: readonly Position[]
-): { canLand: boolean; canJump: boolean; canLandOnMarker: boolean } {
-  const jumps = (to: Position) => {
+): LandingOptions {
+  const jumpedStack = (to: Position) => {
     const delta = [to.x - from.x, to.y - from.y, (to.z ?? 0) - (from.z ?? 0)];
     const distance = Math.max(...delta.map(Math.abs));
     for (let step = 1; step < distance; step += 1) {
@@ -506,13 +529,30 @@ export function describeLandings(
         return start + (d / distance) * step;
       });
       const between = from.z === undefined ? { x, y } : { x, y, z };
-      if (board.stacks.has(positionToString(between))) return true;
+      if (board.stacks.has(positionToString(between))) return between;
     }
-    return false;
+    return null;
   };
+  // Occupied cells hide their labels. Point from the picked stack as well.
+  const label = (target: Position) => {
+    const x = target.x - from.x;
+    const y = target.y - from.y;
+    // In the hex layout x is the row and each row shifts right by half a cell.
+    const direction = isSquareBoard(board.type)
+      ? { x: Math.sign(x), y: Math.sign(y) }
+      : { x: Math.sign(y + x / 2), y: Math.sign(x) };
+    return boardLabel(board, target) + formatWay({ direction });
+  };
+  // On joined edges a different path can reach the same landing without jumping.
+  const targets = landings.map(jumpedStack).filter((target) => target !== null);
+  const onlyJumps =
+    board.edges !== 'joined' && targets.length > 0 && targets.length === landings.length;
   return {
     canLand: landings.length > 0,
-    canJump: landings.some(jumps),
+    canJump: targets.length > 0,
+    ...(onlyJumps && {
+      jumpOnlyOver: [...new Set(targets.map(label))],
+    }),
     canLandOnMarker: landings.some((to) => board.markers.has(positionToString(to))),
   };
 }

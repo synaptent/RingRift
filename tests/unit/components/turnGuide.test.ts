@@ -182,6 +182,81 @@ describe('describeLandings', () => {
       markers: new Map(markers.map((key) => [key, {}])),
     }) as unknown as Parameters<typeof describeLandings>[0];
 
+  it.each([
+    ['square8', { x: 0, y: 0 }, '1,0', { x: 2, y: 0 }, { x: 4, y: 0 }, 'b8 →'],
+    ['hex8', { x: -4, y: 0, z: 4 }, '-3,0,3', { x: -2, y: 0, z: 2 }, { x: -1, y: 0, z: 1 }, 'e8 ↘'],
+  ] as const)(
+    'teaches the jump when every landing crosses the same stack on %s',
+    (type, from, over, near, far, label) => {
+      const state = { ...board([over], [type === 'square8' ? '4,0' : '-1,0,1']), type };
+      const input = {
+        ...base,
+        phase: 'movement' as const,
+        picked: { height: 1, ...describeLandings(state, from, [near, far]) },
+      };
+      const guide = getTurnGuide(input);
+      expect(guide.title).toBe(`Jump over ${label}`);
+      expect(guide.topic).toBe('capturing');
+      expect(guide.text).toContain('Press a marked space beyond it');
+      const hidden = getTurnGuide({ ...input, showValidTargets: false });
+      expect(hidden.text).not.toContain('marked space');
+      expect(hidden.text).toContain('beyond it');
+      expect(hidden.text).toContain('Landing on a marker costs your top ring.');
+    }
+  );
+
+  it('keeps both directions, distance and placement choices for a stack that can only jump', () => {
+    const state = { ...board(['0,2', '2,0'], []), type: 'square8' as const };
+    const guide = getTurnGuide({
+      ...base,
+      picked: {
+        height: 3,
+        ...describeLandings(state, { x: 0, y: 0 }, [
+          { x: 0, y: 4 },
+          { x: 4, y: 0 },
+        ]),
+      },
+      canAddRing: true,
+      leaving: 'It leaves a marker.',
+      showValidTargets: false,
+    });
+    expect(guide.topic).toBe('capturing');
+    expect(guide.text).toContain('a6 ↓ or c8 →');
+    expect(guide.text).toContain('at least 3 spaces');
+    expect(guide.text).toContain('It leaves a marker.');
+    expect(guide.text).toContain('To add a ring instead');
+  });
+
+  it('points along the six visible hex rays when the pieces hide their labels', () => {
+    const from = { x: 0, y: 0, z: 0 };
+    const state = {
+      ...board(['0,1,-1', '1,0,-1', '1,-1,0', '0,-1,1', '-1,0,1', '-1,1,0'], []),
+      type: 'hex8' as const,
+    };
+    const options = describeLandings(state, from, [
+      { x: 0, y: 2, z: -2 },
+      { x: 2, y: 0, z: -2 },
+      { x: 2, y: -2, z: 0 },
+      { x: 0, y: -2, z: 2 },
+      { x: -2, y: 0, z: 2 },
+      { x: -2, y: 2, z: 0 },
+    ]);
+    expect(options.jumpOnlyOver).toEqual(['f5 →', 'e4 ↘', 'd4 ↙', 'd5 ←', 'e6 ↖', 'f6 ↗']);
+  });
+
+  it('does not infer a compulsory jump across joined edges or with no landings', () => {
+    const from = { x: 0, y: 0 };
+    const state = { ...board(['1,0'], []), type: 'square8' as const, edges: 'joined' as const };
+    for (const landings of [[], [{ x: 7, y: 0 }]]) {
+      const guide = getTurnGuide({
+        ...base,
+        phase: 'movement',
+        picked: { height: 1, ...describeLandings(state, from, landings) },
+      });
+      expect(guide.topic).toBe('stack_movement');
+    }
+  });
+
   it('notices a jump and a marker on a square board', () => {
     const from = { x: 0, y: 0 };
     expect(describeLandings(board(['0,0', '2,2'], ['0,3']), from, [{ x: 0, y: 2 }])).toEqual({

@@ -46,6 +46,7 @@ export function SandboxResultGuide({
           {dismissed && result && !launching && (
             <Button
               ref={resultButton}
+              data-rematch-choice=""
               variant="secondary"
               onKeyDown={(event) => {
                 // Holding Enter on See the board must not reopen the dialog.
@@ -56,7 +57,7 @@ export function SandboxResultGuide({
               See the result
             </Button>
           )}
-          <Button ref={rematchRef} disabled={launching} onClick={onRematch}>
+          <Button ref={rematchRef} data-rematch-choice="" disabled={launching} onClick={onRematch}>
             Play again
           </Button>
         </>

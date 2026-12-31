@@ -343,7 +343,12 @@ describe('SandboxGameHost', () => {
       await user.keyboard('{Escape}');
       expect(show).not.toHaveBeenCalled();
       await user.click(screen.getByRole('button', { name: 'See the result' }));
-      await user.click(screen.getByRole('button', { name: 'See the board' }));
+      // The return button is at a different position in the reopened dialog.
+      await user.pointer({
+        target: screen.getByRole('button', { name: 'See the board' }),
+        coords: { clientX: 230, clientY: 445 },
+        keys: '[MouseLeft]',
+      });
       expect(show).toHaveBeenCalledTimes(1);
       expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
     });
@@ -382,7 +387,12 @@ describe('SandboxGameHost', () => {
           finish = () => resolve('service');
         })
       );
-      await user.click(screen.getByRole('button', { name: 'Play again' }));
+      // These are two deliberate presses at different points on the screen.
+      await user.pointer({
+        target: screen.getByRole('button', { name: 'Play again' }),
+        coords: { clientX: 200, clientY: 450 },
+        keys: '[MouseLeft]',
+      });
       expect(screen.queryByRole('button', { name: 'See the result' })).toBeNull();
       await user.click(screen.getByRole('button', { name: 'Cancel check' }));
       await user.click(screen.getByRole('button', { name: 'See the result' }));
@@ -608,6 +618,66 @@ describe('SandboxGameHost', () => {
         fireEvent(board, press('pointerdown', 1580));
         fireEvent(board, press('click', 1620));
         expect(move).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    async function tapResult(button: HTMLElement, time: number) {
+      await act(async () => {
+        for (const type of ['pointerdown', 'click']) {
+          const event = new MouseEvent(type, {
+            clientX: 230,
+            clientY: 445,
+            detail: 1,
+            bubbles: true,
+          });
+          fireEvent(button, Object.defineProperty(event, 'timeStamp', { value: time }));
+        }
+      });
+    }
+
+    it.each([
+      ['See the board', 'Play again'],
+      ['Change the game', 'Start the guided game'],
+    ])('does not start another game on a repeated %s tap', async (leave, start) => {
+      mockedUseAuth.mockReturnValue({ ...mockedUseAuth(), user: null });
+      const { refresh } = finishGame(['human', 'ai'], 1, 2, 'timeout');
+      await tapResult(screen.getByRole('button', { name: leave }), 1000);
+      if (leave === 'Change the game') {
+        expect(sandboxValue.resetSandboxEngine).toHaveBeenCalled();
+        sandboxValue.sandboxEngine = null;
+        sandboxValue.isConfigured = false;
+        refresh();
+      }
+
+      const launch = screen.getByRole('button', { name: start });
+      await tapResult(launch, 1120);
+      expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+      await tapResult(launch, 1600);
+      expect(sandboxValue.initLocalSandboxEngine).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['Review game', 'Play again'])(
+      'does not select %s on a second tap of See the result',
+      async (action) => {
+        finishGame(['human', 'ai'], 1, 2, 'timeout');
+        const engine = sandboxValue.sandboxEngine;
+        engine.getStateAtMoveIndex = (step: number) => (step === 0 ? engine.getGameState() : null);
+        await userEvent.setup().keyboard('{Escape}');
+        await tapResult(screen.getByRole('button', { name: 'See the result' }), 1000);
+
+        const result = screen.getByTestId('victory-modal');
+        const button = within(result).getByRole('button', { name: action });
+        await tapResult(button, 1120);
+        expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+        expect(screen.queryByTestId('review-step')).toBeNull();
+        expect(result).toBeVisible();
+
+        await tapResult(button, 1600);
+        if (action === 'Review game') {
+          expect(await screen.findByTestId('review-step')).toBeVisible();
+        } else {
+          expect(sandboxValue.initLocalSandboxEngine).toHaveBeenCalledTimes(1);
+        }
       }
     );
 
