@@ -75,6 +75,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import uuid
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
@@ -720,6 +721,9 @@ def _get_python_state_for_ts_k(
     return state
 
 
+_CLEANUP_JOIN_TIMEOUT_SECONDS = 5.0
+
+
 def run_ts_replay(
     db_path: Path,
     game_id: str,
@@ -778,15 +782,6 @@ def run_ts_replay(
     # Default to minimal TS replay output for parity (skip FSM traces/bridge logs).
     env.setdefault("RINGRIFT_TS_REPLAY_MINIMAL", "1")
 
-    proc = subprocess.Popen(
-        cmd,
-        cwd=str(root),
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-
     progress_every = int(os.environ.get("RINGRIFT_PARITY_PROGRESS_EVERY", "250") or "250")
     if progress_every > 0:
         print(f"[ts-replay] start {game_id} ({db_path.name})", file=sys.stderr, flush=True)
@@ -802,135 +797,76 @@ def run_ts_replay(
     meta_post_move: dict[int, TsEventMetadata] = {}
     meta_post_bridge: dict[int, TsEventMetadata] = {}
 
-    assert proc.stdout is not None
-    for raw_line in proc.stdout:
-        line = raw_line.strip()
-        if not line:
-            continue
+    stderr_chunks: list[str] = []
+
+    def _drain_stderr(stream) -> None:
         try:
-            payload = json.loads(line)
-        except json.JSONDecodeError:
-            continue
+            for chunk in iter(lambda: stream.read(65536), ""):
+                stderr_chunks.append(chunk)
+        except OSError:
+            pass
 
-        kind = payload.get("kind")
-        if kind == "ts-replay-initial":
-            total_ts_moves = int(payload.get("totalRecordedMoves", 0))
-            summary = payload.get("summary") or {}
-            is_anm_ts = summary.get("is_anm") if isinstance(summary, dict) else None
-            initial_summary = StateSummary(
-                move_index=0,
-                current_player=summary.get("currentPlayer"),
-                current_phase=summary.get("currentPhase"),
-                game_status=_canonicalize_status(summary.get("gameStatus")),
-                state_hash=summary.get("stateHash"),
-                winner=summary.get("winner"),
-                is_anm=is_anm_ts,
-            )
-            meta = TsEventMetadata(
-                ts_k=0,
-                db_move_index=None,
-                view=(summary.get("view") if isinstance(summary, dict) else None) or "initial",
-                event_kind=kind,
-            )
-            meta_post_move[0] = meta
-            meta_post_bridge[0] = meta
-        elif kind == "ts-replay-step":
-            # Use ts-replay-step for canonical post_move comparison: this is
-            # the state immediately after applying the recorded DB move,
-            # BEFORE any synthesized bookkeeping moves.
-            k_raw = payload.get("k", 0)
-            try:
-                k = int(k_raw)
-            except (ValueError, TypeError):
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(root),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    stderr_thread: threading.Thread | None = None
+    if proc.stderr is not None:
+        stderr_thread = threading.Thread(
+            target=_drain_stderr,
+            args=(proc.stderr,),
+            daemon=True,
+        )
+        stderr_thread.start()
+
+    try:
+        assert proc.stdout is not None
+        for raw_line in proc.stdout:
+            line = raw_line.strip()
+            if not line:
                 continue
-            summary = payload.get("summary") or {}
-            is_anm_ts = summary.get("is_anm") if isinstance(summary, dict) else None
-            post_move_summaries[k] = StateSummary(
-                move_index=k,
-                current_player=summary.get("currentPlayer"),
-                current_phase=summary.get("currentPhase"),
-                game_status=_canonicalize_status(summary.get("gameStatus")),
-                state_hash=summary.get("stateHash"),
-                winner=summary.get("winner"),
-                is_anm=is_anm_ts,
-            )
-
-            db_move_index_raw = payload.get("db_move_index")
             try:
-                db_move_index = int(db_move_index_raw) if db_move_index_raw is not None else None
-            except (ValueError, TypeError):
-                db_move_index = None
-
-            view = summary.get("view") if isinstance(summary, dict) else None
-            meta_post_move[k] = TsEventMetadata(
-                ts_k=k,
-                db_move_index=db_move_index,
-                view=view,
-                event_kind=kind,
-            )
-
-            if progress_every > 0 and total_ts_moves > 0 and k % progress_every == 0:
-                print(f"[ts-replay] {game_id} k={k}/{total_ts_moves}", file=sys.stderr, flush=True)
-
-            # Cross-check the explicit db_move_index emitted by the TS harness
-            # against the implicit k->move_index contract (k = db_move_index + 1).
-            #
-            # If they disagree we treat this as a structural anomaly in the TS
-            # trace but do NOT abort parity. The canonical comparison continues
-            # to rely on k (TS step index) ↔ Python get_state_at_move(k-1).
-            if db_move_index is not None:
-                expected = k - 1
-                if db_move_index != expected:
-                    msg = (
-                        "TS replay emitted inconsistent db_move_index="
-                        f"{db_move_index} for k={k} (expected {expected}) "
-                        f"in {db_path} / {game_id}"
-                    )
-                    # Emit to stderr for diagnostics without changing parity
-                    # behaviour for canonical runs.
-                    print(f"[ts-replay-warning] {msg}", file=sys.stderr)
-        elif kind == "ts-replay-db-move-complete":
-            # Post-bridge state: state after closing out canonical DB move
-            # db_move_index (including any synthesized bookkeeping moves).
-            db_move_index_raw = payload.get("db_move_index")
-            try:
-                db_move_index_int = int(db_move_index_raw)
-            except (ValueError, TypeError):
+                payload = json.loads(line)
+            except json.JSONDecodeError:
                 continue
 
-            # For db_move_index == n this corresponds to TS step k = n + 1,
-            # i.e. the same indexing used for ts-replay-step.
-            k = db_move_index_int + 1
-            summary = payload.get("summary") or {}
-            is_anm_ts = summary.get("is_anm") if isinstance(summary, dict) else None
-            post_bridge_summaries[k] = StateSummary(
-                move_index=k,
-                current_player=summary.get("currentPlayer"),
-                current_phase=summary.get("currentPhase"),
-                game_status=_canonicalize_status(summary.get("gameStatus")),
-                state_hash=summary.get("stateHash"),
-                winner=summary.get("winner"),
-                is_anm=is_anm_ts,
-            )
-
-            view = summary.get("view") if isinstance(summary, dict) else None
-            meta_post_bridge[k] = TsEventMetadata(
-                ts_k=k,
-                db_move_index=db_move_index_int,
-                view=view,
-                event_kind=kind,
-            )
-        elif kind == "ts-replay-game-ended":
-            # Early victory detection - TS terminated before processing all DB moves.
-            # Update total_ts_moves to reflect the actual number of moves applied.
-            applied_moves = payload.get("appliedMoves")
-            if applied_moves is not None:
-                total_ts_moves = int(applied_moves)
-            # Capture the final summary at the termination point for comparing
-            # against Python's state at the same move index.
-            summary = payload.get("summary") or {}
-            k = total_ts_moves
-            if k > 0 and k not in post_move_summaries:
+            kind = payload.get("kind")
+            if kind == "ts-replay-initial":
+                total_ts_moves = int(payload.get("totalRecordedMoves", 0))
+                summary = payload.get("summary") or {}
+                is_anm_ts = summary.get("is_anm") if isinstance(summary, dict) else None
+                initial_summary = StateSummary(
+                    move_index=0,
+                    current_player=summary.get("currentPlayer"),
+                    current_phase=summary.get("currentPhase"),
+                    game_status=_canonicalize_status(summary.get("gameStatus")),
+                    state_hash=summary.get("stateHash"),
+                    winner=summary.get("winner"),
+                    is_anm=is_anm_ts,
+                )
+                meta = TsEventMetadata(
+                    ts_k=0,
+                    db_move_index=None,
+                    view=(summary.get("view") if isinstance(summary, dict) else None) or "initial",
+                    event_kind=kind,
+                )
+                meta_post_move[0] = meta
+                meta_post_bridge[0] = meta
+            elif kind == "ts-replay-step":
+                # Use ts-replay-step for canonical post_move comparison: this is
+                # the state immediately after applying the recorded DB move,
+                # BEFORE any synthesized bookkeeping moves.
+                k_raw = payload.get("k", 0)
+                try:
+                    k = int(k_raw)
+                except (ValueError, TypeError):
+                    continue
+                summary = payload.get("summary") or {}
+                is_anm_ts = summary.get("is_anm") if isinstance(summary, dict) else None
                 post_move_summaries[k] = StateSummary(
                     move_index=k,
                     current_player=summary.get("currentPlayer"),
@@ -938,16 +874,120 @@ def run_ts_replay(
                     game_status=_canonicalize_status(summary.get("gameStatus")),
                     state_hash=summary.get("stateHash"),
                     winner=summary.get("winner"),
-                    is_anm=summary.get("is_anm") if isinstance(summary, dict) else None,
+                    is_anm=is_anm_ts,
                 )
-        else:
-            # ts-replay-bridge / ts-replay-final and any other events are
-            # ignored for parity; they are still present in stdout for
-            # diagnostics but not used for state comparison.
-            continue
 
-    stderr = proc.stderr.read() if proc.stderr else ""
-    proc.wait()
+                db_move_index_raw = payload.get("db_move_index")
+                try:
+                    db_move_index = int(db_move_index_raw) if db_move_index_raw is not None else None
+                except (ValueError, TypeError):
+                    db_move_index = None
+
+                view = summary.get("view") if isinstance(summary, dict) else None
+                meta_post_move[k] = TsEventMetadata(
+                    ts_k=k,
+                    db_move_index=db_move_index,
+                    view=view,
+                    event_kind=kind,
+                )
+
+                if progress_every > 0 and total_ts_moves > 0 and k % progress_every == 0:
+                    print(f"[ts-replay] {game_id} k={k}/{total_ts_moves}", file=sys.stderr, flush=True)
+
+                # Cross-check the explicit db_move_index emitted by the TS harness
+                # against the implicit k->move_index contract (k = db_move_index + 1).
+                #
+                # If they disagree we treat this as a structural anomaly in the TS
+                # trace but do NOT abort parity. The canonical comparison continues
+                # to rely on k (TS step index) ↔ Python get_state_at_move(k-1).
+                if db_move_index is not None:
+                    expected = k - 1
+                    if db_move_index != expected:
+                        msg = (
+                            "TS replay emitted inconsistent db_move_index="
+                            f"{db_move_index} for k={k} (expected {expected}) "
+                            f"in {db_path} / {game_id}"
+                        )
+                        # Emit to stderr for diagnostics without changing parity
+                        # behaviour for canonical runs.
+                        print(f"[ts-replay-warning] {msg}", file=sys.stderr)
+            elif kind == "ts-replay-db-move-complete":
+                # Post-bridge state: state after closing out canonical DB move
+                # db_move_index (including any synthesized bookkeeping moves).
+                db_move_index_raw = payload.get("db_move_index")
+                try:
+                    db_move_index_int = int(db_move_index_raw)
+                except (ValueError, TypeError):
+                    continue
+
+                # For db_move_index == n this corresponds to TS step k = n + 1,
+                # i.e. the same indexing used for ts-replay-step.
+                k = db_move_index_int + 1
+                summary = payload.get("summary") or {}
+                is_anm_ts = summary.get("is_anm") if isinstance(summary, dict) else None
+                post_bridge_summaries[k] = StateSummary(
+                    move_index=k,
+                    current_player=summary.get("currentPlayer"),
+                    current_phase=summary.get("currentPhase"),
+                    game_status=_canonicalize_status(summary.get("gameStatus")),
+                    state_hash=summary.get("stateHash"),
+                    winner=summary.get("winner"),
+                    is_anm=is_anm_ts,
+                )
+
+                view = summary.get("view") if isinstance(summary, dict) else None
+                meta_post_bridge[k] = TsEventMetadata(
+                    ts_k=k,
+                    db_move_index=db_move_index_int,
+                    view=view,
+                    event_kind=kind,
+                )
+            elif kind == "ts-replay-game-ended":
+                # Early victory detection - TS terminated before processing all DB moves.
+                # Update total_ts_moves to reflect the actual number of moves applied.
+                applied_moves = payload.get("appliedMoves")
+                if applied_moves is not None:
+                    total_ts_moves = int(applied_moves)
+                # Capture the final summary at the termination point for comparing
+                # against Python's state at the same move index.
+                summary = payload.get("summary") or {}
+                k = total_ts_moves
+                if k > 0 and k not in post_move_summaries:
+                    post_move_summaries[k] = StateSummary(
+                        move_index=k,
+                        current_player=summary.get("currentPlayer"),
+                        current_phase=summary.get("currentPhase"),
+                        game_status=_canonicalize_status(summary.get("gameStatus")),
+                        state_hash=summary.get("stateHash"),
+                        winner=summary.get("winner"),
+                        is_anm=summary.get("is_anm") if isinstance(summary, dict) else None,
+                    )
+            else:
+                # ts-replay-bridge / ts-replay-final and any other events are
+                # ignored for parity; they are still present in stdout for
+                # diagnostics but not used for state comparison.
+                continue
+
+        if stderr_thread is not None:
+            stderr_thread.join()
+        proc.wait()
+    except BaseException:
+        if proc.poll() is None:
+            proc.kill()
+        with contextlib.suppress(Exception):
+            proc.wait(timeout=5)
+        if stderr_thread is not None:
+            stderr_thread.join(timeout=_CLEANUP_JOIN_TIMEOUT_SECONDS)
+        raise
+    finally:
+        if proc.stdout is not None:
+            with contextlib.suppress(OSError):
+                proc.stdout.close()
+        if proc.stderr is not None and (stderr_thread is None or not stderr_thread.is_alive()):
+            with contextlib.suppress(OSError):
+                proc.stderr.close()
+
+    stderr = "".join(stderr_chunks)
     if proc.returncode != 0:
         raise RuntimeError(
             f"TS replay harness failed for {db_path} / {game_id} with code {proc.returncode}:\n"
