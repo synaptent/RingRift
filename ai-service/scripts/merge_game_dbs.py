@@ -85,9 +85,18 @@ from app.coordination.canonical_schema import is_canonical
 from app.db import GameReplayDB
 from app.db.move_data_validator import MoveDataValidator
 from app.models import GameState, Move
+from app.utils.sqlite_utils import sqlite_cantopen_error
 
 # Merge state tracking file
 MERGE_STATE_FILE = ".merge_state.json"
+
+
+def _reject_empty_db_with_wal(db_path: Path) -> None:
+    """Refuse to open a 0-byte database beside a non-empty -wal, which SQLite would delete."""
+    if db_path.exists() and db_path.stat().st_size == 0:
+        wal = Path(f"{db_path}-wal")
+        if wal.exists() and wal.stat().st_size > 0:
+            raise sqlite_cantopen_error(f"{db_path} is empty beside a non-empty -wal file")
 
 
 def _merge_state_path(output_path: str) -> Path:
@@ -203,12 +212,12 @@ def _merge_single_db(
             If provided, games with IDs in this set will be skipped (dedupe).
             New game_ids will be added to this set.
     """
+    _reject_empty_db_with_wal(Path(src_path))
     MoveDataValidator.require_normalized_moves(src_path)
-    src_db = GameReplayDB(src_path)
     stats = {"total": 0, "merged": 0, "skipped_conflict": 0, "skipped_dedupe": 0, "errors": 0}
     src_label = os.path.basename(src_path)
 
-    try:
+    with GameReplayDB(src_path) as src_db:
         if "moves" in (src_db._schema_columns or set()):
             with src_db._get_conn() as conn:
                 omitted = conn.execute("""
@@ -312,10 +321,6 @@ def _merge_single_db(
                 f"[merge_game_dbs] ERROR: Left out {len(src_db.unreadable_games)} games "
                 f"whose moves can't be read from {src_label}"
             )
-    finally:
-        with contextlib.suppress(Exception):
-            if hasattr(src_db, "close"):
-                src_db.close()
 
     return stats
 
