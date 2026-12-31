@@ -161,12 +161,30 @@ class TestCoordinatorRoleDetection:
                 # Should return 0 if no sources but not skip
                 assert result == 0
 
-    def test_hostname_fallback_mac_studio(self, mock_mixin):
-        """Test hostname fallback for mac-studio."""
-        with patch("app.coordination.sync_pull_mixin.socket.gethostname", return_value="mac-studio.local"):
-            # When env import fails, should detect via hostname
-            # This is tested implicitly through the pull_from_cluster_nodes method
-            pass
+    @pytest.mark.asyncio
+    async def test_hostname_fallback_mac_studio(self, mock_mixin):
+        """When app.config.env cannot be imported, hostname fallback detects coordinator."""
+        mock_router = MagicMock()
+        mock_router.get_sync_sources.return_value = []
+
+        with (
+            patch.dict("sys.modules", {"app.config.env": None}),
+            patch("app.coordination.sync_router.get_sync_router", return_value=mock_router),
+            patch("app.coordination.sync_pull_mixin.socket.gethostname", return_value="mac-studio.local"),
+        ):
+            result = await mock_mixin._pull_from_cluster_nodes()
+            assert result == 0
+            mock_router.get_sync_sources.assert_called_once()
+
+        mock_router.reset_mock()
+        with (
+            patch.dict("sys.modules", {"app.config.env": None}),
+            patch("app.coordination.sync_router.get_sync_router", return_value=mock_router),
+            patch("app.coordination.sync_pull_mixin.socket.gethostname", return_value="worker-node-1"),
+        ):
+            result = await mock_mixin._pull_from_cluster_nodes()
+            assert result == 0
+            mock_router.get_sync_sources.assert_not_called()
 
 
 # ============================================
