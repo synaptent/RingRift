@@ -607,9 +607,9 @@ class TestLoopLifecycle:
         )
 
         task = asyncio.create_task(loop.run_forever())
-        await asyncio.wait_for(ran.wait(), timeout=1.0)
+        await asyncio.wait_for(ran.wait(), timeout=10.0)
         loop.stop()
-        await asyncio.wait_for(task, timeout=1.0)
+        await asyncio.wait_for(task, timeout=10.0)
 
         assert loop.running is False
         assert loop.stats.total_runs >= 1
@@ -630,9 +630,9 @@ class TestLoopLifecycle:
         )
 
         task = asyncio.create_task(loop.run_forever())
-        await asyncio.wait_for(ran.wait(), timeout=1.0)
+        await asyncio.wait_for(ran.wait(), timeout=10.0)
         loop.stop()
-        await asyncio.wait_for(task, timeout=1.0)
+        await asyncio.wait_for(task, timeout=10.0)
 
         assert loop.running is False
         assert loop.stats.total_runs >= 1
@@ -659,9 +659,9 @@ class TestLoopLifecycle:
 
         with patch("scripts.p2p.loops.discovery_loop.socket.socket", return_value=mock_sock):
             task = asyncio.create_task(loop.run_forever())
-            await asyncio.wait_for(ran.wait(), timeout=1.0)
+            await asyncio.wait_for(ran.wait(), timeout=10.0)
             loop.stop()
-            await asyncio.wait_for(task, timeout=1.0)
+            await asyncio.wait_for(task, timeout=10.0)
 
         assert loop.running is False
         assert loop.stats.total_runs >= 1

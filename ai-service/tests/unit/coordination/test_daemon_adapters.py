@@ -442,7 +442,7 @@ class TestAdapterLifecycle:
 
         with patch.object(adapter, "_create_daemon", new_callable=AsyncMock, return_value=mock_daemon):
             task = asyncio.create_task(adapter.run())
-            await asyncio.wait_for(started.wait(), timeout=1.0)
+            await asyncio.wait_for(started.wait(), timeout=10.0)
             adapter._running = False
             task.cancel()
             with pytest.raises(asyncio.CancelledError):

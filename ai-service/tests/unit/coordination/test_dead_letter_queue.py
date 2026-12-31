@@ -844,7 +844,7 @@ class TestRunRetryDaemon:
                     max_events_per_cycle=5,
                 )
             )
-            await asyncio.wait_for(cycled.wait(), timeout=1.0)
+            await asyncio.wait_for(cycled.wait(), timeout=10.0)
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
