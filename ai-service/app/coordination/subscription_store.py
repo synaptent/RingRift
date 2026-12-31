@@ -40,6 +40,7 @@ Purpose: Fix P0 critical blocker - subscription persistence (Phase 1.3)
 from __future__ import annotations
 
 import asyncio
+from contextlib import closing
 import json
 import logging
 import os
@@ -150,7 +151,7 @@ class SubscriptionStore:
         """Initialize SQLite database schema."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.row_factory = sqlite3.Row
 
             # Subscriptions table
@@ -214,7 +215,7 @@ class SubscriptionStore:
 
         now = datetime.now().isoformat()
 
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.row_factory = sqlite3.Row
 
             # Upsert subscription
@@ -266,7 +267,7 @@ class SubscriptionStore:
         Returns:
             True if subscription was found and deactivated
         """
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             cursor = conn.execute(
                 """
                 UPDATE subscriptions
@@ -295,7 +296,7 @@ class SubscriptionStore:
         Returns:
             Number of subscriptions deactivated
         """
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             cursor = conn.execute(
                 """
                 UPDATE subscriptions
@@ -325,7 +326,7 @@ class SubscriptionStore:
         Returns:
             List of active subscription records
         """
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.row_factory = sqlite3.Row
 
             if event_type:
@@ -360,7 +361,7 @@ class SubscriptionStore:
         Returns:
             List of subscription records for this subscriber
         """
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.row_factory = sqlite3.Row
 
             cursor = conn.execute(
@@ -391,7 +392,7 @@ class SubscriptionStore:
         """
         now = datetime.now().isoformat()
 
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             # Update subscription record
             conn.execute(
                 """
@@ -428,7 +429,7 @@ class SubscriptionStore:
             Dict with last_processed_event_id, last_processed_at, events_processed
             or None if subscriber not found
         """
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.row_factory = sqlite3.Row
 
             cursor = conn.execute(
@@ -495,7 +496,7 @@ class SubscriptionStore:
         # Wrap blocking SQLite call with asyncio.to_thread to avoid event loop blocking
         # December 30, 2025: Fixed async context blocking
         def _fetch_stale_events() -> list[sqlite3.Row]:
-            with sqlite3.connect(dlq.db_path) as conn:
+            with closing(sqlite3.connect(dlq.db_path)) as conn, conn:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.execute(
                     """
@@ -539,7 +540,7 @@ class SubscriptionStore:
                 # Mark as replayed in DLQ (increment retry count)
                 # Wrap blocking SQLite update with asyncio.to_thread
                 def _mark_event_replayed(eid: str) -> None:
-                    with sqlite3.connect(dlq.db_path) as conn:
+                    with closing(sqlite3.connect(dlq.db_path)) as conn, conn:
                         conn.execute(
                             """
                             UPDATE dead_letter
@@ -583,7 +584,7 @@ class SubscriptionStore:
         cutoff = datetime.now() - timedelta(hours=self.stale_dlq_alert_hours)
         cutoff_str = cutoff.isoformat()
 
-        with sqlite3.connect(dlq.db_path) as conn:
+        with closing(sqlite3.connect(dlq.db_path)) as conn, conn:
             conn.row_factory = sqlite3.Row
 
             cursor = conn.execute(
@@ -659,7 +660,7 @@ class SubscriptionStore:
 
     def get_stats(self) -> dict[str, Any]:
         """Get subscription store statistics."""
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.row_factory = sqlite3.Row
 
             # Count active subscriptions
