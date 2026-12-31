@@ -178,7 +178,6 @@ def reanalyze_replay_dataset(
 
     # Legacy inline moves are inspectable, but must never supply training targets.
     MoveDataValidator.require_normalized_moves(db_path)
-    db = GameReplayDB(db_path)
     encoder = _build_encoder(board_type, nn_model_id, feature_version=feature_version)
 
     mcts_ais: dict[int, Any] = {}
@@ -257,126 +256,127 @@ def reanalyze_replay_dataset(
                 if prev is None or safe_max_move < prev:
                     parity_cutoffs[game_id] = safe_max_move
 
-    games_iter = db.iterate_games(**query_filters)
     games_processed = 0
+    with GameReplayDB(db_path, read_only=True) as db:
+        games_iter = db.iterate_games(**query_filters)
 
-    for meta, initial_state, moves in games_iter:
-        game_id = meta.get("game_id")
-        total_moves = int(meta.get("total_moves", len(moves)))
-        if total_moves <= 0 or not moves:
-            continue
+        for meta, initial_state, moves in games_iter:
+            game_id = meta.get("game_id")
+            total_moves = int(meta.get("total_moves", len(moves)))
+            if total_moves <= 0 or not moves:
+                continue
 
-        if exclude_recovery and any("recovery" in move.type.value for move in moves):
-            continue
+            if exclude_recovery and any("recovery" in move.type.value for move in moves):
+                continue
 
-        max_safe_move_index: int | None = None
-        if parity_cutoffs:
-            cutoff = parity_cutoffs.get(game_id)
-            if cutoff is not None:
-                max_safe_move_index = cutoff
-                if max_safe_move_index <= 0:
+            max_safe_move_index: int | None = None
+            if parity_cutoffs:
+                cutoff = parity_cutoffs.get(game_id)
+                if cutoff is not None:
+                    max_safe_move_index = cutoff
+                    if max_safe_move_index <= 0:
+                        continue
+
+            final_state_index = total_moves - 1
+            if max_safe_move_index is not None:
+                final_state_index = min(final_state_index, max_safe_move_index)
+            final_state = db.get_state_at_move(game_id, final_state_index)
+            if final_state is None:
+                continue
+
+            num_players_in_game = len(final_state.players)
+            if use_rank_aware_values:
+                values_vec = np.asarray(
+                    compute_multi_player_values(final_state, num_players=num_players_in_game),
+                    dtype=np.float32,
+                )
+            else:
+                values_vec = np.zeros(4, dtype=np.float32)
+                for p in final_state.players:
+                    values_vec[p.number - 1] = float(value_from_final_winner(final_state, p.number))
+
+            history_frames: list[np.ndarray] = []
+            for move_index, move in enumerate(moves):
+                if max_safe_move_index is not None and move_index > max_safe_move_index:
+                    break
+                if sample_every > 1 and (move_index % sample_every) != 0:
+                    continue
+                state_before = initial_state if move_index == 0 else db.get_state_at_move(game_id, move_index - 1)
+                if state_before is None:
+                    break
+
+                stacked, globals_vec = encode_state_with_history(
+                    encoder, state_before, history_frames, history_length=history_length
+                )
+                base_features, _ = encoder._extract_features(state_before)  # type: ignore[attr-defined]
+                history_frames.append(base_features)
+                if len(history_frames) > history_length + 1:
+                    history_frames.pop(0)
+
+                played_idx = (
+                    encode_move_for_board(move, state_before.board)
+                    if use_board_aware_encoding
+                    else encoder.encode_move(move, state_before.board)
+                )
+                if played_idx == INVALID_MOVE_INDEX:
                     continue
 
-        final_state_index = total_moves - 1
-        if max_safe_move_index is not None:
-            final_state_index = min(final_state_index, max_safe_move_index)
-        final_state = db.get_state_at_move(game_id, final_state_index)
-        if final_state is None:
-            continue
+                if use_rank_aware_values:
+                    value = value_from_final_ranking(
+                        final_state,
+                        perspective=state_before.current_player,
+                        num_players=num_players,
+                    )
+                else:
+                    value = value_from_final_winner(
+                        final_state, perspective=state_before.current_player
+                    )
 
-        num_players_in_game = len(final_state.players)
-        if use_rank_aware_values:
-            values_vec = np.asarray(
-                compute_multi_player_values(final_state, num_players=num_players_in_game),
-                dtype=np.float32,
-            )
-        else:
-            values_vec = np.zeros(4, dtype=np.float32)
-            for p in final_state.players:
-                values_vec[p.number - 1] = float(value_from_final_winner(final_state, p.number))
+                if policy_target == "mcts_visits":
+                    ai = _get_mcts_ai(state_before.current_player)
+                    p_indices, p_values = _reanalyze_mcts_policy(
+                        ai,
+                        state_before,
+                        encoder,
+                        use_board_aware_encoding=use_board_aware_encoding,
+                    )
+                else:
+                    ai = _get_descent_ai(state_before.current_player)
+                    p_indices, p_values = _reanalyze_descent_policy(
+                        ai,
+                        state_before,
+                        encoder,
+                        temperature=policy_temperature,
+                        use_board_aware_encoding=use_board_aware_encoding,
+                    )
 
-        history_frames: list[np.ndarray] = []
-        for move_index, move in enumerate(moves):
-            if max_safe_move_index is not None and move_index > max_safe_move_index:
+                if p_indices.size == 0:
+                    p_indices = np.array([played_idx], dtype=np.int32)
+                    p_values = np.array([1.0], dtype=np.float32)
+
+                features_list.append(stacked)
+                globals_list.append(globals_vec)
+                values_list.append(float(value))
+                policy_indices_list.append(p_indices)
+                policy_values_list.append(p_values)
+                values_mp_list.append(values_vec)
+                num_players_list.append(num_players_in_game)
+
+                move_numbers_list.append(move_index)
+                total_game_moves_list.append(total_moves)
+                phase_str = (
+                    str(state_before.current_phase.value)
+                    if hasattr(state_before.current_phase, "value")
+                    else str(state_before.current_phase)
+                )
+                phases_list.append(phase_str)
+
+            games_processed += 1
+            if max_games is not None and games_processed >= max_games:
                 break
-            if sample_every > 1 and (move_index % sample_every) != 0:
-                continue
-            state_before = initial_state if move_index == 0 else db.get_state_at_move(game_id, move_index - 1)
-            if state_before is None:
-                break
 
-            stacked, globals_vec = encode_state_with_history(
-                encoder, state_before, history_frames, history_length=history_length
-            )
-            base_features, _ = encoder._extract_features(state_before)  # type: ignore[attr-defined]
-            history_frames.append(base_features)
-            if len(history_frames) > history_length + 1:
-                history_frames.pop(0)
-
-            played_idx = (
-                encode_move_for_board(move, state_before.board)
-                if use_board_aware_encoding
-                else encoder.encode_move(move, state_before.board)
-            )
-            if played_idx == INVALID_MOVE_INDEX:
-                continue
-
-            if use_rank_aware_values:
-                value = value_from_final_ranking(
-                    final_state,
-                    perspective=state_before.current_player,
-                    num_players=num_players,
-                )
-            else:
-                value = value_from_final_winner(
-                    final_state, perspective=state_before.current_player
-                )
-
-            if policy_target == "mcts_visits":
-                ai = _get_mcts_ai(state_before.current_player)
-                p_indices, p_values = _reanalyze_mcts_policy(
-                    ai,
-                    state_before,
-                    encoder,
-                    use_board_aware_encoding=use_board_aware_encoding,
-                )
-            else:
-                ai = _get_descent_ai(state_before.current_player)
-                p_indices, p_values = _reanalyze_descent_policy(
-                    ai,
-                    state_before,
-                    encoder,
-                    temperature=policy_temperature,
-                    use_board_aware_encoding=use_board_aware_encoding,
-                )
-
-            if p_indices.size == 0:
-                p_indices = np.array([played_idx], dtype=np.int32)
-                p_values = np.array([1.0], dtype=np.float32)
-
-            features_list.append(stacked)
-            globals_list.append(globals_vec)
-            values_list.append(float(value))
-            policy_indices_list.append(p_indices)
-            policy_values_list.append(p_values)
-            values_mp_list.append(values_vec)
-            num_players_list.append(num_players_in_game)
-
-            move_numbers_list.append(move_index)
-            total_game_moves_list.append(total_moves)
-            phase_str = (
-                str(state_before.current_phase.value)
-                if hasattr(state_before.current_phase, "value")
-                else str(state_before.current_phase)
-            )
-            phases_list.append(phase_str)
-
-        games_processed += 1
-        if max_games is not None and games_processed >= max_games:
-            break
-
-    if db.unreadable_games:
-        print(f"Left out {len(db.unreadable_games)} games whose moves can't be read.")
+        if db.unreadable_games:
+            print(f"Left out {len(db.unreadable_games)} games whose moves can't be read.")
     if not features_list:
         print(f"No samples generated from {db_path}.")
         return

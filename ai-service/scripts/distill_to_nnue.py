@@ -542,7 +542,7 @@ def count_available_positions(db_paths: list[str], board_type: BoardType) -> int
             continue
         MoveDataValidator.require_normalized_moves(db_path)
         try:
-            with GameReplayDB(db_path) as db, db._get_conn() as conn:
+            with GameReplayDB(db_path, read_only=True) as db, db._get_conn() as conn:
                 result = conn.execute("""
                     SELECT SUM(total_moves) FROM games
                     WHERE game_status = 'completed'

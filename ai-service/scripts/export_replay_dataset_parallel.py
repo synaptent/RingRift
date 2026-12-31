@@ -139,7 +139,7 @@ def load_games_from_db(
         logger.info(f"Loading from: {os.path.basename(db_path)}")
 
         try:
-            db = GameReplayDB(db_path)
+            db = GameReplayDB(db_path, read_only=True)
         except Exception as e:
             if strict_sources:
                 raise
