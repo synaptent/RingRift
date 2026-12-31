@@ -30,6 +30,7 @@ import json
 import sqlite3
 import sys
 from collections import defaultdict
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -46,6 +47,7 @@ TRAINING_DIR = AI_SERVICE_ROOT / "data" / "training"
 ELO_DB_PATH = AI_SERVICE_ROOT / "data" / "unified_elo.db"
 
 from app.config.thresholds import PRODUCTION_ELO_THRESHOLD
+from app.utils.sqlite_utils import open_readonly_sqlite
 try:  # pragma: no cover
     from app.training.selfplay_config import normalize_engine_mode as _normalize_engine_mode
 except (ImportError, ModuleNotFoundError):  # pragma: no cover
@@ -97,30 +99,27 @@ def get_elo_ratings() -> dict[str, float]:
         print(f"Warning: Elo database not found at {ELO_DB_PATH}")
         return ratings
 
-    conn = sqlite3.connect(ELO_DB_PATH)
-    cursor = conn.cursor()
-
     try:
-        cursor.execute("""
-            SELECT participant_id, rating, games_played
-            FROM elo_ratings
-            WHERE games_played >= 5
-        """)
+        with closing(open_readonly_sqlite(ELO_DB_PATH, recover_hot_journal=True)) as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT participant_id, rating, games_played
+                FROM elo_ratings
+                WHERE games_played >= 5
+            """)
 
-        for row in cursor.fetchall():
-            participant_id, rating, _games = row
-            ratings[participant_id] = rating
+            for row in cursor.fetchall():
+                participant_id, rating, _games = row
+                ratings[participant_id] = rating
 
-            # Also add without prefix
-            if participant_id.startswith("nn:"):
-                clean_id = participant_id[3:]
-                ratings[clean_id] = rating
-                ratings[Path(clean_id).name] = rating
+                # Also add without prefix
+                if participant_id.startswith("nn:"):
+                    clean_id = participant_id[3:]
+                    ratings[clean_id] = rating
+                    ratings[Path(clean_id).name] = rating
 
-    except sqlite3.Error as e:
+    except (sqlite3.Error, OSError) as e:
         print(f"Database error: {e}")
-    finally:
-        conn.close()
 
     return ratings
 
