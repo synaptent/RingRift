@@ -319,6 +319,37 @@ describe('sandbox choice lifetime across game boundaries', () => {
       }
     });
 
+  it('keeps help through a clock tick but retires it when a move changes the instruction', async () => {
+    jest.useFakeTimers();
+    const game = setup(2, true);
+    const open = (name: string) => {
+      fireEvent.click(screen.getByTestId('turn-guide-help'));
+      return screen.getByRole('dialog', { name });
+    };
+    const play = (x: number) =>
+      act(async () => {
+        fireEvent.click(getSquareCell(x, 0));
+      });
+    const placement = open('Placing rings');
+    await act(() => jest.advanceTimersByTimeAsync(1200));
+    expect(placement).toBeVisible();
+    await play(0);
+    expect(game.engine().getGameState().currentPhase).toBe('movement');
+    expect(placement).not.toBeInTheDocument();
+
+    const moving = open('Moving a stack');
+    await play(1);
+    expect(game.engine().getGameState().currentPlayer).toBe(2);
+    expect(moving).not.toBeInTheDocument();
+
+    const reply = open('Placing rings');
+    await act(() => jest.advanceTimersByTimeAsync(2400));
+    expect(reply).toBeVisible();
+    await play(3);
+    expect(game.engine().getGameState().currentPhase).toBe('movement');
+    expect(reply).not.toBeInTheDocument();
+  });
+
   it('keeps board controls open when Close overlaps the help button', async () => {
     setup(2, true);
     await tapSameSpot(screen.getByTestId('board-controls-button'), 1000);

@@ -286,6 +286,25 @@ export function getTeachingContent(
   };
 }
 
+// A phone can keep the guide in place on rotation and move the whole
+// board above the screen. Only recover a board that was visible beside it.
+function visibleLocalBoard() {
+  const board = document.querySelector<HTMLElement>('[data-local-game] .game-table-board');
+  if (!board || getComputedStyle(board).position !== 'sticky') return null;
+  const { top, bottom } = board.getBoundingClientRect();
+  return top >= 0 && bottom <= window.innerHeight ? board : null;
+}
+
+function restoreLocalBoard(board: HTMLElement | null) {
+  if (!board?.isConnected || getComputedStyle(board).position === 'sticky') return;
+  if (board.getBoundingClientRect().bottom > 0 || isSidebarPlaybackBlocked()) return;
+  // Leave the page alone if the player has scrolled on to scores or tools.
+  const guide = board.closest('.game-table')?.querySelector('.game-table-guide');
+  if (guide && guide.getBoundingClientRect().bottom > 0) {
+    board.scrollIntoView({ block: 'start', behavior: 'instant' });
+  }
+}
+
 /**
  * Overlay component that displays teaching content for game concepts.
  * Used during analysis, replay, or when players need help understanding a mechanic.
@@ -471,6 +490,12 @@ export function TeachingOverlay({
   }
 
   const card = useRef<HTMLDivElement>(null);
+  const sideBoard = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    sideBoard.current =
+      isOpen && position !== 'center' && !focusRequest ? visibleLocalBoard() : null;
+  }, [focusRequest, isOpen, position]);
+
   useEffect(() => {
     if (!isOpen || position === 'center' || !focusRequest) return;
     if (document.activeElement === focusRequest.opener && !isSidebarPlaybackBlocked()) {
@@ -487,6 +512,8 @@ export function TeachingOverlay({
         !isSidebarPlaybackBlocked()
       ) {
         focusRequest.opener.focus();
+      } else if (event?.detail) {
+        restoreLocalBoard(sideBoard.current);
       }
       onClose(event);
     },
