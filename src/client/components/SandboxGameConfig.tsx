@@ -343,7 +343,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
                       />
                       Player {i + 1}
                     </span>
-                    <span className="flex gap-2">
+                    <span className="flex flex-wrap gap-2 wrap-anywhere">
                       {(['human', 'ai'] as const).map((candidate) => (
                         <Button
                           key={candidate}

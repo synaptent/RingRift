@@ -47,3 +47,32 @@ test('double text keeps the level and opponent inside their phone tap targets', 
   const second = page.getByRole('group', { name: 'Second computer’s level' });
   await expect(second.getByRole('radio', { name: /^Level 10,/ })).toBeChecked();
 });
+
+test('a player can switch the second seat on a narrow phone and rotate back', async ({ page }) => {
+  await goToSandbox(page);
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '200%';
+  });
+  await page.getByRole('button', { name: 'More options', exact: true }).tap();
+  const seat = page.getByRole('group', { name: 'Player 2', exact: true });
+  const person = seat.getByRole('button', { name: 'Person', exact: true });
+  const computer = seat.getByRole('button', { name: 'Computer', exact: true });
+  await expect(computer).toBeVisible();
+  expect(
+    await seat.getByRole('button').evaluateAll((buttons) =>
+      buttons.every((button) => {
+        const box = button.getBoundingClientRect();
+        return box.left >= 0 && box.right <= document.documentElement.clientWidth;
+      })
+    )
+  ).toBe(true);
+
+  await person.tap();
+  await expect(person).toHaveAttribute('aria-pressed', 'true');
+  await page.setViewportSize({ width: 667, height: 375 });
+  await expect(page.getByText(/^Small square, .*two people,/)).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 568 });
+  await computer.tap();
+  await expect(computer).toHaveAttribute('aria-pressed', 'true');
+  await expect(person).toHaveAttribute('aria-pressed', 'false');
+});
