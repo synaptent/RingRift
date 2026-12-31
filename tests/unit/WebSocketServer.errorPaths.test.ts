@@ -1375,6 +1375,29 @@ describe('WebSocket Server - Error Paths', () => {
       expect(socket.emit).not.toHaveBeenCalledWith('error', expect.anything());
     });
 
+    it.each([true, false])('identifies the rejected rematch vote for accept=%s', async (accept) => {
+      const reply = accept ? mockRematchService.acceptRematch : mockRematchService.declineRematch;
+      reply.mockResolvedValueOnce({ success: false, error: 'Offer expired' });
+      connectionHandler?.(socket);
+      const respond = socket.on.mock.calls.find(
+        ([event]: [string]) => event === 'rematch_respond'
+      )?.[1];
+      await respond({ requestId: 'old-offer', accept });
+      expect(socket.emit).toHaveBeenCalledWith('error', {
+        type: 'error',
+        event: 'rematch_respond',
+        code: 'INVALID_PAYLOAD',
+        message: 'Offer expired',
+        rematchRequestId: 'old-offer',
+      });
+      reply.mockRejectedValueOnce(new Error('Service unavailable'));
+      await respond({ requestId: 'new-offer', accept });
+      expect(socket.emit).toHaveBeenCalledWith(
+        'error',
+        expect.objectContaining({ code: 'INTERNAL_ERROR', rematchRequestId: 'new-offer' })
+      );
+    });
+
     it('should broadcast declined rematch_response when accept=false', async () => {
       mockRematchService.declineRematch.mockResolvedValue({
         success: true,
