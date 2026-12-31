@@ -70,7 +70,8 @@ it.each(['immediate', 'delayed', 'guided', 'move away', 'automatic'])(
         if (path === 'move away') outside.focus();
         await act(async () => accept());
       }
-      expect(check).toHaveBeenCalledTimes(1);
+      // The guided opponent plays on this device, so there is no level to check.
+      expect(check).toHaveBeenCalledTimes(path === 'guided' ? 0 : 1);
     }
     const board = await screen.findByTestId('board-view');
     if (automatic) {

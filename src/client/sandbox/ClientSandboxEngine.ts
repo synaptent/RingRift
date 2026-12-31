@@ -161,6 +161,7 @@ import {
   hasAnyLegalMoveOrCaptureFrom,
   PlacementBoardView,
 } from './sandboxPlacement';
+import { BestOfTwo } from './bestOfTwo';
 import { SandboxOpponents } from '../utils/aiOpponent';
 import { maybeRunAITurnSandbox, SandboxAIHooks } from './sandboxAI';
 import {
@@ -918,18 +919,7 @@ export class ClientSandboxEngine {
       board: clonedBoard,
       moveHistory: [...state.moveHistory],
       history: [...state.history],
-      players: state.players.map((p): Player => {
-        const localAfterMove = p.type === 'ai' ? this.opponents?.localAfterMove(p.id) : undefined;
-        if (localAfterMove === undefined) return { ...p };
-        return {
-          ...p,
-          aiProfile: {
-            mode: 'local_heuristic',
-            difficulty: p.aiProfile?.difficulty ?? p.aiDifficulty ?? 4,
-            localAfterMove,
-          },
-        };
-      }),
+      players: state.players.map((p): Player => this.opponents?.asPlayed(p) ?? { ...p }),
       spectators: [...state.spectators],
     };
   }
@@ -1610,12 +1600,19 @@ export class ClientSandboxEngine {
     this.opponents?.cancelPending();
   }
 
-  public configureOpponents(localOnly: boolean): void {
+  public get bestOfTwoActive(): boolean {
+    return !!this.opponents?.practice;
+  }
+
+  public configureOpponents(localOnly: boolean, practice?: 'best_of_2'): void {
     this.cancelPendingAI();
     this.opponents = new SandboxOpponents(
-      localOnly || staysOnDevice(this.gameState.boardType, this.gameState.rulesOptions),
+      !!practice ||
+        localOnly ||
+        staysOnDevice(this.gameState.boardType, this.gameState.rulesOptions),
       () => this.gameState.moveHistory.length,
-      (id) => this.gameState.players.find((player) => player.id === id)?.playerNumber
+      (id) => this.gameState.players.find((player) => player.id === id)?.playerNumber,
+      practice ? new BestOfTwo(() => this.rng.next()) : undefined
     );
   }
 

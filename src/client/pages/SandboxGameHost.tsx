@@ -570,12 +570,12 @@ export const SandboxGameHost: React.FC = () => {
         playback = false,
         keepSeats = false,
         fork,
-        rules = fork?.rulesOptions,
+        onDevice = !!fork && staysOnDevice(board, fork.rulesOptions),
         owner,
       }: PositionCheckOptions
     ) =>
       runPosition(async (signal) => {
-        if (staysOnDevice(board, rules)) return 'local_heuristic' as const;
+        if (onDevice) return 'local_heuristic' as const;
         const levels = scenarioSeats(count, playback, keepSeats).flatMap((kind, i) =>
           kind === 'ai' ? [config.aiDifficulties[i] ?? 4] : []
         );
@@ -747,7 +747,7 @@ export const SandboxGameHost: React.FC = () => {
           owner: archiveSignal,
           playback: Boolean(selfPlayMeta),
           keepSeats: scenario.keepSeats ?? false,
-          rules: state.rulesOptions,
+          onDevice: !!scenario.practice || staysOnDevice(boardType, state.rulesOptions),
         });
         // A different filter or recording may own the browser by the time the check returns.
         if (archiveSignal?.aborted) return undefined;
@@ -755,7 +755,7 @@ export const SandboxGameHost: React.FC = () => {
         const engine = loadPosition(scenario);
         if (!engine) return archiveSignal && { error: 'Could not load this recording.' };
         loadedFrom.current = opener;
-        engine.configureOpponents(mode === 'local_heuristic');
+        engine.configureOpponents(mode === 'local_heuristic', scenario.practice);
         restorePlacedStack(engine);
         // Finish imported passes here. Only useSandboxAITracking starts live AI turns.
         if (scenario.resumeFromNotation) {
@@ -994,6 +994,7 @@ export const SandboxGameHost: React.FC = () => {
   // Game lifecycle: start, reset, rematch, and preset handlers via extracted hook
   const { actions: lifecycleActions } = useSandboxGameLifecycle({
     hasBoard: !!sandboxEngine,
+    bestOfTwoActive: sandboxEngine?.bestOfTwoActive === true,
     launch,
     clockEnabled: sandboxClockEnabled,
     timeControl: sandboxTimeControl,
@@ -1155,8 +1156,7 @@ export const SandboxGameHost: React.FC = () => {
   // AI service status: tracks connection status and fallback mode
   const { state: aiServiceState, actions: aiServiceActions } = useSandboxAIServiceStatus();
 
-  // A service warning belongs to the game it happened in: clear it when a new
-  // game (or scenario) replaces the engine, so it does not carry over.
+  // A service warning belongs to one game: clear it when a new engine takes over.
   const { resetForNewGame: resetAiServiceStatus } = aiServiceActions;
   useEffect(() => {
     resetAiServiceStatus();

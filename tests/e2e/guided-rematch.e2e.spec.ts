@@ -26,7 +26,7 @@ for (const [preset, width, cells, goal] of [
         await expect(guide).toContainText('Your turn: place a ring', { timeout: 30_000 });
         await expect(board.locator('button')).toHaveCount(cells);
         await expect(page.getByTestId('player-clock-1')).toHaveText('15:00');
-        await expect(computer).toContainText('Level 2');
+        await expect(computer).toContainText('Best of two');
         for (const panel of [player, computer]) {
           await expect(panel).toContainText('24 rings to place');
           await expect(panel).toContainText(`0 of ${goal}`);

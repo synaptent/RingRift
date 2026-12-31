@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { parsePosition } from '../../src/shared/engine/gameNotation';
-import { assertNoErrors } from './helpers/test-utils';
+import { assertNoErrors, startAgainstLevel2 } from './helpers/test-utils';
 
 test.describe.configure({ retries: 0 });
 test.use({ hasTouch: true, viewport: { width: 375, height: 667 } });
@@ -18,7 +18,7 @@ function turn(moves: string[], round: number) {
   return { from: parsePosition(from, 'square8'), to: parsePosition(to, 'square8') };
 }
 
-test('a guest plays from home to a points loss and plays again', async ({ page }, info) => {
+test('a guest plays from setup to a points loss and plays again', async ({ page }, info) => {
   // All 28 turns include the normal board animations. Keep per-action timeouts and zero retries.
   test.setTimeout(120_000);
   const errors: string[] = [];
@@ -60,8 +60,8 @@ test('a guest plays from home to a points loss and plays again', async ({ page }
     }
   };
 
-  await page.goto('/');
-  await page.getByRole('link', { name: 'Start the guided game' }).tap();
+  // The guided game's own opponent plays on the device and cannot be scripted.
+  await startAgainstLevel2(page, 'square8');
   await opening();
   for (let round = 0; round < 14; round++) {
     const { from, to } = turn(guest, round);
