@@ -302,6 +302,21 @@ describe('sandbox choice lifetime across game boundaries', () => {
     mockSignedIn = false;
   });
 
+  const tapSameSpot = (button: Element, time: number) =>
+    act(async () => {
+      for (const type of ['pointerdown', 'click']) {
+        const event = new MouseEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          detail: 1,
+          clientX: 329,
+          clientY: 362,
+        });
+        Object.defineProperty(event, 'timeStamp', { value: time });
+        fireEvent(button, event);
+      }
+    });
+
   it.each(['Cancel', 'Place', 'backdrop'])(
     'keeps a second tap on %s in the ring chooser off the board',
     async (action) => {
@@ -314,23 +329,9 @@ describe('sandbox choice lifetime across game boundaries', () => {
         if (!cell) throw new Error('Missing board space');
         return cell;
       };
-      const tap = (button: Element, time: number) =>
-        act(async () => {
-          for (const type of ['pointerdown', 'click']) {
-            const event = new MouseEvent(type, {
-              bubbles: true,
-              cancelable: true,
-              detail: 1,
-              clientX: 329,
-              clientY: 362,
-            });
-            Object.defineProperty(event, 'timeStamp', { value: time });
-            fireEvent(button, event);
-          }
-        });
       fireEvent.contextMenu(space(3, 3));
       const overlay = screen.getByTestId('ring-placement-count-overlay');
-      await tap(
+      await tapSameSpot(
         action === 'backdrop' ? overlay : screen.getByRole('button', { name: action }),
         1000
       );
@@ -345,9 +346,9 @@ describe('sandbox choice lifetime across game boundaries', () => {
         });
       // On a short phone the Place button uncovers a legal diagonal landing.
       const exposed = () => space(placed ? 7 : 5, 7);
-      await tap(exposed(), 1080);
+      await tapSameSpot(exposed(), 1080);
       expect(history()).toHaveLength(placed ? 1 : 0);
-      await tap(exposed(), 1420);
+      await tapSameSpot(exposed(), 1420);
       expect(history()[placed ? 1 : 0]).toMatchObject({
         type: placed ? 'move_stack' : 'place_ring',
         to: { x: placed ? 7 : 5, y: 7 },
@@ -1100,6 +1101,43 @@ describe('sandbox choice lifetime across game boundaries', () => {
     await game.restore(false, position);
     return game;
   }
+
+  it.each(['live', 'restored'])(
+    'keeps a second tap on a %s line from picking the payment stack',
+    async (kind) => {
+      const game = setup(2, true);
+      const opening = game.engine().getGameState();
+      const current = () => game.engine().getGameState();
+      for (const x of [0, 1, 3, 4]) addMarker(opening.board, { x, y: 2 }, 1);
+      opening.players[0].ringsInHand--;
+      addStack(opening.board, stack, 1);
+      if (kind === 'restored') {
+        opening.currentPhase = 'line_processing';
+        addMarker(opening.board, { x: 2, y: 2 }, 1);
+        opening.players[0].ringsInHand--;
+        addStack(opening.board, { x: 2, y: 3 }, 1);
+      }
+      await game.restore(false, opening);
+      if (kind === 'live') {
+        for (const y of [2, 3]) {
+          await act(async () => {
+            fireEvent.click(getSquareCell(2, y));
+          });
+        }
+      }
+      const name = kind === 'live' ? 'Take all 5 spaces for a ring' : 'Take a6–e6 for a ring';
+      await tapSameSpot(screen.getByRole('button', { name }), 1000);
+      // Finish the animation so the next press reaches the actual payment.
+      fireEvent.keyDown(screen.getByTestId('board-view'), { key: ' ' });
+      expect(current().board.collapsedSpaces.size).toBe(5);
+      expect(game.state().sandboxPendingChoice?.options).toHaveLength(2);
+      await tapSameSpot(getSquareCell(stack.x, stack.y), 1080);
+      expect(current().totalRingsEliminated).toBe(0);
+      await tapSameSpot(getSquareCell(2, 3), 1430);
+      expect(current().totalRingsEliminated).toBe(1);
+      expect(current().board.stacks.has('2,3')).toBe(false);
+    }
+  );
 
   it('lets the player take the second free segment of a restored line', async () => {
     const game = await restoredLine(5);

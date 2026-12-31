@@ -2469,18 +2469,17 @@ export const SandboxGameHost: React.FC = () => {
           const cells = move.collapsedMarkers ?? move.formedLines?.[0]?.positions;
           if (!cells?.length) return null;
           const pays = !linePaymentWaived && collapsesWholeLine(move);
+          const key = `${sandboxGameState.id}-${_sandboxStateVersion}-${move.id}`;
+          const choose = rematch.guardDismiss(() => void takeLine(move));
           return (
-            <Button
-              key={`${sandboxGameState.id}-${_sandboxStateVersion}-${move.id}`}
-              variant="outline"
-              onClick={() => void takeLine(move)}
-            >
+            <Button key={key} variant="outline" onClick={choose}>
               {`Take ${lineRange(cells, boardTypeValue)} ${pays ? 'for a ring' : 'for free'}`}
             </Button>
           );
         })}
         {humanToAct && sandboxPendingChoice?.type === 'line_reward_option' && (
           <LineRewardChoices
+            guardDismiss={rematch.guardDismiss}
             waived={linePaymentWaived}
             boardType={boardTypeValue}
             choice={sandboxPendingChoice}
