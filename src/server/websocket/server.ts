@@ -3,7 +3,7 @@ import {
   announceReconnection,
   chatPayload,
   observePreview,
-  rematchPayload,
+  offerRematch,
   restoreRematch,
   socketPlayer,
 } from './roomEvents';
@@ -941,7 +941,7 @@ export class WebSocketServer {
           }
 
           // Broadcast to all players in the game room
-          this.io.to(payload.gameId).emit('rematch_requested', rematchPayload(result.request));
+          offerRematch(this.io.to(payload.gameId), result.request);
 
           logger.info('Rematch request broadcast', {
             requestId: result.request.id,
@@ -1036,15 +1036,7 @@ export class WebSocketServer {
               return;
             }
 
-            if (!result.newGameId) {
-              // Other players still have to answer. Tell only this player
-              // that their answer counts, as after a reconnect.
-              socket.emit('rematch_requested', {
-                ...rematchPayload(result.request),
-                alreadyAccepted: true,
-              });
-              return;
-            }
+            if (!result.newGameId) return offerRematch(socket, result.request); // Confirm this vote only.
             this.io.to(result.request.gameId).emit('rematch_response', {
               requestId: payload.requestId,
               gameId: result.request.gameId,

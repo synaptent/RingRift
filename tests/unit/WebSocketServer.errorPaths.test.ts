@@ -1290,6 +1290,7 @@ describe('WebSocket Server - Error Paths', () => {
           status: 'pending',
           createdAt: new Date(),
           expiresAt,
+          alreadyAccepted: true,
         },
       });
       connectionHandler?.(socket);
