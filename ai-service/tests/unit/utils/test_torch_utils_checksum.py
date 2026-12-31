@@ -7,15 +7,7 @@ import stat
 from pathlib import Path
 
 import pytest
-
-try:
-    import torch
-
-    HAS_TORCH = True
-except ImportError:
-    HAS_TORCH = False
-
-pytestmark = pytest.mark.skipif(not HAS_TORCH, reason="PyTorch not available")
+import torch
 
 
 def _make_checkpoint(tmp_path: Path, name: str = "model.pth") -> Path:
@@ -130,7 +122,6 @@ def test_valid_sidecar_and_absent_sidecar_still_work(tmp_path: Path) -> None:
     assert "weight" in safe_load_checkpoint(ckpt)
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX file permission bits")
 def test_write_checksum_file_respects_umask_and_preserves_existing_mode(tmp_path: Path) -> None:
     """Atomic write_checksum_file must use 0666-umask for new files and preserve existing modes."""
     from app.utils.torch_utils import write_checksum_file
