@@ -607,7 +607,7 @@ it('keeps a held answer valid through a repeat, a new deadline and a rematch cou
 });
 
 it.each(['Accept', 'Decline'])(
-  'shows a pending rematch reply for %s and restores both choices on rejection',
+  'keeps %s pending through a rematch name refresh and restores both choices on rejection',
   async (answer) => {
     const { socket, sent, request } = openRematchOffer();
     const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 });
@@ -615,6 +615,8 @@ it.each(['Accept', 'Decline'])(
     fireEvent.click(button(answer));
     act(() => {
       socket.emit('rematch_requested', { ...request });
+      // A rejoin lookup reads the current profile after the room broadcast.
+      socket.emit('rematch_requested', { ...request, requesterUsername: 'Renamed' });
       socket.emit('error', {
         type: 'error',
         event: 'chat_message',
@@ -637,6 +639,7 @@ it.each(['Accept', 'Decline'])(
     });
     expect(button('Accept')).toBeEnabled();
     expect(button('Decline')).toBeEnabled();
+    expect(dialog).toHaveTextContent('Renamed wants a rematch.');
     fireEvent.click(button(answer === 'Accept' ? 'Decline' : 'Accept'));
     expect(sent).toHaveBeenLastCalledWith({ requestId: request.id, accept: answer !== 'Accept' });
     expect(sent).toHaveBeenCalledTimes(2);
