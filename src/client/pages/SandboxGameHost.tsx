@@ -878,8 +878,6 @@ export const SandboxGameHost: React.FC = () => {
     pendingLocalGames,
     syncState,
     initialGameStateRef,
-    gameSavedRef: _gameSavedRef,
-    cloneInitialGameState: _cloneInitialGameState,
   } = useSandboxPersistence({
     engine: sandboxEngine,
     playerTypes: config.playerTypes as LocalPlayerType[],
