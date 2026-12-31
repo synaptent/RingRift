@@ -366,50 +366,61 @@ class TestGossipProtocolAsync:
 
     @pytest.mark.asyncio
     async def test_gossip_state_to_peers_rate_limited(self):
-        """Test that gossip is rate limited."""
+        """Test that gossip returns early without building state when rate limited."""
         obj = GossipProtocolTestClass()
-        obj._last_gossip_time = time.time()  # Just gossiped
+        initial_ts = time.time()
+        obj._last_gossip_time = initial_ts
 
-        # Add a peer
         peer = MagicMock()
         peer.node_id = "peer-1"
         peer.is_alive.return_value = True
         peer.retired = False
         obj.peers["peer-1"] = peer
 
-        # Should return early due to rate limiting
-        await obj._gossip_state_to_peers()
+        with patch.object(obj, "_build_local_gossip_state", wraps=obj._build_local_gossip_state) as spy_build:
+            await obj._gossip_state_to_peers()
 
-        # No network calls should have been made
-        # (rate limiting kicked in)
+        assert obj._last_gossip_time == initial_ts
+        spy_build.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_gossip_state_to_peers_no_peers(self):
-        """Test gossip with no peers."""
+        """Test gossip updates timestamp, builds local state, and makes no HTTP session calls when no peers exist."""
         obj = GossipProtocolTestClass()
-        obj._last_gossip_time = 0  # Allow gossip
+        obj._last_gossip_time = 0
 
-        # Should complete without error
-        await obj._gossip_state_to_peers()
+        with (
+            patch.object(obj, "_build_local_gossip_state", wraps=obj._build_local_gossip_state) as spy_build,
+            patch("scripts.p2p.gossip_protocol.aiohttp.ClientSession") as mock_session,
+        ):
+            await obj._gossip_state_to_peers()
+
+        assert obj._last_gossip_time > 0
+        spy_build.assert_called_once()
+        mock_session.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_gossip_anti_entropy_repair_rate_limited(self):
-        """Test that anti-entropy is rate limited."""
+        """Test that anti-entropy returns early without advancing timestamp when rate limited."""
         obj = GossipProtocolTestClass()
-        obj._last_anti_entropy_repair = time.time()  # Just repaired
+        initial_ts = time.time()
+        obj._last_anti_entropy_repair = initial_ts
 
-        # Should return early due to rate limiting
         await obj._gossip_anti_entropy_repair()
+
+        assert obj._last_anti_entropy_repair == initial_ts
 
     @pytest.mark.asyncio
     async def test_try_connect_gossip_peer_already_connected(self):
-        """Test connecting to already connected peer."""
+        """Test connecting to an already-alive peer returns early without sending heartbeat."""
         obj = GossipProtocolTestClass()
+        obj._send_heartbeat_to_peer = AsyncMock()
 
-        # Add already-connected peer
         peer = MagicMock()
         peer.is_alive.return_value = True
         obj.peers["peer-1"] = peer
 
-        # Should return early
         await obj._try_connect_gossip_peer("peer-1", "192.168.1.1", 8770)
+
+        peer.is_alive.assert_called_once()
+        obj._send_heartbeat_to_peer.assert_not_awaited()
