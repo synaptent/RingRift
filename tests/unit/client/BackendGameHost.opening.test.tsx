@@ -97,6 +97,43 @@ function open(viewer = 2) {
   };
 }
 
+it.each([
+  [148, 72, 80],
+  [40, 72, 0],
+  [148, -10, 0],
+])(
+  'shows the swap with %i pixels above the board and %i missing below',
+  async (room, hidden, shift) => {
+    const descriptor = Object.getOwnPropertyDescriptor(document, 'scrollingElement');
+    const page = document.createElement('div');
+    Object.defineProperty(document, 'scrollingElement', { configurable: true, value: page });
+    const bounds = jest
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        const top = this.getAttribute('role') === 'grid' ? room : window.innerHeight + hidden - 44;
+        return { top, bottom: top + 44, height: 44 } as DOMRect;
+      });
+    try {
+      const { game, publish, sent } = open();
+      // The sandbox resets scroll when it mounts an opening.
+      await act(async () => {
+        page.scrollTop = 0;
+      });
+      expect(page.scrollTop).toBe(shift);
+      expect(swap()).toHaveAccessibleDescription(/Player 1.*this turn only/i);
+      expect(swap()).not.toHaveFocus();
+      page.scrollTop = 16;
+      publish({ ...game });
+      expect(page.scrollTop).toBe(16);
+      expect(sent).not.toHaveBeenCalled();
+    } finally {
+      bounds.mockRestore();
+      if (descriptor) Object.defineProperty(document, 'scrollingElement', descriptor);
+      else Reflect.deleteProperty(document, 'scrollingElement');
+    }
+  }
+);
+
 it('never offers the first player the other seat’s swap', () => {
   open(1);
   expect(swap()).toBeNull();
@@ -191,4 +228,22 @@ it('lets an incoming question replace a placement preview and keeps its own decl
   );
   fireEvent.keyDown(document.body, { key: 'Enter' });
   expect(sent).not.toHaveBeenCalled();
+});
+
+it('can undo a tentative stack before swapping without committing any rings', () => {
+  const { container, sent } = open();
+  const cell = container.querySelector<HTMLElement>('[data-x="3"][data-y="4"]');
+  if (!cell) throw new Error('Missing placement cell');
+  fireEvent.click(cell);
+  fireEvent.click(cell);
+  const cancel = screen.getByRole('button', { name: 'Take it back' });
+  const count = screen.getByRole('group', { name: 'Rings to place' });
+  expect(count.parentElement).toContainElement(cancel);
+  expect(screen.getByRole('button', { name: '2' })).toHaveAttribute('aria-pressed', 'true');
+  fireEvent.click(cancel);
+  expect(cancel).not.toBeInTheDocument();
+  expect(sent).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Swap colours' }));
+  expect(sent).toHaveBeenCalledTimes(1);
+  expect(sent.mock.calls[0][0].move.moveType).toBe('swap_sides');
 });

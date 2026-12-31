@@ -21,6 +21,7 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
+import { SwapOffer } from '../components/SwapOffer';
 import { scoreEnding } from '../utils/scoreEnding';
 import { scenarioPositionError } from '../sandbox/scenarioValidation';
 import { prepareRecordedPlayback } from '../sandbox/recordedPlayback';
@@ -2491,16 +2492,7 @@ export const SandboxGameHost: React.FC = () => {
             onSelect={answerLineReward}
           />
         )}
-        {canSwapColours && (
-          <div className="flex flex-wrap items-center gap-3">
-            <p className="text-soft">
-              Or take over the first player's position. You can only do this now.
-            </p>
-            <Button variant="outline" onClick={swapColours}>
-              Swap colours
-            </Button>
-          </div>
-        )}
+        {canSwapColours && <SwapOffer onSwap={swapColours} />}
         {onlyComputers && (
           <WatchControls
             paused={isPaused}

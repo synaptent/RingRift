@@ -123,16 +123,21 @@ export function useLinePaymentVisibility(choice: PlayerChoice | null | undefined
     const label = notice.current;
     if (!ready || !label || shown.current === offer) return;
     shown.current = offer;
-    if (isReadingElsewhere()) return;
-
-    const grid = label.closest('.game-table, main')?.querySelector('[role="grid"]');
-    const page = document.scrollingElement;
-    if (!grid || !page) return;
-    const hidden = Math.ceil(label.getBoundingClientRect().bottom - window.innerHeight);
-    if (hidden <= 0) return;
-    const room = Math.floor(grid.getBoundingClientRect().top);
-    if (hidden <= room) page.scrollTop += Math.min(hidden + 8, room);
+    revealBesideBoard(label);
   }, [offer, ready]);
 
   return notice;
+}
+
+/** Reveal a short prompt only if the playable top row can stay on screen. */
+export function revealBesideBoard(label: HTMLElement) {
+  if (isReadingElsewhere()) return;
+
+  const grid = label.closest('.game-table, main')?.querySelector('[role="grid"]');
+  const page = document.scrollingElement;
+  if (!grid || !page) return;
+  const hidden = Math.ceil(label.getBoundingClientRect().bottom - window.innerHeight);
+  if (hidden <= 0) return;
+  const room = Math.floor(grid.getBoundingClientRect().top);
+  if (hidden <= room) page.scrollTop += Math.min(hidden + 8, room);
 }

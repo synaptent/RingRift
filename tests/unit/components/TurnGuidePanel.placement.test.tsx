@@ -47,3 +47,21 @@ it('still reads the ordinary guide as one status when the count is fixed', () =>
   expect(status.contains(screen.getByText(guide.title))).toBe(true);
   expect(status.contains(screen.getByText(guide.text))).toBe(true);
 });
+
+it('can withdraw a fixed placement before the wrapping move instructions', () => {
+  const onCancel = jest.fn();
+  render(
+    <TurnGuidePanel
+      phase="ring_placement"
+      guide={guide}
+      placement={{ counts: [1], current: 1, onChoose: jest.fn(), onCancel }}
+    />
+  );
+  const cancel = screen.getByRole('button', { name: 'Take it back' });
+  expect(screen.queryByRole('group')).toBeNull();
+  expect(
+    cancel.compareDocumentPosition(screen.getByText(guide.text)) & Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy();
+  fireEvent.click(cancel);
+  expect(onCancel).toHaveBeenCalledTimes(1);
+});
