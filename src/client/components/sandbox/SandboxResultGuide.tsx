@@ -12,7 +12,7 @@ interface Props {
   launching: boolean;
   rematchRef: Ref<HTMLButtonElement>;
   onReopen: () => void;
-  onRematch: () => void;
+  onRematch: React.MouseEventHandler<HTMLButtonElement>;
 }
 
 export function SandboxResultGuide({

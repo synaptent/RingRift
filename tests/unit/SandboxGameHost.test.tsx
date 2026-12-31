@@ -553,6 +553,56 @@ describe('SandboxGameHost', () => {
       }
     });
 
+    it.each(['result', 'board'])(
+      'keeps a repeated Play again tap off the fresh board from the %s',
+      async (from) => {
+        const { refresh } = finishGame(['human', 'ai'], 1, 2, 'timeout');
+        if (from === 'board') await userEvent.setup().keyboard('{Escape}');
+        const actions = from === 'result' ? within(screen.getByRole('dialog')) : screen;
+        const play = actions.getByRole('button', { name: /^Play again$/i });
+        const spot = { clientX: 180, clientY: 320, detail: 1 };
+        // Pin the gesture interval independently of how long React takes to render.
+        const press = (type: string, clientX: number, time: number) =>
+          Object.defineProperty(
+            new MouseEvent(type, { ...spot, clientX, bubbles: true }),
+            'timeStamp',
+            { value: time }
+          );
+        await act(async () => {
+          fireEvent(play, press('click', 180, 1000));
+        });
+        expect(sandboxValue.initLocalSandboxEngine).toHaveBeenCalledTimes(1);
+
+        const engine = sandboxValue.sandboxEngine;
+        engine.getGameState.mockReturnValue(createTestGameState());
+        engine.getVictoryResult.mockReturnValue(null);
+        sandboxValue.sandboxEngine = { ...engine };
+        sandboxValue.sandboxStateVersion++;
+        refresh();
+        const board = screen.getByTestId('board-view');
+        const move = jest.fn();
+        const touch = jest.fn();
+        board.addEventListener('click', move);
+        board.addEventListener('touchstart', touch);
+        const tap = (clientX: number) => {
+          const point = { ...spot, clientX };
+          fireEvent(board, press('pointerdown', clientX, 1130));
+          fireEvent.touchStart(board, { touches: [point] });
+          fireEvent.touchEnd(board);
+          fireEvent.click(board, point);
+        };
+
+        tap(182);
+        expect(move).not.toHaveBeenCalled();
+        expect(touch).not.toHaveBeenCalled();
+        fireEvent.click(board, { detail: 0 });
+        expect(move).toHaveBeenCalledTimes(1);
+        tap(240);
+        expect(move).toHaveBeenCalledTimes(2);
+        expect(touch).toHaveBeenCalledTimes(1);
+      }
+    );
+
     describe('Play again from the final board', () => {
       async function startCheck() {
         const user = userEvent.setup();

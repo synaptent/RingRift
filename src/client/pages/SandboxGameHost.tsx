@@ -132,6 +132,7 @@ import { preventHeldEnter } from '../utils/playbackShortcuts';
 import { sandboxReplayOpponents, sandboxReplayPlayer } from '../sandbox/sandboxReplayPlayers';
 import { continueRecording, useSandboxPersistence } from '../hooks/useSandboxPersistence';
 import { useSandboxEvaluation } from '../hooks/useSandboxEvaluation';
+import { useRematchPress } from '../hooks/useRematchPress';
 import { useHistoryReturn, useSetupFocus } from '../hooks/useHistoryReturn';
 import { useSandboxScenarios, type LoadedScenario } from '../hooks/useSandboxScenarios';
 import { useGameSoundEffects } from '../hooks/useGameSoundEffects';
@@ -1086,9 +1087,7 @@ export const SandboxGameHost: React.FC = () => {
     lifecycleActions.resetToSetup
   );
 
-  // Keep the preset action separate from the inline actions object returned by
-  // the lifecycle hook. The function itself is memoized by the hook, while the
-  // containing object is recreated on each render.
+  // Depend on the stable preset function since the actions object changes each render.
   const applyQuickStartPreset = lifecycleActions.applyQuickStartPreset;
 
   const [showIntro, setShowIntro] = useState(false);
@@ -1168,6 +1167,7 @@ export const SandboxGameHost: React.FC = () => {
   }, [sandboxEngine, resetAiServiceStatus]);
 
   const sandboxVictoryResult = sandboxEngine ? sandboxEngine.getVictoryResult() : null;
+  const rematch = useRematchPress(lifecycleActions.rematch, !sandboxVictoryResult);
   const sandboxGameEndExplanation = sandboxEngine ? sandboxEngine.getGameEndExplanation() : null;
   const sandboxAiAverageThinkTimeMsByPlayer: Record<number, number> = Object.fromEntries(
     Object.entries(sandboxAiTimingTotalsByPlayer)
@@ -2386,7 +2386,7 @@ export const SandboxGameHost: React.FC = () => {
           launching={!!linkedPreset || startingPreset || !!launchStage}
           rematchRef={setup.boardRematch}
           onReopen={() => setIsSandboxVictoryModalDismissed(false)}
-          onRematch={() => void lifecycleActions.rematch()}
+          onRematch={rematch.playAgain}
         />
       );
     }
@@ -2719,7 +2719,7 @@ export const SandboxGameHost: React.FC = () => {
           }}
           onCancelRematchCheck={launchStage === 'checking' ? launch.cancel : undefined}
           onReturnToLobby={changeSetup}
-          onRematch={lifecycleActions.rematch}
+          onRematch={rematch.playAgain}
           onSubmitForTraining={handleSubmitForTraining}
           trainingSubmission={trainingSubmissionState}
         />
@@ -2758,7 +2758,7 @@ export const SandboxGameHost: React.FC = () => {
       />
 
       {tableHud && (
-        <main {...table} id="main-content" data-local-game="">
+        <main {...table} {...rematch.guard} id="main-content" data-local-game="">
           <GameTable
             viewModel={tableHud}
             nearPlayer={nearSeat ?? 1}

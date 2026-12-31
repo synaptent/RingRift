@@ -117,7 +117,7 @@ interface VictoryModalProps {
   /** Final position used to verify the recording, independent of the result summary. */
   reviewPosition?: GameState | undefined;
   /** Called when user requests a rematch (for local/sandbox games) */
-  onRematch?: () => void;
+  onRematch?: React.MouseEventHandler<HTMLButtonElement>;
   /** Present while a sandbox rematch is checking opponent availability. */
   onCancelRematchCheck?: (() => void) | undefined;
   /** Called when user requests a rematch in backend games */
@@ -441,7 +441,7 @@ function RematchSection({
 }: {
   trackRematch: React.RefCallback<HTMLElement>;
   rematchStatus?: RematchStatus | undefined;
-  onRematch?: (() => void) | undefined;
+  onRematch?: React.MouseEventHandler<HTMLButtonElement> | undefined;
   onCancelRematchCheck?: (() => void) | undefined;
   onRequestRematch?: (() => void) | undefined;
   onAcceptRematch?: ((requestId: string) => void) | undefined;
