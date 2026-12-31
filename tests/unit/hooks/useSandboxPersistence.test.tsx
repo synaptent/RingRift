@@ -16,6 +16,7 @@ jest.mock('react-hot-toast', () => ({
   default: {
     success: jest.fn(),
     error: jest.fn(),
+    remove: jest.fn(),
   },
 }));
 
@@ -822,6 +823,34 @@ describe('useSandboxPersistence', () => {
       // Should not have been called again (gameSavedRef prevents re-save)
       expect(mockStoreGame.mock.calls.length).toBe(callCountAfterFirstSave);
     });
+  });
+
+  it.each([true, false])('clears only the old board’s save success (saved: %s)', async (saved) => {
+    const first = createMockEngine();
+    mockStoreGameLocally.mockResolvedValue({ success: saved });
+    if (saved) jest.mocked(toast.success).mockReturnValueOnce('old-save');
+    else jest.mocked(toast.error).mockReturnValueOnce('save-error');
+    const { rerender } = renderHook(
+      (engine) =>
+        useSandboxPersistence({
+          engine,
+          playerTypes: ['human', 'ai'],
+          numPlayers: 2,
+          serverPersistenceEnabled: false,
+        }),
+      { initialProps: first }
+    );
+    finishMockGame(first);
+    await act(async () => rerender(first));
+    expect(saved ? toast.success : toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.remove).not.toHaveBeenCalled();
+    rerender(createMockEngine());
+    if (saved) {
+      expect(toast.remove).toHaveBeenCalledTimes(1);
+      expect(toast.remove).toHaveBeenCalledWith('old-save');
+    } else {
+      expect(toast.remove).not.toHaveBeenCalled();
+    }
   });
 
   it.each(['server', 'local'])(

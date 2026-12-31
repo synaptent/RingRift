@@ -197,6 +197,7 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
   const endingRef = useRef(ending);
   endingRef.current = ending;
   const messages = useRef<(() => void)[]>([]);
+  const saveNotice = useRef<string | null>(null);
   useEffect(() => {
     if (!ending) messages.current.splice(0).forEach((show) => show());
   }, [ending]);
@@ -323,6 +324,9 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
     return () => {
       recording?.listeners.delete(reflect);
       recordingRef.current = null;
+      // Don't carry a success banner over the next board. Keep errors and other notices.
+      if (saveNotice.current) toast.remove(saveNotice.current);
+      saveNotice.current = null;
     };
   }, [engine, cloneInitialGameState]);
 
@@ -387,7 +391,9 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
     const isCurrent = () => recordingRef.current === recording;
     const notify = (kind: 'success' | 'error', text: string, allowed = () => true) => {
       const show = () => {
-        if (isCurrent() && allowed()) toast[kind](text);
+        if (!isCurrent() || !allowed()) return;
+        if (kind === 'success') saveNotice.current = toast.success(text);
+        else toast.error(text);
       };
       if (endingRef.current) messages.current.push(show);
       else show();
