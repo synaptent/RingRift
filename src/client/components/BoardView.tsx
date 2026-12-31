@@ -1083,6 +1083,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
       }
       if (!wasActive) return;
       ts.activeKey = null;
+      // The hold may have opened a dialog under the finger. Letting go must not press it.
+      if (ts.handledKey === key) e.preventDefault();
       if (!wasTap || !onCellDoubleClick) return;
       const now = Date.now();
       if (ts.lastTapKey === key && now - ts.lastTapTime < DOUBLE_TAP_DELAY_MS) {

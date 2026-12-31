@@ -135,6 +135,35 @@ describe('BoardView Touch Gestures', () => {
       expect(onCellLongPress).not.toHaveBeenCalled();
     });
 
+    it.each([
+      [LONG_PRESS_DELAY_MS, true],
+      [LONG_PRESS_DELAY_MS - 100, false],
+    ])('after %i ms, letting go presses nothing under the finger: %s', (elapsed, prevented) => {
+      const board = createEmptyBoardState('square8');
+      render(<BoardView boardType="square8" board={board} onCellLongPress={jest.fn()} />);
+      const cell = screen.getAllByRole('button')[0];
+      fireEvent(cell, createTouchEvent('touchstart', cell));
+      act(() => {
+        jest.advanceTimersByTime(elapsed);
+      });
+      // Without this the browser sends a click to a dialog the hold has opened.
+      const release = createTouchEvent('touchend', cell);
+      fireEvent(cell, release);
+      expect(release.defaultPrevented).toBe(prevented);
+    });
+
+    it('leaves a slow tap to the browser when holding does nothing', () => {
+      render(<BoardView boardType="square8" board={createEmptyBoardState('square8')} />);
+      const cell = screen.getAllByRole('button')[0];
+      fireEvent(cell, createTouchEvent('touchstart', cell));
+      act(() => {
+        jest.advanceTimersByTime(LONG_PRESS_DELAY_MS);
+      });
+      const release = createTouchEvent('touchend', cell);
+      fireEvent(cell, release);
+      expect(release.defaultPrevented).toBe(false);
+    });
+
     it('should fall back to onCellContextMenu if onCellLongPress not provided', () => {
       const onCellContextMenu = jest.fn();
       const board = createEmptyBoardState('square8');
