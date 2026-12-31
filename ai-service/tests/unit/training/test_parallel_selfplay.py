@@ -557,19 +557,28 @@ class TestGenerateDatasetParallel:
                     assert "num_players" in data
 
     def test_game_timeout_calculation(self):
-        """Test adaptive game timeout calculation."""
-        with patch("app.training.parallel_selfplay.ProcessPoolExecutor") as mock_executor:
-            mock_executor.return_value.__enter__.return_value.submit.return_value.result.return_value = None
-
-            with patch("app.training.parallel_selfplay.as_completed", return_value=[]):
-                # Test different board types have different timeouts
-                for board_type in [BoardType.SQUARE8, BoardType.HEX8]:
-                    generate_dataset_parallel(
-                        num_games=1,
-                        output_file="/tmp/test.npz",
-                        num_workers=1,
-                        board_type=board_type,
-                    )
+        """Test adaptive game timeout calculation scales with board and player count."""
+        cases = [
+            (BoardType.SQUARE8, 2, 600),
+            (BoardType.HEX8, 3, 900),
+            (BoardType.SQUARE19, 4, 2400),
+        ]
+        for board_type, num_players, expected_timeout in cases:
+            mock_future = MagicMock()
+            mock_future.result.return_value = None
+            with (
+                patch("app.training.parallel_selfplay.ProcessPoolExecutor") as mock_executor,
+                patch("app.training.parallel_selfplay.as_completed", side_effect=lambda futs: list(futs)),
+            ):
+                mock_executor.return_value.__enter__.return_value.submit.return_value = mock_future
+                generate_dataset_parallel(
+                    num_games=1,
+                    output_file="/tmp/test.npz",
+                    num_workers=1,
+                    board_type=board_type,
+                    num_players=num_players,
+                )
+            mock_future.result.assert_called_once_with(timeout=expected_timeout)
 
 
 # =============================================================================
