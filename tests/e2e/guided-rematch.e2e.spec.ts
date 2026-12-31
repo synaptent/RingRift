@@ -9,7 +9,9 @@ for (const [preset, width, cells, goal] of [
     test.describe.configure({ retries: 0 });
     test.use({ hasTouch: touch, viewport: { width, height: touch ? 667 : 800 } });
 
-    test('a guest can understand a clock loss, review it and play again', async ({ page }, info) => {
+    test('a guest can understand a clock loss, review it and play again', async ({
+      page,
+    }, info) => {
       const errors: string[] = [];
       page.on('pageerror', (error) => errors.push(error.message));
       const press = (target: Locator) => (touch ? target.tap() : target.click());
@@ -64,3 +66,36 @@ for (const [preset, width, cells, goal] of [
     });
   });
 }
+
+test.describe('Reading the result on a short phone', () => {
+  test.use({ hasTouch: true });
+
+  for (const [width, height, text] of [
+    [568, 320, 125],
+    [667, 329, 150],
+    [320, 430, 150],
+  ] as const) {
+    test(`the reason and Play again are in sight at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      const start = new Date('2026-01-01T12:00:00Z');
+      await page.clock.setFixedTime(start);
+      await page.goto('/sandbox?preset=learn-basics');
+      await page.evaluate((size) => (document.documentElement.style.fontSize = size + '%'), text);
+      const board = page.getByTestId('board-view');
+      await board.locator('button[data-x="0"][data-y="0"]').tap();
+      await expect(page.getByTestId('turn-guide')).toContainText('Now move');
+      await page.clock.setFixedTime(new Date(start.getTime() + 16 * 60_000));
+
+      const result = page.getByTestId('victory-modal');
+      await expect(result.getByRole('heading', { name: 'You lost' })).toBeInViewport({ ratio: 1 });
+      await expect(result.getByText('You ran out of time.')).toBeInViewport({ ratio: 1 });
+      const again = result.getByRole('button', { name: 'Play again' });
+      await expect(again).toBeInViewport({ ratio: 1 });
+      await again.tap();
+      await expect(result).toBeHidden();
+      await expect(page.getByTestId('player-clock-1')).toHaveText('15:00');
+      await expect(page.getByTestId('turn-guide')).toContainText('Your turn: place a ring');
+    });
+  }
+});
