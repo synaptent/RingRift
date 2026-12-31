@@ -225,7 +225,8 @@ function FinalScores({
     `py-2 text-right font-display text-xl tabular-nums ${
       deciding ? 'font-bold text-slate-100' : 'text-slate-300'
     }`;
-  const scoreHeader = 'w-24 py-2 pl-2 text-right font-medium @max-[18rem]:w-px @max-[18rem]:pl-1';
+  // On a phone the scores only take the width they need, so that names stay in one piece.
+  const scoreHeader = 'w-24 py-2 pl-2 text-right font-medium @max-[24rem]:w-px @max-[18rem]:pl-1';
   const target = (n: number | undefined) =>
     n === undefined ? null : (
       <span className="block text-sm font-normal text-slate-400 @max-[18rem]:text-xs">
