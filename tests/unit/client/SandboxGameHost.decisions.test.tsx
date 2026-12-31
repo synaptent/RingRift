@@ -683,7 +683,10 @@ describe('SandboxGameHost - Pending Decisions', () => {
     expect(viewModel?.decisionHighlights?.choiceKind).toBe('capture_direction');
   });
 
-  it('surfaces optional capture opportunities in capture phase via pulsing highlights and the turn guide', () => {
+  it.each([
+    [-493, 1],
+    [20, 0],
+  ])('marks jumps and brings the board back after declining (top %i)', async (top, scrolls) => {
     const sandboxState = createSandboxGameState({
       currentPhase: 'capture',
       gameStatus: 'active',
@@ -693,6 +696,7 @@ describe('SandboxGameHost - Pending Decisions', () => {
       getGameState: jest.fn(() => sandboxState),
       getVictoryResult: jest.fn(() => null as GameResult | null),
       getGameEndExplanation: jest.fn(() => null),
+      applyCanonicalMove: jest.fn().mockResolvedValue(undefined),
       getValidMoves: jest.fn(() => {
         const from: Position = { x: 0, y: 0 };
         const captureTarget: Position = { x: 0, y: 1 };
@@ -737,6 +741,21 @@ describe('SandboxGameHost - Pending Decisions', () => {
     expect(landingCell.className).toContain('decision-pulse-capture');
 
     expect(screen.getByTestId('turn-guide')).toHaveTextContent('You can jump a stack');
+
+    const board = screen.getByTestId('board-view');
+    const scroll = jest.fn();
+    board.scrollIntoView = scroll;
+    jest.spyOn(board, 'getBoundingClientRect').mockReturnValue({ top, height: 294 } as DOMRect);
+    const decline = screen.getByRole('button', { name: "Don't jump" });
+    decline.focus();
+    await act(async () => {
+      fireEvent.click(decline);
+    });
+    expect(engine.applyCanonicalMove).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'skip_capture' })
+    );
+    expect(scroll).toHaveBeenCalledTimes(scrolls);
+    expect(decline).toHaveFocus();
   });
 
   it.each([

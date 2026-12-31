@@ -139,7 +139,7 @@ import { useGameSoundEffects } from '../hooks/useGameSoundEffects';
 import { continueClock, useSandboxClock } from '../hooks/useSandboxClock';
 import { useSandboxAITracking } from '../hooks/useSandboxAITracking';
 import { useSandboxAIServiceStatus } from '../hooks/useSandboxAIServiceStatus';
-import { useLocalLinePayment } from '../hooks/useLineRewardVisibility';
+import { revealLocalBoard, useLocalLinePayment } from '../hooks/useLineRewardVisibility';
 import { useSandboxBoardSelection } from '../hooks/useSandboxBoardSelection';
 import { launchNotices, useSandboxGameLifecycle } from '../hooks/useSandboxGameLifecycle';
 import { useGlobalGameShortcuts } from '../hooks/useKeyboardNavigation';
@@ -1472,14 +1472,6 @@ export const SandboxGameHost: React.FC = () => {
     () => allValidMoves.filter((m) => m.type === 'overtaking_capture'),
     [allValidMoves]
   );
-  const skipCaptureMoves = React.useMemo(
-    () => allValidMoves.filter((m) => m.type === 'skip_capture'),
-    [allValidMoves]
-  );
-  const skipRecoveryMoves = React.useMemo(
-    () => allValidMoves.filter((m) => m.type === 'skip_recovery'),
-    [allValidMoves]
-  );
   const eliminationMoves = React.useMemo(
     () => allValidMoves.filter((m) => m.type === 'eliminate_rings_from_stack'),
     [allValidMoves]
@@ -2196,11 +2188,17 @@ export const SandboxGameHost: React.FC = () => {
     }
   };
 
+  const skipCapture =
+    sandboxGameState?.currentPhase === 'capture' &&
+    allValidMoves.find((m) => m.type === 'skip_capture');
+  const skipRecovery =
+    sandboxGameState?.currentPhase === 'movement' &&
+    allValidMoves.find((m) => m.type === 'skip_recovery');
   const optionalStep: OptionalStep | null = !humanToAct
     ? null
-    : sandboxGameState.currentPhase === 'capture' && skipCaptureMoves.length > 0
+    : skipCapture
       ? 'capture'
-      : sandboxGameState.currentPhase === 'movement' && skipRecoveryMoves.length > 0
+      : skipRecovery
         ? 'recovery'
         : canSkipTerritoryProcessing
           ? 'territory'
@@ -2233,23 +2231,23 @@ export const SandboxGameHost: React.FC = () => {
     scheduleFollowUp(currentChoice);
   };
 
-  const declineOptionalStep = async () => {
+  const declineOptionalStep = async (event: React.MouseEvent) => {
     if (optionalStep === 'territory' && !restoredTerritorySkip) {
       declineTerritory();
       return;
     }
-    const skipMove =
-      optionalStep === 'capture'
-        ? skipCaptureMoves[0]
-        : optionalStep === 'recovery'
-          ? skipRecoveryMoves[0]
-          : restoredTerritorySkip;
+    const skipMove = skipCapture || skipRecovery || restoredTerritorySkip;
     if (!sandboxEngine || !skipMove || declining.current === sandboxEngine) return;
     if (restoredTerritorySkip && sandboxChoiceResolverRef.current) return;
     declining.current = sandboxEngine;
     try {
       await sandboxEngine.applyCanonicalMove(skipMove as Move);
       if (declining.current !== sandboxEngine) return;
+      if (optionalStep === 'capture') {
+        // A repeat tap on “Don't jump” must not play on the board we bring back.
+        rematch.rememberDismiss(event);
+        revealLocalBoard(table.ref);
+      }
       setSandboxStateVersion((v) => v + 1);
       clearSandboxSelection();
       maybeRunSandboxAiIfNeeded();
@@ -2454,7 +2452,7 @@ export const SandboxGameHost: React.FC = () => {
           optionalStep && (
             <Button
               variant="outline"
-              onClick={() => void declineOptionalStep()}
+              onClick={(event) => void declineOptionalStep(event)}
               data-testid={`sandbox-skip-${optionalStep}-button`}
             >
               {DECLINE_LABEL[optionalStep]}
