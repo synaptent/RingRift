@@ -63,9 +63,9 @@ function takeoverMove(state: GameState, engine: NonNullable<Props['engine']>) {
   return stack?.controllingPlayer === you ? move : null;
 }
 
-// With the board pinned beside the guide, a player can finish a move
-// while the next player's name and clock are above the screen.
-function revealHandoff(panel: HTMLElement | null) {
+// A player can keep tapping the pinned board after scrolling past
+// the next instruction or the next player's name and clock.
+function revealInstruction(panel: HTMLElement | null) {
   const guide = panel?.closest<HTMLElement>('.game-table-guide');
   const board = guide?.closest('.game-table')?.querySelector<HTMLElement>('.game-table-board');
   if (!guide || !board) return;
@@ -85,27 +85,32 @@ function revealHandoff(panel: HTMLElement | null) {
   }
 }
 
-function useLocalHandoff(state: GameState, engine: Props['engine']) {
+function useLocalGuide(state: GameState, engine: Props['engine'], title: string) {
   const panel = useRef<HTMLElement>(null);
-  const previous = useRef<{ engine: Props['engine']; seat: number; moves: number } | null>(null);
+  const previous = useRef<{
+    engine: Props['engine'];
+    seat: number;
+    moves: number;
+    title: string;
+  } | null>(null);
   const { currentPlayer: seat, currentPhase: phase } = state;
   const moves = state.moveHistory.length;
   const human = state.players.some((p) => p.playerNumber === seat && p.type === 'human');
 
   useLayoutEffect(() => {
     const before = previous.current;
-    previous.current = engine && human ? { engine, seat, moves } : null;
-    if (
-      before &&
-      before.engine === engine &&
-      human &&
-      before.seat !== seat &&
-      moves > before.moves &&
-      phase === 'ring_placement'
-    ) {
-      revealHandoff(panel.current);
-    }
-  }, [engine, human, moves, phase, seat]);
+    previous.current = engine && human ? { engine, seat, moves, title } : null;
+    if (!before || before.engine !== engine || !human) return;
+
+    const handoff = before.seat !== seat && moves > before.moves && phase === 'ring_placement';
+    // Picking an occupied stack changes the instruction before it records
+    // a move. Leave the player's scroll alone while the instruction holds.
+    const newStep =
+      before.seat === seat &&
+      before.title !== title &&
+      (phase === 'ring_placement' || phase === 'movement');
+    if (handoff || newStep) revealInstruction(panel.current);
+  }, [engine, human, moves, phase, seat, title]);
   return panel;
 }
 
@@ -123,7 +128,7 @@ export function SandboxTurnGuide({
   ...panel
 }: Props) {
   // A human landing can still be animating when the next turn begins.
-  const panelRef = useLocalHandoff(state, paused ? null : engine);
+  const panelRef = useLocalGuide(state, paused ? null : engine, guide.title);
   const explain = beginner && showLastTurn && !playing && !paused;
   const score = useMemo(
     () =>

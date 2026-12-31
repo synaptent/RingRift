@@ -237,6 +237,40 @@ test.describe('First turn on a landscape phone', () => {
     await expect(cell).toHaveAttribute('aria-pressed', 'true');
   });
 
+  test('shows how to take a stack without moving it under the next tap', async ({ page }) => {
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+    const board = page.getByTestId('board-view');
+    await board.locator('button[data-x="3"][data-y="3"]').tap();
+    const stack = board.locator('button[data-x="4"][data-y="3"]');
+    await expect(stack).toHaveClass(/valid-move-cell/);
+    await stack.tap();
+    await expect(stack).toHaveAccessibleName(/Stack height 1, cap 1, player 1/i);
+    await expect(stack).toHaveClass(/valid-move-cell/);
+
+    // Player 2 has scrolled down to read the help beside the pinned board.
+    const help = page.getByTestId('turn-guide-help');
+    await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    const heading = page.getByTestId('turn-guide').getByRole('heading');
+    await expect(heading).not.toBeInViewport();
+    await expect(board).toBeInViewport({ ratio: 1 });
+    const start = await stack.boundingBox();
+    await stack.tap();
+    await expect(heading).toHaveText('Press it again to add a ring');
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    expect(await stack.boundingBox()).toEqual(start);
+
+    await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await expect(heading).not.toBeInViewport();
+    await stack.tap();
+    await expect(stack).toHaveAccessibleName(/Stack height 2, cap 1, player 2/i);
+    await expect(heading).toHaveText('Now move 2 or more spaces');
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    expect(await stack.boundingBox()).toEqual(start);
+  });
+
   test('choose two rings and move without scrolling the board', async ({ page }) => {
     await goToSandbox(page, '/sandbox?preset=sq8-2h');
     const board = page.getByTestId('board-view');

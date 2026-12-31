@@ -1,4 +1,5 @@
 import { useEffect, useRef, type MouseEvent, type PointerEvent, type TouchEvent } from 'react';
+import type { ClientSandboxEngine } from '../sandbox/ClientSandboxEngine';
 
 type Press = Pick<MouseEvent, 'clientX' | 'clientY' | 'timeStamp'>;
 
@@ -24,6 +25,16 @@ export function useRematchPress(start: () => void, playing: boolean) {
   function playAgain(event: MouseEvent<HTMLButtonElement>) {
     last.current = remember(event);
     start();
+  }
+
+  // Two taps can take back a landing and its placement. On a shared
+  // device, require a fresh press before undoing another person's move.
+  function rememberUndo(event: MouseEvent | undefined, restored: ClientSandboxEngine) {
+    if (!event?.detail) return;
+    const { players, moveHistory, currentPlayer } = restored.getGameState();
+    if (players.filter((player) => player.type === 'human').length < 2) return;
+    const next = restored.getUndoIndex();
+    if (next !== null && moveHistory[next].player !== currentPlayer) rememberDismiss(event);
   }
 
   // The opponent choice is a native dialog outside the React tree. While
@@ -58,7 +69,7 @@ export function useRematchPress(start: () => void, playing: boolean) {
     };
   }, [playing]);
 
-  return { playAgain, guardDismiss, rememberDismiss, guard };
+  return { playAgain, guardDismiss, rememberDismiss, rememberUndo, guard };
 }
 
 /** Protect the board exposed by dismissing a panel, without delaying deliberate moves. */

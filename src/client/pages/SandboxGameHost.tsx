@@ -953,7 +953,7 @@ export const SandboxGameHost: React.FC = () => {
   const canUndo = !reviewing && (sandboxEngine?.getUndoIndex?.() ?? null) !== null;
 
   /** Back to the person's last step. The old engine keeps its game, so nothing is half undone. */
-  const undoLastStep = () => {
+  const undoLastStep = (event?: React.MouseEvent) => {
     const index = sandboxEngine?.getUndoIndex() ?? null;
     if (!sandboxEngine || !sandboxGameState || index === null) return;
     const gameId =
@@ -965,9 +965,7 @@ export const SandboxGameHost: React.FC = () => {
     }
     // A late rematch check must not replace the position restored by Undo.
     if (launchStage === 'checking') launch.cancel();
-    const playerTypes = earlier.final.players.map((p): LocalPlayerType =>
-      p.type === 'ai' ? 'ai' : 'human'
-    );
+    const playerTypes = earlier.final.players.map((p) => (p.type === 'ai' ? 'ai' : 'human'));
     const interactionHandler = createSandboxInteractionHandler(playerTypes);
     resetGameUIState();
     const engine = initLocalSandboxEngine({
@@ -977,6 +975,7 @@ export const SandboxGameHost: React.FC = () => {
       interactionHandler,
     });
     engine.resumeFrom(sandboxEngine, earlier, interactionHandler);
+    rematch.rememberUndo(event, engine);
     pauseAtUndo(engine);
     continueGame(sandboxEngine, engine, gameId);
     resumedEngine.current = engine;
