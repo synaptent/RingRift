@@ -204,3 +204,39 @@ it.each(['Keep playing', 'backdrop'])('does not place a ring by tapping %s twice
   tap(screen.getByText('Place'), 1400);
   expect(play).toHaveBeenCalledTimes(1);
 });
+
+it('does not divert Enter to Play again after a repeated tap on See the board', async () => {
+  const start = jest.fn();
+  function Result() {
+    const { playAgain } = useRematchPress(start, false);
+    const [open, setOpen] = useState(true);
+    return open ? (
+      <button key="board" data-rematch-choice="" onClick={() => setOpen(false)}>
+        See the board
+      </button>
+    ) : (
+      <button key="play" data-rematch-choice="" onClick={playAgain}>
+        Play again
+      </button>
+    );
+  }
+
+  render(<Result />);
+  const user = userEvent.setup({ delay: null });
+  const clock = jest.spyOn(Event.prototype, 'timeStamp', 'get').mockReturnValue(1000);
+  try {
+    await user.click(screen.getByText('See the board'));
+    clock.mockReturnValue(1080);
+    const play = screen.getByText('Play again');
+    await user.click(play);
+    expect(start).not.toHaveBeenCalled();
+    await user.keyboard('{Enter}');
+    expect(start).not.toHaveBeenCalled();
+    clock.mockReturnValue(1500);
+    await user.click(play);
+    expect(play).toHaveFocus();
+    expect(start).toHaveBeenCalledTimes(1);
+  } finally {
+    clock.mockRestore();
+  }
+});
