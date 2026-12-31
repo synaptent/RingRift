@@ -2386,7 +2386,8 @@ export const SandboxGameHost: React.FC = () => {
 
     if (watchLoading) return null;
     const { playing } = playback;
-    const turn = { state: sandboxGameState, engine: sandboxEngine, nameOf, playing };
+    const helpOpen = showBoardControls || !!overlay;
+    const turn = { state: sandboxGameState, engine: sandboxEngine, nameOf, playing, helpOpen };
     // Keep the local guide mounted so it can bring the next instruction
     // back beside the board once the player can act.
     const beforeJump = playing && (phase === 'capture' || phase === 'chain_capture');
@@ -2401,7 +2402,6 @@ export const SandboxGameHost: React.FC = () => {
       return <SandboxTurnGuide {...motion} guide={{ title, text, topic: null }} />;
     }
 
-    const helpOpen = showBoardControls || !!overlay;
     const placement = humanToAct ? (sandboxEngine?.getPlacementChoice?.() ?? null) : null;
     const guide = getTurnGuide({
       phase,
