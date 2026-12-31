@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { GameReview, GameReviewLoader } from '../services/gameReview';
 import { type BoardState, type Move, type Position } from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
+import { scorePosition } from '../../shared/engine/finalScore';
+import { describeGameResult } from '../utils/gameResultText';
 import {
   describeRecordedChoice,
   reviewPath,
@@ -114,8 +116,12 @@ function skippedJump(review: GameReview, step: number): string {
   return `One option was to jump from ${at(jump.from)} over ${at(jump.captureTarget)} to ${at(jump.to)}.`;
 }
 
-/** Mark where the step happened, so it can be found on a full board. */
-function describeEnding(review: GameReview, step: number): string {
+/** Explain the result at the last step without changing the recorded moves. */
+function describeEnding(
+  review: GameReview,
+  step: number,
+  nameOf?: (seat: number) => string
+): string {
   if (step !== review.moves.length) return '';
   const before = step === 0 ? ' before the first move' : '';
   const { clockEnding, resignationWinner } = review;
@@ -125,7 +131,31 @@ function describeEnding(review: GameReview, step: number): string {
   if (resignationWinner !== undefined) {
     return `Player ${resignationWinner} won by resignation${before}.`;
   }
-  return describeFileResult(review.source);
+  if (review.source) return describeFileResult(review.source);
+  const reason = review.localReason;
+  if (!reason || reason === 'timeout' || reason === 'resignation' || reason === 'abandonment')
+    return '';
+  const gameState = review.stateAt?.(step);
+  if (!gameState || gameState.gameStatus !== 'completed') return '';
+  const { winner } = gameState;
+  if (reason === 'draw') return winner === undefined ? 'The game ended in a draw.' : '';
+  if (winner === undefined) return '';
+
+  // Use the final seats, even if a swap changed who made the opening moves.
+  const players = gameState.players.map(({ playerNumber }) => ({
+    playerNumber,
+    username: nameOf?.(playerNumber) ?? `Player ${playerNumber}`,
+  }));
+  const text = describeGameResult({
+    result: { winner, reason, finalScore: scorePosition(gameState) },
+    players,
+    you: players.some((p) => p.playerNumber === winner && p.username === 'You')
+      ? winner
+      : undefined,
+    gameState,
+    lpsRoundsRequired: gameState.lpsRoundsRequired ?? gameState.rulesOptions?.lpsRoundsRequired,
+  });
+  return `${text.title}. ${text.reason}`;
 }
 
 // A resignation or timeout may have no corresponding action in the file.
@@ -248,7 +278,7 @@ export function GameReviewDialog({
   }
   const decisionHighlights = reviewStepHighlights(last, board?.type, board?.edges === 'joined');
   const alternative = useMemo(() => (review ? skippedJump(review, step) : ''), [review, step]);
-  const ending = review ? describeEnding(review, step) : '';
+  const ending = review ? describeEnding(review, step, nameOf) : '';
   const issue = !load
     ? 'The game result changed. Try again to review the updated game.'
     : error || (review && !board ? 'There is no picture of the board for this move.' : '');

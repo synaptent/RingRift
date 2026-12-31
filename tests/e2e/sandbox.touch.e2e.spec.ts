@@ -97,6 +97,37 @@ test.describe('Keeping the opening cell under a finger', () => {
     ['sq8-2h', 3],
     ['hex8-2h', 0],
   ] as const) {
+    test(`${preset} on a short landscape screen takes the tap at the original point`, async ({
+      page,
+      browserName,
+      isMobile,
+    }) => {
+      // Chromium can also model a toolbar returning without resizing the
+      // physical display. All browsers get the same 344px of space at tap time.
+      const width = 844;
+      const height = 344;
+      const bar = 46;
+      const session = browserName === 'chromium' ? await page.context().newCDPSession(page) : null;
+      const controls = 'Emulation.setSmallViewportHeightDifferenceOverride';
+      await page.setViewportSize({ width, height: session && isMobile ? height + bar : height });
+      await goToSandbox(page, '/sandbox?preset=' + preset);
+      const cell = page
+        .getByTestId('board-view')
+        .locator(`button[data-x="${coordinate}"][data-y="${coordinate + 2}"]`);
+      await expect(cell).toBeVisible();
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await session?.send(controls, { difference: bar });
+      const point = await cell.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      });
+      await session?.send(controls, { difference: 0 });
+      if (session && isMobile) await page.setViewportSize({ width, height });
+      await expect(cell).toBeInViewport({ ratio: 1 });
+      await page.touchscreen.tap(point.x, point.y);
+      await expect(cell).toHaveAttribute('aria-pressed', 'true');
+    });
+
     for (const [width, height, taller] of [
       [375, 680, 700],
       [844, 500, 528],

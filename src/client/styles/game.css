@@ -74,7 +74,9 @@
    need several rows, so show them below the guide and give tools the full width. */
 @media (35rem <= width < 64rem) and (orientation: landscape) {
   .game-table {
-    --board-max-height: calc(100dvh - 4rem);
+    /* Size for the toolbar being visible. A returning bar must not shrink
+       the board and put a neighbouring cell under the player's finger. */
+    --board-max-height: calc(100svh - 4rem);
 
     grid-template:
       'board guide' auto
