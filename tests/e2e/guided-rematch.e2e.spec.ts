@@ -72,7 +72,24 @@ for (const [preset, width, cells, goal] of [
       await press(result.getByRole('button', { name: 'Play again' }));
       await expect(result).toBeHidden();
       await opening();
-      await press(source);
+      // Check immediately: waiting for a toast to time out would hide the obstruction.
+      const first = touch ? board.locator('button[data-x="3"][data-y="0"]') : source;
+      if (touch) {
+        await expect(board).toBeInViewport({ ratio: 1 });
+        const covered = await board.locator('button').evaluateAll((cells) =>
+          cells.flatMap((cell) => {
+            const { left, top, width, height } = cell.getBoundingClientRect();
+            const hit = document.elementFromPoint(left + width / 2, top + height / 2);
+            return cell.contains(hit) ? [] : [cell.getAttribute('aria-label')];
+          })
+        );
+        expect(covered).toEqual([]);
+        await info.attach('fresh-board-phone', {
+          body: await page.screenshot({ animations: 'disabled' }),
+          contentType: 'image/png',
+        });
+      }
+      await press(first);
       await expect(guide).toContainText('Now move 1 or more spaces');
       expect(errors).toEqual([]);
     });

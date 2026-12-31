@@ -497,8 +497,6 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
           maybeRunSandboxAiIfNeeded(engine);
         }
       }
-
-      toast.success('New game started with the same settings!');
     });
   }, [
     launch,
