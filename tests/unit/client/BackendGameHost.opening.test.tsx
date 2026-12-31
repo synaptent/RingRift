@@ -373,3 +373,37 @@ it('keeps a lost opponent notice after the opening controls until they return', 
   expect(screen.getByRole('button', { name: '2' })).toHaveAttribute('aria-pressed', 'true');
   expect(sent).not.toHaveBeenCalled();
 });
+
+it('warns in the header without inserting a row above the opening move when a check is late', () => {
+  jest.useFakeTimers();
+  try {
+    const { socket, sent } = open();
+    const offer = screen.getByRole('button', { name: 'Swap colours' });
+    offer.focus();
+    const warning = () => screen.queryByText(/this picture may be out of date/i);
+    act(() => {
+      jest.advanceTimersByTime(25_000);
+    });
+    expect(warning()).toBeNull();
+    act(() => {
+      jest.advanceTimersByTime(11_000);
+    });
+    const notice = screen.getByText(/this picture may be out of date/i);
+    expect(notice.closest('[role="status"]')).toBeInTheDocument();
+    expect(offer.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const cue = screen.getByText('Server quiet');
+    expect(screen.getByRole('banner')).toContainElement(cue);
+    expect(cue).toBeVisible();
+    expect(offer).toHaveFocus();
+    act(() => {
+      socket.io.emit('ping');
+    });
+    expect(warning()).toBeNull();
+    expect(screen.getByText('Server quiet')).toBe(cue);
+    expect(cue).not.toBeVisible();
+    expect(offer).toHaveFocus();
+    expect(sent).not.toHaveBeenCalled();
+  } finally {
+    jest.useRealTimers();
+  }
+});
