@@ -86,6 +86,8 @@ describe('ScenarioPickerModal safety regressions', () => {
       {
         id: 'custom-bad',
         name: 'Malformed Custom',
+        source: 'custom',
+        createdAt: 'not-a-valid-timestamp',
         description: 'Missing tags array and prototype category',
         category: 'toString' as never,
         difficulty: 'toString' as never,
@@ -108,6 +110,7 @@ describe('ScenarioPickerModal safety regressions', () => {
     const myTab = await screen.findByRole('button', { name: /my scenarios/i });
     expect(() => fireEvent.click(myTab)).not.toThrow();
     expect(await screen.findByText('Malformed Custom')).toBeInTheDocument();
+    expect(screen.getByText('Device save 1')).toBeInTheDocument();
     expect(screen.getAllByText('toString').length).toBeGreaterThanOrEqual(2);
   });
 });
