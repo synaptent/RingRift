@@ -35,8 +35,15 @@ import argparse
 import logging
 import sqlite3
 import sys
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+
+AI_SERVICE_ROOT = Path(__file__).resolve().parent.parent
+if str(AI_SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(AI_SERVICE_ROOT))
+
+from app.utils.sqlite_utils import open_readonly_sqlite, sqlite_cantopen_error
 
 logging.basicConfig(
     level=logging.INFO,
@@ -278,9 +285,17 @@ def main():
     else:
         logger.info("COMMIT MODE - changes will be written to database")
 
-    conn = sqlite3.connect(args.db)
+    if dry_run:
+        conn_cm = closing(open_readonly_sqlite(args.db, recover_hot_journal=True))
+    else:
+        wal_path = Path(f"{args.db}-wal")
+        if args.db.stat().st_size == 0 and wal_path.exists() and wal_path.stat().st_size > 0:
+            raise sqlite_cantopen_error(
+                f"Refusing to open empty database {args.db} beside non-empty WAL file {wal_path}"
+            )
+        conn_cm = closing(sqlite3.connect(args.db))
 
-    try:
+    with conn_cm as conn:
         # Analyze sources first
         logger.info(f"\nAnalyzing {args.db}...")
         sources = analyze_sources(conn)
@@ -295,7 +310,7 @@ def main():
         result = quarantine_games(conn, dry_run=dry_run)
 
         logger.info(f"\n{'='*60}")
-        logger.info(f"QUARANTINE SUMMARY")
+        logger.info("QUARANTINE SUMMARY")
         logger.info(f"{'='*60}")
         logger.info(f"Total games: {result.total_games}")
         logger.info(f"Canonical: {result.canonical_games}")
@@ -309,9 +324,6 @@ def main():
 
         if result.games_without_moves > 0:
             logger.warning(f"\n{result.games_without_moves} games have no moves - these are unusable for training")
-
-    finally:
-        conn.close()
 
 
 if __name__ == "__main__":

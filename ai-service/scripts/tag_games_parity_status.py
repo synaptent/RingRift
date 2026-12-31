@@ -39,6 +39,7 @@ import os
 import sqlite3
 import sys
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -50,6 +51,17 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from app.db.game_replay import GameReplayDB
 from app.db.parity_validator import compare_game_with_typescript
+from app.utils.sqlite_utils import open_readonly_sqlite, sqlite_cantopen_error
+
+
+def _reject_empty_db_with_wal(db_path: str | Path) -> None:
+    """Refuse to open a 0-byte database read-write beside a non-empty -wal file."""
+    path = Path(db_path)
+    wal_path = Path(f"{path}-wal")
+    if path.exists() and path.stat().st_size == 0 and wal_path.exists() and wal_path.stat().st_size > 0:
+        raise sqlite_cantopen_error(
+            f"Refusing to open empty database {path} beside non-empty WAL file {wal_path}"
+        )
 
 logging.basicConfig(
     level=logging.INFO,
@@ -89,31 +101,31 @@ def add_parity_status_column(db_path: str) -> bool:
         True if column was added or already exists, False on error.
     """
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.cursor()
+        _reject_empty_db_with_wal(db_path)
+        with closing(sqlite3.connect(db_path)) as conn:
+            cursor = conn.cursor()
 
-        # Check if column exists
-        cursor.execute("PRAGMA table_info(games)")
-        columns = [row[1] for row in cursor.fetchall()]
+            # Check if column exists
+            cursor.execute("PRAGMA table_info(games)")
+            columns = [row[1] for row in cursor.fetchall()]
 
-        if "parity_status" not in columns:
-            cursor.execute(
-                "ALTER TABLE games ADD COLUMN parity_status TEXT DEFAULT 'pending'"
-            )
-            logger.info(f"Added parity_status column to {db_path}")
+            if "parity_status" not in columns:
+                cursor.execute(
+                    "ALTER TABLE games ADD COLUMN parity_status TEXT DEFAULT 'pending'"
+                )
+                logger.info(f"Added parity_status column to {db_path}")
 
-        if "parity_checked_at" not in columns:
-            cursor.execute("ALTER TABLE games ADD COLUMN parity_checked_at TEXT")
-            logger.info(f"Added parity_checked_at column to {db_path}")
+            if "parity_checked_at" not in columns:
+                cursor.execute("ALTER TABLE games ADD COLUMN parity_checked_at TEXT")
+                logger.info(f"Added parity_checked_at column to {db_path}")
 
-        if "parity_divergence_move" not in columns:
-            cursor.execute(
-                "ALTER TABLE games ADD COLUMN parity_divergence_move INTEGER"
-            )
-            logger.info(f"Added parity_divergence_move column to {db_path}")
+            if "parity_divergence_move" not in columns:
+                cursor.execute(
+                    "ALTER TABLE games ADD COLUMN parity_divergence_move INTEGER"
+                )
+                logger.info(f"Added parity_divergence_move column to {db_path}")
 
-        conn.commit()
-        conn.close()
+            conn.commit()
         return True
 
     except Exception as e:
@@ -136,33 +148,32 @@ def get_games_to_check(
     Returns:
         List of game IDs, and how many games were left out because of that mark
     """
-    conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
-    marked = 0
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        cursor = conn.cursor()
+        marked = 0
 
-    if pending_only:
-        query = """
-            SELECT game_id FROM games
-            WHERE parity_status IS NULL OR parity_status IN ('pending', 'pending_gate')
-            ORDER BY created_at DESC
-        """
-    elif "parity_status" in {row[1] for row in cursor.execute("PRAGMA table_info(games)")}:
-        cursor.execute("SELECT COUNT(*) FROM games WHERE parity_status = 'non_canonical_history'")
-        marked = cursor.fetchone()[0]
-        query = """
-            SELECT game_id FROM games
-            WHERE COALESCE(parity_status, 'pending') != 'non_canonical_history'
-            ORDER BY created_at DESC
-        """
-    else:  # A dry run doesn't add the column
-        query = "SELECT game_id FROM games ORDER BY created_at DESC"
+        if pending_only:
+            query = """
+                SELECT game_id FROM games
+                WHERE parity_status IS NULL OR parity_status IN ('pending', 'pending_gate')
+                ORDER BY created_at DESC
+            """
+        elif "parity_status" in {row[1] for row in cursor.execute("PRAGMA table_info(games)")}:
+            cursor.execute("SELECT COUNT(*) FROM games WHERE parity_status = 'non_canonical_history'")
+            marked = cursor.fetchone()[0]
+            query = """
+                SELECT game_id FROM games
+                WHERE COALESCE(parity_status, 'pending') != 'non_canonical_history'
+                ORDER BY created_at DESC
+            """
+        else:  # A dry run doesn't add the column
+            query = "SELECT game_id FROM games ORDER BY created_at DESC"
 
-    if limit:
-        query += f" LIMIT {limit}"
+        if limit:
+            query += f" LIMIT {limit}"
 
-    cursor.execute(query)
-    game_ids = [row[0] for row in cursor.fetchall()]
-    conn.close()
+        cursor.execute(query)
+        game_ids = [row[0] for row in cursor.fetchall()]
 
     return game_ids, marked
 
@@ -181,22 +192,22 @@ def update_game_parity_status(
         status: New status ('passed', 'failed', 'error')
         divergence_move: Move number where divergence occurred (if failed)
     """
-    conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
+    _reject_empty_db_with_wal(db_path)
+    with closing(sqlite3.connect(db_path)) as conn:
+        cursor = conn.cursor()
 
-    cursor.execute(
-        """
-        UPDATE games SET
-            parity_status = ?,
-            parity_checked_at = datetime('now'),
-            parity_divergence_move = ?
-        WHERE game_id = ?
-        """,
-        (status, divergence_move, game_id),
-    )
+        cursor.execute(
+            """
+            UPDATE games SET
+                parity_status = ?,
+                parity_checked_at = datetime('now'),
+                parity_divergence_move = ?
+            WHERE game_id = ?
+            """,
+            (status, divergence_move, game_id),
+        )
 
-    conn.commit()
-    conn.close()
+        conn.commit()
 
 
 def check_game_parity(replay_db: GameReplayDB, db_path: str, game_id: str) -> TagResult:
@@ -275,7 +286,19 @@ def tag_database(
             )
 
     # Get games to check
-    game_ids, skipped = get_games_to_check(db_path, pending_only, limit)
+    try:
+        game_ids, skipped = get_games_to_check(db_path, pending_only, limit)
+    except (sqlite3.Error, OSError) as e:
+        logger.error(f"Could not read games from {db_path}: {e}")
+        return BatchResult(
+            db_path=db_path,
+            total_games=0,
+            passed=0,
+            failed=0,
+            errors=1,
+            skipped=0,
+            duration_seconds=0,
+        )
     if skipped:
         logger.info(f"Skipping {skipped} games marked as having a non-canonical history")
     total = len(game_ids)
@@ -297,38 +320,38 @@ def tag_database(
     passed = 0
     failed = 0
     errors = 0
-    replay_db = GameReplayDB(db_path)
+    _reject_empty_db_with_wal(db_path)
+    with GameReplayDB(db_path) as replay_db:
+        for i, game_id in enumerate(game_ids, 1):
+            result = check_game_parity(replay_db, db_path, game_id)
 
-    for i, game_id in enumerate(game_ids, 1):
-        result = check_game_parity(replay_db, db_path, game_id)
+            if result.status == "passed":
+                passed += 1
+            elif result.status == "failed":
+                failed += 1
+                logger.warning(
+                    f"Game {game_id} failed parity at move {result.divergence_move}"
+                )
+            else:
+                errors += 1
+                logger.warning(f"Game {game_id} parity error: {result.error_message}")
 
-        if result.status == "passed":
-            passed += 1
-        elif result.status == "failed":
-            failed += 1
-            logger.warning(
-                f"Game {game_id} failed parity at move {result.divergence_move}"
-            )
-        else:
-            errors += 1
-            logger.warning(f"Game {game_id} parity error: {result.error_message}")
+            # Update database
+            if not dry_run:
+                update_game_parity_status(
+                    db_path,
+                    game_id,
+                    result.status,
+                    result.divergence_move,
+                )
 
-        # Update database
-        if not dry_run:
-            update_game_parity_status(
-                db_path,
-                game_id,
-                result.status,
-                result.divergence_move,
-            )
-
-        # Progress logging
-        if i % 10 == 0 or i == total:
-            pct = (i / total) * 100
-            logger.info(
-                f"Progress: {i}/{total} ({pct:.1f}%) - "
-                f"passed={passed}, failed={failed}, errors={errors}"
-            )
+            # Progress logging
+            if i % 10 == 0 or i == total:
+                pct = (i / total) * 100
+                logger.info(
+                    f"Progress: {i}/{total} ({pct:.1f}%) - "
+                    f"passed={passed}, failed={failed}, errors={errors}"
+                )
 
     duration = time.time() - start_time
 

@@ -52,6 +52,8 @@ SCRIPT_DIR = Path(__file__).parent
 AI_SERVICE_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(AI_SERVICE_ROOT))
 
+from app.utils.sqlite_utils import open_readonly_sqlite
+
 # Configuration
 HOLDOUT_DB_PATH = AI_SERVICE_ROOT / "data" / "holdouts" / "holdout_validation.db"
 GAMES_DIR = AI_SERVICE_ROOT / "data" / "games"
@@ -214,10 +216,14 @@ def reserve_games_from_db(
         return []
 
     reserved = []
-    conn = get_db_connection()
 
     try:
-        game_conn = sqlite3.connect(db_path)
+        game_conn = open_readonly_sqlite(db_path, recover_hot_journal=True)
+    except (sqlite3.Error, OSError) as e:
+        print(f"Skipping unreadable database {db_path}: {e}", file=sys.stderr)
+        return []
+
+    with closing(get_db_connection()) as conn, closing(game_conn):
         game_conn.row_factory = sqlite3.Row
 
         # Check which schema we have
@@ -247,7 +253,6 @@ def reserve_games_from_db(
                     FROM games
                 """)
         except sqlite3.OperationalError:
-            game_conn.close()
             return []
 
         # Get existing holdout game IDs
@@ -337,13 +342,8 @@ def reserve_games_from_db(
 
             reserved.append(holdout)
 
-        game_conn.close()
-
         if not dry_run:
             conn.commit()
-
-    finally:
-        conn.close()
 
     return reserved
 
