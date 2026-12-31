@@ -100,6 +100,10 @@ export function usePressGuard(playing = true) {
     rememberDismiss,
     guard: {
       onPointerDownCapture,
+      onMouseDownCapture(event: MouseEvent) {
+        // The mouse event after a tap can move focus before we discard the click.
+        if (repeated.current && event.button === 0) event.preventDefault();
+      },
       onTouchStartCapture,
       onClickCapture: ignoreRepeat,
       onDoubleClickCapture: ignoreRepeat,
