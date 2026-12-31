@@ -1151,10 +1151,10 @@ export const SandboxGameHost: React.FC = () => {
   );
 
   // AI service status: tracks connection status and fallback mode
-  const { state: aiServiceState, actions: aiServiceActions } = useSandboxAIServiceStatus();
+  const { state: aiService, actions: aiActions } = useSandboxAIServiceStatus();
 
   // A service warning belongs to one game: clear it when a new engine takes over.
-  const { resetForNewGame: resetAiServiceStatus } = aiServiceActions;
+  const { resetForNewGame: resetAiServiceStatus, retryConnection, dismissMessage } = aiActions;
   useEffect(() => {
     resetAiServiceStatus();
   }, [sandboxEngine, resetAiServiceStatus]);
@@ -2617,7 +2617,11 @@ export const SandboxGameHost: React.FC = () => {
     );
   }
 
-  // The active game
+  // A late confirmation of an agreed change must not push the board down.
+  const byScores = tableHud && aiService.localChoiceOnly;
+  const opponentNotice = (
+    <AIServiceStatusBanner {...aiService} onRetry={retryConnection} onDismiss={dismissMessage} />
+  );
   return (
     <div {...setup.keys} className="min-h-screen bg-ground text-ink">
       <GameTopBar title={boardName} onShowControls={controls.open} pressGuard={rematch.guard}>
@@ -2672,14 +2676,7 @@ export const SandboxGameHost: React.FC = () => {
           onCopyTrace={developerToolsEnabled ? diagnosticsActions.copyAiTrace : undefined}
         />
 
-        {/* AI service fallback warning - shown when using local heuristics instead of service */}
-        <AIServiceStatusBanner
-          status={aiServiceState.status}
-          message={aiServiceState.message}
-          isServiceConfigured={aiServiceState.isServiceConfigured}
-          onRetry={aiServiceActions.retryConnection}
-          onDismiss={aiServiceActions.dismissMessage}
-        />
+        {!byScores && opponentNotice}
       </div>
       {sandboxGameState && (
         <VictoryModal
@@ -2795,6 +2792,7 @@ export const SandboxGameHost: React.FC = () => {
             guide={renderGuide()}
             tools={
               <>
+                {byScores && opponentNotice}
                 <PracticeNotes practice={practice} state={sandboxGameState} />
                 <SandboxGameTools
                   gameState={sandboxGameState}
