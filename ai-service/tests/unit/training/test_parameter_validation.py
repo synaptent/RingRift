@@ -6,6 +6,7 @@ and architecture-data compatibility.
 
 from __future__ import annotations
 
+import logging
 from unittest import mock
 
 import pytest
@@ -66,12 +67,13 @@ class TestValidationResult:
             result.raise_if_invalid()
 
     def test_raise_if_invalid_passes(self):
-        """Test raise_if_invalid passes for valid result."""
+        """Test raise_if_invalid returns None and preserves warnings for valid result."""
         result = ValidationResult()
         result.add_warning("Just a warning")
 
-        # Should not raise
-        result.raise_if_invalid()
+        assert result.raise_if_invalid() is None
+        assert result.valid is True
+        assert result.warnings == ["Just a warning"]
 
 
 # =============================================================================
@@ -207,8 +209,8 @@ class TestValidateSampleData:
 class TestValidateTrainingCompatibility:
     """Tests for validate_training_compatibility."""
 
-    def test_compatible_model_and_dataset(self):
-        """Test compatible model and dataset pass validation."""
+    def test_compatible_model_and_dataset(self, caplog):
+        """Test compatible model and dataset pass validation and log success."""
         mock_model = mock.MagicMock()
         mock_model.policy_size = 1000
         mock_model.board_type = "hex8"
@@ -220,8 +222,11 @@ class TestValidateTrainingCompatibility:
 
         mock_config = mock.MagicMock()
 
-        # Should not raise
-        validate_training_compatibility(mock_model, mock_dataset, mock_config)
+        with caplog.at_level(logging.INFO, logger="app.training.parameter_validation"):
+            result = validate_training_compatibility(mock_model, mock_dataset, mock_config)
+
+        assert result is None
+        assert "Training compatibility validation passed" in caplog.text
 
     def test_board_type_mismatch_raises(self):
         """Test board type mismatch raises ValueError."""
@@ -249,15 +254,14 @@ class TestValidateModelValueHead:
     """Tests for validate_model_value_head."""
 
     def test_matching_num_players_passes(self):
-        """Test matching num_players attribute passes."""
+        """Test matching num_players and value-head outputs pass validation."""
         mock_model = mock.MagicMock()
         mock_model.num_players = 4
         mock_model.value_fc3.out_features = 4
         # value_head also checked; configure it to match
         mock_model.value_head.out_features = 4
 
-        # Should not raise
-        validate_model_value_head(mock_model, expected_players=4)
+        assert validate_model_value_head(mock_model, expected_players=4) is None
 
     def test_mismatched_num_players_raises(self):
         """Test mismatched num_players raises ValueError."""
@@ -298,27 +302,31 @@ class TestValidateArchitectureDataCompatibility:
     """Tests for validate_architecture_data_compatibility."""
 
     def test_non_heuristic_version_skips(self):
-        """Test non-heuristic versions skip validation."""
-        # Should not raise for v2 even with no heuristics
-        validate_architecture_data_compatibility(
-            model_version="v2",
-            detected_num_heuristics=0,
-            board_type="hex8",
-        )
+        """Test non-heuristic versions skip encoder registry lookup completely."""
+        with mock.patch("app.training.encoder_registry.get_encoder_config") as mock_get_cfg:
+            result = validate_architecture_data_compatibility(
+                model_version="v2",
+                detected_num_heuristics=0,
+                board_type="hex8",
+            )
+
+        assert result is None
+        mock_get_cfg.assert_not_called()
 
     def test_missing_encoder_config_skips(self):
-        """Test missing encoder config skips validation gracefully."""
-        # Mock the import to fail
+        """Test missing encoder config queries registry and skips validation gracefully."""
         with mock.patch(
             "app.training.encoder_registry.get_encoder_config",
             side_effect=ValueError("Not found"),
-        ):
-            # Should not raise
-            validate_architecture_data_compatibility(
+        ) as mock_get_cfg:
+            result = validate_architecture_data_compatibility(
                 model_version="v5-heavy",
                 detected_num_heuristics=5,
                 board_type="unknown_board",
             )
+
+        assert result is None
+        mock_get_cfg.assert_called_once_with("unknown_board", "v5-heavy")
 
 
 # =============================================================================
