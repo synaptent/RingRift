@@ -149,6 +149,41 @@ async function pendingLoad() {
   return { original, engine, load, ...(await load()) };
 }
 
+it.each(['Play again', 'See the result'])(
+  'requires a fresh Space after tabbing to %s on the finished board',
+  async (action) => {
+    jest.useFakeTimers();
+    try {
+      const pending = await pendingLoad();
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel check' }));
+      await pending.finish();
+      jest.setSystemTime(Date.now() + 60 * 60_000);
+      await act(async () => jest.advanceTimersByTimeAsync(2000));
+      const result = await screen.findByTestId('victory-modal', {}, { timeout: 5000 });
+      fireEvent.click(within(result).getByRole('button', { name: 'See the board' }));
+    } finally {
+      jest.useRealTimers();
+    }
+
+    const user = userEvent.setup();
+    const reverse = action === 'See the result';
+    const target = screen.getByRole('button', { name: action });
+    screen.getByRole('button', { name: reverse ? 'Play again' : 'See the result' }).focus();
+    await user.keyboard('[Space>]');
+    await user.tab({ shift: reverse });
+    expect(target).toHaveFocus();
+    expect(fireEvent.keyDown(target, { key: ' ', repeat: true })).toBe(false);
+    await user.keyboard('[/Space]');
+    expect(target).toHaveFocus();
+    expect(screen.queryByTestId('victory-modal')).toBeNull();
+    expect(fireEvent.keyDown(target, { key: 'Enter', repeat: true })).toBe(false);
+    if (reverse) {
+      await user.keyboard('[Space]');
+      expect(screen.getByTestId('victory-modal')).toBeVisible();
+    }
+  }
+);
+
 it.each(['board', 'checking', 'result'])(
   'returns the keyboard to setup when the %s control disappears',
   async (path) => {

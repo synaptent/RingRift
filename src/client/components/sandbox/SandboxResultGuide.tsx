@@ -24,6 +24,25 @@ export function SandboxResultGuide({
   onReopen,
   onRematch,
 }: Props) {
+  // Tab can move a held Space between See the result and Play again.
+  // Only the button that received the fresh press may act on release.
+  const resultSpace = useRef<HTMLButtonElement | null>(null);
+  const resultKeys = {
+    onKeyDown(event: React.KeyboardEvent<HTMLButtonElement>) {
+      if (event.key !== ' ' && event.key !== 'Enter') return;
+      if (event.repeat) event.preventDefault();
+      else if (event.key === ' ') resultSpace.current = event.currentTarget;
+    },
+    onKeyUp(event: React.KeyboardEvent<HTMLButtonElement>) {
+      if (event.key !== ' ') return;
+      if (resultSpace.current !== event.currentTarget) event.preventDefault();
+      resultSpace.current = null;
+    },
+    onBlur() {
+      resultSpace.current = null;
+    },
+  };
+
   const resultButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     // Let Dialog restore a surviving opener first.
@@ -48,16 +67,19 @@ export function SandboxResultGuide({
               ref={resultButton}
               data-rematch-choice=""
               variant="secondary"
-              onKeyDown={(event) => {
-                // Holding Enter on See the board must not reopen the dialog.
-                if (event.key === 'Enter' && event.repeat) event.preventDefault();
-              }}
+              {...resultKeys}
               onClick={onReopen}
             >
               See the result
             </Button>
           )}
-          <Button ref={rematchRef} data-rematch-choice="" disabled={launching} onClick={onRematch}>
+          <Button
+            ref={rematchRef}
+            {...resultKeys}
+            data-rematch-choice=""
+            disabled={launching}
+            onClick={onRematch}
+          >
             Play again
           </Button>
         </>
