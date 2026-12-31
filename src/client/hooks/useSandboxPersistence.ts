@@ -407,8 +407,11 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
     const notify = (kind: 'success' | 'error', text: string, allowed = () => true) => {
       const show = () => {
         if (!isCurrent() || !allowed()) return;
-        if (kind === 'success') saveNotice.current = toast.success(text);
-        else toast.error(text);
+        if (kind === 'success') {
+          saveNotice.current = toast.success(text, { className: 'sandbox-save-success' });
+        } else {
+          toast.error(text);
+        }
       };
       if (endingRef.current) messages.current.push(show);
       else show();

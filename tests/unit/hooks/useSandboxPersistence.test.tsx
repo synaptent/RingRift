@@ -397,7 +397,9 @@ describe('useSandboxPersistence', () => {
       expect(toast.success).not.toHaveBeenCalled();
       await act(async () => rerender(false));
       expect(toast.success).toHaveBeenCalledTimes(1);
-      expect(toast.success).toHaveBeenCalledWith('Game saved on this device');
+      expect(toast.success).toHaveBeenCalledWith('Game saved on this device', {
+        className: 'sandbox-save-success',
+      });
     });
 
     it('never reads the account queue after saving a guest game', async () => {
@@ -414,7 +416,9 @@ describe('useSandboxPersistence', () => {
       expect(mockGetPendingCount).not.toHaveBeenCalled();
       expect(mockStoreGame).not.toHaveBeenCalled();
       expect(GameSyncService.start).not.toHaveBeenCalled();
-      expect(toast.success).toHaveBeenCalledWith('Game saved on this device');
+      expect(toast.success).toHaveBeenCalledWith('Game saved on this device', {
+        className: 'sandbox-save-success',
+      });
       rerender(true);
       expect(result.current.gameSaveStatus).toBe('saved-local');
       expect(mockStoreGameLocally).toHaveBeenCalledTimes(1);
@@ -559,7 +563,8 @@ describe('useSandboxPersistence', () => {
       expect(result.current.gameSaveStatus).toBe('saved-local');
       expect(result.current.pendingLocalGames).toBe(3);
       expect(toast.success).toHaveBeenCalledWith(
-        'Game saved on this device. It may sync to the replay server later.'
+        'Game saved on this device. It may sync to the replay server later.',
+        { className: 'sandbox-save-success' }
       );
       expect(toast.error).not.toHaveBeenCalled();
     });

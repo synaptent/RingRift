@@ -46,6 +46,32 @@ for (const [preset, width, cells, goal] of [
         body: await page.screenshot({ animations: 'disabled' }),
         contentType: 'image/png',
       });
+      const openReview = result.getByRole('button', { name: 'Review game' });
+      const review = page.getByRole('dialog', { name: 'Game review', exact: true });
+      const back = review.getByRole('button', { name: 'Back to result' });
+      if (touch) {
+        const notice = page.locator('.sandbox-save-success');
+        await expect(notice).toHaveText('Game saved on this device');
+        await expect(notice).toHaveCSS('clip-path', 'none');
+        await press(openReview);
+        // A tap can wait for the save notice to expire. Check the header immediately.
+        const title = review.getByRole('heading', { name: 'Game review' });
+        const notation = review.getByRole('button', { name: 'Export notation' });
+        await expect(notation).toBeVisible();
+        await expect(notice).toHaveCSS('clip-path', 'inset(50%)');
+        for (const target of [title, notation, back]) {
+          const clear = await target.evaluate((el) => {
+            const { left, top, width, height } = el.getBoundingClientRect();
+            return el.contains(document.elementFromPoint(left + width / 2, top + height / 3));
+          });
+          expect(clear).toBe(true);
+        }
+        await info.attach('review-header-phone', {
+          body: await page.screenshot({ animations: 'disabled' }),
+          contentType: 'image/png',
+        });
+        await press(back);
+      }
       await press(result.getByRole('button', { name: 'See the board' }));
       await expect(result).toBeHidden();
       await expect(guide).toContainText('You ran out of time.');
@@ -62,13 +88,12 @@ for (const [preset, width, cells, goal] of [
         await page.setViewportSize({ width, height: 667 });
         await press(guide.getByRole('button', { name: 'See the result' }));
       }
-      await press(result.getByRole('button', { name: 'Review game' }));
-      const review = page.getByRole('dialog', { name: 'Game review', exact: true });
+      await press(openReview);
       await press(review.getByRole('button', { name: 'Step forward', exact: true }));
       await expect(review.getByTestId('review-step')).toContainText(
         'Player 1 ran out of time. Player 2 won.'
       );
-      await press(review.getByRole('button', { name: 'Back to result' }));
+      await press(back);
       // The setup page reads the list of levels. From here on nothing may ask the service.
       const asked: string[] = [];
       page.on('request', (request) => {
