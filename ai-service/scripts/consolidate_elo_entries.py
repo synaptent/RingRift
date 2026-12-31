@@ -35,12 +35,15 @@ import os
 import sqlite3
 import sys
 from collections import defaultdict
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).parent
 AI_SERVICE_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(AI_SERVICE_ROOT))
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 # Model directories to scan
 MODEL_DIRS = [
@@ -136,9 +139,8 @@ def get_participants_from_db(db_path: Path) -> list[ParticipantInfo]:
         return []
 
     participants = []
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    try:
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        conn.row_factory = sqlite3.Row
         cursor = conn.execute("""
             SELECT participant_id, board_type, num_players,
                    rating, games_played, wins, losses, draws
@@ -157,8 +159,6 @@ def get_participants_from_db(db_path: Path) -> list[ParticipantInfo]:
                 losses=row["losses"],
                 draws=row["draws"],
             ))
-    finally:
-        conn.close()
 
     return participants
 
@@ -280,25 +280,25 @@ def apply_consolidation(
         print("\nCreating aliases...\n")
 
     conn = None
-    if not dry_run:
-        conn = sqlite3.connect(db_path)
-        # Ensure tables exist
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS participant_aliases (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                primary_participant_id TEXT NOT NULL,
-                alias_participant_id TEXT NOT NULL,
-                content_sha256 TEXT NOT NULL,
-                created_at REAL DEFAULT (strftime('%s', 'now')),
-                UNIQUE(primary_participant_id, alias_participant_id)
-            )
-        """)
-        conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_participant_aliases_primary
-            ON participant_aliases(primary_participant_id)
-        """)
-
     try:
+        if not dry_run:
+            conn = sqlite3.connect(db_path)
+            # Ensure tables exist
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS participant_aliases (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    primary_participant_id TEXT NOT NULL,
+                    alias_participant_id TEXT NOT NULL,
+                    content_sha256 TEXT NOT NULL,
+                    created_at REAL DEFAULT (strftime('%s', 'now')),
+                    UNIQUE(primary_participant_id, alias_participant_id)
+                )
+            """)
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_participant_aliases_primary
+                ON participant_aliases(primary_participant_id)
+            """)
+
         for group in groups:
             stats["groups_processed"] += 1
             primary = group.primary_participant
