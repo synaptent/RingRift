@@ -2,29 +2,37 @@ import { useEffect, useRef, type MouseEvent, type PointerEvent, type TouchEvent 
 
 type Press = Pick<MouseEvent, 'clientX' | 'clientY' | 'timeStamp'>;
 
-function remember(event: Press & { detail: number }): Press | null {
+function remember(event: Press & { detail: number }, radius = 6) {
   const { clientX, clientY, timeStamp } = event;
-  return event.detail ? { clientX, clientY, timeStamp } : null;
+  return event.detail ? { clientX, clientY, timeStamp, radius } : null;
 }
 
 // Match the board's double-tap interval and drag tolerance. Decide at press
 // time so a slow release cannot turn a repeat into a fresh action.
-function repeats(tap: Press | null, event: Press) {
+function repeats(tap: ReturnType<typeof remember>, event: Press) {
   return (
     !!tap &&
     event.timeStamp - tap.timeStamp < 300 &&
-    Math.hypot(event.clientX - tap.clientX, event.clientY - tap.clientY) < 6
+    Math.hypot(event.clientX - tap.clientX, event.clientY - tap.clientY) < tap.radius
   );
 }
 
-/** A repeated start or rematch press can land on a choice or on the new board. */
+/** A repeated press can land on a choice or on a newly exposed board. */
 export function useRematchPress(start: () => void, playing: boolean) {
-  const last = useRef<Press | null>(null);
+  const last = useRef<ReturnType<typeof remember>>(null);
   const repeated = useRef(false);
 
   function playAgain(event: MouseEvent<HTMLButtonElement>) {
     last.current = remember(event);
     start();
+  }
+
+  function guardDismiss(close: () => void) {
+    return (event?: MouseEvent) => {
+      // Touch hit testing can shift a click on the close icon by 6–7 CSS pixels.
+      last.current = event ? remember(event, 8) : null;
+      close();
+    };
   }
 
   // The opponent choice is a native dialog outside the React tree. While
@@ -77,6 +85,7 @@ export function useRematchPress(start: () => void, playing: boolean) {
 
   return {
     playAgain,
+    guardDismiss,
     guard: {
       onPointerDownCapture,
       onTouchStartCapture,

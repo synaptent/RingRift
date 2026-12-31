@@ -244,7 +244,7 @@ export interface TeachingOverlayProps {
   /** Whether the overlay is visible */
   isOpen: boolean;
   /** Callback when overlay is closed */
-  onClose: () => void;
+  onClose: (event?: MouseEvent) => void;
   /** Position hint for the overlay */
   position?: 'center' | 'bottom-right';
   /** Additional CSS classes */
@@ -472,17 +472,20 @@ export function TeachingOverlay({
     }
   }, [focusRequest, isOpen, position]);
 
-  const dismiss = useCallback(() => {
-    // This card is nonmodal. A player can already be back on the board.
-    if (
-      focusRequest &&
-      card.current?.contains(document.activeElement) &&
-      !isSidebarPlaybackBlocked()
-    ) {
-      focusRequest.opener.focus();
-    }
-    onClose();
-  }, [focusRequest, onClose]);
+  const dismiss = useCallback(
+    (event?: MouseEvent) => {
+      // This card is nonmodal. A player can already be back on the board.
+      if (
+        focusRequest &&
+        card.current?.contains(document.activeElement) &&
+        !isSidebarPlaybackBlocked()
+      ) {
+        focusRequest.opener.focus();
+      }
+      onClose(event);
+    },
+    [focusRequest, onClose]
+  );
 
   useEffect(() => {
     if (!isOpen || position === 'center') return;

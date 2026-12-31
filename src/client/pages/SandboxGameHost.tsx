@@ -389,10 +389,7 @@ export const SandboxGameHost: React.FC = () => {
   useGlobalGameShortcuts({
     onUndo: () => undoRef.current?.(),
     onShowHelp: () => {
-      if (!isConfigured || !sandboxEngine) {
-        return;
-      }
-      setShowBoardControls((prev) => !prev);
+      if (isConfigured && sandboxEngine) setShowBoardControls((prev) => !prev);
     },
     onToggleMute: () => {
       if (!sound) {
@@ -2327,6 +2324,9 @@ export const SandboxGameHost: React.FC = () => {
     true,
     sandboxEngine
   );
+  const overlay = help.overlay;
+  const lesson = overlay && { ...overlay, onClose: rematch.guardDismiss(overlay.onClose) };
+  const closeControls = rematch.guardDismiss(() => setShowBoardControls(false));
 
   const thinkingAi =
     sandboxGameState?.gameStatus === 'active'
@@ -2914,9 +2914,7 @@ export const SandboxGameHost: React.FC = () => {
         onConfirm={confirmTerritoryRegionPrompt}
       />
 
-      {showBoardControls && (
-        <BoardControlsOverlay mode="sandbox" onClose={() => setShowBoardControls(false)} />
-      )}
+      {showBoardControls && <BoardControlsOverlay mode="sandbox" onClose={closeControls} />}
 
       <ScenarioPickerModal
         key={`picker-${session.generation}`}
@@ -2938,7 +2936,7 @@ export const SandboxGameHost: React.FC = () => {
         onSaved={(scenario) => toast.success(`Saved state: ${scenario.name}`)}
       />
 
-      {help.overlay && <TeachingOverlay {...help.overlay} position="bottom-right" />}
+      {lesson && <TeachingOverlay {...lesson} position="bottom-right" />}
     </div>
   );
 };
