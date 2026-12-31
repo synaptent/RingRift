@@ -34,6 +34,8 @@ Environment Variables (December 2025):
 
 from __future__ import annotations
 
+import copy
+import json
 import logging
 import os
 from collections.abc import Callable
@@ -48,7 +50,7 @@ from typing import (
     get_origin,
 )
 
-from app.utils.json_utils import load_json, save_json
+from app.utils.json_utils import save_json
 from app.utils.yaml_utils import (
     ConfigDict,
     dump_yaml,
@@ -195,23 +197,31 @@ def _load_raw_config(
     if not actual_path.exists():
         if source.required:
             raise ConfigLoadError(f"Config file not found: {actual_path}")
-        return defaults.copy() if defaults else None
+        return copy.deepcopy(defaults) if defaults else None
 
     try:
         if source.format == "json":
-            data = load_json(actual_path)
+            with actual_path.open("r", encoding="utf-8") as f:
+                data = json.load(f)
         else:  # yaml
             data = load_yaml(actual_path, required=source.required)
 
         if data is None:
-            return defaults.copy() if defaults else {}
+            return copy.deepcopy(defaults) if defaults else {}
+
+        if not isinstance(data, dict):
+            raise ConfigLoadError(
+                f"Expected config mapping in {actual_path}, got {type(data).__name__}"
+            )
 
         if defaults:
             return merge_configs(defaults, data)
         return data
 
+    except ConfigLoadError:
+        raise
     except Exception as e:
-        raise ConfigLoadError(f"Failed to load config from {actual_path}: {e}")
+        raise ConfigLoadError(f"Failed to load config from {actual_path}: {e}") from e
 
 
 def save_config(
@@ -259,7 +269,7 @@ def env_override(
     Returns:
         Config with environment overrides applied
     """
-    result = config.copy()
+    result = copy.deepcopy(config)
 
     # Get field types from target if available
     type_hints = {}
@@ -298,7 +308,7 @@ def _set_nested(
     """Set a nested config value."""
     current = config
     for key in keys[:-1]:
-        if key not in current:
+        if key not in current or not isinstance(current[key], dict):
             current[key] = {}
         current = current[key]
     current[keys[-1]] = _coerce_type(value, type_hint)
