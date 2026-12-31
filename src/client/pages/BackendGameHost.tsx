@@ -94,6 +94,7 @@ import { useBackendChat } from '../hooks/useBackendChat';
 import { useBackendTelemetry } from '../hooks/useBackendTelemetry';
 import { useBackendConnectionShell } from '../hooks/useBackendConnectionShell';
 import { useBackendDiagnosticsLog } from '../hooks/useBackendDiagnosticsLog';
+import { usePressGuard } from '../hooks/useRematchPress';
 import { usePassControls } from '../hooks/useAutoAdvancePhases';
 import { PAYMENT_PREVIEW_MS, solePayment } from '../hooks/solePayment';
 
@@ -255,6 +256,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   const { chatInput, setChatInput, messages: chatMessages, handleSubmit: handleChatSubmit } = chat;
 
   // Help / controls overlay
+  const controlsPress = usePressGuard();
   const [showBoardControls, setShowBoardControls] = useState(false);
 
   const { recoveryChoices, requestRecoveryChoice, resolveRecoveryChoice } = useRecoveryChoice(
@@ -1368,7 +1370,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         />
       )}
 
-      <main id="main-content" data-online-game="">
+      <main {...controlsPress.guard} id="main-content" data-online-game="">
         <GameTable
           viewModel={hudViewModel}
           nearPlayer={myPlayer?.playerNumber ?? 1}
@@ -1438,6 +1440,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
               optionalStep={optionalStep}
               onDecline={unlessHeld(declineOptionalStep)}
               controlsOpen={showBoardControls}
+              guardDismiss={controlsPress.guardDismiss}
               onSwapColours={
                 canSwapColours
                   ? unlessHeld(() =>
@@ -1568,7 +1571,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       {showBoardControls && (
         <BoardControlsOverlay
           mode={isPlayer ? 'backend' : 'spectator'}
-          onClose={() => setShowBoardControls(false)}
+          onClose={controlsPress.guardDismiss(() => setShowBoardControls(false))}
         />
       )}
     </div>

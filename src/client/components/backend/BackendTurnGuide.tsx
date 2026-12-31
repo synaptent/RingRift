@@ -69,6 +69,7 @@ export interface BackendTurnGuideProps {
   onDecline: () => void;
   onSwapColours: (() => void) | undefined;
   controlsOpen?: boolean;
+  guardDismiss?: (close: () => void) => (event?: React.MouseEvent) => void;
   /** Why the last press did nothing. */
   warning: string | null;
   /** The server is about to choose for the player. */
@@ -144,6 +145,7 @@ export function BackendTurnGuide({
   onDecline,
   onSwapColours,
   controlsOpen,
+  guardDismiss = (close) => close,
   warning,
   isTimeNearlyUp,
   autoResolved,
@@ -416,7 +418,13 @@ export function BackendTurnGuide({
           </div>
         )}
       </TimedTurnGuide>
-      {help.overlay && <TeachingOverlay {...help.overlay} position="bottom-right" />}
+      {help.overlay && (
+        <TeachingOverlay
+          {...help.overlay}
+          onClose={guardDismiss(help.overlay.onClose)}
+          position="bottom-right"
+        />
+      )}
     </>
   );
 }

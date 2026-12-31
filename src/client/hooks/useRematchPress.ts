@@ -19,20 +19,11 @@ function repeats(tap: ReturnType<typeof remember>, event: Press) {
 
 /** A repeated press can land on a choice or on a newly exposed board. */
 export function useRematchPress(start: () => void, playing: boolean) {
-  const last = useRef<ReturnType<typeof remember>>(null);
-  const repeated = useRef(false);
+  const { last, guard, guardDismiss } = usePressGuard(playing);
 
   function playAgain(event: MouseEvent<HTMLButtonElement>) {
     last.current = remember(event);
     start();
-  }
-
-  function guardDismiss(close: () => void) {
-    return (event?: MouseEvent) => {
-      // Touch hit testing can shift a click on the close icon by 6–7 CSS pixels.
-      last.current = event ? remember(event, 8) : null;
-      close();
-    };
   }
 
   // The opponent choice is a native dialog outside the React tree. While
@@ -67,6 +58,22 @@ export function useRematchPress(start: () => void, playing: boolean) {
     };
   }, [playing]);
 
+  return { playAgain, guardDismiss, guard };
+}
+
+/** Protect the board exposed by dismissing a panel, without delaying deliberate moves. */
+export function usePressGuard(playing = true) {
+  const last = useRef<ReturnType<typeof remember>>(null);
+  const repeated = useRef(false);
+
+  function guardDismiss(close: () => void) {
+    return (event?: MouseEvent) => {
+      // Touch hit testing can shift a click on the close icon by 6–7 CSS pixels.
+      last.current = event ? remember(event, 8) : null;
+      close();
+    };
+  }
+
   function onPointerDownCapture(event: PointerEvent) {
     repeated.current = playing && repeats(last.current, event);
     last.current = null;
@@ -84,13 +91,34 @@ export function useRematchPress(start: () => void, playing: boolean) {
   }
 
   return {
-    playAgain,
+    last,
     guardDismiss,
     guard: {
       onPointerDownCapture,
       onTouchStartCapture,
       onClickCapture: ignoreRepeat,
       onDoubleClickCapture: ignoreRepeat,
+    },
+  };
+}
+
+// On a short screen, closing More can scroll a board cell or a ring count
+// under the finger. A repeat on the toggle itself can still reopen it.
+export function useMorePress() {
+  const { last, guard } = usePressGuard(true);
+  const toggle = (target: EventTarget) =>
+    target instanceof Element && target.closest('[data-game-more]');
+
+  return {
+    ...guard,
+    onPointerDownCapture(event: PointerEvent) {
+      if (toggle(event.target)) last.current = null;
+      guard.onPointerDownCapture(event);
+    },
+    onClick(event: MouseEvent) {
+      // The native summary click toggles the details after bubbling.
+      const summary = toggle(event.target);
+      if (summary && summary.parentElement?.hasAttribute('open')) last.current = remember(event, 8);
     },
   };
 }

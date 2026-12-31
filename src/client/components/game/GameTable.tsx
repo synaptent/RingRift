@@ -1,6 +1,7 @@
 import type { CSSProperties, ReactNode } from 'react';
 import type { HUDViewModel, PlayerViewModel } from '../../adapters/gameViewModels';
 import { useAccessibility } from '../../contexts/AccessibilityContext';
+import { useMorePress } from '../../hooks/useRematchPress';
 import { pieceColors } from '../board/pieces';
 import { PlayerPanel } from './PlayerPanel';
 
@@ -27,6 +28,7 @@ export function GameTable({ viewModel, nearPlayer, board, guide, tools }: GameTa
   const others = players.filter((p) => p !== near);
   const compact = players.length > 2;
   const { colorVisionMode } = useAccessibility();
+  const morePress = useMorePress();
   const turn = pieceColors(
     players.find((p) => p.isCurrentPlayer)?.playerNumber ?? 1,
     colorVisionMode
@@ -63,6 +65,7 @@ export function GameTable({ viewModel, nearPlayer, board, guide, tools }: GameTa
 
   return (
     <div
+      {...morePress}
       className="game-table"
       style={{ '--turn': turn.face, '--on-turn': turn.on } as CSSProperties}
       data-testid="game-hud"

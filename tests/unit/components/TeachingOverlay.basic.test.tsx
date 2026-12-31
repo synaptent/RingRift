@@ -27,6 +27,14 @@ describe('TeachingOverlay basic rendering', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('explains which stack can move with and without a placement', () => {
+    render(<TeachingOverlay topic="stack_movement" isOpen={true} onClose={jest.fn()} />);
+
+    const lesson = screen.getByRole('dialog');
+    expect(lesson).toHaveTextContent(/if you placed a ring this turn, only that stack can move/i);
+    expect(lesson).toHaveTextContent(/otherwise, pick one with your ring on top/i);
+  });
+
   it('closes on Escape key', () => {
     const onClose = jest.fn();
 

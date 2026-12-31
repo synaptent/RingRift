@@ -99,6 +99,72 @@ afterEach(() => {
 });
 
 describe('the turn guide while a move is on its way to the server', () => {
+  const landingCell = () =>
+    screen
+      .getByTestId('board-view')
+      .querySelector(`button[data-x="${landing.x}"][data-y="${landing.y}"]`)!;
+
+  function tap(target: Element, time: number, x = 61) {
+    for (const type of ['pointerdown', 'click']) {
+      const event = new MouseEvent(type, { bubbles: true, detail: 1, clientX: x, clientY: 190 });
+      Object.defineProperty(event, 'timeStamp', { value: time });
+      fireEvent(target, event);
+    }
+  }
+
+  it('keeps a second tap closing How this works from moving the selected stack', () => {
+    const { sent } = mustMove();
+    const opener = screen.getByTestId('turn-guide-help');
+    opener.focus();
+    fireEvent.click(opener);
+    const close = screen.getByRole('button', { name: 'Close' });
+    tap(close, 1000);
+    expect(close.isConnected).toBe(false);
+    expect(opener).toHaveFocus();
+    tap(landingCell(), 1080, 62);
+    expect(sent).not.toHaveBeenCalled();
+    tap(landingCell(), 1430);
+    expect(sent).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['button', 'backdrop'])(
+    'does not send a move on a second tap closing the controls via the %s',
+    (via) => {
+      const { sent } = mustMove();
+      fireEvent.click(screen.getByTestId('board-controls-button'));
+      const overlay = screen.getByTestId('board-controls-overlay');
+      tap(
+        via === 'button'
+          ? screen.getByTestId('board-controls-close-button')
+          : overlay.firstElementChild!,
+        1000
+      );
+      expect(overlay.isConnected).toBe(false);
+      const cell = landingCell();
+      tap(cell, 1080, 62);
+      expect(sent).not.toHaveBeenCalled();
+      tap(cell, 1430);
+      expect(sent).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('lets a player tap a different landing immediately after closing controls', () => {
+    const { sent } = mustMove();
+    fireEvent.click(screen.getByTestId('board-controls-button'));
+    tap(screen.getByTestId('board-controls-close-button'), 1000);
+    tap(landingCell(), 1080, 99);
+    expect(sent).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets a keyboard user move immediately after closing controls', () => {
+    const { sent } = mustMove();
+    fireEvent.click(screen.getByTestId('board-controls-button'));
+    fireEvent.keyDown(screen.getByTestId('board-controls-close-button'), { key: 'Escape' });
+    expect(screen.queryByTestId('board-controls-overlay')).toBeNull();
+    press(landing);
+    expect(sent).toHaveBeenCalledTimes(1);
+  });
+
   it('respects hidden move marks without disabling the legal landing', () => {
     const key = 'ringrift_backend_show_valid_targets';
     localStorage.setItem(key, 'false');
