@@ -5,7 +5,10 @@ import { GameReviewDialog } from '../../../src/client/components/GameReviewDialo
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
 import { loadSandboxReview } from '../../../src/client/services/gameReview';
 import type { GameReview } from '../../../src/client/services/gameReview';
-import { getValidMoves } from '../../../src/shared/engine/orchestration/turnOrchestrator';
+import {
+  getValidMoves,
+  processTurn,
+} from '../../../src/shared/engine/orchestration/turnOrchestrator';
 import {
   createTestBoard,
   createTestMove,
@@ -132,6 +135,45 @@ describe('recording review recovery', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Jump to end' }));
       expect(step).toHaveTextContent('had no area to claim.');
       expect(step).toHaveTextContent(expected);
+      fireEvent.click(screen.getByRole('button', { name: 'Step back' }));
+      expect(step).not.toHaveTextContent(/won/);
+    }
+  );
+
+  it.each([
+    ['timeout', 'timeout', 'Player 2 ran out of time.'],
+    ['resign', 'resignation', 'Player 2 left the game.'],
+  ] as const)(
+    'names the remaining player only after the final recorded %s',
+    async (type, reason, last) => {
+      const engine = new ClientSandboxEngine({
+        config: { boardType: 'square8', numPlayers: 3, playerKinds: ['human', 'human', 'human'] },
+        interactionHandler: { requestChoice: jest.fn() },
+      });
+      const opening = engine.getGameState();
+      expect(engine.forfeitOnTime(1)).toBe(true);
+      const active = engine.getGameState();
+      const move = { ...createTestMove(2, { moveNumber: 2 }), type };
+      const { nextState, victoryResult } = processTurn(active, move);
+      expect(victoryResult).toMatchObject({ winner: 3, reason });
+      const moves = [...active.moveHistory, move];
+      const frames = [opening, active, { ...nextState, moveHistory: moves }];
+      const game: GameReview = {
+        localReason: reason,
+        moves,
+        boardAt: (step) => frames[step].board,
+        stateAt: (step) => frames[step],
+      };
+      await act(async () => {
+        render(<GameReviewDialog load={async () => game} onBack={back} />);
+      });
+      const step = screen.getByTestId('review-step');
+      const forward = screen.getByRole('button', { name: 'Step forward' });
+      fireEvent.click(forward);
+      expect(step).toHaveTextContent('Player 1 ran out of time.');
+      expect(step).not.toHaveTextContent(/won/);
+      fireEvent.click(forward);
+      expect(step.textContent).toBe(`${last} Player 3 won.`);
       fireEvent.click(screen.getByRole('button', { name: 'Step back' }));
       expect(step).not.toHaveTextContent(/won/);
     }
