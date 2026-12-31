@@ -33,11 +33,13 @@ import tempfile
 import time
 import urllib.error
 from collections import defaultdict
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from app.config.cluster_auth import AUTH_TOKEN_ENV, load_cluster_auth_token
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logger = logging.getLogger(__name__)
 
@@ -170,6 +172,17 @@ class ModelCullingController:
         conn.row_factory = sqlite3.Row
         return conn
 
+    def _get_readonly_db_connection(self) -> sqlite3.Connection:
+        """Get a read-only database connection without modifying sidecars."""
+        conn = open_readonly_sqlite(
+            self.elo_db_path,
+            timeout=30.0,
+            recover_hot_journal=True,
+            allow_empty=True,
+        )
+        conn.row_factory = sqlite3.Row
+        return conn
+
     def _ensure_archive_columns(self) -> None:
         """Ensure elo_ratings has archive tracking columns."""
         conn = self._get_db_connection()
@@ -208,9 +221,10 @@ class ModelCullingController:
             List of ModelInfo, highest Elo first
         """
         board_type, num_players = _parse_config_key(config_key)
+        if not self.elo_db_path.exists():
+            return []
 
-        conn = self._get_db_connection()
-        try:
+        with closing(self._get_readonly_db_connection()) as conn:
             # Determine column name
             cursor = conn.execute("PRAGMA table_info(elo_ratings)")
             columns = {row[1] for row in cursor.fetchall()}
@@ -249,8 +263,6 @@ class ModelCullingController:
 
             models.sort(key=lambda m: m.elo, reverse=True)
             return models
-        finally:
-            conn.close()
 
     def count_models(self, config_key: str) -> int:
         """Count models for a config."""
@@ -601,8 +613,10 @@ class ModelCullingController:
         Returns:
             Dict with per-config archive counts and total
         """
-        conn = self._get_db_connection()
-        try:
+        if not self.elo_db_path.exists():
+            return {"total_archived": 0, "by_config": {}}
+
+        with closing(self._get_readonly_db_connection()) as conn:
             # Check if archived_at column exists
             cursor = conn.execute("PRAGMA table_info(elo_ratings)")
             columns = {row[1] for row in cursor.fetchall()}
@@ -625,8 +639,6 @@ class ModelCullingController:
                 total += row["count"]
 
             return {"total_archived": total, "by_config": by_config}
-        finally:
-            conn.close()
 
 
     def export_cull_manifest(self) -> Path:
@@ -639,66 +651,63 @@ class ModelCullingController:
             Path to the manifest file
         """
         manifest_path = self.model_dir / "cull_manifest.json"
+        manifest: dict[str, Any] = {
+            "archived_models": [],
+            "archived_ids": [],
+            "updated_at": time.time(),
+            "total_count": 0,
+        }
 
-        conn = self._get_db_connection()
+        if self.elo_db_path.exists():
+            with closing(self._get_readonly_db_connection()) as conn:
+                cursor = conn.execute("PRAGMA table_info(elo_ratings)")
+                columns = {row[1] for row in cursor.fetchall()}
+
+                if "archived_at" in columns:
+                    id_col = "model_id" if "model_id" in columns else "participant_id"
+                    cursor = conn.execute(f"""
+                        SELECT {id_col}, board_type, num_players, archived_at, archive_reason
+                        FROM elo_ratings
+                        WHERE archived_at IS NOT NULL AND archived_at > 0
+                    """)
+
+                    archived = []
+                    for row in cursor.fetchall():
+                        archived.append({
+                            "model_id": row[0],
+                            "board_type": row[1],
+                            "num_players": row[2],
+                            "archived_at": row[3],
+                            "reason": row[4],
+                        })
+
+                    manifest = {
+                        "archived_models": archived,
+                        "archived_ids": [m["model_id"] for m in archived],
+                        "updated_at": time.time(),
+                        "total_count": len(archived),
+                    }
+
+        # Write manifest atomically
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(manifest_path.parent),
+            prefix=f".{manifest_path.name}.",
+            suffix=".tmp",
+        )
+        tmp_path = Path(tmp_name)
         try:
-            cursor = conn.execute("PRAGMA table_info(elo_ratings)")
-            columns = {row[1] for row in cursor.fetchall()}
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(manifest, f, indent=2)
+            os.replace(tmp_path, manifest_path)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
 
-            if "archived_at" not in columns:
-                # No archived models
-                manifest: dict[str, Any] = {
-                    "archived_models": [],
-                    "archived_ids": [],
-                    "updated_at": time.time(),
-                    "total_count": 0,
-                }
-            else:
-                id_col = "model_id" if "model_id" in columns else "participant_id"
-                cursor = conn.execute(f"""
-                    SELECT {id_col}, board_type, num_players, archived_at, archive_reason
-                    FROM elo_ratings
-                    WHERE archived_at IS NOT NULL AND archived_at > 0
-                """)
-
-                archived = []
-                for row in cursor.fetchall():
-                    archived.append({
-                        "model_id": row[0],
-                        "board_type": row[1],
-                        "num_players": row[2],
-                        "archived_at": row[3],
-                        "reason": row[4],
-                    })
-
-                manifest = {
-                    "archived_models": archived,
-                    "archived_ids": [m["model_id"] for m in archived],
-                    "updated_at": time.time(),
-                    "total_count": len(archived),
-                }
-
-            # Write manifest atomically
-            manifest_path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp_name = tempfile.mkstemp(
-                dir=str(manifest_path.parent),
-                prefix=f".{manifest_path.name}.",
-                suffix=".tmp",
-            )
-            tmp_path = Path(tmp_name)
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    json.dump(manifest, f, indent=2)
-                os.replace(tmp_path, manifest_path)
-            except Exception:
-                tmp_path.unlink(missing_ok=True)
-                raise
-
-            logger.info(f"[Culling] Exported cull manifest with {len(manifest.get('archived_ids', []))} models")
-            return manifest_path
-
-        finally:
-            conn.close()
+        logger.info(
+            f"[Culling] Exported cull manifest with {len(manifest.get('archived_ids', []))} models"
+        )
+        return manifest_path
 
     def load_cull_manifest(self) -> set[str]:
         """Load archived model IDs from manifest file.
