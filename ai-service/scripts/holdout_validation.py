@@ -52,6 +52,8 @@ SCRIPT_DIR = Path(__file__).parent
 AI_SERVICE_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(AI_SERVICE_ROOT))
 
+from app.utils.sqlite_utils import open_readonly_sqlite
+
 # Configuration
 HOLDOUT_DB_PATH = AI_SERVICE_ROOT / "data" / "holdouts" / "holdout_validation.db"
 GAMES_DIR = AI_SERVICE_ROOT / "data" / "games"
@@ -214,10 +216,11 @@ def reserve_games_from_db(
         return []
 
     reserved = []
-    conn = get_db_connection()
 
-    try:
-        game_conn = sqlite3.connect(db_path)
+    with (
+        closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as game_conn,
+        closing(get_db_connection()) as conn,
+    ):
         game_conn.row_factory = sqlite3.Row
 
         # Check which schema we have
@@ -247,7 +250,6 @@ def reserve_games_from_db(
                     FROM games
                 """)
         except sqlite3.OperationalError:
-            game_conn.close()
             return []
 
         # Get existing holdout game IDs
@@ -337,13 +339,8 @@ def reserve_games_from_db(
 
             reserved.append(holdout)
 
-        game_conn.close()
-
         if not dry_run:
             conn.commit()
-
-    finally:
-        conn.close()
 
     return reserved
 
@@ -351,13 +348,21 @@ def reserve_games_from_db(
 def reserve_games_from_all_sources(
     holdout_percent: int = DEFAULT_HOLDOUT_PERCENT,
     dry_run: bool = False,
+    *,
+    unreadable_files: list[Path] | None = None,
 ) -> dict[str, list[HoldoutGame]]:
     """Reserve games from all available sources."""
     results = {}
 
     # Process all SQLite game databases
-    for db_file in GAMES_DIR.glob("*.db"):
-        reserved = reserve_games_from_db(db_file, holdout_percent, dry_run)
+    for db_file in sorted(GAMES_DIR.glob("*.db")):
+        try:
+            reserved = reserve_games_from_db(db_file, holdout_percent, dry_run)
+        except (sqlite3.Error, OSError) as e:
+            print(f"Skipping unreadable database {db_file}: {e}", file=sys.stderr)
+            if unreadable_files is not None:
+                unreadable_files.append(db_file)
+            continue
         if reserved:
             results[str(db_file)] = reserved
             print(f"  {db_file.name}: {len(reserved)} games reserved")
@@ -798,11 +803,18 @@ def main():
 
     if args.reserve:
         print(f"Reserving {args.percent}% of games for holdout set...")
-        results = reserve_games_from_all_sources(args.percent, args.dry_run)
+        unreadable_files: list[Path] = []
+        results = reserve_games_from_all_sources(
+            args.percent, args.dry_run, unreadable_files=unreadable_files
+        )
         total = sum(len(games) for games in results.values())
         print(f"\nTotal games reserved: {total}")
+        if unreadable_files:
+            print(f"Unreadable source databases: {len(unreadable_files)}")
         if args.dry_run:
             print("(dry run - no changes made)")
+        if unreadable_files:
+            sys.exit(1)
 
     elif args.evaluate:
         if not args.model:
