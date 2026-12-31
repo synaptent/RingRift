@@ -43,6 +43,7 @@ import math
 import socket
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -54,6 +55,7 @@ logger = logging.getLogger(__name__)
 
 # Path setup
 from app.utils.paths import AI_SERVICE_ROOT
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 # Unified resource checking utilities (80% max utilization)
 try:
@@ -404,12 +406,11 @@ class HealthChecker:
             )
 
         # Check game count
-        conn: sqlite3.Connection | None = None
         try:
-            conn = sqlite3.connect(str(self.merged_db_path), timeout=5)
-            cursor = conn.cursor()
-            cursor.execute("SELECT COUNT(*) FROM games")
-            game_count = cursor.fetchone()[0]
+            with closing(open_readonly_sqlite(self.merged_db_path, timeout=5)) as conn:
+                cursor = conn.cursor()
+                cursor.execute("SELECT COUNT(*) FROM games")
+                game_count = cursor.fetchone()[0]
 
             return ComponentHealth(
                 name=name,
@@ -426,9 +427,6 @@ class HealthChecker:
                 status="error",
                 message=f"Failed to read merged database: {e}",
             )
-        finally:
-            if conn is not None:
-                conn.close()
 
     def check_training(self) -> ComponentHealth:
         """Check training component health."""
@@ -506,46 +504,45 @@ class HealthChecker:
                 message="Elo database not found",
             )
 
-        conn: sqlite3.Connection | None = None
         try:
-            conn = sqlite3.connect(str(self.elo_db_path), timeout=5)
-            cursor = conn.cursor()
+            with closing(open_readonly_sqlite(self.elo_db_path, timeout=5)) as conn:
+                cursor = conn.cursor()
 
-            # Check for recent matches
-            cursor.execute("""
-                SELECT MAX(timestamp) FROM match_history
-            """)
-            row = cursor.fetchone()
+                # Check for recent matches
+                cursor.execute("""
+                    SELECT MAX(timestamp) FROM match_history
+                """)
+                row = cursor.fetchone()
 
-            if row is None or row[0] is None:
-                return ComponentHealth(
-                    name=name,
-                    healthy=True,
-                    status="ok",
-                    message="No evaluations yet",
-                )
+                if row is None or row[0] is None:
+                    return ComponentHealth(
+                        name=name,
+                        healthy=True,
+                        status="ok",
+                        message="No evaluations yet",
+                    )
 
-            # Parse timestamp (naive SQLite CURRENT_TIMESTAMP strings are UTC)
-            last_match = row[0]
-            last_match_ts: float | None = None
-            if isinstance(last_match, str):
-                try:
-                    dt = datetime.fromisoformat(last_match.replace("Z", "+00:00"))
-                    if dt.tzinfo is None:
-                        dt = dt.replace(tzinfo=timezone.utc)
-                    last_match_ts = dt.timestamp()
-                except ValueError:
-                    last_match_ts = None
-            elif (
-                isinstance(last_match, (int, float))
-                and not isinstance(last_match, bool)
-                and math.isfinite(float(last_match))
-            ):
-                last_match_ts = float(last_match)
+                # Parse timestamp (naive SQLite CURRENT_TIMESTAMP strings are UTC)
+                last_match = row[0]
+                last_match_ts: float | None = None
+                if isinstance(last_match, str):
+                    try:
+                        dt = datetime.fromisoformat(last_match.replace("Z", "+00:00"))
+                        if dt.tzinfo is None:
+                            dt = dt.replace(tzinfo=timezone.utc)
+                        last_match_ts = dt.timestamp()
+                    except ValueError:
+                        last_match_ts = None
+                elif (
+                    isinstance(last_match, (int, float))
+                    and not isinstance(last_match, bool)
+                    and math.isfinite(float(last_match))
+                ):
+                    last_match_ts = float(last_match)
 
-            # Count total matches
-            cursor.execute("SELECT COUNT(*) FROM match_history")
-            match_count = cursor.fetchone()[0]
+                # Count total matches
+                cursor.execute("SELECT COUNT(*) FROM match_history")
+                match_count = cursor.fetchone()[0]
 
             if last_match_ts is None or not math.isfinite(last_match_ts):
                 return ComponentHealth(
@@ -584,9 +581,6 @@ class HealthChecker:
                 status="error",
                 message=f"Failed to read Elo database: {e}",
             )
-        finally:
-            if conn is not None:
-                conn.close()
 
     def check_coordinator(self) -> ComponentHealth:
         """Check cluster coordinator health."""
@@ -600,21 +594,20 @@ class HealthChecker:
                 message="No coordination database (standalone mode)",
             )
 
-        conn: sqlite3.Connection | None = None
         try:
-            conn = sqlite3.connect(str(self.coordinator_db_path), timeout=5)
-            cursor = conn.cursor()
+            with closing(open_readonly_sqlite(self.coordinator_db_path, timeout=5)) as conn:
+                cursor = conn.cursor()
 
-            # Check for active tasks
-            cursor.execute("SELECT COUNT(*) FROM tasks")
-            task_count = cursor.fetchone()[0]
+                # Check for active tasks
+                cursor.execute("SELECT COUNT(*) FROM tasks")
+                task_count = cursor.fetchone()[0]
 
-            # Check for stale tasks
-            cursor.execute("""
-                SELECT COUNT(*) FROM tasks
-                WHERE last_heartbeat < datetime('now', '-1 hour')
-            """)
-            stale_count = cursor.fetchone()[0]
+                # Check for stale tasks
+                cursor.execute("""
+                    SELECT COUNT(*) FROM tasks
+                    WHERE last_heartbeat < datetime('now', '-1 hour')
+                """)
+                stale_count = cursor.fetchone()[0]
 
             if stale_count > 0:
                 return ComponentHealth(
@@ -640,9 +633,6 @@ class HealthChecker:
                 status="error",
                 message=f"Failed to read coordinator database: {e}",
             )
-        finally:
-            if conn is not None:
-                conn.close()
 
     def check_coordinators(self) -> ComponentHealth:
         """Check coordinator manager health via metrics collection.
