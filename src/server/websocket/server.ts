@@ -963,11 +963,15 @@ export class WebSocketServer {
 
       // Handle rematch responses (accept/decline)
       socket.on('rematch_respond', async (data: unknown) => {
+        let requestId: string | undefined;
+        const rejectVote = (code: WebSocketErrorCode, message: string) =>
+          this.emitError(socket, code, message, 'rematch_respond', requestId);
         try {
           const payload = WebSocketPayloadSchemas.rematch_respond.parse(data);
+          requestId = payload.requestId;
 
           if (!socket.userId) {
-            this.emitError(socket, 'ACCESS_DENIED', 'User not authenticated', 'rematch_respond');
+            rejectVote('ACCESS_DENIED', 'User not authenticated');
             return;
           }
 
@@ -1017,12 +1021,7 @@ export class WebSocketServer {
             );
 
             if (!result.success || !result.request) {
-              this.emitError(
-                socket,
-                'INVALID_PAYLOAD',
-                result.error || 'Failed to accept rematch',
-                'rematch_respond'
-              );
+              rejectVote('INVALID_PAYLOAD', result.error || 'Failed to accept rematch');
               return;
             }
 
@@ -1044,12 +1043,7 @@ export class WebSocketServer {
             const result = await rematchService.declineRematch(payload.requestId, socket.userId);
 
             if (!result.success || !result.request) {
-              this.emitError(
-                socket,
-                'INVALID_PAYLOAD',
-                result.error || 'Failed to decline rematch',
-                'rematch_respond'
-              );
+              rejectVote('INVALID_PAYLOAD', result.error || 'Failed to decline rematch');
               return;
             }
 
@@ -1066,7 +1060,7 @@ export class WebSocketServer {
             });
           }
         } catch (error) {
-          if (error instanceof ZodError) {
+          if (requestId === undefined && error instanceof ZodError) {
             this.handleWebSocketValidationError(socket, 'rematch_respond', error);
             return;
           }
@@ -1076,12 +1070,7 @@ export class WebSocketServer {
             userId: socket.userId,
             error: error instanceof Error ? error.message : String(error),
           });
-          this.emitError(
-            socket,
-            'INTERNAL_ERROR',
-            'Failed to process rematch response',
-            'rematch_respond'
-          );
+          rejectVote('INTERNAL_ERROR', 'Failed to process rematch response');
         }
       });
 
@@ -1096,7 +1085,8 @@ export class WebSocketServer {
     socket: AuthenticatedSocket,
     code: WebSocketErrorCode,
     message: string,
-    event?: string
+    event?: string,
+    rematchRequestId?: string
   ): void {
     logger.warn('WebSocket error', {
       code,
@@ -1111,6 +1101,7 @@ export class WebSocketServer {
       code,
       message,
       ...(event ? { event } : {}),
+      ...(rematchRequestId !== undefined && { rematchRequestId }),
     };
 
     socket.emit('error', payload);

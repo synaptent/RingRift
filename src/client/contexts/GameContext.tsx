@@ -801,12 +801,15 @@ export function GameProvider({
             disconnect();
           }
           if (err.event === 'rematch_request') finishRematchRequest();
-          if (
-            err.event === 'rematch_respond' &&
-            activeRematch.current?.reply &&
-            activeRematch.current.reply !== 'waiting'
-          ) {
-            updateRematch({ offer: activeRematch.current.offer, reply: null });
+          if (err.event === 'rematch_respond') {
+            // The previous vote can fail after another invitation has arrived.
+            const current = activeRematch.current;
+            if (err.rematchRequestId !== undefined && err.rematchRequestId !== current?.offer.id) {
+              return;
+            }
+            if (current?.reply && current.reply !== 'waiting') {
+              updateRematch({ offer: current.offer, reply: null });
+            }
           }
           if (err.event === 'ai_fallback_response') {
             // No outstanding reply means this error belongs to a retired offer.

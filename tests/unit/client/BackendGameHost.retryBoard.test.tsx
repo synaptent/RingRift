@@ -643,6 +643,33 @@ it.each(['Accept', 'Decline'])(
   }
 );
 
+it('keeps a newer rematch vote pending when the previous vote fails late', () => {
+  const { socket, sent, request } = openRematchOffer();
+  const reject = (rematchRequestId: string) =>
+    socket.emit('error', {
+      type: 'error',
+      event: 'rematch_respond',
+      code: 'INVALID_PAYLOAD',
+      message: 'Offer expired',
+      rematchRequestId,
+    });
+  fireEvent.click(screen.getByRole('button', { name: 'Accept' }));
+  act(() => {
+    socket.emit('rematch_requested', { ...request, id: 'new-offer' });
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Decline' }));
+  act(() => {
+    reject(request.id);
+  });
+  expect(screen.getByText('Declining the rematch…')).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Accept' })).toBeNull();
+  act(() => {
+    reject('new-offer');
+  });
+  expect(screen.getByRole('button', { name: 'Accept' })).toBeEnabled();
+  expect(sent).toHaveBeenCalledTimes(2);
+});
+
 it('clears a pending rematch reply on replacement and ignores the old result', async () => {
   const { socket, sent, request } = openRematchOffer();
   const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 });
