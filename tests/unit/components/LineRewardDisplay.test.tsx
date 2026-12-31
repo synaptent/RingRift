@@ -11,6 +11,7 @@ import {
   positionToString,
   type BoardType,
   type LineRewardChoice,
+  type Position,
 } from '../../../src/shared/types/game';
 
 function offer(boardType: BoardType, length: number) {
@@ -148,6 +149,72 @@ describe('identifying free line segments', () => {
       expect(select.mock.calls).toEqual([['free-3']]);
     }
   );
+
+  it.each([
+    ['square8', 'pay', '{Enter}'],
+    ['hex8', 'free-1', ' '],
+  ] as const)(
+    'returns the keyboard to the local board after %s line choices',
+    async (boardType, id, key) => {
+      const { state, choice } = offer(boardType, 5);
+      const user = userEvent.setup();
+      const select = jest.fn();
+      const marks = deriveBoardDecisionHighlights(state, choice);
+      if (!marks) throw new Error('Expected line highlights');
+      const activate = jest.fn((pos: Position) => lineRewardFromClick(choice, pos));
+      const { container } = render(
+        <main data-local-game="">
+          <BoardView
+            board={state.board}
+            boardType={boardType}
+            decisionHighlights={marks}
+            onCellClick={activate}
+          />
+          <LineRewardChoices boardType={boardType} choice={choice} onSelect={select} />
+        </main>
+      );
+      const marker = screen.getAllByRole('button', { name: /Marker of player 1/ })[2];
+      await user.click(marker);
+      await user.tab({ shift: true });
+      expect(marker).toHaveFocus();
+      await user.keyboard('{Enter}');
+      const menu = screen.getByRole('group', { name: 'Ways to take this line' });
+      expect(menu).toHaveFocus();
+      const options = within(menu).getAllByRole('button');
+      options[id === 'pay' ? 0 : 2].focus();
+      await user.keyboard(key);
+      expect(select.mock.calls).toEqual([[id]]);
+      const board = screen.getByTestId('board-view');
+      expect(board).toHaveFocus();
+      activate.mockClear();
+      await user.keyboard('{Enter}');
+      expect(activate).not.toHaveBeenCalled();
+      await user.keyboard('{ArrowRight}');
+      expect(board.querySelector('[data-x]:focus')).toHaveFocus();
+      expect(marker).not.toHaveFocus();
+      expect(container).not.toHaveTextContent('Selected empty cell');
+    }
+  );
+
+  it('leaves pointer focus and online submissions alone', async () => {
+    const { choice } = offer('square8', 5);
+    const user = userEvent.setup();
+    const select = jest.fn();
+    const view = (local: boolean) => (
+      <main data-local-game={local ? '' : undefined}>
+        <div className="board-container" tabIndex={0} />
+        <LineRewardChoices boardType="square8" choice={choice} onSelect={select} />
+      </main>
+    );
+    const { rerender } = render(view(true));
+    const first = screen.getAllByRole('button')[0];
+    await user.click(first);
+    expect(first).toHaveFocus();
+    rerender(view(false));
+    await user.keyboard('{Enter}');
+    expect(first).toHaveFocus();
+    expect(select.mock.calls).toEqual([['pay'], ['pay']]);
+  });
 
   it.each(['square8', 'hex8'] as const)(
     'identifies markers that open the line choices on %s',

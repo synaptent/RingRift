@@ -73,7 +73,21 @@ export function LineRewardChoices({
 }: LineRewardChoicesProps) {
   const choices = useLineRewardVisibility(choice);
   // Answering can scroll a stack under the button before the next tap.
-  const choose = (id: string) => guardDismiss(() => onSelect(id));
+  const choose = (id: string) => {
+    const answer = guardDismiss(() => onSelect(id));
+    return (event: React.MouseEvent<HTMLButtonElement>) => {
+      // Local play removes the buttons immediately. Return to the board
+      // region so the next arrow moves focus without picking a cell.
+      const button = event.currentTarget;
+      if (event.detail === 0 && button === document.activeElement) {
+        button
+          .closest('[data-local-game]')
+          ?.querySelector<HTMLElement>('.board-container[tabindex="0"]')
+          ?.focus();
+      }
+      answer(event);
+    };
+  };
   const revision = useChoiceRevision(choice);
 
   const segments = choice.segments ?? [];
