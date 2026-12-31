@@ -72,19 +72,24 @@ def test_tag_games_parity_status_preserves_wal_and_selects_valid_games(
 
 
 def test_holdout_validation_preserves_wal_and_reserves_valid_games(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     games_dir = tmp_path / "games"
     games_dir.mkdir()
-    monkeypatch.setattr(holdout_validation, "HOLDOUT_DB_PATH", tmp_path / "holdout.db")
+    holdout_db = tmp_path / "holdout.db"
+    monkeypatch.setattr(holdout_validation, "HOLDOUT_DB_PATH", holdout_db)
     monkeypatch.setattr(holdout_validation, "GAMES_DIR", games_dir)
 
-    empty_db, wal_path, wal_bytes = _make_empty_db_with_wal(games_dir / "a_empty_source.db")
-    assert holdout_validation.reserve_games_from_db(empty_db, holdout_percent=100, dry_run=True) == []
+    damaged_db = games_dir / "a_damaged_source.db"
+    damaged_db.write_bytes(b"NOT-A-VALID-SQLITE-DATABASE" * 4)
+    empty_db, wal_path, wal_bytes = _make_empty_db_with_wal(games_dir / "b_empty_source.db")
+
+    # Direct reserve_games_from_db raises without deleting pending -wal
+    with pytest.raises(sqlite3.OperationalError):
+        holdout_validation.reserve_games_from_db(empty_db, holdout_percent=100, dry_run=True)
     assert wal_path.exists()
     assert wal_path.read_bytes() == wal_bytes
 
-    # Positive control: valid v7-like source DB reserves expected game even when empty DB sorts before it
     valid_db = games_dir / "z_valid_source.db"
     with sqlite3.connect(valid_db) as conn:
         conn.execute(
@@ -100,16 +105,39 @@ def test_holdout_validation_preserves_wal_and_reserves_valid_games(
         conn.execute("INSERT INTO games VALUES ('game-alpha', 'hex8', 2, 18)")
         conn.commit()
 
-    all_reserved = holdout_validation.reserve_games_from_all_sources(holdout_percent=100, dry_run=True)
-    assert str(valid_db) in all_reserved
-    reserved = all_reserved[str(valid_db)]
-    assert len(reserved) == 1
-    assert reserved[0].game_id == "game-alpha"
-    assert reserved[0].board_type == "hex8"
-    assert reserved[0].num_players == 2
-    assert reserved[0].num_positions == 18
+    # Run through main(--reserve) with both a damaged DB and an empty-with-WAL DB sorted before the good DB
+    monkeypatch.setattr(sys, "argv", ["holdout_validation.py", "--reserve", "--percent", "100"])
+    with pytest.raises(SystemExit) as exc_info:
+        holdout_validation.main()
+
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    assert "z_valid_source.db: 1 games reserved" in captured.out
+    assert "Total games reserved: 1" in captured.out
+    assert "Unreadable source databases: 2" in captured.out
+    assert "a_damaged_source.db" in captured.err
+    assert "b_empty_source.db" in captured.err
     assert wal_path.exists()
     assert wal_path.read_bytes() == wal_bytes
+
+    with sqlite3.connect(holdout_db) as conn:
+        rows = conn.execute(
+            "SELECT game_id, board_type, num_players, num_positions FROM holdout_games"
+        ).fetchall()
+    assert rows == [("game-alpha", "hex8", 2, 18)]
+
+    # Positive control: when only valid DBs are present, main(--reserve --dry-run) exits cleanly (0)
+    damaged_db.unlink()
+    empty_db.unlink()
+    wal_path.unlink()
+    holdout_db.unlink()
+    monkeypatch.setattr(
+        sys, "argv", ["holdout_validation.py", "--reserve", "--percent", "100", "--dry-run"]
+    )
+    holdout_validation.main()
+    ok_captured = capsys.readouterr()
+    assert "Total games reserved: 1" in ok_captured.out
+    assert "Unreadable source databases" not in ok_captured.out
 
 
 def test_quarantine_non_canonical_dry_run_and_commit_preserve_wal_and_analyze_valid_db(
