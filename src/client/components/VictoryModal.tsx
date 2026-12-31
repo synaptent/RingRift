@@ -33,6 +33,7 @@ import {
 import { msToDisplaySeconds } from '../utils/countdown';
 import { GameReviewDialog } from './GameReviewDialog';
 import { Dialog } from './ui/Dialog';
+import { preventRepeatedChoice } from '../hooks/useChoiceRevision';
 import { useRematchFocus } from '../hooks/useRematchFocus';
 import { Button } from './ui/Button';
 import { StatusBanner } from './ui/StatusBanner';
@@ -487,9 +488,7 @@ function RematchSection({
           data-rematch-choice=""
           ref={trackButton}
           onKeyDown={(event) => {
-            if (event.key !== 'Enter' && event.key !== ' ') return;
-            if (event.repeat) event.preventDefault();
-            else if (event.key === ' ') spaceDown.current = true;
+            if (event.key === ' ' && !event.repeat) spaceDown.current = true;
           }}
           onKeyUp={(event) => {
             if (event.key !== ' ') return;
@@ -520,19 +519,8 @@ function RematchSection({
     return <p role="status">Requesting a rematch…</p>;
   }
 
-  function preventHeldEnter(event: React.KeyboardEvent<HTMLButtonElement>) {
-    if (event.key === 'Enter' && event.repeat) event.preventDefault();
-  }
-
   const ask = (
-    <Button
-      type="button"
-      size="lg"
-      ref={trackRematch}
-      fullWidth
-      onKeyDown={preventHeldEnter}
-      onClick={onRequestRematch}
-    >
+    <Button type="button" size="lg" ref={trackRematch} fullWidth onClick={onRequestRematch}>
       Ask for a rematch
     </Button>
   );
@@ -583,7 +571,6 @@ function RematchSection({
           <Button
             type="button"
             size="lg"
-            onKeyDown={preventHeldEnter}
             onClick={() => {
               if (Date.now() < deadline) onAcceptRematch?.(requestId);
             }}
@@ -594,7 +581,6 @@ function RematchSection({
             type="button"
             size="lg"
             variant="secondary"
-            onKeyDown={preventHeldEnter}
             onClick={() => {
               if (Date.now() < deadline) onDeclineRematch?.(requestId);
             }}
@@ -1002,6 +988,10 @@ export function VictoryModal({
         onClose={onClose}
         labelledBy="victory-title"
         describedBy="victory-description"
+        onKeyDown={(event) => {
+          // Tab can carry a held Space or Enter onto a rematch or replay sharing button.
+          if (event.target instanceof HTMLButtonElement) preventRepeatedChoice(event);
+        }}
         initialFocusRef={titleRef}
         closeOnBackdropClick={false}
         backdropClassName="bg-black/60"
