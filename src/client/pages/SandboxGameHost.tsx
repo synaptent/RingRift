@@ -1145,10 +1145,6 @@ export const SandboxGameHost: React.FC = () => {
     }
   }, [applyQuickStartPreset]);
 
-  const handleStartLocalGame = async () => {
-    await lifecycleActions.startGame(config);
-  };
-
   // AI tracking: timing, diagnostics, ladder health via extracted hook
   const { state: aiTrackingState, actions: aiTrackingActions } = useSandboxAITracking(
     sandboxEngine,
@@ -1167,7 +1163,10 @@ export const SandboxGameHost: React.FC = () => {
   }, [sandboxEngine, resetAiServiceStatus]);
 
   const sandboxVictoryResult = sandboxEngine ? sandboxEngine.getVictoryResult() : null;
-  const rematch = useRematchPress(lifecycleActions.rematch, !sandboxVictoryResult);
+  const rematch = useRematchPress(
+    lifecycleActions.rematch,
+    isConfigured && !!sandboxEngine && !sandboxVictoryResult
+  );
   const sandboxGameEndExplanation = sandboxEngine ? sandboxEngine.getGameEndExplanation() : null;
   const sandboxAiAverageThinkTimeMsByPlayer: Record<number, number> = Object.fromEntries(
     Object.entries(sandboxAiTimingTotalsByPlayer)
@@ -2548,6 +2547,7 @@ export const SandboxGameHost: React.FC = () => {
         <button
           type="button"
           ref={cancelCheck}
+          data-game-start={sandboxEngine ? undefined : ''}
           onClick={launch.cancel}
           className="shrink-0 rounded-lg border border-slate-500 px-3 py-2.5 font-medium hover:bg-slate-800 focus-visible:ring-2 focus-visible:ring-emerald-400"
         >
@@ -2579,7 +2579,7 @@ export const SandboxGameHost: React.FC = () => {
               onClockEnabledChange={setSandboxClockEnabled}
               timeControl={sandboxTimeControl}
               onResetPlayerTimes={resetSandboxPlayerTimes}
-              onStartGame={handleStartLocalGame}
+              onStartGame={() => lifecycleActions.startGame(config)}
               onQuickStartPreset={applyQuickStartPreset}
               onShowScenarioPicker={() => handleReviewRequest('load')}
               onShowSelfPlayBrowser={() => setShowSelfPlayBrowser(true)}

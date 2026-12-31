@@ -17,7 +17,7 @@ function repeats(tap: Press | null, event: Press) {
   );
 }
 
-/** A second press on Play again can land on a choice or on the new board. */
+/** A repeated start or rematch press can land on a choice or on the new board. */
 export function useRematchPress(start: () => void, playing: boolean) {
   const last = useRef<Press | null>(null);
   const repeated = useRef(false);
@@ -28,12 +28,14 @@ export function useRematchPress(start: () => void, playing: boolean) {
   }
 
   // The opponent choice is a native dialog outside the React tree. While
-  // the result is open, watch only its rematch and opponent buttons.
+  // setup or the result is open, watch only the launch and opponent buttons.
   useEffect(() => {
     if (playing) return;
     let blocked: Element | null = null;
     const button = (event: Event) =>
-      event.target instanceof Element ? event.target.closest('[data-rematch-choice]') : null;
+      event.target instanceof Element
+        ? event.target.closest('[data-game-start], [data-rematch-choice]')
+        : null;
     const down = (event: globalThis.PointerEvent) => {
       blocked = repeats(last.current, event) ? button(event) : null;
       last.current = null;

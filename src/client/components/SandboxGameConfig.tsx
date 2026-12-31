@@ -186,7 +186,11 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-          <Button type="button" onClick={() => guided && onQuickStartPreset(guided)}>
+          <Button
+            type="button"
+            data-game-start=""
+            onClick={() => guided && onQuickStartPreset(guided)}
+          >
             Start the guided game
           </Button>
           <button
@@ -433,7 +437,13 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
 
       {/* On a phone the start button stays in reach while the choices scroll. */}
       <div className="fixed inset-x-0 bottom-0 z-30 flex max-sm:mb-0 items-center gap-4 border-t border-line bg-ground px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] sm:static sm:border-0 sm:p-0">
-        <Button type="button" size="lg" onClick={onStartGame} className="shrink-0 sm:order-first">
+        <Button
+          type="button"
+          size="lg"
+          data-game-start=""
+          onClick={onStartGame}
+          className="shrink-0 sm:order-first"
+        >
           Start game
         </Button>
         <p className="min-w-0 text-sm text-soft sm:text-base">{summary}</p>
