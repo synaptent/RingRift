@@ -509,14 +509,15 @@ class TestSyncEventMixin:
 
     def test_subscribe_to_events(self, mock_daemon):
         """Test _subscribe_to_events() sets up subscriptions."""
-        # Mock the event bus to avoid actual subscriptions (patch at source)
-        with patch("app.coordination.event_router.get_event_bus") as mock_bus:
-            mock_bus_instance = MagicMock()
-            mock_bus.return_value = mock_bus_instance
+        from app.coordination.event_router import DataEventType
+
+        with patch("app.coordination.event_router.subscribe") as mock_subscribe:
             mock_daemon._subscribe_to_events()
-            # The method should have run without error (may or may not call subscribe
-            # depending on internal logic)
-            assert True  # Method ran successfully
+
+        assert mock_daemon._subscribed is True
+        subscribed_events = {call.args[0] for call in mock_subscribe.call_args_list}
+        assert DataEventType.DATA_STALE in subscribed_events
+        assert DataEventType.SYNC_TRIGGERED in subscribed_events
 
     @pytest.mark.asyncio
     async def test_on_data_stale(self, mock_daemon):

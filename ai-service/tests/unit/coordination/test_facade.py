@@ -467,14 +467,15 @@ class TestCoordinationFacade:
 
     def test_lazy_loading_handles_import_error(self, facade):
         """Test lazy loading returns None when coordinator unavailable."""
-        # Reset coordinator
+        import sys
+
         facade._task_coordinator = None
 
-        # When import fails, should return None gracefully
-        result = facade._get_task_coordinator()
-        # May be None or a real coordinator depending on environment
-        # Just verify no exception is raised
-        assert True
+        with patch.dict(sys.modules, {"app.coordination.task_coordinator": None}):
+            result = facade._get_task_coordinator()
+
+        assert result is None
+        assert facade._task_coordinator is None
 
 
 class TestGlobalFacade:
