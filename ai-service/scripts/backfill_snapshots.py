@@ -190,10 +190,16 @@ def backfill_game(
     # Get existing snapshot move numbers to avoid duplicates
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT move_number FROM game_state_snapshots WHERE game_id = ?",
-        (game_id,)
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='game_state_snapshots'"
     )
-    existing_snapshots = {row[0] for row in cursor.fetchall()}
+    if cursor.fetchone() is not None:
+        cursor.execute(
+            "SELECT move_number FROM game_state_snapshots WHERE game_id = ?",
+            (game_id,)
+        )
+        existing_snapshots = {row[0] for row in cursor.fetchall()}
+    else:
+        existing_snapshots = set()
 
     state = initial_state
     snapshots_created = 0

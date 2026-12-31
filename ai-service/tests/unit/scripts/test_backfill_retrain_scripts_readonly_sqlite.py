@@ -51,13 +51,46 @@ def test_backfill_snapshots_dry_run_is_readonly_and_closes_when_no_games(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Valid DB without game_state_snapshots table and with 0 qualifying games
-    db_path = tmp_path / "games.db"
+    from app.game_engine import GameEngine
+    from app.models import BoardType
+    from app.training.initial_state import create_initial_state
+
+    # Positive control 1: DB without game_state_snapshots table and with 0 qualifying games
+    db_path = tmp_path / "games_none.db"
     conn = sqlite3.connect(db_path)
     conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY)")
     conn.execute("CREATE TABLE game_moves (game_id TEXT, move_number INTEGER)")
     conn.execute("INSERT INTO games VALUES ('g1')")
     conn.execute("INSERT INTO game_moves VALUES ('g1', 1)")
+    conn.commit()
+    conn.close()
+
+    # Positive control 2: DB without game_state_snapshots table with a real qualifying game
+    qual_db = tmp_path / "games_qualifying.db"
+    init_state = create_initial_state(board_type=BoardType.HEX8, num_players=2)
+    state = init_state
+    recorded_moves: list[str] = []
+    for _ in range(4):
+        legal = GameEngine.get_valid_moves(state, state.current_player)
+        if legal:
+            move = legal[0]
+        else:
+            req = GameEngine.get_phase_requirement(state, state.current_player)
+            assert req is not None
+            move = GameEngine.synthesize_bookkeeping_move(req, state)
+        recorded_moves.append(move.model_dump_json())
+        state = GameEngine.apply_move(state, move, trace_mode=True, recorded_replay=True)
+
+    conn = sqlite3.connect(qual_db)
+    conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY)")
+    conn.execute("CREATE TABLE game_initial_state (game_id TEXT PRIMARY KEY, initial_state_json TEXT)")
+    conn.execute("CREATE TABLE game_moves (game_id TEXT, turn_number INTEGER, move_json TEXT)")
+    conn.execute("INSERT INTO games VALUES ('g_qual')")
+    conn.execute("INSERT INTO game_initial_state VALUES ('g_qual', ?)", (init_state.model_dump_json(),))
+    conn.executemany(
+        "INSERT INTO game_moves VALUES (?, ?, ?)",
+        [("g_qual", idx, mv) for idx, mv in enumerate(recorded_moves)],
+    )
     conn.commit()
     conn.close()
 
@@ -71,16 +104,42 @@ def test_backfill_snapshots_dry_run_is_readonly_and_closes_when_no_games(
     assert len(opened) == 1
     assert opened[0].closed_by_caller, "Leaked SQLite connection on early return in backfill_database"
 
-    # Dry-run MUST NOT create game_state_snapshots table
-    check_conn = sqlite3.connect(db_path)
-    tables = {
-        r[0]
-        for r in check_conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'"
-        ).fetchall()
-    }
+    # Dry-run on qualifying game without game_state_snapshots table succeeds without mutating DB
+    dry_processed, dry_created = backfill_snapshots.backfill_database(
+        str(qual_db),
+        snapshot_interval=2,
+        dry_run=True,
+    )
+    assert (dry_processed, dry_created) == (1, 2)
+    assert len(opened) == 2 and opened[1].closed_by_caller
+
+    # Dry-run MUST NOT create game_state_snapshots table in either DB
+    for check_db in (db_path, qual_db):
+        check_conn = sqlite3.connect(check_db)
+        tables = {
+            r[0]
+            for r in check_conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        check_conn.close()
+        assert "game_state_snapshots" not in tables
+
+    # Real run creates the exact same number of snapshots reported by dry-run
+    real_processed, real_created = backfill_snapshots.backfill_database(
+        str(qual_db),
+        snapshot_interval=2,
+        dry_run=False,
+    )
+    assert (real_processed, real_created) == (dry_processed, dry_created) == (1, 2)
+    assert len(opened) >= 3 and all(c.closed_by_caller for c in opened)
+
+    check_conn = sqlite3.connect(qual_db)
+    stored_count = check_conn.execute(
+        "SELECT COUNT(*) FROM game_state_snapshots WHERE game_id = 'g_qual'"
+    ).fetchone()[0]
     check_conn.close()
-    assert "game_state_snapshots" not in tables
+    assert stored_count == 2
 
     # Negative control: empty DB beside pending -wal preserves -wal on dry_run=True
     empty_db = tmp_path / "pending.db"
