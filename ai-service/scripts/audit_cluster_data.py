@@ -208,6 +208,7 @@ def audit_node_databases(
 
     # Build audit script to run on remote
     audit_script = f'''
+from contextlib import closing
 import json
 import os
 import sqlite3
@@ -218,22 +219,23 @@ def get_db_info(db_path):
     try:
         stat = db_path.stat()
         size = stat.st_size
+        if size == 0 and any(os.path.lexists(f"{{db_path}}{{s}}") for s in ("-wal", "-journal")):
+            raise sqlite3.OperationalError("empty database file with pending sidecar")
 
         # Query game count and config
-        conn = sqlite3.connect(f"file:{{db_path}}?mode=ro", uri=True, timeout=5.0)
-        cursor = conn.cursor()
+        uri = f"{{db_path.resolve().as_uri()}}?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as conn:
+            cursor = conn.cursor()
 
-        # Total games
-        cursor.execute("SELECT COUNT(*) FROM games WHERE winner IS NOT NULL")
-        game_count = cursor.fetchone()[0]
+            # Total games
+            cursor.execute("SELECT COUNT(*) FROM games WHERE winner IS NOT NULL")
+            game_count = cursor.fetchone()[0]
 
-        # Board type and players (from first game)
-        cursor.execute("SELECT board_type, num_players FROM games LIMIT 1")
-        row = cursor.fetchone()
-        board_type = row[0] if row else None
-        num_players = row[1] if row else None
-
-        conn.close()
+            # Board type and players (from first game)
+            cursor.execute("SELECT board_type, num_players FROM games LIMIT 1")
+            row = cursor.fetchone()
+            board_type = row[0] if row else None
+            num_players = row[1] if row else None
 
         return {{
             "path": str(db_path),
@@ -304,11 +306,11 @@ def get_npz_info(npz_path):
         # Get sample count
         sample_count = 0
         try:
-            data = np.load(npz_path, allow_pickle=True)
-            if "features" in data:
-                sample_count = len(data["features"])
-            elif "states" in data:
-                sample_count = len(data["states"])
+            with np.load(npz_path, allow_pickle=True) as data:
+                if "features" in data:
+                    sample_count = len(data["features"])
+                elif "states" in data:
+                    sample_count = len(data["states"])
         except (OSError, ValueError, KeyError):
             pass  # File not readable or missing expected keys
 
