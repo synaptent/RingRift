@@ -57,8 +57,18 @@ export function useTurnHelp(
   lessonOwner?: object | string | null
 ) {
   const { boardType, numPlayers: seats, aiDifficulty, rulesConcept, scenarioId } = context;
+  // A local player can move while the card is open. Track the recorded
+  // step so clock ticks and selections leave the current explanation visible.
+  const localMove =
+    isSandbox && viewModel?.players.some((player) => player.isCurrentPlayer && !player.aiInfo.isAI)
+      ? viewModel.moveNumber
+      : undefined;
+  const owner = useMemo(
+    () => (localMove === undefined ? lessonOwner : { lessonOwner, localMove }),
+    [lessonOwner, localMove]
+  );
   const { currentTopic, isOpen, showTopic, hideTopic, focusRequest, openingGuard } =
-    useTeachingOverlay(viewModel ? lessonOwner : null);
+    useTeachingOverlay(viewModel ? owner : null);
   const phase = viewModel?.phase.phaseKey;
   const numPlayers = seats ?? viewModel?.players.length ?? 2;
   const weirdState = viewModel?.weirdState;
