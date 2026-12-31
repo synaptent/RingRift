@@ -1,3 +1,4 @@
+import { lineRewardFromClick } from '../../../src/client/utils/lineRewardClick';
 import { StrictMode } from 'react';
 import { LineClockReady } from '../../../src/client/hooks/useLineRewardVisibility';
 import { render, screen } from '@testing-library/react';
@@ -91,6 +92,29 @@ describe('visibility of timed line choices', () => {
     expect(scroll).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['the last button would push the clock out of view', 160, window.innerHeight - 32],
+    ['the buttons fit but the clock is clipped', -12, 200],
+  ] as const)('shows the time and first alternatives when %s', (_, top, height) => {
+    jest.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement
+    ) {
+      const y = this.hasAttribute('data-choice-clock') ? top : top + 100;
+      const h = y === top ? 24 : height;
+      return { top: y, height: h, bottom: y + h } as DOMRect;
+    });
+    render(
+      <section>
+        <p data-choice-clock="">30s left to choose</p>
+        <p>If time runs out, the game will keep your rings.</p>
+        {panel()}
+      </section>
+    );
+    expect(scroll.mock.instances[0]).toBe(screen.getByText('30s left to choose'));
+    expect(scroll).toHaveBeenCalledWith(expect.objectContaining({ block: 'start' }));
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
   it('does not scroll an untimed local choice', () => {
     const local = { ...choice };
     delete local.timeoutMs;
@@ -131,6 +155,113 @@ describe('visibility of timed line choices', () => {
     position(window.innerHeight, window.innerHeight + 200);
     render(panel());
     expect(scroll.mock.instances[0]).toBe(screen.getAllByRole('button')[1]);
+  });
+
+  describe('asking for the line buttons from the board', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+    it.each([
+      ['shared marker', 1],
+      ['blank space', 7],
+    ] as const)(
+      'shows the buttons again after tapping a %s without activating a default',
+      (_, x) => {
+        const { container } = render(panel());
+        const group = container.firstElementChild;
+        scroll.mockClear();
+        expect(lineRewardFromClick(choice, { x, y: 0 })).toBeUndefined();
+        jest.advanceTimersByTime(299);
+        expect(scroll).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(1);
+        expect(scroll).toHaveBeenCalledTimes(1);
+        expect(document.activeElement).toBe(group);
+        expect(onSelect).not.toHaveBeenCalled();
+      }
+    );
+
+    it('keeps a unique answer direct and leaves focus with the board', () => {
+      render(panel());
+      const initial = document.activeElement;
+      scroll.mockClear();
+      expect(lineRewardFromClick(choice, { x: 4, y: 0 })).toBe('all');
+      expect(document.activeElement).toBe(initial);
+      expect(scroll).not.toHaveBeenCalled();
+    });
+
+    it('works for an untimed game without scrolling or focusing on mount', () => {
+      const untimed = { ...choice, timeoutMs: 0 };
+      const before = document.activeElement;
+      const { container } = render(panel(untimed));
+      expect(scroll).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(before);
+      lineRewardFromClick(untimed, { x: 1, y: 0 });
+      expect(document.activeElement).toBe(container.firstElementChild);
+      jest.advanceTimersByTime(300);
+      expect(scroll).toHaveBeenCalledTimes(1);
+    });
+
+    it('follows the actual displayed choice, even with repeated IDs and strict effects', () => {
+      const next = { ...choice, timeoutMs: 500 };
+      const { rerender, unmount, container } = render(<StrictMode>{panel()}</StrictMode>);
+      rerender(<StrictMode>{panel(next)}</StrictMode>);
+      scroll.mockClear();
+      lineRewardFromClick(choice, { x: 7, y: 0 });
+      expect(scroll).not.toHaveBeenCalled();
+      lineRewardFromClick(next, { x: 1, y: 0 });
+      expect(document.activeElement).toBe(container.firstElementChild);
+      unmount();
+      jest.advanceTimersByTime(300);
+      expect(scroll).not.toHaveBeenCalled();
+      scroll.mockClear();
+      lineRewardFromClick(next, { x: 1, y: 0 });
+      expect(scroll).not.toHaveBeenCalled();
+    });
+
+    it('does not jump out of a dialog on a missed press', () => {
+      render(
+        <>
+          {panel()}
+          <aside aria-modal="true" role="dialog">
+            <input aria-label="Message" />
+          </aside>
+        </>
+      );
+      const field = screen.getByRole('textbox');
+      field.focus();
+      lineRewardFromClick(choice, { x: 1, y: 0 });
+      jest.advanceTimersByTime(300);
+      expect(document.activeElement).toBe(field);
+      expect(scroll).not.toHaveBeenCalled();
+    });
+
+    it('does not move buttons underneath a second tap', () => {
+      render(panel());
+      scroll.mockClear();
+      lineRewardFromClick(choice, { x: 1, y: 0 });
+      jest.advanceTimersByTime(120);
+      lineRewardFromClick(choice, { x: 1, y: 0 });
+      jest.advanceTimersByTime(180);
+      expect(scroll).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(120);
+      expect(scroll).toHaveBeenCalledTimes(1);
+    });
+    it('leaves the view alone if the player has moved on', () => {
+      render(
+        <>
+          {panel()}
+          <input aria-label="Message" />
+        </>
+      );
+      scroll.mockClear();
+      lineRewardFromClick(choice, { x: 1, y: 0 });
+      screen.getByRole('textbox').focus();
+      jest.advanceTimersByTime(300);
+      expect(scroll).not.toHaveBeenCalled();
+    });
   });
 
   describe('returning to the board', () => {

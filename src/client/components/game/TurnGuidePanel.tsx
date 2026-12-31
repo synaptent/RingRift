@@ -156,9 +156,13 @@ export function TurnGuidePanel({
             'font-medium tabular-nums',
             getCountdownSeverity(countdownMs) === 'normal' ? 'text-soft' : 'text-red-300'
           )}
+          data-choice-clock=""
           data-testid="decision-countdown"
         >
           {timeLeft} left to choose
+          <span className="choice-connection" aria-hidden="true">
+            {' · Online'}
+          </span>
         </p>
       )}
       {children}

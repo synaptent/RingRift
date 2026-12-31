@@ -114,3 +114,28 @@
     animation: none;
   }
 }
+
+/* A return can coincide with a timed choice. Keep the toast's live region
+   but show its message alongside the clock so it can't cover the board or
+   time left. Reserve the space so the choices stay still when it expires. */
+.choice-connection {
+  visibility: hidden;
+}
+
+body:has(.room-reconnected) .choice-connection {
+  visibility: visible;
+}
+
+body:has(.choice-connection) .room-reconnected {
+  clip-path: inset(50%);
+  pointer-events: none;
+}
+
+/* Narrow side panels wrap the five-space choice. Keep the clock above all
+   three answers in landscape. Buttons keep their 44px minimum height. */
+@media (35rem <= width < 64rem) and (max-height: 22rem) {
+  .game-table-guide button:has(.choice-swatch) {
+    padding: 0.25rem 0.5rem;
+    line-height: 1.375;
+  }
+}
