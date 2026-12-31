@@ -1,3 +1,4 @@
+import clsx from 'clsx';
 import { CHALLENGE_PATH, useLinkCopy } from '../hooks/useLinkCopy';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { GameResult, Player, GameState } from '../../shared/types/game';
@@ -225,8 +226,10 @@ function FinalScores({
     `py-2 text-right font-display text-xl tabular-nums ${
       deciding ? 'font-bold text-slate-100' : 'text-slate-300'
     }`;
-  // On a phone the scores only take the width they need, so that names stay in one piece.
-  const scoreHeader = 'w-24 py-2 pl-2 text-right font-medium @max-[24rem]:w-px @max-[18rem]:pl-1';
+  // At large text sizes, let the columns share the space. A one-pixel
+  // width combined with wrapping anywhere would put one digit per line.
+  const scoreHeader =
+    'w-24 py-2 pl-2 text-right font-medium @max-[24rem]:w-px @max-[18rem]:pl-1 @max-[12rem]:w-auto @max-[12rem]:text-balance';
   const target = (n: number | undefined) =>
     n === undefined ? null : (
       <span className="block text-sm font-normal text-slate-400 @max-[18rem]:text-xs">
@@ -235,12 +238,12 @@ function FinalScores({
     );
 
   return (
-    <table className="w-full text-base @max-[18rem]:text-sm">
+    <table className="w-full text-base @max-[18rem]:text-sm @max-[12rem]:text-xs @max-[12rem]:[overflow-wrap:anywhere]">
       <caption className="sr-only">Final scores</caption>
       <thead>
         <tr className="border-b border-slate-600 align-bottom text-slate-300">
           {showPlaces && (
-            <th scope="col" className="w-14 py-2 text-left font-medium">
+            <th scope="col" className="w-14 py-2 text-left font-medium @max-[12rem]:w-auto">
               Place
             </th>
           )}
@@ -251,7 +254,10 @@ function FinalScores({
             {showPoints ? 'Points' : 'Rings out'}
             {target(showPoints ? pointsGoal : ringTarget)}
           </th>
-          <th scope="col" className={scoreHeader}>
+          <th
+            scope="col"
+            className={clsx(scoreHeader, !showPlaces && '@max-[12rem]:[overflow-wrap:normal]')}
+          >
             Territory
             {target(territoryTarget)}
           </th>
@@ -493,6 +499,7 @@ function RematchSection({
           type="button"
           size="lg"
           fullWidth
+          className="max-sm:px-2!"
           onClick={onCancelRematchCheck ?? onRematch}
         >
           {onCancelRematchCheck ? 'Stop' : 'Play again'}
@@ -997,14 +1004,16 @@ export function VictoryModal({
         initialFocusRef={titleRef}
         closeOnBackdropClick={false}
         backdropClassName="bg-black/60"
-        className="mx-3 w-full min-w-0 max-w-xl"
+        className="mx-[min(0.75rem,12px)] w-full min-w-0 max-w-xl"
       >
         <div
           className="flex max-h-[94dvh] flex-col overflow-hidden rounded-3xl bg-slate-800 text-slate-200 shadow-2xl"
           data-testid="victory-modal"
         >
-          <div className="@container min-h-0 space-y-5 overflow-y-auto p-3 min-[22rem]:px-5 lg:px-7 lg:pt-7 lg:pb-4">
-            <div className="flex items-center gap-3 sm:gap-5 [&>svg]:max-w-[20%]">
+          <div className="@container min-h-0 space-y-5 overflow-y-auto p-[12px] min-[22rem]:px-[20px] lg:px-7 lg:pt-7 lg:pb-4">
+            {/* Keep the reason above the rematch controls when enlarged text
+                leaves no room for the decorative stack. */}
+            <div className="flex items-center gap-3 sm:gap-5 [&>svg]:max-w-[20%] @max-[17rem]:[&>svg]:hidden">
               {stack.length > 0 && (
                 <WinnersStack
                   rings={stack}
@@ -1017,11 +1026,14 @@ export function VictoryModal({
                   id="victory-title"
                   ref={titleRef}
                   tabIndex={-1}
-                  className="font-display text-2xl font-bold break-words text-slate-100 outline-none min-[22rem]:text-3xl lg:text-5xl"
+                  className="font-display text-2xl font-bold break-words text-slate-100 outline-none min-[22rem]:text-3xl lg:text-5xl @max-[17rem]:text-xl/none"
                 >
                   {title}
                 </h1>
-                <p id="victory-description" className="text-lg leading-snug">
+                <p
+                  id="victory-description"
+                  className="text-lg leading-snug [overflow-wrap:anywhere] @max-[17rem]:text-base/tight"
+                >
                   {description}
                 </p>
                 {surfaceableWeirdStateInfo && weirdStateTeachingTopic && (
