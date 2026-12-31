@@ -103,15 +103,38 @@ def test_merge_balanced_values_closes_input_handle_and_writes_balanced_output(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from app.training.checked_games import file_problem
+    from app.training.replay_filter import filter_marks
+
     in_npz = tmp_path / "input.npz"
     out_npz = tmp_path / "balanced.npz"
+    features = np.arange(12, dtype=np.float32).reshape(6, 2)
+    globals_arr = np.linspace(0.0, 1.0, 12, dtype=np.float32).reshape(6, 2)
+    values = np.array([1.0, 1.0, 1.0, 1.0, -1.0, -1.0], dtype=np.float32)
+    policy_indices = np.arange(12, dtype=np.int32).reshape(6, 2)
+    policy_values = np.full((6, 2), 0.5, dtype=np.float32)
+    marks = filter_marks({"illegal_move": 2}, {"same_id": 1})
+    metadata = {
+        "board_type": np.asarray("hex8"),
+        "board_size": np.asarray(9),
+        "history_length": np.asarray(4),
+        "feature_version": np.asarray(3),
+        "policy_encoding": np.asarray("dense"),
+    }
     np.savez(
         in_npz,
-        features=np.arange(12, dtype=np.float32).reshape(6, 2),
-        globals=np.ones((6, 2), dtype=np.float32),
-        values=np.array([1.0, 1.0, 1.0, 1.0, -1.0, -1.0], dtype=np.float32),
-        policy_indices=np.zeros((6, 2), dtype=np.int32),
-        policy_values=np.ones((6, 2), dtype=np.float32),
+        features=features,
+        globals=globals_arr,
+        values=values,
+        policy_indices=policy_indices,
+        policy_values=policy_values,
+        **metadata,
+        **marks,
+    )
+
+    np.random.seed(42)
+    expected_balanced = merge_balanced_values.balance_values(
+        features, globals_arr, values, policy_indices, policy_values, target_ratio=1.0
     )
 
     opened, closed_ids = _install_npz_tracker(monkeypatch)
@@ -120,14 +143,32 @@ def test_merge_balanced_values_closes_input_handle_and_writes_balanced_output(
         "argv",
         ["merge_balanced_values.py", "--input", str(in_npz), "--output", str(out_npz)],
     )
+    np.random.seed(42)
     merge_balanced_values.main()
 
     assert out_npz.exists()
     assert len(opened) == 1
     assert id(opened[0]) in closed_ids
-    with np.load(out_npz) as out_data:
-        assert len(out_data["values"]) > 0
-        assert out_data["features"].shape[1:] == (2,)
+    assert file_problem(out_npz) == file_problem(in_npz) is None
+    with np.load(out_npz, allow_pickle=True) as out_data:
+        expected_keys = {
+            "features",
+            "globals",
+            "values",
+            "policy_indices",
+            "policy_values",
+            *metadata.keys(),
+            *marks.keys(),
+        }
+        assert set(out_data.keys()) == expected_keys
+        for idx, key in enumerate(
+            ("features", "globals", "values", "policy_indices", "policy_values")
+        ):
+            assert out_data[key].dtype == expected_balanced[idx].dtype
+            assert np.array_equal(out_data[key], expected_balanced[idx])
+        for key, expected_val in {**metadata, **marks}.items():
+            assert out_data[key].dtype == expected_val.dtype
+            assert np.array_equal(out_data[key], expected_val)
 
 
 def test_regression_test_pipeline_npz_quality_closes_handle_on_valid_and_invalid(

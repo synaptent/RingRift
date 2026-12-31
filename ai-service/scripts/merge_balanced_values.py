@@ -123,6 +123,12 @@ def main():
         values = data["values"]
         policy_indices = data["policy_indices"]
         policy_values = data["policy_values"]
+        board_type = data.get("board_type", np.asarray("square8"))
+        board_size = data.get("board_size", np.asarray(8))
+        history_length = data.get("history_length", np.asarray(3))
+        feature_version = data.get("feature_version", np.asarray(2))
+        policy_encoding = data.get("policy_encoding", np.asarray("soft_kl"))
+        marks = copied_marks(data)
 
     logger.info(f"Loaded {len(features)} samples")
 
@@ -144,12 +150,12 @@ def main():
         policy_indices=balanced[3],
         policy_values=balanced[4],
         # Copy metadata
-        board_type=data.get("board_type", np.asarray("square8")),
-        board_size=data.get("board_size", np.asarray(8)),
-        history_length=data.get("history_length", np.asarray(3)),
-        feature_version=data.get("feature_version", np.asarray(2)),
-        policy_encoding=data.get("policy_encoding", np.asarray("soft_kl")),
-        **copied_marks(data),
+        board_type=board_type,
+        board_size=board_size,
+        history_length=history_length,
+        feature_version=feature_version,
+        policy_encoding=policy_encoding,
+        **marks,
     )
 
     logger.info(f"Saved balanced data to {args.output}")
