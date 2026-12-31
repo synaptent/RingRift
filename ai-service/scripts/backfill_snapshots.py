@@ -19,6 +19,7 @@ import argparse
 import os
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 from typing import Optional
 
@@ -28,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.game_engine import GameEngine
 from app.models import GameState, Move
 from app.rules.serialization import deserialize_game_state
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 # Unified logging setup
 from scripts.lib.logging_config import setup_script_logging
@@ -64,6 +66,12 @@ def get_games_needing_snapshots(
     cursor.execute(query, (snapshot_interval,))
     candidates = cursor.fetchall()
 
+    # Check whether snapshots table exists (may be absent during read-only dry runs)
+    cursor.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='game_state_snapshots'"
+    )
+    has_snapshots_table = cursor.fetchone() is not None
+
     # Filter out games that already have sufficient snapshots
     result = []
     for game_id, move_count in candidates:
@@ -72,11 +80,14 @@ def get_games_needing_snapshots(
             continue
 
         # Count existing snapshots
-        cursor.execute(
-            "SELECT COUNT(*) FROM game_state_snapshots WHERE game_id = ?",
-            (game_id,)
-        )
-        existing_count = cursor.fetchone()[0]
+        if has_snapshots_table:
+            cursor.execute(
+                "SELECT COUNT(*) FROM game_state_snapshots WHERE game_id = ?",
+                (game_id,)
+            )
+            existing_count = cursor.fetchone()[0]
+        else:
+            existing_count = 0
 
         # If we have fewer snapshots than expected, add to backfill list
         if existing_count < expected_snapshots:
@@ -222,46 +233,49 @@ def backfill_database(
         logger.error(f"Database not found: {db_path}")
         return 0, 0
 
-    conn = sqlite3.connect(db_path)
+    conn_ctx = closing(
+        open_readonly_sqlite(db_path, recover_hot_journal=True)
+        if dry_run
+        else sqlite3.connect(db_path)
+    )
+    with conn_ctx as conn:
+        # Ensure snapshot table exists (never mutate schema on dry runs)
+        if not dry_run:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS game_state_snapshots (
+                    game_id TEXT NOT NULL,
+                    move_number INTEGER NOT NULL,
+                    state_json TEXT NOT NULL,
+                    compressed INTEGER DEFAULT 0,
+                    state_hash TEXT,
+                    PRIMARY KEY (game_id, move_number),
+                    FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
+                )
+            """)
+            conn.commit()
 
-    # Ensure snapshot table exists
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS game_state_snapshots (
-            game_id TEXT NOT NULL,
-            move_number INTEGER NOT NULL,
-            state_json TEXT NOT NULL,
-            compressed INTEGER DEFAULT 0,
-            state_hash TEXT,
-            PRIMARY KEY (game_id, move_number),
-            FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
-        )
-    """)
-    conn.commit()
+        # Find games needing backfill
+        games = get_games_needing_snapshots(conn, snapshot_interval, limit)
+        logger.info(f"Found {len(games)} games needing snapshot backfill")
 
-    # Find games needing backfill
-    games = get_games_needing_snapshots(conn, snapshot_interval, limit)
-    logger.info(f"Found {len(games)} games needing snapshot backfill")
+        if not games:
+            return 0, 0
 
-    if not games:
-        return 0, 0
+        games_processed = 0
+        total_snapshots = 0
 
-    games_processed = 0
-    total_snapshots = 0
+        for game_id, move_count in games:
+            logger.info(f"Processing {game_id} ({move_count} moves)...")
 
-    for game_id, move_count in games:
-        logger.info(f"Processing {game_id} ({move_count} moves)...")
+            snapshots = backfill_game(conn, game_id, snapshot_interval, dry_run)
+            if snapshots > 0:
+                games_processed += 1
+                total_snapshots += snapshots
 
-        snapshots = backfill_game(conn, game_id, snapshot_interval, dry_run)
-        if snapshots > 0:
-            games_processed += 1
-            total_snapshots += snapshots
+                if not dry_run:
+                    conn.commit()
 
-            if not dry_run:
-                conn.commit()
-
-            logger.info(f"  Created {snapshots} snapshots")
-
-    conn.close()
+                logger.info(f"  Created {snapshots} snapshots")
 
     action = "Would create" if dry_run else "Created"
     logger.info(f"{action} {total_snapshots} snapshots across {games_processed} games")

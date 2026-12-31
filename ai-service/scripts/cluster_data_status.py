@@ -40,10 +40,13 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 # Add ai-service to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 # S3 configuration
 S3_BUCKET = os.getenv("RINGRIFT_S3_BUCKET", "ringrift-models-20251214")
@@ -150,22 +153,23 @@ def scan_s3_games(verbose: bool = False) -> dict[str, int]:
 
                     if dl_proc.returncode == 0:
                         try:
-                            conn = sqlite3.connect(tmp_path)
-                            # Try different schema variants (game_status vs status)
-                            for query in [
-                                "SELECT COUNT(*) FROM games WHERE game_status='completed'",
-                                "SELECT COUNT(*) FROM games WHERE status='completed'",
-                                "SELECT COUNT(*) FROM games",  # Fallback: count all
-                            ]:
-                                try:
-                                    cursor = conn.execute(query)
-                                    count = cursor.fetchone()[0]
-                                    break
-                                except sqlite3.OperationalError:
-                                    continue
-                            else:
-                                count = 0
-                            conn.close()
+                            with closing(
+                                open_readonly_sqlite(tmp_path, recover_hot_journal=True)
+                            ) as conn:
+                                # Try different schema variants (game_status vs status)
+                                for query in [
+                                    "SELECT COUNT(*) FROM games WHERE game_status='completed'",
+                                    "SELECT COUNT(*) FROM games WHERE status='completed'",
+                                    "SELECT COUNT(*) FROM games",  # Fallback: count all
+                                ]:
+                                    try:
+                                        cursor = conn.execute(query)
+                                        count = cursor.fetchone()[0]
+                                        break
+                                    except sqlite3.OperationalError:
+                                        continue
+                                else:
+                                    count = 0
                             if count > 0:
                                 result[config_key] = count
                                 if verbose:
