@@ -7,6 +7,8 @@ January 2026: Phase 2.3 - Comprehensive test coverage for partition_healer.py.
 from __future__ import annotations
 
 import asyncio
+import logging
+import sys
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -804,9 +806,9 @@ class TestHealingPass:
 class TestEventEmission:
     """Tests for event emission."""
 
-    def test_emit_healing_event_handles_missing_module(self):
-        """Should handle missing event module gracefully."""
-        from scripts.p2p.partition_healer import PartitionHealer, HealingResult
+    def test_emit_healing_event_handles_missing_module(self, caplog):
+        """Should catch ImportError and log debug when event helper module is unavailable."""
+        from scripts.p2p.partition_healer import HealingResult, PartitionHealer
 
         healer = PartitionHealer()
 
@@ -818,29 +820,41 @@ class TestEventEmission:
             duration_ms=123.45,
         )
 
-        # Should not raise even if emit_event is not available
-        # (the function handles ImportError internally)
-        healer._emit_healing_event(result)
-
-    def test_emit_healing_event_logs_on_success(self):
-        """Should log event emission."""
-        from scripts.p2p.partition_healer import PartitionHealer, HealingResult
-        import logging
-
-        healer = PartitionHealer()
-
-        result = HealingResult(
-            success=True,
-            partitions_found=2,
-            partitions_healed=1,
-            nodes_reconnected=5,
-            duration_ms=123.45,
-        )
-
-        # Verify logging behavior - the function should not crash
-        with patch.object(logging, "getLogger") as mock_logger:
+        with (
+            caplog.at_level(logging.DEBUG, logger="scripts.p2p.partition_healer"),
+            patch.dict(sys.modules, {"app.coordination.event_emission_helpers": None}),
+        ):
             healer._emit_healing_event(result)
-            # Function should complete without error
+
+        assert "Event emission not available" in caplog.text
+
+    def test_emit_healing_event_logs_on_success(self, caplog):
+        """Should emit PARTITION_HEALED payload and log summary at INFO level."""
+        from scripts.p2p.partition_healer import HealingResult, PartitionHealer
+
+        healer = PartitionHealer()
+
+        result = HealingResult(
+            success=True,
+            partitions_found=2,
+            partitions_healed=1,
+            nodes_reconnected=5,
+            duration_ms=123.45,
+        )
+
+        with (
+            caplog.at_level(logging.INFO, logger="scripts.p2p.partition_healer"),
+            patch("app.coordination.event_emission_helpers.safe_emit_event") as mock_emit,
+        ):
+            healer._emit_healing_event(result)
+
+        mock_emit.assert_called_once()
+        payload = mock_emit.call_args.args[1]
+        assert payload["partitions_found"] == 2
+        assert payload["partitions_healed"] == 1
+        assert payload["nodes_reconnected"] == 5
+        assert mock_emit.call_args.kwargs["source"] == "partition_healer"
+        assert "Emitted PARTITION_HEALED event: 1 partitions healed" in caplog.text
 
 
 # =============================================================================
@@ -909,14 +923,14 @@ class TestClose:
 
     @pytest.mark.asyncio
     async def test_close_handles_no_session(self):
-        """close() should handle None session."""
+        """close() should handle None session and keep _session None."""
         from scripts.p2p.partition_healer import PartitionHealer
 
         healer = PartitionHealer()
         healer._session = None
 
-        # Should not raise
         await healer.close()
+        assert healer._session is None
 
     @pytest.mark.asyncio
     async def test_close_handles_already_closed_session(self):
