@@ -51,7 +51,12 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import (
+    ThreadPoolExecutor,
+    TimeoutError as FuturesTimeoutError,
+    as_completed,
+)
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -63,6 +68,7 @@ sys.path.insert(0, str(ROOT))
 from app.config.cluster_auth import load_cluster_auth_token
 from app.config.cluster_listener import ClusterTokenHandler, serve_private_http
 from app.distributed.aria2_transport import data_server_headers
+from app.utils.sqlite_utils import open_readonly_sqlite
 from app.training.elo_aliases import resolve_participant_alias
 from app.training.elo_match_layout import iso_timestamp, normalize_match, table_columns
 from app.training.elo_merge import merge_matches, take_in_database
@@ -268,28 +274,25 @@ def check_node_reachable(ip: str, port: int = DEFAULT_PORT, timeout: int = 5) ->
 
 def get_db_hash(db_path: Path) -> str:
     """Get hash of match_history for change detection."""
-    conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
-    cursor.execute("SELECT COUNT(*), MAX(timestamp) FROM match_history")
-    count, max_ts = cursor.fetchone()
-    conn.close()
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*), MAX(timestamp) FROM match_history")
+        count, max_ts = cursor.fetchone()
     return hashlib.md5(f"{count}:{max_ts}".encode()).hexdigest()
 
 
 def get_new_matches(db_path: Path, since_timestamp: float) -> list[dict]:
     """Get matches added since a timestamp, in the form that normalize_match() returns."""
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    cursor = conn.cursor()
-    # SQLite sorts all text after all numbers, so compare like with like
-    cursor.execute("""
-        SELECT * FROM match_history
-        WHERE CASE typeof(timestamp) WHEN 'text' THEN timestamp > ? ELSE timestamp > ? END
-        ORDER BY timestamp
-    """, (iso_timestamp(since_timestamp), since_timestamp))
-    matches = [normalize_match(dict(row)) for row in cursor.fetchall()]
-    conn.close()
-    return matches
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        # SQLite sorts all text after all numbers, so compare like with like
+        cursor.execute("""
+            SELECT * FROM match_history
+            WHERE CASE typeof(timestamp) WHEN 'text' THEN timestamp > ? ELSE timestamp > ? END
+            ORDER BY timestamp
+        """, (iso_timestamp(since_timestamp), since_timestamp))
+        return [normalize_match(dict(row)) for row in cursor.fetchall()]
 
 
 def get_last_sync_timestamp() -> float:
@@ -440,9 +443,8 @@ class SyncHandler(ClusterTokenHandler):
             # This flushes pending writes from WAL to main database file
             with self.db_lock:
                 try:
-                    checkpoint_conn = sqlite3.connect(self.db_path)
-                    checkpoint_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-                    checkpoint_conn.close()
+                    with closing(sqlite3.connect(self.db_path)) as checkpoint_conn:
+                        checkpoint_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
                 except Exception as e:
                     print(f"Warning: WAL checkpoint failed: {e}")
 
@@ -455,13 +457,12 @@ class SyncHandler(ClusterTokenHandler):
             self.end_headers()
             self.wfile.write(data)
         elif self.path == '/status':
-            conn = sqlite3.connect(self.db_path)
-            cursor = conn.cursor()
-            cursor.execute("SELECT COUNT(*) FROM match_history")
-            match_count = cursor.fetchone()[0]
-            cursor.execute("SELECT COUNT(*) FROM elo_ratings")
-            model_count = cursor.fetchone()[0]
-            conn.close()
+            with closing(open_readonly_sqlite(self.db_path, recover_hot_journal=True)) as conn:
+                cursor = conn.cursor()
+                cursor.execute("SELECT COUNT(*) FROM match_history")
+                match_count = cursor.fetchone()[0]
+                cursor.execute("SELECT COUNT(*) FROM elo_ratings")
+                model_count = cursor.fetchone()[0]
 
             status = {
                 'matches': match_count,
@@ -488,17 +489,16 @@ class SyncHandler(ClusterTokenHandler):
 
     def _serve_metrics(self):
         """Serve Prometheus-format metrics."""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cursor.execute("SELECT COUNT(*) FROM match_history")
-        match_count = cursor.fetchone()[0]
-        cursor.execute("SELECT COUNT(*) FROM elo_ratings")
-        model_count = cursor.fetchone()[0]
-        active_models = model_count
-        if 'archived_at' in table_columns(cursor, 'elo_ratings'):  # Added once models are culled
-            cursor.execute("SELECT COUNT(*) FROM elo_ratings WHERE archived_at IS NULL OR archived_at = 0")
-            active_models = cursor.fetchone()[0]
-        conn.close()
+        with closing(open_readonly_sqlite(self.db_path, recover_hot_journal=True)) as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) FROM match_history")
+            match_count = cursor.fetchone()[0]
+            cursor.execute("SELECT COUNT(*) FROM elo_ratings")
+            model_count = cursor.fetchone()[0]
+            active_models = model_count
+            if 'archived_at' in table_columns(cursor, 'elo_ratings'):  # Added once models are culled
+                cursor.execute("SELECT COUNT(*) FROM elo_ratings WHERE archived_at IS NULL OR archived_at = 0")
+                active_models = cursor.fetchone()[0]
 
         db_size = self.db_path.stat().st_size if self.db_path.exists() else 0
 
@@ -628,13 +628,12 @@ def cluster_sync_status(db_path: Path) -> dict[str, Any]:
 
     if db_path.exists():
         try:
-            conn = sqlite3.connect(str(db_path))
-            cursor = conn.cursor()
-            cursor.execute("SELECT COUNT(*) FROM match_history")
-            local_status['matches'] = cursor.fetchone()[0]
-            cursor.execute("SELECT COUNT(*) FROM elo_ratings")
-            local_status['models'] = cursor.fetchone()[0]
-            conn.close()
+            with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+                cursor = conn.cursor()
+                cursor.execute("SELECT COUNT(*) FROM match_history")
+                local_status['matches'] = cursor.fetchone()[0]
+                cursor.execute("SELECT COUNT(*) FROM elo_ratings")
+                local_status['models'] = cursor.fetchone()[0]
             local_status['db_hash'] = get_db_hash(db_path)
         except Exception as e:
             print(f"Error reading local db: {e}")
@@ -642,14 +641,33 @@ def cluster_sync_status(db_path: Path) -> dict[str, Any]:
     # Get remote statuses in parallel
     results = [local_status]
 
-    with ThreadPoolExecutor(max_workers=10) as executor:
+    executor = ThreadPoolExecutor(max_workers=10)
+    timed_out = False
+    completed = set()
+    try:
         futures = {executor.submit(get_node_status, t): t for t in targets}
-        for future in as_completed(futures, timeout=15):
-            try:
-                result = future.result()
-                results.append(result)
-            except (ConnectionError, TimeoutError, RuntimeError):
-                pass
+        try:
+            for future in as_completed(futures, timeout=15):
+                try:
+                    result = future.result()
+                    results.append(result)
+                    completed.add(future)
+                except (ConnectionError, TimeoutError, FuturesTimeoutError, RuntimeError):
+                    pass
+        except (TimeoutError, FuturesTimeoutError):
+            timed_out = True
+        for future, target in futures.items():
+            if future not in completed:
+                results.append({
+                    'name': target['name'],
+                    'ip': target['ip'],
+                    'reachable': False,
+                    'matches': 0,
+                    'models': 0,
+                    'db_hash': None,
+                })
+    finally:
+        executor.shutdown(wait=not timed_out, cancel_futures=timed_out)
 
     return {
         'local': local_status,
@@ -722,18 +740,30 @@ def cluster_sync_push(db_path: Path):
             return name, False, str(e)
 
     success_count = 0
-    with ThreadPoolExecutor(max_workers=10) as executor:
-        futures = [executor.submit(push_to_node, t) for t in targets]
-        for future in as_completed(futures, timeout=60):
-            try:
-                name, ok, result = future.result()
-                if ok:
-                    print(f"  {name}: synced {result} matches")
-                    success_count += 1
-                else:
-                    print(f"  {name}: failed - {result}")
-            except Exception as e:
-                print(f"  Error: {e}")
+    executor = ThreadPoolExecutor(max_workers=10)
+    timed_out = False
+    completed = set()
+    try:
+        futures = {executor.submit(push_to_node, t): t for t in targets}
+        try:
+            for future in as_completed(futures, timeout=60):
+                completed.add(future)
+                try:
+                    name, ok, result = future.result()
+                    if ok:
+                        print(f"  {name}: synced {result} matches")
+                        success_count += 1
+                    else:
+                        print(f"  {name}: failed - {result}")
+                except Exception as e:
+                    print(f"  Error: {e}")
+        except (TimeoutError, FuturesTimeoutError):
+            timed_out = True
+            for future, target in futures.items():
+                if future not in completed:
+                    print(f"  {target['name']}: timed out")
+    finally:
+        executor.shutdown(wait=not timed_out, cancel_futures=timed_out)
 
     print(f"\nSynced to {success_count}/{len(targets)} nodes")
     if success_count > 0:
