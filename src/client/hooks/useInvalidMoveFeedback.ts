@@ -46,6 +46,7 @@ export type InvalidMoveReason =
   | 'must_slide_marker'
   | 'opponent_stack'
   | 'jump_landing'
+  | 'missed_jump'
   | 'out_of_range'
   | 'blocked_path'
   | 'invalid_placement_position'
@@ -135,6 +136,8 @@ export function getReasonExplanation(reason: InvalidMoveReason): string {
       return 'You can only move a stack with your ring on top.';
     case 'jump_landing':
       return 'To jump that stack, press a space beyond it.';
+    case 'missed_jump':
+      return 'Press beyond the stack.';
     case 'out_of_range':
       return 'That stack cannot land there.';
     case 'blocked_path':
@@ -243,23 +246,30 @@ export function analyzeInvalidMove(
 
   // Movement/capture phases
   if (phase === 'movement' || phase === 'capture') {
-    // The player pressed the stack to jump over. After a normal move
-    // the landing can be pressed directly, without selecting a stack.
-    if (
-      (selectedPosition || phase === 'capture') &&
-      validMoves.some(
-        (move) =>
-          move.type === 'overtaking_capture' &&
-          (move.player === undefined || move.player === gameState.currentPlayer) &&
-          move.from &&
-          (!selectedPosition || sameCell(move.from, selectedPosition)) &&
-          move.captureTarget &&
-          sameCell(move.captureTarget, position) &&
-          move.to &&
-          !sameCell(move.to, position)
-      )
-    ) {
-      return 'jump_landing';
+    if (selectedPosition || phase === 'capture') {
+      const targets = validMoves.flatMap((move) =>
+        move.type === 'overtaking_capture' &&
+        (move.player === undefined || move.player === gameState.currentPlayer) &&
+        move.from &&
+        (!selectedPosition || sameCell(move.from, selectedPosition)) &&
+        move.captureTarget &&
+        move.to &&
+        !sameCell(move.to, position)
+          ? [move.captureTarget]
+          : []
+      );
+      if (targets.some((target) => sameCell(target, position))) return 'jump_landing';
+
+      // After moving, the player can press a landing directly. A miss on an
+      // empty space should not send them back to pick another stack.
+      if (
+        phase === 'capture' &&
+        targets.length &&
+        !hasStack &&
+        !offeredAtCell('overtaking_capture')
+      ) {
+        return 'missed_jump';
+      }
     }
 
     // Selecting a source
