@@ -212,13 +212,17 @@ def check_instance_health(instance: dict) -> dict:
     success, output = run_vast_ssh_command(
         host, port,
         """python3 -c "
-import sqlite3, glob
+import contextlib, glob, os, sqlite3
+from pathlib import Path
 total=0
 for db in glob.glob('/root/ringrift/ai-service/data/**/*.db', recursive=True):
     try:
-        conn=sqlite3.connect(db)
-        total+=conn.execute('SELECT COUNT(*) FROM games').fetchone()[0]
-        conn.close()
+        db_path = Path(db)
+        if db_path.stat().st_size == 0 and any(os.path.lexists(f'{db}{s}') for s in ('-wal', '-journal')):
+            continue
+        uri = f'{db_path.resolve().as_uri()}?mode=ro'
+        with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=5)) as conn:
+            total+=conn.execute('SELECT COUNT(*) FROM games').fetchone()[0]
     except (sqlite3.Error, OSError):
         pass
 print(total)
