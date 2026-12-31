@@ -37,6 +37,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.training.composite_participant import normalize_nn_id
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -351,7 +352,11 @@ def main():
     logger.info(f"Database size: {db_path.stat().st_size / 1024 / 1024:.1f} MB")
     logger.info("")
 
-    conn = sqlite3.connect(str(db_path), timeout=30.0)
+    conn = (
+        open_readonly_sqlite(db_path, timeout=30.0, recover_hot_journal=True)
+        if args.dry_run
+        else sqlite3.connect(str(db_path), timeout=30.0)
+    )
     try:
         # Step 1: Reconcile elo_ratings
         logger.info("--- Step 1: Reconcile elo_ratings ---")
