@@ -20,10 +20,13 @@ import hashlib
 import json
 import sqlite3
 import sys
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 LINEAGE_DB_PATH = AI_SERVICE_ROOT / "data" / "model_lineage.db"
@@ -58,62 +61,60 @@ def compute_file_hash(path: Path) -> str:
 def init_lineage_db() -> None:
     """Initialize the lineage database."""
     LINEAGE_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(LINEAGE_DB_PATH))
+    with closing(sqlite3.connect(str(LINEAGE_DB_PATH))) as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS models (
+                model_id TEXT PRIMARY KEY,
+                model_path TEXT NOT NULL,
+                model_hash TEXT NOT NULL,
+                board_type TEXT NOT NULL,
+                num_players INTEGER NOT NULL,
+                parent_id TEXT,
+                architecture TEXT DEFAULT 'unknown',
+                created_at TEXT NOT NULL,
+                training_config TEXT,
+                training_data TEXT,
+                performance TEXT,
+                tags TEXT
+            )
+        """)
 
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS models (
-            model_id TEXT PRIMARY KEY,
-            model_path TEXT NOT NULL,
-            model_hash TEXT NOT NULL,
-            board_type TEXT NOT NULL,
-            num_players INTEGER NOT NULL,
-            parent_id TEXT,
-            architecture TEXT DEFAULT 'unknown',
-            created_at TEXT NOT NULL,
-            training_config TEXT,
-            training_data TEXT,
-            performance TEXT,
-            tags TEXT
-        )
-    """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS performance_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                model_id TEXT NOT NULL,
+                metric_name TEXT NOT NULL,
+                metric_value REAL NOT NULL,
+                recorded_at TEXT NOT NULL,
+                context TEXT,
+                FOREIGN KEY (model_id) REFERENCES models(model_id)
+            )
+        """)
 
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS performance_history (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            model_id TEXT NOT NULL,
-            metric_name TEXT NOT NULL,
-            metric_value REAL NOT NULL,
-            recorded_at TEXT NOT NULL,
-            context TEXT,
-            FOREIGN KEY (model_id) REFERENCES models(model_id)
-        )
-    """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS training_runs (
+                run_id TEXT PRIMARY KEY,
+                model_id TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                completed_at TEXT,
+                status TEXT DEFAULT 'running',
+                config TEXT,
+                metrics TEXT,
+                FOREIGN KEY (model_id) REFERENCES models(model_id)
+            )
+        """)
 
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS training_runs (
-            run_id TEXT PRIMARY KEY,
-            model_id TEXT NOT NULL,
-            started_at TEXT NOT NULL,
-            completed_at TEXT,
-            status TEXT DEFAULT 'running',
-            config TEXT,
-            metrics TEXT,
-            FOREIGN KEY (model_id) REFERENCES models(model_id)
-        )
-    """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_models_board
+            ON models(board_type, num_players)
+        """)
 
-    conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_models_board
-        ON models(board_type, num_players)
-    """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_models_parent
+            ON models(parent_id)
+        """)
 
-    conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_models_parent
-        ON models(parent_id)
-    """)
-
-    conn.commit()
-    conn.close()
+        conn.commit()
 
 
 def register_model(
@@ -142,42 +143,40 @@ def register_model(
     model_id = f"{path.stem}_{model_hash}"
 
     # Check if already registered
-    conn = sqlite3.connect(str(LINEAGE_DB_PATH))
-    cursor = conn.execute(
-        "SELECT model_id FROM models WHERE model_hash = ?",
-        (model_hash,)
-    )
-    existing = cursor.fetchone()
+    with closing(sqlite3.connect(str(LINEAGE_DB_PATH))) as conn:
+        cursor = conn.execute(
+            "SELECT model_id FROM models WHERE model_hash = ?",
+            (model_hash,)
+        )
+        existing = cursor.fetchone()
 
-    if existing:
-        conn.close()
-        return existing[0]
+        if existing:
+            return existing[0]
 
-    # Register new model
-    now = datetime.utcnow().isoformat() + "Z"
+        # Register new model
+        now = datetime.utcnow().isoformat() + "Z"
 
-    conn.execute("""
-        INSERT INTO models
-        (model_id, model_path, model_hash, board_type, num_players, parent_id,
-         architecture, created_at, training_config, training_data, performance, tags)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, (
-        model_id,
-        str(path.absolute()),
-        model_hash,
-        board_type,
-        num_players,
-        parent_id,
-        architecture,
-        now,
-        json.dumps(training_config or {}),
-        json.dumps(training_data or {}),
-        json.dumps({}),
-        json.dumps(tags or []),
-    ))
+        conn.execute("""
+            INSERT INTO models
+            (model_id, model_path, model_hash, board_type, num_players, parent_id,
+             architecture, created_at, training_config, training_data, performance, tags)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            model_id,
+            str(path.absolute()),
+            model_hash,
+            board_type,
+            num_players,
+            parent_id,
+            architecture,
+            now,
+            json.dumps(training_config or {}),
+            json.dumps(training_data or {}),
+            json.dumps({}),
+            json.dumps(tags or []),
+        ))
 
-    conn.commit()
-    conn.close()
+        conn.commit()
 
     return model_id
 
@@ -192,30 +191,28 @@ def update_performance(
     init_lineage_db()
 
     now = datetime.utcnow().isoformat() + "Z"
-    conn = sqlite3.connect(str(LINEAGE_DB_PATH))
+    with closing(sqlite3.connect(str(LINEAGE_DB_PATH))) as conn:
+        conn.execute("""
+            INSERT INTO performance_history
+            (model_id, metric_name, metric_value, recorded_at, context)
+            VALUES (?, ?, ?, ?, ?)
+        """, (model_id, metric_name, metric_value, now, context))
 
-    conn.execute("""
-        INSERT INTO performance_history
-        (model_id, metric_name, metric_value, recorded_at, context)
-        VALUES (?, ?, ?, ?, ?)
-    """, (model_id, metric_name, metric_value, now, context))
-
-    # Also update the models table with latest performance
-    cursor = conn.execute(
-        "SELECT performance FROM models WHERE model_id = ?",
-        (model_id,)
-    )
-    row = cursor.fetchone()
-    if row:
-        perf = json.loads(row[0] or "{}")
-        perf[metric_name] = metric_value
-        conn.execute(
-            "UPDATE models SET performance = ? WHERE model_id = ?",
-            (json.dumps(perf), model_id)
+        # Also update the models table with latest performance
+        cursor = conn.execute(
+            "SELECT performance FROM models WHERE model_id = ?",
+            (model_id,)
         )
+        row = cursor.fetchone()
+        if row:
+            perf = json.loads(row[0] or "{}")
+            perf[metric_name] = metric_value
+            conn.execute(
+                "UPDATE models SET performance = ? WHERE model_id = ?",
+                (json.dumps(perf), model_id)
+            )
 
-    conn.commit()
-    conn.close()
+        conn.commit()
 
 
 def get_model_metadata(model_id: str) -> ModelMetadata | None:
@@ -223,15 +220,14 @@ def get_model_metadata(model_id: str) -> ModelMetadata | None:
     if not LINEAGE_DB_PATH.exists():
         return None
 
-    conn = sqlite3.connect(str(LINEAGE_DB_PATH))
-    conn.row_factory = sqlite3.Row
+    with closing(open_readonly_sqlite(LINEAGE_DB_PATH, recover_hot_journal=True)) as conn:
+        conn.row_factory = sqlite3.Row
 
-    cursor = conn.execute(
-        "SELECT * FROM models WHERE model_id = ?",
-        (model_id,)
-    )
-    row = cursor.fetchone()
-    conn.close()
+        cursor = conn.execute(
+            "SELECT * FROM models WHERE model_id = ?",
+            (model_id,)
+        )
+        row = cursor.fetchone()
 
     if not row:
         return None
@@ -260,22 +256,20 @@ def get_model_ancestry(model_id: str, max_depth: int = 10) -> list[str]:
     ancestry = []
     current_id = model_id
 
-    conn = sqlite3.connect(str(LINEAGE_DB_PATH))
+    with closing(open_readonly_sqlite(LINEAGE_DB_PATH, recover_hot_journal=True)) as conn:
+        for _ in range(max_depth):
+            cursor = conn.execute(
+                "SELECT parent_id FROM models WHERE model_id = ?",
+                (current_id,)
+            )
+            row = cursor.fetchone()
 
-    for _ in range(max_depth):
-        cursor = conn.execute(
-            "SELECT parent_id FROM models WHERE model_id = ?",
-            (current_id,)
-        )
-        row = cursor.fetchone()
+            if not row or not row[0]:
+                break
 
-        if not row or not row[0]:
-            break
+            current_id = row[0]
+            ancestry.append(current_id)
 
-        current_id = row[0]
-        ancestry.append(current_id)
-
-    conn.close()
     return ancestry
 
 
@@ -284,22 +278,20 @@ def get_model_descendants(model_id: str) -> list[str]:
     if not LINEAGE_DB_PATH.exists():
         return []
 
-    conn = sqlite3.connect(str(LINEAGE_DB_PATH))
-
     descendants = []
     queue = [model_id]
 
-    while queue:
-        current = queue.pop(0)
-        cursor = conn.execute(
-            "SELECT model_id FROM models WHERE parent_id = ?",
-            (current,)
-        )
-        for row in cursor:
-            descendants.append(row[0])
-            queue.append(row[0])
+    with closing(open_readonly_sqlite(LINEAGE_DB_PATH, recover_hot_journal=True)) as conn:
+        while queue:
+            current = queue.pop(0)
+            cursor = conn.execute(
+                "SELECT model_id FROM models WHERE parent_id = ?",
+                (current,)
+            )
+            for row in cursor:
+                descendants.append(row[0])
+                queue.append(row[0])
 
-    conn.close()
     return descendants
 
 
@@ -342,24 +334,24 @@ def export_lineage_report(output_path: str | None = None) -> dict:
     if not LINEAGE_DB_PATH.exists():
         return {"models": [], "stats": {}}
 
-    conn = sqlite3.connect(str(LINEAGE_DB_PATH))
-    conn.row_factory = sqlite3.Row
+    with closing(open_readonly_sqlite(LINEAGE_DB_PATH, recover_hot_journal=True)) as conn:
+        conn.row_factory = sqlite3.Row
 
-    # Get all models
-    cursor = conn.execute("SELECT * FROM models ORDER BY created_at DESC")
-    models = []
+        # Get all models
+        cursor = conn.execute("SELECT * FROM models ORDER BY created_at DESC")
+        models = []
 
-    for row in cursor:
-        models.append({
-            "model_id": row["model_id"],
-            "board_type": row["board_type"],
-            "num_players": row["num_players"],
-            "parent_id": row["parent_id"],
-            "architecture": row["architecture"],
-            "created_at": row["created_at"],
-            "performance": json.loads(row["performance"] or "{}"),
-            "tags": json.loads(row["tags"] or "[]"),
-        })
+        for row in cursor:
+            models.append({
+                "model_id": row["model_id"],
+                "board_type": row["board_type"],
+                "num_players": row["num_players"],
+                "parent_id": row["parent_id"],
+                "architecture": row["architecture"],
+                "created_at": row["created_at"],
+                "performance": json.loads(row["performance"] or "{}"),
+                "tags": json.loads(row["tags"] or "[]"),
+            })
 
     # Compute stats
     stats = {
@@ -374,8 +366,6 @@ def export_lineage_report(output_path: str | None = None) -> dict:
 
         depth = len(get_model_ancestry(model["model_id"]))
         stats["generation_depth"][depth] = stats["generation_depth"].get(depth, 0) + 1
-
-    conn.close()
 
     report = {
         "generated_at": datetime.utcnow().isoformat() + "Z",
@@ -396,13 +386,12 @@ def find_by_hash(model_hash: str) -> str | None:
     if not LINEAGE_DB_PATH.exists():
         return None
 
-    conn = sqlite3.connect(str(LINEAGE_DB_PATH))
-    cursor = conn.execute(
-        "SELECT model_id FROM models WHERE model_hash = ?",
-        (model_hash,)
-    )
-    row = cursor.fetchone()
-    conn.close()
+    with closing(open_readonly_sqlite(LINEAGE_DB_PATH, recover_hot_journal=True)) as conn:
+        cursor = conn.execute(
+            "SELECT model_id FROM models WHERE model_hash = ?",
+            (model_hash,)
+        )
+        row = cursor.fetchone()
 
     return row[0] if row else None
 
@@ -454,22 +443,20 @@ def main():
             print("No models tracked yet")
             return 0
 
-        conn = sqlite3.connect(str(LINEAGE_DB_PATH))
-        conn.row_factory = sqlite3.Row
-        cursor = conn.execute(
-            "SELECT model_id, board_type, num_players, created_at, performance "
-            "FROM models ORDER BY created_at DESC LIMIT 20"
-        )
+        with closing(open_readonly_sqlite(LINEAGE_DB_PATH, recover_hot_journal=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.execute(
+                "SELECT model_id, board_type, num_players, created_at, performance "
+                "FROM models ORDER BY created_at DESC LIMIT 20"
+            )
 
-        print("\nRecent models:")
-        print("-" * 80)
-        for row in cursor:
-            perf = json.loads(row["performance"] or "{}")
-            elo = perf.get("elo", "?")
-            print(f"{row['model_id'][:40]:<40} {row['board_type']:<10} "
-                  f"{row['num_players']}p  Elo:{elo}")
-
-        conn.close()
+            print("\nRecent models:")
+            print("-" * 80)
+            for row in cursor:
+                perf = json.loads(row["performance"] or "{}")
+                elo = perf.get("elo", "?")
+                print(f"{row['model_id'][:40]:<40} {row['board_type']:<10} "
+                      f"{row['num_players']}p  Elo:{elo}")
 
     else:
         parser.print_help()
