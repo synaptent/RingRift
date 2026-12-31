@@ -986,14 +986,14 @@ export function VictoryModal({
         initialFocusRef={titleRef}
         closeOnBackdropClick={false}
         backdropClassName="bg-black/60"
-        className="mx-3 w-full max-w-xl"
+        className="mx-3 w-full min-w-0 max-w-xl"
       >
         <div
           className="flex max-h-[94dvh] flex-col overflow-hidden rounded-3xl bg-slate-800 text-slate-200 shadow-2xl"
           data-testid="victory-modal"
         >
-          <div className="min-h-0 space-y-5 overflow-y-auto px-5 pt-5 pb-4 sm:px-7 sm:pt-7">
-            <div className="flex items-center gap-4 sm:gap-6">
+          <div className="min-h-0 space-y-5 overflow-y-auto p-3 min-[22rem]:px-5 lg:px-7 lg:pt-7 lg:pb-4">
+            <div className="flex items-center gap-3 sm:gap-5 [&>svg]:max-w-[20%]">
               {stack.length > 0 && (
                 <WinnersStack
                   rings={stack}
@@ -1006,7 +1006,7 @@ export function VictoryModal({
                   id="victory-title"
                   ref={titleRef}
                   tabIndex={-1}
-                  className="font-display text-4xl font-bold break-words text-slate-100 outline-none sm:text-5xl"
+                  className="font-display text-2xl font-bold break-words text-slate-100 outline-none min-[22rem]:text-3xl lg:text-5xl"
                 >
                   {title}
                 </h1>
@@ -1054,7 +1054,8 @@ export function VictoryModal({
             </details>
           </div>
 
-          <div className="space-y-3 border-t border-slate-700 px-5 py-4 sm:px-7">
+          {/* Wrapped actions must leave room to read why the game ended. */}
+          <div className="max-h-[54dvh] shrink-0 space-y-2 overflow-y-auto border-t border-slate-700 px-3 py-2 min-[22rem]:px-5 lg:space-y-3 lg:px-7 lg:py-4">
             {availableRematch && (
               <Button
                 key={availableRematch.gameId}
@@ -1079,7 +1080,7 @@ export function VictoryModal({
                 onDeclineRematch={onDeclineRematch}
               />
             )}
-            <div className="flex flex-wrap gap-2 *:flex-auto">
+            <div className="flex flex-wrap gap-2 *:flex-[1_0_7rem] *:px-2">
               {onReview && (
                 <Button
                   type="button"
