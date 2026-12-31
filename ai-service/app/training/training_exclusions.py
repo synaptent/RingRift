@@ -79,7 +79,7 @@ def reserved_in_sources(paths) -> set[str]:
         source = Path(path)
         if not is_sqlite(source):
             continue  # The reader decides how missing inputs are handled. Other formats use per-record checks.
-        with closing(open_readonly_sqlite(source)) as db:
+        with closing(open_readonly_sqlite(source, recover_hot_journal=True)) as db:
             fields = {row[1] for row in db.execute("PRAGMA table_info(games)")}
             optional = ("source", "metadata_json", "excluded_from_training")
             if not fields.intersection(optional):

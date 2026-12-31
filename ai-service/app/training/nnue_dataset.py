@@ -443,7 +443,7 @@ def validate_database_integrity(db_path: str) -> tuple[bool, dict[str, Any]]:
         return False, stats
 
     try:
-        with closing(open_readonly_sqlite(db_path)) as conn:
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
             cursor = conn.cursor()
 
             # Check SQLite integrity
@@ -691,7 +691,7 @@ def list_training_games(db_paths: list[str], config: NNUEDatasetConfig) -> list[
         if not os.path.exists(db_path):
             continue
         try:
-            with closing(open_readonly_sqlite(db_path)) as conn:
+            with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
                 game_ids.update(row[0] for row in _training_games(conn, config, reserved_ids=reserved))
         except sqlite3.DatabaseError as e:
             logger.error(f"Error listing games in {db_path}: {e}")
@@ -847,7 +847,7 @@ class NNUESQLiteDataset(Dataset):
         This is much faster than replay-based extraction.
         """
         samples: list[NNUESample] = []
-        with closing(open_readonly_sqlite(db_path)) as conn:
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
 
@@ -860,7 +860,13 @@ class NNUESQLiteDataset(Dataset):
                 return None
 
             board_type_str = self.config.board_type.value.lower()
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(games)")}
             optional_cols = _optional_source_columns_sql(conn, prefix="g.")
+            excluded_filter = (
+                "AND COALESCE(g.excluded_from_training, 0) = 0"
+                if "excluded_from_training" in cols
+                else ""
+            )
 
             # Query cached features matching our criteria
             # RR-CANON compliance: filter by schema_version if require_canonical_schema
@@ -884,7 +890,7 @@ class NNUESQLiteDataset(Dataset):
                   AND g.game_status = 'completed'
                   AND g.winner IS NOT NULL
                   AND g.total_moves >= ?
-                  AND COALESCE(g.excluded_from_training, 0) = 0
+                  {excluded_filter}
                   {schema_filter}
             """
             try:
@@ -958,7 +964,7 @@ class NNUESQLiteDataset(Dataset):
         # Fall back to playing the games again
         samples: list[NNUESample] = []
         batch: list[tuple[GameState, int, float, str, int]] = []
-        with closing(open_readonly_sqlite(db_path)) as conn:
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
             games = [
                 game for game in _training_games(conn, self.config, reserved_ids=reserved_ids)
                 if self.only_games is None or game[0] in self.only_games
@@ -1313,7 +1319,7 @@ class NNUEStreamingDataset(IterableDataset):
             if not os.path.exists(db_path):
                 continue
             try:
-                with closing(open_readonly_sqlite(db_path)) as conn:
+                with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
                     self._games[db_path] = _training_games(conn, self.config, reserved_ids=reserved)
             except sqlite3.DatabaseError as e:
                 logger.error(f"Error listing games in {db_path}: {e}")
@@ -1376,7 +1382,7 @@ class NNUEStreamingDataset(IterableDataset):
 
     def _stream_from_db(self, db_path: str) -> Iterator[tuple[torch.Tensor, torch.Tensor]]:
         """Stream samples from a single database."""
-        with closing(open_readonly_sqlite(db_path)) as conn:
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
             for game_id, winner, total_moves in self._games.get(db_path, []):
                 if game_id in self.skip_games:
                     continue
@@ -1594,7 +1600,7 @@ def count_available_samples(
             continue
 
         try:
-            with closing(open_readonly_sqlite(db_path)) as conn:
+            with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
                 games = _training_games(conn, config, reserved_ids=reserved)
                 every_n = config.sample_every_n_moves
                 try:
