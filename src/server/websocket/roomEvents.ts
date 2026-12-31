@@ -1,5 +1,5 @@
 import type { GameState } from '../../shared/types/game';
-import type { ChatMessagePersisted } from '../../shared/types/websocket';
+import type { ChatMessagePersisted, RematchRequestPayload } from '../../shared/types/websocket';
 import type { ChatMessageDTO } from '../services/ChatPersistenceService';
 import { getRematchService, type RematchRequestDTO } from '../services/RematchService';
 import { logger } from '../utils/logger';
@@ -47,14 +47,19 @@ export function observePreview(socket: AuthenticatedSocket, gameId: string, anno
   return { announced, sent, stop: () => socket.offAnyOutgoing?.(remember) };
 }
 
-export function rematchPayload(request: RematchRequestDTO) {
-  return {
+/** Announce an offer to a room, or confirm a recorded vote to the player who gave it. */
+export function offerRematch(
+  target: { emit(event: 'rematch_requested', payload: RematchRequestPayload): unknown },
+  request: RematchRequestDTO
+): void {
+  target.emit('rematch_requested', {
     id: request.id,
     gameId: request.gameId,
     requesterId: request.requesterId,
     requesterUsername: request.requesterUsername,
     expiresAt: request.expiresAt.toISOString(),
-  };
+    ...(request.alreadyAccepted && { alreadyAccepted: true }),
+  });
 }
 
 /** Restore the live offer first, or an answer missed by this returning seat. */
@@ -77,10 +82,7 @@ export async function restoreRematch(
         offer.expiresAt.getTime() > Date.now() &&
         present(offer.id)
       ) {
-        socket.emit('rematch_requested', {
-          ...rematchPayload(offer),
-          ...(offer.alreadyAccepted && { alreadyAccepted: true }),
-        });
+        offerRematch(socket, offer);
       }
       return;
     }

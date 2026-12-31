@@ -253,7 +253,9 @@ export class RematchService {
       });
       if (!response) return { success: false, error: 'Rematch request is no longer pending' };
       const { newGameId, updatedRequest } = response;
-      if (!newGameId) return { success: true, request: this.toDTO(updatedRequest) };
+      // This vote counts, but other players still have to answer.
+      if (!newGameId)
+        return { success: true, request: { ...this.toDTO(updatedRequest), alreadyAccepted: true } };
 
       logger.info('Rematch accepted', {
         requestId,

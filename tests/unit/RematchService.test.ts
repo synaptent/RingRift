@@ -190,7 +190,10 @@ describe('RematchService', () => {
       for (const user of seats === 4 ? [2, 2, 3] : [2, 2]) {
         const result = await service.acceptRematch('request-1', 'user-' + user, createGameFn);
         expect(createGameFn).not.toHaveBeenCalled();
-        expect(result).toMatchObject({ success: true, request: { status: 'pending' } });
+        expect(result).toMatchObject({
+          success: true,
+          request: { status: 'pending', alreadyAccepted: true },
+        });
         expect(result.newGameId).toBeUndefined();
         expect(result.request).not.toHaveProperty('acceptedSeats');
         expect(mockPrisma.rematchRequest.updateMany).toHaveBeenLastCalledWith({

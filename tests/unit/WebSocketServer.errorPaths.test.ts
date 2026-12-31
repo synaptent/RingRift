@@ -1278,10 +1278,20 @@ describe('WebSocket Server - Error Paths', () => {
       );
     });
 
-    it('keeps the offer open without announcing acceptance while another player must reply', async () => {
+    it('confirms a yes only to the player who gave it while another player must reply', async () => {
+      const expiresAt = new Date(Date.now() + 30_000);
       mockRematchService.acceptRematch.mockResolvedValueOnce({
         success: true,
-        request: { id: 'req-1', gameId, status: 'pending' },
+        request: {
+          id: 'req-1',
+          gameId,
+          requesterId: 'user-9',
+          requesterUsername: 'Requester',
+          status: 'pending',
+          createdAt: new Date(),
+          expiresAt,
+          alreadyAccepted: true,
+        },
       });
       connectionHandler?.(socket);
       const respond = socket.on.mock.calls.find(
@@ -1293,6 +1303,14 @@ describe('WebSocket Server - Error Paths', () => {
         userId,
         expect.any(Function)
       );
+      expect(socket.emit).toHaveBeenCalledWith('rematch_requested', {
+        id: 'req-1',
+        gameId,
+        requesterId: 'user-9',
+        requesterUsername: 'Requester',
+        expiresAt: expiresAt.toISOString(),
+        alreadyAccepted: true,
+      });
       expect(wsServer['io'].to).not.toHaveBeenCalledWith(gameId);
       expect(socket.emit).not.toHaveBeenCalledWith('error', expect.anything());
     });

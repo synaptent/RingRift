@@ -569,6 +569,20 @@ it('shows a confirmed rematch vote instead of asking again when the saved offer 
   expect(sent).not.toHaveBeenCalled();
 });
 
+it('says it waits for the others once the server has saved the yes', () => {
+  const { socket, sent, request } = openRematchOffer();
+  const dialog = screen.getByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Accept' }));
+  expect(dialog).toHaveTextContent('Accepting the rematch…');
+  act(() => {
+    socket.emit('rematch_requested', { ...request, alreadyAccepted: true });
+  });
+  expect(dialog).not.toHaveTextContent('Accepting the rematch…');
+  expect(dialog).toHaveTextContent('You accepted. Waiting for the other players…');
+  expect(within(dialog).queryAllByRole('button', { name: /^(Accept|Decline)$/ })).toHaveLength(0);
+  expect(sent).toHaveBeenCalledTimes(1);
+});
+
 it('keeps a held answer valid through a repeat, a new deadline and a rematch countdown tick', async () => {
   const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
   const { socket, sent, request } = openRematchOffer();
