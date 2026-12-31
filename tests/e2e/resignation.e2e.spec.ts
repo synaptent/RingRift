@@ -100,6 +100,17 @@ test.describe('Resignation E2E Tests', () => {
       hasText: 'Keep playing',
     });
     await expect(cancelButton).toBeVisible();
+
+    await page.setViewportSize({ width: 568, height: 320 });
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+    await expect(confirmDialog).toBeInViewport({ ratio: 1 });
+    await expect(cancelButton).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('resign-confirm-button')).toBeInViewport({ ratio: 1 });
+    await cancelButton.click();
+    await expect(confirmDialog).toHaveCount(0);
+    await expect(resignButton).toBeEnabled();
   });
 
   test('resignation properly ends the game with correct winner', async ({ page }) => {
