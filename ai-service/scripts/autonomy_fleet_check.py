@@ -243,6 +243,29 @@ print(json.dumps({{
 PY"""
 
 
+def _critical_probe_report(
+    target: AutonomyTarget,
+    issue: str,
+    ssh_error: str | None = None,
+) -> NodeHealthReport:
+    return NodeHealthReport(
+        node_name=target.node_name,
+        role=target.role,
+        service_name=target.service_name,
+        service_state="unknown",
+        p2p_state="unknown",
+        process_count=0,
+        status="critical",
+        issues=[issue],
+        ssh_error=ssh_error,
+    )
+
+
+def _dir_count(payload: dict[str, Any], key: str) -> int | None:
+    section = payload.get(key)
+    return section.get("count") if isinstance(section, dict) else None
+
+
 def probe_target(
     target: AutonomyTarget,
     *,
@@ -262,21 +285,42 @@ def probe_target(
         f"ubuntu@{target.ip}",
         _make_remote_probe_command(target),
     ]
-    result = subprocess.run(ssh_cmd, capture_output=True, text=True, timeout=timeout_s)
+    try:
+        result = subprocess.run(ssh_cmd, capture_output=True, text=True, timeout=timeout_s)
+    except subprocess.TimeoutExpired as exc:
+        detail = exc.stderr or exc.stdout or ""
+        if isinstance(detail, bytes):
+            detail = detail.decode("utf-8", errors="replace")
+        return _critical_probe_report(
+            target,
+            f"ssh probe timed out after {timeout_s}s",
+            detail.strip() or None,
+        )
+    except OSError as exc:
+        return _critical_probe_report(target, "ssh probe failed to start", str(exc))
+
     if result.returncode != 0:
-        return NodeHealthReport(
-            node_name=target.node_name,
-            role=target.role,
-            service_name=target.service_name,
-            service_state="unknown",
-            p2p_state="unknown",
-            process_count=0,
-            status="critical",
-            issues=[f"ssh probe failed ({result.returncode})"],
-            ssh_error=result.stderr.strip() or result.stdout.strip(),
+        return _critical_probe_report(
+            target,
+            f"ssh probe failed ({result.returncode})",
+            result.stderr.strip() or result.stdout.strip(),
         )
 
-    payload = json.loads(result.stdout)
+    try:
+        payload = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return _critical_probe_report(
+            target,
+            "ssh probe returned invalid JSON",
+            result.stdout.strip() or result.stderr.strip(),
+        )
+    if not isinstance(payload, dict):
+        return _critical_probe_report(
+            target,
+            "ssh probe returned non-object JSON",
+            result.stdout.strip() or result.stderr.strip(),
+        )
+
     report = NodeHealthReport(
         node_name=target.node_name,
         role=target.role,
@@ -285,9 +329,9 @@ def probe_target(
         p2p_state=str(payload.get("p2p_state", "unknown")),
         process_count=int(payload.get("process_count", 0)),
         process_sample=str(payload.get("process_sample", "")),
-        primary_file_count=payload.get("primary", {}).get("count"),
-        secondary_file_count=payload.get("secondary", {}).get("count"),
-        trainer_feed_file_count=payload.get("trainer_feed", {}).get("count"),
+        primary_file_count=_dir_count(payload, "primary"),
+        secondary_file_count=_dir_count(payload, "secondary"),
+        trainer_feed_file_count=_dir_count(payload, "trainer_feed"),
         has_supplemental_flag=payload.get("has_supplemental_flag"),
     )
     assess_node_health(target, report)
