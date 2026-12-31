@@ -193,9 +193,10 @@ See section 8.
 - The landing cell must be empty or contain markers (no stack, no collapsed territory).
 - You remove the **top ring** from the target stack and place it on the **bottom** of your stack: captured rings stay in play.
 
-**Chain capture (R103)**
+**Starting and continuing a capture (R090, R093, R103)**
 
-- Starting a capture is **optional**.
+- During movement you must jump if all legal moves are jumps. After placing a ring, only that stack may move or jump.
+- After moving without jumping, you may decline a jump offered from the landing stack.
 - Once you take a capture segment, chain continuation is **mandatory**: if another capture exists from your new position, you must keep capturing.
 - When multiple capture directions are available, you choose which capture to take next.
 - The chain ends only when no legal capture segments remain.
@@ -208,7 +209,7 @@ Used in [`TeachingOverlay.TEACHING_CONTENT.capturing`](../../src/client/componen
 **TeachingOverlay – Chain Capture description**
 Used in [`TeachingOverlay.TEACHING_CONTENT.chain_capture`](../../src/client/components/TeachingOverlay.tsx):
 
-- `"Starting to jump is your choice. Once you start, you have to keep jumping as long as you can."`
+- `"Once you jump, you have to keep jumping as long as you can. Placing a ring can force the first jump. After a normal move, it’s optional."`
 
 **Turn guide – Capture / Chain Capture**
 See section 8.

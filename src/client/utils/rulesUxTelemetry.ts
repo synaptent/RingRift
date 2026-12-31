@@ -461,7 +461,7 @@ export const TEACHING_TOPICS_COPY: Record<string, TeachingTopicCopy> = {
   chain_capture: {
     topicId: 'chain_capture',
     heading: 'Jumping again',
-    body: 'Starting to jump is your choice. Once you start, you have to keep jumping as long as you can.',
+    body: 'Once you jump, you have to keep jumping as long as you can. Placing a ring can force the first jump. After a normal move, it’s optional.',
   },
   line_bonus: {
     topicId: 'line_bonus',
