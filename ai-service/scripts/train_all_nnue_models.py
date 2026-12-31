@@ -34,6 +34,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -47,6 +48,7 @@ if PROJECT_ROOT not in sys.path:
 # Canonical DB gating
 from app.training.canonical_sources import enforce_canonical_sources
 from app.training.checked_games import OPTION, add_option
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 # Unified logging setup
 from scripts.lib.logging_config import setup_script_logging
@@ -104,16 +106,15 @@ def get_game_counts(db_paths: list[str]) -> dict[tuple[str, int], int]:
         if not os.path.exists(db_path):
             continue
         try:
-            conn = sqlite3.connect(db_path)
-            cursor = conn.execute("""
-                SELECT board_type, num_players, COUNT(*) as count
-                FROM games
-                GROUP BY board_type, num_players
-            """)
-            for row in cursor:
-                key = (row[0], row[1])
-                counts[key] = counts.get(key, 0) + row[2]
-            conn.close()
+            with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+                cursor = conn.execute("""
+                    SELECT board_type, num_players, COUNT(*) as count
+                    FROM games
+                    GROUP BY board_type, num_players
+                """)
+                for row in cursor:
+                    key = (row[0], row[1])
+                    counts[key] = counts.get(key, 0) + row[2]
         except Exception as e:
             logger.warning(f"Failed to read {db_path}: {e}")
 
