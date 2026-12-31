@@ -7,6 +7,7 @@ import { pieceColors } from '../board/pieces';
 
 export interface PlayerPanelProps {
   player: PlayerViewModel;
+  serverQuiet?: boolean;
   /** Rings a player must knock out to win. */
   ringGoal: number;
   /** Points that win, when points are scored instead of rings (optional rules). */
@@ -19,7 +20,7 @@ export interface PlayerPanelProps {
   compact?: boolean | undefined;
 }
 
-function Clock({ player }: { player: PlayerViewModel }) {
+function Clock({ player, serverQuiet }: Pick<PlayerPanelProps, 'player' | 'serverQuiet'>) {
   const running = player.isCurrentPlayer && player.clockRunning !== false;
   const ms = usePlayerClock(player.timeRemaining ?? 0, running);
   const lastFraction = ms > 0 && ms < 1000;
@@ -41,6 +42,16 @@ function Clock({ player }: { player: PlayerViewModel }) {
       data-testid={`player-clock-${player.playerNumber}`}
     >
       {lastFraction ? '<1s' : `${minutes}:${seconds.toString().padStart(2, '0')}`}
+      {serverQuiet && running && player.isUserPlayer && (
+        // The full warning is announced below the board. Keep this copy out of the timer label.
+        <span
+          data-server-delay=""
+          aria-hidden="true"
+          className="absolute right-0 top-full hidden whitespace-nowrap rounded bg-accent px-0.5 font-sans text-xs font-semibold leading-[0.875rem] tracking-tight text-on-accent"
+        >
+          No update
+        </span>
+      )}
     </span>
   );
 }
@@ -111,6 +122,7 @@ export function PlayerPanel({
   territoryGoal,
   aloneRounds,
   compact = false,
+  serverQuiet = false,
 }: PlayerPanelProps) {
   const { colorVisionMode } = useAccessibility();
   const { face } = pieceColors(player.playerNumber, colorVisionMode);
@@ -161,7 +173,7 @@ export function PlayerPanel({
         </div>
         {/* The computer is not timed. */}
         {!isAI && !player.departure && player.timeRemaining !== undefined && (
-          <Clock player={player} />
+          <Clock player={player} serverQuiet={serverQuiet} />
         )}
       </div>
       <Progress

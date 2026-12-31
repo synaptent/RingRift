@@ -1,5 +1,5 @@
 import { SwapOffer } from '../SwapOffer';
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { isMoveValidInPhase } from '../../../shared/engine/phaseValidation';
 import { didCurrentTurnIncludeRecoverySlide } from '../../../shared/engine/turnHistory';
 import {
@@ -160,6 +160,46 @@ export function BackendTurnGuide({
     choice?.type === 'line_reward_option' && !lineCostsRing(gameState, choice.playerNumber);
   const revision = useChoiceRevision(choice);
   const canAct = isPlaying && isConnected && !result && (isMyTurn || !!choice);
+
+  // Two or three scores can push even the running clock below the screen.
+  // Bring the guide into view before a tap, never while choosing a landing.
+  const shown = useRef<string | null>(null);
+  const opening =
+    canAct &&
+    !choice &&
+    !placement &&
+    !selected &&
+    phase === 'ring_placement' &&
+    gameState.players.length > 2 &&
+    !moveHistory.some((move) => move.player === currentPlayer)
+      ? gameState.id
+      : null;
+  useLayoutEffect(() => {
+    if (!opening || shown.current === opening) return;
+    shown.current = opening;
+    const page = document.scrollingElement;
+    const table = document.querySelector('main .game-table');
+    const grid = table?.querySelector('[role="grid"]');
+    const guide = table?.querySelector('.game-table-guide');
+    if (
+      !page ||
+      page.scrollTop !== 0 ||
+      !grid ||
+      !guide ||
+      document.activeElement !== document.body ||
+      document.querySelector('[aria-modal="true"], dialog[open]')
+    )
+      return;
+
+    const board = grid.getBoundingClientRect();
+    const turn = guide.getBoundingClientRect();
+    // Leave side-by-side layouts alone and keep every playable row in view.
+    if (turn.top < board.bottom || turn.bottom <= window.innerHeight) return;
+    page.scrollTop = Math.max(
+      0,
+      Math.min(Math.floor(board.top) - 8, Math.ceil(turn.bottom - window.innerHeight) + 8)
+    );
+  }, [opening]);
 
   const retryPass = canAct && !choice && onRetryPass;
   const only = validMoves.length === 1 ? validMoves[0] : undefined;
