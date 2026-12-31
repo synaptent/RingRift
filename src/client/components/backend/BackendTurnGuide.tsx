@@ -1,3 +1,4 @@
+import { SwapOffer } from '../SwapOffer';
 import { useState } from 'react';
 import { isMoveValidInPhase } from '../../../shared/engine/phaseValidation';
 import { didCurrentTurnIncludeRecoverySlide } from '../../../shared/engine/turnHistory';
@@ -336,16 +337,7 @@ export function BackendTurnGuide({
             Time is nearly up. If you don't choose, the game chooses for you.
           </p>
         )}
-        {showSwap && (
-          <div className="flex flex-wrap items-center gap-3">
-            <p className="text-soft">
-              Or take over the first player's position. You can only do this now.
-            </p>
-            <Button variant="outline" onKeyDown={preventRepeatedChoice} onClick={onSwapColours}>
-              Swap colours
-            </Button>
-          </div>
-        )}
+        {showSwap && <SwapOffer onSwap={showSwap} />}
         {!result && isConnected && thinkingAI && (
           <ComputerProgress
             key={[
