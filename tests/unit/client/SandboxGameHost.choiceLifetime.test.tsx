@@ -5,6 +5,7 @@ import {
   loadCuratedScenarios,
 } from '../../../src/client/sandbox/scenarioLoader';
 import { CLASSIC_POSITION_NOTE } from '../../../src/client/sandbox/scenarioRules';
+import { logSandboxScenarioLoaded } from '../../../src/client/sandbox/sandboxRulesUxTelemetry';
 import React from 'react';
 import { toast } from 'react-hot-toast';
 import { getSquareCell } from './SandboxGameHost.testUtils';
@@ -410,6 +411,34 @@ describe('sandbox choice lifetime across game boundaries', () => {
     const { rulesOptions: _, ...classic } = game.engine().getGameState();
     await game.restore(false, classic);
     expect(screen.getByText(CLASSIC_POSITION_NOTE)).toBeVisible();
+  });
+
+  it('keeps the exercise and Reset on return without reloading the board or repeating the lesson event', async () => {
+    const lesson = 'Close the square along the top edge.';
+    const game = setup(2, true, lesson);
+    jest.mocked(logSandboxScenarioLoaded).mockClear();
+    await game.restore(false, undefined, undefined, 'curated');
+    const exercise = game.engine();
+    expect(screen.getByText(lesson)).toBeVisible();
+    await game.visit('/help');
+    await game.visit('/sandbox');
+    expect(game.engine()).toBe(exercise);
+    expect(screen.getByText(lesson)).toBeVisible();
+    expect(logSandboxScenarioLoaded).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+    });
+    expect(game.engine()).not.toBe(exercise);
+    expect(screen.getByText(lesson)).toBeVisible();
+    expect(logSandboxScenarioLoaded).toHaveBeenCalledTimes(2);
+    const result = await game.finishOnTime(game.engine());
+    await act(async () => {
+      fireEvent.click(result.getByRole('button', { name: 'Play again' }));
+    });
+    await game.visit('/help');
+    await game.visit('/sandbox');
+    expect(screen.queryByText(lesson)).toBeNull();
+    expect(game.fromScenario()).toBe(false);
   });
 
   it('keeps the practice lesson with its original board across replay', async () => {
