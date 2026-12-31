@@ -40,6 +40,7 @@ from app.training.replay_filter import REPLAY_FILTER_VERSION
 from app.training.training_exclusions import TrainingExclusion
 from app.training.training_rules import games_to_leave_out, other_rules_games
 from app.utils.numpy_utils import safe_load_npz
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 from ..ai.nnue import (
     FEATURE_PLANES,
@@ -442,7 +443,7 @@ def validate_database_integrity(db_path: str) -> tuple[bool, dict[str, Any]]:
         return False, stats
 
     try:
-        with sqlite3.connect(db_path) as conn:
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
             cursor = conn.cursor()
 
             # Check SQLite integrity
@@ -550,7 +551,7 @@ def _training_games(
     replay check or have other rules (training_rules.py). Those that canonical doesn't have as
     checked are checked here, the first time they are listed.
     """
-    _ensure_training_columns(conn)  # Migrate schema if needed
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(games)")}
     optional_cols = _optional_source_columns_sql(conn)
     params: list[Any] = [config.board_type.value.lower(), config.num_players, config.min_game_length]
     # RR-CANON compliance: filter by schema_version if require_canonical_schema
@@ -558,6 +559,7 @@ def _training_games(
     if config.require_canonical_schema:
         schema_filter = "AND COALESCE(schema_version, 0) >= ?"
         params.append(config.min_schema_version)
+    excluded_filter = "AND COALESCE(excluded_from_training, 0) = 0" if "excluded_from_training" in cols else ""
     rows = conn.execute(f"""
         SELECT game_id, winner, total_moves, {optional_cols}
         FROM games
@@ -566,7 +568,7 @@ def _training_games(
           AND board_type = ?
           AND num_players = ?
           AND total_moves >= ?
-          AND COALESCE(excluded_from_training, 0) = 0
+          {excluded_filter}
           {schema_filter}
         ORDER BY game_id
     """, params).fetchall()
@@ -688,13 +690,11 @@ def list_training_games(db_paths: list[str], config: NNUEDatasetConfig) -> list[
     for db_path in db_paths:
         if not os.path.exists(db_path):
             continue
-        conn = sqlite3.connect(db_path)
         try:
-            game_ids.update(row[0] for row in _training_games(conn, config, reserved_ids=reserved))
+            with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+                game_ids.update(row[0] for row in _training_games(conn, config, reserved_ids=reserved))
         except sqlite3.DatabaseError as e:
             logger.error(f"Error listing games in {db_path}: {e}")
-        finally:
-            conn.close()
     return sorted(game_ids)
 
 
@@ -847,7 +847,7 @@ class NNUESQLiteDataset(Dataset):
         This is much faster than replay-based extraction.
         """
         samples: list[NNUESample] = []
-        with sqlite3.connect(db_path) as conn:
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
 
@@ -860,7 +860,13 @@ class NNUESQLiteDataset(Dataset):
                 return None
 
             board_type_str = self.config.board_type.value.lower()
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(games)")}
             optional_cols = _optional_source_columns_sql(conn, prefix="g.")
+            excluded_filter = (
+                "AND COALESCE(g.excluded_from_training, 0) = 0"
+                if "excluded_from_training" in cols
+                else ""
+            )
 
             # Query cached features matching our criteria
             # RR-CANON compliance: filter by schema_version if require_canonical_schema
@@ -884,7 +890,7 @@ class NNUESQLiteDataset(Dataset):
                   AND g.game_status = 'completed'
                   AND g.winner IS NOT NULL
                   AND g.total_moves >= ?
-                  AND COALESCE(g.excluded_from_training, 0) = 0
+                  {excluded_filter}
                   {schema_filter}
             """
             try:
@@ -958,7 +964,7 @@ class NNUESQLiteDataset(Dataset):
         # Fall back to playing the games again
         samples: list[NNUESample] = []
         batch: list[tuple[GameState, int, float, str, int]] = []
-        with sqlite3.connect(db_path) as conn:
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
             games = [
                 game for game in _training_games(conn, self.config, reserved_ids=reserved_ids)
                 if self.only_games is None or game[0] in self.only_games
@@ -1313,7 +1319,7 @@ class NNUEStreamingDataset(IterableDataset):
             if not os.path.exists(db_path):
                 continue
             try:
-                with closing(sqlite3.connect(db_path)) as conn:
+                with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
                     self._games[db_path] = _training_games(conn, self.config, reserved_ids=reserved)
             except sqlite3.DatabaseError as e:
                 logger.error(f"Error listing games in {db_path}: {e}")
@@ -1376,8 +1382,7 @@ class NNUEStreamingDataset(IterableDataset):
 
     def _stream_from_db(self, db_path: str) -> Iterator[tuple[torch.Tensor, torch.Tensor]]:
         """Stream samples from a single database."""
-        conn = sqlite3.connect(db_path)
-        try:
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
             for game_id, winner, total_moves in self._games.get(db_path, []):
                 if game_id in self.skip_games:
                     continue
@@ -1391,8 +1396,6 @@ class NNUEStreamingDataset(IterableDataset):
                         except (ValueError, RuntimeError, IndexError, KeyError):
                             continue
                         yield torch.from_numpy(features).float(), torch.tensor([value], dtype=torch.float32)
-        finally:
-            conn.close()
 
 
 class PrioritizedExperienceSampler(Sampler):
@@ -1596,19 +1599,18 @@ def count_available_samples(
             counts[db_path] = 0
             continue
 
-        conn = None
         try:
-            conn = sqlite3.connect(db_path)
-            games = _training_games(conn, config, reserved_ids=reserved)
-            every_n = config.sample_every_n_moves
-            try:
-                with_moves = {row[0] for row in conn.execute("SELECT DISTINCT game_id FROM game_moves")}
-            except sqlite3.OperationalError:  # No such table
-                with_moves = set()
-            stored = dict(conn.execute(
-                "SELECT game_id, COUNT(*) FROM game_state_snapshots WHERE move_number % ? = 0 GROUP BY game_id",
-                (every_n,),
-            ).fetchall())
+            with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+                games = _training_games(conn, config, reserved_ids=reserved)
+                every_n = config.sample_every_n_moves
+                try:
+                    with_moves = {row[0] for row in conn.execute("SELECT DISTINCT game_id FROM game_moves")}
+                except sqlite3.OperationalError:  # No such table
+                    with_moves = set()
+                stored = dict(conn.execute(
+                    "SELECT game_id, COUNT(*) FROM game_state_snapshots WHERE move_number % ? = 0 GROUP BY game_id",
+                    (every_n,),
+                ).fetchall())
             count = sum(
                 math.ceil(total_moves / every_n) if game_id in with_moves else stored.get(game_id, 0)
                 for game_id, _, total_moves in games
@@ -1618,9 +1620,6 @@ def count_available_samples(
         except (sqlite3.DatabaseError, sqlite3.OperationalError, TypeError) as e:
             logger.error(f"Error counting samples in {db_path}: {e}")
             counts[db_path] = 0
-        finally:
-            if conn is not None:
-                conn.close()
 
     counts['total'] = total
     return counts

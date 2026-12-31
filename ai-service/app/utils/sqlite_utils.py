@@ -22,6 +22,14 @@ from typing import Optional, Union
 
 
 SQLITE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
+_READONLY_SQLITE_ERRORS = frozenset(
+    code
+    for code in (
+        getattr(sqlite3, "SQLITE_READONLY", None),
+        getattr(sqlite3, "SQLITE_READONLY_ROLLBACK", None),
+    )
+    if code is not None
+)
 
 
 def has_sqlite_sidecar(path: Path) -> bool:
@@ -117,16 +125,21 @@ def open_readonly_sqlite(
     *,
     timeout: float = 5.0,
     allow_empty: bool = False,
+    recover_hot_journal: bool = False,
 ) -> sqlite3.Connection:
     """Open a SQLite database for reading without modifying it or deleting a WAL.
 
-    Handles two SQLite pitfalls:
+    Handles SQLite pitfalls:
     - An empty database file is rejected before SQLite opens it, because SQLite
       would delete a ``-wal`` file next to it even under ``mode=ro``. Schema
       initialization can opt into opening a bare empty file without sidecars.
     - macOS's SQLite raises ``SQLITE_CANTOPEN`` for a WAL-mode database without
       a ``-wal`` file under ``mode=ro``; in that case reopen with ``mode=rw``
       and ``PRAGMA query_only=ON``.
+    - When ``recover_hot_journal=True``, a non-empty DELETE-mode database left
+      with a hot rollback ``-journal`` after a crash is rolled back via
+      ``mode=rw`` before enabling ``PRAGMA query_only=ON`` so training readers
+      keep reading the last committed state.
     """
     path = Path(db_path)
     wal_path = path.with_name(path.name + "-wal")
@@ -144,21 +157,40 @@ def open_readonly_sqlite(
         raise err
 
     uri = path.resolve().as_uri()
+    needs_journal_recovery = False
     conn = sqlite3.connect(f"{uri}?mode=ro", uri=True, timeout=timeout)
     try:
         conn.execute("PRAGMA schema_version").fetchone()
         return conn
     except sqlite3.OperationalError as e:
         conn.close()
-        if getattr(e, "sqlite_errorcode", None) != sqlite3.SQLITE_CANTOPEN or wal_path.exists():
+        err_code = getattr(e, "sqlite_errorcode", None)
+        is_closed_wal = err_code == sqlite3.SQLITE_CANTOPEN and not wal_path.exists()
+        is_readonly_err = (
+            err_code in _READONLY_SQLITE_ERRORS
+            if err_code is not None
+            else "readonly" in str(e).lower()
+        )
+        journal_path = path.with_name(path.name + "-journal")
+        try:
+            has_hot_journal = bool(size) and journal_path.stat().st_size > 0
+        except OSError:
+            has_hot_journal = False
+        if recover_hot_journal and is_readonly_err and has_hot_journal:
+            needs_journal_recovery = True
+        elif not is_closed_wal:
             raise
     except BaseException:
         conn.close()
         raise
     conn = sqlite3.connect(f"{uri}?mode=rw", uri=True, timeout=timeout)
     try:
-        conn.execute("PRAGMA query_only=ON")
-        conn.execute("PRAGMA schema_version").fetchone()
+        if needs_journal_recovery:
+            conn.execute("PRAGMA schema_version").fetchone()
+            conn.execute("PRAGMA query_only=ON")
+        else:
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("PRAGMA schema_version").fetchone()
         return conn
     except BaseException:
         conn.close()
