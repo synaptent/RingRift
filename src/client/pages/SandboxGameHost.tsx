@@ -2878,11 +2878,7 @@ export const SandboxGameHost: React.FC = () => {
         isOpen={!!sandboxRingPlacementCountPrompt}
         maxCount={sandboxRingPlacementCountPrompt?.maxCount ?? 1}
         legalCounts={sandboxRingPlacementCountPrompt?.legalCounts}
-        defaultCount={
-          sandboxRingPlacementCountPrompt?.isStackPlacement
-            ? 1
-            : Math.min(2, sandboxRingPlacementCountPrompt?.maxCount ?? 1)
-        }
+        onDismissPress={rematch.rememberDismiss}
         isStackPlacement={sandboxRingPlacementCountPrompt?.isStackPlacement ?? false}
         onClose={closeRingPlacementCountPrompt}
         onConfirm={confirmRingPlacementCountPrompt}

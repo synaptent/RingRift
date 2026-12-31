@@ -8,6 +8,7 @@ export interface RingPlacementCountDialogProps {
   legalCounts?: number[] | undefined;
   defaultCount?: number;
   isStackPlacement?: boolean;
+  onDismissPress?: (event?: React.MouseEvent) => void;
   onClose: () => void;
   onConfirm: (count: number) => void;
 }
@@ -18,6 +19,7 @@ export function RingPlacementCountDialog({
   legalCounts,
   defaultCount,
   isStackPlacement,
+  onDismissPress,
   onClose,
   onConfirm,
 }: RingPlacementCountDialogProps) {
@@ -57,6 +59,11 @@ export function RingPlacementCountDialog({
       : choices
         ? `Place ${choices} on this cell.`
         : `Place 1–${max} rings on this cell.`;
+
+  const dismiss = (event?: React.MouseEvent) => {
+    onDismissPress?.(event);
+    onClose();
+  };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLFormElement>) => {
     // Focus can move here while Enter is still held or committing an IME edit.
@@ -116,7 +123,7 @@ export function RingPlacementCountDialog({
   return (
     <Dialog
       isOpen={isOpen}
-      onClose={onClose}
+      onClose={dismiss}
       labelledBy="ring-placement-count-title"
       describedBy="ring-placement-count-description"
       initialFocusRef={touch || unavailable ? titleRef : inputRef}
@@ -175,11 +182,18 @@ export function RingPlacementCountDialog({
             variant="secondary"
             size="sm"
             className="min-h-[44px]!"
-            onClick={onClose}
+            onClick={dismiss}
           >
             Cancel
           </Button>
-          <Button type="submit" size="sm" className="min-h-[44px]!" disabled={!canSubmit}>
+          {/* Only the click has coordinates. Keep confirmation on the form for Enter. */}
+          <Button
+            type="submit"
+            size="sm"
+            className="min-h-[44px]!"
+            disabled={!canSubmit}
+            onClick={onDismissPress}
+          >
             Place
           </Button>
         </div>

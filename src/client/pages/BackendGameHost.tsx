@@ -1526,11 +1526,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         isOpen={!!ringPlacementCountPrompt}
         maxCount={ringPlacementCountPrompt?.maxCount ?? 1}
         legalCounts={ringPlacementCountPrompt?.placeMovesAtPos.map((m) => m.placementCount ?? 1)}
-        defaultCount={
-          ringPlacementCountPrompt?.hasStack
-            ? 1
-            : Math.min(2, ringPlacementCountPrompt?.maxCount ?? 1)
-        }
+        onDismissPress={controlsPress.rememberDismiss}
         isStackPlacement={ringPlacementCountPrompt?.hasStack ?? false}
         onClose={closeRingPlacementPrompt}
         onConfirm={handleConfirmRingPlacementCount}

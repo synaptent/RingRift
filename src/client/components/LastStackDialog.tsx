@@ -30,21 +30,28 @@ export function LastStackDialog({ state, loss, onCancel, onConfirm }: LastStackD
       describedBy="last-stack-description"
       initialFocusRef={cancelRef}
       overlayTestId="last-stack-overlay"
-      className="mx-4 w-full max-w-md space-y-4 rounded-2xl bg-raised p-6 text-ink shadow-xl"
+      className="mx-[min(4vw,1rem)] flex max-h-[92dvh] w-full min-w-0 max-w-md flex-col gap-[min(3dvh,1rem)] overflow-y-auto overscroll-contain wrap-anywhere rounded-2xl bg-raised p-[min(4vw,4dvh,1.5rem)] text-ink shadow-xl"
     >
-      <h2 id="last-stack-title" className="font-display text-xl font-bold">
-        This costs you your last stack
-      </h2>
-      <div id="last-stack-description" className="space-y-2 text-soft">
-        <p>{loss && REASON[loss.by]}</p>
-        <p>
-          {loss?.buried
-            ? 'Your rings on the board would all be buried. Until you have a stack again, any walled-off area can be claimed, however big it is. That can end the game at once.'
-            : 'You would have no rings on the board.'}
-        </p>
-        {player?.ringsInHand === 0 && <p>You have no rings left to place a new stack.</p>}
+      <div
+        role="region"
+        tabIndex={0}
+        aria-labelledby="last-stack-title"
+        className="min-h-0 space-y-4 overflow-y-auto overscroll-contain"
+      >
+        <h2 id="last-stack-title" className="font-display text-xl font-bold">
+          This costs you your last stack
+        </h2>
+        <div id="last-stack-description" className="space-y-2 text-soft">
+          <p>{loss && REASON[loss.by]}</p>
+          <p>
+            {loss?.buried
+              ? 'Your rings on the board would all be buried. Until you have a stack again, any walled-off area can be claimed, however big it is. That can end the game at once.'
+              : 'You would have no rings on the board.'}
+          </p>
+          {player?.ringsInHand === 0 && <p>You have no rings left to place a new stack.</p>}
+        </div>
       </div>
-      <div className="flex flex-wrap justify-end gap-3">
+      <div className="flex shrink-0 flex-wrap justify-end gap-[min(2dvh,0.75rem)] [&>button]:min-h-[44px] [&>button]:max-w-full [&>button]:px-[min(3vw,1rem)] [&>button]:py-[min(2dvh,0.5rem)]">
         <Button ref={cancelRef} variant="secondary" onClick={onCancel}>
           Choose another move
         </Button>

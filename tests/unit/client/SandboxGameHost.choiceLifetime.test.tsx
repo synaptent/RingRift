@@ -283,6 +283,59 @@ describe('sandbox choice lifetime across game boundaries', () => {
     mockSignedIn = false;
   });
 
+  it.each(['Cancel', 'Place', 'backdrop'])(
+    'keeps a second tap on %s in the ring chooser off the board',
+    async (action) => {
+      const game = setup(2, true);
+      const history = () => game.engine().getGameState().moveHistory;
+      const space = (x: number, y: number) => {
+        const cell = screen
+          .getByTestId('board-view')
+          .querySelector(`button[data-x="${x}"][data-y="${y}"]`);
+        if (!cell) throw new Error('Missing board space');
+        return cell;
+      };
+      const tap = (button: Element, time: number) =>
+        act(async () => {
+          for (const type of ['pointerdown', 'click']) {
+            const event = new MouseEvent(type, {
+              bubbles: true,
+              cancelable: true,
+              detail: 1,
+              clientX: 329,
+              clientY: 362,
+            });
+            Object.defineProperty(event, 'timeStamp', { value: time });
+            fireEvent(button, event);
+          }
+        });
+      fireEvent.contextMenu(space(3, 3));
+      const overlay = screen.getByTestId('ring-placement-count-overlay');
+      await tap(
+        action === 'backdrop' ? overlay : screen.getByRole('button', { name: action }),
+        1000
+      );
+      expect(overlay.isConnected).toBe(false);
+      const placed = action === 'Place';
+      expect(history()).toHaveLength(placed ? 1 : 0);
+      if (placed)
+        expect(history()[0]).toMatchObject({
+          type: 'place_ring',
+          placementCount: 2,
+          to: { x: 3, y: 3 },
+        });
+      // On a short phone the Place button uncovers a legal diagonal landing.
+      const exposed = () => space(placed ? 7 : 5, 7);
+      await tap(exposed(), 1080);
+      expect(history()).toHaveLength(placed ? 1 : 0);
+      await tap(exposed(), 1420);
+      expect(history()[placed ? 1 : 0]).toMatchObject({
+        type: placed ? 'move_stack' : 'place_ring',
+        to: { x: placed ? 7 : 5, y: 7 },
+      });
+    }
+  );
+
   it('does not let a finger held across a move place the next player’s ring', async () => {
     jest.useFakeTimers();
     const game = setup(2, true);

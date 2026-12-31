@@ -110,6 +110,46 @@ test.describe('Sandbox touch-first flows (mobile)', () => {
 test.describe('First turn on a landscape phone', () => {
   test.use({ hasTouch: true, viewport: { width: 568, height: 320 } });
 
+  test('can read and decline the last-stack warning after rotating the phone', async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 667 });
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
+    const board = page.getByTestId('board-view');
+    const cell = (x: number, y: number) =>
+      board.locator(`button[data-x="${x}"][data-y="${y}"]`).first();
+    // Player one leaves a marker. Landing on it would remove player two's only ring on the board.
+    const marker = cell(3, 3);
+    await marker.tap();
+    await expect(cell(4, 3)).toHaveClass(/valid-move-cell/);
+    await cell(4, 3).tap();
+    await expect(page.getByTestId('turn-guide')).toContainText('Player 2');
+    await expect(cell(0, 0)).toHaveClass(/valid-move-cell/);
+    await cell(0, 0).tap();
+    await expect(cell(0, 0)).toHaveAttribute('aria-pressed', 'true');
+    await expect(marker).toHaveClass(/valid-move-cell/);
+    await marker.tap();
+    const warning = page.getByRole('alertdialog', { name: 'This costs you your last stack' });
+    const safe = warning.getByRole('button', { name: 'Choose another move' });
+    const commit = warning.getByRole('button', { name: 'Move anyway' });
+    await expect(safe).toBeFocused();
+    await page.setViewportSize({ width: 568, height: 320 });
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+    await expect(warning).toBeInViewport({ ratio: 1 });
+    await expect(safe).toBeInViewport({ ratio: 1 });
+    await expect(commit).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('End');
+    const reason = warning.getByRole('region');
+    await expect(reason).toBeFocused();
+    await expect(reason.getByText('You would have no rings on the board.')).toBeInViewport({
+      ratio: 1,
+    });
+    await safe.tap();
+    await expect(warning).toHaveCount(0);
+    await expect(marker).toHaveClass(/valid-move-cell/);
+  });
+
   test('choose two rings and move without scrolling the board', async ({ page }) => {
     await goToSandbox(page, '/sandbox?preset=sq8-2h');
     const board = page.getByTestId('board-view');
