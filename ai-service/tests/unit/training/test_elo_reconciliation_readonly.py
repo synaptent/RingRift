@@ -77,13 +77,23 @@ def test_get_ratings_recovers_delete_mode_hot_journal(tmp_path: Path) -> None:
     assert ratings == {"committed": 1600.0}
 
 
-def test_load_p2p_hosts_handles_malformed_and_non_utf8_yaml(tmp_path: Path) -> None:
-    """_load_p2p_hosts must return [] on corrupt YAML or non-UTF-8 bytes instead of crashing."""
+def test_load_p2p_hosts_raises_naming_file_on_damaged_yaml(tmp_path: Path) -> None:
+    """_load_p2p_hosts must raise ValueError naming the file on bad YAML, bad UTF-8, or non-dict."""
     bad_yaml = tmp_path / "distributed_hosts.yaml"
-    bad_yaml.write_text("hosts: [unterminated\n", encoding="utf-8")
-
     reconciler = EloReconciler(local_db_path=tmp_path / "elo.db", remote_hosts_config=bad_yaml)
-    assert reconciler._load_p2p_hosts() == []
+
+    bad_yaml.write_text("hosts: [unterminated\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"distributed_hosts\.yaml"):
+        reconciler._load_p2p_hosts()
 
     bad_yaml.write_bytes(b"\xff\xfe\x00not-utf8")
-    assert reconciler._load_p2p_hosts() == []
+    with pytest.raises(ValueError, match=r"distributed_hosts\.yaml"):
+        reconciler._load_p2p_hosts()
+
+    bad_yaml.write_text("- not-a-mapping\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"distributed_hosts\.yaml"):
+        reconciler._load_p2p_hosts()
+
+    bad_yaml.write_text("hosts:\n  - not-a-mapping\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"distributed_hosts\.yaml"):
+        reconciler._load_p2p_hosts()

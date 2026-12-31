@@ -1081,42 +1081,58 @@ else:
 
         try:
             with open(self.remote_hosts_config, encoding="utf-8") as f:
-                config = yaml.safe_load(f) or {}
-            if not isinstance(config, dict):
-                return []
+                raw = yaml.safe_load(f)
+        except FileNotFoundError:
+            return []
+        except (UnicodeDecodeError, yaml.YAMLError) as exc:
+            raise ValueError(
+                f"Failed to parse hosts config {self.remote_hosts_config}: {exc}"
+            ) from exc
 
-            hosts = []
-            if "hosts" in config:
-                for _name, info in config.get("hosts", {}).items():
-                    if not isinstance(info, dict):
-                        continue
-                    if not info.get("p2p_enabled", True):
-                        continue
-                    status = str(info.get("status", "")).lower()
-                    if status in {"terminated", "offline", "suspended", "archived"}:
-                        continue
-                    host = info.get("tailscale_ip") or info.get("ssh_host")
+        if raw is None:
+            return []
+        if not isinstance(raw, dict):
+            raise ValueError(
+                f"Expected YAML mapping in hosts config {self.remote_hosts_config}, "
+                f"got {type(raw).__name__}"
+            )
+        config = raw
+
+        hosts = []
+        if "hosts" in config:
+            hosts_map = config.get("hosts")
+            if hosts_map is not None and not isinstance(hosts_map, dict):
+                raise ValueError(
+                    f"Expected mapping for 'hosts' in {self.remote_hosts_config}, "
+                    f"got {type(hosts_map).__name__}"
+                )
+            for _name, info in (hosts_map or {}).items():
+                if not isinstance(info, dict):
+                    continue
+                if not info.get("p2p_enabled", True):
+                    continue
+                status = str(info.get("status", "")).lower()
+                if status in {"terminated", "offline", "suspended", "archived"}:
+                    continue
+                host = info.get("tailscale_ip") or info.get("ssh_host")
+                if host:
+                    hosts.append(host)
+        else:
+            standard_map = config.get("standard_hosts")
+            if standard_map is not None and not isinstance(standard_map, dict):
+                raise ValueError(
+                    f"Expected mapping for 'standard_hosts' in {self.remote_hosts_config}, "
+                    f"got {type(standard_map).__name__}"
+                )
+            for name, info in (standard_map or {}).items():
+                if not isinstance(info, dict):
+                    continue
+                if "gh200" in name.lower() or info.get("role", "") == "selfplay":
+                    host = info.get("ssh_host")
                     if host:
                         hosts.append(host)
-            else:
-                for name, info in config.get("standard_hosts", {}).items():
-                    if "gh200" in name.lower() or info.get("role", "") == "selfplay":
-                        host = info.get("ssh_host")
-                        if host:
-                            hosts.append(host)
 
-            return hosts
-
-        except (
-            FileNotFoundError,
-            OSError,
-            PermissionError,
-            TypeError,
-            AttributeError,
-            UnicodeDecodeError,
-            yaml.YAMLError,
-        ):
-            return []
+        return hosts
 
 
 def sync_elo_from_remote(
