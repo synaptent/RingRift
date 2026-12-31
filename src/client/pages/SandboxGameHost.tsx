@@ -2512,8 +2512,7 @@ export const SandboxGameHost: React.FC = () => {
               config.aiDifficulties[thinkingAi.playerNumber - 1] ??
               5
             }
-            boardType={sandboxGameState.boardType}
-            playerCount={sandboxGameState.players.length}
+            game={sandboxGameState}
           />
         )}
         {help.situation && phase !== 'forced_elimination' && (

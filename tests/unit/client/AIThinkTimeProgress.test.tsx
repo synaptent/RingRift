@@ -1,16 +1,21 @@
-import { render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { AIThinkTimeProgress } from '../../../src/client/components/AIThinkTimeProgress';
-import type { BoardType } from '../../../src/shared/types/game';
+import type { BoardType, RulesOptions } from '../../../src/shared/types/game';
 
-function thinking(level: number, elapsedMs: number, boardType: BoardType, playerCount: number) {
+function thinking(
+  level: number,
+  elapsedMs: number,
+  boardType: BoardType,
+  playerCount: number,
+  rules?: RulesOptions
+) {
   const { container } = render(
     <AIThinkTimeProgress
       isAiThinking
       thinkingStartedAt={Date.now() - elapsedMs}
       aiDifficulty={level}
-      boardType={boardType}
-      playerCount={playerCount}
+      game={{ boardType, players: Array(playerCount).fill({}), rulesOptions: rules }}
     />
   );
   return container.querySelector('p');
@@ -73,4 +78,62 @@ describe('AIThinkTimeProgress', () => {
       jest.restoreAllMocks();
     }
   );
+
+  describe('with the new ladder', () => {
+    const rules: RulesOptions = {
+      swapRuleEnabled: false,
+      ringsPerPlayer: 24,
+      scoring: 'multiplier',
+    };
+    const answer = (players: string[]) => ({
+      tiers: players.map((player, i) => ({
+        difficulty: i + 1,
+        board_type: 'square8',
+        num_players: 2,
+        availability: 'available',
+        ai_type: 'whole_turn',
+        rules,
+        artifacts: { new_ladder: { player } },
+      })),
+    });
+    const original = global.fetch;
+    const fetchLevels = jest.fn();
+    beforeAll(() => {
+      global.fetch = fetchLevels;
+    });
+    afterAll(() => {
+      global.fetch = original;
+    });
+
+    it('says how long its own players take, and asks the service only once', async () => {
+      // A failed question is asked again.
+      fetchLevels.mockResolvedValueOnce({ ok: false });
+      thinking(2, 100, 'square8', 2, rules);
+      expect(await screen.findByText('Level 2 usually takes about 1 second.')).toBeInTheDocument();
+      await Promise.resolve();
+      cleanup();
+
+      fetchLevels.mockResolvedValue({
+        ok: true,
+        json: async () => answer([...Array(10).fill('greedy'), 'styles']),
+      });
+      thinking(10, 100, 'square8', 2, rules);
+      expect(await screen.findByText('Level 10 usually takes about 1 second.')).toBeInTheDocument();
+      cleanup();
+      thinking(11, 5_000, 'square8', 2, rules);
+      expect(
+        await screen.findByText('Level 11 usually takes about 4 seconds.')
+      ).toBeInTheDocument();
+      expect(fetchLevels).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the usual times in a game with other rules', async () => {
+      thinking(10, 100, 'square8', 2, { ...rules, ringsPerPlayer: 18 });
+      await act(async () => undefined);
+      expect(screen.getByText('Level 10 usually takes about 30 seconds.')).toBeInTheDocument();
+      fetchLevels.mockClear();
+      thinking(10, 100, 'hex8', 2, { swapRuleEnabled: true });
+      expect(fetchLevels).not.toHaveBeenCalled();
+    });
+  });
 });

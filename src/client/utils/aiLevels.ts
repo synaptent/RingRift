@@ -94,6 +94,8 @@ export interface OfferedLevel {
   name: string;
   shortDescription: string;
   recommendedAudience?: string;
+  /** Usual time for one answer. Only the new ladder's levels have it. */
+  usualMs?: number;
 }
 
 /** The players of the new ladder, by the name the AI service gives them. */
@@ -130,6 +132,18 @@ const PLAYERS: Record<string, [name: string, what: string]> = {
 };
 
 /**
+ * Measured time for the slowest answer of a usual turn, in seconds, on the slower of the two
+ * boards. The players that are not named here answer in less than one second.
+ */
+const USUAL_SECONDS: Record<string, number> = {
+  brs: 1,
+  minimax: 1,
+  minimax_or_styles: 2,
+  styles: 4,
+  tree: 2,
+};
+
+/**
  * The levels to choose from: the new ladder's, if the AI service reports one for exactly these
  * rules, otherwise the usual ten.
  */
@@ -150,10 +164,8 @@ export function offeredLevels(
     return DIFFICULTY_DESCRIPTORS;
   }
   return rows.map(({ difficulty: id, ai_type, artifacts }) => {
-    const [name, shortDescription] = PLAYERS[artifacts?.new_ladder?.player ?? ai_type ?? ''] ?? [
-      `Level ${id}`,
-      '',
-    ];
-    return { id, name, shortDescription };
+    const player = artifacts?.new_ladder?.player ?? ai_type ?? '';
+    const [name, shortDescription] = PLAYERS[player] ?? [`Level ${id}`, ''];
+    return { id, name, shortDescription, usualMs: (USUAL_SECONDS[player] ?? 1) * 1000 };
   });
 }
