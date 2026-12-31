@@ -1,5 +1,6 @@
+import { useRef } from 'react';
 import { preventRepeatedChoice, useMoveChoiceControls } from '../hooks/useChoiceRevision';
-import { Dialog } from './ui/Dialog';
+import { Dialog, type DialogProps } from './ui/Dialog';
 import { Button } from './ui/Button';
 import { SpacesPicture, eachSpaceOnce } from './SpacesPicture';
 import { formatPosition } from '../../shared/engine/notation';
@@ -20,6 +21,8 @@ export interface TerritoryRegionChoiceDialogProps {
   boardType?: BoardType | undefined;
   /** Why an area can be claimed, such as "nobody has a stack inside". */
   reasonFor?: ((spaces: Position[] | undefined) => string | null) | undefined;
+  openingGuard?: DialogProps['openingGuard'];
+  onDismissPress?: (event?: React.MouseEvent) => void;
   onClose: () => void;
   onConfirm: (option: TerritoryRegionOption) => void;
 }
@@ -30,25 +33,40 @@ export function TerritoryRegionChoiceDialog({
   options,
   boardType,
   reasonFor,
+  openingGuard,
+  onDismissPress,
   onClose,
   onConfirm,
 }: TerritoryRegionChoiceDialogProps) {
+  // Focusing a claim on open can scroll the question off a short screen.
+  const titleRef = useRef<HTMLHeadingElement>(null);
   const { revision, firstRef } = useMoveChoiceControls(isOpen ? options : null);
   const all = eachSpaceOnce(options.map((option) => option.spaces));
 
+  const dismiss = (event?: React.MouseEvent) => {
+    onDismissPress?.(event);
+    onClose();
+  };
+
   return (
     <Dialog
+      openingGuard={openingGuard}
       isOpen={isOpen}
-      onClose={onClose}
-      initialFocusRef={firstRef}
+      onClose={dismiss}
+      initialFocusRef={titleRef}
       onKeyDown={preventRepeatedChoice}
       labelledBy="territory-region-choice-title"
       describedBy="territory-region-choice-description"
-      className="mx-4 max-h-[calc(100dvh-2rem)] w-full max-w-sm space-y-4 overflow-y-auto rounded-2xl bg-raised p-6 text-ink"
+      className="mx-[min(4vw,1rem)] max-h-[92dvh] w-full min-w-0 max-w-sm space-y-4 overflow-y-auto overscroll-contain rounded-2xl bg-raised p-[min(4vw,4dvh,1.5rem)] wrap-anywhere text-ink"
       overlayTestId="territory-region-choice-overlay"
     >
       <div className="space-y-1">
-        <h2 id="territory-region-choice-title" className="font-display text-xl font-bold">
+        <h2
+          ref={titleRef}
+          tabIndex={-1}
+          id="territory-region-choice-title"
+          className="font-display text-xl font-bold focus:outline-none"
+        >
           Which area?
         </h2>
         <p id="territory-region-choice-description" className="text-soft">
@@ -62,11 +80,14 @@ export function TerritoryRegionChoiceDialog({
             key={option.regionId}
             type="button"
             ref={index === 0 ? firstRef : undefined}
-            onClick={() => onConfirm(option)}
-            className="flex w-full items-center gap-4 rounded-xl border-2 border-line px-4 py-3 text-left hover:border-accent"
+            onClick={(event) => {
+              onDismissPress?.(event);
+              onConfirm(option);
+            }}
+            className="flex min-h-[44px] w-full flex-wrap items-center gap-[min(3vw,1rem)] rounded-xl border-2 border-line px-[min(3vw,1rem)] py-3 text-left hover:border-accent"
           >
             {option.spaces && <SpacesPicture spaces={option.spaces} all={all} />}
-            <span className="font-bold">
+            <span className="min-w-0 flex-[1_1_8rem] font-bold">
               {option.size} {option.size === 1 ? 'space' : 'spaces'}
               {option.spaces && (
                 <span className="sr-only">
@@ -91,7 +112,13 @@ export function TerritoryRegionChoiceDialog({
         ))}
       </div>
 
-      <Button key={'back-' + revision} type="button" variant="secondary" onClick={onClose}>
+      <Button
+        key={'back-' + revision}
+        type="button"
+        variant="secondary"
+        className="min-h-[44px] max-w-full"
+        onClick={dismiss}
+      >
         Back to the board
       </Button>
     </Dialog>

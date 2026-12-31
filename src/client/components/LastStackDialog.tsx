@@ -2,7 +2,7 @@ import { useRef } from 'react';
 import type { GameState } from '../../shared/types/game';
 import type { LastStackLoss } from '../utils/lastStack';
 import { Button } from './ui/Button';
-import { Dialog } from './ui/Dialog';
+import { Dialog, type DialogProps } from './ui/Dialog';
 
 const REASON: Record<LastStackLoss['by'], string> = {
   marker: 'Landing on a marker takes the top ring of your only stack, and with it the stack.',
@@ -13,17 +13,25 @@ interface LastStackDialogProps {
   state: GameState | null | undefined;
   /** Null while there is nothing to warn about. */
   loss: LastStackLoss | null;
+  openingGuard?: DialogProps['openingGuard'];
   onCancel: () => void;
   onConfirm: () => void;
 }
 
 /** Asks before a move that leaves the player without a stack. */
-export function LastStackDialog({ state, loss, onCancel, onConfirm }: LastStackDialogProps) {
+export function LastStackDialog({
+  state,
+  loss,
+  openingGuard,
+  onCancel,
+  onConfirm,
+}: LastStackDialogProps) {
   const cancelRef = useRef<HTMLButtonElement | null>(null);
   const player = state?.players.find((p) => p.playerNumber === state.currentPlayer);
   return (
     <Dialog
       isOpen={!!loss}
+      openingGuard={openingGuard}
       onClose={onCancel}
       role="alertdialog"
       labelledBy="last-stack-title"

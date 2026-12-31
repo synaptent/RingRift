@@ -7,8 +7,10 @@ import {
   type PlayerChoice,
   type Position,
 } from '../../shared/types/game';
+import type { TerritoryRegionOption } from '../components/TerritoryRegionChoiceDialog';
 import { moveCostsLastStack, type LastStackLoss } from '../utils/lastStack';
 import { canPickStacks } from './useInvalidMoveFeedback';
+import { usePressGuard } from './useRematchPress';
 import type { Leaving, RingChoice } from './useRingToLeave';
 
 const playNow = (
@@ -119,5 +121,34 @@ export function useLastStackWarning({
     loss: open?.loss ?? null,
     cancel: () => finish(false),
     confirm: () => finish(true),
+  };
+}
+
+/** A repeat on a board cell can land on the last-stack warning or an area choice. */
+export function useBoardDialogs(
+  table: Pick<ReturnType<typeof usePressGuard>, 'guard' | 'guardDismiss' | 'rememberDismiss'>,
+  options: LastStackWarningOptions
+) {
+  const { press, loss, cancel, confirm } = useLastStackWarning(options);
+  const { guard: openingGuard, rememberDismiss: rememberLanding } = usePressGuard();
+
+  // Only filter a repeated landing in the new dialog. Two taps on the board
+  // itself can be a legal gesture.
+  return {
+    press,
+    tableGuard: { ...table.guard, onClick: rememberLanding },
+    areas: (prompt: { options: TerritoryRegionOption[] } | null) => ({
+      isOpen: !!prompt,
+      options: prompt?.options ?? [],
+      openingGuard,
+      onDismissPress: table.rememberDismiss,
+    }),
+    lastStack: {
+      state: options.state,
+      loss,
+      openingGuard,
+      onCancel: table.guardDismiss(cancel),
+      onConfirm: table.guardDismiss(confirm),
+    },
   };
 }

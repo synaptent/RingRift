@@ -1,4 +1,5 @@
 import React, { useEffect, useEffectEvent, useRef } from 'react';
+import type { usePressGuard } from '../../hooks/useRematchPress';
 
 const FOCUSABLE_SELECTORS =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"]):not([disabled])';
@@ -112,6 +113,8 @@ function releaseDialog(layer: DialogLayer) {
 }
 
 export interface DialogProps {
+  /** A second tap on the opener can land on the dialog or its backdrop. */
+  openingGuard?: ReturnType<typeof usePressGuard>['guard'] | undefined;
   isOpen: boolean;
   onClose: (event?: React.MouseEvent) => void;
   /** Role for the dialog element (default: dialog). */
@@ -150,6 +153,7 @@ export interface DialogProps {
 }
 
 export function Dialog({
+  openingGuard,
   isOpen,
   onClose,
   labelledBy,
@@ -273,6 +277,7 @@ export function Dialog({
 
   return (
     <div
+      {...openingGuard}
       className={overlayClasses}
       role="presentation"
       {...(overlayTestId ? { 'data-testid': overlayTestId } : {})}

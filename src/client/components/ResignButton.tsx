@@ -16,6 +16,8 @@ export interface ResignButtonProps {
   isConfirmOpen?: boolean;
   /** Optional controlled state setter for the confirmation dialog. */
   onConfirmOpenChange?: (isOpen: boolean) => void;
+  /** Protect the board under Keep playing and the backdrop. */
+  guardDismiss?: ((close: () => void) => (event?: React.MouseEvent) => void) | undefined;
   /** Three or four players: the game goes on without the player who resigns. */
   othersPlayOn?: boolean;
 }
@@ -34,6 +36,7 @@ export function ResignButton({
   isResigning,
   isConfirmOpen: controlledIsConfirmOpen,
   onConfirmOpenChange,
+  guardDismiss = (close) => close,
   othersPlayOn = false,
 }: ResignButtonProps) {
   const [uncontrolledIsConfirmOpen, setUncontrolledIsConfirmOpen] = useState(false);
@@ -55,9 +58,7 @@ export function ResignButton({
     onResign();
   };
 
-  const handleCancel = () => {
-    setIsConfirmOpen(false);
-  };
+  const handleCancel = guardDismiss(() => setIsConfirmOpen(false));
 
   return (
     <>

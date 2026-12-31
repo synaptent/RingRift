@@ -1544,11 +1544,20 @@ it.each([
   expect(moved).not.toHaveBeenCalled();
 });
 
+function tapArea(target: Element, time: number) {
+  for (const type of ['pointerdown', 'click']) {
+    const event = new MouseEvent(type, { bubbles: true, detail: 1, clientX: 180, clientY: 288 });
+    Object.defineProperty(event, 'timeStamp', { value: time });
+    fireEvent(target, event);
+  }
+}
+
 it.each([
   ['hex8', 'pulse'],
   ['hex8', 'press'],
   ['hexagonal', 'press'],
   ['hex8', 'representative'],
+  ['hex8', 'repeat'],
   ['hex8', 'overlap'],
   ['hex8', 'unavailable'],
   ['hex8', 'replaced'],
@@ -1602,7 +1611,7 @@ it.each([
         timestamp: new Date().toISOString(),
       });
     });
-  const shared = check === 'overlap' || check === 'replaced';
+  const shared = check === 'repeat' || check === 'overlap' || check === 'replaced';
   restore(shared);
   const button = (x: number) => {
     const cell = screen
@@ -1633,13 +1642,22 @@ it.each([
     expect(button(1)).toHaveClass('decision-pulse-territory');
     expect(button(2)).toHaveClass('decision-pulse-territory');
   }
-  fireEvent.click(button(2));
+  if (check === 'repeat') tapArea(button(2), 1000);
+  else fireEvent.click(button(2));
   if (shared) {
     expect(sent).not.toHaveBeenCalled();
     const dialog = within(screen.getByTestId('territory-region-choice-overlay'));
     const [first, second] = dialog.getAllByRole('button');
     if (!first || !second) throw new Error('Missing territory choices');
-    if (check === 'replaced') {
+    if (check === 'repeat') {
+      tapArea(first, 1080);
+      expect(sent).not.toHaveBeenCalled();
+      tapArea(dialog.getByRole('button', { name: 'Back to the board' }), 1400);
+      expect(screen.queryByTestId('territory-region-choice-overlay')).toBeNull();
+      tapArea(button(1), 1480);
+      expect(sent).not.toHaveBeenCalled();
+      tapArea(button(1), 1800);
+    } else if (check === 'replaced') {
       restore(false);
       expect(screen.queryByTestId('territory-region-choice-overlay')).toBeNull();
       fireEvent.click(second);

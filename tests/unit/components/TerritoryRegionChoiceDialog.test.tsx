@@ -37,6 +37,28 @@ describe('TerritoryRegionChoiceDialog', () => {
     expect([marked(first), marked(second)]).toEqual([1, 3]);
   });
 
+  it('starts with the question in view and lets the player reach either end', async () => {
+    const user = userEvent.setup();
+    const confirm = jest.fn();
+    render(
+      <TerritoryRegionChoiceDialog
+        isOpen
+        options={[small, big]}
+        onClose={jest.fn()}
+        onConfirm={confirm}
+      />
+    );
+    expect(screen.getByRole('heading', { name: 'Which area?' })).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(confirm).not.toHaveBeenCalled();
+    await user.tab({ shift: true });
+    expect(screen.getByRole('button', { name: 'Back to the board' })).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole('button', { name: /^1 space/ })).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(confirm).toHaveBeenCalledWith(small);
+  });
+
   it('claims the area that was picked, or goes back to the board', () => {
     const onConfirm = jest.fn();
     const onClose = jest.fn();
