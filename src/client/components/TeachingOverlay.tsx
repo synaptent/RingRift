@@ -100,7 +100,8 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
   stack_movement: {
     ...card('stack_movement'),
     tips: [
-      'You cannot pass through other stacks or territory. You can pass over markers.',
+      'Stacks block a normal move. A jump lands beyond one stack and takes its top ring.',
+      'Territory blocks both moves. You can pass over markers.',
       'Passing over a rival’s marker turns it into yours. Passing over your own marker turns its space into your territory.',
       'Landing on any marker costs the stack its top ring. That ring counts as one you took out.',
     ],

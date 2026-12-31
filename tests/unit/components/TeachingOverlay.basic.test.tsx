@@ -27,6 +27,16 @@ describe('TeachingOverlay basic rendering', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('distinguishes a normal move from a jump in the movement lesson', () => {
+    render(<TeachingOverlay topic="stack_movement" isOpen onClose={jest.fn()} />);
+
+    const lesson = screen.getByRole('dialog');
+    expect(lesson).toHaveTextContent('Stacks block a normal move.');
+    expect(lesson).toHaveTextContent('A jump lands beyond one stack and takes its top ring.');
+    expect(lesson).toHaveTextContent('Territory blocks both moves.');
+    expect(lesson).toHaveTextContent('You can pass over markers.');
+  });
+
   it('explains which stack can move with and without a placement', () => {
     render(<TeachingOverlay topic="stack_movement" isOpen={true} onClose={jest.fn()} />);
 
