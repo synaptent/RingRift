@@ -253,8 +253,8 @@ class NodeDataAgent(HandlerBase):
             from app.coordination.event_router import unsubscribe
             for event_type, handler in self._get_event_subscriptions().items():
                 unsubscribe(event_type, handler)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug(f"[NodeDataAgent] Failed to unsubscribe from events: {e}")
 
     def _on_catalog_updated(self, event: Any) -> None:
         """Handle DATA_CATALOG_UPDATED event."""
@@ -848,33 +848,56 @@ class NodeDataAgent(HandlerBase):
             evict_target = total_size - max_bytes
             evicted_bytes = 0
 
-            for checksum, entry in sorted_entries:
+            for checksum, _entry in sorted_entries:
                 if evicted_bytes >= evict_target:
                     break
 
-                await self._evict_entry(checksum)
-                evicted_bytes += entry.size_bytes
+                freed = self._evict_entry_locked(checksum)
+                if freed is not None:
+                    evicted_bytes += freed
 
-    async def _evict_entry(self, checksum: str) -> None:
+    def _evict_entry_locked(self, checksum: str) -> int | None:
+        """Evict a single cache entry while holding ``self._cache_lock``.
+
+        Returns freed bytes (0 if file was outside cache_dir or already absent),
+        or ``None`` if unlinking an existing cached file failed.
+        """
+        entry = self._cache.get(checksum)
+        if entry is None:
+            return 0
+
+        freed_bytes = 0
+        try:
+            in_cache_dir = entry.path.resolve().is_relative_to(
+                self._agent_config.cache_dir.resolve()
+            )
+        except OSError as e:
+            logger.warning(f"[NodeDataAgent] Failed to resolve cache path {entry.path}: {e}")
+            return None
+
+        # Remove file if in cache directory
+        if in_cache_dir and entry.path.exists():
+            try:
+                entry.path.unlink()
+                freed_bytes = entry.size_bytes
+                self._stats["bytes_evicted"] += entry.size_bytes
+            except OSError as e:
+                logger.warning(
+                    f"[NodeDataAgent] Failed to evict cached file {entry.path}: {e}"
+                )
+                return None
+
+        # Remove from indexes only after disk cleanup succeeded (or was not needed)
+        cache_key = f"{entry.config_key}:{entry.data_type}"
+        if self._cache_index.get(cache_key) == checksum:
+            self._cache_index.pop(cache_key, None)
+        del self._cache[checksum]
+        return freed_bytes
+
+    async def _evict_entry(self, checksum: str) -> bool:
         """Evict a single cache entry."""
         async with self._cache_lock:
-            if checksum not in self._cache:
-                return
-
-            entry = self._cache[checksum]
-
-            # Remove file if in cache directory
-            if entry.path.exists() and str(self._agent_config.cache_dir) in str(entry.path):
-                try:
-                    entry.path.unlink()
-                    self._stats["bytes_evicted"] += entry.size_bytes
-                except Exception:
-                    pass
-
-            # Remove from indexes
-            cache_key = f"{entry.config_key}:{entry.data_type}"
-            self._cache_index.pop(cache_key, None)
-            del self._cache[checksum]
+            return self._evict_entry_locked(checksum) is not None
 
     def get_status(self) -> dict[str, Any]:
         """Get agent status."""
