@@ -974,21 +974,20 @@ export function GameProvider({
           requesterUsername:
             typeof payload.requesterUsername === 'string' ? payload.requesterUsername : '',
         };
-        // Only a seat-specific confirmation can restore a vote after disconnect.
-        // An ordinary broadcast can arrive before or after that confirmation.
-        const confirmed =
+        // A rejoin lookup can refresh the inviter's name while our reply is in flight.
+        // Only a seat-specific confirmation can turn a pending reply into a saved vote.
+        const sameOffer =
           live &&
-          (offer.alreadyAccepted === true ||
-            (prior?.id === offer.id && activeRematch.current?.reply === 'waiting'));
-        if (
-          prior &&
+          prior?.id === offer.id &&
           prior.gameId === offer.gameId &&
-          prior.id === offer.id &&
-          prior.requesterId === offer.requesterId &&
+          prior.requesterId === offer.requesterId;
+        const reply = sameOffer ? (activeRematch.current?.reply ?? null) : null;
+        const confirmed = live && offer.alreadyAccepted === true;
+        if (
+          sameOffer &&
           prior.requesterUsername === offer.requesterUsername &&
           prior.expiresAt === offer.expiresAt &&
-          live &&
-          (!confirmed || activeRematch.current?.reply === 'waiting')
+          (!confirmed || reply === 'waiting')
         )
           return;
         // An expired offer may be repeated while its replacement is in flight.
@@ -996,7 +995,7 @@ export function GameProvider({
           rematchRequestId.current = offer.id;
           finishRematchRequest();
         }
-        updateRematch({ offer, reply: confirmed ? 'waiting' : null });
+        updateRematch({ offer, reply: confirmed ? 'waiting' : reply });
         // Another offer does not revoke the last accepted room. Multiplayer
         // seats may still be reviewing the result before opening it.
         setRematchLastStatus(null);
