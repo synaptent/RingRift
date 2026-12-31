@@ -13,6 +13,7 @@ interface Props extends Omit<TurnGuidePanelProps, 'lastTurn' | 'phase' | 'panelR
   placementTargets?: readonly Position[];
   nameOf: (seat: number) => string;
   paused: boolean;
+  helpOpen?: boolean;
   playing: boolean;
   showLastTurn: boolean;
   beginner: boolean;
@@ -85,7 +86,12 @@ function revealInstruction(panel: HTMLElement | null) {
   }
 }
 
-function useLocalGuide(state: GameState, engine: Props['engine'], title: string) {
+function useLocalGuide(
+  state: GameState,
+  engine: Props['engine'],
+  title: string,
+  helpOpen: boolean
+) {
   const panel = useRef<HTMLElement>(null);
   const previous = useRef<{
     engine: Props['engine'];
@@ -99,6 +105,10 @@ function useLocalGuide(state: GameState, engine: Props['engine'], title: string)
 
   useLayoutEffect(() => {
     const before = previous.current;
+    // The computer can finish its reply while the player reads Controls.
+    // Compare against the last visible step once help closes.
+    if (helpOpen && human && before?.engine === engine) return;
+
     // Declining a jump can end the computer's turn without another animation.
     // Remember the outgoing seat even when only the next player is human.
     previous.current = engine ? { engine, seat, moves, title } : null;
@@ -112,7 +122,7 @@ function useLocalGuide(state: GameState, engine: Props['engine'], title: string)
       before.title !== title &&
       (phase === 'ring_placement' || phase === 'movement');
     if (handoff || newStep) revealInstruction(panel.current);
-  }, [engine, human, moves, phase, seat, title]);
+  }, [engine, helpOpen, human, moves, phase, seat, title]);
   return panel;
 }
 
@@ -123,6 +133,7 @@ export function SandboxTurnGuide({
   nameOf,
   guide,
   paused,
+  helpOpen = false,
   playing,
   showLastTurn,
   beginner,
@@ -130,7 +141,7 @@ export function SandboxTurnGuide({
   ...panel
 }: Props) {
   // A human landing can still be animating when the next turn begins.
-  const panelRef = useLocalGuide(state, paused ? null : engine, guide.title);
+  const panelRef = useLocalGuide(state, paused ? null : engine, guide.title, helpOpen);
   const explain = beginner && showLastTurn && !playing && !paused;
   const score = useMemo(
     () =>
