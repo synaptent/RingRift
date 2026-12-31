@@ -83,16 +83,18 @@ async function saveDuringMovement(preset = 'sq8-2h') {
     }
     return within(await screen.findByTestId('victory-modal'));
   };
-  return { engine, bytes, open, choose, finishOnTime };
+  return { engine, bytes, open, choose, finishOnTime, setup: () => sandbox };
 }
 
 it('distinguishes a loaded position from a recorded game and records a fresh rematch', async () => {
   const store = jest
     .spyOn(local, 'storeGameLocally')
     .mockResolvedValue({ success: true, id: 'game' });
-  const { engine, open, choose, finishOnTime } = await saveDuringMovement('learn-basics');
+  const { engine, open, choose, finishOnTime, setup } = await saveDuringMovement('learn-basics');
   const panel = () => within(screen.getByTestId('sandbox-advanced-sidebar-panels'));
   expect(panel().getByText('Automatic saving is on.')).toBeInTheDocument();
+  // A guest can browse saved positions after choosing Classic in setup.
+  act(() => setup().setConfig((prev) => ({ ...prev, rules: { classic: true } })));
   await open();
   await choose();
   expect(engine().getStateAtMoveIndex(0)).not.toBeNull();
@@ -103,6 +105,7 @@ it('distinguishes a loaded position from a recorded game and records a fresh rem
   expect(panel().getByText('This game won’t be saved as a replay.')).toBeInTheDocument();
   expect(panel().getByRole('checkbox', { name: 'Save future games' })).toBeChecked();
   const restored = engine();
+  expect(restored.getGameState().rulesOptions?.pointsTarget).toBe(48);
   const result = await finishOnTime();
   expect(result.getByText(/You ran out of time/)).toBeVisible();
   expect(engine()).toBe(restored);
@@ -112,6 +115,13 @@ it('distinguishes a loaded position from a recorded game and records a fresh rem
   });
   expect(engine()).not.toBe(restored);
   expect(engine().getGameState().moveHistory).toHaveLength(0);
+  expect(engine().getGameState().rulesOptions).toEqual(restored.getGameState().rulesOptions);
+  expect(
+    engine()
+      .getGameState()
+      .players.map((p) => p.ringsInHand)
+  ).toEqual([24, 24]);
+  expect(setup().config.rules).toEqual({ classic: true });
   expect(engine().bestOfTwoActive).toBe(true);
   expect(panel().getByText('Automatic saving is on.')).toBeInTheDocument();
   await act(async () => {

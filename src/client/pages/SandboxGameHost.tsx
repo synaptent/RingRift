@@ -165,6 +165,7 @@ let resetAfterReload = false;
 // SandboxProvider retains the engine across route changes. A rematch or a
 // freshly loaded scenario gets a new engine, even if it reuses a game ID.
 const recordedCompletions = new WeakSet<ClientSandboxEngine>();
+const builtInPositions = new WeakSet<ClientSandboxEngine>();
 const untimedGames = new WeakSet<ClientSandboxEngine>();
 // Wall time in the result summary includes time away during an active game.
 // The player clock and recorded move times have separate lifecycles.
@@ -194,6 +195,7 @@ const consumedDiagnostics = new WeakSet<object>();
 function continueGame(from: ClientSandboxEngine, to: ClientSandboxEngine, gameId: string) {
   // A result that was already counted is not counted again.
   if (recordedCompletions.has(from)) recordedCompletions.add(to);
+  if (builtInPositions.has(from)) builtInPositions.add(to);
   const time = matchTimes.get(from);
   if (time) matchTimes.set(to, { ...time, gameId, durationMs: null });
   const thinking = aiTimings.get(from);
@@ -593,7 +595,7 @@ export const SandboxGameHost: React.FC = () => {
     (scenario: LoadableScenario): ClientSandboxEngine | null => {
       // Validation must finish before setConfig or initLocalSandboxEngine.
       const playback = prepareRecordedPlayback(scenario);
-      const { boardType, playerCount, selfPlayMeta, keepSeats } = scenario;
+      const { boardType, playerCount, selfPlayMeta, keepSeats, state } = scenario;
       const playerTypes = scenario.practice
         ? guidedSeats(playerCount)
         : scenarioSeats(playerCount, Boolean(selfPlayMeta), keepSeats);
@@ -617,12 +619,8 @@ export const SandboxGameHost: React.FC = () => {
       if (!engine) return null;
 
       // Ordinary teaching scenarios can start live. Preserve recorded results.
-      const scenarioState = selfPlayMeta
-        ? scenario.state
-        : { ...scenario.state, gameId: engine.getGameState().id };
-
       engine.initFromSerializedState(
-        scenarioState,
+        selfPlayMeta ? state : { ...state, gameId: engine.getGameState().id },
         playerTypes,
         interactionHandler,
         aiDifficulties,
@@ -630,6 +628,7 @@ export const SandboxGameHost: React.FC = () => {
         scenario.opening,
         !selfPlayMeta
       );
+      if (scenario.source !== 'custom') builtInPositions.add(engine);
       return engine;
     },
     [
@@ -1161,8 +1160,9 @@ export const SandboxGameHost: React.FC = () => {
   }, [sandboxEngine, resetAiServiceStatus]);
 
   const sandboxVictoryResult = sandboxEngine ? sandboxEngine.getVictoryResult() : null;
+  const exercise = sandboxEngine && builtInPositions.has(sandboxEngine);
   const rematch = useRematchPress(
-    lifecycleActions.rematch,
+    () => lifecycleActions.rematch(exercise ? null : sandboxGameState),
     isConfigured && !!sandboxEngine && !sandboxVictoryResult
   );
   const sandboxGameEndExplanation = sandboxEngine ? sandboxEngine.getGameEndExplanation() : null;
