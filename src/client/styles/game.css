@@ -58,9 +58,9 @@
   }
 }
 
-/* On a short phone, the scores above a local board can push the running
-   clock and the ring count off screen. Keep the board still between turns. */
-@media (width < 35rem) and (height < 43rem) {
+/* Keep the scores below the local board at every phone height. Showing
+   or hiding the browser bar must not move a different cell under a tap. */
+@media (width < 35rem) {
   [data-local-game] .game-table {
     grid-template-areas: 'board' 'guide' 'others' 'near' 'tools';
   }
@@ -70,9 +70,9 @@
   }
 }
 
-/* Put the next action beside the board on short phones. The scores may
+/* Put the next action beside the board in landscape. The scores may
    need several rows, so show them below the guide and give tools the full width. */
-@media (35rem <= width < 64rem) and (max-height: 32rem) {
+@media (35rem <= width < 64rem) and (orientation: landscape) {
   .game-table {
     --board-max-height: calc(100dvh - 4rem);
 
@@ -84,7 +84,7 @@
   }
 }
 
-@media (min-width: 64rem), (min-width: 35rem) and (max-height: 32rem) {
+@media (min-width: 64rem), (min-width: 35rem) and (orientation: landscape) {
   .game-table-others {
     grid-area: others;
   }

@@ -89,3 +89,53 @@ test.describe('First turn on a landscape phone', () => {
     await expect(board.getByRole('button', { name: /Stack height 2, cap 2/ })).toBeVisible();
   });
 });
+
+test.describe('Keeping the opening cell under a finger', () => {
+  test.use({ hasTouch: true });
+
+  for (const [preset, coordinate] of [
+    ['sq8-2h', 3],
+    ['hex8-2h', 0],
+  ] as const) {
+    for (const [width, height, taller] of [
+      [375, 680, 700],
+      [844, 500, 528],
+    ] as const) {
+      test(`${preset} at ${width}px keeps its target when the browser bar changes`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width, height });
+        await goToSandbox(page, '/sandbox?preset=' + preset);
+        const cell = page
+          .getByTestId('board-view')
+          .locator(`button[data-x="${coordinate}"][data-y="${coordinate}"]`);
+        await expect(cell).toBeVisible();
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        const point = await cell.evaluate((element) => {
+          const rect = element.getBoundingClientRect();
+          return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+        });
+
+        const underFinger = () =>
+          cell.evaluate((element, { x, y }) => {
+            const rect = element.getBoundingClientRect();
+            return (
+              rect.top >= 0 &&
+              rect.left >= 0 &&
+              rect.bottom <= innerHeight &&
+              rect.right <= innerWidth &&
+              element.contains(document.elementFromPoint(x, y))
+            );
+          }, point);
+        await expect.poll(underFinger).toBe(true);
+
+        // A locator tap would follow a moving target. Use the original screen point.
+        await page.setViewportSize({ width, height: taller });
+        await page.touchscreen.tap(point.x, point.y);
+        await expect(cell).toHaveAttribute('aria-pressed', 'true');
+        await page.setViewportSize({ width, height });
+        await expect.poll(underFinger).toBe(true);
+      });
+    }
+  }
+});
