@@ -431,10 +431,6 @@ class TestOnExplorationBoost:
             duration_seconds=7200,
         )
 
-        # Handler looks for SELFPLAY_SCHEDULER but that doesn't exist
-        # So no call will be made since the daemon type doesn't match
-        # This test verifies behavior with SELFPLAY_COORDINATOR
-
 
 class TestOnDaemonStatusChanged:
     """Tests for _on_daemon_status_changed handler."""
