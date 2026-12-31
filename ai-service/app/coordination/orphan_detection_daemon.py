@@ -24,6 +24,7 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+from contextlib import closing
 import logging
 import os
 import sqlite3
@@ -32,6 +33,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logger = logging.getLogger(__name__)
 
@@ -384,7 +387,9 @@ class OrphanDetectionDaemon(HandlerBase):
             def _get_game_count() -> int | None:
                 """Sync helper to fetch game count from database."""
                 try:
-                    with sqlite3.connect(str(db_path)) as conn:
+                    with closing(
+                        open_readonly_sqlite(db_path, recover_hot_journal=True)
+                    ) as conn:
                         cursor = conn.execute("SELECT COUNT(*) FROM games")
                         result = cursor.fetchone()
                         return result[0] if result else None

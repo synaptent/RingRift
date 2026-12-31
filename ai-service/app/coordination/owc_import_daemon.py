@@ -558,8 +558,13 @@ class OWCImportDaemon(HandlerBase, ImportDaemonMixin):
             return 0
 
         try:
+            from contextlib import closing
             import sqlite3
-            with sqlite3.connect(str(canonical_path)) as conn:
+            from app.utils.sqlite_utils import open_readonly_sqlite
+
+            with closing(
+                open_readonly_sqlite(canonical_path, recover_hot_journal=True)
+            ) as conn:
                 cursor = conn.execute("SELECT COUNT(*) FROM games WHERE winner IS NOT NULL")
                 return cursor.fetchone()[0]
         except (sqlite3.Error, OSError, TypeError) as e:
