@@ -42,7 +42,7 @@ export interface GameReview {
   boardAt: (step: number) => BoardState | null;
   /** Optional full GameState snapshot at step N (0..moves.length) for rich review tools. */
   stateAt?: (step: number) => GameState | null;
-  /** Local game result. A points graph alone cannot tell who won on territory. */
+  /** Result for the final review step. A points graph alone cannot tell who won on territory. */
   localReason?: GameResult['reason'];
   /** Timeout without a departure move. Applies only at the last frame. */
   clockEnding?: { expiredSeat: number; winner: number };
@@ -673,6 +673,7 @@ export async function loadOnlineReview(
   states.push(final);
   return {
     moves: movesForDisplay,
+    localReason: record.outcome,
     ...(clockEnding && { clockEnding }),
     ...(resignationWinner !== undefined && { resignationWinner }),
     boardAt: (step) => (Number.isInteger(step) ? (boards[step] ?? null) : null),

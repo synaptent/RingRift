@@ -132,7 +132,9 @@ it('checks the same pre-payment frame in the end-of-game review', async () => {
     })),
     result: { winner: 1, reason: 'ring_elimination' },
   });
-  expect((await loadOnlineReview(end)).moves).toHaveLength(rows.length);
+  const review = await loadOnlineReview(end);
+  expect(review.moves).toHaveLength(rows.length);
+  expect(review.localReason).toBe('ring_elimination');
   const changed = room.slice();
   changed[payment] = { ...room[payment], eliminatedRings: oneRing };
   await expect(loadOnlineReview({ ...end, moveHistory: changed })).rejects.toThrow(/move 147\b/i);

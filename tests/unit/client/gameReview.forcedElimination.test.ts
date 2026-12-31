@@ -1,6 +1,7 @@
 import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { GameHistoryPanel } from '../../../src/client/components/GameHistoryPanel';
+import { GameReviewDialog } from '../../../src/client/components/GameReviewDialog';
 
 import { gameApi, type GameHistoryResponse } from '../../../src/client/services/api';
 import { loadOnlineReview, sameReviewPosition } from '../../../src/client/services/gameReview';
@@ -269,6 +270,22 @@ it('rechecks a corrected payment in the sidebar when the saved cap was omitted',
   await act(async () => view.rerender(panel(game)));
   await open();
   expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
+});
+
+it('explains the hosted win at the last step, using the seats after the swap', async () => {
+  const load = () => loadOnlineReview(game, undefined, 'last_player_standing');
+  await act(async () => {
+    render(React.createElement(GameReviewDialog, { load, onBack: jest.fn() }));
+  });
+  const step = screen.getByTestId('review-step');
+  expect(step).not.toHaveTextContent(/won\./);
+  fireEvent.click(screen.getByRole('button', { name: 'Jump to end' }));
+  // Seat two took the last action, but seat one won after the swap.
+  expect(step).toHaveTextContent(
+    'Player 1 won. For 3 full rounds, only Player 1 could place, move or capture.'
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Step back' }));
+  expect(step).not.toHaveTextContent(/won\./);
 });
 
 it('accepts a verified cost, a legacy omission and new timestamps', async () => {
