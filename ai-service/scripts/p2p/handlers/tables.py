@@ -25,11 +25,13 @@ import json
 import logging
 import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from app.utils.sqlite_utils import open_readonly_sqlite
 from scripts.p2p.db_helpers import p2p_db_connection
 from .base import BaseP2PHandler
 from .timeout_decorator import handler_timeout, HANDLER_TIMEOUT_GOSSIP
@@ -102,18 +104,20 @@ class TableHandlersMixin(BaseP2PHandler):
 
         def _fetch_elo_data() -> list[tuple[Any, ...]]:
             """Blocking SQLite query - runs in thread pool."""
-            with p2p_db_connection(db_path) as conn:
+            with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
                 cursor = conn.cursor()
+                cols = {row[1] for row in cursor.execute("PRAGMA table_info(elo_ratings)")}
+                id_col = "participant_id" if "participant_id" in cols else "model_id"
 
-                query = """
-                    SELECT model_id, rating, games_played, wins, losses
+                query = f"""
+                    SELECT {id_col}, rating, games_played, wins, losses
                     FROM elo_ratings
                     WHERE games_played >= 10
                 """
                 params: list[Any] = []
 
                 if nn_only:
-                    query += " AND (model_id LIKE '%nn%' OR model_id LIKE '%NN%' OR model_id LIKE '%baseline%')"
+                    query += f" AND ({id_col} LIKE '%nn%' OR {id_col} LIKE '%NN%' OR {id_col} LIKE '%baseline%')"
 
                 query += " ORDER BY rating DESC LIMIT ?"
                 params.append(limit)

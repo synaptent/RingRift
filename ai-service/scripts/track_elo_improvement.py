@@ -26,6 +26,12 @@ def get_db_connection(db_path: str) -> sqlite3.Connection:
     return conn
 
 
+def _id_column(conn: sqlite3.Connection, table: str) -> str:
+    """Return the identifier column for a unified or legacy Elo table."""
+    cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    return "participant_id" if "participant_id" in cols else "model_id"
+
+
 def print_section(title: str):
     """Print a section header."""
     print()
@@ -38,8 +44,9 @@ def show_current_standings(conn: sqlite3.Connection, limit: int = 20):
     """Show current top Elo standings by config."""
     print_section("CURRENT TOP ELO BY CONFIG")
 
-    query = """
-    SELECT board_type, num_players, model_id, rating, games_played, wins, losses,
+    elo_id = _id_column(conn, "elo_ratings")
+    query = f"""
+    SELECT board_type, num_players, {elo_id} as model_id, rating, games_played, wins, losses,
            datetime(last_update, 'unixepoch', 'localtime') as last_seen
     FROM elo_ratings
     WHERE games_played >= 5
@@ -61,10 +68,11 @@ def show_peak_elo_by_config(conn: sqlite3.Connection):
     """Show all-time peak Elo for each config."""
     print_section("ALL-TIME PEAK ELO BY CONFIG")
 
-    query = """
+    elo_id = _id_column(conn, "elo_ratings")
+    query = f"""
     SELECT e.board_type, e.num_players,
            MAX(e.rating) as peak_rating,
-           (SELECT model_id FROM elo_ratings e2
+           (SELECT {elo_id} FROM elo_ratings e2
             WHERE e2.board_type = e.board_type AND e2.num_players = e.num_players
             ORDER BY rating DESC LIMIT 1) as best_model
     FROM elo_ratings e
@@ -87,12 +95,13 @@ def show_elo_progression(conn: sqlite3.Connection, hours: int = 24):
     print_section(f"ELO PROGRESSION (Last {hours} hours)")
 
     cutoff = datetime.now().timestamp() - (hours * 3600)
+    hist_id = _id_column(conn, "rating_history")
 
-    query = """
+    query = f"""
     SELECT datetime(CAST(timestamp/3600 AS INTEGER)*3600, 'unixepoch', 'localtime') as hour,
            MAX(rating) as peak_elo,
            AVG(rating) as avg_elo,
-           COUNT(DISTINCT model_id) as models_active,
+           COUNT(DISTINCT {hist_id}) as models_active,
            COUNT(*) as updates
     FROM rating_history
     WHERE timestamp >= ?
@@ -118,19 +127,20 @@ def show_model_improvement(conn: sqlite3.Connection, _model_prefix: str = "nn"):
     """Show improvement trajectory for neural net models."""
     print_section("NEURAL NET MODEL IMPROVEMENT")
 
-    query = """
-    SELECT model_id,
+    hist_id = _id_column(conn, "rating_history")
+    query = f"""
+    SELECT {hist_id} as model_id,
            MIN(rating) as start_rating,
            MAX(rating) as peak_rating,
            (SELECT rating FROM rating_history r2
-            WHERE r2.model_id = r.model_id
+            WHERE r2.{hist_id} = r.{hist_id}
             ORDER BY timestamp DESC LIMIT 1) as current_rating,
            COUNT(*) as rating_updates,
            MIN(timestamp) as first_seen,
            MAX(timestamp) as last_seen
     FROM rating_history r
-    WHERE model_id LIKE '%nn%' OR model_id LIKE '%ringrift%'
-    GROUP BY model_id
+    WHERE {hist_id} LIKE '%nn%' OR {hist_id} LIKE '%ringrift%'
+    GROUP BY {hist_id}
     HAVING COUNT(*) >= 5
     ORDER BY peak_rating DESC
     LIMIT 15
@@ -150,10 +160,11 @@ def show_training_impact(conn: sqlite3.Connection):
     print_section("TRAINING ITERATION ANALYSIS")
 
     # Extract iteration info from model names
-    query = """
-    SELECT model_id, rating, games_played
+    elo_id = _id_column(conn, "elo_ratings")
+    query = f"""
+    SELECT {elo_id} as model_id, rating, games_played
     FROM elo_ratings
-    WHERE model_id LIKE '%baseline%' AND games_played >= 10
+    WHERE {elo_id} LIKE '%baseline%' AND games_played >= 10
     ORDER BY rating DESC
     """
 
@@ -187,10 +198,12 @@ def show_summary_stats(conn: sqlite3.Connection):
     print_section("SUMMARY STATISTICS")
 
     stats = {}
+    elo_id = _id_column(conn, "elo_ratings")
+    hist_id = _id_column(conn, "rating_history")
 
     # Total participants
     stats['total_models'] = conn.execute(
-        "SELECT COUNT(DISTINCT model_id) FROM elo_ratings"
+        f"SELECT COUNT(DISTINCT {elo_id}) FROM elo_ratings"
     ).fetchone()[0]
 
     # Total games
@@ -205,22 +218,22 @@ def show_summary_stats(conn: sqlite3.Connection):
 
     # Peak Elo ever
     peak = conn.execute(
-        "SELECT MAX(rating), model_id FROM elo_ratings WHERE games_played >= 10"
+        f"SELECT MAX(rating), {elo_id} FROM elo_ratings WHERE games_played >= 10"
     ).fetchone()
-    stats['peak_elo'] = peak[0] if peak else 0
-    stats['peak_model'] = peak[1] if peak else 'N/A'
+    stats['peak_elo'] = peak[0] if peak and peak[0] is not None else 0
+    stats['peak_model'] = peak[1] if peak and peak[1] else 'N/A'
 
     # Elo gain (best model start to peak)
-    gain = conn.execute("""
-        SELECT MAX(rating) - MIN(rating) as gain, model_id
+    gain = conn.execute(f"""
+        SELECT MAX(rating) - MIN(rating) as gain, {hist_id}
         FROM rating_history
-        GROUP BY model_id
+        GROUP BY {hist_id}
         HAVING COUNT(*) >= 10
         ORDER BY gain DESC
         LIMIT 1
     """).fetchone()
-    stats['max_gain'] = gain[0] if gain else 0
-    stats['gain_model'] = gain[1] if gain else 'N/A'
+    stats['max_gain'] = gain[0] if gain and gain[0] is not None else 0
+    stats['gain_model'] = gain[1] if gain and gain[1] else 'N/A'
 
     print(f"Total Models:      {stats['total_models']}")
     print(f"Total Games:       {stats['total_games']:.0f}")
@@ -233,14 +246,26 @@ def export_to_csv(conn: sqlite3.Connection, output_path: str):
     """Export rating history to CSV for external analysis."""
     import csv
 
-    query = """
-    SELECT r.model_id, r.rating, r.games_played,
-           datetime(r.timestamp, 'unixepoch') as time,
-           e.board_type, e.num_players
-    FROM rating_history r
-    LEFT JOIN elo_ratings e ON r.model_id = e.model_id
-    ORDER BY r.timestamp
-    """
+    hist_cols = {row[1] for row in conn.execute("PRAGMA table_info(rating_history)")}
+    hist_id = "participant_id" if "participant_id" in hist_cols else "model_id"
+    if {"board_type", "num_players"} <= hist_cols:
+        query = f"""
+        SELECT r.{hist_id}, r.rating, r.games_played,
+               datetime(r.timestamp, 'unixepoch') as time,
+               r.board_type, r.num_players
+        FROM rating_history r
+        ORDER BY r.timestamp
+        """
+    else:
+        elo_id = _id_column(conn, "elo_ratings")
+        query = f"""
+        SELECT r.{hist_id}, r.rating, r.games_played,
+               datetime(r.timestamp, 'unixepoch') as time,
+               e.board_type, e.num_players
+        FROM rating_history r
+        LEFT JOIN elo_ratings e ON r.{hist_id} = e.{elo_id}
+        ORDER BY r.timestamp
+        """
 
     with open(output_path, 'w', newline='') as f:
         writer = csv.writer(f)
