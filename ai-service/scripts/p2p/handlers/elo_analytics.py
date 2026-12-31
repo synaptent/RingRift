@@ -15,12 +15,13 @@ import asyncio
 import logging
 import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from aiohttp import web
 
-from scripts.p2p.db_helpers import p2p_db_connection as safe_db_connection
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 if TYPE_CHECKING:
     pass
@@ -162,7 +163,7 @@ class EloAnalyticsHandlersMixin:
                     if not db_path.exists():
                         continue
                     try:
-                        with safe_db_connection(db_path) as conn:
+                        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
                             cursor = conn.cursor()
                             cursor.execute("SELECT COUNT(*) FROM rating_history WHERE timestamp > ?", (cutoff_ts,))
                             count = cursor.fetchone()[0]
@@ -171,10 +172,11 @@ class EloAnalyticsHandlersMixin:
 
                             cursor.execute("PRAGMA table_info(rating_history)")
                             columns = {col[1] for col in cursor.fetchall()}
+                            id_col = "participant_id" if "participant_id" in columns else "model_id"
 
                             if "board_type" in columns:
-                                query = """
-                                    SELECT participant_id, board_type, num_players, rating, games_played, timestamp
+                                query = f"""
+                                    SELECT {id_col}, board_type, num_players, rating, games_played, timestamp
                                     FROM rating_history
                                     WHERE timestamp > ?
                                 """
@@ -187,20 +189,18 @@ class EloAnalyticsHandlersMixin:
                                         query += " AND board_type = ? AND num_players = ?"
                                         params.extend([bt, npl])
                             else:
-                                query = """
-                                    SELECT model_id, rating, games_played, timestamp
+                                query = f"""
+                                    SELECT {id_col}, rating, games_played, timestamp
                                     FROM rating_history
                                     WHERE timestamp > ?
                                 """
                                 params = [cutoff_ts]
 
                             if mdl_filter:
-                                col = "participant_id" if "participant_id" in columns else "model_id"
-                                query += f" AND {col} LIKE ?"
+                                query += f" AND {id_col} LIKE ?"
                                 params.append(f"%{mdl_filter}%")
                             if nn_flag:
-                                col = "participant_id" if "participant_id" in columns else "model_id"
-                                query += f" AND ({col} LIKE '%nn%' OR {col} LIKE '%NN%')"
+                                query += f" AND ({id_col} LIKE '%nn%' OR {id_col} LIKE '%NN%')"
 
                             query += f" ORDER BY timestamp DESC LIMIT {lim}"
                             cursor.execute(query, params)
