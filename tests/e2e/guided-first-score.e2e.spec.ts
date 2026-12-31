@@ -69,11 +69,50 @@ test('a guided guest scores on the first Best of two marker', async ({ page }, i
     : 'Your last turn: 1 ring out × 1 stack = 1 point.';
   await expect(gain).toHaveText(explanation);
   await expect(gain).toBeInViewport({ ratio: 1 });
-  await expect(you.getByText(`${held + 1} of 48`, { exact: true })).toBeVisible();
+  const points = held + 1;
+  await expect(you.getByText(`${points} of 48`, { exact: true })).toBeVisible();
   await info.attach('guided-first-score', {
     body: await page.screenshot({ animations: 'disabled' }),
     contentType: 'image/png',
   });
+
+  // Only simulate elapsed time, after the real opponent has finished its reply.
+  const now = await page.evaluate(() => Date.now());
+  await page.clock.setFixedTime(new Date(now + 16 * 60_000));
+  const result = page.getByTestId('victory-modal');
+  await expect(result).toContainText('You ran out of time.');
+  const scores = result.getByRole('table', { name: 'Final scores' });
+  const guest = scores.getByRole('row', { name: /^You\b/ });
+  await expect(guest.locator('th[scope="row"] + td')).toHaveText(String(points));
+  await result.getByRole('button', { name: 'Review game' }).tap();
+  const review = page.getByRole('dialog', { name: 'Game review', exact: true });
+  await review.getByRole('button', { name: 'Jump to end' }).tap();
+  await expect(review.getByTestId('review-step')).toContainText(
+    'Player 1 ran out of time. Player 2 won.'
+  );
+  await review.getByText('Points over time', { exact: true }).tap();
+  const total = review.getByText(`Colour 1: ${points}`, { exact: true });
+  await total.scrollIntoViewIfNeeded();
+  await expect(total).toBeInViewport({ ratio: 1 });
+  await info.attach('guided-score-review', {
+    body: await page.screenshot({ animations: 'disabled' }),
+    contentType: 'image/png',
+  });
+  await review.getByRole('button', { name: 'Back to result' }).tap();
+  await expect(result).toContainText('You ran out of time.');
+  await result.getByRole('button', { name: 'Play again' }).tap();
+  await expect(result).toBeHidden();
+  await expect(turn).toBeVisible();
+  await expect(gain).toHaveCount(0);
+  await expect(opponent).toContainText('Best of two');
+  await expect(page.getByTestId('player-clock-1')).toHaveText('15:00');
+  for (const panel of [you, opponent]) {
+    await expect(panel).toContainText('24 rings to place');
+    await expect(panel.getByText('0 of 48', { exact: true })).toBeVisible();
+  }
+  await board.getByRole('button', { name: /^Cell a8\./ }).tap();
+  await expect(guide).toContainText('Now move 1 or more spaces');
+  await expect(you).toContainText('23 rings to place');
   await assertNoErrors(page);
   expect(errors).toEqual([]);
   expect(requests).toEqual([]);
