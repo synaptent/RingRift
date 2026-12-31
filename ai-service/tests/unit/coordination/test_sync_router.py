@@ -651,63 +651,100 @@ class TestSyncRouterEventHandlers:
 
     @pytest.mark.asyncio
     async def test_on_new_games_available(self, mock_manifest, mock_cluster_config):
-        """Test _on_new_games_available handler."""
-        with patch("app.coordination.sync_router.load_cluster_config", return_value=mock_cluster_config), \
-             patch("app.coordination.sync_router.get_host_provider", return_value="local"):
-            from app.coordination.sync_router import SyncRouter
-            
+        """Test _on_new_games_available routes new games to available targets."""
+        with (
+            patch("app.coordination.sync_router.load_cluster_config", return_value=mock_cluster_config),
+            patch("app.coordination.sync_router.get_host_provider", return_value="local"),
+        ):
+            from app.coordination.sync_router import DataType, NodeSyncCapability, SyncRouter
+
             router = SyncRouter(manifest=mock_manifest)
-            
+            target = NodeSyncCapability(node_id="target-node-1")
+
             event = MagicMock()
-            event.source_node = "selfplay-node-1"
-            event.game_count = 100
-            event.config_key = "hex8_2p"
-            
-            # Should not raise
-            await router._on_new_games_available(event)
+            event.payload = {"source": "selfplay-node-1", "count": 100, "config_key": "hex8_2p"}
+
+            with (
+                patch.object(router, "get_sync_targets", return_value=[target]) as mock_targets,
+                patch.object(router, "_emit_sync_routing_decision", new_callable=AsyncMock) as mock_emit,
+            ):
+                await router._on_new_games_available(event)
+
+            mock_targets.assert_called_once_with(
+                data_type=DataType.GAME,
+                exclude_nodes=["selfplay-node-1"],
+                max_targets=5,
+            )
+            mock_emit.assert_awaited_once_with(
+                source="selfplay-node-1",
+                targets=["target-node-1"],
+                data_type=DataType.GAME,
+                reason="new_games:100",
+            )
 
     @pytest.mark.asyncio
     async def test_on_training_started(self, mock_manifest, mock_cluster_config):
-        """Test _on_training_started handler."""
-        with patch("app.coordination.sync_router.load_cluster_config", return_value=mock_cluster_config), \
-             patch("app.coordination.sync_router.get_host_provider", return_value="local"):
-            from app.coordination.sync_router import SyncRouter
-            
+        """Test _on_training_started marks an existing node as training priority."""
+        with (
+            patch("app.coordination.sync_router.load_cluster_config", return_value=mock_cluster_config),
+            patch("app.coordination.sync_router.get_host_provider", return_value="local"),
+        ):
+            from app.coordination.sync_router import NodeSyncCapability, SyncRouter
+
             router = SyncRouter(manifest=mock_manifest)
-            
+            cap = NodeSyncCapability(node_id="training-node-1", is_training_node=False, is_priority_node=False)
+            router._node_capabilities["training-node-1"] = cap
+
             event = MagicMock()
-            event.node_id = "training-node-1"
-            event.config_key = "hex8_2p"
-            
+            event.payload = {"node_id": "training-node-1", "config_key": "hex8_2p"}
+
             await router._on_training_started(event)
+            assert cap.is_training_node is True
+            assert cap.is_priority_node is True
 
     @pytest.mark.asyncio
     async def test_on_host_online(self, mock_manifest, mock_cluster_config):
-        """Test _on_host_online handler."""
-        with patch("app.coordination.sync_router.load_cluster_config", return_value=mock_cluster_config), \
-             patch("app.coordination.sync_router.get_host_provider", return_value="local"):
+        """Test _on_host_online registers a newly online node."""
+        with (
+            patch("app.coordination.sync_router.load_cluster_config", return_value=mock_cluster_config),
+            patch("app.coordination.sync_router.get_host_provider", return_value="local"),
+        ):
             from app.coordination.sync_router import SyncRouter
-            
+
             router = SyncRouter(manifest=mock_manifest)
-            
+            assert "new-node" not in router._node_capabilities
+
             event = MagicMock()
-            event.node_id = "new-node"
-            
+            event.payload = {"node_id": "new-node"}
+
             await router._on_host_online(event)
+            assert "new-node" in router._node_capabilities
 
     @pytest.mark.asyncio
     async def test_on_host_offline(self, mock_manifest, mock_cluster_config):
-        """Test _on_host_offline handler."""
-        with patch("app.coordination.sync_router.load_cluster_config", return_value=mock_cluster_config), \
-             patch("app.coordination.sync_router.get_host_provider", return_value="local"):
-            from app.coordination.sync_router import SyncRouter
-            
+        """Test _on_host_offline disables receive capabilities for the offline node."""
+        with (
+            patch("app.coordination.sync_router.load_cluster_config", return_value=mock_cluster_config),
+            patch("app.coordination.sync_router.get_host_provider", return_value="local"),
+        ):
+            from app.coordination.sync_router import NodeSyncCapability, SyncRouter
+
             router = SyncRouter(manifest=mock_manifest)
-            
+            cap = NodeSyncCapability(
+                node_id="offline-node",
+                can_receive_games=True,
+                can_receive_models=True,
+                can_receive_npz=True,
+            )
+            router._node_capabilities["offline-node"] = cap
+
             event = MagicMock()
-            event.node_id = "offline-node"
-            
+            event.payload = {"node_id": "offline-node"}
+
             await router._on_host_offline(event)
+            assert cap.can_receive_games is False
+            assert cap.can_receive_models is False
+            assert cap.can_receive_npz is False
 
     @pytest.mark.asyncio
     async def test_on_backpressure_activated(self, mock_manifest, mock_cluster_config):
@@ -869,16 +906,17 @@ class TestSyncRouterWiring:
     """Tests for SyncRouter event wiring."""
 
     def test_wire_to_event_router_handles_errors(self, mock_manifest, mock_cluster_config):
-        """Test wire_to_event_router handles errors gracefully."""
-        with patch("app.coordination.sync_router.load_cluster_config", return_value=mock_cluster_config), \
-             patch("app.coordination.sync_router.get_host_provider", return_value="local"):
+        """Test wire_to_event_router catches ImportError and leaves router unwired."""
+        with (
+            patch("app.coordination.sync_router.load_cluster_config", return_value=mock_cluster_config),
+            patch("app.coordination.sync_router.get_host_provider", return_value="local"),
+            patch.dict("sys.modules", {"app.coordination.event_router": None}),
+        ):
             from app.coordination.sync_router import SyncRouter
 
             router = SyncRouter(manifest=mock_manifest)
-
-            # Should not raise even if event router is not available
-            # (the method catches ImportError and other exceptions)
-            router.wire_to_event_router()  # No exception = success
+            router.wire_to_event_router()
+            assert getattr(router, "_wired_to_event_router", False) is False
 
     def test_wire_to_event_router_success(self, mock_manifest, mock_cluster_config):
         """Test wire_to_event_router uses the unified subscribe helper."""
