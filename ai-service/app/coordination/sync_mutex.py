@@ -137,10 +137,14 @@ class SyncMutex:
                 timeout=float(SQLITE_TIMEOUT),
                 check_same_thread=False,
             )
-            conn.row_factory = sqlite3.Row
-            conn.execute('PRAGMA journal_mode=WAL')
-            conn.execute(f'PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}')
-            conn.execute('PRAGMA synchronous=NORMAL')
+            try:
+                conn.row_factory = sqlite3.Row
+                conn.execute('PRAGMA journal_mode=WAL')
+                conn.execute(f'PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}')
+                conn.execute('PRAGMA synchronous=NORMAL')
+            except BaseException:
+                conn.close()
+                raise
             self._local.conn = conn
             self._local.conn_thread_id = threading.get_ident()
             # Track connection for cleanup on process exit (Dec 2025)

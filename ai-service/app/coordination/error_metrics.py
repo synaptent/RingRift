@@ -35,21 +35,25 @@ def _get_conn() -> sqlite3.Connection:
         return _conn
     _DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(_DB_PATH), check_same_thread=False, timeout=5.0)
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS errors ("
-        "  ts REAL, daemon TEXT, error_class TEXT, msg_hash TEXT, msg_preview TEXT)"
-    )
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_errors_ts ON errors(ts)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_errors_daemon ON errors(daemon)")
-    # Rotate old rows + VACUUM on startup
-    cutoff = time.time() - _RETENTION_DAYS * 86400
-    conn.execute("DELETE FROM errors WHERE ts < ?", (cutoff,))
-    conn.commit()
     try:
-        conn.execute("VACUUM")
-    except sqlite3.OperationalError:
-        pass  # VACUUM can fail if another connection holds a lock
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS errors ("
+            "  ts REAL, daemon TEXT, error_class TEXT, msg_hash TEXT, msg_preview TEXT)"
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_errors_ts ON errors(ts)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_errors_daemon ON errors(daemon)")
+        # Rotate old rows + VACUUM on startup
+        cutoff = time.time() - _RETENTION_DAYS * 86400
+        conn.execute("DELETE FROM errors WHERE ts < ?", (cutoff,))
+        conn.commit()
+        try:
+            conn.execute("VACUUM")
+        except sqlite3.OperationalError:
+            pass  # VACUUM can fail if another connection holds a lock
+    except BaseException:
+        conn.close()
+        raise
     _conn = conn
     return conn
 

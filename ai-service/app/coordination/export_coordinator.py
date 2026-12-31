@@ -15,7 +15,7 @@ import os
 import socket
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Generator
 
@@ -129,9 +129,8 @@ class ExportCoordinator:
 
         try:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
-            conn = sqlite3.connect(str(self.db_path), timeout=5.0)
-            conn.execute("PRAGMA journal_mode=WAL")
-            try:
+            with closing(sqlite3.connect(str(self.db_path), timeout=5.0)) as conn:
+                conn.execute("PRAGMA journal_mode=WAL")
                 self._ensure_table(conn)
                 self._clean_stale_locks(conn)
 
@@ -159,8 +158,6 @@ class ExportCoordinator:
                     f"(pid={pid}): {count + 1}/{self.max_concurrent} slots in use"
                 )
                 return True
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError) as e:
             logger.warning(f"[ExportCoordinator] DB error in try_acquire: {e}")
             # Fail open — allow the export if the coordinator itself is broken
@@ -172,9 +169,8 @@ class ExportCoordinator:
             pid = os.getpid()
 
         try:
-            conn = sqlite3.connect(str(self.db_path), timeout=5.0)
-            conn.execute("PRAGMA journal_mode=WAL")
-            try:
+            with closing(sqlite3.connect(str(self.db_path), timeout=5.0)) as conn:
+                conn.execute("PRAGMA journal_mode=WAL")
                 self._ensure_table(conn)
                 conn.execute(
                     "DELETE FROM export_locks WHERE config_key=? AND pid=?",
@@ -184,8 +180,6 @@ class ExportCoordinator:
                 logger.debug(
                     f"[ExportCoordinator] Slot released for {config_key} (pid={pid})"
                 )
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError) as e:
             logger.warning(f"[ExportCoordinator] DB error in release: {e}")
 
