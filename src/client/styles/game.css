@@ -155,6 +155,23 @@
   }
 }
 
+/* In landscape the first row starts just below the header. Let a long
+   opponent name use the width of the header instead of covering cells. */
+@media (min-width: 35rem) {
+  body .opponent-connection {
+    position: relative;
+    bottom: 0.75rem;
+    max-width: min(45rem, 100%);
+    padding-block: 0.125rem;
+    font-size: 0.875rem;
+    line-height: 1.125rem;
+  }
+
+  .opponent-connection [role='status'] {
+    margin-block: 0;
+  }
+}
+
 /* A return can coincide with a timed choice. Keep the toast's live region
    but show its message alongside the clock so it can't cover the board or
    time left. Reserve the space so the choices stay still when it expires. */

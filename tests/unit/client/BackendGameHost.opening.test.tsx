@@ -346,3 +346,30 @@ it('recovers the opening swap after turning a phone but leaves deliberate scroll
     else Reflect.deleteProperty(document, 'scrollingElement');
   }
 });
+
+it('keeps a lost opponent notice after the opening controls until they return', () => {
+  const { game, socket, container, sent } = open();
+  const cell = container.querySelector<HTMLElement>('[data-x="3"][data-y="4"]');
+  if (!cell) throw new Error('Missing placement cell');
+  const player = game.players[0];
+  const data = { gameId: game.id, player, playerNumber: player.playerNumber };
+  fireEvent.click(cell);
+  fireEvent.click(cell);
+  const undo = screen.getByRole('button', { name: 'Take it back' });
+  undo.focus();
+  act(() => {
+    socket.emit('player_disconnected', { data });
+  });
+  const waiting = screen.getByText(/Waiting for them to come back/);
+  expect(waiting.closest('[role="status"]')).toHaveTextContent(player.username);
+  // A new row above the board or placement buttons moves the next tap.
+  expect(undo.compareDocumentPosition(waiting) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(undo).toHaveFocus();
+  act(() => {
+    socket.emit('player_reconnected', { data });
+  });
+  expect(waiting).not.toBeInTheDocument();
+  expect(undo).toHaveFocus();
+  expect(screen.getByRole('button', { name: '2' })).toHaveAttribute('aria-pressed', 'true');
+  expect(sent).not.toHaveBeenCalled();
+});

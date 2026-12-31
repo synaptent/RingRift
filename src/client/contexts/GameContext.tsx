@@ -1039,6 +1039,7 @@ export function GameProvider({
           `${player.username ?? 'A player'} lost their connection. They have ${windowSecs} seconds to return.`,
           {
             id: `disconnect-${player.id}`,
+            className: 'opponent-connection',
             duration: 5000,
           }
         );
@@ -1049,6 +1050,7 @@ export function GameProvider({
         if (!presence.reconnected(activeBoard.current, player.id)) return;
         toast.success(`${player.username ?? 'Player'} reconnected`, {
           id: `disconnect-${player.id}`,
+          className: 'opponent-connection',
         });
       },
     };
