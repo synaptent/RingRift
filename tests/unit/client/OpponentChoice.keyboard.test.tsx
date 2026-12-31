@@ -34,6 +34,87 @@ describe('opponent choices over a game', () => {
     global.fetch = originalFetch;
   });
 
+  const press = (target: HTMLElement, time: number, clientX = 188) => {
+    for (const type of ['pointerdown', 'click']) {
+      const event = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        detail: 1,
+        clientX,
+        clientY: 318,
+      });
+      fireEvent(target, Object.defineProperty(event, 'timeStamp', { value: time }));
+    }
+  };
+
+  it('requires a fresh press between a landing, a retry and changing opponent', async () => {
+    const { result } = renderHook(() => useRematchPress(() => {}, true));
+    const onCell = jest.fn();
+    render(
+      <main data-local-game="" {...result.current.guard}>
+        <button data-x="3" data-y="7" onClick={onCell}>
+          Land
+        </button>
+      </main>
+    );
+    const cell = screen.getByText('Land');
+    press(cell, 900);
+    press(cell, 1000);
+    expect(onCell).toHaveBeenCalledTimes(2);
+
+    const policy = new SandboxOpponents();
+    const request = jest.fn().mockResolvedValue(null);
+    const turn = policy.request('one', 9, request, () => true);
+    const weaker = await screen.findByRole('button', { name: /weaker/i });
+    press(weaker, 1120);
+    expect(weaker).toBeInTheDocument();
+    expect(request).toHaveBeenCalledTimes(1);
+
+    press(screen.getByRole('button', { name: /level 9/i }), 1400);
+    const retry = await screen.findByRole('button', { name: /level 9/i });
+    press(retry, 1490);
+    expect(retry).toBeInTheDocument();
+    expect(request).toHaveBeenCalledTimes(2);
+    press(screen.getByRole('button', { name: /weaker/i }), 1850);
+    await expect(turn).resolves.toBeNull();
+    expect(policy.localAfterMove('one')).toBe(0);
+
+    press(cell, 1910);
+    expect(onCell).toHaveBeenCalledTimes(2);
+    press(cell, 2150);
+    expect(onCell).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ['Leave it for now', /weaker/i],
+    ["Don't slide", /level 9/i],
+  ] as const)('keeps the opponent choice after a repeated tap on %s', async (label, name) => {
+    renderHook(() => useRematchPress(() => {}, true));
+    const policy = new SandboxOpponents();
+    const request = jest.fn().mockResolvedValue(null);
+    let turn!: Promise<unknown>;
+    render(
+      <main data-local-game="">
+        <button
+          onClick={() => {
+            turn = policy.request('one', 9, request, () => true);
+          }}
+        >
+          <span>{label}</span>
+        </button>
+      </main>
+    );
+    press(screen.getByText(label), 1000);
+    const choice = await screen.findByRole('button', { name });
+    press(choice, 1100);
+    expect(choice).toBeInTheDocument();
+    expect(request).toHaveBeenCalledTimes(1);
+    // A different point is deliberate, even inside the double-tap interval.
+    press(screen.getByRole('button', { name: /weaker/i }), 1170, 120);
+    await expect(turn).resolves.toBeNull();
+    expect(policy.localAfterMove('one')).toBe(0);
+  });
+
   it.each(['square8', 'hex8'] as const)(
     'does not treat the second Play again tap as consent to a weaker opponent on %s',
     async (board) => {
@@ -45,18 +126,6 @@ describe('opponent choices over a game', () => {
         }, false)
       );
       render(<button onClick={result.current.playAgain}>Play again</button>);
-      const press = (target: HTMLElement, time: number) => {
-        for (const type of ['pointerdown', 'click']) {
-          const event = new MouseEvent(type, {
-            bubbles: true,
-            cancelable: true,
-            detail: 1,
-            clientX: 188,
-            clientY: 318,
-          });
-          fireEvent(target, Object.defineProperty(event, 'timeStamp', { value: time }));
-        }
-      };
       press(screen.getByText('Play again'), 1000);
       const weaker = await screen.findByRole('button', { name: /weaker/i });
       press(weaker, 1140);

@@ -40,18 +40,20 @@ export function useRematchPress(start: () => void, playing: boolean) {
     }
   }
 
-  // The opponent choice is a native dialog outside the React tree. While
-  // setup or the result is open, watch only the launch and opponent buttons.
+  // A board cell or turn button can expose an opponent prompt outside React.
+  // Remember the press only for that prompt so board double taps still work.
   useEffect(() => {
-    if (playing) return;
+    let tablePress: ReturnType<typeof remember> = null;
     let blocked: Element | null = null;
+    const selector = playing ? '[data-rematch-choice]' : '[data-game-start], [data-rematch-choice]';
     const button = (event: Event) =>
-      event.target instanceof Element
-        ? event.target.closest('[data-game-start], [data-rematch-choice]')
-        : null;
+      event.target instanceof Element ? event.target.closest(selector) : null;
     const down = (event: globalThis.PointerEvent) => {
-      blocked = repeats(last.current, event) ? button(event) : null;
-      last.current = null;
+      const action = button(event);
+      blocked = action && repeats(tablePress ?? last.current, event) ? action : null;
+      tablePress = null;
+      // Let the board's own guard handle taps after dismissing a choice.
+      if (!playing || action) last.current = null;
     };
     // A blocked click is too late to stop focus moving to Play again.
     const keepFocus = (event: globalThis.MouseEvent) => {
@@ -59,7 +61,16 @@ export function useRematchPress(start: () => void, playing: boolean) {
     };
     const click = (event: globalThis.MouseEvent) => {
       const action = button(event);
-      if (!action) return;
+      if (!action) {
+        if (
+          playing &&
+          event.target instanceof Element &&
+          event.target.closest('[data-local-game] button')
+        ) {
+          tablePress = remember(event, 8);
+        }
+        return;
+      }
       if (blocked === action && event.detail) {
         event.preventDefault();
         event.stopPropagation();
@@ -76,7 +87,7 @@ export function useRematchPress(start: () => void, playing: boolean) {
       document.removeEventListener('mousedown', keepFocus, true);
       document.removeEventListener('click', click, true);
     };
-  }, [playing]);
+  }, [playing, last]);
 
   return { playAgain, guardDismiss, rememberDismiss, rememberUndo, guard };
 }
