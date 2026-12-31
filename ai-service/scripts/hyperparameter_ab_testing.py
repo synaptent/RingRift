@@ -38,6 +38,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -49,6 +50,7 @@ AI_SERVICE_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(AI_SERVICE_ROOT))
 
 from app.config.cluster_auth import cluster_auth_headers
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 # Configuration
 EXPERIMENTS_DB = AI_SERVICE_ROOT / "data" / "hyperparameter_experiments.db"
@@ -184,6 +186,13 @@ def get_db_connection() -> sqlite3.Connection:
     return conn
 
 
+def _open_readonly_experiments_db() -> sqlite3.Connection:
+    """Open experiments database read-only with row factory."""
+    conn = open_readonly_sqlite(EXPERIMENTS_DB, recover_hot_journal=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
 def create_experiment(
     name: str,
     board_type: str,
@@ -197,63 +206,59 @@ def create_experiment(
         return None
 
     defn = EXPERIMENT_DEFINITIONS[name]
-    conn = get_db_connection()
+    with closing(get_db_connection()) as conn:
+        # Check for existing pending/running experiments with same config
+        existing = conn.execute("""
+            SELECT id FROM experiments
+            WHERE board_type = ? AND num_players = ? AND param_name = ? AND status IN ('pending', 'training', 'testing')
+        """, (board_type, num_players, defn["param"])).fetchone()
 
-    # Check for existing pending/running experiments with same config
-    existing = conn.execute("""
-        SELECT id FROM experiments
-        WHERE board_type = ? AND num_players = ? AND param_name = ? AND status IN ('pending', 'training', 'testing')
-    """, (board_type, num_players, defn["param"])).fetchone()
+        if existing:
+            print(f"Experiment already in progress: {existing['id']}")
+            return None
 
-    if existing:
-        print(f"Experiment already in progress: {existing['id']}")
-        conn.close()
-        return None
+        # Get next variant to test
+        tested_variants = conn.execute("""
+            SELECT variant_value FROM experiments
+            WHERE board_type = ? AND num_players = ? AND param_name = ?
+        """, (board_type, num_players, defn["param"])).fetchall()
+        tested_values = {row["variant_value"] for row in tested_variants}
 
-    # Get next variant to test
-    tested_variants = conn.execute("""
-        SELECT variant_value FROM experiments
-        WHERE board_type = ? AND num_players = ? AND param_name = ?
-    """, (board_type, num_players, defn["param"])).fetchall()
-    tested_values = {row["variant_value"] for row in tested_variants}
+        # Find first untested variant
+        variant_value = None
+        for v in defn["variants"]:
+            if str(v) not in tested_values:
+                variant_value = v
+                break
 
-    # Find first untested variant
-    variant_value = None
-    for v in defn["variants"]:
-        if str(v) not in tested_values:
-            variant_value = v
-            break
+        if variant_value is None:
+            print(f"All variants for {name} have been tested for {board_type}_{num_players}p")
+            return None
 
-    if variant_value is None:
-        print(f"All variants for {name} have been tested for {board_type}_{num_players}p")
-        conn.close()
-        return None
+        exp_id = f"{name}_{board_type}_{num_players}p_{int(time.time())}"
 
-    exp_id = f"{name}_{board_type}_{num_players}p_{int(time.time())}"
+        experiment = Experiment(
+            id=exp_id,
+            name=name,
+            board_type=board_type,
+            num_players=num_players,
+            param_name=defn["param"],
+            baseline_value=defn["baseline"],
+            variant_value=variant_value,
+            baseline_model_path=baseline_model,
+        )
 
-    experiment = Experiment(
-        id=exp_id,
-        name=name,
-        board_type=board_type,
-        num_players=num_players,
-        param_name=defn["param"],
-        baseline_value=defn["baseline"],
-        variant_value=variant_value,
-        baseline_model_path=baseline_model,
-    )
-
-    conn.execute("""
-        INSERT INTO experiments
-        (id, name, board_type, num_players, param_name, baseline_value, variant_value,
-         status, baseline_model_path, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, (
-        experiment.id, experiment.name, experiment.board_type, experiment.num_players,
-        experiment.param_name, str(experiment.baseline_value), str(experiment.variant_value),
-        experiment.status, experiment.baseline_model_path, experiment.created_at,
-    ))
-    conn.commit()
-    conn.close()
+        conn.execute("""
+            INSERT INTO experiments
+            (id, name, board_type, num_players, param_name, baseline_value, variant_value,
+             status, baseline_model_path, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            experiment.id, experiment.name, experiment.board_type, experiment.num_players,
+            experiment.param_name, str(experiment.baseline_value), str(experiment.variant_value),
+            experiment.status, experiment.baseline_model_path, experiment.created_at,
+        ))
+        conn.commit()
 
     print(f"Created experiment: {exp_id}")
     print(f"  Testing {defn['param']}: {defn['baseline']} (baseline) vs {variant_value} (variant)")
@@ -350,135 +355,144 @@ def create_ab_test_for_experiment(experiment: Experiment) -> str | None:
 
 def check_experiment_status(experiment_id: str) -> dict[str, Any] | None:
     """Check the status of an experiment's A/B test."""
-    conn = get_db_connection()
-    row = conn.execute("SELECT * FROM experiments WHERE id = ?", (experiment_id,)).fetchone()
-    conn.close()
-
-    if not row:
+    if not EXPERIMENTS_DB.exists():
         return None
 
-    if not row["ab_test_id"]:
-        return {"status": row["status"], "ab_test": None}
+    with closing(_open_readonly_experiments_db()) as conn:
+        row = conn.execute("SELECT * FROM experiments WHERE id = ?", (experiment_id,)).fetchone()
+        row_dict = dict(row) if row else None
+
+    if not row_dict:
+        return None
+
+    if not row_dict["ab_test_id"]:
+        return {"status": row_dict["status"], "ab_test": None}
 
     try:
-        url = f"{ORCHESTRATOR_URL}/abtest/status?test_id={row['ab_test_id']}"
+        url = f"{ORCHESTRATOR_URL}/abtest/status?test_id={row_dict['ab_test_id']}"
         req = urllib.request.Request(url, headers=cluster_auth_headers(url))
         with urllib.request.urlopen(req, timeout=10) as resp:
             ab_status = json.loads(resp.read().decode("utf-8"))
 
         return {
-            "status": row["status"],
+            "status": row_dict["status"],
             "ab_test": ab_status,
-            "experiment": dict(row),
+            "experiment": row_dict,
         }
 
     except Exception as e:
-        return {"status": row["status"], "error": str(e)}
+        return {"status": row_dict["status"], "error": str(e)}
 
 
 def update_experiment_from_ab_test(experiment_id: str):
     """Update experiment based on A/B test results."""
-    conn = get_db_connection()
-    row = conn.execute("SELECT * FROM experiments WHERE id = ?", (experiment_id,)).fetchone()
+    with closing(get_db_connection()) as conn:
+        row = conn.execute("SELECT * FROM experiments WHERE id = ?", (experiment_id,)).fetchone()
 
-    if not row or not row["ab_test_id"]:
-        conn.close()
-        return
+        if not row or not row["ab_test_id"]:
+            return
 
-    try:
-        url = f"{ORCHESTRATOR_URL}/abtest/status?test_id={row['ab_test_id']}"
-        req = urllib.request.Request(url, headers=cluster_auth_headers(url))
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            ab_status = json.loads(resp.read().decode("utf-8"))
+        try:
+            url = f"{ORCHESTRATOR_URL}/abtest/status?test_id={row['ab_test_id']}"
+            req = urllib.request.Request(url, headers=cluster_auth_headers(url))
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                ab_status = json.loads(resp.read().decode("utf-8"))
 
-        if ab_status.get("status") == "completed":
-            winner = ab_status.get("winner")
-            if winner == "model_a":
-                exp_winner = "baseline"
-            elif winner == "model_b":
-                exp_winner = "variant"
-            else:
-                exp_winner = "tie"
+            if ab_status.get("status") == "completed":
+                winner = ab_status.get("winner")
+                if winner == "model_a":
+                    exp_winner = "baseline"
+                elif winner == "model_b":
+                    exp_winner = "variant"
+                else:
+                    exp_winner = "tie"
 
-            stats = ab_status.get("stats", {})
+                stats = ab_status.get("stats", {})
 
-            conn.execute("""
-                UPDATE experiments
-                SET status = 'completed', winner = ?, confidence = ?, games_played = ?,
-                    completed_at = ?
-                WHERE id = ?
-            """, (
-                exp_winner,
-                stats.get("confidence", 0),
-                stats.get("games_played", 0),
-                datetime.utcnow().isoformat(),
-                experiment_id,
-            ))
-            conn.commit()
+                conn.execute("""
+                    UPDATE experiments
+                    SET status = 'completed', winner = ?, confidence = ?, games_played = ?,
+                        completed_at = ?
+                    WHERE id = ?
+                """, (
+                    exp_winner,
+                    stats.get("confidence", 0),
+                    stats.get("games_played", 0),
+                    datetime.utcnow().isoformat(),
+                    experiment_id,
+                ))
+                conn.commit()
 
-            print(f"Experiment {experiment_id} completed: {exp_winner} wins!")
+                print(f"Experiment {experiment_id} completed: {exp_winner} wins!")
 
-    except Exception as e:
-        print(f"Error updating experiment: {e}")
-
-    conn.close()
+        except Exception as e:
+            print(f"Error updating experiment: {e}")
 
 
 def get_experiment_recommendations(board_type: str, num_players: int) -> list[dict[str, Any]]:
     """Get recommended hyperparameter settings based on experiment results."""
-    conn = get_db_connection()
-
     recommendations = []
 
-    for _name, defn in EXPERIMENT_DEFINITIONS.items():
-        param = defn["param"]
-
-        # Get completed experiments for this param
-        rows = conn.execute("""
-            SELECT variant_value, winner, confidence, games_played
-            FROM experiments
-            WHERE board_type = ? AND num_players = ? AND param_name = ? AND status = 'completed'
-            ORDER BY confidence DESC
-        """, (board_type, num_players, param)).fetchall()
-
-        if not rows:
+    if not EXPERIMENTS_DB.exists():
+        for _name, defn in EXPERIMENT_DEFINITIONS.items():
             recommendations.append({
-                "param": param,
+                "param": defn["param"],
                 "recommendation": defn["baseline"],
                 "confidence": 0,
                 "source": "default",
                 "experiments_run": 0,
             })
-            continue
+        return recommendations
 
-        # Find best variant
-        best_variant = None
-        best_confidence = 0
+    with closing(_open_readonly_experiments_db()) as conn:
+        for _name, defn in EXPERIMENT_DEFINITIONS.items():
+            param = defn["param"]
 
-        for row in rows:
-            if row["winner"] == "variant" and row["confidence"] > best_confidence:
-                best_variant = row["variant_value"]
-                best_confidence = row["confidence"]
+            # Get completed experiments for this param
+            rows = conn.execute("""
+                SELECT variant_value, winner, confidence, games_played
+                FROM experiments
+                WHERE board_type = ? AND num_players = ? AND param_name = ? AND status = 'completed'
+                ORDER BY confidence DESC
+            """, (board_type, num_players, param)).fetchall()
 
-        if best_variant:
-            recommendations.append({
-                "param": param,
-                "recommendation": best_variant,
-                "confidence": best_confidence,
-                "source": "experiment",
-                "experiments_run": len(rows),
-            })
-        else:
-            # Baseline won all tests
-            recommendations.append({
-                "param": param,
-                "recommendation": defn["baseline"],
-                "confidence": max(r["confidence"] for r in rows),
-                "source": "baseline_validated",
-                "experiments_run": len(rows),
-            })
+            if not rows:
+                recommendations.append({
+                    "param": param,
+                    "recommendation": defn["baseline"],
+                    "confidence": 0,
+                    "source": "default",
+                    "experiments_run": 0,
+                })
+                continue
 
-    conn.close()
+            # Find best variant
+            best_variant = None
+            best_confidence = 0
+
+            for row in rows:
+                if row["winner"] == "variant" and row["confidence"] > best_confidence:
+                    best_variant = row["variant_value"]
+                    best_confidence = row["confidence"]
+
+            if best_variant:
+                recommendations.append({
+                    "param": param,
+                    "recommendation": best_variant,
+                    "confidence": best_confidence,
+                    "source": "experiment",
+                    "experiments_run": len(rows),
+                })
+            else:
+                # Baseline won all tests
+                recommendations.append({
+                    "param": param,
+                    "recommendation": defn["baseline"],
+                    "confidence": max(r["confidence"] for r in rows),
+                    "source": "baseline_validated",
+                    "experiments_run": len(rows),
+                })
+
     return recommendations
 
 
@@ -494,42 +508,38 @@ def run_experiment(
     if not exp:
         return False
 
-    conn = get_db_connection()
-
-    # Update status to training
-    conn.execute("UPDATE experiments SET status = 'training' WHERE id = ?", (exp.id,))
-    conn.commit()
-
-    print("\n[1/3] Training variant model...")
-    variant_path = train_variant_model(exp)
-
-    if not variant_path:
-        conn.execute("UPDATE experiments SET status = 'failed', notes = 'Training failed' WHERE id = ?", (exp.id,))
+    with closing(get_db_connection()) as conn:
+        # Update status to training
+        conn.execute("UPDATE experiments SET status = 'training' WHERE id = ?", (exp.id,))
         conn.commit()
-        conn.close()
-        return False
 
-    exp.variant_model_path = variant_path
-    conn.execute("UPDATE experiments SET variant_model_path = ? WHERE id = ?", (variant_path, exp.id))
-    conn.commit()
+        print("\n[1/3] Training variant model...")
+        variant_path = train_variant_model(exp)
 
-    # Update status to testing
-    conn.execute("UPDATE experiments SET status = 'testing' WHERE id = ?", (exp.id,))
-    conn.commit()
+        if not variant_path:
+            conn.execute("UPDATE experiments SET status = 'failed', notes = 'Training failed' WHERE id = ?", (exp.id,))
+            conn.commit()
+            return False
 
-    print("\n[2/3] Creating A/B test...")
-    ab_test_id = create_ab_test_for_experiment(exp)
-
-    if not ab_test_id:
-        conn.execute("UPDATE experiments SET status = 'failed', notes = 'A/B test creation failed' WHERE id = ?", (exp.id,))
+        exp.variant_model_path = variant_path
+        conn.execute("UPDATE experiments SET variant_model_path = ? WHERE id = ?", (variant_path, exp.id))
         conn.commit()
-        conn.close()
-        return False
 
-    exp.ab_test_id = ab_test_id
-    conn.execute("UPDATE experiments SET ab_test_id = ? WHERE id = ?", (ab_test_id, exp.id))
-    conn.commit()
-    conn.close()
+        # Update status to testing
+        conn.execute("UPDATE experiments SET status = 'testing' WHERE id = ?", (exp.id,))
+        conn.commit()
+
+        print("\n[2/3] Creating A/B test...")
+        ab_test_id = create_ab_test_for_experiment(exp)
+
+        if not ab_test_id:
+            conn.execute("UPDATE experiments SET status = 'failed', notes = 'A/B test creation failed' WHERE id = ?", (exp.id,))
+            conn.commit()
+            return False
+
+        exp.ab_test_id = ab_test_id
+        conn.execute("UPDATE experiments SET ab_test_id = ? WHERE id = ?", (ab_test_id, exp.id))
+        conn.commit()
 
     print(f"\n[3/3] A/B test created: {ab_test_id}")
     print(f"Monitor progress at: {ORCHESTRATOR_URL}/abtest/status?test_id={ab_test_id}")
@@ -539,20 +549,20 @@ def run_experiment(
 
 def list_experiments(status: str | None = None) -> list[dict]:
     """List all experiments."""
-    conn = get_db_connection()
+    if not EXPERIMENTS_DB.exists():
+        return []
 
-    if status:
-        rows = conn.execute(
-            "SELECT * FROM experiments WHERE status = ? ORDER BY created_at DESC",
-            (status,)
-        ).fetchall()
-    else:
-        rows = conn.execute(
-            "SELECT * FROM experiments ORDER BY created_at DESC LIMIT 50"
-        ).fetchall()
-
-    conn.close()
-    return [dict(row) for row in rows]
+    with closing(_open_readonly_experiments_db()) as conn:
+        if status:
+            rows = conn.execute(
+                "SELECT * FROM experiments WHERE status = ? ORDER BY created_at DESC",
+                (status,)
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM experiments ORDER BY created_at DESC LIMIT 50"
+            ).fetchall()
+        return [dict(row) for row in rows]
 
 
 def main():
