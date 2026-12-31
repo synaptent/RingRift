@@ -553,6 +553,49 @@ describe('SandboxGameHost', () => {
       }
     });
 
+    it.each(['Start the guided game', 'Start game'])(
+      'keeps a repeated %s tap off the opening board',
+      async (label) => {
+        mockedUseAuth.mockReturnValue({ ...mockedUseAuth(), user: null });
+        const host = () => (
+          <MemoryRouter initialEntries={['/sandbox']}>
+            <SandboxGameHost />
+          </MemoryRouter>
+        );
+        const { rerender } = render(host());
+        const press = (type: string, time: number) =>
+          Object.defineProperty(
+            new MouseEvent(type, { clientX: 138, clientY: 318, detail: 1, bubbles: true }),
+            'timeStamp',
+            { value: time }
+          );
+        const start = screen.getByRole('button', { name: label });
+        await act(async () => {
+          fireEvent(start, press('click', 1000));
+        });
+        expect(sandboxValue.initLocalSandboxEngine).toHaveBeenCalledTimes(1);
+        const state = createTestGameState();
+        sandboxValue.isConfigured = true;
+        sandboxValue.sandboxEngine = {
+          getGameState: () => state,
+          getGameEndExplanation: () => null,
+          getVictoryResult: () => null,
+          getValidMoves: () => [],
+          getLpsTrackingState: () => undefined,
+        };
+        rerender(host());
+        const board = screen.getByTestId('board-view');
+        const move = jest.fn();
+        board.addEventListener('click', move);
+        fireEvent(board, press('pointerdown', 1140));
+        fireEvent(board, press('click', 1190));
+        expect(move).not.toHaveBeenCalled();
+        fireEvent(board, press('pointerdown', 1580));
+        fireEvent(board, press('click', 1620));
+        expect(move).toHaveBeenCalledTimes(1);
+      }
+    );
+
     it.each(['result', 'board'])(
       'keeps a repeated Play again tap off the fresh board from the %s',
       async (from) => {
