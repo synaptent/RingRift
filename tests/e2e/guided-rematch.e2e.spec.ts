@@ -49,7 +49,19 @@ for (const [preset, width, cells, goal] of [
       await press(result.getByRole('button', { name: 'See the board' }));
       await expect(result).toBeHidden();
       await expect(guide).toContainText('You ran out of time.');
-      await press(guide.getByRole('button', { name: 'See the result' }));
+      const reopen = guide.getByRole('button', { name: 'See the result' });
+      if (touch) {
+        // The player can reopen the result from below the board on a short phone.
+        await page.setViewportSize({ width, height: 480 });
+        await reopen.evaluate((button) => button.scrollIntoView({ block: 'center' }));
+      }
+      await press(reopen);
+      if (touch) {
+        await press(result.getByRole('button', { name: 'See the board' }));
+        await expect(board).toBeInViewport({ ratio: 1 });
+        await page.setViewportSize({ width, height: 667 });
+        await press(guide.getByRole('button', { name: 'See the result' }));
+      }
       await press(result.getByRole('button', { name: 'Review game' }));
       const review = page.getByRole('dialog', { name: 'Game review', exact: true });
       await press(review.getByRole('button', { name: 'Step forward', exact: true }));
