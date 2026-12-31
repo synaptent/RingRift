@@ -1172,7 +1172,7 @@ class TestStoreGame:
         assert "Keep the local copy" in response.json()["detail"]
 
     def test_store_game_invalid_state(self, client):
-        """Test storing a game with invalid state."""
+        """Test storing a game with invalid state returns 422, not 500."""
         payload = {
             "initialState": {"invalid": "state"},
             "finalState": {"invalid": "state"},
@@ -1180,7 +1180,34 @@ class TestStoreGame:
         }
 
         response = client.post("/api/replay/games", json=payload)
-        assert response.status_code == 422 or response.status_code == 500
+        assert response.status_code == 422
+        assert "initialState" in response.json()["detail"]
+
+    def test_store_game_invalid_final_state_returns_422(self, client, sample_game_state):
+        """Malformed finalState must return 422 instead of 500."""
+        payload = {
+            "initialState": sample_game_state.model_dump(mode="json", by_alias=True),
+            "finalState": {"invalid": "final"},
+            "moves": [],
+        }
+
+        response = client.post("/api/replay/games", json=payload)
+        assert response.status_code == 422
+        assert "finalState" in response.json()["detail"]
+
+    def test_store_game_invalid_move_returns_422(
+        self, client, sample_game_state, sample_completed_game_state
+    ):
+        """Malformed move entries must return 422 instead of 500."""
+        payload = {
+            "initialState": sample_game_state.model_dump(mode="json", by_alias=True),
+            "finalState": sample_completed_game_state.model_dump(mode="json", by_alias=True),
+            "moves": [{"type": "not_a_real_move_type"}],
+        }
+
+        response = client.post("/api/replay/games", json=payload)
+        assert response.status_code == 422
+        assert "moves[0]" in response.json()["detail"]
 
     def test_store_game_missing_required_fields(self, client, sample_game_state):
         """Test storing a game without required fields."""

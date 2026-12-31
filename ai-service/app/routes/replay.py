@@ -18,7 +18,7 @@ import zlib
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from app.db.game_replay import GameReplayDB
 from app.db.replay_choice_queries import read_recorded_choices
@@ -1074,14 +1074,35 @@ async def store_game(request: StoreGameRequest):
         if existing is not None:
             return await asyncio.to_thread(_confirm_identical_upload, db, existing, game_id, digest, request)
 
-        initial_state = _upload_initial_state(request.initialState)
-        final_state = GameState.model_validate(request.finalState)
+        try:
+            initial_state = _upload_initial_state(request.initialState)
+        except ValidationError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail="Invalid initialState payload",
+            ) from exc
+
+        try:
+            final_state = GameState.model_validate(request.finalState)
+        except ValidationError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail="Invalid finalState payload",
+            ) from exc
 
         if not _valid_upload_seats(initial_state, final_state):
             raise HTTPException(status_code=400, detail="Inconsistent replay board or player seats.")
 
         # Parse moves
-        moves = [Move.model_validate(m) for m in request.moves]
+        moves = []
+        for index, raw_move in enumerate(request.moves):
+            try:
+                moves.append(Move.model_validate(raw_move))
+            except ValidationError as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Invalid move payload at moves[{index}]",
+                ) from exc
         choices = _choices_for_storage(request.choices)
 
         # Prepare metadata and classify human/sandbox provenance before validation.
