@@ -53,6 +53,10 @@ export function useRematchPress(start: () => void, playing: boolean) {
       blocked = repeats(last.current, event) ? button(event) : null;
       last.current = null;
     };
+    // A blocked click is too late to stop focus moving to Play again.
+    const keepFocus = (event: globalThis.MouseEvent) => {
+      if (blocked && event.button === 0 && button(event) === blocked) event.preventDefault();
+    };
     const click = (event: globalThis.MouseEvent) => {
       const action = button(event);
       if (!action) return;
@@ -65,9 +69,11 @@ export function useRematchPress(start: () => void, playing: boolean) {
       blocked = null;
     };
     document.addEventListener('pointerdown', down, true);
+    document.addEventListener('mousedown', keepFocus, true);
     document.addEventListener('click', click, true);
     return () => {
       document.removeEventListener('pointerdown', down, true);
+      document.removeEventListener('mousedown', keepFocus, true);
       document.removeEventListener('click', click, true);
     };
   }, [playing]);
