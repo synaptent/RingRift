@@ -227,7 +227,7 @@ class DeliveryHandlersMixin(BaseP2PHandler):
                 try:
                     def _validate_sqlite_db() -> tuple[list[str], int]:
                         """Blocking SQLite validation - runs in thread pool."""
-                        with p2p_db_connection(file_path) as conn:
+                        with p2p_db_connection(file_path, read_only=True) as conn:
                             cursor = conn.execute(
                                 "SELECT name FROM sqlite_master WHERE type='table'"
                             )
