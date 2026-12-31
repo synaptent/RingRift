@@ -4,8 +4,10 @@ December 2025: Tests for the P2P to EventRouter bridge module.
 """
 
 import asyncio
+import logging
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
+
 import pytest
 
 
@@ -184,12 +186,16 @@ class TestEmitP2PWorkCompleted:
         assert call_kwargs["payload"]["config_key"] == "hex8_2p"
 
     @pytest.mark.asyncio
-    async def test_emit_work_completed_no_router(self):
-        """Test emit when event router not available."""
+    async def test_emit_work_completed_no_router(self, caplog):
+        """Test emit logs completion and skips publish when event router is unavailable."""
         from scripts.p2p.p2p_event_bridge import emit_p2p_work_completed
 
-        # Should not raise, just log
-        with patch("scripts.p2p.p2p_event_bridge.HAS_EVENT_ROUTER", False):
+        mock_publish = AsyncMock()
+        with (
+            caplog.at_level(logging.INFO, logger="scripts.p2p.p2p_event_bridge"),
+            patch("scripts.p2p.p2p_event_bridge.HAS_EVENT_ROUTER", False),
+            patch("scripts.p2p.p2p_event_bridge.publish", mock_publish),
+        ):
             await emit_p2p_work_completed(
                 work_id="work-123",
                 work_type="selfplay",
@@ -197,6 +203,9 @@ class TestEmitP2PWorkCompleted:
                 result={},
                 node_id="test-node",
             )
+
+        mock_publish.assert_not_awaited()
+        assert "Work completed: selfplay hex8_2p on test-node" in caplog.text
 
     @pytest.mark.asyncio
     async def test_emit_work_completed_unknown_type(self):
@@ -502,13 +511,14 @@ class TestSyncVersions:
     """Tests for synchronous wrapper functions."""
 
     def test_emit_work_completed_sync_in_loop(self):
-        """Test sync version schedules task when in async context."""
+        """Test sync version schedules named task via safe_create_task in async context."""
         from scripts.p2p.p2p_event_bridge import emit_p2p_work_completed_sync
 
-        # Create a running event loop
         async def run_test():
-            with patch("scripts.p2p.p2p_event_bridge.HAS_EVENT_ROUTER", False):
-                # Should not raise when called from async context
+            with patch(
+                "scripts.p2p.p2p_event_bridge.safe_create_task",
+                side_effect=lambda coro, **_kw: coro.close(),
+            ) as mock_create_task:
                 emit_p2p_work_completed_sync(
                     work_id="work-123",
                     work_type="selfplay",
@@ -516,30 +526,36 @@ class TestSyncVersions:
                     result={},
                     node_id="test-node",
                 )
+            mock_create_task.assert_called_once()
+            assert mock_create_task.call_args.kwargs["name"] == "bridge-work-completed-work-123"
 
         asyncio.run(run_test())
 
     def test_emit_node_online_sync(self):
-        """Test sync version of node online event."""
+        """Test sync version runs emit_p2p_node_online when no event loop is active."""
         from scripts.p2p.p2p_event_bridge import emit_p2p_node_online_sync
 
-        with patch("scripts.p2p.p2p_event_bridge.HAS_EVENT_ROUTER", False):
-            # Should not raise
+        mock_emit = AsyncMock()
+        with patch("scripts.p2p.p2p_event_bridge.emit_p2p_node_online", mock_emit):
             emit_p2p_node_online_sync(
                 node_id="test-node",
                 host_type="gpu",
             )
 
+        mock_emit.assert_awaited_once_with("test-node", "gpu", None)
+
     def test_emit_node_offline_sync(self):
-        """Test sync version of node offline event."""
+        """Test sync version runs emit_p2p_node_offline when no event loop is active."""
         from scripts.p2p.p2p_event_bridge import emit_p2p_node_offline_sync
 
-        with patch("scripts.p2p.p2p_event_bridge.HAS_EVENT_ROUTER", False):
-            # Should not raise
+        mock_emit = AsyncMock()
+        with patch("scripts.p2p.p2p_event_bridge.emit_p2p_node_offline", mock_emit):
             emit_p2p_node_offline_sync(
                 node_id="test-node",
                 reason="test",
             )
+
+        mock_emit.assert_awaited_once_with("test-node", "test")
 
 
 # =============================================================================
@@ -551,40 +567,50 @@ class TestErrorHandling:
     """Tests for error handling in event emission."""
 
     @pytest.mark.asyncio
-    async def test_emit_handles_publish_error(self):
-        """Test that publish errors are caught and logged."""
+    async def test_emit_handles_publish_error(self, caplog):
+        """Test that publish errors are caught and logged at ERROR level."""
         from scripts.p2p.p2p_event_bridge import emit_p2p_work_completed
 
         mock_publish = AsyncMock(side_effect=RuntimeError("test error"))
 
-        with patch("scripts.p2p.p2p_event_bridge.HAS_EVENT_ROUTER", True):
-            with patch("scripts.p2p.p2p_event_bridge.publish", mock_publish):
-                # Should not raise
-                await emit_p2p_work_completed(
-                    work_id="work-123",
-                    work_type="selfplay",
-                    config_key="hex8_2p",
-                    result={},
-                    node_id="test-node",
-                )
+        with (
+            caplog.at_level(logging.ERROR, logger="scripts.p2p.p2p_event_bridge"),
+            patch("scripts.p2p.p2p_event_bridge.HAS_EVENT_ROUTER", True),
+            patch("scripts.p2p.p2p_event_bridge.publish", mock_publish),
+        ):
+            await emit_p2p_work_completed(
+                work_id="work-123",
+                work_type="selfplay",
+                config_key="hex8_2p",
+                result={},
+                node_id="test-node",
+            )
+
+        mock_publish.assert_awaited_once()
+        assert "Failed to emit work completed event: test error" in caplog.text
 
     @pytest.mark.asyncio
-    async def test_emit_handles_invalid_payload(self):
-        """Test handling of events with missing payload fields."""
+    async def test_emit_handles_invalid_payload(self, caplog):
+        """Test handling of None result catches AttributeError and logs at ERROR level."""
         from scripts.p2p.p2p_event_bridge import emit_p2p_work_completed
 
         mock_publish = AsyncMock()
 
-        with patch("scripts.p2p.p2p_event_bridge.HAS_EVENT_ROUTER", True):
-            with patch("scripts.p2p.p2p_event_bridge.publish", mock_publish):
-                # Should handle None result gracefully
-                await emit_p2p_work_completed(
-                    work_id="work-123",
-                    work_type="selfplay",
-                    config_key="hex8_2p",
-                    result=None,  # type: ignore
-                    node_id="test-node",
-                )
+        with (
+            caplog.at_level(logging.ERROR, logger="scripts.p2p.p2p_event_bridge"),
+            patch("scripts.p2p.p2p_event_bridge.HAS_EVENT_ROUTER", True),
+            patch("scripts.p2p.p2p_event_bridge.publish", mock_publish),
+        ):
+            await emit_p2p_work_completed(
+                work_id="work-123",
+                work_type="selfplay",
+                config_key="hex8_2p",
+                result=None,  # type: ignore
+                node_id="test-node",
+            )
+
+        mock_publish.assert_not_awaited()
+        assert "Failed to emit work completed event:" in caplog.text
 
 
 # =============================================================================

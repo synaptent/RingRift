@@ -129,19 +129,21 @@ class TestRegressionEventHandling:
         assert state.consecutive_failures == 2
 
     def test_handles_missing_config_key(self, controller):
-        """Test gracefully handles event with missing config_key."""
+        """Test gracefully ignores event with missing config_key without creating state."""
         event = MagicMock()
         event.payload = {"elo_drop": 50.0}
 
-        # Should not raise
         controller._on_regression_detected(event)
+        assert controller._states == {}
+        assert controller._regression_cooldowns == {}
 
     def test_handles_missing_payload(self, controller):
-        """Test gracefully handles event with missing payload."""
+        """Test gracefully ignores event with missing payload without creating state."""
         event = MagicMock(spec=[])  # No payload attribute
 
-        # Should not raise
         controller._on_regression_detected(event)
+        assert controller._states == {}
+        assert controller._regression_cooldowns == {}
 
 
 # =============================================================================
@@ -198,16 +200,23 @@ class TestSelfplayTargetUpdate:
             assert target2 > target1
 
     def test_handles_no_event_loop(self, controller, mock_event, mock_selfplay_events):
-        """Test handles case when no event loop is running."""
+        """Test updates state and skips async emission when no event loop is running."""
         with patch("asyncio.get_running_loop", side_effect=RuntimeError):
-            # Should not raise
             controller._on_regression_detected(mock_event)
 
+        state = controller._states["hex8_2p"]
+        assert state.consecutive_failures == 1
+        assert state.current_exploration_boost >= 1.5
+        mock_selfplay_events.assert_not_called()
+
     def test_handles_selfplay_events_unavailable(self, controller, mock_event):
-        """Test handles case when selfplay events not available."""
+        """Test still updates regression state when selfplay events are unavailable."""
         with patch("app.coordination.feedback_loop_controller.HAS_SELFPLAY_EVENTS", False):
-            # Should not raise
             controller._on_regression_detected(mock_event)
+
+        state = controller._states["hex8_2p"]
+        assert state.consecutive_failures == 1
+        assert state.current_exploration_boost >= 1.5
 
 
 # =============================================================================
@@ -236,10 +245,13 @@ class TestExplorationBoostEmission:
             assert call_kwargs["reason"] == "regression_detected"
 
     def test_handles_exploration_boost_error(self, controller, mock_event):
-        """Test handles errors in exploration boost emission."""
-        with patch("app.distributed.data_events.emit_exploration_boost", side_effect=Exception):
-            # Should not raise
+        """Test updates state cleanly even when exploration boost emission raises."""
+        with patch("app.distributed.data_events.emit_exploration_boost", side_effect=RuntimeError("boom")):
             controller._on_regression_detected(mock_event)
+
+        state = controller._states["hex8_2p"]
+        assert state.consecutive_failures == 1
+        assert state.current_exploration_boost >= 1.5
 
 
 # =============================================================================
@@ -375,7 +387,7 @@ class TestEdgeCases:
         assert state.current_exploration_boost >= 1.5
 
     def test_handles_negative_elo_drop(self, controller):
-        """Test handles negative elo drop (should not happen but defensive)."""
+        """Test still records regression state cleanly for negative elo drop."""
         event = MagicMock()
         event.payload = {
             "config_key": "hex8_2p",
@@ -383,16 +395,19 @@ class TestEdgeCases:
             "consecutive_regressions": 1,
         }
 
-        # Should not raise
         controller._on_regression_detected(event)
+        state = controller._states["hex8_2p"]
+        assert state.consecutive_failures == 1
+        assert state.current_exploration_boost >= 1.5
 
     def test_handles_malformed_payload(self, controller):
-        """Test handles malformed event payload."""
+        """Test ignores malformed event payload without creating state."""
         event = MagicMock()
         event.payload = {"invalid_field": "value"}
 
-        # Should not raise
         controller._on_regression_detected(event)
+        assert controller._states == {}
+        assert controller._regression_cooldowns == {}
 
     def test_thread_safety(self, controller):
         """Test concurrent regression handling is thread-safe."""
