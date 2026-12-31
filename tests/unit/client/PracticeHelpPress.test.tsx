@@ -5,7 +5,8 @@ import {
   TeachingOverlay,
   useTeachingOverlay,
 } from '../../../src/client/components/TeachingOverlay';
-import { useRematchPress } from '../../../src/client/hooks/useRematchPress';
+import { ResignButton } from '../../../src/client/components/ResignButton';
+import { usePressGuard, useRematchPress } from '../../../src/client/hooks/useRematchPress';
 
 function practice(lesson: boolean) {
   const play = jest.fn();
@@ -125,4 +126,31 @@ it('allows closing the new lesson right away at another spot or by keyboard', ()
   tap(screen.getByText('How this works'), 1900);
   fireEvent.click(screen.getByLabelText('Close'));
   expect(screen.queryByLabelText('Close')).toBeNull();
+});
+
+it.each(['Keep playing', 'backdrop'])('does not place a ring by tapping %s twice', (way) => {
+  const play = jest.fn();
+  const resign = jest.fn();
+  function Table() {
+    const { guard, guardDismiss } = usePressGuard();
+    return (
+      <>
+        <ResignButton onResign={resign} guardDismiss={guardDismiss} />
+        <main {...guard}>
+          <button onClick={play}>Place</button>
+        </main>
+      </>
+    );
+  }
+  render(<Table />);
+  fireEvent.click(screen.getByTestId('resign-button'));
+  const close =
+    way === 'backdrop' ? screen.getByTestId('resign-dialog-overlay') : screen.getByText(way);
+  tap(close, 1000);
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  tap(screen.getByText('Place'), 1075);
+  expect(resign).not.toHaveBeenCalled();
+  expect(play).not.toHaveBeenCalled();
+  tap(screen.getByText('Place'), 1400);
+  expect(play).toHaveBeenCalledTimes(1);
 });

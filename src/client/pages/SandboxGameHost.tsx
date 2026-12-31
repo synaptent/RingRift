@@ -101,7 +101,7 @@ import { useSandbox, LocalConfig, LocalPlayerType } from '../contexts/SandboxCon
 import { useDisplayPreference } from '../hooks/useDisplayPreference';
 import { useSandboxInteractions } from '../hooks/useSandboxInteractions';
 import { canPickStacks } from '../hooks/useInvalidMoveFeedback';
-import { useLastStackWarning } from '../hooks/useLastStackWarning';
+import { useLastStackDialog } from '../hooks/useLastStackWarning';
 import { useBoardPlayback, withShownTotals } from '../hooks/useBoardPlayback';
 import {
   toBoardViewModel,
@@ -1870,7 +1870,7 @@ export const SandboxGameHost: React.FC = () => {
         }
       : undefined;
 
-  const lastStack = useLastStackWarning({
+  const lastStack = useLastStackDialog(rematch, {
     state: sandboxGameState,
     canAct: isPersonsTurn,
     pendingChoice: activePendingChoice,
@@ -2755,7 +2755,7 @@ export const SandboxGameHost: React.FC = () => {
       />
 
       {tableHud && (
-        <main {...table} {...rematch.guard} id="main-content" data-local-game="">
+        <main {...table} {...lastStack.tableGuard} id="main-content" data-local-game="">
           <GameTable
             viewModel={tableHud}
             nearPlayer={nearSeat ?? 1}
@@ -2884,12 +2884,7 @@ export const SandboxGameHost: React.FC = () => {
         onConfirm={confirmRingPlacementCountPrompt}
       />
 
-      <LastStackDialog
-        state={sandboxGameState}
-        loss={lastStack.loss}
-        onCancel={lastStack.cancel}
-        onConfirm={lastStack.confirm}
-      />
+      <LastStackDialog {...lastStack.dialog} />
 
       <MoveChoiceDialog
         boardType={boardTypeValue}

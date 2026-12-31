@@ -9,6 +9,7 @@ import {
 } from '../../shared/types/game';
 import { moveCostsLastStack, type LastStackLoss } from '../utils/lastStack';
 import { canPickStacks } from './useInvalidMoveFeedback';
+import { usePressGuard } from './useRematchPress';
 import type { Leaving, RingChoice } from './useRingToLeave';
 
 const playNow = (
@@ -119,5 +120,28 @@ export function useLastStackWarning({
     loss: open?.loss ?? null,
     cancel: () => finish(false),
     confirm: () => finish(true),
+  };
+}
+
+/** Pair the table and its warning so neither can act on a tap meant for the other. */
+export function useLastStackDialog(
+  table: Pick<ReturnType<typeof usePressGuard>, 'guard' | 'guardDismiss'>,
+  options: LastStackWarningOptions
+) {
+  const { press, loss, cancel, confirm } = useLastStackWarning(options);
+  const { guard: openingGuard, rememberDismiss: rememberLanding } = usePressGuard();
+
+  // Only filter a repeated landing in the new dialog. Two taps on the board
+  // itself can be a legal gesture.
+  return {
+    press,
+    tableGuard: { ...table.guard, onClick: rememberLanding },
+    dialog: {
+      state: options.state,
+      loss,
+      openingGuard,
+      onCancel: table.guardDismiss(cancel),
+      onConfirm: table.guardDismiss(confirm),
+    },
   };
 }

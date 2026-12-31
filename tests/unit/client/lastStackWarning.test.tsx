@@ -1,7 +1,11 @@
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { LastStackDialog } from '../../../src/client/components/LastStackDialog';
 import { describeClaimCost, getTurnGuide } from '../../../src/client/components/game/turnGuide';
-import { useLastStackWarning } from '../../../src/client/hooks/useLastStackWarning';
+import {
+  useLastStackDialog,
+  useLastStackWarning,
+} from '../../../src/client/hooks/useLastStackWarning';
+import { usePressGuard } from '../../../src/client/hooks/useRematchPress';
 import { claimCostsLastStack, moveCostsLastStack } from '../../../src/client/utils/lastStack';
 import type { GameState, Move, PlayerChoice, Position } from '../../../src/shared/types/game';
 import {
@@ -390,5 +394,86 @@ describe('LastStackDialog', () => {
   it('stays away without a loss', () => {
     show({ loss: null });
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+});
+
+describe('two taps across a last-stack warning', () => {
+  function table() {
+    const play = jest.fn();
+    const state = game([[from, [1]]], [marker]);
+    function Turn() {
+      const tablePress = usePressGuard();
+      const warning = useLastStackDialog(tablePress, {
+        state,
+        canAct: true,
+        pendingChoice: null,
+        from,
+        landings: [onMarker, onEmpty],
+        validMoves: [],
+        play,
+      });
+      return (
+        <>
+          <main {...warning.tableGuard}>
+            <button onClick={() => warning.press(onMarker)}>Marker</button>
+            <button onClick={() => warning.press(onEmpty)}>Empty</button>
+          </main>
+          <LastStackDialog {...warning.dialog} />
+        </>
+      );
+    }
+    render(<Turn />);
+    tap(screen.getByText('Marker'), 1000);
+    return play;
+  }
+
+  function tap(target: Element, time: number, x = 325) {
+    for (const type of ['pointerdown', 'click']) {
+      const event = new MouseEvent(type, { bubbles: true, detail: 1, clientX: x, clientY: 206 });
+      Object.defineProperty(event, 'timeStamp', { value: time });
+      fireEvent(target, event);
+    }
+  }
+
+  it('requires a separate choice when Move anyway opens under a landing', () => {
+    const play = table();
+    const confirm = screen.getByText('Move anyway');
+    tap(confirm, 1076);
+    expect(play).not.toHaveBeenCalled();
+    expect(screen.getByText('Choose another move')).toHaveFocus();
+    tap(confirm, 1400);
+    expect(play.mock.calls).toEqual([[onMarker]]);
+  });
+
+  it.each(['Choose another move', 'backdrop', 'Move anyway'])(
+    'does not play the newly exposed square after %s',
+    (choice) => {
+      const play = table();
+      const button =
+        choice === 'backdrop' ? screen.getByTestId('last-stack-overlay') : screen.getByText(choice);
+      tap(button, 1060, 200);
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      tap(screen.getByText('Empty'), 1130, 200);
+      const moves = choice === 'Move anyway' ? [[onMarker]] : [];
+      expect(play.mock.calls).toEqual(moves);
+      tap(screen.getByText('Empty'), 1170, 125);
+      expect(play.mock.calls).toEqual([...moves, [onEmpty]]);
+    }
+  );
+
+  it('keeps the question open if the repeated landing hits the backdrop', () => {
+    const play = table();
+    const backdrop = screen.getByTestId('last-stack-overlay');
+    tap(backdrop, 1076);
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    tap(backdrop, 1400);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(play).not.toHaveBeenCalled();
+  });
+
+  it('allows immediate keyboard confirmation', () => {
+    const play = table();
+    fireEvent.click(screen.getByText('Move anyway'));
+    expect(play.mock.calls).toEqual([[onMarker]]);
   });
 });

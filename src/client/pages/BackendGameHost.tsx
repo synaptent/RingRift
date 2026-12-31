@@ -11,7 +11,7 @@ import { RematchNotice, VictoryModal, type RematchStatus } from '../components/V
 import { BoardControlsOverlay } from '../components/BoardControlsOverlay';
 import { RingPlacementCountDialog } from '../components/RingPlacementCountDialog';
 import { useDisplayPreference } from '../hooks/useDisplayPreference';
-import { useLastStackWarning } from '../hooks/useLastStackWarning';
+import { useLastStackDialog } from '../hooks/useLastStackWarning';
 import { useRecoveryChoice } from '../hooks/useRecoveryChoice';
 import { LastStackDialog } from '../components/LastStackDialog';
 import { RecoveryLineChoiceDialog } from '../components/RecoveryLineChoiceDialog';
@@ -720,7 +720,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     isConnectionActive,
   ]);
 
-  const lastStack = useLastStackWarning({
+  const lastStack = useLastStackDialog(controlsPress, {
     state: gameState,
     canAct: isPlayer && isMyTurn && isConnectionActive,
     pendingChoice,
@@ -1183,6 +1183,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         )}
         {isPlayer && !hasLeft && canResign && (
           <ResignButton
+            guardDismiss={controlsPress.guardDismiss}
             othersPlayOn={playsOnAfterDeparture(gameState)}
             onResign={handleResign}
             disabled={!isConnectionActive}
@@ -1368,7 +1369,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         />
       )}
 
-      <main {...controlsPress.guard} id="main-content" data-online-game="">
+      <main {...lastStack.tableGuard} id="main-content" data-online-game="">
         <GameTable
           viewModel={hudViewModel}
           nearPlayer={myPlayer?.playerNumber ?? 1}
@@ -1532,12 +1533,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         onConfirm={handleConfirmRingPlacementCount}
       />
 
-      <LastStackDialog
-        state={gameState}
-        loss={lastStack.loss}
-        onCancel={lastStack.cancel}
-        onConfirm={lastStack.confirm}
-      />
+      <LastStackDialog {...lastStack.dialog} />
 
       <RecoveryLineChoiceDialog
         boardType={boardType}
