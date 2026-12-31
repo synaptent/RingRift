@@ -2387,17 +2387,17 @@ export const SandboxGameHost: React.FC = () => {
     }
 
     if (watchLoading) return null;
-    if (shownComputer && isPersonsTurn) {
-      return (
-        <TurnGuidePanel
-          phase={phase}
-          guide={{
-            title: `${nameOf(shownComputer.playerNumber)} is moving`,
-            text: 'Your turn follows. Click the board to skip ahead.',
-            topic: null,
-          }}
-        />
-      );
+    // A press during playback skips ahead. Offer the jump or pass only
+    // when the landing marks and board input belong to the same position.
+    const beforeJump = playback.playing && (phase === 'capture' || phase === 'chain_capture');
+    if (isPersonsTurn && (shownComputer || beforeJump)) {
+      const title = shownComputer
+        ? `${nameOf(shownComputer.playerNumber)} is moving`
+        : 'Stack moving';
+      const text = shownComputer
+        ? 'Your turn follows. Click the board to skip ahead.'
+        : 'Press the board to skip ahead.';
+      return <TurnGuidePanel phase={phase} guide={{ title, text, topic: null }} />;
     }
 
     const helpOpen = showBoardControls || !!overlay;
