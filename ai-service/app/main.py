@@ -113,6 +113,7 @@ from .models import (
 )
 from .models.core import AI_BOARDS, MOST_LEVELS, AIGameState, UncheckedAIGameState, WireGameState
 from .routes import include_all_routes
+from .routes.replay import reset_replay_db as _close_replay_db
 from .rules.default_engine import DefaultRulesEngine
 from .utils.torch_utils import LinkedModelCorruptionError, ModelCorruptionError
 
@@ -261,9 +262,10 @@ async def lifespan(app: FastAPI):
     if not run_daemons:
         logger.info("[Startup] Inference-only mode - skipping coordination daemons (set RINGRIFT_ORCHESTRATION=true to enable)")
 
+    started_daemon_manager = None
     if HAS_DAEMON_MANAGER and run_daemons:
         try:
-            daemon_manager = get_daemon_manager()
+            daemon_manager = started_daemon_manager = get_daemon_manager()
 
             # With a daemon profile (18.3), hand out waiting events only once all receivers are ready
             from app.coordination.daemon_manager import DAEMON_PROFILES
@@ -342,34 +344,32 @@ async def lifespan(app: FastAPI):
     # long. Leave them a moment to send their refusal.
     await asyncio.sleep(0.2)
 
-    # 0. Shutdown daemon manager first (background tasks)
-    if HAS_DAEMON_MANAGER:
+    active_manager = started_daemon_manager
+    if active_manager is None and HAS_DAEMON_MANAGER and DaemonManager is not None and DaemonManager.has_instance():
+        active_manager = get_daemon_manager()
+    if active_manager is not None:
         try:
-            daemon_manager = get_daemon_manager()
-            await daemon_manager.shutdown()
+            await active_manager.shutdown()
             logger.info("Daemon manager shutdown complete")
         except Exception as e:
             logger.warning(f"Error during daemon manager shutdown: {e}")
-
-    # 1. Shutdown coordinators (most complex resources)
     if HAS_COORDINATOR_REGISTRY:
         try:
             results = await shutdown_all_coordinators(timeout=30.0)
             if results:
-                succeeded = sum(1 for v in results.values() if v)
-                logger.info(f"Coordinator shutdown: {succeeded}/{len(results)} succeeded")
+                logger.info(f"Coordinator shutdown: {sum(1 for v in results.values() if v)}/{len(results)} succeeded")
         except Exception as e:
             logger.error(f"Error during coordinator shutdown: {e}")
-
-    # 2. Clear model cache to release GPU/MPS memory
     if HAS_MODEL_CACHE:
         try:
             _clear_model_cache()
             logger.info("Model cache cleared")
         except Exception as e:
             logger.warning(f"Error clearing model cache: {e}")
-
-    # 3. Close all database connections (after coordinators to avoid connection errors)
+    try:
+        _close_replay_db()
+    except Exception as e:
+        logger.warning(f"Error closing replay database: {e}")
     if HAS_DB_UTILS:
         try:
             _close_db_connections()
