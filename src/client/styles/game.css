@@ -91,6 +91,19 @@
 /* Put the next action beside the board in landscape. The scores may
    need several rows, so show them below the guide and give tools the full width. */
 @media (35rem <= width < 64rem) and (orientation: landscape) {
+  /* At double text size the toolbar can take three rows and hide the
+     first move. Keep the spacing at its normal size and let the labels
+     and icons grow. Dialogs opened from the bar keep their own spacing. */
+  .game-top-bar {
+    row-gap: 0;
+  }
+
+  .game-top-bar > a,
+  .game-top-bar > div > button {
+    --spacing: 4px;
+    --spacing-3: 12px;
+  }
+
   .game-table {
     /* Size for the toolbar being visible. A returning bar must not shrink
        the board and put a neighbouring cell under the player's finger. */

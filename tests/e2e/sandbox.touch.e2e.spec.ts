@@ -188,7 +188,17 @@ test.describe('Keeping the opening cell under a finger', () => {
       await page.evaluate(() => {
         document.documentElement.style.fontSize = '200%';
       });
-      await page.setViewportSize({ width: 568, height: 320 });
+      // Check before tapping. A locator tap would scroll a hidden cell into view.
+      for (const size of [
+        { width: 667, height: 375 },
+        { width: 568, height: 320 },
+      ]) {
+        await page.setViewportSize(size);
+        await expect(board).toBeInViewport({ ratio: 1 });
+        await expect(page.getByTestId('turn-guide').getByRole('heading')).toBeInViewport({
+          ratio: 1,
+        });
+      }
 
       const cell = board.locator(`button[data-x="${coordinate}"][data-y="${coordinate}"]`);
       await expect(cell).toBeVisible();
