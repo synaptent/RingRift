@@ -34,7 +34,7 @@ function Clock({ player }: { player: PlayerViewModel }) {
           : `${player.username}: ${minutes} minutes ${seconds} seconds left`
       }
       className={clsx(
-        'ml-auto font-display text-xl font-bold tabular-nums',
+        'ml-auto shrink-0 font-display text-xl font-bold tabular-nums',
         ms < 30_000 ? 'text-red-300' : running ? 'text-ink' : 'text-soft'
       )}
       data-testid={`player-clock-${player.playerNumber}`}
@@ -129,25 +129,35 @@ export function PlayerPanel({
       style={{ '--seat': face } as CSSProperties}
       data-testid={`player-panel-${player.playerNumber}`}
     >
-      <div className="col-span-full flex min-w-0 flex-wrap items-center gap-x-2">
-        <span
-          aria-hidden="true"
-          className="h-4 w-4 shrink-0 rounded-full shadow-[0_0_0_2px_var(--color-rim)]"
-          style={{ background: face }}
-        />
-        <span className="min-w-0 truncate font-display text-lg font-bold">{player.username}</span>
-        {isAI && (
-          <span className="text-sm text-soft">
-            {difficulty === undefined ? aiTypeLabel : `Level ${difficulty}`}
+      <div className="col-span-full flex min-w-0 items-start gap-x-2">
+        {/* Keep the colour beside its name. Wrap the hand count before moving the clock. */}
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2">
+          <span className="flex min-w-0 items-center gap-2">
+            <span
+              aria-hidden="true"
+              className="h-4 w-4 shrink-0 rounded-full shadow-[0_0_0_2px_var(--color-rim)]"
+              style={{ background: face }}
+            />
+            <span
+              className="min-w-0 truncate font-display text-lg font-bold"
+              title={player.username}
+            >
+              {player.username}
+            </span>
           </span>
-        )}
-        <span className="text-sm text-soft">
-          {player.departure
-            ? player.departure === 'timeout'
-              ? 'ran out of time'
-              : 'left the game'
-            : `${inHand} ${inHand === 1 ? 'ring' : 'rings'} to place`}
-        </span>
+          {isAI && (
+            <span className="text-sm text-soft">
+              {difficulty === undefined ? aiTypeLabel : `Level ${difficulty}`}
+            </span>
+          )}
+          <span className="text-sm text-soft">
+            {player.departure
+              ? player.departure === 'timeout'
+                ? 'ran out of time'
+                : 'left the game'
+              : `${inHand} ${inHand === 1 ? 'ring' : 'rings'} to place`}
+          </span>
+        </div>
         {/* The computer is not timed. */}
         {!isAI && !player.departure && player.timeRemaining !== undefined && (
           <Clock player={player} />

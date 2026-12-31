@@ -134,7 +134,7 @@ export function TurnGuidePanel({
   return (
     <section
       aria-label="What to do now"
-      className="grid content-start justify-items-start gap-2 lg:gap-3"
+      className="grid content-start justify-items-start gap-2 [overflow-wrap:anywhere] lg:gap-3"
       data-testid="turn-guide"
       data-phase={phase}
     >
@@ -151,6 +151,7 @@ export function TurnGuidePanel({
         <h2
           className={clsx(
             'text-[1.6rem] leading-[1.05] lg:text-4xl',
+            lastTurn && !placement?.onCancel && 'max-[22rem]:text-lg max-[22rem]:leading-tight',
             placement?.onCancel && 'max-[22rem]:text-base max-[22rem]:leading-none'
           )}
         >
@@ -178,7 +179,7 @@ export function TurnGuidePanel({
           guide.text && <p className="text-pretty text-soft lg:text-lg">{guide.text}</p>
         )}
       </div>
-      {lastTurn && <p className="text-base text-soft">{lastTurn}</p>}
+      {lastTurn && <p className="text-sm text-soft sm:text-base">{lastTurn}</p>}
       {timeLeft !== null && (
         <p
           className={clsx(
