@@ -378,3 +378,29 @@ body:has(.choice-connection) .room-reconnected {
     display: block;
   }
 }
+
+/* On a short phone, keep Play again and Review game in the same row
+   so the result stays readable when the player increases the text size. */
+@media (min-width: 30rem) and (max-height: 27rem) {
+  .sandbox-result-with-review #victory-description {
+    font-size: 1rem;
+    line-height: 1.25;
+  }
+
+  .sandbox-result-with-review .result-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    padding: 8px 12px;
+  }
+
+  .sandbox-result-with-review .result-actions > div {
+    display: contents;
+  }
+
+  .sandbox-result-with-review .result-actions button {
+    padding: 4px 8px;
+    line-height: 1.2;
+    overflow-wrap: anywhere;
+  }
+}

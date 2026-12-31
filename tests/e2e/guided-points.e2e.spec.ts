@@ -95,27 +95,35 @@ test('a guest can see how the computer passed 48 points and start over', async (
   }
   // The fixed actions used to cover even the first sentence. Check the end
   // of the score before tapping or scrolling the explanation into view.
-  await expect(result.getByRole('button', { name: 'Play again' })).toBeInViewport({ ratio: 1 });
-  await expect
-    .poll(() =>
-      result.getByText(explanation).evaluate((text) => {
-        const node = text.firstChild;
-        if (!(node instanceof Text)) return false;
-        const range = document.createRange();
-        range.setStart(node, 0);
-        range.setEnd(node, 'The computer scored 49 points.'.length);
-        const lines = Array.from(range.getClientRects());
-        return (
-          lines.length > 0 &&
-          lines.every((rect) =>
-            text.contains(
-              document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+  const expectScore = async () => {
+    await expect(result.getByRole('button', { name: 'Play again' })).toBeInViewport({ ratio: 1 });
+    await expect
+      .poll(() =>
+        result.getByText(explanation).evaluate((text) => {
+          const node = text.firstChild;
+          if (!(node instanceof Text)) return false;
+          const range = document.createRange();
+          range.setStart(node, 0);
+          range.setEnd(node, 'The computer scored 49 points.'.length);
+          const lines = Array.from(range.getClientRects());
+          return (
+            lines.length > 0 &&
+            lines.every((rect) =>
+              text.contains(
+                document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+              )
             )
-          )
-        );
-      })
-    )
-    .toBe(true);
+          );
+        })
+      )
+      .toBe(true);
+  };
+  await expectScore();
+  // Check before a tap scrolls either half of the dialog into view.
+  await page.setViewportSize({ width: 640, height: 320 });
+  await expectScore();
+  await expect(result.getByRole('button', { name: 'Review game' })).toBeInViewport({ ratio: 1 });
+  await page.setViewportSize({ width: 320, height: 480 });
   await result.getByRole('button', { name: 'See the board' }).tap();
   const guide = page.getByTestId('turn-guide');
   await expect(guide).toContainText(explanation);
