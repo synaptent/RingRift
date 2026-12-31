@@ -784,7 +784,7 @@ class SyncOrchestrator(BaseOrchestrator):
         """
         # Phase 3.4 Dec 29, 2025: Use context managers to prevent connection leaks
         # Feb 2026: Use p2p_db_connection for centralized fd limiting
-        with p2p_db_connection(validated_db) as src_conn, \
+        with p2p_db_connection(validated_db, read_only=True) as src_conn, \
              p2p_db_connection(canonical_db) as dst_conn:
 
             # Ensure destination tables exist
