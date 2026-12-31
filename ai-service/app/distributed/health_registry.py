@@ -414,7 +414,7 @@ class HealthRegistry:
                 return ComponentHealthStatus.warning("Elo database not found", elo_db=str(elo_path))
 
         except Exception as e:
-            return ComponentHealthStatus.error(f"Database check failed: {e}")
+            return ComponentHealthStatus.warning(f"Database check failed: {e}")
 
 
 # =============================================================================

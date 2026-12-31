@@ -99,19 +99,33 @@ def test_check_database_preserves_wal_and_detects_corrupt_files(
 def test_builtin_elo_database_check_preserves_wal_and_closes_on_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Built-in Elo DB check must not delete pending WAL sidecars or leak connections on error."""
+    """Unreadable Elo DB must warn (not fail /health with 503), preserve WAL, and close on error."""
     elo_db = tmp_path / "unified_elo.db"
     elo_db.write_bytes(b"")
     elo_wal = tmp_path / "unified_elo.db-wal"
     elo_wal.write_bytes(b"uncheckpointed-elo-wal")
 
     monkeypatch.setattr("app.distributed.db_utils.get_db_path", lambda *_a, **_kw: elo_db)
+    monkeypatch.setattr("app.utils.paths.DATA_DIR", tmp_path)
     registry = HealthRegistry()
 
     status = registry._check_database()
-    assert status.level == HealthLevel.ERROR
+    assert status.level == HealthLevel.WARNING
     assert elo_wal.exists(), "_check_database deleted pending -wal sidecar beside 0-byte Elo DB"
     assert elo_wal.read_bytes() == b"uncheckpointed-elo-wal"
+
+    fake_mem = MagicMock(percent=40.0, available=4 * 1024**3)
+    fake_disk = MagicMock(percent=40.0, free=50 * 1024**3)
+    with (
+        patch("psutil.cpu_percent", return_value=10.0),
+        patch("psutil.virtual_memory", return_value=fake_mem),
+        patch("psutil.disk_usage", return_value=fake_disk),
+    ):
+        payload = health_registry.health_endpoint_handler()
+    assert payload["status"] == "healthy"
+    assert payload["components"]["database_connectivity"] == "warning"
+    assert any("database_connectivity" in w for w in payload["warnings"])
+    assert elo_wal.exists()
 
     fake_conn = MagicMock()
     fake_conn.execute.side_effect = sqlite3.DatabaseError("boom")
@@ -121,7 +135,7 @@ def test_builtin_elo_database_check_preserves_wal_and_closes_on_error(
     ):
         err_status = registry._check_database()
 
-    assert err_status.level == HealthLevel.ERROR
+    assert err_status.level == HealthLevel.WARNING
     fake_conn.close.assert_called_once()
 
 
