@@ -30,9 +30,14 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
+if str(AI_SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(AI_SERVICE_ROOT))
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 SLOW_GAME_SECONDS = 120.0
 
 # The recording quality gate drops games over 500 moves (most square19/hexagonal
@@ -81,13 +86,10 @@ def _child_env(swap_on: bool) -> dict:
 
 def _game_rows(db_path: Path) -> list[tuple[str, int]]:
     """Return (game_id, total_moves) for every game in the DB, oldest first."""
-    con = sqlite3.connect(str(db_path))
-    try:
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as con:
         return [
             (str(r[0]), int(r[1] or 0)) for r in con.execute("SELECT game_id, total_moves FROM games ORDER BY rowid")
         ]
-    finally:
-        con.close()
 
 
 COVERAGE_ENGINE_MODES = ("random-only", "heuristic-only")
@@ -144,8 +146,7 @@ def compute_coverage(db_path: Path) -> dict:
     Ending victory type comes from games.termination_reason.
     """
     cov = _empty_coverage()
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    try:
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as con:
         games = [r[0] for r in con.execute("SELECT game_id FROM games ORDER BY rowid")]
         for gid in games:
             rows = con.execute(
@@ -198,8 +199,6 @@ def compute_coverage(db_path: Path) -> dict:
                 cov["endings_by_victory_type"][key] = cov["endings_by_victory_type"].get(key, 0) + 1
             else:
                 cov["games_without_ending"] += 1
-    finally:
-        con.close()
     return cov
 
 
