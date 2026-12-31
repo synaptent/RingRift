@@ -265,7 +265,7 @@ async def get_manifest_summary():
     - Replication health
     """
     manifest = _require_cluster_manifest()
-    stats = manifest.get_cluster_stats()
+    stats = await asyncio.to_thread(manifest.get_cluster_stats)
 
     return ManifestSummaryResponse(
         node_id=manifest.node_id,
@@ -295,6 +295,29 @@ def _describe_node(manifest: Any, node_id: str, peers: dict[str, dict[str, Any]]
     )
 
 
+def _describe_all_nodes(
+    manifest: Any, peers: dict[str, dict[str, Any]]
+) -> list[NodeInventoryResponse]:
+    """Read node list and per-node inventory off the event loop."""
+    return [_describe_node(manifest, node_id, peers) for node_id in manifest.get_all_nodes()]
+
+
+def _describe_node_if_known(
+    manifest: Any,
+    node_id: str,
+    peers: dict[str, dict[str, Any]],
+    p2p_status: dict[str, Any],
+) -> NodeInventoryResponse | None:
+    """Read one node's inventory off the event loop, returning None if unknown."""
+    node = _describe_node(manifest, node_id, peers)
+    known = node_id in peers or node_id in (manifest.node_id, p2p_status.get("node_id"))
+    # The manifest's own node list leaves out nodes whose disk was last measured over an hour ago
+    has_data = node.game_count or node.model_count or node.npz_count or node.disk_free_gb is not None
+    if not known and not has_data and node_id not in manifest.get_all_nodes():
+        return None
+    return node
+
+
 @router.get("/nodes", response_model=list[NodeInventoryResponse])
 async def list_nodes():
     """List all nodes with their inventory.
@@ -310,7 +333,7 @@ async def list_nodes():
         for peer in _read_peers((await asyncio.to_thread(_get_p2p_status)) or {})
     }
 
-    return [_describe_node(manifest, node_id, peers) for node_id in manifest.get_all_nodes()]
+    return await asyncio.to_thread(_describe_all_nodes, manifest, peers)
 
 
 @router.get("/nodes/{node_id}", response_model=NodeInventoryResponse)
@@ -327,12 +350,8 @@ async def get_node_details(node_id: str):
 
     p2p_status = (await asyncio.to_thread(_get_p2p_status)) or {}
     peers = {peer.get("node_id"): peer for peer in _read_peers(p2p_status)}
-    node = _describe_node(manifest, node_id, peers)
-
-    known = node_id in peers or node_id in (manifest.node_id, p2p_status.get("node_id"))
-    # The manifest's own node list leaves out nodes whose disk was last measured over an hour ago
-    has_data = node.game_count or node.model_count or node.npz_count or node.disk_free_gb is not None
-    if not known and not has_data and node_id not in manifest.get_all_nodes():
+    node = await asyncio.to_thread(_describe_node_if_known, manifest, node_id, peers, p2p_status)
+    if node is None:
         raise HTTPException(status_code=404, detail=f"Node not found: {node_id}")
     return node
 
