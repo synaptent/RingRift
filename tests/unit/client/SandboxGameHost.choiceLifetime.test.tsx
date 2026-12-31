@@ -319,6 +319,16 @@ describe('sandbox choice lifetime across game boundaries', () => {
       }
     });
 
+  it('keeps board controls open when Close overlaps the help button', async () => {
+    setup(2, true);
+    await tapSameSpot(screen.getByTestId('board-controls-button'), 1000);
+    const close = screen.getByTestId('board-controls-close-button');
+    await tapSameSpot(close, 1080);
+    expect(close.isConnected).toBe(true);
+    await tapSameSpot(close, 1420);
+    expect(close.isConnected).toBe(false);
+  });
+
   it.each(['Cancel', 'Place', 'backdrop'])(
     'keeps a second tap on %s in the ring chooser off the board',
     async (action) => {
