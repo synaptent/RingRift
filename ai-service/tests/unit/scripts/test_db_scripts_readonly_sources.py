@@ -1,4 +1,4 @@
-"""Regression tests for read-only source DB handling in DB maintenance scripts."""
+"""Regression tests for empty-DB WAL guards, store closure, and default openings in DB maintenance scripts."""
 
 from __future__ import annotations
 
@@ -83,54 +83,89 @@ def test_cleanup_export_preserves_source_and_output_wal_beside_empty_db(tmp_path
     assert out_wal.exists() and out_wal.read_bytes() == b"out-wal"
 
 
-def test_cleanup_analyze_and_delete_close_replay_db(
+def test_cleanup_and_merge_close_replay_db(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     db_path = _make_valid_replay_db(tmp_path / "valid.db")
-    opened: list[tuple[bool, GameReplayDB]] = []
+    opened: list[tuple[str, bool, GameReplayDB]] = []
     orig_init = GameReplayDB.__init__
 
-    def tracked_init(self, *args, **kwargs):
-        orig_init(self, *args, **kwargs)
-        opened.append((bool(kwargs.get("read_only", False)), self))
+    def tracked_init(self, path, *args, **kwargs):
+        orig_init(self, path, *args, **kwargs)
+        opened.append((str(path), bool(kwargs.get("read_only", False)), self))
 
     monkeypatch.setattr(GameReplayDB, "__init__", tracked_init)
 
     stats = cleanup_corrupt_games.analyze_move_corruption(str(db_path))
     assert stats["valid_games"] == 1
-    assert opened[-1][0] is True
-    assert opened[-1][1]._closed is True
+    assert opened[-1][1] is False
+    assert opened[-1][2]._closed is True
 
     deleted = cleanup_corrupt_games.delete_corrupt_games(str(db_path), dry_run=True)
     assert deleted == 0
-    assert opened[-1][0] is True
-    assert opened[-1][1]._closed is True
+    assert opened[-1][1] is False
+    assert opened[-1][2]._closed is True
+
+    out_path = tmp_path / "exported.db"
+    assert cleanup_corrupt_games.export_valid_games(str(db_path), str(out_path)) == 1
+    src_entries = [entry for entry in opened if entry[0] == str(db_path)]
+    assert src_entries[-1][1] is False
+    assert src_entries[-1][2]._closed is True
+
+    with GameReplayDB(str(tmp_path / "merged.db")) as dest_db:
+        merge_stats = merge_game_dbs._merge_single_db(
+            dest_db,
+            str(db_path),
+            store_history_entries=False,
+            compress_states=True,
+        )
+    assert merge_stats["merged"] == 1
+    src_entries = [entry for entry in opened if entry[0] == str(db_path)]
+    assert src_entries[-1][1] is False
+    assert src_entries[-1][2]._closed is True
 
 
-def test_merge_single_db_opens_source_read_only(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    src_path = _make_valid_replay_db(tmp_path / "src.db", "merge-g1")
-    dest_path = tmp_path / "dest.db"
-    src_calls: list[tuple[str, bool]] = []
-    orig_init = GameReplayDB.__init__
+def test_merge_single_db_preserves_wal_beside_empty_source_db(tmp_path: Path) -> None:
+    empty_src = tmp_path / "empty_merge.db"
+    empty_src.write_bytes(b"")
+    src_wal = tmp_path / "empty_merge.db-wal"
+    src_wal.write_bytes(b"merge-wal")
 
-    def tracked_init(self, db_path, *args, **kwargs):
-        src_calls.append((str(db_path), bool(kwargs.get("read_only", False))))
-        orig_init(self, db_path, *args, **kwargs)
+    with (
+        GameReplayDB(str(tmp_path / "dest.db")) as dest_db,
+        pytest.raises(sqlite3.OperationalError),
+    ):
+        merge_game_dbs._merge_single_db(
+            dest_db,
+            str(empty_src),
+            store_history_entries=False,
+            compress_states=True,
+        )
+    assert src_wal.exists() and src_wal.read_bytes() == b"merge-wal"
 
-    monkeypatch.setattr(GameReplayDB, "__init__", tracked_init)
 
-    with GameReplayDB(str(dest_path)) as dest_db:
+def test_game_without_initial_state_row_is_still_merged_and_exported(tmp_path: Path) -> None:
+    src_path = _make_valid_replay_db(tmp_path / "no_initial_state.db", "legacy-g1")
+    with closing(sqlite3.connect(str(src_path))) as conn:
+        conn.execute("DELETE FROM game_initial_state WHERE game_id = 'legacy-g1'")
+        conn.commit()
+
+    merged_path = tmp_path / "merged.db"
+    with GameReplayDB(str(merged_path)) as dest_db:
         stats = merge_game_dbs._merge_single_db(
             dest_db,
             str(src_path),
             store_history_entries=False,
             compress_states=True,
         )
-
     assert stats["merged"] == 1
-    assert (str(src_path), True) in src_calls
+    with closing(sqlite3.connect(str(merged_path))) as conn:
+        assert conn.execute("SELECT game_id FROM games").fetchall() == [("legacy-g1",)]
+
+    exported_path = tmp_path / "exported.db"
+    assert cleanup_corrupt_games.export_valid_games(str(src_path), str(exported_path)) == 1
+    with closing(sqlite3.connect(str(exported_path))) as conn:
+        assert conn.execute("SELECT game_id FROM games").fetchall() == [("legacy-g1",)]
 
 
 def test_aggregate_database_missing_input_does_not_create_file_and_reads_readonly(
