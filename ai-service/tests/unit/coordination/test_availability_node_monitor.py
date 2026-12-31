@@ -223,10 +223,14 @@ class TestNodeMonitorIntegration:
     async def test_run_cycle_with_no_nodes(self):
         """Test run cycle with no nodes configured."""
         monitor = get_node_monitor()
+        monitor._nodes = []
 
-        # Patch node loading to return empty
-        with patch.object(monitor, "_load_nodes_from_config", new_callable=AsyncMock):
+        # Patch node loading to leave _nodes empty and verify no health checks run.
+        with (
+            patch.object(monitor, "_load_nodes_from_config", new_callable=AsyncMock) as mock_load,
+            patch.object(monitor, "_check_node_health", new_callable=AsyncMock) as mock_check,
+        ):
             await monitor._run_cycle()
 
-            # Should complete without error
-            assert True
+            mock_load.assert_awaited_once()
+            mock_check.assert_not_called()

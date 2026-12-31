@@ -243,35 +243,50 @@ class TestCurriculumHierarchyEventEmission:
 
     def test_emit_curriculum_propagate_with_weight(self):
         """Test _emit_curriculum_propagate includes weight in event."""
+        from unittest.mock import patch
+
         from app.coordination.curriculum_integration import MomentumToCurriculumBridge
 
         bridge = MomentumToCurriculumBridge()
 
-        # This should not raise even without event router
-        bridge._emit_curriculum_propagate(
-            source_config="hex8_2p",
-            target_config="hexagonal_2p",
-            advancement_tier="tier_2",
-            original_trigger="evaluation",
-            propagation_weight=0.80,
-        )
+        with patch("app.coordination.event_router.publish_sync") as mock_publish:
+            bridge._emit_curriculum_propagate(
+                source_config="hex8_2p",
+                target_config="hexagonal_2p",
+                advancement_tier="tier_2",
+                original_trigger="evaluation",
+                propagation_weight=0.80,
+            )
 
-        # Just verify no exception raised
-        assert True
+        mock_publish.assert_called_once()
+        event_type, payload = mock_publish.call_args.args
+        assert event_type == "CURRICULUM_PROPAGATE"
+        assert payload["source_config"] == "hex8_2p"
+        assert payload["target_config"] == "hexagonal_2p"
+        assert payload["advancement_tier"] == "tier_2"
+        assert payload["original_trigger"] == "evaluation"
+        assert payload["propagation_weight"] == 0.80
+        assert mock_publish.call_args.kwargs["source"] == "curriculum_integration"
 
     def test_emit_curriculum_propagate_default_weight(self):
         """Test _emit_curriculum_propagate uses default 50% weight."""
+        from unittest.mock import patch
+
         from app.coordination.curriculum_integration import MomentumToCurriculumBridge
 
         bridge = MomentumToCurriculumBridge()
 
-        # This should not raise even without event router
-        bridge._emit_curriculum_propagate(
-            source_config="hex8_2p",
-            target_config="hexagonal_2p",
-            advancement_tier="tier_2",
-            original_trigger="evaluation",
-        )
+        with patch("app.coordination.event_router.publish_sync") as mock_publish:
+            bridge._emit_curriculum_propagate(
+                source_config="hex8_2p",
+                target_config="hexagonal_2p",
+                advancement_tier="tier_2",
+                original_trigger="evaluation",
+            )
 
-        # Just verify no exception raised
-        assert True
+        mock_publish.assert_called_once()
+        event_type, payload = mock_publish.call_args.args
+        assert event_type == "CURRICULUM_PROPAGATE"
+        assert payload["propagation_weight"] == 0.5
+        assert payload["source_config"] == "hex8_2p"
+        assert payload["target_config"] == "hexagonal_2p"
