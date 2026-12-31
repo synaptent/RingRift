@@ -66,7 +66,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable, Generator
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from enum import Enum
@@ -246,7 +246,9 @@ class OrchestratorRegistry(SingletonMixin):
         """Initialize the SQLite database with schema."""
         REGISTRY_DIR.mkdir(parents=True, exist_ok=True)
 
-        with sqlite3.connect(str(self._db_path), timeout=float(SQLITE_SHORT_TIMEOUT)) as conn:
+        with closing(
+            sqlite3.connect(str(self._db_path), timeout=float(SQLITE_SHORT_TIMEOUT))
+        ) as conn, conn:
             conn.execute('PRAGMA journal_mode=WAL')  # Enable WAL for better concurrency
             conn.execute(f'PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_SHORT_MS}')
 
