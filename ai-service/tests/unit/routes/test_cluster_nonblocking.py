@@ -156,3 +156,65 @@ def test_cluster_health_returns_503_when_p2p_unavailable(
     with pytest.raises(HTTPException) as exc_info:
         asyncio.run(cluster.cluster_health_check())
     assert exc_info.value.status_code == 503
+
+
+@pytest.mark.parametrize("endpoint", ["manifest", "nodes", "node_details"])
+def test_manifest_sqlite_routes_do_not_block_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+    endpoint: str,
+) -> None:
+    """GET /cluster/manifest, /nodes, and /nodes/{id} must offload SQLite manifest reads."""
+    entered = threading.Event()
+    release = threading.Event()
+    observed: dict[str, object] = {}
+
+    def _record_blocking_call() -> None:
+        observed["thread_id"] = threading.get_ident()
+        entered.set()
+        observed["unblocked_by_event_loop"] = release.wait(timeout=0.15)
+
+    fake_inventory = SimpleNamespace(
+        game_count=1,
+        model_count=1,
+        npz_count=1,
+        capacity=None,
+    )
+
+    def slow_get_cluster_stats() -> dict[str, object]:
+        _record_blocking_call()
+        return {"total_games": 1, "total_models": 1, "total_npz_files": 1}
+
+    def slow_get_all_nodes() -> list[str]:
+        if endpoint == "nodes":
+            _record_blocking_call()
+        return ["node-1"]
+
+    def slow_get_node_inventory(_node_id: str) -> SimpleNamespace:
+        if endpoint == "node_details":
+            _record_blocking_call()
+        return fake_inventory
+
+    fake_manifest = SimpleNamespace(
+        node_id="node-1",
+        get_cluster_stats=slow_get_cluster_stats,
+        get_all_nodes=slow_get_all_nodes,
+        get_node_inventory=slow_get_node_inventory,
+    )
+
+    monkeypatch.setattr(cluster, "_get_p2p_status", lambda: None)
+    monkeypatch.setattr(cluster, "running_cluster_manifest", lambda: fake_manifest)
+
+    handlers = {
+        "manifest": cluster.get_manifest_summary,
+        "nodes": cluster.list_nodes,
+        "node_details": lambda: cluster.get_node_details("node-1"),
+    }
+
+    result, loop_thread_id = _run_with_concurrent_loop_check(
+        handlers[endpoint],
+        entered,
+        release,
+    )
+    assert observed["unblocked_by_event_loop"] is True
+    assert observed["thread_id"] != loop_thread_id
+    assert result is not None
