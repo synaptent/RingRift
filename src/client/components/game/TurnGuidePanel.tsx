@@ -24,13 +24,19 @@ export interface TurnGuidePanelProps {
   phase: GamePhase;
   /** Why the last press did nothing. */
   warning?: string | null | undefined;
+  /** The guided player’s gain before the opponent replied. */
+  yourLastScore?: string | null;
   /** What the previous player did. */
   lastTurn?: string | null | undefined;
   /** This turn only, before the player commits a placement. */
   swapOffer?: ReactNode;
+  /** A local player can decline a jump after moving. */
+  jumpOffer?: ReactNode;
   placement?: PlacementCount | null | undefined;
   /** Time left for a decision, when it has a limit. */
   countdownMs?: number | null | undefined;
+  /** Keep the automatic payment above a long explanation on short screens. */
+  stackPaymentNotice?: ReactNode;
   /** The live player's clock while inspecting a different position. */
   liveTimeMs?: number | undefined;
   onHelp?: MouseEventHandler<HTMLButtonElement> | undefined;
@@ -134,33 +140,57 @@ export function TurnGuidePanel({
   guide,
   phase,
   warning,
+  yourLastScore,
   lastTurn,
   swapOffer,
+  jumpOffer,
   placement,
   countdownMs,
+  stackPaymentNotice,
   liveTimeMs,
   onHelp,
   actions,
   children,
 }: TurnGuidePanelProps) {
   const adjustable = placement && placement.counts.length > 1 ? placement : null;
-  const compact = !!(swapOffer || placement?.onCancel);
+  const compact = !!(swapOffer || jumpOffer || placement?.onCancel || stackPaymentNotice);
   const timeLeft = countdownMs == null ? null : formatDecisionCountdown(countdownMs);
+  // Keep the hint's footprint when a shorter warning replaces it. A shrinking
+  // page can scroll a different stack under the player's second tap.
+  const hint = (guide.text || warning) && (
+    <div className="grid items-start *:col-start-1 *:row-start-1">
+      {guide.text && (
+        <p
+          aria-hidden={warning ? true : undefined}
+          className={clsx('text-pretty text-soft lg:text-lg', warning && 'invisible')}
+        >
+          {guide.text}
+        </p>
+      )}
+      {warning && <MoveWarning reason={warning} />}
+    </div>
+  );
+  const recap = lastTurn && <p className="text-sm text-soft sm:text-base">{lastTurn}</p>;
   return (
     <section
       ref={panelRef}
       aria-label="What to do now"
-      className="grid content-start justify-items-start gap-2 [overflow-wrap:anywhere] lg:gap-3"
+      className={clsx(
+        'grid content-start justify-items-start [overflow-wrap:anywhere] lg:gap-3',
+        stackPaymentNotice ? 'gap-1' : 'gap-2',
+        yourLastScore && 'max-sm:gap-1 max-sm:[&_p]:leading-[1.2]'
+      )}
       data-testid="turn-guide"
       data-phase={phase}
     >
       <div
-        role="status"
+        role={stackPaymentNotice ? undefined : 'status'}
         aria-atomic={adjustable ? false : undefined}
         className={clsx(
           'grid gap-1.5 lg:gap-3',
           (adjustable || swapOffer) && 'justify-self-stretch',
-          compact && 'max-[22rem]:gap-1'
+          compact && 'max-[22rem]:gap-1',
+          yourLastScore && 'max-sm:gap-1'
         )}
       >
         {/* Leave space for the controls even when the opponent's clock takes a second row. */}
@@ -169,10 +199,13 @@ export function TurnGuidePanel({
             compact
               ? 'text-base leading-none lg:text-4xl'
               : 'text-[1.6rem] leading-[1.05] lg:text-4xl',
-            lastTurn && !compact && 'max-[22rem]:text-lg max-[22rem]:leading-tight'
+            lastTurn && !compact && 'max-[22rem]:text-lg',
+            lastTurn &&
+              !compact &&
+              (yourLastScore ? 'max-[22rem]:leading-none' : 'max-[22rem]:leading-tight')
           )}
         >
-          {guide.title}
+          {stackPaymentNotice ? 'Pick a stack' : guide.title}
         </h2>
         {/* A warning can expire between touch-down and release. Keep its wrapping
             text below the choices so the pressed button stays under the finger. */}
@@ -200,23 +233,14 @@ export function TurnGuidePanel({
         {/* Keep the first-turn choice above wrapping prose. Undo stays on the
             opposite edge even if its button wraps to a new row. */}
         {swapOffer}
-        {/* A shorter warning can shrink the page and scroll the board under
-            the next tap. Reserve the wrapped hint's space without reading it out. */}
-        {(guide.text || warning) && (
-          <div className="grid items-start *:col-start-1 *:row-start-1">
-            {guide.text && (
-              <p
-                aria-hidden={warning ? true : undefined}
-                className={clsx('text-pretty text-soft lg:text-lg', warning && 'invisible')}
-              >
-                {guide.text}
-              </p>
-            )}
-            {warning && <MoveWarning reason={warning} />}
-          </div>
-        )}
+        {/* Keep the choice to decline a jump above the wrapping landing hint. */}
+        {jumpOffer && <div className="grid max-lg:*:py-0.5!">{jumpOffer}</div>}
+        {!stackPaymentNotice && hint}
       </div>
-      {lastTurn && <p className="text-sm text-soft sm:text-base">{lastTurn}</p>}
+      {/* Keep the instruction first, then recap in play order. A long reply
+          otherwise pushes the scoring calculation off a short phone. */}
+      {yourLastScore && <p className="text-pretty font-medium">{yourLastScore}</p>}
+      {!stackPaymentNotice && recap}
       {timeLeft !== null && (
         <p
           className={clsx(
@@ -226,12 +250,21 @@ export function TurnGuidePanel({
           data-choice-clock=""
           data-testid="decision-countdown"
         >
-          {timeLeft} left to choose
+          {timeLeft} {stackPaymentNotice ? 'left' : 'left to choose'}
           <span className="choice-connection" aria-hidden="true">
             {' · Online'}
           </span>
         </p>
       )}
+      {/* Announce the cost and any correction together, without reading out every tick. */}
+      {stackPaymentNotice && (
+        <div role="status" className="grid gap-1 lg:gap-3">
+          <span className="sr-only">{guide.title}.</span>
+          {stackPaymentNotice}
+          {hint}
+        </div>
+      )}
+      {stackPaymentNotice && recap}
       {children}
       {(actions || onHelp || liveTimeMs != null) && (
         <div className="flex flex-wrap items-center gap-2">

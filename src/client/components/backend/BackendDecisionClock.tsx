@@ -1,5 +1,5 @@
 import React, { createContext, useContext } from 'react';
-import { LineClockReady, useLinePaymentVisibility } from '../../hooks/useLineRewardVisibility';
+import { LineClockReady, useStackPaymentVisibility } from '../../hooks/useLineRewardVisibility';
 import { useGameState } from '../../hooks/useGameState';
 import {
   useBackendDecisionUI,
@@ -95,23 +95,34 @@ export function TimedTurnGuide({
   timeoutAction,
   children,
   ...props
-}: Omit<TurnGuidePanelProps, 'countdownMs'> & {
+}: Omit<TurnGuidePanelProps, 'countdownMs' | 'stackPaymentNotice'> & {
   timed: boolean;
   timeoutAction?: string | undefined;
 }) {
   const { timeRemainingMs } = useClock();
   const { pendingChoice } = useCurrentDecision();
-  const paymentNotice = useLinePaymentVisibility(
+  const paymentNotice = useStackPaymentVisibility(
     pendingChoice,
     timed && timeRemainingMs !== null && timeRemainingMs > 0
   );
+  const payingForStack =
+    timed &&
+    timeRemainingMs !== null &&
+    pendingChoice?.type === 'ring_elimination' &&
+    ((pendingChoice.eliminationContext === 'line' && props.guide.topic === 'line_bonus') ||
+      (pendingChoice.eliminationContext === 'territory' && props.guide.topic === 'territory'));
+  const notice = timed && timeoutAction && (
+    <p ref={paymentNotice} className={payingForStack ? 'text-soft leading-tight' : 'text-soft'}>
+      {payingForStack ? 'At 0:00' : 'If time runs out,'} the game will {timeoutAction}.
+    </p>
+  );
   return (
-    <TurnGuidePanel {...props} countdownMs={timed ? timeRemainingMs : null}>
-      {timed && timeoutAction && (
-        <p ref={paymentNotice} className="text-soft">
-          If time runs out, the game will {timeoutAction}.
-        </p>
-      )}
+    <TurnGuidePanel
+      {...props}
+      countdownMs={timed ? timeRemainingMs : null}
+      stackPaymentNotice={payingForStack && notice}
+    >
+      {!payingForStack && notice}
       <LineClockReady.Provider value={timeRemainingMs !== null}>{children}</LineClockReady.Provider>
     </TurnGuidePanel>
   );

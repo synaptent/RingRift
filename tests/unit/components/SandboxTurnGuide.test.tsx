@@ -85,6 +85,12 @@ it('shows the pre-reply calculation alongside the computer turn only when guidin
   const guide = screen.getByTestId('turn-guide');
   expect(guide).toHaveTextContent('Computer placed 1 ring and moved a stack.');
   expect(guide).toHaveTextContent('Your last turn: 2 rings out × 3 stacks = 6 points.');
+  const gain = screen.getByText(/^Your last turn:/);
+  const reply = screen.getByText(/^Computer placed/);
+  expect(
+    screen.getByRole('status').compareDocumentPosition(gain) & Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy();
+  expect(gain.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   rerender(<SandboxTurnGuide {...props} beginner={false} />);
   expect(guide).not.toHaveTextContent('Your last turn');
   expect(guide).toHaveTextContent('Computer placed 1 ring and moved a stack.');
@@ -122,6 +128,11 @@ it('explains a takeover without hiding points or later actions', () => {
   const guide = screen.getByTestId('turn-guide');
   expect(guide).toHaveTextContent('Computer put its ring on top, so it could move your stack.');
   expect(guide).toHaveTextContent('To take it back, press the stack on c5, then press it again.');
+  expect(
+    screen
+      .getByText(/^Your last turn:/)
+      .compareDocumentPosition(screen.getByText(/^Computer put/)) & Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy();
   expect(guide).toHaveTextContent('Your last turn: 2 rings out × 3 stacks = 6 points.');
   rerender(<SandboxTurnGuide {...props} placementTargets={[from]} />);
   expect(guide).toHaveTextContent('Computer put its ring on top');

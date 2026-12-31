@@ -286,6 +286,42 @@ test.describe('First turn on a landscape phone', () => {
     await expect(cell).toHaveAttribute('aria-pressed', 'true');
   });
 
+  for (const [preset, first, landing, second, approach] of [
+    ['sq8-2h', [4, 3], [4, 0], [2, 3], [2, 0]],
+    ['hex8-2h', [0, -2], [0, 0], [-2, 2], [-2, 0]],
+  ] as const) {
+    test(`${preset} shows the choice to decline a jump beside the pinned board`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await goToSandbox(page, `/sandbox?preset=${preset}`);
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '200%';
+      });
+      const board = page.getByTestId('board-view');
+      const guide = page.getByTestId('turn-guide');
+      const cell = ([x, y]: readonly [number, number]) =>
+        board.locator(`button[data-x="${x}"][data-y="${y}"]`).first();
+      await cell(first).tap();
+      await expect(cell(landing)).toHaveClass(/valid-move-cell/);
+      await cell(landing).tap();
+      await expect(guide.getByRole('heading')).toContainText('Player 2');
+      await expect(cell(second)).toHaveClass(/valid-move-cell/);
+      await cell(second).tap();
+      await expect(cell(second)).toHaveAttribute('aria-pressed', 'true');
+      await expect(cell(approach)).toHaveClass(/valid-move-cell/);
+      await cell(approach).tap();
+
+      // Check before tapping. A locator tap can scroll an offscreen choice into view.
+      const decline = guide.getByRole('button', { name: "Don't jump" });
+      await expect(guide.getByRole('heading')).toHaveText('You can jump a stack');
+      await expect(board).toBeInViewport({ ratio: 1 });
+      await expect(decline).toBeInViewport({ ratio: 1 });
+      await decline.tap();
+      await expect(guide.getByRole('heading')).toContainText('Player 1');
+    });
+  }
+
   test('shows how to take a stack without moving it under the next tap', async ({ page }) => {
     await goToSandbox(page, '/sandbox?preset=sq8-2h');
     await page.evaluate(() => {

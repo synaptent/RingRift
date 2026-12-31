@@ -7,7 +7,10 @@ import { TurnGuidePanel, type TurnGuidePanelProps } from '../game/TurnGuidePanel
 import { describeLastTurn } from '../game/turnGuide';
 import { lastTurnScore } from './lastTurnScore';
 
-interface Props extends Omit<TurnGuidePanelProps, 'lastTurn' | 'phase' | 'panelRef'> {
+interface Props extends Omit<
+  TurnGuidePanelProps,
+  'yourLastScore' | 'lastTurn' | 'phase' | 'panelRef' | 'jumpOffer'
+> {
   state: GameState;
   engine: Pick<ClientSandboxEngine, 'getStateAtMoveIndex'> | null;
   placementTargets?: readonly Position[];
@@ -137,6 +140,7 @@ export function SandboxTurnGuide({
   playing,
   showLastTurn,
   beginner,
+  actions,
   children,
   ...panel
 }: Props) {
@@ -180,9 +184,12 @@ export function SandboxTurnGuide({
       takeover += ` To take it back, press the stack on ${cell}, then press it again.`;
     }
   }
+  const offerJump = state.currentPhase === 'capture';
   return (
     <TurnGuidePanel
       {...panel}
+      jumpOffer={offerJump ? actions : null}
+      actions={offerJump ? null : actions}
       panelRef={panelRef}
       phase={state.currentPhase}
       guide={
@@ -195,13 +202,13 @@ export function SandboxTurnGuide({
             }
           : instruction
       }
+      yourLastScore={score}
       lastTurn={
         showLastTurn
           ? (takeover ?? describeLastTurn(state.moveHistory, state.currentPlayer, nameOf))
           : null
       }
     >
-      {score && <p className="text-pretty font-medium">{score}</p>}
       {children}
     </TurnGuidePanel>
   );
