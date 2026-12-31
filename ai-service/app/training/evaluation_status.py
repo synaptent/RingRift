@@ -250,11 +250,16 @@ class EvaluationStatusTracker:
                 conn = None
                 self._local.conn = None
         if conn is None:
-            self._local.conn = sqlite3.connect(str(self.db_path), timeout=30.0)
-            self._local.conn.row_factory = sqlite3.Row
-            self._local.conn.execute("PRAGMA journal_mode=WAL")
-            self._local.conn.execute("PRAGMA busy_timeout=10000")
-            self._local.conn.execute("PRAGMA synchronous=NORMAL")
+            new_conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+            try:
+                new_conn.row_factory = sqlite3.Row
+                new_conn.execute("PRAGMA journal_mode=WAL")
+                new_conn.execute("PRAGMA busy_timeout=10000")
+                new_conn.execute("PRAGMA synchronous=NORMAL")
+            except BaseException:
+                new_conn.close()
+                raise
+            self._local.conn = new_conn
         return self._local.conn
 
     def _ensure_schema(self) -> None:
