@@ -11,7 +11,7 @@ import { RematchNotice, VictoryModal, type RematchStatus } from '../components/V
 import { BoardControlsOverlay } from '../components/BoardControlsOverlay';
 import { RingPlacementCountDialog } from '../components/RingPlacementCountDialog';
 import { useDisplayPreference } from '../hooks/useDisplayPreference';
-import { useLastStackDialog } from '../hooks/useLastStackWarning';
+import { useBoardDialogs } from '../hooks/useLastStackWarning';
 import { useRecoveryChoice } from '../hooks/useRecoveryChoice';
 import { LastStackDialog } from '../components/LastStackDialog';
 import { RecoveryLineChoiceDialog } from '../components/RecoveryLineChoiceDialog';
@@ -720,7 +720,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     isConnectionActive,
   ]);
 
-  const lastStack = useLastStackDialog(controlsPress, {
+  const boardDialogs = useBoardDialogs(controlsPress, {
     state: gameState,
     canAct: isPlayer && isMyTurn && isConnectionActive,
     pendingChoice,
@@ -1369,7 +1369,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         />
       )}
 
-      <main {...lastStack.tableGuard} id="main-content" data-online-game="">
+      <main {...boardDialogs.tableGuard} id="main-content" data-online-game="">
         <GameTable
           viewModel={hudViewModel}
           nearPlayer={myPlayer?.playerNumber ?? 1}
@@ -1385,7 +1385,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
                 touchKey={
                   holdsPresses || playback.playing ? undefined : boardHandlers.placementTouchKey
                 }
-                onCellClick={unlessHeld(lastStack.press)}
+                onCellClick={unlessHeld(boardDialogs.press)}
                 stackDrag={stackDrag}
                 onCellDoubleClick={unlessHeld((pos) => handleBackendCellDoubleClick(pos, board))}
                 onCellContextMenu={unlessHeld((pos) => handleBackendCellContextMenu(pos, board))}
@@ -1533,7 +1533,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         onConfirm={handleConfirmRingPlacementCount}
       />
 
-      <LastStackDialog {...lastStack.dialog} />
+      <LastStackDialog {...boardDialogs.lastStack} />
 
       <RecoveryLineChoiceDialog
         boardType={boardType}
@@ -1542,8 +1542,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       />
 
       <TerritoryRegionChoiceDialog
-        isOpen={!!territoryRegionPrompt}
-        options={territoryRegionPrompt?.options ?? []}
+        {...boardDialogs.areas(territoryRegionPrompt)}
         boardType={boardType}
         reasonFor={(spaces) =>
           whoIsMissing(

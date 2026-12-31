@@ -101,7 +101,7 @@ import { useSandbox, LocalConfig, LocalPlayerType } from '../contexts/SandboxCon
 import { useDisplayPreference } from '../hooks/useDisplayPreference';
 import { useSandboxInteractions } from '../hooks/useSandboxInteractions';
 import { canPickStacks } from '../hooks/useInvalidMoveFeedback';
-import { useLastStackDialog } from '../hooks/useLastStackWarning';
+import { useBoardDialogs } from '../hooks/useLastStackWarning';
 import { useBoardPlayback, withShownTotals } from '../hooks/useBoardPlayback';
 import {
   toBoardViewModel,
@@ -1870,7 +1870,7 @@ export const SandboxGameHost: React.FC = () => {
         }
       : undefined;
 
-  const lastStack = useLastStackDialog(rematch, {
+  const boardDialogs = useBoardDialogs(rematch, {
     state: sandboxGameState,
     canAct: isPersonsTurn,
     pendingChoice: activePendingChoice,
@@ -2755,7 +2755,7 @@ export const SandboxGameHost: React.FC = () => {
       />
 
       {tableHud && (
-        <main {...table} {...lastStack.tableGuard} id="main-content" data-local-game="">
+        <main {...table} {...boardDialogs.tableGuard} id="main-content" data-local-game="">
           <GameTable
             viewModel={tableHud}
             nearPlayer={nearSeat ?? 1}
@@ -2785,7 +2785,7 @@ export const SandboxGameHost: React.FC = () => {
                     showTerritoryOverlays: overlays.showTerritoryOverlays,
                   }}
                   decisionHighlights={boardMarks.highlights}
-                  onCellClick={lastStack.press}
+                  onCellClick={boardDialogs.press}
                   ringToLeave={boardMarks.selected && ringToLeave.shown}
                   stackDrag={stackDrag}
                   onCellDoubleClick={handleSandboxCellDoubleClick}
@@ -2884,7 +2884,7 @@ export const SandboxGameHost: React.FC = () => {
         onConfirm={confirmRingPlacementCountPrompt}
       />
 
-      <LastStackDialog {...lastStack.dialog} />
+      <LastStackDialog {...boardDialogs.lastStack} />
 
       <MoveChoiceDialog
         boardType={boardTypeValue}
@@ -2893,8 +2893,7 @@ export const SandboxGameHost: React.FC = () => {
       />
 
       <TerritoryRegionChoiceDialog
-        isOpen={!!sandboxTerritoryRegionPrompt}
-        options={sandboxTerritoryRegionPrompt?.options ?? []}
+        {...boardDialogs.areas(sandboxTerritoryRegionPrompt)}
         boardType={boardTypeValue}
         reasonFor={(spaces) =>
           sandboxGameState && whoIsMissing(sandboxGameState.board, spaces, nameOf)

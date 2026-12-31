@@ -7,6 +7,7 @@ import {
   type PlayerChoice,
   type Position,
 } from '../../shared/types/game';
+import type { TerritoryRegionOption } from '../components/TerritoryRegionChoiceDialog';
 import { moveCostsLastStack, type LastStackLoss } from '../utils/lastStack';
 import { canPickStacks } from './useInvalidMoveFeedback';
 import { usePressGuard } from './useRematchPress';
@@ -123,9 +124,9 @@ export function useLastStackWarning({
   };
 }
 
-/** Pair the table and its warning so neither can act on a tap meant for the other. */
-export function useLastStackDialog(
-  table: Pick<ReturnType<typeof usePressGuard>, 'guard' | 'guardDismiss'>,
+/** A repeat on a board cell can land on the last-stack warning or an area choice. */
+export function useBoardDialogs(
+  table: Pick<ReturnType<typeof usePressGuard>, 'guard' | 'guardDismiss' | 'rememberDismiss'>,
   options: LastStackWarningOptions
 ) {
   const { press, loss, cancel, confirm } = useLastStackWarning(options);
@@ -136,7 +137,13 @@ export function useLastStackDialog(
   return {
     press,
     tableGuard: { ...table.guard, onClick: rememberLanding },
-    dialog: {
+    areas: (prompt: { options: TerritoryRegionOption[] } | null) => ({
+      isOpen: !!prompt,
+      options: prompt?.options ?? [],
+      openingGuard,
+      onDismissPress: table.rememberDismiss,
+    }),
+    lastStack: {
       state: options.state,
       loss,
       openingGuard,

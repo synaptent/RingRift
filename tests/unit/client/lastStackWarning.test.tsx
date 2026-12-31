@@ -2,7 +2,7 @@ import { act, fireEvent, render, renderHook, screen } from '@testing-library/rea
 import { LastStackDialog } from '../../../src/client/components/LastStackDialog';
 import { describeClaimCost, getTurnGuide } from '../../../src/client/components/game/turnGuide';
 import {
-  useLastStackDialog,
+  useBoardDialogs,
   useLastStackWarning,
 } from '../../../src/client/hooks/useLastStackWarning';
 import { usePressGuard } from '../../../src/client/hooks/useRematchPress';
@@ -403,7 +403,7 @@ describe('two taps across a last-stack warning', () => {
     const state = game([[from, [1]]], [marker]);
     function Turn() {
       const tablePress = usePressGuard();
-      const warning = useLastStackDialog(tablePress, {
+      const warning = useBoardDialogs(tablePress, {
         state,
         canAct: true,
         pendingChoice: null,
@@ -418,7 +418,7 @@ describe('two taps across a last-stack warning', () => {
             <button onClick={() => warning.press(onMarker)}>Marker</button>
             <button onClick={() => warning.press(onEmpty)}>Empty</button>
           </main>
-          <LastStackDialog {...warning.dialog} />
+          <LastStackDialog {...warning.lastStack} />
         </>
       );
     }
