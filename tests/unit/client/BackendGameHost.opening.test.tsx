@@ -264,6 +264,41 @@ it('lets an incoming question replace a placement preview and keeps its own decl
   expect(sent).not.toHaveBeenCalled();
 });
 
+it.each(['Enter', 'Escape'])('returns to the placed cell after %s in the preview', (key) => {
+  const { container, sent } = open();
+  const cell = container.querySelector<HTMLElement>('[data-x="3"][data-y="4"]');
+  if (!cell) throw new Error('Missing placement cell');
+  act(() => cell.focus());
+  fireEvent.keyDown(cell, { key: 'Enter' });
+  const back = screen.getByRole('button', { name: 'Take it back' });
+  const control = key === 'Escape' ? screen.getByRole('button', { name: '2' }) : back;
+  control.focus();
+  if (key === 'Escape') fireEvent.keyDown(control, { key });
+  else fireEvent.click(control, { detail: 0 });
+
+  expect(back).not.toBeInTheDocument();
+  expect(cell).toHaveFocus();
+  expect(cell).not.toHaveAttribute('aria-pressed', 'true');
+  fireEvent.keyDown(cell, { key: 'Enter', repeat: true });
+  expect(cell).not.toHaveAttribute('aria-pressed', 'true');
+  fireEvent.keyDown(cell, { key: 'ArrowRight' });
+  expect(container.querySelector('[data-x="4"][data-y="4"]')).toHaveFocus();
+  expect(sent).not.toHaveBeenCalled();
+});
+
+it('leaves the board unfocused after a pointer withdraws a placement', () => {
+  const { container, sent } = open();
+  const cell = container.querySelector<HTMLElement>('[data-x="3"][data-y="4"]');
+  if (!cell) throw new Error('Missing placement cell');
+  fireEvent.click(cell);
+  const back = screen.getByRole('button', { name: 'Take it back' });
+  back.focus();
+  fireEvent.click(back, { detail: 1 });
+  expect(back).not.toBeInTheDocument();
+  expect(cell).not.toHaveFocus();
+  expect(sent).not.toHaveBeenCalled();
+});
+
 it('can undo a tentative stack before swapping without committing any rings', () => {
   const { container, sent } = open();
   const cell = container.querySelector<HTMLElement>('[data-x="3"][data-y="4"]');
