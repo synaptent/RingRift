@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
+from pathlib import Path
 
 import pytest
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = str(Path(__file__).resolve().parents[3])
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
@@ -19,10 +19,22 @@ TEST_TIMEOUT_SECONDS = 60
 
 
 @pytest.mark.timeout(TEST_TIMEOUT_SECONDS)
-def test_run_nn_training_baseline_demo_writes_report(tmp_path) -> None:
-    """Smoke test that the baseline NN script writes a demo report and
-    artefacts."""
+def test_run_nn_training_baseline_demo_writes_report(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Smoke test that the baseline NN script writes a demo report without real training."""
     run_dir = tmp_path / "nn_demo"
+    recorded: list[tuple[str, str]] = []
+
+    def _fake_train_model(config, data_path, save_path, **_kwargs) -> None:
+        recorded.append((str(data_path), str(save_path)))
+        target = Path(save_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"")
+
+    monkeypatch.setattr(nn_baseline, "train_model", _fake_train_model, raising=True)
+
     argv = [
         "--board",
         "square8",
@@ -37,6 +49,7 @@ def test_run_nn_training_baseline_demo_writes_report(tmp_path) -> None:
 
     rc = nn_baseline.main(argv)
     assert rc == 0
+    assert len(recorded) == 1
 
     report_path = run_dir / "nn_training_report.json"
     assert report_path.exists()
@@ -56,6 +69,7 @@ def test_run_nn_training_baseline_demo_writes_report(tmp_path) -> None:
     # Demo run should specify a data_path (dummy file that triggers synthetic data)
     assert "data_path" in report
     assert isinstance(report["data_path"], str)
+    assert recorded[0][0] == report["data_path"]
 
     # Metrics should record epochs run
     metrics = report["metrics"]
