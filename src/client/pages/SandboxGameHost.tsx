@@ -1450,7 +1450,6 @@ export const SandboxGameHost: React.FC = () => {
 
   const boardTypeValue = sandboxBoardState?.type ?? config.boardType;
   const boardName = BOARD_CHOICES.find((b) => b.value === boardTypeValue)?.name ?? boardTypeValue;
-  const openControls = () => setShowBoardControls(true);
 
   // Share one expensive legal move enumeration across all board controls.
   const allValidMoves = React.useMemo(() => {
@@ -2324,7 +2323,7 @@ export const SandboxGameHost: React.FC = () => {
     sandboxEngine
   );
   const lesson = overlay && { ...overlay, onClose: rematch.guardDismiss(overlay.onClose) };
-  const closeControls = rematch.guardDismiss(() => setShowBoardControls(false));
+  const controls = boardDialogs.controls(setShowBoardControls);
 
   const thinkingAi =
     sandboxGameState?.gameStatus === 'active'
@@ -2624,7 +2623,7 @@ export const SandboxGameHost: React.FC = () => {
   // The active game
   return (
     <div {...setup.keys} className="min-h-screen bg-ground text-ink">
-      <GameTopBar title={boardName} onShowControls={openControls} pressGuard={rematch.guard}>
+      <GameTopBar title={boardName} onShowControls={controls.open} pressGuard={rematch.guard}>
         {lastLoadedScenario && (
           <Button
             variant="ghost"
@@ -2792,7 +2791,7 @@ export const SandboxGameHost: React.FC = () => {
                   onClearSelection={canUnpick ? clearSandboxSelection : undefined}
                   onAnimationComplete={playback.onAnimationComplete}
                   onReplayAnimationComplete={() => setReplayAnimation(null)}
-                  onShowBoardControls={openControls}
+                  onShowBoardControls={controls.open}
                 />
               )
             }
@@ -2900,7 +2899,7 @@ export const SandboxGameHost: React.FC = () => {
         onConfirm={confirmTerritoryRegionPrompt}
       />
 
-      {showBoardControls && <BoardControlsOverlay mode="sandbox" onClose={closeControls} />}
+      {showBoardControls && <BoardControlsOverlay mode="sandbox" {...controls.dialog} />}
 
       <ScenarioPickerModal
         key={`picker-${session.generation}`}

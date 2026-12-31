@@ -137,6 +137,13 @@ export function useBoardDialogs(
   return {
     press,
     tableGuard: { ...table.guard, onClick: rememberLanding },
+    controls: (setOpen: (open: boolean) => void) => ({
+      open: table.guardDismiss(() => setOpen(true)),
+      dialog: {
+        openingGuard: table.guard,
+        onClose: table.guardDismiss(() => setOpen(false)),
+      },
+    }),
     areas: (prompt: { options: TerritoryRegionOption[] } | null) => ({
       isOpen: !!prompt,
       options: prompt?.options ?? [],

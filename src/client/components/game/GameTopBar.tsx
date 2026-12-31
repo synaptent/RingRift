@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { MouseEventHandler, ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import type { usePressGuard } from '../../hooks/useRematchPress';
 import { BrandMark } from '../ui/BrandMark';
@@ -10,7 +10,7 @@ export interface GameTopBarProps {
   serverQuiet?: boolean;
   /** Leaves the game page's own buttons to each kind of game. */
   children?: ReactNode;
-  onShowControls: () => void;
+  onShowControls: MouseEventHandler<HTMLButtonElement>;
   /** A line choice can scroll Undo or Reset under the player's finger. */
   pressGuard?: ReturnType<typeof usePressGuard>['guard'];
 }

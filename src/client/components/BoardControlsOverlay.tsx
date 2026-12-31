@@ -1,10 +1,12 @@
 import { useRef } from 'react';
 import { Button } from './ui/Button';
-import { Dialog } from './ui/Dialog';
+import { Dialog, type DialogProps } from './ui/Dialog';
 
 export type BoardControlsOverlayMode = 'backend' | 'sandbox' | 'spectator';
 
 export interface BoardControlsOverlayProps {
+  /** On a phone, Close can appear right under the button that opened the controls. */
+  openingGuard?: DialogProps['openingGuard'];
   /** An online game, a game on this device, or an online game being watched. */
   mode: BoardControlsOverlayMode;
   onClose: (event?: React.MouseEvent) => void;
@@ -43,7 +45,7 @@ const KEYS: ReadonlyArray<{
 ];
 
 /** How to work the board, opened from the "?" button or the ? key. */
-export function BoardControlsOverlay({ mode, onClose }: BoardControlsOverlayProps) {
+export function BoardControlsOverlay({ mode, onClose, openingGuard }: BoardControlsOverlayProps) {
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const keys = KEYS.filter(
     ({ only }) => !only || only === mode || (only === 'play' && mode !== 'spectator')
@@ -52,6 +54,7 @@ export function BoardControlsOverlay({ mode, onClose }: BoardControlsOverlayProp
   return (
     <Dialog
       isOpen
+      openingGuard={openingGuard}
       onClose={onClose}
       labelledBy="board-controls-title"
       overlayTestId="board-controls-overlay"

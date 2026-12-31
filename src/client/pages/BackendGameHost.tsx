@@ -730,6 +730,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     validMoves,
     play: (to) => gameState && handleBackendCellClick(to, gameState.board),
   });
+  const controls = boardDialogs.controls(setShowBoardControls);
 
   useEffect(() => {
     if (!pendingRingPlacement) return;
@@ -1169,7 +1170,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         title={boardName}
         serverQuiet={serverQuiet}
         pressGuard={controlsPress.guard}
-        onShowControls={() => setShowBoardControls(true)}
+        onShowControls={controls.open}
       >
         {!isPlayer && <span className="text-base text-soft">Watching</span>}
         {(!isPlayer || !playing || watchingAfterElimination) && (
@@ -1559,10 +1560,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       />
 
       {showBoardControls && (
-        <BoardControlsOverlay
-          mode={isPlayer ? 'backend' : 'spectator'}
-          onClose={controlsPress.guardDismiss(() => setShowBoardControls(false))}
-        />
+        <BoardControlsOverlay mode={isPlayer ? 'backend' : 'spectator'} {...controls.dialog} />
       )}
     </div>
   );

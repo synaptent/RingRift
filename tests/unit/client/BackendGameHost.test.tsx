@@ -2948,6 +2948,17 @@ describe('BackendGameHost (React host behaviour)', () => {
     }
   };
 
+  it('keeps board controls open on a second tap over the backdrop', () => {
+    setBackendHostState({});
+    render(<BackendGameHost gameId="game-123" />);
+    tapAtSameSpot(screen.getByTestId('board-controls-button'), 1000);
+    const overlay = screen.getByTestId('board-controls-overlay');
+    tapAtSameSpot(overlay, 1080);
+    expect(overlay.isConnected).toBe(true);
+    tapAtSameSpot(overlay, 1420);
+    expect(overlay.isConnected).toBe(false);
+  });
+
   it.each([
     ['resign-button', 'resign-dialog-overlay'],
     ['board-controls-button', 'board-controls-overlay'],
