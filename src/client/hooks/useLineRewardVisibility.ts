@@ -130,14 +130,35 @@ export function useLinePaymentVisibility(choice: PlayerChoice | null | undefined
 }
 
 /** Reveal a short prompt only if the playable top row can stay on screen. */
-export function revealBesideBoard(label: HTMLElement) {
+export function revealBesideBoard(label: HTMLElement, kind: 'payment' | 'swap' = 'payment') {
   if (isReadingElsewhere()) return;
 
   const grid = label.closest('.game-table, main')?.querySelector('[role="grid"]');
   const page = document.scrollingElement;
   if (!grid || !page) return;
   const hidden = Math.ceil(label.getBoundingClientRect().bottom - window.innerHeight);
-  if (hidden <= 0) return;
   const room = Math.floor(grid.getBoundingClientRect().top);
+  if (kind === 'swap') {
+    // Don't move a keyboard user's return target out of view when Help closes.
+    const focus = document.activeElement;
+    if (
+      focus &&
+      focus !== document.body &&
+      focus.matches(':focus-visible') &&
+      !grid.contains(focus)
+    ) {
+      return;
+    }
+
+    // A sticky board can stay on screen while rotation puts the whole
+    // instruction above it. Include the clock, without cutting off the offer.
+    const guide = label.closest('.game-table-guide');
+    const top = Math.min(room, Math.floor((guide ?? label).getBoundingClientRect().top));
+    if (top < 0 && hidden <= top) {
+      page.scrollTop += Math.max(hidden, top - 8);
+      return;
+    }
+  }
+  if (hidden <= 0) return;
   if (hidden <= room) page.scrollTop += Math.min(hidden + 8, room);
 }

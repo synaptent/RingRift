@@ -164,7 +164,7 @@ export function TurnGuidePanel({
             {adjustable && <RingCount {...adjustable} />}
             <Button
               variant="outline"
-              className="w-14 px-0! py-0! text-sm! leading-4! lg:w-auto lg:px-3!"
+              className="w-14 px-0! py-0! text-sm! leading-4! max-[22rem]:w-16 lg:w-auto lg:px-3!"
               onClick={placement.onCancel}
             >
               Take it back

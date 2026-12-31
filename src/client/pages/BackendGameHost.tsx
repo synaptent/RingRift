@@ -1446,6 +1446,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
               mustPay={!pendingChoice && decisionHighlights?.choiceKind === 'ring_elimination'}
               optionalStep={optionalStep}
               onDecline={unlessHeld(declineOptionalStep)}
+              controlsOpen={showBoardControls}
               onSwapColours={
                 canSwapColours
                   ? unlessHeld(() =>

@@ -68,6 +68,7 @@ export interface BackendTurnGuideProps {
   optionalStep: OptionalStep | null;
   onDecline: () => void;
   onSwapColours: (() => void) | undefined;
+  controlsOpen?: boolean;
   /** Why the last press did nothing. */
   warning: string | null;
   /** The server is about to choose for the player. */
@@ -143,6 +144,7 @@ export function BackendTurnGuide({
   optionalStep,
   onDecline,
   onSwapColours,
+  controlsOpen,
   warning,
   isTimeNearlyUp,
   autoResolved,
@@ -334,7 +336,7 @@ export function BackendTurnGuide({
             Time is nearly up. If you don't choose, the game chooses for you.
           </p>
         )}
-        {showSwap && <SwapOffer onSwap={showSwap} />}
+        {showSwap && <SwapOffer onSwap={showSwap} covered={controlsOpen || !!help.overlay} />}
         {!result && isConnected && thinkingAI && (
           <ComputerProgress
             key={[
