@@ -25,12 +25,14 @@ import json
 import logging
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from app.config.cluster_auth import cluster_auth_headers  # noqa: E402
+from app.utils.sqlite_utils import open_readonly_sqlite  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 logger = logging.getLogger(__name__)
@@ -75,18 +77,16 @@ def check_database_status(config_key: str) -> dict:
         return status
 
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.cursor()
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+            cursor = conn.cursor()
 
-        # Count total games
-        cursor.execute("SELECT COUNT(*) FROM games")
-        status["game_count"] = cursor.fetchone()[0]
+            # Count total games
+            cursor.execute("SELECT COUNT(*) FROM games")
+            status["game_count"] = cursor.fetchone()[0]
 
-        # Count completed games
-        cursor.execute("SELECT COUNT(*) FROM games WHERE game_status = 'completed'")
-        status["completed_games"] = cursor.fetchone()[0]
-
-        conn.close()
+            # Count completed games
+            cursor.execute("SELECT COUNT(*) FROM games WHERE game_status = 'completed'")
+            status["completed_games"] = cursor.fetchone()[0]
 
         if status["completed_games"] == 0:
             status["status"] = "EMPTY"
