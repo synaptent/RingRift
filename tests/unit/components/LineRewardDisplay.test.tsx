@@ -1,6 +1,7 @@
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
+import { lineRewardFromClick } from '../../../src/client/utils/lineRewardClick';
 import { lineRange } from '../../../src/client/utils/lineRewardDisplay';
 import { createTestGameState } from '../../utils/fixtures';
 import { BoardView } from '../../../src/client/components/BoardView';
@@ -145,6 +146,50 @@ describe('identifying free line segments', () => {
       fourth.focus();
       await user.keyboard('{Enter}');
       expect(select.mock.calls).toEqual([['free-3']]);
+    }
+  );
+
+  it.each(['square8', 'hex8'] as const)(
+    'identifies markers that open the line choices on %s',
+    async (boardType) => {
+      const { state, choice } = offer(boardType, 5);
+      const marks = deriveBoardDecisionHighlights(state, choice);
+      if (!marks) throw new Error('Expected line highlights');
+      const user = userEvent.setup();
+      const select = jest.fn();
+      const name = /Marker of player 1.*Show line choices/;
+      const { rerender } = render(
+        <>
+          <BoardView
+            board={state.board}
+            boardType={boardType}
+            decisionHighlights={marks}
+            onCellClick={(pos) => {
+              const id = lineRewardFromClick(choice, pos);
+              if (id) select(id);
+            }}
+          />
+          <LineRewardChoices boardType={boardType} choice={choice} onSelect={select} />
+        </>
+      );
+      const shared = screen.getAllByRole('button', { name });
+      expect(shared).toHaveLength(5);
+      await user.click(shared[0]);
+      expect(screen.getByRole('group', { name: 'Ways to take this line' })).toHaveFocus();
+      expect(select).not.toHaveBeenCalled();
+
+      // A single matching segment would select that option immediately.
+      const single = {
+        ...marks,
+        highlights: marks.highlights.filter((h) => h.groupId === 'collapse-all'),
+      };
+      const board = { board: state.board, boardType, decisionHighlights: marks };
+      rerender(<BoardView {...board} onCellClick={select} decisionHighlights={single} />);
+      expect(screen.queryByRole('button', { name })).toBeNull();
+      rerender(<BoardView {...board} onCellClick={select} isSpectator />);
+      expect(screen.queryByRole('button', { name })).toBeNull();
+      rerender(<BoardView {...board} />);
+      expect(screen.queryByRole('button', { name })).toBeNull();
     }
   );
 
