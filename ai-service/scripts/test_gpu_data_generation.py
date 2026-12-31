@@ -325,8 +325,8 @@ class GPUDataGenTester:
             )
             gpu_duration = time.time() - gpu_start
 
-            gpu_data = np.load(gpu_file, allow_pickle=True)
-            gpu_samples = len(gpu_data["values"])
+            with np.load(gpu_file, allow_pickle=True) as gpu_data:
+                gpu_samples = len(gpu_data["values"])
 
             # CPU timing (using standard generate_dataset with Descent engine)
             cpu_start = time.time()
@@ -342,8 +342,8 @@ class GPUDataGenTester:
             )
             cpu_duration = time.time() - cpu_start
 
-            cpu_data = np.load(cpu_file, allow_pickle=True)
-            cpu_samples = len(cpu_data["values"])
+            with np.load(cpu_file, allow_pickle=True) as cpu_data:
+                cpu_samples = len(cpu_data["values"])
 
         duration = time.time() - start_time
 
