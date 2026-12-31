@@ -400,7 +400,10 @@ describe('SandboxGameHost', () => {
         keys: '[MouseLeft]',
       });
       expect(screen.queryByRole('button', { name: 'See the result' })).toBeNull();
-      await user.click(screen.getByRole('button', { name: 'Cancel check' }));
+      // Cancel scrolls the guide under the finger. A second tap must not restart the game.
+      await tapResult(screen.getByRole('button', { name: 'Cancel check' }), 1000);
+      await tapResult(screen.getByRole('button', { name: 'Play again' }), 1080);
+      expect(checkOpponents).toHaveBeenCalledTimes(1);
       await user.click(screen.getByRole('button', { name: 'See the result' }));
       await act(async () => finish());
       expect(screen.getByRole('dialog')).toBeVisible();
