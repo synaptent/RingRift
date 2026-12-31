@@ -1036,7 +1036,15 @@ export class WebSocketServer {
               return;
             }
 
-            if (!result.newGameId) return; // Other players still have to answer.
+            if (!result.newGameId) {
+              // Other players still have to answer. Tell only this player
+              // that their answer counts, as after a reconnect.
+              socket.emit('rematch_requested', {
+                ...rematchPayload(result.request),
+                alreadyAccepted: true,
+              });
+              return;
+            }
             this.io.to(result.request.gameId).emit('rematch_response', {
               requestId: payload.requestId,
               gameId: result.request.gameId,
