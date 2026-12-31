@@ -19,11 +19,12 @@ import type { MoveNotationOptions } from '../../../shared/engine/notation';
 import { isSquareBoard, type GameState } from '../../../shared/types/game';
 import type { EventLogViewModel } from '../../adapters/gameViewModels';
 import type { LocalConfig } from '../../contexts/SandboxContext';
+import type { GameSaveStatus } from '../../hooks/useSandboxPersistence';
 import type { ClientSandboxEngine } from '../../sandbox/ClientSandboxEngine';
 import type { MoveAnimationData } from '../BoardView';
 import type { PositionEvaluationPayload } from '../../../shared/types/websocket';
 
-export type SaveStatus = 'idle' | 'saving' | 'saved' | 'saved-local' | 'error';
+export type SaveStatus = GameSaveStatus;
 
 export interface SyncState {
   status: 'idle' | 'syncing' | 'offline' | 'error';
@@ -264,6 +265,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
     gameState.players.length === 2 &&
     humanSeatCount > 0;
   // Match useSandboxPersistence without turning off saving for the next game.
+  const unrecorded = !isInReplayMode && gameSaveStatus === 'unrecorded';
   const savingUnavailable =
     !isInReplayMode && isKeptOutOfSaves(gameState?.boardType, gameState?.rulesOptions);
   const sandboxModeNotes = isInReplayMode
@@ -292,12 +294,12 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
         `The game sends positions to our server to choose moves for ${serviceSeats.join(', ')}.`
       );
     }
-    if (savingUnavailable || !autoSaveGames) {
-      sandboxModeNotes.push(
-        savingUnavailable
-          ? 'Automatic saving is unavailable for this board setup.'
-          : 'Automatic saving is off.'
-      );
+    if (savingUnavailable || unrecorded || !autoSaveGames) {
+      if (savingUnavailable)
+        sandboxModeNotes.push('Automatic saving is unavailable for this board setup.');
+      else if (unrecorded)
+        sandboxModeNotes.push('Automatic saving only applies to games recorded from the start.');
+      else sandboxModeNotes.push('Automatic saving is off.');
       if (syncAvailable && pendingLocalGames > 0) {
         sandboxModeNotes.push('Earlier recordings may still sync to the replay server.');
       }
@@ -358,6 +360,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
 
   const saveNote: Record<SaveStatus, string | null> = {
     idle: null,
+    unrecorded: 'This game won’t be saved as a replay.',
     saving: 'Saving…',
     saved: 'Saved to the replay server.',
     'saved-local': 'Saved in this browser.',
@@ -452,7 +455,9 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
             {
               label: savingUnavailable
                 ? 'Save finished games on supported boards'
-                : 'Save finished games',
+                : unrecorded
+                  ? 'Save future games'
+                  : 'Save finished games',
               checked: autoSaveGames,
               onChange: onToggleAutoSave,
             },
