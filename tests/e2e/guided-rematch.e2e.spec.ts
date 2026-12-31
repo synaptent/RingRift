@@ -135,7 +135,58 @@ for (const [preset, width, cells, goal] of [
 }
 
 test.describe('Reading the result on a short phone', () => {
+  test.describe.configure({ retries: 0 });
   test.use({ hasTouch: true });
+
+  for (const preset of ['learn-basics', 'learn-basics-hex8']) {
+    test(`${preset} keeps the clock loss clear of the save notice on rotation`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width: 375, height: 667 });
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      const start = new Date('2026-01-01T12:00:00Z');
+      await page.clock.setFixedTime(start);
+      await page.goto(`/sandbox?preset=${preset}`);
+      await page.getByTestId('board-view').locator('button[data-x="0"][data-y="0"]').tap();
+      await expect(page.getByTestId('turn-guide')).toContainText('Now move');
+      await page.clock.setFixedTime(new Date(start.getTime() + 16 * 60_000));
+
+      const result = page.getByTestId('victory-modal');
+      const title = result.getByRole('heading', { name: 'You lost' });
+      const reason = result.getByText('You ran out of time.');
+      const notice = page.locator('.sandbox-save-success');
+      await expect(notice).toHaveText('Game saved on this device');
+      await expect(notice).toHaveCSS('clip-path', 'none');
+      await page.setViewportSize({ width: 640, height: 320 });
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '200%';
+      });
+      await expect(notice).toHaveCSS('clip-path', 'inset(50%)');
+      await info.attach(`clock-notice-${preset}`, {
+        body: await page.screenshot({ animations: 'disabled' }),
+        contentType: 'image/png',
+      });
+
+      // The modal itself can scroll at double text. Check the actual text
+      // under the fixed toast, before a tap could wait for it to disappear.
+      for (const line of [title, reason]) {
+        await line.scrollIntoViewIfNeeded();
+        const clear = await line.evaluate((el) => {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const rects = Array.from(range.getClientRects());
+          return (
+            rects.length > 0 &&
+            rects.every(({ x, y, width, height }) =>
+              el.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+            )
+          );
+        });
+        expect(clear).toBe(true);
+      }
+      await expect(notice).toHaveText('Game saved on this device');
+    });
+  }
 
   for (const [width, height, text] of [
     [568, 320, 125],
