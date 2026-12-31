@@ -832,6 +832,39 @@ describe('VictoryModal – action buttons', () => {
     expect(rematchButton).toBeInTheDocument();
   });
 
+  it('requires a fresh key press to share a replay after opening the game details', async () => {
+    const user = userEvent.setup();
+    const players = createPlayers([{}, { type: 'ai' }]);
+    const submit = jest.fn().mockResolvedValue(undefined);
+    render(
+      <VictoryModal
+        isOpen
+        isSandbox
+        gameResult={createGameResult(1, 'ring_elimination')}
+        players={players}
+        gameState={createGameState(players)}
+        onClose={jest.fn()}
+        onReturnToLobby={jest.fn()}
+        onSubmitForTraining={submit}
+        trainingSubmission={{
+          isAvailable: true,
+          isSubmitting: false,
+          wasSubmitted: false,
+          error: null,
+        }}
+      />
+    );
+    await user.click(screen.getByText('More about this game'));
+    const save = screen.getByRole('button', { name: 'Save the replay' });
+    save.focus();
+    for (const key of ['Enter', ' ']) {
+      expect(fireEvent.keyDown(save, { key, repeat: true })).toBe(false);
+    }
+    expect(submit).not.toHaveBeenCalled();
+    await user.keyboard('[Space]');
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
   it('confirms a saved review without promising training', () => {
     const players = createPlayers();
     render(
@@ -976,7 +1009,7 @@ describe('VictoryModal rematch deadline', () => {
     ['expired', 'Ask for a rematch'],
     ['accept', 'Accept'],
     ['decline', 'Decline'],
-  ])('requires a fresh Enter for each rematch action (%s)', async (action, name) => {
+  ])('requires a fresh key press for each rematch action (%s)', async (action, name) => {
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
     const request = jest.fn();
     const players = createPlayers();
@@ -1010,6 +1043,7 @@ describe('VictoryModal rematch deadline', () => {
     expect(fireEvent.keyDown(button, { key: 'Enter', repeat: true })).toBe(false);
     await user.keyboard('{/Enter}{Enter}');
     expect(send).toHaveBeenCalledTimes(2);
+    expect(fireEvent.keyDown(button, { key: ' ', repeat: true })).toBe(false);
     await user.keyboard(' ');
     expect(send).toHaveBeenCalledTimes(3);
   });
