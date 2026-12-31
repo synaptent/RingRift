@@ -135,6 +135,39 @@ it.each([
   }
 );
 
+it('keeps the swap on the leading side, away from a second tap on undo', () => {
+  const { sent } = open();
+  const offer = screen.getByRole('button', { name: 'Swap colours' });
+  const description = screen.getByText(/Take Player 1’s position/);
+  expect(offer).toHaveAttribute('aria-describedby', description.id);
+  expect(description).toHaveTextContent(/Player 1.*this turn only/i);
+  expect(
+    offer.compareDocumentPosition(description) & Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy();
+  expect(sent).not.toHaveBeenCalled();
+});
+
+it('shows the swap before the placement instructions and move recap without displacing undo', () => {
+  const { container, sent } = open();
+  const offer = screen.getByRole('button', { name: 'Swap colours' });
+  const beforeProse = () => {
+    const instruction = screen.getByText(/Press any marked space/);
+    expect(
+      offer.compareDocumentPosition(instruction) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+  };
+  beforeProse();
+  const cell = container.querySelector<HTMLElement>('[data-x="3"][data-y="4"]');
+  if (!cell) throw new Error('Missing placement cell');
+  fireEvent.click(cell);
+  const undo = screen.getByRole('button', { name: 'Take it back' });
+  expect(undo.compareDocumentPosition(offer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.click(undo);
+  expect(swap()).toBe(offer);
+  beforeProse();
+  expect(sent).not.toHaveBeenCalled();
+});
+
 it('never offers the first player the other seat’s swap', () => {
   open(1);
   expect(swap()).toBeNull();
@@ -433,13 +466,18 @@ it('warns in the header without inserting a row above the opening move when a ch
 });
 
 it.each([
-  [4, 1, 0, 134],
-  [3, 1, 0, 134],
+  [2, 1, 0, 142],
+  [2, 1, 0, 12, -4],
+  [2, 1, 0, 0, -24],
+  [2, 2, 0, 0],
+  [2, 1, 29, 29],
+  [4, 1, 0, 142],
+  [3, 1, 0, 142],
   [4, 2, 0, 0],
   [3, 1, 29, 29],
 ])(
   'shows the first move at a %i-seat table for viewer %i with scroll %i',
-  (numPlayers, viewer, scroll, expected) => {
+  (numPlayers, viewer, scroll, expected, overflow = 126) => {
     const descriptor = Object.getOwnPropertyDescriptor(document, 'scrollingElement');
     const page = document.createElement('div');
     page.scrollTop = scroll;
@@ -448,8 +486,11 @@ it.each([
       .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
       .mockImplementation(function (this: HTMLElement) {
         if (this.getAttribute('role') === 'grid')
-          return { top: 280, bottom: window.innerHeight - 18 } as DOMRect;
-        return { top: window.innerHeight - 8, bottom: window.innerHeight + 126 } as DOMRect;
+          return { top: 280, bottom: window.innerHeight + overflow - 144 } as DOMRect;
+        return {
+          top: window.innerHeight + overflow - 134,
+          bottom: window.innerHeight + overflow,
+        } as DOMRect;
       });
     try {
       const first = createTestGameState({ numPlayers, currentPlayer: 1 });

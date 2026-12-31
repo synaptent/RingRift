@@ -367,8 +367,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
       pointerType?: string;
       sourceCapabilities?: { firesTouchEvents?: boolean };
     };
+    // Touchend decides which taps belong together. A browser can still
+    // synthesize a dblclick across Escape or a separate mouse click.
+    const ts = touchStateRef.current;
     return (
-      touchStateRef.current.handledKey === key &&
+      (ts.handledKey === key || (e.type === 'dblclick' && ts.lastTapKey === key)) &&
       (event.pointerType === 'touch' || event.sourceCapabilities?.firesTouchEvents === true)
     );
   };
@@ -407,16 +410,30 @@ export const BoardView: React.FC<BoardViewProps> = ({
     cancelTouchGesture();
   };
 
+  // Escape or a mouse click can also withdraw a placement between taps.
+  // Starting or redrawing the preview must still allow a real double tap.
+  const previewKey = pendingRingPlacement?.positionKey;
+  React.useLayoutEffect(() => {
+    return previewKey ? cancelTouchGesture : undefined;
+  }, [previewKey, cancelTouchGesture]);
+
   // A pinch can start on a space and add a finger in the margin. The cell
   // won't see that second touch until release, after a hold can already fire.
   useEffect(() => {
     if (isSpectator) return;
-    const onTouch = (event: TouchEvent) => {
-      if (event.touches.length > 1) cancelTouchGesture();
+    const onInteraction = (event: TouchEvent | MouseEvent) => {
+      // The count or Take it back can be activated by touch, mouse or keyboard.
+      const onBoard =
+        event.target instanceof Node && boardContainerRef.current?.contains(event.target);
+      if (!onBoard || ('touches' in event && event.touches.length > 1)) cancelTouchGesture();
     };
-    window.addEventListener('touchstart', onTouch, { capture: true, passive: true });
-    return () => window.removeEventListener('touchstart', onTouch, true);
-  }, [isSpectator, cancelTouchGesture]);
+    window.addEventListener('touchstart', onInteraction, { capture: true, passive: true });
+    window.addEventListener('click', onInteraction, true);
+    return () => {
+      window.removeEventListener('touchstart', onInteraction, true);
+      window.removeEventListener('click', onInteraction, true);
+    };
+  }, [isSpectator, cancelTouchGesture, boardContainerRef]);
 
   // Replay removes the live handlers without unmounting the board. Retire both
   // halves of a gesture on that boundary, but not on ordinary handler re-renders.

@@ -24,6 +24,8 @@ export interface TurnGuidePanelProps {
   warning?: string | null | undefined;
   /** What the previous player did. */
   lastTurn?: string | null | undefined;
+  /** This turn only, before the player commits a placement. */
+  swapOffer?: ReactNode;
   placement?: PlacementCount | null | undefined;
   /** Time left for a decision, when it has a limit. */
   countdownMs?: number | null | undefined;
@@ -122,6 +124,7 @@ export function TurnGuidePanel({
   phase,
   warning,
   lastTurn,
+  swapOffer,
   placement,
   countdownMs,
   liveTimeMs,
@@ -130,6 +133,7 @@ export function TurnGuidePanel({
   children,
 }: TurnGuidePanelProps) {
   const adjustable = placement && placement.counts.length > 1 ? placement : null;
+  const compact = !!(swapOffer || placement?.onCancel);
   const timeLeft = countdownMs == null ? null : formatDecisionCountdown(countdownMs);
   return (
     <section
@@ -143,16 +147,17 @@ export function TurnGuidePanel({
         aria-atomic={adjustable ? false : undefined}
         className={clsx(
           'grid gap-1.5 lg:gap-3',
-          adjustable && 'justify-self-stretch',
-          placement?.onCancel && 'max-[22rem]:gap-1'
+          (adjustable || swapOffer) && 'justify-self-stretch',
+          compact && 'max-[22rem]:gap-1'
         )}
       >
         {/* Leave space for the controls even when the opponent's clock takes a second row. */}
         <h2
           className={clsx(
-            'text-[1.6rem] leading-[1.05] lg:text-4xl',
-            lastTurn && !placement?.onCancel && 'max-[22rem]:text-lg max-[22rem]:leading-tight',
-            placement?.onCancel && 'max-[22rem]:text-base max-[22rem]:leading-none'
+            compact
+              ? 'text-base leading-none lg:text-4xl'
+              : 'text-[1.6rem] leading-[1.05] lg:text-4xl',
+            lastTurn && !compact && 'max-[22rem]:text-lg max-[22rem]:leading-tight'
           )}
         >
           {guide.title}
@@ -164,7 +169,10 @@ export function TurnGuidePanel({
             {adjustable && <RingCount {...adjustable} />}
             <Button
               variant="outline"
-              className="w-14 px-0! py-0! text-sm! leading-4! max-[22rem]:w-16 lg:w-auto lg:px-3!"
+              className={clsx(
+                'w-14 px-0! py-0! text-sm! leading-4! lg:w-auto lg:px-3!',
+                swapOffer && 'ml-auto'
+              )}
               onClick={placement.onCancel}
             >
               Take it back
@@ -173,6 +181,9 @@ export function TurnGuidePanel({
         ) : (
           adjustable && <RingCount {...adjustable} />
         )}
+        {/* Keep the first-turn choice above wrapping prose. Undo stays on the
+            opposite edge even if its button wraps to a new row. */}
+        {swapOffer}
         {warning ? (
           <MoveWarning reason={warning} />
         ) : (

@@ -4,7 +4,15 @@ import { revealBesideBoard } from '../hooks/useLineRewardVisibility';
 import { Button } from './ui/Button';
 
 /** A second player can miss the swap altogether by making an ordinary first move. */
-export function SwapOffer({ onSwap, covered }: { onSwap: () => void; covered?: boolean }) {
+export function SwapOffer({
+  onSwap,
+  covered,
+  compact,
+}: {
+  onSwap: () => void;
+  covered?: boolean;
+  compact?: boolean;
+}) {
   const offer = useRef<HTMLDivElement>(null);
   const explanation = useId();
   useEffect(() => {
@@ -41,20 +49,31 @@ export function SwapOffer({ onSwap, covered }: { onSwap: () => void; covered?: b
     };
   }, [covered]);
 
+  const description = (
+    <p
+      id={explanation}
+      className={compact ? 'text-sm leading-tight text-soft' : 'text-sm text-soft'}
+    >
+      {compact ? 'Take Player 1’s position.' : 'Take Player 1’s position instead.'} This turn only.
+    </p>
+  );
   return (
     <div ref={offer} className="flex w-full items-center gap-2">
-      <p id={explanation} className="text-sm text-soft">
-        Take Player 1’s position instead. This turn only.
-      </p>
+      {!compact && description}
       <Button
         variant="outline"
-        className="min-h-[44px] shrink-0 px-2!"
+        className={
+          compact
+            ? 'min-h-[44px] max-w-[45%] shrink-0 px-2! py-1! leading-tight! max-[22rem]:text-sm!'
+            : 'min-h-[44px] shrink-0 px-2!'
+        }
         aria-describedby={explanation}
         onKeyDown={preventRepeatedChoice}
         onClick={onSwap}
       >
         Swap colours
       </Button>
+      {compact && description}
     </div>
   );
 }
