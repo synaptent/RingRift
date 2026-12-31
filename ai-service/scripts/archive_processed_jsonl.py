@@ -31,12 +31,14 @@ import shutil
 import sqlite3
 import sys
 import time
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app.utils.sqlite_utils import open_readonly_sqlite
 from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("archive_processed_jsonl")
@@ -102,9 +104,8 @@ class JSONLArchiver:
                 return True  # Empty files are "verified"
 
             # This is a simplified check - in production you'd verify specific game IDs
-            conn = sqlite3.connect(str(db_path))
-            db_count = conn.execute("SELECT COUNT(*) FROM games").fetchone()[0]
-            conn.close()
+            with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+                db_count = conn.execute("SELECT COUNT(*) FROM games").fetchone()[0]
 
             return db_count > 0
         except Exception as e:
