@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
-import type { GameState } from '../../../shared/types/game';
+import { storedKey } from '../../../shared/engine/positionKeys';
+import { positionsEqual, type GameState } from '../../../shared/types/game';
 import type { ClientSandboxEngine } from '../../sandbox/ClientSandboxEngine';
 import { TurnGuidePanel, type TurnGuidePanelProps } from '../game/TurnGuidePanel';
 import { describeLastTurn } from '../game/turnGuide';
@@ -13,6 +14,51 @@ interface Props extends Omit<TurnGuidePanelProps, 'lastTurn' | 'phase'> {
   playing: boolean;
   showLastTurn: boolean;
   beginner: boolean;
+}
+
+/** Only replace a simple placement and move. Keep the full recap for jumps, lines and claims. */
+function takeoverPlayer(state: GameState, engine: NonNullable<Props['engine']>) {
+  const { moveHistory: moves, currentPlayer: you } = state;
+  if (state.gameStatus !== 'active' || state.currentPhase !== 'ring_placement') return null;
+  let end = moves.length - 1;
+  const player = moves[end]?.player;
+  if (player === you || !state.players.some((p) => p.playerNumber === player && p.type === 'ai')) {
+    return null;
+  }
+  while (
+    end >= 0 &&
+    moves[end].player === player &&
+    (moves[end].type === 'no_line_action' || moves[end].type === 'no_territory_action')
+  ) {
+    end--;
+  }
+  const move = moves[end];
+  const placement = moves[end - 1];
+  if (
+    move?.type !== 'move_stack' ||
+    move.player !== player ||
+    !move.from ||
+    move.leaves ||
+    placement?.type !== 'place_ring' ||
+    placement.player !== player ||
+    (placement.placementCount ?? 1) !== 1 ||
+    !positionsEqual(placement.to, move.from)
+  )
+    return null;
+
+  // The live board now has a marker here. A placement alone cannot tell us whose stack it was.
+  const before = engine.getStateAtMoveIndex(end - 1);
+  if (
+    !before ||
+    before.id !== state.id ||
+    before.currentPlayer !== player ||
+    before.currentPhase !== 'ring_placement' ||
+    before.moveHistory.length !== end - 1
+  )
+    return null;
+  const { stacks } = before.board;
+  const stack = stacks.get(storedKey(stacks, placement.to, before.boardType));
+  return stack?.controllingPlayer === you ? player : null;
 }
 
 export function SandboxTurnGuide({
@@ -33,6 +79,14 @@ export function SandboxTurnGuide({
       explain && engine ? lastTurnScore(state, (step) => engine.getStateAtMoveIndex(step)) : null,
     [explain, engine, state]
   );
+  const takeoverBy = useMemo(
+    () => (explain && engine ? takeoverPlayer(state, engine) : null),
+    [explain, engine, state]
+  );
+  const takeover =
+    takeoverBy === null
+      ? null
+      : `${nameOf(takeoverBy)} put its ring on top, so it could move your stack.`;
   return (
     <TurnGuidePanel
       {...panel}
@@ -48,7 +102,9 @@ export function SandboxTurnGuide({
           : guide
       }
       lastTurn={
-        showLastTurn ? describeLastTurn(state.moveHistory, state.currentPlayer, nameOf) : null
+        showLastTurn
+          ? takeover ?? describeLastTurn(state.moveHistory, state.currentPlayer, nameOf)
+          : null
       }
     >
       {score && <p className="text-pretty font-medium">{score}</p>}
