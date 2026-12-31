@@ -67,8 +67,10 @@ function MoveWarning({ reason }: { reason: string }) {
 
   useLayoutEffect(() => {
     const anchor = slot.current;
-    const board = anchor?.closest('.game-table')?.querySelector('.game-table-board');
-    if (!anchor || !board) return;
+    const table = anchor?.closest('.game-table');
+    const board = table?.querySelector('.game-table-board');
+    const guide = anchor?.closest('.game-table-guide');
+    if (!anchor || !table || !board) return;
 
     // Measure the original slot, never the displaced text. Keep a single live
     // announcement and leave the board under the player's finger.
@@ -82,10 +84,15 @@ function MoveWarning({ reason }: { reason: string }) {
       }
 
       const gap = 12;
+      // The toolbar above the table contains Undo. The guide starts with the
+      // running clock and the next action. Neither is free space for a warning.
+      const start = Math.max(0, table.getBoundingClientRect().top) + gap;
+      const end = Math.min(viewport, guide?.getBoundingClientRect().top ?? viewport) - gap;
+      const fits = (top: number) => top >= start && top + message.height <= end;
       const above = bounds.top - gap - message.height;
       const below = bounds.bottom + gap;
-      if (above >= gap) setOffset(above - message.top);
-      else if (below + message.height + gap <= viewport) setOffset(below - message.top);
+      if (fits(above)) setOffset(above - message.top);
+      else if (fits(below)) setOffset(below - message.top);
       else setOffset(0);
     };
     position();
@@ -184,10 +191,20 @@ export function TurnGuidePanel({
         {/* Keep the first-turn choice above wrapping prose. Undo stays on the
             opposite edge even if its button wraps to a new row. */}
         {swapOffer}
-        {warning ? (
-          <MoveWarning reason={warning} />
-        ) : (
-          guide.text && <p className="text-pretty text-soft lg:text-lg">{guide.text}</p>
+        {/* A shorter warning can shrink the page and scroll the board under
+            the next tap. Reserve the wrapped hint's space without reading it out. */}
+        {(guide.text || warning) && (
+          <div className="grid items-start *:col-start-1 *:row-start-1">
+            {guide.text && (
+              <p
+                aria-hidden={warning ? true : undefined}
+                className={clsx('text-pretty text-soft lg:text-lg', warning && 'invisible')}
+              >
+                {guide.text}
+              </p>
+            )}
+            {warning && <MoveWarning reason={warning} />}
+          </div>
         )}
       </div>
       {lastTurn && <p className="text-sm text-soft sm:text-base">{lastTurn}</p>}

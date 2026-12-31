@@ -263,3 +263,18 @@ test.describe('Keeping the opening cell under a finger', () => {
     }
   }
 });
+
+test('keeps the waiting seat readable at double text size', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await goToSandbox(page, '/sandbox?preset=sq8-2h');
+  const opponent = page.getByTestId('player-panel-2');
+  const name = opponent.getByText('Player 2', { exact: true });
+  await expect(name).toBeVisible();
+  await page.evaluate(async () => {
+    document.documentElement.style.fontSize = '200%';
+    await document.fonts.ready;
+  });
+  await expect(opponent.getByRole('timer')).toBeVisible();
+  // An ellipsis hides the seat number even when the full name is still in the DOM.
+  await expect.poll(() => name.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+});
