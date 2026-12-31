@@ -487,7 +487,7 @@ describe('SandboxGameHost', () => {
           const cancel = await screen.findByRole('button', { name: 'Cancel new game' });
           await user.click(cancel);
           expect(cancel).not.toBeInTheDocument();
-          expect(screen.getByRole('dialog')).toBeVisible();
+          expect(await screen.findByRole('dialog', { name: 'You won' })).toBeVisible();
           expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
           expect(gameApi.createGame).not.toHaveBeenCalled();
         } finally {
