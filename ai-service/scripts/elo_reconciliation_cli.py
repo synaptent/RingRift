@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from contextlib import closing
 from pathlib import Path
 
 # Add parent directory to path
@@ -35,6 +36,7 @@ from app.training.elo_reconciliation import (
     EloReconciler,
     SyncResult,
 )
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 try:
     from app.training.promotion_controller import (
@@ -432,83 +434,81 @@ def cmd_backfill_history(args: argparse.Namespace) -> int:
 
     # Get unique board_type/num_players combinations
     import sqlite3
-    conn = sqlite3.connect(str(reconciler.local_db_path), timeout=10)
     try:
-        cur = conn.cursor()
+        with closing(open_readonly_sqlite(reconciler.local_db_path, timeout=10.0, recover_hot_journal=True)) as conn:
+            cur = conn.cursor()
 
-        # Get all configurations from elo_ratings table
-        cur.execute("""
-            SELECT DISTINCT board_type, num_players
-            FROM elo_ratings
-            WHERE board_type IS NOT NULL
-        """)
-        configs = cur.fetchall()
-
-        if not configs:
-            print("No configurations found in database")
-            return 0
-
-        print(f"Found {len(configs)} configurations to process")
-
-        # Get match history with timestamps
-        backfill_count = 0
-        for board_type, num_players in configs:
-            config_key = f"{board_type}_{num_players}p"
-            print(f"\nProcessing {config_key}...")
-
-            # Get matches sorted by timestamp (using rating_history for daily averages)
+            # Get all configurations from elo_ratings table
             cur.execute("""
-                SELECT DATE(timestamp, 'unixepoch') as match_date, AVG(rating) as avg_rating
-                FROM rating_history
-                WHERE board_type = ? AND num_players = ?
-                GROUP BY DATE(timestamp, 'unixepoch')
-                ORDER BY timestamp
-            """, (board_type, num_players))
+                SELECT DISTINCT board_type, num_players
+                FROM elo_ratings
+                WHERE board_type IS NOT NULL
+            """)
+            configs = cur.fetchall()
 
-            daily_ratings = cur.fetchall()
+            if not configs:
+                print("No configurations found in database")
+                return 0
 
-            if len(daily_ratings) < 2:
-                print(f"  Insufficient data for {config_key}")
-                continue
+            print(f"Found {len(configs)} configurations to process")
 
-            # Simulate drift over time (comparing to previous day)
-            prev_avg = None
-            for _timestamp, avg_rating in daily_ratings:
-                if prev_avg is not None:
-                    drift = avg_rating - prev_avg
-                    # Record this as drift
-                    reconciler._record_drift(board_type, num_players, {
-                        "avg_drift": drift,
-                        "max_drift": drift,
-                        "min_drift": drift,
-                        "significant_drift": abs(drift) > 50,
-                        "total_models": 1,
-                        "drift_count": 1,
-                    })
-                    backfill_count += 1
-                prev_avg = avg_rating
+            # Get match history with timestamps
+            backfill_count = 0
+            for board_type, num_players in configs:
+                config_key = f"{board_type}_{num_players}p"
+                print(f"\nProcessing {config_key}...")
 
-            print(f"  Added {len(daily_ratings) - 1} drift records for {config_key}")
+                # Get matches sorted by timestamp (using rating_history for daily averages)
+                cur.execute("""
+                    SELECT DATE(timestamp, 'unixepoch') as match_date, AVG(rating) as avg_rating
+                    FROM rating_history
+                    WHERE board_type = ? AND num_players = ?
+                    GROUP BY DATE(timestamp, 'unixepoch')
+                    ORDER BY timestamp
+                """, (board_type, num_players))
 
-        # Save the history
-        reconciler.save_drift_history()
-        print(f"\nBackfill complete: {backfill_count} drift records created")
+                daily_ratings = cur.fetchall()
 
-        # Show summary
-        if args.json:
-            print(json.dumps({
-                "status": "success",
-                "records_created": backfill_count,
-                "configurations": len(configs),
-            }, indent=2))
-        else:
-            print(f"\nDrift history saved to: {reconciler._drift_history_path}")
+                if len(daily_ratings) < 2:
+                    print(f"  Insufficient data for {config_key}")
+                    continue
+
+                # Simulate drift over time (comparing to previous day)
+                prev_avg = None
+                for _timestamp, avg_rating in daily_ratings:
+                    if prev_avg is not None:
+                        drift = avg_rating - prev_avg
+                        # Record this as drift
+                        reconciler._record_drift(board_type, num_players, {
+                            "avg_drift": drift,
+                            "max_drift": drift,
+                            "min_drift": drift,
+                            "significant_drift": abs(drift) > 50,
+                            "total_models": 1,
+                            "drift_count": 1,
+                        })
+                        backfill_count += 1
+                    prev_avg = avg_rating
+
+                print(f"  Added {len(daily_ratings) - 1} drift records for {config_key}")
+
+            # Save the history
+            reconciler.save_drift_history()
+            print(f"\nBackfill complete: {backfill_count} drift records created")
+
+            # Show summary
+            if args.json:
+                print(json.dumps({
+                    "status": "success",
+                    "records_created": backfill_count,
+                    "configurations": len(configs),
+                }, indent=2))
+            else:
+                print(f"\nDrift history saved to: {reconciler._drift_history_path}")
 
     except sqlite3.Error as e:
         print(f"Database error: {e}")
         return 1
-    finally:
-        conn.close()
 
     return 0
 
@@ -530,18 +530,16 @@ def cmd_status(args: argparse.Namespace) -> int:
     # Check local DB stats
     if reconciler.local_db_path.exists():
         import sqlite3
-        conn = sqlite3.connect(str(reconciler.local_db_path), timeout=10)
         try:
-            cur = conn.cursor()
-            cur.execute("SELECT COUNT(*) FROM participants")
-            status["total_participants"] = cur.fetchone()[0]
-            cur.execute("SELECT COUNT(*) FROM match_history")
-            status["total_matches"] = cur.fetchone()[0]
+            with closing(open_readonly_sqlite(reconciler.local_db_path, timeout=10.0, recover_hot_journal=True)) as conn:
+                cur = conn.cursor()
+                cur.execute("SELECT COUNT(*) FROM participants")
+                status["total_participants"] = cur.fetchone()[0]
+                cur.execute("SELECT COUNT(*) FROM match_history")
+                status["total_matches"] = cur.fetchone()[0]
         except sqlite3.OperationalError:
             status["total_participants"] = "N/A (table not found)"
             status["total_matches"] = "N/A (table not found)"
-        finally:
-            conn.close()
 
     # Load configured hosts
     hosts = reconciler._load_p2p_hosts()
