@@ -92,6 +92,29 @@ describe('visibility of timed line choices', () => {
     expect(scroll).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['the last button would push the clock out of view', 160, window.innerHeight - 32],
+    ['the buttons fit but the clock is clipped', -12, 200],
+  ] as const)('shows the time and first alternatives when %s', (_, top, height) => {
+    jest.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement
+    ) {
+      const y = this.hasAttribute('data-choice-clock') ? top : top + 100;
+      const h = y === top ? 24 : height;
+      return { top: y, height: h, bottom: y + h } as DOMRect;
+    });
+    render(
+      <section>
+        <p data-choice-clock="">30s left to choose</p>
+        <p>If time runs out, the game will keep your rings.</p>
+        {panel()}
+      </section>
+    );
+    expect(scroll.mock.instances[0]).toBe(screen.getByText('30s left to choose'));
+    expect(scroll).toHaveBeenCalledWith(expect.objectContaining({ block: 'start' }));
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
   it('does not scroll an untimed local choice', () => {
     const local = { ...choice };
     delete local.timeoutMs;

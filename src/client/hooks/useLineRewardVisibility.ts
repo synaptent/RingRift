@@ -12,6 +12,22 @@ function isReadingElsewhere() {
   );
 }
 
+function revealTarget(group: HTMLElement) {
+  const bounds = group.getBoundingClientRect();
+  const height = window.innerHeight;
+  const clock = group.parentElement?.querySelector<HTMLElement>(':scope > [data-choice-clock]');
+  const top = clock?.getBoundingClientRect().top ?? bounds.top;
+  if (top >= 0 && bounds.top >= 0 && bounds.bottom <= height) return;
+
+  // Include the countdown and timeout explanation, even when the buttons
+  // alone fit. Leave room for the menu's bottom scroll margin.
+  if (clock && top <= bounds.top && (top < 0 || bounds.bottom - top + 8 > height)) {
+    return { target: clock, block: 'start' } as const;
+  }
+  const target = bounds.height > height ? (group.querySelectorAll('button')[1] ?? group) : group;
+  return { target, block: 'nearest' } as const;
+}
+
 /** Scroll on a timer, but move focus only on an explicit request from the board. */
 export function useLineRewardVisibility(choice: LineRewardChoice) {
   const ready = useContext(LineClockReady);
@@ -49,16 +65,11 @@ export function useLineRewardVisibility(choice: LineRewardChoice) {
     const show = () => {
       const group = ref.current;
       if (!group || isReadingElsewhere()) return;
-      const bounds = group.getBoundingClientRect();
-      const height = window.innerHeight;
-      if (bounds.top >= 0 && bounds.bottom <= height) return;
-
-      // Keep the clock and the start of a very long list together.
-      const target =
-        bounds.height > height ? (group.querySelectorAll('button')[1] ?? group) : group;
+      const view = revealTarget(group);
+      if (!view) return;
       const page = document.scrollingElement;
       const start = page?.scrollTop;
-      target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      view.target.scrollIntoView?.({ block: view.block, inline: 'nearest' });
       if (page && start !== undefined && page.scrollTop !== start) {
         const before = reveal.current?.after === start ? reveal.current.before : start;
         reveal.current = { before, after: page.scrollTop };
