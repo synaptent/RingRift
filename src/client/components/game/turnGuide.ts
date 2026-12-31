@@ -143,12 +143,14 @@ export function describePicked(
   {
     selected,
     validTargets,
+    validMoves,
     placementTargets,
     placement,
     ringToLeave,
   }: {
     selected: Position | undefined;
     validTargets: readonly Position[];
+    validMoves?: readonly Move[];
     placementTargets: readonly Position[];
     /** The rings put down in this turn, while their number can still change. */
     placement: { current: number; counts: readonly number[] } | null;
@@ -164,7 +166,7 @@ export function describePicked(
   return {
     picked: {
       height: stack?.stackHeight ?? 0,
-      ...describeLandings(board, selected, validTargets),
+      ...describeLandings(board, selected, validTargets, validMoves),
     },
     canAddRing: !!stack && !placement && canPlaceHere,
     leaving: ringToLeave && describeLeaving(ringToLeave, currentPlayer, nameOf, pressAddsRing),
@@ -518,8 +520,43 @@ interface LandingOptions {
 export function describeLandings(
   board: Pick<BoardState, 'stacks' | 'markers' | 'type' | 'edges'>,
   from: Position,
-  landings: readonly Position[]
+  landings: readonly Position[],
+  moves?: readonly Move[]
 ): LandingOptions {
+  const options = {
+    canLand: landings.length > 0,
+    canLandOnMarker: landings.some((to) => board.markers.has(positionToString(to))),
+  };
+  // A joined board can offer a move and a jump to the same square. Use the
+  // engine's routes when available, including the direction across the edge.
+  if (board.edges === 'joined' && moves && landings.length) {
+    const destinations = new Set(landings.map(positionToString));
+    const routes = moves.filter(
+      (move) =>
+        (move.type === 'move_stack' || move.type === 'overtaking_capture') &&
+        move.from &&
+        positionsEqual(move.from, from) &&
+        destinations.has(positionToString(move.to))
+    );
+    if (routes.length) {
+      const jumps = routes.filter((move) => move.type === 'overtaking_capture');
+      const labels = jumps.flatMap((move) =>
+        move.captureTarget && move.direction
+          ? [boardLabel(board, move.captureTarget) + formatWay(move)]
+          : []
+      );
+      const covered = new Set(routes.map((move) => positionToString(move.to)));
+      return {
+        ...options,
+        canJump: jumps.length > 0,
+        ...(covered.size === destinations.size &&
+          labels.length === routes.length && {
+            jumpOnlyOver: [...new Set(labels)],
+          }),
+      };
+    }
+  }
+
   const jumpedStack = (to: Position) => {
     const delta = [to.x - from.x, to.y - from.y, (to.z ?? 0) - (from.z ?? 0)];
     const distance = Math.max(...delta.map(Math.abs));
@@ -543,17 +580,16 @@ export function describeLandings(
       : { x: Math.sign(y + x / 2), y: Math.sign(x) };
     return boardLabel(board, target) + formatWay({ direction });
   };
-  // On joined edges a different path can reach the same landing without jumping.
+  // Without route information, a joined board cannot prove a jump is forced.
   const targets = landings.map(jumpedStack).filter((target) => target !== null);
   const onlyJumps =
     board.edges !== 'joined' && targets.length > 0 && targets.length === landings.length;
   return {
-    canLand: landings.length > 0,
+    ...options,
     canJump: targets.length > 0,
     ...(onlyJumps && {
       jumpOnlyOver: [...new Set(targets.map(label))],
     }),
-    canLandOnMarker: landings.some((to) => board.markers.has(positionToString(to))),
   };
 }
 

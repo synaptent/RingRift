@@ -2313,18 +2313,18 @@ export const SandboxGameHost: React.FC = () => {
   };
 
   const practice = !isInReplayMode && lastLoadedScenario?.onboarding ? lastLoadedScenario : null;
-  const help = useTurnHelp(
+  const { overlay, showTopic, situation, situationButton } = useTurnHelp(
     reviewing ? null : sandboxHudVM,
     {
       boardType: boardTypeValue,
       numPlayers: sandboxPlayersList.length,
+      rulesOptions: sandboxGameState?.rulesOptions,
       rulesConcept: practice?.rulesConcept,
       scenarioId: practice?.id,
     },
     true,
     sandboxEngine
   );
-  const overlay = help.overlay;
   const lesson = overlay && { ...overlay, onClose: rematch.guardDismiss(overlay.onClose) };
   const closeControls = rematch.guardDismiss(() => setShowBoardControls(false));
 
@@ -2354,7 +2354,7 @@ export const SandboxGameHost: React.FC = () => {
 
   const renderGuide = () => {
     if (!sandboxGameState) return null;
-    const phase = sandboxGameState.currentPhase;
+    const { currentPhase: phase, currentPlayer } = sandboxGameState;
 
     if (reviewing) {
       const description = isInReplayMode
@@ -2404,12 +2404,12 @@ export const SandboxGameHost: React.FC = () => {
       );
     }
 
-    const helpOpen = showBoardControls || !!help.overlay;
+    const helpOpen = showBoardControls || !!overlay;
     const placement = humanToAct ? (sandboxEngine?.getPlacementChoice?.() ?? null) : null;
     const guide = getTurnGuide({
       phase,
       actor: {
-        name: nameOf(sandboxGameState.currentPlayer),
+        name: nameOf(currentPlayer),
         kind: !isPersonsTurn ? 'computer' : humanSeat === undefined ? 'local' : 'you',
       },
       choice: activePendingChoice,
@@ -2419,6 +2419,7 @@ export const SandboxGameHost: React.FC = () => {
       ...describePicked(sandboxGameState, nameOf, {
         selected,
         validTargets,
+        validMoves: allValidMoves,
         placementTargets,
         placement,
         ringToLeave: ringToLeave.shown,
@@ -2429,10 +2430,7 @@ export const SandboxGameHost: React.FC = () => {
       optionalStep,
       claimReason: whyClaimable(sandboxGameState.board, areasOnOffer(activePendingChoice), nameOf),
       lastStackClaims: describeClaimCost(sandboxGameState, areasOnOffer(activePendingChoice)),
-      claimAfterSlide: didCurrentTurnIncludeRecoverySlide(
-        sandboxGameState,
-        sandboxGameState.currentPlayer
-      ),
+      claimAfterSlide: didCurrentTurnIncludeRecoverySlide(sandboxGameState, currentPlayer),
     });
     const { topic } = guide;
     return (
@@ -2455,7 +2453,7 @@ export const SandboxGameHost: React.FC = () => {
             ? sandboxHudVM.decisionPhase.timeRemainingMs
             : null
         }
-        onHelp={topic ? (event) => help.showTopic(topic, event) : undefined}
+        onHelp={topic ? (event) => showTopic(topic, event) : undefined}
         actions={
           optionalStep && (
             <Button
@@ -2514,13 +2512,13 @@ export const SandboxGameHost: React.FC = () => {
             game={sandboxGameState}
           />
         )}
-        {help.situation && phase !== 'forced_elimination' && (
+        {situation && phase !== 'forced_elimination' && (
           <div className="grid justify-items-start gap-1">
             <p>
-              <b>{help.situation.title}.</b> {help.situation.body}
+              <b>{situation.title}.</b> {situation.body}
             </p>
-            {help.situationButton && (
-              <Button variant="ghost" {...help.situationButton}>
+            {situationButton && (
+              <Button variant="ghost" {...situationButton}>
                 Why this happens
               </Button>
             )}

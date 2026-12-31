@@ -3,10 +3,11 @@ import { preventHeldEnter } from '../utils/playbackShortcuts';
 import type { HUDViewModel } from '../adapters/gameViewModels';
 import {
   useTeachingOverlay,
+  type TeachingRulesContext,
   type TeachingTopic,
   type WeirdStateOverlayContext,
 } from '../components/TeachingOverlay';
-import type { BoardType, GamePhase } from '../../shared/types/game';
+import type { GamePhase } from '../../shared/types/game';
 import type { RulesUxWeirdStateType } from '../../shared/telemetry/rulesUxEvents';
 import {
   getWeirdStateReasonForType,
@@ -20,9 +21,7 @@ import {
   sendRulesUxEvent,
 } from '../utils/rulesUxTelemetry';
 
-export interface RulesUxHelpContext {
-  boardType?: BoardType | undefined;
-  numPlayers?: number | undefined;
+export interface RulesUxHelpContext extends TeachingRulesContext {
   aiDifficulty?: number | undefined;
   rulesConcept?: string | undefined;
   scenarioId?: string | undefined;
@@ -53,10 +52,11 @@ const RARE_SITUATION_TOPIC: Partial<Record<string, TeachingTopic>> = {
  */
 export function useTurnHelp(
   viewModel: HUDViewModel | null,
-  { boardType, numPlayers: seats, aiDifficulty, rulesConcept, scenarioId }: RulesUxHelpContext,
+  context: RulesUxHelpContext,
   isSandbox: boolean,
   lessonOwner?: object | null
 ) {
+  const { boardType, numPlayers: seats, aiDifficulty, rulesConcept, scenarioId } = context;
   const { currentTopic, isOpen, showTopic, hideTopic, focusRequest } = useTeachingOverlay(
     viewModel ? lessonOwner : null
   );
@@ -188,6 +188,7 @@ export function useTurnHelp(
             weirdStateOverlayContext: overlayContext.current,
             boardType,
             numPlayers,
+            rulesOptions: context.rulesOptions,
           }
         : null,
   };

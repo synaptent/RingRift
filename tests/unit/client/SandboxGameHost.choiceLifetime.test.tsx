@@ -1850,6 +1850,59 @@ describe('sandbox choice lifetime across game boundaries', () => {
     }
   });
 
+  it.each([true, false])(
+    'explains a jump across joined sides with the other way blocked: %s',
+    async (blocked) => {
+      const game = setup(2, true);
+      const state = game.engine().getGameState();
+      state.rulesOptions = { ...state.rulesOptions, boardEdges: 'joined' };
+      state.board.edges = 'joined';
+      addStack(state.board, { x: 7, y: 0 }, 2);
+      state.players[1].ringsInHand--;
+      // From a8, left over h8 is a jump. Right reaches the same squares unless b8 is closed.
+      const walls = ['7,7', '0,7', '1,7', '7,1', '0,1', '1,1'];
+      if (blocked) walls.push('1,0');
+      for (const key of walls) state.board.collapsedSpaces.set(key, 2);
+      state.players[1].territorySpaces = walls.length;
+      await game.restore(false, state);
+      await act(async () => {
+        fireEvent.click(getSquareCell(0, 0));
+      });
+      const moves = game.engine().getValidMoves(1);
+      const toG8 = moves.filter(({ to }) => to.x === 6 && to.y === 0);
+      expect(toG8).toContainEqual(
+        expect.objectContaining({
+          type: 'overtaking_capture',
+          captureTarget: { x: 7, y: 0 },
+          direction: { x: -1, y: 0 },
+        })
+      );
+      expect(toG8.some((move) => move.type === 'move_stack')).toBe(!blocked);
+      const guide = screen.getByTestId('turn-guide');
+      expect(guide).toHaveTextContent(blocked ? 'Jump over h8 ←' : 'Now move 1 or more spaces');
+      if (!blocked) expect(guide).toHaveTextContent('Jumping over a stack takes its top ring.');
+      fireEvent.click(screen.getByTestId('turn-guide-help'));
+      const lesson = screen.getByRole('dialog', {
+        name: blocked ? 'Jumping a stack' : 'Moving a stack',
+      });
+      fireEvent.click(within(lesson).getByRole('button', { name: 'Close' }));
+      await act(async () => {
+        fireEvent.click(getSquareCell(6, 0));
+      });
+      if (!blocked) {
+        const choice = screen.getByRole('dialog', { name: 'Which way?' });
+        await act(async () => {
+          fireEvent.click(within(choice).getByRole('button', { name: /^Go left, over the edge/ }));
+        });
+      }
+      expect(game.engine().getGameState().moveHistory[1]).toMatchObject({
+        type: 'overtaking_capture',
+        to: { x: 6, y: 0 },
+        direction: { x: -1, y: 0 },
+      });
+    }
+  );
+
   it('waits for the ring choice even when all three moves land on the same square', async () => {
     const game = setup(2, true);
     const position = game.engine().getGameState();
@@ -1876,8 +1929,15 @@ describe('sandbox choice lifetime across game boundaries', () => {
     await waitForLanding();
     expect(engine.getGameState().moveHistory).toHaveLength(0);
     fireEvent.click(getSquareCell(0, 0));
-    fireEvent.contextMenu(getSquareCell(0, 0));
-    fireEvent.contextMenu(getSquareCell(0, 0));
+    for (const end of ['top', 'bottom']) {
+      fireEvent.contextMenu(getSquareCell(0, 0));
+      expect(screen.getByTestId('turn-guide')).toHaveTextContent(`leaves its ${end} ring`);
+      fireEvent.click(screen.getByTestId('turn-guide-help'));
+      const lesson = screen.getByRole('dialog', { name: 'Moving a stack' });
+      expect(lesson).toHaveTextContent('top or bottom ring instead of a marker');
+      expect(lesson).not.toHaveTextContent('You leave a marker behind.');
+      fireEvent.click(within(lesson).getByRole('button', { name: 'Close' }));
+    }
     await waitForLanding();
     expect(engine.getGameState().moveHistory).toHaveLength(0);
     await act(async () => {

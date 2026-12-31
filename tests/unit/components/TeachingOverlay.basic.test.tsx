@@ -33,6 +33,21 @@ describe('TeachingOverlay basic rendering', () => {
     const lesson = screen.getByRole('dialog');
     expect(lesson).toHaveTextContent(/if you placed a ring this turn, only that stack can move/i);
     expect(lesson).toHaveTextContent(/otherwise, pick one with your ring on top/i);
+    expect(lesson).toHaveTextContent('You leave a marker behind.');
+    expect(lesson).not.toHaveTextContent('top or bottom ring');
+  });
+
+  it('returns to marker-only help when a saved position has joined edges', () => {
+    const card = { topic: 'stack_movement' as const, isOpen: true, onClose: jest.fn() };
+    const { rerender } = render(
+      <TeachingOverlay {...card} rulesOptions={{ leaveRing: 'either' }} />
+    );
+    expect(screen.getByRole('dialog')).toHaveTextContent('top or bottom ring');
+    rerender(
+      <TeachingOverlay {...card} rulesOptions={{ leaveRing: 'either', boardEdges: 'joined' }} />
+    );
+    expect(screen.getByRole('dialog')).toHaveTextContent('You leave a marker behind.');
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('top or bottom ring');
   });
 
   it('closes on Escape key', () => {

@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useRef, useCallback, useId, type MouseEvent } from 'react';
-import type { BoardType, Move } from '../../shared/types/game';
+import type { BoardType, Move, RulesOptions } from '../../shared/types/game';
+import { mayLeaveRings } from '../../shared/engine/leaveRing';
 import { normalizeLegacyMoveType } from '../../shared/engine/legacy/legacyMoveTypes';
 import { getEffectiveLineLengthThreshold } from '../../shared/engine/rulesConfig';
 import type { RulesUxContext, RulesUxWeirdStateType } from '../../shared/telemetry/rulesUxEvents';
@@ -11,6 +12,7 @@ import {
 } from '../../shared/teaching/teachingScenarios';
 import { getRulesUxContextForTeachingScenario } from '../../shared/teaching/scenarioTelemetry';
 import {
+  describeStackMovement,
   logRulesUxEvent,
   newTeachingFlowId,
   TEACHING_TOPICS_COPY,
@@ -41,10 +43,11 @@ export interface TeachingContent {
   alsoKnownAs?: string;
 }
 
-/** Board + player count, when known, used to render board-specific rule numbers. */
+/** Use the current game's rules for movement choices and board-specific numbers. */
 export interface TeachingRulesContext {
   boardType?: BoardType | undefined;
   numPlayers?: number | undefined;
+  rulesOptions?: RulesOptions | undefined;
 }
 
 const isKnownBoardType = (value: string) =>
@@ -236,7 +239,7 @@ export interface WeirdStateOverlayContext {
   overlaySessionId: string;
 }
 
-export interface TeachingOverlayProps {
+export interface TeachingOverlayProps extends TeachingRulesContext {
   /** An explicit keyboard activation, distinct from automatic and pointer help. */
   focusRequest?: { opener: HTMLButtonElement } | undefined;
   /** The topic to display */
@@ -251,12 +254,6 @@ export interface TeachingOverlayProps {
   className?: string;
   /** Optional weird-state context when opened from a weird-state help surface. */
   weirdStateOverlayContext?: WeirdStateOverlayContext | null;
-  /**
-   * Optional board type and player count of the current game. When both are
-   * known, board-specific numbers (such as the required line length) are shown.
-   */
-  boardType?: BoardType | undefined;
-  numPlayers?: number | undefined;
 }
 
 /**
@@ -268,6 +265,9 @@ export function getTeachingContent(
   ctx?: TeachingRulesContext | null
 ): TeachingContent {
   const base = TEACHING_CONTENT[topic];
+  if (topic === 'stack_movement' && ctx && mayLeaveRings(ctx)) {
+    return { ...base, description: describeStackMovement(true) };
+  }
   if (knownLineLength(ctx) === null) return base;
   const genericLine = describeLineLengthRequirement();
   const genericOverlength = describeOverlengthLineOptions();
@@ -297,6 +297,7 @@ export function TeachingOverlay({
   weirdStateOverlayContext,
   boardType,
   numPlayers,
+  rulesOptions,
 }: TeachingOverlayProps) {
   const effectiveBoardType = boardType ?? weirdStateOverlayContext?.boardType;
   const effectiveNumPlayers = numPlayers ?? weirdStateOverlayContext?.numPlayers;
@@ -305,8 +306,9 @@ export function TeachingOverlay({
       getTeachingContent(topic, {
         boardType: effectiveBoardType,
         numPlayers: effectiveNumPlayers,
+        rulesOptions,
       }),
-    [topic, effectiveBoardType, effectiveNumPlayers]
+    [topic, effectiveBoardType, effectiveNumPlayers, rulesOptions]
   );
 
   const relatedScenarios: TeachingScenarioMetadata[] = useMemo(() => {

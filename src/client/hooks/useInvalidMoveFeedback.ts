@@ -45,6 +45,7 @@ export type InvalidMoveReason =
   | 'empty_cell_in_movement'
   | 'must_slide_marker'
   | 'opponent_stack'
+  | 'jump_landing'
   | 'out_of_range'
   | 'blocked_path'
   | 'invalid_placement_position'
@@ -102,6 +103,7 @@ export interface AnalyzeInvalidMoveOptions {
         type?: string;
         player?: number;
         from?: Position | undefined;
+        captureTarget?: Position | undefined;
         to?: Position | undefined;
       }>
     | undefined;
@@ -131,6 +133,8 @@ export function getReasonExplanation(reason: InvalidMoveReason): string {
       return 'You have no stacks left. Press one of your markers to slide it.';
     case 'opponent_stack':
       return 'You can only move a stack with your ring on top.';
+    case 'jump_landing':
+      return 'To jump that stack, press a space beyond it.';
     case 'out_of_range':
       return 'That stack cannot land there.';
     case 'blocked_path':
@@ -239,6 +243,25 @@ export function analyzeInvalidMove(
 
   // Movement/capture phases
   if (phase === 'movement' || phase === 'capture') {
+    // The player pressed the stack to jump over. After a normal move
+    // the landing can be pressed directly, without selecting a stack.
+    if (
+      (selectedPosition || phase === 'capture') &&
+      validMoves.some(
+        (move) =>
+          move.type === 'overtaking_capture' &&
+          (move.player === undefined || move.player === gameState.currentPlayer) &&
+          move.from &&
+          (!selectedPosition || sameCell(move.from, selectedPosition)) &&
+          move.captureTarget &&
+          sameCell(move.captureTarget, position) &&
+          move.to &&
+          !sameCell(move.to, position)
+      )
+    ) {
+      return 'jump_landing';
+    }
+
     // Selecting a source
     if (!selectedPosition) {
       // Recovery slides are legal only for a player who controls no stacks.

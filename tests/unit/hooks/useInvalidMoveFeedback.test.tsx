@@ -313,6 +313,55 @@ describe('analyzeInvalidMove', () => {
     expect(ownReason).toBe('no_valid_moves_from_here');
   });
 
+  it.each(['movement', 'capture'] as const)(
+    'points beyond the stack being jumped during %s, even with a short Hex8 coordinate',
+    (currentPhase) => {
+      const board = createMockBoard();
+      board.type = 'hex8';
+      const state = createMockGameState({ boardType: 'hex8', board, currentPhase });
+      const target = { x: 0, y: 0, z: 0 };
+      const from = createPosition(-1, 0);
+      const jump = {
+        type: 'overtaking_capture',
+        player: 1,
+        from,
+        captureTarget: createPosition(0, 0),
+        to: createPosition(1, 0),
+      };
+      const selectedPosition = currentPhase === 'movement' ? { ...from, z: 1 } : null;
+      const reason = analyzeInvalidMove(state, target, { selectedPosition, validMoves: [jump] });
+      expect(getReasonExplanation(reason)).toBe('To jump that stack, press a space beyond it.');
+    }
+  );
+
+  it('only suggests a jump offered to this player from the selected stack', () => {
+    const state = createMockGameState();
+    const from = createPosition(0, 0);
+    const target = createPosition(1, 0);
+    const jump = {
+      type: 'overtaking_capture',
+      from,
+      captureTarget: target,
+      to: createPosition(2, 0),
+    };
+    const options = { selectedPosition: from, validMoves: [jump] };
+    expect(analyzeInvalidMove(state, target, options)).toBe('jump_landing');
+    expect(analyzeInvalidMove(state, basePosition, options)).toBe('out_of_range');
+    expect(analyzeInvalidMove(state, target, { ...options, isMyTurn: false })).toBe(
+      'not_your_turn'
+    );
+    for (const other of [
+      { ...jump, player: 2 },
+      { ...jump, from: basePosition },
+      { ...jump, type: 'skip_capture' },
+      { ...jump, to: undefined },
+    ]) {
+      expect(analyzeInvalidMove(state, target, { ...options, validMoves: [other] })).toBe(
+        'out_of_range'
+      );
+    }
+  });
+
   it('enforces must_move_forced_stack when a different stack is selected', () => {
     const gameState = createMockGameState({ currentPhase: 'movement' });
 
