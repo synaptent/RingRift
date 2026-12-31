@@ -27,14 +27,17 @@ export function useRematchPress(start: () => void, playing: boolean) {
     start();
   }
 
-  // Two taps can take back a landing and its placement. On a shared
-  // device, require a fresh press before undoing another person's move.
+  // Two taps can take back a landing and its placement. Require a fresh
+  // press to cross another seat's turn, including computer replies that
+  // getUndoIndex skips on the way back to the last human action.
   function rememberUndo(event: MouseEvent | undefined, restored: ClientSandboxEngine) {
     if (!event?.detail) return;
-    const { players, moveHistory, currentPlayer } = restored.getGameState();
-    if (players.filter((player) => player.type === 'human').length < 2) return;
     const next = restored.getUndoIndex();
-    if (next !== null && moveHistory[next].player !== currentPlayer) rememberDismiss(event);
+    if (next === null) return;
+    const { moveHistory, currentPlayer } = restored.getGameState();
+    if (moveHistory.slice(next).some((move) => move.player !== currentPlayer)) {
+      rememberDismiss(event);
+    }
   }
 
   // The opponent choice is a native dialog outside the React tree. While
