@@ -52,7 +52,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.coordination.canonical_replay_check import CHECK_FAILED, NO_LIMIT, CheckedGames, ReplayRound
 from app.coordination.canonical_schema import LostMovesError, ensure_canonical_schema
 from app.coordination.pulled_databases import _copy_new_games
-from app.utils.sqlite_utils import connect_safe
+from app.utils.sqlite_utils import connect_safe, open_readonly_sqlite
 
 logging.basicConfig(
     level=logging.INFO,
@@ -203,11 +203,10 @@ def discover_source_databases(source_dirs: list[Path]) -> list[Path]:
 def has_games_tables(db_path: Path) -> bool:
     """Check if database has both games and game_moves tables."""
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.cursor()
-        cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('games', 'game_moves')")
-        tables = {row[0] for row in cursor.fetchall()}
-        conn.close()
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('games', 'game_moves')")
+            tables = {row[0] for row in cursor.fetchall()}
         return "games" in tables and "game_moves" in tables
     except Exception:
         return False
@@ -219,7 +218,7 @@ def has_games_tables(db_path: Path) -> bool:
 
 def inventory_games(db_path: Path, state: ScanState) -> Iterator[GameInfo]:
     """Get all games with basic metadata from a database. Raises an error if it can't be read."""
-    with closing(sqlite3.connect(db_path)) as conn:
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
         conn.row_factory = sqlite3.Row
         cursor = conn.cursor()
 
@@ -383,11 +382,10 @@ def get_existing_game_ids(db_path: Path) -> set[str]:
         return set()
 
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.cursor()
-        cursor.execute("SELECT game_id FROM games")
-        ids = {row[0] for row in cursor.fetchall()}
-        conn.close()
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT game_id FROM games")
+            ids = {row[0] for row in cursor.fetchall()}
         return ids
     except Exception as e:
         logger.warning(f"Error reading existing IDs from {db_path}: {e}")
