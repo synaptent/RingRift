@@ -2354,7 +2354,7 @@ export const SandboxGameHost: React.FC = () => {
 
   const renderGuide = () => {
     if (!sandboxGameState) return null;
-    const phase = sandboxGameState.currentPhase;
+    const { currentPhase: phase, currentPlayer } = sandboxGameState;
 
     if (reviewing) {
       const description = isInReplayMode
@@ -2409,7 +2409,7 @@ export const SandboxGameHost: React.FC = () => {
     const guide = getTurnGuide({
       phase,
       actor: {
-        name: nameOf(sandboxGameState.currentPlayer),
+        name: nameOf(currentPlayer),
         kind: !isPersonsTurn ? 'computer' : humanSeat === undefined ? 'local' : 'you',
       },
       choice: activePendingChoice,
@@ -2419,6 +2419,7 @@ export const SandboxGameHost: React.FC = () => {
       ...describePicked(sandboxGameState, nameOf, {
         selected,
         validTargets,
+        validMoves: allValidMoves,
         placementTargets,
         placement,
         ringToLeave: ringToLeave.shown,
@@ -2429,10 +2430,7 @@ export const SandboxGameHost: React.FC = () => {
       optionalStep,
       claimReason: whyClaimable(sandboxGameState.board, areasOnOffer(activePendingChoice), nameOf),
       lastStackClaims: describeClaimCost(sandboxGameState, areasOnOffer(activePendingChoice)),
-      claimAfterSlide: didCurrentTurnIncludeRecoverySlide(
-        sandboxGameState,
-        sandboxGameState.currentPlayer
-      ),
+      claimAfterSlide: didCurrentTurnIncludeRecoverySlide(sandboxGameState, currentPlayer),
     });
     const { topic } = guide;
     return (
