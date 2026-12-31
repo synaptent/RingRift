@@ -407,8 +407,8 @@ def export_db_to_npz(db_path: str, output_path: str, board_type: str, num_player
     # Count samples in output
     import numpy as np
     try:
-        data = np.load(output_path, allow_pickle=True)
-        count = len(data.get("features", []))
+        with np.load(output_path, allow_pickle=True) as data:
+            count = len(data["features"]) if "features" in data else 0
         logger.info(f"Exported {count} samples to {output_path}")
         return count
     except Exception as e:
@@ -436,7 +436,8 @@ def merge_npz_files(npz_files: list[str], output_path: str) -> int:
         refuse_if_version_gets_lost(npz_path)
 
         try:
-            data = dict(np.load(npz_path, allow_pickle=True))
+            with np.load(npz_path, allow_pickle=True) as npz_data:
+                data = dict(npz_data)
 
             for key in data:
                 arr = data[key]
