@@ -19,7 +19,6 @@ KNOWN = {
     "app/coordination/training_executor_actions.py: extract_config_from_path",
     "app/distributed/unified_data_sync.py: OrchestratorRole",
     "app/distributed/unified_data_sync.py: TransferPriority",
-    "scripts/p2p/voter_health_monitor.py: safe_create_task",
     "scripts/unified_loop/training.py: logger",
 }
 ALWAYS_THERE = set(dir(builtins)) | {"__file__", "__path__", "__class__", "__module__", "__qualname__"}
