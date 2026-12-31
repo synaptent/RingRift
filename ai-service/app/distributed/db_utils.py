@@ -692,19 +692,24 @@ class ThreadLocalConnectionPool:
         if getattr(self._local, "conn", None) is None:
             if str(self._db_path) != ":memory:":
                 self._db_path.parent.mkdir(parents=True, exist_ok=True)
-            self._local.conn = sqlite3.connect(
+            conn = sqlite3.connect(
                 str(self._db_path),
                 timeout=self._timeout,
             )
-            if self._row_factory:
-                self._local.conn.row_factory = sqlite3.Row
+            try:
+                if self._row_factory:
+                    conn.row_factory = sqlite3.Row
 
-            # Apply PRAGMAs consistently
-            apply_pragmas(
-                self._local.conn,
-                profile=self._profile,
-                custom_pragmas=self._custom_pragmas,
-            )
+                # Apply PRAGMAs consistently
+                apply_pragmas(
+                    conn,
+                    profile=self._profile,
+                    custom_pragmas=self._custom_pragmas,
+                )
+            except BaseException:
+                conn.close()
+                raise
+            self._local.conn = conn
 
         return self._local.conn
 
