@@ -24,6 +24,8 @@ export interface TurnGuidePanelProps {
   phase: GamePhase;
   /** Why the last press did nothing. */
   warning?: string | null | undefined;
+  /** The guided player’s gain before the opponent replied. */
+  yourLastScore?: string | null;
   /** What the previous player did. */
   lastTurn?: string | null | undefined;
   /** This turn only, before the player commits a placement. */
@@ -138,6 +140,7 @@ export function TurnGuidePanel({
   guide,
   phase,
   warning,
+  yourLastScore,
   lastTurn,
   swapOffer,
   jumpOffer,
@@ -174,7 +177,8 @@ export function TurnGuidePanel({
       aria-label="What to do now"
       className={clsx(
         'grid content-start justify-items-start [overflow-wrap:anywhere] lg:gap-3',
-        stackPaymentNotice ? 'gap-1' : 'gap-2'
+        stackPaymentNotice ? 'gap-1' : 'gap-2',
+        yourLastScore && 'max-sm:gap-1 max-sm:[&_p]:leading-[1.2]'
       )}
       data-testid="turn-guide"
       data-phase={phase}
@@ -185,7 +189,8 @@ export function TurnGuidePanel({
         className={clsx(
           'grid gap-1.5 lg:gap-3',
           (adjustable || swapOffer) && 'justify-self-stretch',
-          compact && 'max-[22rem]:gap-1'
+          compact && 'max-[22rem]:gap-1',
+          yourLastScore && 'max-sm:gap-1'
         )}
       >
         {/* Leave space for the controls even when the opponent's clock takes a second row. */}
@@ -194,7 +199,10 @@ export function TurnGuidePanel({
             compact
               ? 'text-base leading-none lg:text-4xl'
               : 'text-[1.6rem] leading-[1.05] lg:text-4xl',
-            lastTurn && !compact && 'max-[22rem]:text-lg max-[22rem]:leading-tight'
+            lastTurn && !compact && 'max-[22rem]:text-lg',
+            lastTurn &&
+              !compact &&
+              (yourLastScore ? 'max-[22rem]:leading-none' : 'max-[22rem]:leading-tight')
           )}
         >
           {stackPaymentNotice ? 'Pick a stack' : guide.title}
@@ -229,6 +237,9 @@ export function TurnGuidePanel({
         {jumpOffer && <div className="grid max-lg:*:py-0.5!">{jumpOffer}</div>}
         {!stackPaymentNotice && hint}
       </div>
+      {/* Keep the instruction first, then recap in play order. A long reply
+          otherwise pushes the scoring calculation off a short phone. */}
+      {yourLastScore && <p className="text-pretty font-medium">{yourLastScore}</p>}
       {!stackPaymentNotice && recap}
       {timeLeft !== null && (
         <p
