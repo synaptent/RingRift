@@ -48,6 +48,31 @@ class DatabaseIntegrityError(Exception):
     pass
 
 
+def _has_rollback_journal(db_path: Path) -> bool:
+    """Return True when a SQLite rollback -journal sidecar is present."""
+    return os.path.lexists(f"{db_path}-journal")
+
+
+def _open_for_integrity_check(
+    db_path: Path,
+    *,
+    timeout: float,
+    allow_empty: bool = False,
+) -> sqlite3.Connection:
+    """Open a DB for integrity checking without creating missing files or deleting -wal.
+
+    When a rollback -journal exists, SQLite must open mode=rw (never mode=rwc) so
+    it can roll back an interrupted transaction instead of failing with SQLITE_READONLY.
+    """
+    if _has_rollback_journal(db_path):
+        return sqlite3.connect(
+            f"{db_path.resolve().as_uri()}?mode=rw",
+            uri=True,
+            timeout=timeout,
+        )
+    return open_readonly_sqlite(db_path, timeout=timeout, allow_empty=allow_empty)
+
+
 def check_database_integrity(
     db_path: Path,
     timeout_seconds: float | None = None,
@@ -87,10 +112,17 @@ def check_database_integrity(
     if timeout_seconds <= 0:
         return _check_integrity_direct(db_path)
 
-    # Use subprocess for reliable timeout enforcement
+    # Use subprocess for reliable timeout enforcement. When a hot -journal
+    # exists, open via URI mode=rw (never creating a missing file) so SQLite
+    # can roll back an interrupted write instead of failing with SQLITE_READONLY.
+    if _has_rollback_journal(db_path):
+        cli_cmd = ["sqlite3", f"{db_path.resolve().as_uri()}?mode=rw", "PRAGMA integrity_check;"]
+    else:
+        cli_cmd = ["sqlite3", "-readonly", str(db_path), "PRAGMA integrity_check;"]
+
     try:
         result = subprocess.run(
-            ["sqlite3", "-readonly", str(db_path), "PRAGMA integrity_check;"],
+            cli_cmd,
             capture_output=True,
             text=True,
             timeout=timeout_seconds,
@@ -125,7 +157,7 @@ def _check_integrity_direct(db_path: Path) -> tuple[bool, str]:
     """Direct integrity check without timeout (for small DBs or when timeout disabled)."""
     conn = None
     try:
-        conn = open_readonly_sqlite(db_path, timeout=10.0, allow_empty=True)
+        conn = _open_for_integrity_check(db_path, timeout=10.0, allow_empty=True)
         cursor = conn.cursor()
         cursor.execute("PRAGMA integrity_check")
         result = cursor.fetchone()
@@ -168,7 +200,7 @@ def _check_integrity_quick(db_path: Path) -> tuple[bool, str]:
             return False, "invalid SQLite header"
 
         # Try to open and query schema (validates page structure)
-        conn = open_readonly_sqlite(db_path, timeout=5.0)
+        conn = _open_for_integrity_check(db_path, timeout=5.0)
         try:
             cursor = conn.cursor()
             cursor.execute("SELECT count(*) FROM sqlite_master")
@@ -199,7 +231,7 @@ def _check_integrity_with_interrupt(
     def run_check():
         nonlocal conn
         try:
-            conn = open_readonly_sqlite(db_path, timeout=10.0, allow_empty=True)
+            conn = _open_for_integrity_check(db_path, timeout=10.0, allow_empty=True)
             cursor = conn.cursor()
             cursor.execute("PRAGMA integrity_check")
             result_container["result"] = cursor.fetchone()

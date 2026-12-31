@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
@@ -114,3 +116,57 @@ def test_script_check_database_integrity_reads_closed_wal_db_without_sidecars(
     assert report.is_clean is True, f"unexpected issues: {report.issues}"
     assert report.total_games == 1
     assert report.total_moves == 1
+
+
+def _make_hot_journal_db(path: Path) -> Path:
+    """Create a valid DB left with a hot rollback -journal after an abrupt process exit."""
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("PRAGMA journal_mode=DELETE")
+        conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, payload TEXT)")
+        conn.executemany(
+            "INSERT INTO items (payload) VALUES (?)",
+            [(f"committed-{i}-" + "a" * 2000,) for i in range(200)],
+        )
+
+    crash_writer = (
+        "import os, sqlite3, sys\n"
+        "conn = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+        "conn.execute('PRAGMA cache_size=5')\n"
+        "conn.execute('PRAGMA cache_spill=1')\n"
+        "conn.execute('BEGIN EXCLUSIVE')\n"
+        "conn.executemany('UPDATE items SET payload = ? WHERE id = ?', "
+        "[(f'aborted-{i}-' + 'b' * 2000, i) for i in range(1, 201)])\n"
+        "os._exit(0)\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", crash_writer, str(path)],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc.returncode == 0, proc.stderr
+    journal = Path(f"{path}-journal")
+    assert journal.exists() and journal.stat().st_size > 0, "expected hot -journal file"
+    return path
+
+
+@pytest.mark.parametrize("mode", ["cli", "direct", "interrupt"])
+def test_app_check_database_integrity_recovers_hot_journal_as_healthy(
+    tmp_path: Path, mode: str
+) -> None:
+    """A healthy DB with a hot rollback -journal must open mode=rw so SQLite rolls back and reports ok."""
+    db_path = _make_hot_journal_db(tmp_path / f"hot_journal_{mode}.db")
+
+    if mode == "cli":
+        ok, msg = check_database_integrity(db_path, timeout_seconds=10.0)
+    elif mode == "direct":
+        ok, msg = check_database_integrity(db_path, timeout_seconds=0)
+    else:
+        with patch("app.db.integrity.subprocess.run", side_effect=FileNotFoundError):
+            ok, msg = check_database_integrity(db_path, timeout_seconds=10.0)
+
+    assert ok is True, f"hot -journal DB wrongly flagged unhealthy ({mode}): {msg}"
+    assert msg == "ok"
+    with closing(sqlite3.connect(db_path)) as conn:
+        first_payload = conn.execute("SELECT payload FROM items WHERE id = 1").fetchone()[0]
+    assert first_payload.startswith("committed-0-")
