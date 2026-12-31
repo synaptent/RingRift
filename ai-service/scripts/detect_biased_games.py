@@ -35,9 +35,17 @@ Usage:
 
 import argparse
 import sqlite3
+import sys
 from collections import defaultdict
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
+
+_AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
+if str(_AI_SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_AI_SERVICE_ROOT))
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 
 # Known biased engine modes that should be quarantined
@@ -71,63 +79,60 @@ def scan_database(db_path: str) -> dict:
     Returns dict with statistics about games by engine mode.
     """
     try:
-        conn = sqlite3.connect(db_path)
-        conn.row_factory = sqlite3.Row
-        cursor = conn.cursor()
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
 
-        # Check if it has game data
-        cursor.execute("""
-            SELECT name FROM sqlite_master
-            WHERE type='table' AND name='games'
-        """)
-        if not cursor.fetchone():
-            conn.close()
-            return None
+            # Check if it has game data
+            cursor.execute("""
+                SELECT name FROM sqlite_master
+                WHERE type='table' AND name='games'
+            """)
+            if not cursor.fetchone():
+                return None
 
-        # Get column info
-        cursor.execute("PRAGMA table_info(games)")
-        cols = {row[1] for row in cursor.fetchall()}
+            # Get column info
+            cursor.execute("PRAGMA table_info(games)")
+            cols = {row[1] for row in cursor.fetchall()}
 
-        if 'engine_mode' not in cols:
-            conn.close()
-            return {'error': 'no engine_mode column'}
+            if 'engine_mode' not in cols:
+                return {'error': 'no engine_mode column'}
 
-        has_excluded = 'excluded_from_training' in cols
+            has_excluded = 'excluded_from_training' in cols
 
-        # Get stats by engine mode
-        query = """
-            SELECT
-                engine_mode,
-                board_type,
-                num_players,
-                winner,
-                COUNT(*) as count
-            FROM games
-            WHERE game_status = 'completed' AND winner IS NOT NULL
-        """
-        if has_excluded:
-            query += " AND (excluded_from_training IS NULL OR excluded_from_training = 0)"
-        query += " GROUP BY engine_mode, board_type, num_players, winner"
+            # Get stats by engine mode
+            query = """
+                SELECT
+                    engine_mode,
+                    board_type,
+                    num_players,
+                    winner,
+                    COUNT(*) as count
+                FROM games
+                WHERE game_status = 'completed' AND winner IS NOT NULL
+            """
+            if has_excluded:
+                query += " AND (excluded_from_training IS NULL OR excluded_from_training = 0)"
+            query += " GROUP BY engine_mode, board_type, num_players, winner"
 
-        cursor.execute(query)
+            cursor.execute(query)
 
-        stats = defaultdict(lambda: defaultdict(lambda: {'p1': 0, 'p2': 0, 'other': 0, 'total': 0}))
-        for row in cursor.fetchall():
-            engine = row['engine_mode'] or 'unknown'
-            config = f"{row['board_type']}_{row['num_players']}p"
-            winner = row['winner']
-            count = row['count']
+            stats = defaultdict(lambda: defaultdict(lambda: {'p1': 0, 'p2': 0, 'other': 0, 'total': 0}))
+            for row in cursor.fetchall():
+                engine = row['engine_mode'] or 'unknown'
+                config = f"{row['board_type']}_{row['num_players']}p"
+                winner = row['winner']
+                count = row['count']
 
-            if winner == 1:
-                stats[engine][config]['p1'] += count
-            elif winner == 2:
-                stats[engine][config]['p2'] += count
-            else:
-                stats[engine][config]['other'] += count
-            stats[engine][config]['total'] += count
+                if winner == 1:
+                    stats[engine][config]['p1'] += count
+                elif winner == 2:
+                    stats[engine][config]['p2'] += count
+                else:
+                    stats[engine][config]['other'] += count
+                stats[engine][config]['total'] += count
 
-        conn.close()
-        return dict(stats)
+            return dict(stats)
 
     except Exception as e:
         return {'error': str(e)}
@@ -140,60 +145,71 @@ def quarantine_by_engine(db_path: str, engine_mode: str, dry_run: bool = True) -
 
     Returns dict with count of affected games.
     """
-    conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
+    conn_ctx = closing(
+        open_readonly_sqlite(db_path, recover_hot_journal=True)
+        if dry_run
+        else sqlite3.connect(db_path)
+    )
+    with conn_ctx as conn:
+        cursor = conn.cursor()
 
-    # Check if it has game data
-    cursor.execute("""
-        SELECT name FROM sqlite_master
-        WHERE type='table' AND name='games'
-    """)
-    if not cursor.fetchone():
-        conn.close()
-        return {'error': 'no games table'}
-
-    # Get column info
-    cursor.execute("PRAGMA table_info(games)")
-    cols = {row[1] for row in cursor.fetchall()}
-
-    if 'engine_mode' not in cols:
-        conn.close()
-        return {'error': 'no engine_mode column'}
-
-    # Add excluded_from_training column if needed
-    if 'excluded_from_training' not in cols:
+        # Check if it has game data
         cursor.execute("""
-            ALTER TABLE games ADD COLUMN excluded_from_training INTEGER DEFAULT 0
+            SELECT name FROM sqlite_master
+            WHERE type='table' AND name='games'
         """)
-        conn.commit()
+        if not cursor.fetchone():
+            return {'error': 'no games table'}
 
-    # Count games to quarantine
-    cursor.execute("""
-        SELECT COUNT(*) FROM games
-        WHERE engine_mode = ?
-        AND (excluded_from_training IS NULL OR excluded_from_training = 0)
-    """, (engine_mode,))
-    count = cursor.fetchone()[0]
+        # Get column info
+        cursor.execute("PRAGMA table_info(games)")
+        cols = {row[1] for row in cursor.fetchall()}
 
-    result = {
-        'db_path': db_path,
-        'engine_mode': engine_mode,
-        'games_to_quarantine': count,
-        'dry_run': dry_run,
-    }
+        if 'engine_mode' not in cols:
+            return {'error': 'no engine_mode column'}
 
-    if not dry_run and count > 0:
-        cursor.execute("""
-            UPDATE games
-            SET excluded_from_training = 1
-            WHERE engine_mode = ?
-            AND (excluded_from_training IS NULL OR excluded_from_training = 0)
-        """, (engine_mode,))
-        conn.commit()
-        result['games_quarantined'] = cursor.rowcount
+        has_excluded = 'excluded_from_training' in cols
 
-    conn.close()
-    return result
+        # Add excluded_from_training column only when applying (never on dry-run)
+        if not has_excluded and not dry_run:
+            cursor.execute("""
+                ALTER TABLE games ADD COLUMN excluded_from_training INTEGER DEFAULT 0
+            """)
+            conn.commit()
+            has_excluded = True
+
+        # Count games to quarantine
+        if has_excluded:
+            cursor.execute("""
+                SELECT COUNT(*) FROM games
+                WHERE engine_mode = ?
+                AND (excluded_from_training IS NULL OR excluded_from_training = 0)
+            """, (engine_mode,))
+        else:
+            cursor.execute("""
+                SELECT COUNT(*) FROM games
+                WHERE engine_mode = ?
+            """, (engine_mode,))
+        count = cursor.fetchone()[0]
+
+        result = {
+            'db_path': db_path,
+            'engine_mode': engine_mode,
+            'games_to_quarantine': count,
+            'dry_run': dry_run,
+        }
+
+        if not dry_run and count > 0:
+            cursor.execute("""
+                UPDATE games
+                SET excluded_from_training = 1
+                WHERE engine_mode = ?
+                AND (excluded_from_training IS NULL OR excluded_from_training = 0)
+            """, (engine_mode,))
+            conn.commit()
+            result['games_quarantined'] = cursor.rowcount
+
+        return result
 
 
 def verify_database(db_path: str) -> dict:
@@ -201,50 +217,47 @@ def verify_database(db_path: str) -> dict:
 
     Returns dict with counts of quarantined vs active games by engine.
     """
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    cursor = conn.cursor()
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
 
-    # Check if it has game data
-    cursor.execute("""
-        SELECT name FROM sqlite_master
-        WHERE type='table' AND name='games'
-    """)
-    if not cursor.fetchone():
-        conn.close()
-        return {'error': 'no games table'}
+        # Check if it has game data
+        cursor.execute("""
+            SELECT name FROM sqlite_master
+            WHERE type='table' AND name='games'
+        """)
+        if not cursor.fetchone():
+            return {'error': 'no games table'}
 
-    # Get column info
-    cursor.execute("PRAGMA table_info(games)")
-    cols = {row[1] for row in cursor.fetchall()}
+        # Get column info
+        cursor.execute("PRAGMA table_info(games)")
+        cols = {row[1] for row in cursor.fetchall()}
 
-    if 'excluded_from_training' not in cols:
-        conn.close()
-        return {'error': 'no excluded_from_training column'}
+        if 'excluded_from_training' not in cols:
+            return {'error': 'no excluded_from_training column'}
 
-    # Get stats
-    cursor.execute("""
-        SELECT
-            engine_mode,
-            excluded_from_training,
-            COUNT(*) as count
-        FROM games
-        GROUP BY engine_mode, excluded_from_training
-    """)
+        # Get stats
+        cursor.execute("""
+            SELECT
+                engine_mode,
+                excluded_from_training,
+                COUNT(*) as count
+            FROM games
+            GROUP BY engine_mode, excluded_from_training
+        """)
 
-    stats = defaultdict(lambda: {'active': 0, 'quarantined': 0})
-    for row in cursor.fetchall():
-        engine = row['engine_mode'] or 'unknown'
-        excluded = row['excluded_from_training'] or 0
-        count = row['count']
+        stats = defaultdict(lambda: {'active': 0, 'quarantined': 0})
+        for row in cursor.fetchall():
+            engine = row['engine_mode'] or 'unknown'
+            excluded = row['excluded_from_training'] or 0
+            count = row['count']
 
-        if excluded:
-            stats[engine]['quarantined'] += count
-        else:
-            stats[engine]['active'] += count
+            if excluded:
+                stats[engine]['quarantined'] += count
+            else:
+                stats[engine]['active'] += count
 
-    conn.close()
-    return dict(stats)
+        return dict(stats)
 
 
 def find_game_databases() -> list[Path]:
@@ -301,6 +314,8 @@ def main():
 
     print(f"Found {len(db_paths)} database(s)")
     print()
+
+    unreadable_dbs = 0
 
     if args.scan:
         print("=" * 80)
@@ -371,11 +386,23 @@ def main():
 
         total_quarantined = 0
         for db_path in db_paths:
-            result = quarantine_by_engine(
-                str(db_path),
-                args.engine,
-                dry_run=not args.apply
-            )
+            if not args.apply:
+                try:
+                    result = quarantine_by_engine(
+                        str(db_path),
+                        args.engine,
+                        dry_run=True,
+                    )
+                except sqlite3.Error as e:
+                    print(f"ERROR: Could not read {db_path}: {e}", file=sys.stderr)
+                    unreadable_dbs += 1
+                    continue
+            else:
+                result = quarantine_by_engine(
+                    str(db_path),
+                    args.engine,
+                    dry_run=False,
+                )
             if 'error' in result:
                 continue
 
@@ -397,7 +424,12 @@ def main():
         print("=" * 80)
 
         for db_path in db_paths:
-            stats = verify_database(str(db_path))
+            try:
+                stats = verify_database(str(db_path))
+            except sqlite3.Error as e:
+                print(f"ERROR: Could not read {db_path}: {e}", file=sys.stderr)
+                unreadable_dbs += 1
+                continue
             if 'error' in stats:
                 continue
 
@@ -412,6 +444,9 @@ def main():
                     if data['active'] > 0 or data['quarantined'] > 0:
                         status = "⚠️" if engine in BIASED_ENGINES and data['active'] > 0 else "✓"
                         print(f"  {engine}: active={data['active']} quarantined={data['quarantined']} {status}")
+
+    if unreadable_dbs:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
