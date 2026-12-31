@@ -184,6 +184,31 @@ it.each(['Play again', 'See the result'])(
   }
 );
 
+it('keeps the keyboard on the new board after Play again from the final position', async () => {
+  const user = userEvent.setup();
+  jest.useFakeTimers();
+  try {
+    const pending = await pendingLoad();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel check' }));
+    await pending.finish();
+    jest.setSystemTime(Date.now() + 60 * 60_000);
+    await act(async () => jest.advanceTimersByTimeAsync(2000));
+    const result = await screen.findByTestId('victory-modal', {}, { timeout: 5000 });
+    fireEvent.click(within(result).getByRole('button', { name: 'See the board' }));
+  } finally {
+    jest.useRealTimers();
+  }
+
+  const again = screen.getByRole('button', { name: 'Play again' });
+  again.focus();
+  await user.keyboard('[Enter]');
+  const board = screen.getByTestId('board-view');
+  expect(again).not.toBeInTheDocument();
+  expect(board).toHaveFocus();
+  await user.keyboard('{ArrowRight}');
+  expect(within(board).getByRole('grid')).toContainElement(document.activeElement as HTMLElement);
+});
+
 it.each(['board', 'checking', 'result'])(
   'returns the keyboard to setup when the %s control disappears',
   async (path) => {

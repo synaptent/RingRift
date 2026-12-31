@@ -18,7 +18,6 @@ export function useHistoryReturn(
   stopLoad: () => void,
   clearReplay: () => void
 ) {
-  const ready = !!view.engine;
   const table = useRef<HTMLElement>(null);
   const getBoard = () =>
     table.current?.querySelector<HTMLElement>('.board-container[tabindex="0"]');
@@ -27,10 +26,10 @@ export function useHistoryReturn(
   useLayoutEffect(() => {
     const restore = returnFocus.current;
     returnFocus.current = null;
-    if (!ready || !restore) return;
+    if (!view.engine || !restore) return;
     const target = getBoard();
     if (target) restore(target);
-  }, [ready, view.history, view.replay]);
+  }, [view.engine, view.history, view.replay]);
 
   // A new game starts at the top. Keep the view on ordinary moves and Undo.
   const resumedEngine = useRef<ClientSandboxEngine | null>(null);
