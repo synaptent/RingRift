@@ -3104,17 +3104,8 @@ async def ai_reload_models(x_admin_key: str | None = Header(None)):
     """
     if ADMIN_API_KEY and x_admin_key != ADMIN_API_KEY:
         raise HTTPException(status_code=403, detail="Invalid admin key")
-    if HAS_MODEL_CACHE:
-        try:
-            _clear_model_cache()
-            logger.info("[ModelReload] Cleared model cache")
-        except Exception as e:
-            logger.warning(f"[ModelReload] Error clearing model cache: {e}")
-    try:
-        from .ai.nnue import clear_nnue_cache
-        clear_nnue_cache()
-    except Exception as e:
-        logger.warning(f"[ModelReload] Error clearing NNUE cache: {e}")
+    from .ai.nnue import clear_reload_model_caches
+    clear_reload_model_caches(_clear_model_cache if HAS_MODEL_CACHE else None)
     instance_count = _clear_ai_cache()
     with _probe_lock:
         _probe_cache.clear()

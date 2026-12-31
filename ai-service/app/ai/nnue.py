@@ -26,8 +26,10 @@ import logging
 import math
 import threading
 import warnings
+from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
@@ -68,6 +70,20 @@ def clear_nnue_cache() -> None:
 
     if cache_size > 0:
         logger.info(f"Cleared NNUE cache ({cache_size} models)")
+
+
+def clear_reload_model_caches(clear_model_cache_fn: Callable[[], Any] | None = None) -> None:
+    """Clear neural-net and NNUE model caches for live /ai/reload_models requests."""
+    if clear_model_cache_fn is not None:
+        try:
+            clear_model_cache_fn()
+            logger.info("[ModelReload] Cleared model cache")
+        except Exception as e:
+            logger.warning(f"[ModelReload] Error clearing model cache: {e}")
+    try:
+        clear_nnue_cache()
+    except Exception as e:
+        logger.warning(f"[ModelReload] Error clearing NNUE cache: {e}")
 
 
 # =============================================================================
