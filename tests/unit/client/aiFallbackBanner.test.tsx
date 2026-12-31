@@ -1,4 +1,3 @@
-import React from 'react';
 import { OpponentNotice } from '../../../src/client/components/OpponentNotice';
 import { act, render, renderHook, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
@@ -261,6 +260,26 @@ describe('AI engine downgrade warning', () => {
       expect(result.current.state).toMatchObject({ status: 'connected', message: null });
       poll(move(2, weak));
       expect(result.current.state.message).toContain('could not be loaded');
+    });
+
+    it('keeps only confirmations of a chosen opponent with the scores', () => {
+      const { result } = renderHook(useSandboxAIServiceStatus);
+      poll({ ...move(2), source: 'local' });
+      expect(result.current.state.localChoiceOnly).toBe(true);
+      poll(move(3, weak));
+      expect(result.current.state.localChoiceOnly).toBe(false);
+      poll(move(3));
+      expect(result.current.state.localChoiceOnly).toBe(true);
+      poll({ ...move(3), source: 'unavailable' });
+      expect(result.current.state.localChoiceOnly).toBe(false);
+      act(() => result.current.actions.recordSuccess());
+      expect(result.current.state.localChoiceOnly).toBe(true);
+      act(() => result.current.actions.dismissMessage());
+      expect(result.current.state.localChoiceOnly).toBe(false);
+      poll({ ...move(3), source: 'local' });
+      expect(result.current.state.localChoiceOnly).toBe(true);
+      act(() => result.current.actions.resetForNewGame());
+      expect(result.current.state.localChoiceOnly).toBe(false);
     });
 
     it('does not let a local decision hide an unrelated outage', () => {
