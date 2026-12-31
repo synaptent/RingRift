@@ -2530,8 +2530,8 @@ export const SandboxGameHost: React.FC = () => {
   const notice = resultReady ? 'ended' : running ? { reminder, timeLeft } : undefined;
 
   const launchProgress = launchStage && (
-    <div className="mx-auto flex max-w-md items-center justify-between gap-3 rounded-xl border border-slate-600 bg-slate-900 p-3 text-sm shadow-xl">
-      <span role="status">
+    <div className="mx-auto flex max-w-md flex-wrap items-center gap-x-1.5 gap-y-2 rounded-xl border border-slate-600 bg-slate-900 p-3 text-sm shadow-xl">
+      <span role="status" className="flex-1">
         {launchStage === 'checking' ? 'Checking AI opponents…' : 'Creating your game…'}
       </span>
       {launchStage === 'checking' && (
@@ -2539,8 +2539,8 @@ export const SandboxGameHost: React.FC = () => {
           type="button"
           ref={cancelCheck}
           data-game-start={sandboxEngine ? undefined : ''}
-          onClick={launch.cancel}
-          className="shrink-0 rounded-lg border border-slate-500 px-3 py-2.5 font-medium hover:bg-slate-800 focus-visible:ring-2 focus-visible:ring-emerald-400"
+          onClick={sandboxVictoryResult ? rematch.guardDismiss(launch.cancel) : launch.cancel}
+          className="max-w-full shrink-0 rounded-lg border border-slate-500 px-3 py-2.5 font-medium hover:bg-slate-800 focus-visible:ring-2 focus-visible:ring-emerald-400"
         >
           Cancel check
         </button>
@@ -2656,7 +2656,7 @@ export const SandboxGameHost: React.FC = () => {
           Change setup
         </Button>
       </GameTopBar>
-      <div className="grid gap-2 px-3 empty:hidden lg:px-[max(1rem,4vw)]">
+      <div className="grid grid-cols-1 gap-2 px-3 empty:hidden lg:px-[max(1rem,4vw)]">
         {!resultOpen && launchProgress && <div className="sticky top-2 z-40">{launchProgress}</div>}
         {/* Screen reader live region for game announcements (accessibility parity with BackendGameHost) */}
         <ScreenReaderAnnouncer
