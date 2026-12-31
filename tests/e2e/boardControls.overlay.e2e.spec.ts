@@ -182,6 +182,27 @@ test.describe('Board help on short or narrow screens', () => {
     }
   });
 
+  test('keeps Controls and its close button inside a narrow phone at double text size', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+    await page.getByTestId('board-controls-button').tap();
+    const overlay = page.getByTestId('board-controls-overlay');
+    const dialog = overlay.getByRole('dialog');
+    const close = page.getByTestId('board-controls-close-button');
+    await expect(close).toBeInViewport({ ratio: 1 });
+    expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.keyboard.press('End');
+    await expect(overlay.getByText('Open or close this list')).toBeInViewport({ ratio: 1 });
+    await expect(close).toBeInViewport({ ratio: 1 });
+    await close.tap();
+    await expect(overlay).toHaveCount(0);
+  });
+
   for (const viewport of [
     { width: 393, height: 851 },
     { width: 568, height: 320 },

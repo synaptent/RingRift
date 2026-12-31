@@ -736,8 +736,8 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
 
     const handleRingPlacementKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Enter' && event.key !== 'Escape') return;
-      // Focus can fall back to the page while a key is held or a dialog
-      // takes focus. Only a fresh, plain key may change the pending rings.
+      // A lesson handles Escape even when it isn't modal. Don't cancel rings
+      // or submit on page Enter behind it. Focused cells handle their own keys.
       if (
         event.defaultPrevented ||
         event.repeat ||
@@ -747,7 +747,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         event.ctrlKey ||
         event.metaKey ||
         event.shiftKey ||
-        document.querySelector('[aria-modal="true"], dialog[open]')
+        document.querySelector('[aria-modal="true"], dialog[open], [role="dialog"]')
       )
         return;
 
