@@ -128,7 +128,33 @@ def _run_cmd(
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    serialized = json.dumps(payload, indent=2, sort_keys=True)
+    existing_mode: int | None = None
+    with contextlib.suppress(OSError):
+        existing_mode = path.stat().st_mode & 0o777
+    tmp_path: Path | None = None
+    try:
+        for attempt in range(100):
+            candidate = path.parent / f".{path.name}.{os.getpid()}.{threading.get_ident()}.{attempt}.tmp"
+            try:
+                fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+                tmp_path = candidate
+                break
+            except FileExistsError:
+                continue
+        else:
+            raise FileExistsError(f"Could not allocate temporary file for {path}")
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(serialized)
+        if existing_mode is not None:
+            with contextlib.suppress(OSError):
+                os.chmod(tmp_path, existing_mode)
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink()
+        raise
 
 
 def _try_read_db_counts(path: Path) -> dict[str, int]:
@@ -152,14 +178,30 @@ def _try_read_db_counts(path: Path) -> dict[str, int]:
         return {}
 
 
+class _HeartbeatHandle:
+    """Stop handle that drains the heartbeat thread before returning."""
+
+    def __init__(self, stop_event: threading.Event, thread: threading.Thread) -> None:
+        self._stop_event = stop_event
+        self._thread = thread
+
+    def set(self) -> None:
+        self._stop_event.set()
+        if threading.current_thread() is not self._thread:
+            self._thread.join(timeout=5.0)
+
+    def is_set(self) -> bool:
+        return self._stop_event.is_set()
+
+
 def _start_heartbeat(
     summary_path: Path,
     stage_payload: dict[str, Any],
     *,
-    heartbeat_seconds: int,
+    heartbeat_seconds: float,
     db_path: Path | None = None,
     stage_label: str,
-) -> threading.Event:
+) -> _HeartbeatHandle:
     """Periodically update the summary JSON so long-running stages are observable."""
     stop_event = threading.Event()
     started = time.monotonic()
@@ -176,6 +218,8 @@ def _start_heartbeat(
                 with contextlib.suppress(OSError):
                     payload["heartbeat"]["db_size_bytes"] = db_path.stat().st_size
                 payload["heartbeat"].update(_try_read_db_counts(db_path))
+            if stop_event.is_set():
+                break
             _write_json(summary_path, payload)
             print(
                 f"[parity-gate] heartbeat: stage={stage_label} "
@@ -188,7 +232,7 @@ def _start_heartbeat(
 
     thread = threading.Thread(target=_beat, daemon=True)
     thread.start()
-    return stop_event
+    return _HeartbeatHandle(stop_event, thread)
 
 
 def run_selfplay_soak(
@@ -238,8 +282,6 @@ def run_selfplay_soak(
         str(db_path),
         "--log-jsonl",
         str(jsonl_path),
-        "--summary-json",
-        str(summary_path),
         "--fail-on-anomaly",
         # CRITICAL: Disable lean-db to store full move history for training
         "--no-lean-db",
@@ -284,22 +326,27 @@ def run_selfplay_soak(
         file=sys.stderr,
         flush=True,
     )
-    proc = _run_cmd(
-        cmd,
-        cwd=AI_SERVICE_ROOT,
-        env_overrides=env_overrides,
-        capture_output=False,
-        stream_to_stderr=True,
-        timeout_seconds=soak_timeout_seconds,
-    )
-
+    # Never reuse a stale soak summary from an earlier run if the child exits
+    # or times out before writing a fresh one.
     soak_summary: dict[str, Any] | None = None
-    if summary_path.exists():
-        try:
-            with summary_path.open("r", encoding="utf-8") as f:
-                soak_summary = json.load(f)
-        except (FileNotFoundError, OSError, PermissionError, json.JSONDecodeError):
-            soak_summary = None
+    with tempfile.TemporaryDirectory(dir=summary_path.parent, prefix=".soak-") as tmp:
+        attempt = Path(tmp).resolve() / summary_path.name
+        proc = _run_cmd(
+            [*cmd, "--summary-json", str(attempt)],
+            cwd=AI_SERVICE_ROOT,
+            env_overrides=env_overrides,
+            capture_output=False,
+            stream_to_stderr=True,
+            timeout_seconds=soak_timeout_seconds,
+        )
+        if attempt.exists():
+            try:
+                parsed = json.loads(attempt.read_text(encoding="utf-8"))
+                if isinstance(parsed, dict):
+                    soak_summary = parsed
+                    attempt.replace(summary_path)
+            except (FileNotFoundError, OSError, PermissionError, json.JSONDecodeError):
+                soak_summary = None
 
     result: dict[str, Any] = {
         "returncode": proc.returncode,
@@ -726,7 +773,7 @@ def main() -> None:
         else:
             parity_summary = run_parity_checks(dbs_to_check, board_type=args.board_type)
     else:
-        selfplay_heartbeat_stop: threading.Event | None = None
+        selfplay_heartbeat_stop: _HeartbeatHandle | None = None
         if summary_path is not None:
             selfplay_stage = {
                 "stage": "selfplay_running",
@@ -748,33 +795,35 @@ def main() -> None:
                     db_path=db_path,
                     stage_label="selfplay",
                 )
-        print(
-            f"[parity-gate] starting selfplay: board={args.board_type} players={args.num_players} "
-            f"games={args.num_games} max_moves={max_moves} db={db_path}",
-            file=sys.stderr,
-            flush=True,
-        )
-        soak_result = run_selfplay_soak(
-            args.board_type,
-            args.num_games,
-            db_path,
-            args.seed,
-            max_moves,
-            args.num_players,
-            args.difficulty_band,
-            getattr(args, "engine_mode", "mixed"),
-            include_training_data_jsonl=bool(args.include_training_data_jsonl),
-            soak_timeout_seconds=args.soak_timeout_seconds or None,
-        )
-        if selfplay_heartbeat_stop is not None:
-            selfplay_heartbeat_stop.set()
+        try:
+            print(
+                f"[parity-gate] starting selfplay: board={args.board_type} players={args.num_players} "
+                f"games={args.num_games} max_moves={max_moves} db={db_path}",
+                file=sys.stderr,
+                flush=True,
+            )
+            soak_result = run_selfplay_soak(
+                args.board_type,
+                args.num_games,
+                db_path,
+                args.seed,
+                max_moves,
+                args.num_players,
+                args.difficulty_band,
+                getattr(args, "engine_mode", "mixed"),
+                include_training_data_jsonl=bool(args.include_training_data_jsonl),
+                soak_timeout_seconds=args.soak_timeout_seconds or None,
+            )
+        finally:
+            if selfplay_heartbeat_stop is not None:
+                selfplay_heartbeat_stop.set()
         print(
             f"[parity-gate] selfplay complete: returncode={soak_result.get('returncode')}",
             file=sys.stderr,
             flush=True,
         )
 
-        parity_heartbeat_stop: threading.Event | None = None
+        parity_heartbeat_stop: _HeartbeatHandle | None = None
         if summary_path is not None:
             parity_stage = {
                 "stage": "parity_running",
@@ -792,20 +841,22 @@ def main() -> None:
                     db_path=db_path,
                     stage_label="parity",
                 )
-        print(
-            f"[parity-gate] starting parity: db={db_path} progress_every={args.parity_progress_every} "
-            f"timeout={args.parity_timeout_seconds or 'none'}",
-            file=sys.stderr,
-            flush=True,
-        )
-        parity_summary = run_parity_check(
-            db_path,
-            board_type=args.board_type,
-            progress_every=args.parity_progress_every,
-            parity_timeout_seconds=args.parity_timeout_seconds or None,
-        )
-        if parity_heartbeat_stop is not None:
-            parity_heartbeat_stop.set()
+        try:
+            print(
+                f"[parity-gate] starting parity: db={db_path} progress_every={args.parity_progress_every} "
+                f"timeout={args.parity_timeout_seconds or 'none'}",
+                file=sys.stderr,
+                flush=True,
+            )
+            parity_summary = run_parity_check(
+                db_path,
+                board_type=args.board_type,
+                progress_every=args.parity_progress_every,
+                parity_timeout_seconds=args.parity_timeout_seconds or None,
+            )
+        finally:
+            if parity_heartbeat_stop is not None:
+                parity_heartbeat_stop.set()
         print(
             f"[parity-gate] parity complete: returncode={parity_summary.get('returncode')}",
             file=sys.stderr,
