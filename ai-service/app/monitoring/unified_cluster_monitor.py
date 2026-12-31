@@ -43,6 +43,7 @@ except ImportError:
 
 from app.config.cluster_config import INACTIVE_NODE_STATUSES
 from app.config.thresholds import DISK_CRITICAL_PERCENT, DISK_PRODUCTION_HALT_PERCENT
+from app.utils.sqlite_utils import open_readonly_sqlite
 from app.utils.rated_models import MATCH_SECONDS, rated_models_condition
 
 logger = logging.getLogger(__name__)
@@ -569,28 +570,26 @@ class UnifiedClusterMonitor:
             return status
 
         try:
-            conn = sqlite3.connect(str(self._training_db), timeout=5)
-            conn.row_factory = sqlite3.Row
-            cursor = conn.cursor()
+            with closing(open_readonly_sqlite(self._training_db, timeout=5.0, recover_hot_journal=True)) as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
 
-            # Get active training job
-            cursor.execute("""
-                SELECT * FROM training_jobs
-                WHERE status = 'running'
-                ORDER BY started_at DESC
-                LIMIT 1
-            """)
-            row = cursor.fetchone()
+                # Get active training job
+                cursor.execute("""
+                    SELECT * FROM training_jobs
+                    WHERE status = 'running'
+                    ORDER BY started_at DESC
+                    LIMIT 1
+                """)
+                row = cursor.fetchone()
 
-            if row:
-                status.is_training = True
-                status.config_key = f"{row['board_type']}_{row['num_players']}p"
-                status.epoch = row['epochs_completed']
-                status.best_val_loss = row['best_val_loss']
-                status.started_at = row['started_at']
-                status.node = row['node_name']
-
-            conn.close()
+                if row:
+                    status.is_training = True
+                    status.config_key = f"{row['board_type']}_{row['num_players']}p"
+                    status.epoch = row['epochs_completed']
+                    status.best_val_loss = row['best_val_loss']
+                    status.started_at = row['started_at']
+                    status.node = row['node_name']
         except Exception as e:
             logger.error(f"Failed to get training status: {e}")
 
@@ -604,8 +603,7 @@ class UnifiedClusterMonitor:
             return status
 
         try:
-            uri = f"{self._elo_db.resolve().as_uri()}?mode=ro"
-            with closing(sqlite3.connect(uri, uri=True, timeout=5)) as conn:
+            with closing(open_readonly_sqlite(self._elo_db, timeout=5.0, recover_hot_journal=True)) as conn:
                 self._read_best_rating(conn, status)
                 status.recent_matches, status.last_evaluation = conn.execute(f"""
                     SELECT COALESCE(SUM({MATCH_SECONDS} > ?), 0), MAX({MATCH_SECONDS})
@@ -653,25 +651,23 @@ class UnifiedClusterMonitor:
             return status
 
         try:
-            conn = sqlite3.connect(str(self._games_db), timeout=5)
-            cursor = conn.cursor()
+            with closing(open_readonly_sqlite(self._games_db, timeout=5.0, recover_hot_journal=True)) as conn:
+                cursor = conn.cursor()
 
-            # datetime() reads both ways of writing a time; without a zone it is UTC
-            cursor.execute("""
-                SELECT COUNT(*), COALESCE(SUM(datetime(created_at) > datetime('now', '-24 hours')), 0)
-                FROM games
-            """)
-            status.total_games, status.games_24h = cursor.fetchone()
+                # datetime() reads both ways of writing a time; without a zone it is UTC
+                cursor.execute("""
+                    SELECT COUNT(*), COALESCE(SUM(datetime(created_at) > datetime('now', '-24 hours')), 0)
+                    FROM games
+                """)
+                status.total_games, status.games_24h = cursor.fetchone()
 
-            # Older databases don't have these columns
-            cursor.execute("""
-                SELECT AVG(CASE parity_status WHEN 'passed' THEN 1.0 WHEN 'failed' THEN 0.0 END),
-                       AVG(quality_score)
-                FROM games
-            """)
-            status.parity_pass_rate, status.quality_score = cursor.fetchone()
-
-            conn.close()
+                # Older databases don't have these columns
+                cursor.execute("""
+                    SELECT AVG(CASE parity_status WHEN 'passed' THEN 1.0 WHEN 'failed' THEN 0.0 END),
+                           AVG(quality_score)
+                    FROM games
+                """)
+                status.parity_pass_rate, status.quality_score = cursor.fetchone()
         except Exception as e:
             logger.warning(f"Failed to get data quality: {e}")
 
