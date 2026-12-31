@@ -942,7 +942,10 @@ export class SandboxOrchestratorAdapter {
           const recordSandboxAiDiagnostics = captureSandboxAiRecorder();
           const stateForService = this.stateAccessor.getGameState();
           const policy = this.stateAccessor.opponents?.();
-          const practiceMove = policy?.practice?.choose(stateForService, decision.options);
+          const practiceMove = policy?.practice?.choose(
+            decision.intermediateState ?? stateForService,
+            decision.options
+          );
           if (practiceMove) return practiceMove;
           const signal = policy?.signal;
           const request = () =>

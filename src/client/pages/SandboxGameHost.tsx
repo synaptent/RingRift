@@ -47,7 +47,7 @@ import { LineRewardChoices } from '../components/game/LineRewardChoices';
 import { GameTable } from '../components/game/GameTable';
 import { GameTopBar } from '../components/game/GameTopBar';
 import { TurnGuidePanel } from '../components/game/TurnGuidePanel';
-import { namePlayers } from '../components/game/playerNames';
+import { namePlayers, spokenName } from '../components/game/playerNames';
 import {
   DECLINE_LABEL,
   describeChain,
@@ -1176,8 +1176,8 @@ export const SandboxGameHost: React.FC = () => {
   const currentPlayerForAnnouncements =
     shownComputer ??
     sandboxGameState?.players.find((p) => p.playerNumber === sandboxGameState.currentPlayer);
-  const currentPlayerName =
-    currentPlayerForAnnouncements?.username || `Player ${sandboxGameState?.currentPlayer ?? 1}`;
+  const spokenSeat = currentPlayerForAnnouncements?.playerNumber ?? sandboxGameState?.currentPlayer;
+  const currentPlayerName = spokenName(sandboxGameState?.players, spokenSeat ?? 1);
   // Personal feedback requires exactly one human seat in the current roster, including after swaps.
   const humanSeats = sandboxGameState?.players.filter((player) => player.type === 'human');
   const humanSeat = humanSeats?.length === 1 ? humanSeats[0].playerNumber : undefined;
@@ -1204,9 +1204,7 @@ export const SandboxGameHost: React.FC = () => {
     scoreEnding: finalScoring,
     ...(sandboxVictoryResult && { victoryCondition: sandboxVictoryResult.reason }),
     ...(sandboxVictoryResult?.winner !== undefined && {
-      winnerName:
-        sandboxGameState?.players.find((p) => p.playerNumber === sandboxVictoryResult.winner)
-          ?.username || `Player ${sandboxVictoryResult.winner}`,
+      winnerName: spokenName(sandboxGameState?.players, sandboxVictoryResult.winner),
     }),
     isWinner: humanSeat !== undefined && sandboxVictoryResult?.winner === humanSeat,
     announce,
