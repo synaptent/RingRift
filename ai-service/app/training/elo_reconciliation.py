@@ -51,6 +51,7 @@ import os
 import sqlite3
 import subprocess
 import tempfile
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -995,8 +996,13 @@ else:
         if not db_path.exists():
             return {}
 
-        conn = sqlite3.connect(str(db_path), timeout=10)
-        try:
+        from app.utils.sqlite_utils import open_readonly_sqlite
+
+        with closing(
+            open_readonly_sqlite(
+                db_path, timeout=10, allow_empty=True, recover_hot_journal=True
+            )
+        ) as conn:
             cur = conn.cursor()
 
             # Check which table exists and its schema
@@ -1049,9 +1055,6 @@ else:
 
             return {}
 
-        finally:
-            conn.close()
-
     def _count_participants(
         self,
         db_path: Path,
@@ -1073,8 +1076,14 @@ else:
 
         try:
             import yaml
-            with open(self.remote_hosts_config) as f:
+        except ImportError:
+            return []
+
+        try:
+            with open(self.remote_hosts_config, encoding="utf-8") as f:
                 config = yaml.safe_load(f) or {}
+            if not isinstance(config, dict):
+                return []
 
             hosts = []
             if "hosts" in config:
@@ -1098,7 +1107,15 @@ else:
 
             return hosts
 
-        except (FileNotFoundError, OSError, PermissionError, TypeError, AttributeError):
+        except (
+            FileNotFoundError,
+            OSError,
+            PermissionError,
+            TypeError,
+            AttributeError,
+            UnicodeDecodeError,
+            yaml.YAMLError,
+        ):
             return []
 
 
