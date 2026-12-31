@@ -149,7 +149,11 @@ describe('ResignButton', () => {
     render(<ResignButton onResign={onResign} />);
 
     await user.click(screen.getByTestId('resign-button'));
-    await user.click(screen.getByTestId('resign-confirm-button'));
+    await user.pointer({
+      target: screen.getByTestId('resign-confirm-button'),
+      coords: { clientX: 270, clientY: 360 },
+      keys: '[MouseLeft]',
+    });
 
     expect(onResign).toHaveBeenCalledTimes(1);
     // Dialog should close after confirmation
@@ -162,7 +166,11 @@ describe('ResignButton', () => {
     render(<ResignButton onResign={onResign} />);
 
     await user.click(screen.getByTestId('resign-button'));
-    await user.click(screen.getByTestId('resign-cancel-button'));
+    await user.pointer({
+      target: screen.getByTestId('resign-cancel-button'),
+      coords: { clientX: 120, clientY: 360 },
+      keys: '[MouseLeft]',
+    });
 
     expect(onResign).not.toHaveBeenCalled();
     // Dialog should close after cancellation

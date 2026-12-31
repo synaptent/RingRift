@@ -1,4 +1,5 @@
 import { useEffect, useState, useRef } from 'react';
+import { usePressGuard } from '../hooks/useRematchPress';
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
 
@@ -43,6 +44,7 @@ export function ResignButton({
   const isConfirmOpen = controlledIsConfirmOpen ?? uncontrolledIsConfirmOpen;
   const setIsConfirmOpen = onConfirmOpenChange ?? setUncontrolledIsConfirmOpen;
   const isUnavailable = Boolean(disabled || isResigning);
+  const { guard: openingGuard, guardDismiss: guardOpening } = usePressGuard();
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
 
@@ -67,7 +69,7 @@ export function ResignButton({
         variant="secondary"
         size="sm"
         className="min-h-11!"
-        onClick={() => setIsConfirmOpen(true)}
+        onClick={guardOpening(() => setIsConfirmOpen(true))}
         disabled={isUnavailable}
         aria-haspopup="dialog"
         data-testid="resign-button"
@@ -77,6 +79,7 @@ export function ResignButton({
 
       <Dialog
         isOpen={isConfirmOpen && !isUnavailable}
+        openingGuard={openingGuard}
         onClose={handleCancel}
         role="alertdialog"
         labelledBy="resign-dialog-title"
