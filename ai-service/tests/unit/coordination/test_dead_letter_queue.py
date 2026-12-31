@@ -827,22 +827,26 @@ class TestRunRetryDaemon:
 
     @pytest.mark.asyncio
     async def test_run_retry_daemon_loop(self, dlq: DeadLetterQueue) -> None:
-        """Test run_retry_daemon function runs correctly."""
+        """Test run_retry_daemon invokes retry_failed_events with configured max_events."""
         from app.coordination.dead_letter_queue import run_retry_daemon
 
-        # Create task but cancel it quickly
-        task = asyncio.create_task(
-            run_retry_daemon(
-                dlq=dlq,
-                interval_seconds=0.05,
-                max_events_per_cycle=5,
+        cycled = asyncio.Event()
+
+        async def _fake_retry(max_events: int = 10):
+            cycled.set()
+            return {"recovered": 0, "failed": 0, "skipped": 0}
+
+        with patch.object(dlq, "retry_failed_events", side_effect=_fake_retry) as mock_retry:
+            task = asyncio.create_task(
+                run_retry_daemon(
+                    dlq=dlq,
+                    interval_seconds=0.05,
+                    max_events_per_cycle=5,
+                )
             )
-        )
+            await asyncio.wait_for(cycled.wait(), timeout=10.0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
 
-        await asyncio.sleep(0.1)
-        task.cancel()
-
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+        mock_retry.assert_called_with(max_events=5)
