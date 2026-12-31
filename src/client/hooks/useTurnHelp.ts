@@ -57,9 +57,8 @@ export function useTurnHelp(
   lessonOwner?: object | null
 ) {
   const { boardType, numPlayers: seats, aiDifficulty, rulesConcept, scenarioId } = context;
-  const { currentTopic, isOpen, showTopic, hideTopic, focusRequest } = useTeachingOverlay(
-    viewModel ? lessonOwner : null
-  );
+  const { currentTopic, isOpen, showTopic, hideTopic, focusRequest, openingGuard } =
+    useTeachingOverlay(viewModel ? lessonOwner : null);
   const phase = viewModel?.phase.phaseKey;
   const numPlayers = seats ?? viewModel?.players.length ?? 2;
   const weirdState = viewModel?.weirdState;
@@ -185,6 +184,7 @@ export function useTurnHelp(
             isOpen: true,
             onClose: hideTopic,
             focusRequest,
+            openingGuard,
             weirdStateOverlayContext: overlayContext.current,
             boardType,
             numPlayers,

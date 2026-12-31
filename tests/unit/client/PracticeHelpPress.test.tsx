@@ -1,7 +1,10 @@
 import { useState } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { BoardControlsOverlay } from '../../../src/client/components/BoardControlsOverlay';
-import { TeachingOverlay } from '../../../src/client/components/TeachingOverlay';
+import {
+  TeachingOverlay,
+  useTeachingOverlay,
+} from '../../../src/client/components/TeachingOverlay';
 import { useRematchPress } from '../../../src/client/hooks/useRematchPress';
 
 function practice(lesson: boolean) {
@@ -80,4 +83,46 @@ it('lets a keyboard user play immediately after Escape', () => {
   expect(screen.queryByTestId('board-controls-overlay')).toBeNull();
   fireEvent.click(screen.getByText('Place'));
   expect(play).toHaveBeenCalledTimes(1);
+});
+
+function openLesson() {
+  function Turn() {
+    const { currentTopic, showTopic, hideTopic, openingGuard } = useTeachingOverlay();
+    return (
+      <>
+        <button onClick={(event) => showTopic('capturing', event)}>How this works</button>
+        {currentTopic && (
+          <TeachingOverlay
+            topic={currentTopic}
+            position="bottom-right"
+            isOpen
+            onClose={hideTopic}
+            openingGuard={openingGuard}
+          />
+        )}
+      </>
+    );
+  }
+
+  render(<Turn />);
+  tap(screen.getByText('How this works'), 1000);
+  return screen.getByLabelText('Close');
+}
+
+it('keeps the lesson open when Close appears under the second tap on help', () => {
+  const close = openLesson();
+  tap(close, 1091);
+  expect(close.isConnected).toBe(true);
+  tap(close, 1410);
+  expect(close.isConnected).toBe(false);
+});
+
+it('allows closing the new lesson right away at another spot or by keyboard', () => {
+  const close = openLesson();
+  tap(close, 1091, 280);
+  expect(close.isConnected).toBe(false);
+
+  tap(screen.getByText('How this works'), 1900);
+  fireEvent.click(screen.getByLabelText('Close'));
+  expect(screen.queryByLabelText('Close')).toBeNull();
 });

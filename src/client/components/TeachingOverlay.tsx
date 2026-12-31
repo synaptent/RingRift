@@ -17,6 +17,7 @@ import {
   newTeachingFlowId,
   TEACHING_TOPICS_COPY,
 } from '../utils/rulesUxTelemetry';
+import { usePressGuard } from '../hooks/useRematchPress';
 import { isPlainKey, isSidebarPlaybackBlocked, preventHeldEnter } from '../utils/playbackShortcuts';
 import { Dialog } from './ui/Dialog';
 
@@ -242,6 +243,7 @@ export interface WeirdStateOverlayContext {
 export interface TeachingOverlayProps extends TeachingRulesContext {
   /** An explicit keyboard activation, distinct from automatic and pointer help. */
   focusRequest?: { opener: HTMLButtonElement } | undefined;
+  openingGuard?: ReturnType<typeof usePressGuard>['guard'];
   /** The topic to display */
   topic: TeachingTopic;
   /** Whether the overlay is visible */
@@ -289,6 +291,7 @@ export function getTeachingContent(
  */
 export function TeachingOverlay({
   focusRequest,
+  openingGuard,
   topic,
   isOpen,
   onClose,
@@ -560,6 +563,7 @@ export function TeachingOverlay({
   return (
     <div className="pointer-events-none fixed inset-x-4 bottom-4 z-30 flex justify-end">
       <div
+        {...openingGuard}
         ref={card}
         className={`pointer-events-auto ${cardClasses}`}
         role="dialog"
@@ -575,6 +579,8 @@ export function TeachingOverlay({
  * Hook to manage teaching overlay state
  */
 export function useTeachingOverlay(owner?: object | string | null) {
+  // On short screens the Close button can appear right under the tap that opened help.
+  const { guard: openingGuard, guardDismiss: guardOpening } = usePressGuard();
   const [lesson, setLesson] = useState<{
     owner: typeof owner;
     focusRequest: TeachingOverlayProps['focusRequest'];
@@ -586,7 +592,7 @@ export function useTeachingOverlay(owner?: object | string | null) {
   const currentTopic = lesson?.topic ?? null;
   const showTopic = (topic: TeachingTopic, event?: MouseEvent<HTMLButtonElement>) => {
     const focusRequest = event?.detail === 0 ? { opener: event.currentTarget } : undefined;
-    setLesson({ owner, topic, focusRequest });
+    guardOpening(() => setLesson({ owner, topic, focusRequest }))(event);
   };
   const hideTopic = () => setLesson(null);
 
@@ -594,6 +600,7 @@ export function useTeachingOverlay(owner?: object | string | null) {
     currentTopic,
     isOpen: currentTopic !== null,
     focusRequest: lesson?.focusRequest,
+    openingGuard,
     showTopic,
     hideTopic,
   };
