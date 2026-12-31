@@ -51,7 +51,11 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import (
+    ThreadPoolExecutor,
+    TimeoutError as FuturesTimeoutError,
+    as_completed,
+)
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -270,7 +274,7 @@ def check_node_reachable(ip: str, port: int = DEFAULT_PORT, timeout: int = 5) ->
 
 def get_db_hash(db_path: Path) -> str:
     """Get hash of match_history for change detection."""
-    with closing(open_readonly_sqlite(db_path)) as conn:
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
         cursor = conn.cursor()
         cursor.execute("SELECT COUNT(*), MAX(timestamp) FROM match_history")
         count, max_ts = cursor.fetchone()
@@ -279,7 +283,7 @@ def get_db_hash(db_path: Path) -> str:
 
 def get_new_matches(db_path: Path, since_timestamp: float) -> list[dict]:
     """Get matches added since a timestamp, in the form that normalize_match() returns."""
-    with closing(open_readonly_sqlite(db_path)) as conn:
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
         conn.row_factory = sqlite3.Row
         cursor = conn.cursor()
         # SQLite sorts all text after all numbers, so compare like with like
@@ -453,7 +457,7 @@ class SyncHandler(ClusterTokenHandler):
             self.end_headers()
             self.wfile.write(data)
         elif self.path == '/status':
-            with closing(open_readonly_sqlite(self.db_path)) as conn:
+            with closing(open_readonly_sqlite(self.db_path, recover_hot_journal=True)) as conn:
                 cursor = conn.cursor()
                 cursor.execute("SELECT COUNT(*) FROM match_history")
                 match_count = cursor.fetchone()[0]
@@ -485,7 +489,7 @@ class SyncHandler(ClusterTokenHandler):
 
     def _serve_metrics(self):
         """Serve Prometheus-format metrics."""
-        with closing(open_readonly_sqlite(self.db_path)) as conn:
+        with closing(open_readonly_sqlite(self.db_path, recover_hot_journal=True)) as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT COUNT(*) FROM match_history")
             match_count = cursor.fetchone()[0]
@@ -624,7 +628,7 @@ def cluster_sync_status(db_path: Path) -> dict[str, Any]:
 
     if db_path.exists():
         try:
-            with closing(open_readonly_sqlite(db_path)) as conn:
+            with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
                 cursor = conn.cursor()
                 cursor.execute("SELECT COUNT(*) FROM match_history")
                 local_status['matches'] = cursor.fetchone()[0]
@@ -639,6 +643,7 @@ def cluster_sync_status(db_path: Path) -> dict[str, Any]:
 
     executor = ThreadPoolExecutor(max_workers=10)
     timed_out = False
+    completed = set()
     try:
         futures = {executor.submit(get_node_status, t): t for t in targets}
         try:
@@ -646,10 +651,21 @@ def cluster_sync_status(db_path: Path) -> dict[str, Any]:
                 try:
                     result = future.result()
                     results.append(result)
-                except (ConnectionError, TimeoutError, RuntimeError):
+                    completed.add(future)
+                except (ConnectionError, TimeoutError, FuturesTimeoutError, RuntimeError):
                     pass
-        except TimeoutError:
+        except (TimeoutError, FuturesTimeoutError):
             timed_out = True
+        for future, target in futures.items():
+            if future not in completed:
+                results.append({
+                    'name': target['name'],
+                    'ip': target['ip'],
+                    'reachable': False,
+                    'matches': 0,
+                    'models': 0,
+                    'db_hash': None,
+                })
     finally:
         executor.shutdown(wait=not timed_out, cancel_futures=timed_out)
 
@@ -726,10 +742,12 @@ def cluster_sync_push(db_path: Path):
     success_count = 0
     executor = ThreadPoolExecutor(max_workers=10)
     timed_out = False
+    completed = set()
     try:
-        futures = [executor.submit(push_to_node, t) for t in targets]
+        futures = {executor.submit(push_to_node, t): t for t in targets}
         try:
             for future in as_completed(futures, timeout=60):
+                completed.add(future)
                 try:
                     name, ok, result = future.result()
                     if ok:
@@ -739,8 +757,11 @@ def cluster_sync_push(db_path: Path):
                         print(f"  {name}: failed - {result}")
                 except Exception as e:
                     print(f"  Error: {e}")
-        except TimeoutError:
+        except (TimeoutError, FuturesTimeoutError):
             timed_out = True
+            for future, target in futures.items():
+                if future not in completed:
+                    print(f"  {target['name']}: timed out")
     finally:
         executor.shutdown(wait=not timed_out, cancel_futures=timed_out)
 
