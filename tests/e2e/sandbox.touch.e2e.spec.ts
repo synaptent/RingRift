@@ -381,8 +381,17 @@ test.describe('Keeping the opening cell under a finger', () => {
       await source.tap();
       const counts = page.getByRole('group', { name: 'Rings to place' });
       const two = counts.getByRole('button', { name: '2', exact: true });
+      // Reveal the whole choice without scrolling any landing off the top.
+      // A locator tap would silently bring a missing destination back.
+      await counts.evaluate((el) => {
+        const below = el.getBoundingClientRect().bottom - window.innerHeight;
+        if (below > 0) window.scrollBy({ top: Math.ceil(below), behavior: 'instant' });
+      });
+      await expect(counts).toBeInViewport({ ratio: 1 });
+      await expect(board).toBeInViewport({ ratio: 1 });
       await two.tap();
       await expect(two).toHaveAttribute('aria-pressed', 'true');
+      await expect(board).toBeInViewport({ ratio: 1 });
       await board.locator('.valid-move-cell').first().tap();
       await expect(source).toHaveAccessibleName(/marker/i);
       await page.getByRole('button', { name: 'Undo', exact: true }).tap();

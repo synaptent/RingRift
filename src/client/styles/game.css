@@ -102,6 +102,50 @@
     }
   }
 
+  /* At double text size the clock gets a line of its own. */
+  [data-local-game] .game-table:has(h2 + fieldset[aria-live='off']) [data-turn-clock] {
+    line-height: 1;
+  }
+
+  /* On a short phone, scrolling far enough to see all three counts
+     could hide the top rows of legal landings. Keep the label and
+     buttons together. The accessible name remains "Rings to place". */
+  @container local-guide (width < 16rem) {
+    .game-table-guide [role='status']:has(> h2 + fieldset[aria-live='off']) {
+      row-gap: 4px;
+    }
+
+    .game-table-guide fieldset[aria-live='off'] {
+      gap: 6px;
+    }
+
+    .game-table-guide fieldset[aria-live='off'] legend {
+      float: left;
+      margin-right: 0;
+      font-size: 0.875rem;
+      line-height: 1.15;
+    }
+
+    .game-table-guide fieldset[aria-live='off'] legend span {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    .game-table-guide fieldset[aria-live='off'] button {
+      min-height: 44px;
+      line-height: 1.15;
+    }
+  }
+
+  @container local-guide (width < 10rem) {
+    .game-table:has([data-turn-clock]) .game-table-guide h2:has(+ fieldset[aria-live='off']) {
+      padding-top: calc(1rem + 4px);
+    }
+  }
+
   [data-local-game] .game-table-others {
     grid-area: others;
   }
