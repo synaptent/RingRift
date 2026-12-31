@@ -32,7 +32,7 @@ import logging
 import sqlite3
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Generator
@@ -281,14 +281,19 @@ class DataManifest:
         """
         with self._lock:
             if self._conn is None:
-                self._conn = sqlite3.connect(
+                conn = sqlite3.connect(
                     self.db_path,
                     check_same_thread=False,
                     timeout=30.0,
                 )
-                # Enable WAL mode for better concurrent read performance
-                self._conn.execute("PRAGMA journal_mode=WAL")
-                self._conn.execute("PRAGMA synchronous=NORMAL")
+                try:
+                    # Enable WAL mode for better concurrent read performance
+                    conn.execute("PRAGMA journal_mode=WAL")
+                    conn.execute("PRAGMA synchronous=NORMAL")
+                except BaseException:
+                    conn.close()
+                    raise
+                self._conn = conn
             yield self._conn
 
     def close(self) -> None:
@@ -301,103 +306,102 @@ class DataManifest:
     def _init_db(self) -> None:
         """Initialize the manifest database schema."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cursor.executescript(f"""
-            -- Synced games table with content hash and quality score support
-            CREATE TABLE IF NOT EXISTS synced_games (
-                game_id TEXT PRIMARY KEY,
-                source_host TEXT NOT NULL,
-                source_db TEXT NOT NULL,
-                synced_at REAL NOT NULL,
-                board_type TEXT,
-                num_players INTEGER,
-                content_hash TEXT,
-                game_length INTEGER,
-                winner TEXT,
-                -- Quality score fields (v3.0)
-                avg_player_elo REAL,
-                min_player_elo REAL,
-                max_player_elo REAL,
-                elo_difference REAL,
-                is_decisive INTEGER DEFAULT 0,
-                termination_reason TEXT,
-                quality_score REAL DEFAULT 0.0,
-                model_version TEXT,
-                created_at REAL
-            );
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            cursor.executescript(f"""
+                -- Synced games table with content hash and quality score support
+                CREATE TABLE IF NOT EXISTS synced_games (
+                    game_id TEXT PRIMARY KEY,
+                    source_host TEXT NOT NULL,
+                    source_db TEXT NOT NULL,
+                    synced_at REAL NOT NULL,
+                    board_type TEXT,
+                    num_players INTEGER,
+                    content_hash TEXT,
+                    game_length INTEGER,
+                    winner TEXT,
+                    -- Quality score fields (v3.0)
+                    avg_player_elo REAL,
+                    min_player_elo REAL,
+                    max_player_elo REAL,
+                    elo_difference REAL,
+                    is_decisive INTEGER DEFAULT 0,
+                    termination_reason TEXT,
+                    quality_score REAL DEFAULT 0.0,
+                    model_version TEXT,
+                    created_at REAL
+                );
 
-            -- Priority sync queue for high-quality games
-            CREATE TABLE IF NOT EXISTS sync_priority_queue (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                game_id TEXT NOT NULL UNIQUE,
-                source_host TEXT NOT NULL,
-                source_db TEXT NOT NULL,
-                priority_score REAL NOT NULL,
-                avg_player_elo REAL,
-                game_length INTEGER,
-                is_decisive INTEGER DEFAULT 0,
-                queued_at REAL NOT NULL,
-                synced INTEGER DEFAULT 0,
-                synced_at REAL
-            );
+                -- Priority sync queue for high-quality games
+                CREATE TABLE IF NOT EXISTS sync_priority_queue (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    game_id TEXT NOT NULL UNIQUE,
+                    source_host TEXT NOT NULL,
+                    source_db TEXT NOT NULL,
+                    priority_score REAL NOT NULL,
+                    avg_player_elo REAL,
+                    game_length INTEGER,
+                    is_decisive INTEGER DEFAULT 0,
+                    queued_at REAL NOT NULL,
+                    synced INTEGER DEFAULT 0,
+                    synced_at REAL
+                );
 
-            -- Host sync state with ephemeral support
-            CREATE TABLE IF NOT EXISTS host_states (
-                host_name TEXT PRIMARY KEY,
-                last_sync_time REAL,
-                last_game_count INTEGER,
-                total_games_synced INTEGER,
-                consecutive_failures INTEGER,
-                last_error TEXT,
-                last_error_time REAL,
-                is_ephemeral INTEGER DEFAULT 0,
-                storage_type TEXT DEFAULT 'persistent',
-                poll_interval INTEGER DEFAULT 60
-            );
+                -- Host sync state with ephemeral support
+                CREATE TABLE IF NOT EXISTS host_states (
+                    host_name TEXT PRIMARY KEY,
+                    last_sync_time REAL,
+                    last_game_count INTEGER,
+                    total_games_synced INTEGER,
+                    consecutive_failures INTEGER,
+                    last_error TEXT,
+                    last_error_time REAL,
+                    is_ephemeral INTEGER DEFAULT 0,
+                    storage_type TEXT DEFAULT 'persistent',
+                    poll_interval INTEGER DEFAULT 60
+                );
 
-            -- Sync history for analytics
-            CREATE TABLE IF NOT EXISTS sync_history (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                host_name TEXT NOT NULL,
-                sync_time REAL NOT NULL,
-                games_synced INTEGER NOT NULL,
-                duration_seconds REAL,
-                success INTEGER NOT NULL,
-                sync_method TEXT,
-                error_message TEXT
-            );
+                -- Sync history for analytics
+                CREATE TABLE IF NOT EXISTS sync_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    host_name TEXT NOT NULL,
+                    sync_time REAL NOT NULL,
+                    games_synced INTEGER NOT NULL,
+                    duration_seconds REAL,
+                    success INTEGER NOT NULL,
+                    sync_method TEXT,
+                    error_message TEXT
+                );
 
-            -- Dead letter queue for failed syncs
-            CREATE TABLE IF NOT EXISTS dead_letter_queue (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                game_id TEXT NOT NULL,
-                source_host TEXT NOT NULL,
-                source_db TEXT NOT NULL,
-                error_message TEXT NOT NULL,
-                error_type TEXT NOT NULL,
-                added_at REAL NOT NULL,
-                retry_count INTEGER DEFAULT 0,
-                last_retry_at REAL,
-                resolved INTEGER DEFAULT 0
-            );
+                -- Dead letter queue for failed syncs
+                CREATE TABLE IF NOT EXISTS dead_letter_queue (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    game_id TEXT NOT NULL,
+                    source_host TEXT NOT NULL,
+                    source_db TEXT NOT NULL,
+                    error_message TEXT NOT NULL,
+                    error_type TEXT NOT NULL,
+                    added_at REAL NOT NULL,
+                    retry_count INTEGER DEFAULT 0,
+                    last_retry_at REAL,
+                    resolved INTEGER DEFAULT 0
+                );
 
-            -- Metadata table
-            CREATE TABLE IF NOT EXISTS manifest_metadata (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL,
-                updated_at REAL NOT NULL
-            );
+                -- Metadata table
+                CREATE TABLE IF NOT EXISTS manifest_metadata (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at REAL NOT NULL
+                );
 
-            -- Initialize metadata
-            INSERT OR IGNORE INTO manifest_metadata (key, value, updated_at)
-            VALUES
-                ('schema_version', '{self.SCHEMA_VERSION}', strftime('%s', 'now')),
-                ('created_at', strftime('%s', 'now'), strftime('%s', 'now'));
-        """)
-        self._ensure_schema(conn)
-        conn.commit()
-        conn.close()
+                -- Initialize metadata
+                INSERT OR IGNORE INTO manifest_metadata (key, value, updated_at)
+                VALUES
+                    ('schema_version', '{self.SCHEMA_VERSION}', strftime('%s', 'now')),
+                    ('created_at', strftime('%s', 'now'), strftime('%s', 'now'));
+            """)
+            self._ensure_schema(conn)
+            conn.commit()
         logger.debug(f"Initialized unified manifest at {self.db_path}")
 
     def _ensure_schema(self, conn: sqlite3.Connection) -> None:
@@ -588,26 +592,25 @@ class DataManifest:
         if not game_ids:
             return 0
 
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        now = time.time()
-        marked = 0
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            now = time.time()
+            marked = 0
 
-        for i, game_id in enumerate(game_ids):
-            content_hash = content_hashes[i] if content_hashes and i < len(content_hashes) else None
-            try:
-                cursor.execute("""
-                    INSERT OR IGNORE INTO synced_games
-                    (game_id, source_host, source_db, synced_at, board_type, num_players, content_hash)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                """, (game_id, source_host, source_db, now, board_type, num_players, content_hash))
-                if cursor.rowcount > 0:
-                    marked += 1
-            except sqlite3.Error as e:
-                logger.warning(f"Failed to mark game {game_id}: {e}")
+            for i, game_id in enumerate(game_ids):
+                content_hash = content_hashes[i] if content_hashes and i < len(content_hashes) else None
+                try:
+                    cursor.execute("""
+                        INSERT OR IGNORE INTO synced_games
+                        (game_id, source_host, source_db, synced_at, board_type, num_players, content_hash)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """, (game_id, source_host, source_db, now, board_type, num_players, content_hash))
+                    if cursor.rowcount > 0:
+                        marked += 1
+                except sqlite3.Error as e:
+                    logger.warning(f"Failed to mark game {game_id}: {e}")
 
-        conn.commit()
-        conn.close()
+            conn.commit()
         return marked
 
     def mark_games_synced_with_quality(
@@ -633,78 +636,77 @@ class DataManifest:
         if not games:
             return 0
 
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        now = time.time()
-        marked = 0
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            now = time.time()
+            marked = 0
 
-        for game in games:
-            try:
-                cursor.execute(
-                    "SELECT 1 FROM synced_games WHERE game_id = ?",
-                    (game.game_id,),
-                )
-                existed = cursor.fetchone() is not None
+            for game in games:
+                try:
+                    cursor.execute(
+                        "SELECT 1 FROM synced_games WHERE game_id = ?",
+                        (game.game_id,),
+                    )
+                    existed = cursor.fetchone() is not None
 
-                cursor.execute("""
-                    INSERT OR IGNORE INTO synced_games
-                    (game_id, source_host, source_db, synced_at, board_type, num_players,
-                     avg_player_elo, min_player_elo, max_player_elo, elo_difference,
-                     game_length, is_decisive, termination_reason, quality_score,
-                     model_version, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (
-                    game.game_id, source_host, source_db, now, board_type, num_players,
-                    game.avg_player_elo, game.min_player_elo, game.max_player_elo,
-                    game.elo_difference, game.game_length, 1 if game.is_decisive else 0,
-                    game.termination_reason, game.quality_score, game.model_version,
-                    game.created_at,
-                ))
+                    cursor.execute("""
+                        INSERT OR IGNORE INTO synced_games
+                        (game_id, source_host, source_db, synced_at, board_type, num_players,
+                         avg_player_elo, min_player_elo, max_player_elo, elo_difference,
+                         game_length, is_decisive, termination_reason, quality_score,
+                         model_version, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, (
+                        game.game_id, source_host, source_db, now, board_type, num_players,
+                        game.avg_player_elo, game.min_player_elo, game.max_player_elo,
+                        game.elo_difference, game.game_length, 1 if game.is_decisive else 0,
+                        game.termination_reason, game.quality_score, game.model_version,
+                        game.created_at,
+                    ))
 
-                cursor.execute("""
-                    UPDATE synced_games SET
-                        source_host = ?,
-                        source_db = ?,
-                        synced_at = ?,
-                        board_type = ?,
-                        num_players = ?,
-                        avg_player_elo = ?,
-                        min_player_elo = ?,
-                        max_player_elo = ?,
-                        elo_difference = ?,
-                        game_length = ?,
-                        is_decisive = ?,
-                        termination_reason = ?,
-                        quality_score = ?,
-                        model_version = ?,
-                        created_at = ?
-                    WHERE game_id = ?
-                """, (
-                    source_host,
-                    source_db,
-                    now,
-                    board_type,
-                    num_players,
-                    game.avg_player_elo,
-                    game.min_player_elo,
-                    game.max_player_elo,
-                    game.elo_difference,
-                    game.game_length,
-                    1 if game.is_decisive else 0,
-                    game.termination_reason,
-                    game.quality_score,
-                    game.model_version,
-                    game.created_at,
-                    game.game_id,
-                ))
+                    cursor.execute("""
+                        UPDATE synced_games SET
+                            source_host = ?,
+                            source_db = ?,
+                            synced_at = ?,
+                            board_type = ?,
+                            num_players = ?,
+                            avg_player_elo = ?,
+                            min_player_elo = ?,
+                            max_player_elo = ?,
+                            elo_difference = ?,
+                            game_length = ?,
+                            is_decisive = ?,
+                            termination_reason = ?,
+                            quality_score = ?,
+                            model_version = ?,
+                            created_at = ?
+                        WHERE game_id = ?
+                    """, (
+                        source_host,
+                        source_db,
+                        now,
+                        board_type,
+                        num_players,
+                        game.avg_player_elo,
+                        game.min_player_elo,
+                        game.max_player_elo,
+                        game.elo_difference,
+                        game.game_length,
+                        1 if game.is_decisive else 0,
+                        game.termination_reason,
+                        game.quality_score,
+                        game.model_version,
+                        game.created_at,
+                        game.game_id,
+                    ))
 
-                if not existed:
-                    marked += 1
-            except sqlite3.Error as e:
-                logger.warning(f"Failed to mark game {game.game_id} with quality: {e}")
+                    if not existed:
+                        marked += 1
+                except sqlite3.Error as e:
+                    logger.warning(f"Failed to mark game {game.game_id} with quality: {e}")
 
-        conn.commit()
-        conn.close()
+            conn.commit()
 
         # Emit quality events after batch sync (December 2025)
         if marked > 0:
@@ -723,34 +725,32 @@ class DataManifest:
         Returns:
             True if update succeeded
         """
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        try:
-            cursor.execute("""
-                UPDATE synced_games SET
-                    avg_player_elo = ?,
-                    min_player_elo = ?,
-                    max_player_elo = ?,
-                    elo_difference = ?,
-                    game_length = ?,
-                    is_decisive = ?,
-                    termination_reason = ?,
-                    quality_score = ?,
-                    model_version = ?
-                WHERE game_id = ?
-            """, (
-                quality.avg_player_elo, quality.min_player_elo, quality.max_player_elo,
-                quality.elo_difference, quality.game_length, 1 if quality.is_decisive else 0,
-                quality.termination_reason, quality.quality_score, quality.model_version,
-                game_id
-            ))
-            conn.commit()
-            success = cursor.rowcount > 0
-        except sqlite3.Error as e:
-            logger.warning(f"Failed to update game quality for {game_id}: {e}")
-            success = False
-        finally:
-            conn.close()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute("""
+                    UPDATE synced_games SET
+                        avg_player_elo = ?,
+                        min_player_elo = ?,
+                        max_player_elo = ?,
+                        elo_difference = ?,
+                        game_length = ?,
+                        is_decisive = ?,
+                        termination_reason = ?,
+                        quality_score = ?,
+                        model_version = ?
+                    WHERE game_id = ?
+                """, (
+                    quality.avg_player_elo, quality.min_player_elo, quality.max_player_elo,
+                    quality.elo_difference, quality.game_length, 1 if quality.is_decisive else 0,
+                    quality.termination_reason, quality.quality_score, quality.model_version,
+                    game_id
+                ))
+                conn.commit()
+                success = cursor.rowcount > 0
+            except sqlite3.Error as e:
+                logger.warning(f"Failed to update game quality for {game_id}: {e}")
+                success = False
         return success
 
     def get_high_quality_games(
@@ -775,51 +775,50 @@ class DataManifest:
         Returns:
             List of GameQualityMetadata sorted by specified criteria
         """
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
 
-        query = """
-            SELECT game_id, avg_player_elo, min_player_elo, max_player_elo,
-                   elo_difference, game_length, is_decisive, termination_reason,
-                   quality_score, model_version, created_at
-            FROM synced_games
-            WHERE quality_score >= ?
-        """
-        params: list[Any] = [min_quality_score]
+            query = """
+                SELECT game_id, avg_player_elo, min_player_elo, max_player_elo,
+                       elo_difference, game_length, is_decisive, termination_reason,
+                       quality_score, model_version, created_at
+                FROM synced_games
+                WHERE quality_score >= ?
+            """
+            params: list[Any] = [min_quality_score]
 
-        if board_type:
-            query += " AND board_type = ?"
-            params.append(board_type)
-        if num_players:
-            query += " AND num_players = ?"
-            params.append(num_players)
+            if board_type:
+                query += " AND board_type = ?"
+                params.append(board_type)
+            if num_players:
+                query += " AND num_players = ?"
+                params.append(num_players)
 
-        # Build ORDER BY clause based on preferences
-        order_parts = ["quality_score DESC"]  # Always include quality
-        if prefer_high_elo:
-            order_parts.insert(0, "avg_player_elo DESC")
-        if prefer_recent:
-            order_parts.insert(0, "created_at DESC")
-        query += f" ORDER BY {', '.join(order_parts)} LIMIT ?"
-        params.append(limit)
+            # Build ORDER BY clause based on preferences
+            order_parts = ["quality_score DESC"]  # Always include quality
+            if prefer_high_elo:
+                order_parts.insert(0, "avg_player_elo DESC")
+            if prefer_recent:
+                order_parts.insert(0, "created_at DESC")
+            query += f" ORDER BY {', '.join(order_parts)} LIMIT ?"
+            params.append(limit)
 
-        cursor.execute(query, params)
-        games = []
-        for row in cursor.fetchall():
-            games.append(GameQualityMetadata(
-                game_id=row[0],
-                avg_player_elo=row[1] or 1500.0,
-                min_player_elo=row[2] or 1500.0,
-                max_player_elo=row[3] or 1500.0,
-                elo_difference=row[4] or 0.0,
-                game_length=row[5] or 0,
-                is_decisive=bool(row[6]),
-                termination_reason=row[7] or "",
-                quality_score=row[8] or 0.0,
-                model_version=row[9] or "",
-                created_at=row[10] or 0.0,
-            ))
-        conn.close()
+            cursor.execute(query, params)
+            games = []
+            for row in cursor.fetchall():
+                games.append(GameQualityMetadata(
+                    game_id=row[0],
+                    avg_player_elo=row[1] or 1500.0,
+                    min_player_elo=row[2] or 1500.0,
+                    max_player_elo=row[3] or 1500.0,
+                    elo_difference=row[4] or 0.0,
+                    game_length=row[5] or 0,
+                    is_decisive=bool(row[6]),
+                    termination_reason=row[7] or "",
+                    quality_score=row[8] or 0.0,
+                    model_version=row[9] or "",
+                    created_at=row[10] or 0.0,
+                ))
         return games
 
     def get_quality_distribution(
@@ -836,33 +835,32 @@ class DataManifest:
         Returns:
             Dict with quality distribution statistics
         """
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
 
-        where_clause = "WHERE quality_score IS NOT NULL"
-        params: list[Any] = []
+            where_clause = "WHERE quality_score IS NOT NULL"
+            params: list[Any] = []
 
-        if board_type:
-            where_clause += " AND board_type = ?"
-            params.append(board_type)
-        if num_players:
-            where_clause += " AND num_players = ?"
-            params.append(num_players)
+            if board_type:
+                where_clause += " AND board_type = ?"
+                params.append(board_type)
+            if num_players:
+                where_clause += " AND num_players = ?"
+                params.append(num_players)
 
-        cursor.execute(f"""
-            SELECT
-                COUNT(*) as total,
-                AVG(quality_score) as avg_quality,
-                MIN(quality_score) as min_quality,
-                MAX(quality_score) as max_quality,
-                AVG(avg_player_elo) as avg_elo,
-                AVG(game_length) as avg_length,
-                SUM(CASE WHEN is_decisive = 1 THEN 1 ELSE 0 END) as decisive_count
-            FROM synced_games {where_clause}
-        """, params)
+            cursor.execute(f"""
+                SELECT
+                    COUNT(*) as total,
+                    AVG(quality_score) as avg_quality,
+                    MIN(quality_score) as min_quality,
+                    MAX(quality_score) as max_quality,
+                    AVG(avg_player_elo) as avg_elo,
+                    AVG(game_length) as avg_length,
+                    SUM(CASE WHEN is_decisive = 1 THEN 1 ELSE 0 END) as decisive_count
+                FROM synced_games {where_clause}
+            """, params)
 
-        row = cursor.fetchone()
-        conn.close()
+            row = cursor.fetchone()
 
         return {
             "total_games": row[0] or 0,
@@ -904,27 +902,26 @@ class DataManifest:
             avg_quality = dist.get("avg_quality_score", 0.0)
 
             # Get detailed counts
-            conn = sqlite3.connect(self.db_path)
-            cursor = conn.cursor()
+            with closing(sqlite3.connect(self.db_path)) as conn:
+                cursor = conn.cursor()
 
-            where_clause = "WHERE quality_score IS NOT NULL"
-            params: list[Any] = []
-            if board_type:
-                where_clause += " AND board_type = ?"
-                params.append(board_type)
-            if num_players:
-                where_clause += " AND num_players = ?"
-                params.append(num_players)
+                where_clause = "WHERE quality_score IS NOT NULL"
+                params: list[Any] = []
+                if board_type:
+                    where_clause += " AND board_type = ?"
+                    params.append(board_type)
+                if num_players:
+                    where_clause += " AND num_players = ?"
+                    params.append(num_players)
 
-            cursor.execute(f"""
-                SELECT
-                    SUM(CASE WHEN quality_score >= ? THEN 1 ELSE 0 END) as high_count,
-                    SUM(CASE WHEN quality_score < ? THEN 1 ELSE 0 END) as low_count
-                FROM synced_games {where_clause}
-            """, [high_quality_threshold, low_quality_threshold, *params])
+                cursor.execute(f"""
+                    SELECT
+                        SUM(CASE WHEN quality_score >= ? THEN 1 ELSE 0 END) as high_count,
+                        SUM(CASE WHEN quality_score < ? THEN 1 ELSE 0 END) as low_count
+                    FROM synced_games {where_clause}
+                """, [high_quality_threshold, low_quality_threshold, *params])
 
-            row = cursor.fetchone()
-            conn.close()
+                row = cursor.fetchone()
 
             high_count = row[0] or 0
             low_count = row[1] or 0
@@ -999,22 +996,21 @@ class DataManifest:
         Returns:
             Queue entry ID
         """
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        now = time.time()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            now = time.time()
 
-        cursor.execute("""
-            INSERT OR REPLACE INTO sync_priority_queue
-            (game_id, source_host, source_db, priority_score, avg_player_elo,
-             game_length, is_decisive, queued_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            game_id, source_host, source_db, priority_score,
-            avg_player_elo, game_length, 1 if is_decisive else 0, now
-        ))
-        entry_id = cursor.lastrowid
-        conn.commit()
-        conn.close()
+            cursor.execute("""
+                INSERT OR REPLACE INTO sync_priority_queue
+                (game_id, source_host, source_db, priority_score, avg_player_elo,
+                 game_length, is_decisive, queued_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                game_id, source_host, source_db, priority_score,
+                avg_player_elo, game_length, 1 if is_decisive else 0, now
+            ))
+            entry_id = cursor.lastrowid
+            conn.commit()
         return entry_id
 
     def get_priority_queue_batch(
@@ -1033,45 +1029,44 @@ class DataManifest:
         Returns:
             List of PriorityQueueEntry sorted by priority descending
         """
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
 
-        query = """
-            SELECT id, game_id, source_host, source_db, priority_score,
-                   avg_player_elo, game_length, is_decisive, queued_at, synced, synced_at
-            FROM sync_priority_queue
-            WHERE synced = 0
-        """
-        params: list[Any] = []
+            query = """
+                SELECT id, game_id, source_host, source_db, priority_score,
+                       avg_player_elo, game_length, is_decisive, queued_at, synced, synced_at
+                FROM sync_priority_queue
+                WHERE synced = 0
+            """
+            params: list[Any] = []
 
-        if source_host:
-            query += " AND source_host = ?"
-            params.append(source_host)
+            if source_host:
+                query += " AND source_host = ?"
+                params.append(source_host)
 
-        if min_priority is not None:
-            query += " AND priority_score >= ?"
-            params.append(min_priority)
+            if min_priority is not None:
+                query += " AND priority_score >= ?"
+                params.append(min_priority)
 
-        query += " ORDER BY priority_score DESC LIMIT ?"
-        params.append(limit)
+            query += " ORDER BY priority_score DESC LIMIT ?"
+            params.append(limit)
 
-        cursor.execute(query, params)
-        entries = []
-        for row in cursor.fetchall():
-            entries.append(PriorityQueueEntry(
-                id=row[0],
-                game_id=row[1],
-                source_host=row[2],
-                source_db=row[3],
-                priority_score=row[4],
-                avg_player_elo=row[5],
-                game_length=row[6],
-                is_decisive=bool(row[7]),
-                queued_at=row[8],
-                synced=bool(row[9]),
-                synced_at=row[10],
-            ))
-        conn.close()
+            cursor.execute(query, params)
+            entries = []
+            for row in cursor.fetchall():
+                entries.append(PriorityQueueEntry(
+                    id=row[0],
+                    game_id=row[1],
+                    source_host=row[2],
+                    source_db=row[3],
+                    priority_score=row[4],
+                    avg_player_elo=row[5],
+                    game_length=row[6],
+                    is_decisive=bool(row[7]),
+                    queued_at=row[8],
+                    synced=bool(row[9]),
+                    synced_at=row[10],
+                ))
         return entries
 
     def mark_queue_entries_synced(self, entry_ids: list[int]) -> int:
@@ -1086,20 +1081,19 @@ class DataManifest:
         if not entry_ids:
             return 0
 
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        now = time.time()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            now = time.time()
 
-        placeholders = ",".join("?" * len(entry_ids))
-        cursor.execute(f"""
-            UPDATE sync_priority_queue
-            SET synced = 1, synced_at = ?
-            WHERE id IN ({placeholders})
-        """, [now, *entry_ids])
+            placeholders = ",".join("?" * len(entry_ids))
+            cursor.execute(f"""
+                UPDATE sync_priority_queue
+                SET synced = 1, synced_at = ?
+                WHERE id IN ({placeholders})
+            """, [now, *entry_ids])
 
-        marked = cursor.rowcount
-        conn.commit()
-        conn.close()
+            marked = cursor.rowcount
+            conn.commit()
         return marked
 
     def get_priority_queue_stats(self) -> dict[str, Any]:
@@ -1108,29 +1102,28 @@ class DataManifest:
         Returns:
             Dict with queue statistics
         """
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
 
-        cursor.execute("""
-            SELECT
-                COUNT(*) as total,
-                SUM(CASE WHEN synced = 0 THEN 1 ELSE 0 END) as pending,
-                SUM(CASE WHEN synced = 1 THEN 1 ELSE 0 END) as synced,
-                AVG(priority_score) as avg_priority,
-                MAX(priority_score) as max_priority
-            FROM sync_priority_queue
-        """)
-        row = cursor.fetchone()
+            cursor.execute("""
+                SELECT
+                    COUNT(*) as total,
+                    SUM(CASE WHEN synced = 0 THEN 1 ELSE 0 END) as pending,
+                    SUM(CASE WHEN synced = 1 THEN 1 ELSE 0 END) as synced,
+                    AVG(priority_score) as avg_priority,
+                    MAX(priority_score) as max_priority
+                FROM sync_priority_queue
+            """)
+            row = cursor.fetchone()
 
-        # Get by-host breakdown
-        cursor.execute("""
-            SELECT source_host, COUNT(*), SUM(CASE WHEN synced = 0 THEN 1 ELSE 0 END)
-            FROM sync_priority_queue
-            GROUP BY source_host
-        """)
-        by_host = {r[0]: {"total": r[1], "pending": r[2]} for r in cursor.fetchall()}
+            # Get by-host breakdown
+            cursor.execute("""
+                SELECT source_host, COUNT(*), SUM(CASE WHEN synced = 0 THEN 1 ELSE 0 END)
+                FROM sync_priority_queue
+                GROUP BY source_host
+            """)
+            by_host = {r[0]: {"total": r[1], "pending": r[2]} for r in cursor.fetchall()}
 
-        conn.close()
 
         return {
             "total_entries": row[0] or 0,
@@ -1150,18 +1143,17 @@ class DataManifest:
         Returns:
             Number of entries removed
         """
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cutoff = time.time() - (days * 86400)
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            cutoff = time.time() - (days * 86400)
 
-        cursor.execute("""
-            DELETE FROM sync_priority_queue
-            WHERE synced = 1 AND synced_at < ?
-        """, (cutoff,))
+            cursor.execute("""
+                DELETE FROM sync_priority_queue
+                WHERE synced = 1 AND synced_at < ?
+            """, (cutoff,))
 
-        removed = cursor.rowcount
-        conn.commit()
-        conn.close()
+            removed = cursor.rowcount
+            conn.commit()
         return removed
 
     def get_synced_count(self) -> int:
@@ -1206,22 +1198,21 @@ class DataManifest:
         Args:
             state: Host sync state to save
         """
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cursor.execute("""
-            INSERT OR REPLACE INTO host_states
-            (host_name, last_sync_time, last_game_count, total_games_synced,
-             consecutive_failures, last_error, last_error_time,
-             is_ephemeral, storage_type, poll_interval)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            state.name, state.last_sync_time, state.last_game_count,
-            state.total_games_synced, state.consecutive_failures,
-            state.last_error, state.last_error_time,
-            1 if state.is_ephemeral else 0, state.storage_type, state.poll_interval
-        ))
-        conn.commit()
-        conn.close()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT OR REPLACE INTO host_states
+                (host_name, last_sync_time, last_game_count, total_games_synced,
+                 consecutive_failures, last_error, last_error_time,
+                 is_ephemeral, storage_type, poll_interval)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                state.name, state.last_sync_time, state.last_game_count,
+                state.total_games_synced, state.consecutive_failures,
+                state.last_error, state.last_error_time,
+                1 if state.is_ephemeral else 0, state.storage_type, state.poll_interval
+            ))
+            conn.commit()
 
     def load_host_state(self, host_name: str) -> HostSyncState | None:
         """Load host sync state.
@@ -1232,16 +1223,15 @@ class DataManifest:
         Returns:
             HostSyncState if found, None otherwise
         """
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cursor.execute("""
-            SELECT host_name, last_sync_time, last_game_count, total_games_synced,
-                   consecutive_failures, last_error, last_error_time,
-                   is_ephemeral, storage_type, poll_interval
-            FROM host_states WHERE host_name = ?
-        """, (host_name,))
-        row = cursor.fetchone()
-        conn.close()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT host_name, last_sync_time, last_game_count, total_games_synced,
+                       consecutive_failures, last_error, last_error_time,
+                       is_ephemeral, storage_type, poll_interval
+                FROM host_states WHERE host_name = ?
+            """, (host_name,))
+            row = cursor.fetchone()
 
         if row:
             return HostSyncState(
@@ -1260,38 +1250,36 @@ class DataManifest:
 
     def load_all_host_states(self) -> list[HostSyncState]:
         """Load all host sync states."""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cursor.execute("""
-            SELECT host_name, last_sync_time, last_game_count, total_games_synced,
-                   consecutive_failures, last_error, last_error_time,
-                   is_ephemeral, storage_type, poll_interval
-            FROM host_states
-        """)
-        states = []
-        for row in cursor.fetchall():
-            states.append(HostSyncState(
-                name=row[0],
-                last_sync_time=row[1] or 0.0,
-                last_game_count=row[2] or 0,
-                total_games_synced=row[3] or 0,
-                consecutive_failures=row[4] or 0,
-                last_error=row[5] or "",
-                last_error_time=row[6] or 0.0,
-                is_ephemeral=bool(row[7]) if len(row) > 7 else False,
-                storage_type=row[8] if len(row) > 8 else "persistent",
-                poll_interval=row[9] if len(row) > 9 else 60,
-            ))
-        conn.close()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT host_name, last_sync_time, last_game_count, total_games_synced,
+                       consecutive_failures, last_error, last_error_time,
+                       is_ephemeral, storage_type, poll_interval
+                FROM host_states
+            """)
+            states = []
+            for row in cursor.fetchall():
+                states.append(HostSyncState(
+                    name=row[0],
+                    last_sync_time=row[1] or 0.0,
+                    last_game_count=row[2] or 0,
+                    total_games_synced=row[3] or 0,
+                    consecutive_failures=row[4] or 0,
+                    last_error=row[5] or "",
+                    last_error_time=row[6] or 0.0,
+                    is_ephemeral=bool(row[7]) if len(row) > 7 else False,
+                    storage_type=row[8] if len(row) > 8 else "persistent",
+                    poll_interval=row[9] if len(row) > 9 else 60,
+                ))
         return states
 
     def get_ephemeral_hosts(self) -> list[str]:
         """Get list of ephemeral host names."""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cursor.execute("SELECT host_name FROM host_states WHERE is_ephemeral = 1")
-        hosts = [row[0] for row in cursor.fetchall()]
-        conn.close()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT host_name FROM host_states WHERE is_ephemeral = 1")
+            hosts = [row[0] for row in cursor.fetchall()]
         return hosts
 
     # =========================================================================
@@ -1320,16 +1308,15 @@ class DataManifest:
         Returns:
             ID of the log entry
         """
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cursor.execute("""
-            INSERT INTO sync_history
-            (host_name, sync_time, games_synced, duration_seconds, success, sync_method, error_message)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-        """, (host_name, time.time(), games_synced, duration_seconds, 1 if success else 0, sync_method, error_message))
-        log_id = cursor.lastrowid
-        conn.commit()
-        conn.close()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT INTO sync_history
+                (host_name, sync_time, games_synced, duration_seconds, success, sync_method, error_message)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (host_name, time.time(), games_synced, duration_seconds, 1 if success else 0, sync_method, error_message))
+            log_id = cursor.lastrowid
+            conn.commit()
         return log_id
 
     # Alias for backwards compatibility with tests
@@ -1362,38 +1349,37 @@ class DataManifest:
         Returns:
             List of sync history entries
         """
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cutoff = time.time() - (hours * 3600)
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            cutoff = time.time() - (hours * 3600)
 
-        if host_name:
-            cursor.execute("""
-                SELECT id, host_name, sync_time, games_synced, duration_seconds, success, sync_method, error_message
-                FROM sync_history
-                WHERE sync_time > ? AND host_name = ?
-                ORDER BY sync_time DESC
-            """, (cutoff, host_name))
-        else:
-            cursor.execute("""
-                SELECT id, host_name, sync_time, games_synced, duration_seconds, success, sync_method, error_message
-                FROM sync_history
-                WHERE sync_time > ?
-                ORDER BY sync_time DESC
-            """, (cutoff,))
+            if host_name:
+                cursor.execute("""
+                    SELECT id, host_name, sync_time, games_synced, duration_seconds, success, sync_method, error_message
+                    FROM sync_history
+                    WHERE sync_time > ? AND host_name = ?
+                    ORDER BY sync_time DESC
+                """, (cutoff, host_name))
+            else:
+                cursor.execute("""
+                    SELECT id, host_name, sync_time, games_synced, duration_seconds, success, sync_method, error_message
+                    FROM sync_history
+                    WHERE sync_time > ?
+                    ORDER BY sync_time DESC
+                """, (cutoff,))
 
-        entries = []
-        for row in cursor.fetchall():
-            entries.append(SyncHistoryEntry(
-                id=row[0],
-                host_name=row[1],
-                sync_time=row[2],
-                games_synced=row[3],
-                duration_seconds=row[4] or 0.0,
-                success=bool(row[5]),
-                sync_method=row[6] or "",
-                error_message=row[7] or "",
-            ))
-        conn.close()
+            entries = []
+            for row in cursor.fetchall():
+                entries.append(SyncHistoryEntry(
+                    id=row[0],
+                    host_name=row[1],
+                    sync_time=row[2],
+                    games_synced=row[3],
+                    duration_seconds=row[4] or 0.0,
+                    success=bool(row[5]),
+                    sync_method=row[6] or "",
+                    error_message=row[7] or "",
+                ))
         return entries
 
     # =========================================================================
@@ -1420,16 +1406,15 @@ class DataManifest:
         Returns:
             ID of dead letter entry
         """
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cursor.execute("""
-            INSERT INTO dead_letter_queue
-            (game_id, source_host, source_db, error_message, error_type, added_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-        """, (game_id, source_host, source_db, error_message, error_type, time.time()))
-        entry_id = cursor.lastrowid
-        conn.commit()
-        conn.close()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT INTO dead_letter_queue
+                (game_id, source_host, source_db, error_message, error_type, added_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (game_id, source_host, source_db, error_message, error_type, time.time()))
+            entry_id = cursor.lastrowid
+            conn.commit()
         return entry_id
 
     def get_dead_letter_entries(self, limit: int = 100, include_resolved: bool = False) -> list[DeadLetterEntry]:
@@ -1442,42 +1427,41 @@ class DataManifest:
         Returns:
             List of dead letter entries
         """
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
 
-        if include_resolved:
-            cursor.execute("""
-                SELECT id, game_id, source_host, source_db, error_message, error_type,
-                       added_at, retry_count, last_retry_at, resolved
-                FROM dead_letter_queue
-                ORDER BY added_at DESC
-                LIMIT ?
-            """, (limit,))
-        else:
-            cursor.execute("""
-                SELECT id, game_id, source_host, source_db, error_message, error_type,
-                       added_at, retry_count, last_retry_at, resolved
-                FROM dead_letter_queue
-                WHERE resolved = 0
-                ORDER BY added_at DESC
-                LIMIT ?
-            """, (limit,))
+            if include_resolved:
+                cursor.execute("""
+                    SELECT id, game_id, source_host, source_db, error_message, error_type,
+                           added_at, retry_count, last_retry_at, resolved
+                    FROM dead_letter_queue
+                    ORDER BY added_at DESC
+                    LIMIT ?
+                """, (limit,))
+            else:
+                cursor.execute("""
+                    SELECT id, game_id, source_host, source_db, error_message, error_type,
+                           added_at, retry_count, last_retry_at, resolved
+                    FROM dead_letter_queue
+                    WHERE resolved = 0
+                    ORDER BY added_at DESC
+                    LIMIT ?
+                """, (limit,))
 
-        entries = []
-        for row in cursor.fetchall():
-            entries.append(DeadLetterEntry(
-                id=row[0],
-                game_id=row[1],
-                source_host=row[2],
-                source_db=row[3],
-                error_message=row[4],
-                error_type=row[5],
-                added_at=row[6],
-                retry_count=row[7],
-                last_retry_at=row[8],
-                resolved=bool(row[9]),
-            ))
-        conn.close()
+            entries = []
+            for row in cursor.fetchall():
+                entries.append(DeadLetterEntry(
+                    id=row[0],
+                    game_id=row[1],
+                    source_host=row[2],
+                    source_db=row[3],
+                    error_message=row[4],
+                    error_type=row[5],
+                    added_at=row[6],
+                    retry_count=row[7],
+                    last_retry_at=row[8],
+                    resolved=bool(row[9]),
+                ))
         return entries
 
     def mark_dead_letter_resolved(self, entry_ids: list[int]) -> int:
@@ -1492,29 +1476,27 @@ class DataManifest:
         if not entry_ids:
             return 0
 
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        placeholders = ",".join("?" * len(entry_ids))
-        cursor.execute(f"""
-            UPDATE dead_letter_queue SET resolved = 1
-            WHERE id IN ({placeholders})
-        """, entry_ids)
-        updated = cursor.rowcount
-        conn.commit()
-        conn.close()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            placeholders = ",".join("?" * len(entry_ids))
+            cursor.execute(f"""
+                UPDATE dead_letter_queue SET resolved = 1
+                WHERE id IN ({placeholders})
+            """, entry_ids)
+            updated = cursor.rowcount
+            conn.commit()
         return updated
 
     def increment_dead_letter_retry(self, entry_id: int) -> None:
         """Increment retry count for a dead letter entry."""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cursor.execute("""
-            UPDATE dead_letter_queue
-            SET retry_count = retry_count + 1, last_retry_at = ?
-            WHERE id = ?
-        """, (time.time(), entry_id))
-        conn.commit()
-        conn.close()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                UPDATE dead_letter_queue
+                SET retry_count = retry_count + 1, last_retry_at = ?
+                WHERE id = ?
+            """, (time.time(), entry_id))
+            conn.commit()
 
     def cleanup_old_dead_letters(self, days: int = 7) -> int:
         """Remove old resolved dead letter entries.
@@ -1525,16 +1507,15 @@ class DataManifest:
         Returns:
             Number of entries removed
         """
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cutoff = time.time() - (days * 86400)
-        cursor.execute("""
-            DELETE FROM dead_letter_queue
-            WHERE resolved = 1 AND added_at < ?
-        """, (cutoff,))
-        removed = cursor.rowcount
-        conn.commit()
-        conn.close()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            cutoff = time.time() - (days * 86400)
+            cursor.execute("""
+                DELETE FROM dead_letter_queue
+                WHERE resolved = 1 AND added_at < ?
+            """, (cutoff,))
+            removed = cursor.rowcount
+            conn.commit()
         return removed
 
     # =========================================================================
@@ -1543,36 +1524,35 @@ class DataManifest:
 
     def get_stats(self) -> ManifestStats:
         """Get manifest statistics."""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
 
-        # Total games
-        cursor.execute("SELECT COUNT(*) FROM synced_games")
-        total = cursor.fetchone()[0]
+            # Total games
+            cursor.execute("SELECT COUNT(*) FROM synced_games")
+            total = cursor.fetchone()[0]
 
-        # By host
-        cursor.execute("SELECT source_host, COUNT(*) FROM synced_games GROUP BY source_host")
-        by_host = {row[0]: row[1] for row in cursor.fetchall()}
+            # By host
+            cursor.execute("SELECT source_host, COUNT(*) FROM synced_games GROUP BY source_host")
+            by_host = {row[0]: row[1] for row in cursor.fetchall()}
 
-        # By board type
-        cursor.execute("""
-            SELECT board_type || '_' || num_players || 'p', COUNT(*)
-            FROM synced_games
-            WHERE board_type IS NOT NULL
-            GROUP BY board_type, num_players
-        """)
-        by_config = {row[0]: row[1] for row in cursor.fetchall()}
+            # By board type
+            cursor.execute("""
+                SELECT board_type || '_' || num_players || 'p', COUNT(*)
+                FROM synced_games
+                WHERE board_type IS NOT NULL
+                GROUP BY board_type, num_players
+            """)
+            by_config = {row[0]: row[1] for row in cursor.fetchall()}
 
-        # Recent syncs (24h)
-        cutoff = time.time() - 86400
-        cursor.execute("SELECT COUNT(*) FROM synced_games WHERE synced_at > ?", (cutoff,))
-        recent = cursor.fetchone()[0]
+            # Recent syncs (24h)
+            cutoff = time.time() - 86400
+            cursor.execute("SELECT COUNT(*) FROM synced_games WHERE synced_at > ?", (cutoff,))
+            recent = cursor.fetchone()[0]
 
-        # Dead letter count
-        cursor.execute("SELECT COUNT(*) FROM dead_letter_queue WHERE resolved = 0")
-        dead_letters = cursor.fetchone()[0]
+            # Dead letter count
+            cursor.execute("SELECT COUNT(*) FROM dead_letter_queue WHERE resolved = 0")
+            dead_letters = cursor.fetchone()[0]
 
-        conn.close()
 
         return ManifestStats(
             total_games=total,
@@ -1591,13 +1571,12 @@ class DataManifest:
         Returns:
             Number of entries removed
         """
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cutoff = time.time() - (days * 86400)
-        cursor.execute("DELETE FROM sync_history WHERE sync_time < ?", (cutoff,))
-        removed = cursor.rowcount
-        conn.commit()
-        conn.close()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            cutoff = time.time() - (days * 86400)
+            cursor.execute("DELETE FROM sync_history WHERE sync_time < ?", (cutoff,))
+            removed = cursor.rowcount
+            conn.commit()
         return removed
 
 
