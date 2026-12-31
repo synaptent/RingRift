@@ -17,6 +17,7 @@ import json
 import logging
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,7 @@ from app.game_engine import GameEngine
 from app.models import GameState, Move, BoardType
 from app.training.encoding import HexStateEncoder, SquareStateEncoder
 from app.training.initial_state import create_initial_state
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -173,109 +175,107 @@ def export_database(
     Returns:
         Number of samples exported
     """
-    conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
+    with closing(open_readonly_sqlite(Path(db_path), recover_hot_journal=True)) as conn:
+        cursor = conn.cursor()
 
-    # Get game count
-    cursor.execute("SELECT COUNT(*) FROM games WHERE board_type = ? AND num_players = ?",
-                   (board_type, num_players))
-    total_games = cursor.fetchone()[0]
-    logger.info(f"Found {total_games} games for {board_type}_{num_players}p")
+        # Get game count
+        cursor.execute("SELECT COUNT(*) FROM games WHERE board_type = ? AND num_players = ?",
+                       (board_type, num_players))
+        total_games = cursor.fetchone()[0]
+        logger.info(f"Found {total_games} games for {board_type}_{num_players}p")
 
-    if max_games:
-        total_games = min(total_games, max_games)
+        if max_games:
+            total_games = min(total_games, max_games)
 
-    # Determine board size for policy encoding
-    bt = BoardType(board_type)
-    state = create_initial_state(board_type=bt, num_players=num_players)
-    num_cells = len(state.board.cells) if hasattr(state.board, 'cells') else 64
+        # Determine board size for policy encoding
+        bt = BoardType(board_type)
+        state = create_initial_state(board_type=bt, num_players=num_players)
+        num_cells = len(state.board.cells) if hasattr(state.board, 'cells') else 64
 
-    # For square8, it's 64 cells
-    if board_type == "square8":
-        num_cells = 64
-        board_width = 8
-    elif board_type == "square19":
-        num_cells = 361
-        board_width = 19
-    elif board_type == "hex8":
-        num_cells = 61
-        board_width = 9  # hex with radius 4
-    else:
-        num_cells = 469  # hexagonal
-        board_width = 25
+        # For square8, it's 64 cells
+        if board_type == "square8":
+            num_cells = 64
+            board_width = 8
+        elif board_type == "square19":
+            num_cells = 361
+            board_width = 19
+        elif board_type == "hex8":
+            num_cells = 61
+            board_width = 9  # hex with radius 4
+        else:
+            num_cells = 469  # hexagonal
+            board_width = 25
 
-    # Collect samples
-    all_boards = []
-    all_policies = []
-    all_values = []
+        # Collect samples
+        all_boards = []
+        all_policies = []
+        all_values = []
 
-    # Process in batches
-    batch_size = 1000
-    processed = 0
-    samples_collected = 0
+        # Process in batches
+        batch_size = 1000
+        processed = 0
+        samples_collected = 0
 
-    cursor.execute("""
-        SELECT metadata_json, winner FROM games
-        WHERE board_type = ? AND num_players = ? AND game_status = 'completed'
-        LIMIT ?
-    """, (board_type, num_players, total_games))
+        cursor.execute("""
+            SELECT metadata_json, winner FROM games
+            WHERE board_type = ? AND num_players = ? AND game_status = 'completed'
+            LIMIT ?
+        """, (board_type, num_players, total_games))
 
-    while True:
-        rows = cursor.fetchmany(batch_size)
-        if not rows:
-            break
+        while True:
+            rows = cursor.fetchmany(batch_size)
+            if not rows:
+                break
 
-        for metadata_json, winner in rows:
-            try:
-                meta = json.loads(metadata_json)
-                moves = meta.get("moves", [])
-                initial_state = meta.get("initial_state", {})
+            for metadata_json, winner in rows:
+                try:
+                    meta = json.loads(metadata_json)
+                    moves = meta.get("moves", [])
+                    initial_state = meta.get("initial_state", {})
 
-                # Replay game
-                samples = replay_game(initial_state, moves, board_type, num_players)
+                    # Replay game
+                    samples = replay_game(initial_state, moves, board_type, num_players)
 
-                # Collect training samples
-                for i, (game_state, move) in enumerate(samples):
-                    if i % sample_every != 0:
-                        continue
+                    # Collect training samples
+                    for i, (game_state, move) in enumerate(samples):
+                        if i % sample_every != 0:
+                            continue
 
-                    # Encode state (simple encoding)
-                    board_features = encode_state_features(game_state, board_type, num_players)
+                        # Encode state (simple encoding)
+                        board_features = encode_state_features(game_state, board_type, num_players)
 
-                    # Create policy target
-                    policy = create_policy_target(move, game_state, num_cells)
+                        # Create policy target
+                        policy = create_policy_target(move, game_state, num_cells)
 
-                    # Create value target (based on winner)
-                    current_player = game_state.current_player
-                    if winner == current_player:
-                        value = 1.0
-                    elif winner == 0:  # draw
-                        value = 0.0
-                    else:
-                        value = -1.0
+                        # Create value target (based on winner)
+                        current_player = game_state.current_player
+                        if winner == current_player:
+                            value = 1.0
+                        elif winner == 0:  # draw
+                            value = 0.0
+                        else:
+                            value = -1.0
 
-                    # For multiplayer, create value vector
-                    if num_players > 2:
-                        value_vec = np.zeros(num_players, dtype=np.float32)
-                        if winner > 0:
-                            value_vec[winner - 1] = 1.0
-                    else:
-                        value_vec = np.array([value], dtype=np.float32)
+                        # For multiplayer, create value vector
+                        if num_players > 2:
+                            value_vec = np.zeros(num_players, dtype=np.float32)
+                            if winner > 0:
+                                value_vec[winner - 1] = 1.0
+                        else:
+                            value_vec = np.array([value], dtype=np.float32)
 
-                    all_boards.append(board_features)
-                    all_policies.append(policy)
-                    all_values.append(value_vec)
-                    samples_collected += 1
+                        all_boards.append(board_features)
+                        all_policies.append(policy)
+                        all_values.append(value_vec)
+                        samples_collected += 1
 
-            except Exception as e:
-                logger.debug(f"Error processing game: {e}")
-                continue
+                except Exception as e:
+                    logger.debug(f"Error processing game: {e}")
+                    continue
 
-        processed += len(rows)
-        if processed % 10000 == 0:
-            logger.info(f"Processed {processed}/{total_games} games, {samples_collected} samples collected")
-
-    conn.close()
+            processed += len(rows)
+            if processed % 10000 == 0:
+                logger.info(f"Processed {processed}/{total_games} games, {samples_collected} samples collected")
 
     if not all_boards:
         logger.error("No samples collected!")
