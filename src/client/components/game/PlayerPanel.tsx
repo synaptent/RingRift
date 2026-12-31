@@ -134,9 +134,12 @@ export function PlayerPanel({
       aria-current={player.isCurrentPlayer ? 'true' : undefined}
       className={clsx(
         'player-panel grid gap-x-4 rounded-xl bg-deep px-3 lg:rounded-2xl lg:px-4',
+        // Give each score room for its label and total, or put it on its own row.
+        // The 40% floor prevents a third column on wide panels.
+        'grid-cols-[repeat(auto-fit,minmax(clamp(40%,7.25rem,100%),1fr))]',
         compact
-          ? 'grid-cols-2 gap-y-0.5 py-1.5 lg:gap-y-1.5 lg:py-3'
-          : 'gap-y-1.5 py-2.5 max-lg:grid-cols-2 lg:gap-y-2.5 lg:py-4',
+          ? 'gap-y-0.5 py-1.5 lg:gap-y-1.5 lg:py-3'
+          : 'gap-y-1.5 py-2.5 lg:grid-cols-1 lg:gap-y-2.5 lg:py-4',
         player.isCurrentPlayer && 'shadow-[inset_0_0_0_3px_var(--color-ink)]'
       )}
       style={{ '--seat': face } as CSSProperties}

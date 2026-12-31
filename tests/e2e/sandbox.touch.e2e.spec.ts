@@ -90,6 +90,21 @@ test.describe('Sandbox touch-first flows (mobile)', () => {
     // The page should now tell the other player what to do.
     await expect(page.getByTestId('turn-guide')).toContainText('Player 2');
   });
+
+  test('both players can read the complete score with enlarged text', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+
+    for (const seat of [1, 2]) {
+      const panel = page.getByTestId(`player-panel-${seat}`);
+      await expect(panel).toContainText('Territory');
+      // Check the card itself. A total can cross its edge and still be on screen.
+      await expect.poll(() => panel.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    }
+  });
 });
 
 test.describe('First turn on a landscape phone', () => {
