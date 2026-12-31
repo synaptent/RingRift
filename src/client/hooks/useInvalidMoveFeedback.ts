@@ -50,6 +50,7 @@ export type InvalidMoveReason =
   | 'invalid_placement_position'
   | 'stack_on_stack_not_allowed'
   | 'no_valid_moves_from_here'
+  | 'must_choose_payment_stack'
   | 'must_move_forced_stack'
   | 'chain_capture_must_continue'
   | 'unknown';
@@ -140,6 +141,8 @@ export function getReasonExplanation(reason: InvalidMoveReason): string {
       return 'You cannot place a ring on that stack. Try another space.';
     case 'no_valid_moves_from_here':
       return 'That stack cannot move. Pick another one.';
+    case 'must_choose_payment_stack':
+      return 'No ring removed. Press a marked stack.';
     case 'must_move_forced_stack':
       return 'You have to move the marked stack.';
     case 'chain_capture_must_continue':
