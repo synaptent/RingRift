@@ -1265,7 +1265,7 @@ class TrainingCoordinator(EventSubscriptionMixin):
         num_players = int(parts[1].rstrip("p"))
 
         try:
-            with p2p_db_connection(elo_db_path) as conn:
+            with p2p_db_connection(elo_db_path, read_only=True) as conn:
                 cursor = conn.cursor()
                 cursor.execute("""
                     SELECT participant_id FROM elo_ratings
@@ -1299,7 +1299,7 @@ class TrainingCoordinator(EventSubscriptionMixin):
             return None
 
         try:
-            with p2p_db_connection(elo_db_path) as conn:
+            with p2p_db_connection(elo_db_path, read_only=True) as conn:
                 cursor = conn.cursor()
                 cursor.execute("""
                     SELECT model_path FROM participants

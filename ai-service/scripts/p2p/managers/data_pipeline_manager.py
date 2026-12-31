@@ -102,12 +102,12 @@ def _stage_jsonl_batch(
     return games, updates
 
 
-def safe_db_connection(db_path: Path, timeout: float = 5.0):
+def safe_db_connection(db_path: Path, timeout: float = 5.0, *, read_only: bool = False):
     """Context manager for safe SQLite database connection.
 
     Note: This is a thin wrapper around p2p_db_connection for backward compatibility.
     """
-    return p2p_db_connection(db_path, timeout=timeout)
+    return p2p_db_connection(db_path, timeout=timeout, read_only=read_only)
 
 
 # ============================================================================
@@ -263,7 +263,7 @@ class DataPipelineManager:
         IMPORTANT: This is a blocking operation. Call via asyncio.to_thread() from async code.
         """
         try:
-            with safe_db_connection(db_path, timeout=5) as conn:
+            with safe_db_connection(db_path, timeout=5, read_only=True) as conn:
                 result = conn.execute("SELECT COUNT(*) FROM games").fetchone()
                 return result[0] if result else 0
         except (sqlite3.Error, OSError):
