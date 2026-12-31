@@ -9,6 +9,7 @@ import React from 'react';
 import { toast } from 'react-hot-toast';
 import { getSquareCell } from './SandboxGameHost.testUtils';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import '@testing-library/jest-dom';
 import { gameApi } from '../../../src/client/services/api';
 import { checkOpponents } from '../../../src/client/utils/aiOpponent';
 import { MemoryRouter, useNavigate, Route, Routes } from 'react-router-dom';
@@ -738,6 +739,29 @@ describe('sandbox choice lifetime across game boundaries', () => {
     expect(engine.getGameState().moveHistory).toMatchObject([
       { type: 'forced_elimination', to: { x: 7, y: 7 } },
     ]);
+  });
+
+  it('keeps the running clock by the turn for each person sharing the board', async () => {
+    const game = setup(2, true);
+    const check = (seat: number) => {
+      const timer = screen.getByTestId('player-clock-' + seat);
+      expect(screen.getAllByRole('timer')).toHaveLength(2);
+      expect(screen.getByTestId('player-panel-' + seat)).toContainElement(timer);
+      expect(timer).toHaveAttribute('data-turn-clock');
+      expect(screen.getByTestId('player-clock-' + (3 - seat))).not.toHaveAttribute(
+        'data-turn-clock'
+      );
+    };
+    check(1);
+    for (const x of [0, 1]) {
+      await act(async () => {
+        fireEvent.click(getSquareCell(x, 0));
+      });
+    }
+    expect(game.engine().getGameState().currentPlayer).toBe(2);
+    check(2);
+    act(() => jest.mocked(clock.useSandboxClock).mock.results.at(-1)?.value.setClockEnabled(false));
+    expect(screen.queryByRole('timer')).toBeNull();
   });
 
   it('resumes the timed local game at departure time on return from Help', async () => {
