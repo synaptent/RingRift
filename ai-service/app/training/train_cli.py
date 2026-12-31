@@ -165,6 +165,7 @@ def _preflight_cluster_check(
 
         try:
             import asyncio
+            import concurrent.futures
             from app.coordination.sync_facade import get_sync_facade
 
             async def _run_priority_sync() -> bool:
@@ -188,12 +189,17 @@ def _preflight_cluster_check(
                 has_running_loop = False
 
             if has_running_loop:
-                from concurrent.futures import ThreadPoolExecutor
-
-                with ThreadPoolExecutor(max_workers=1) as pool:
+                pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+                timed_out = False
+                try:
                     sync_success = pool.submit(asyncio.run, _run_priority_sync()).result(
                         timeout=effective_timeout + 5.0
                     )
+                except (TimeoutError, concurrent.futures.TimeoutError):
+                    timed_out = True
+                    raise
+                finally:
+                    pool.shutdown(wait=not timed_out, cancel_futures=timed_out)
             else:
                 loop = asyncio.new_event_loop()
                 try:
@@ -218,7 +224,12 @@ def _preflight_cluster_check(
 
         except ImportError as e:
             logger.warning(f"[Cluster Preflight] SyncFacade not available: {e}")
-        except (RuntimeError, TimeoutError, asyncio.TimeoutError) as e:
+        except (
+            RuntimeError,
+            TimeoutError,
+            asyncio.TimeoutError,
+            concurrent.futures.TimeoutError,
+        ) as e:
             logger.warning(f"[Cluster Preflight] Sync failed: {e}")
 
         return result
