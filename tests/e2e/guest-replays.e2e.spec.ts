@@ -112,7 +112,25 @@ test('guest can reopen an offline save without uploading or exposing the sync qu
   await expect(page.getByText('The board before the first move.')).toBeVisible();
   await page.getByRole('button', { name: 'Step forward' }).click();
   await expect(page.getByText('Move 1 of 1')).toBeVisible();
-  await page.getByRole('button', { name: 'Back to saves' }).click();
+
+  // Enlarging text used to put Back to saves beyond the right edge of the dialog.
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '200%';
+  });
+  const review = page.getByRole('dialog', { name: 'Game review' });
+  const back = review.getByRole('button', { name: 'Back to saves' });
+  await expect(back).toBeInViewport({ ratio: 1 });
+  expect(await review.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await review.getByRole('button', { name: 'Export notation' }).click();
+  await expect(review.getByRole('button', { name: 'Download .rgn' })).toBeVisible();
+  expect(await review.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await back.click();
+  await expect(saved.first()).toBeFocused();
+  await page.evaluate(() => {
+    document.documentElement.style.removeProperty('font-size');
+  });
+  await page.setViewportSize({ width: 375, height: 812 });
   await saved.last().click();
   await expect(page.getByRole('alert').filter({ hasText: /recorded|incomplete/i })).toBeVisible();
   await page.keyboard.press('Escape');
