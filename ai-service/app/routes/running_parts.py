@@ -47,3 +47,23 @@ def running_component_registry() -> Any | None:
 
 def running_feedback_accelerator() -> Any | None:
     return _existing("app.training.feedback_accelerator", "_accelerator")
+
+
+def running_sync_coordinator() -> Any | None:
+    cls = _existing("app.distributed.sync_coordinator", "SyncCoordinator")
+    return None if cls is None else getattr(cls, "_instance", None)
+
+
+def running_health_manager() -> Any | None:
+    cls = _existing("app.coordination.unified_health_manager", "UnifiedHealthManager")
+    return None if cls is None else cls._instances.get(cls)
+
+
+def running_bandwidth_manager() -> Any | None:
+    cls = _existing("app.coordination.sync_bandwidth", "BandwidthManager")
+    return None if cls is None else getattr(cls, "_instance", None)
+
+
+def running_sync_facade() -> Any | None:
+    cls = _existing("app.coordination.sync_facade", "SyncFacade")
+    return None if cls is None else getattr(cls, "_instance", None)

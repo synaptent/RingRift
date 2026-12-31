@@ -1167,7 +1167,7 @@ async def admin_health_coordinators(
     try:
         from app.metrics.coordinator import collect_all_coordinator_metrics_sync
 
-        metrics = collect_all_coordinator_metrics_sync()
+        metrics = await asyncio.to_thread(collect_all_coordinator_metrics_sync)
         coordinators = metrics.get("coordinators", {})
 
         # Build detailed response
@@ -1229,7 +1229,7 @@ async def admin_health_full(
     try:
         from app.distributed.health_checks import get_health_summary
 
-        summary = get_health_summary()
+        summary = await asyncio.to_thread(get_health_summary)
 
         return {
             "healthy": summary.healthy,
@@ -1270,22 +1270,13 @@ async def admin_sync_status(
     - Circuit breaker states
     """
     try:
-        from app.distributed.sync_coordinator import SyncCoordinator
+        from app.routes.running_parts import running_sync_coordinator
 
-        coordinator = SyncCoordinator.get_instance()
-        status = coordinator.get_status()
-
-        return {
-            "status": "ok",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "sync": status,
-        }
-    except ImportError as e:
-        return {
-            "status": "unavailable",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "error": f"SyncCoordinator not available: {e}",
-        }
+        coordinator = running_sync_coordinator()
+        if coordinator is None:
+            return {"status": "not_running", "timestamp": datetime.now(timezone.utc).isoformat(), "sync": None}
+        status = await asyncio.to_thread(coordinator.get_status)
+        return {"status": "ok", "timestamp": datetime.now(timezone.utc).isoformat(), "sync": status}
     except Exception as e:
         logger.error(f"Failed to get sync status: {e}")
         raise HTTPException(
