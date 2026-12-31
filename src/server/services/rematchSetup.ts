@@ -1,18 +1,38 @@
-import type { Prisma } from '@prisma/client';
+import type { Game, Prisma } from '@prisma/client';
 import { departureRulesForNewGame } from '../../shared/engine/departures';
 import { CreateGameSchema, unavailableAIType } from '../../shared/validation/schemas';
 import { config } from '../config';
 import { readGameSnapshot } from './replayMetadata';
 
+export const seatSelection = {
+  player1Id: true,
+  player2Id: true,
+  player3Id: true,
+  player4Id: true,
+} as const;
+
+type Seats = Pick<Game, keyof typeof seatSelection>;
+
+// Votes refer to the original seats, including gaps, even after a colour swap.
+export function occupants(game: Seats) {
+  return [game.player1Id, game.player2Id, game.player3Id, game.player4Id];
+}
+
 // A completed snapshot also contains the old board, runtime protocols,
 // calibration and fallback consent. Only validated creation settings belong here.
-export function rematchSetup(original: {
-  gameState: unknown;
-  maxPlayers: number;
-  isRated: boolean;
-}) {
+export function rematchSetup(original: Seats & Pick<Game, 'gameState' | 'maxPlayers' | 'isRated'>) {
   const saved = readGameSnapshot(original.gameState);
   const ai = CreateGameSchema.shape.aiOpponents.parse(saved.aiOpponents);
+  // Account removal can empty a seat even after the offer. Only saved
+  // computer reservations can account for gaps in a complete lineup.
+  const humans = occupants(original).filter((id): id is string => !!id);
+  if (
+    humans.length < 2 ||
+    new Set(humans).size !== humans.length ||
+    humans.length + (ai?.count ?? 0) !== original.maxPlayers
+  ) {
+    return null;
+  }
   if (
     ai?.count &&
     (original.isRated ||
@@ -54,9 +74,17 @@ export function rematchSetup(original: {
     ...departureRulesForNewGame(original.maxPlayers),
   };
   return {
-    // As in createGameRoute, the schema allows optional persona slots.
-    // Persisted JSON cannot contain undefined array entries.
-    ...(ai?.count && { aiOpponents: ai as Prisma.InputJsonValue }),
-    ...(Object.keys(rulesOptions).length > 0 && { rulesOptions }),
+    // Swap the first two people for fairness. GameSession appends computers
+    // immediately after the last human in the new room.
+    player1Id: humans[1],
+    player2Id: humans[0],
+    player3Id: humans[2] ?? null,
+    player4Id: humans[3] ?? null,
+    gameState: {
+      // As in createGameRoute, the schema allows optional persona slots.
+      // Persisted JSON cannot contain undefined array entries.
+      ...(ai?.count && { aiOpponents: ai as Prisma.InputJsonValue }),
+      ...(Object.keys(rulesOptions).length > 0 && { rulesOptions }),
+    },
   };
 }

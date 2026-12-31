@@ -1,23 +1,13 @@
-import type {
-  Game,
-  RematchRequest as PrismaRematchRequest,
-  RematchRequestStatus,
-} from '@prisma/client';
+import type { RematchRequest as PrismaRematchRequest, RematchRequestStatus } from '@prisma/client';
 import { getDatabaseClient, type TransactionClient } from '../database/connection';
 import { getDisplayUsername } from '../routes/user';
 import { logger } from '../utils/logger';
+import { occupants, rematchSetup, seatSelection as seats } from './rematchSetup';
 
 /**
  * Rematch request timeout in milliseconds (30 seconds)
  */
 const REMATCH_TIMEOUT_MS = 30_000;
-
-const seats = { player1Id: true, player2Id: true, player3Id: true, player4Id: true } as const;
-
-// Use the original seats even after a colour swap. Never renumber around a computer.
-function occupants(game: Pick<Game, keyof typeof seats>) {
-  return [game.player1Id, game.player2Id, game.player3Id, game.player4Id];
-}
 
 /**
  * DTO for rematch request data sent to clients
@@ -87,6 +77,9 @@ export class RematchService {
         select: {
           id: true,
           status: true,
+          maxPlayers: true,
+          gameState: true,
+          isRated: true,
           ...seats,
         },
       });
@@ -102,6 +95,12 @@ export class RematchService {
       // Verify the requester was a player in the game
       if (!occupants(game).includes(requesterId)) {
         return { success: false, error: 'Only players in the game can request a rematch' };
+      }
+      if (!rematchSetup(game)) {
+        return {
+          success: false,
+          error: 'A rematch needs all original players and at least two people',
+        };
       }
 
       // An unanswered offer must not depend on a periodic cleanup worker.

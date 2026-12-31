@@ -52,7 +52,7 @@ import {
 } from '../../shared/stateMachines/connection';
 import { getChatPersistenceService } from '../services/ChatPersistenceService';
 import { getRematchService } from '../services/RematchService';
-import { rematchSetup } from '../services/rematchSetup';
+import { rematchSetup, seatSelection } from '../services/rematchSetup';
 import { hostedTimeControl } from '../services/hostedTimeControl';
 import { generateGameSeed } from '../../shared/utils/rng';
 import { SOCKET_PING_INTERVAL_MS } from '../../shared/utils/socketTimings';
@@ -79,13 +79,6 @@ export interface AuthenticatedSocket extends Socket<ClientToServerEvents, Server
   leavingGame?: Promise<void>;
   provisionalRooms?: Map<string, Promise<void>>;
 }
-
-const seatSelection = {
-  player1Id: true,
-  player2Id: true,
-  player3Id: true,
-  player4Id: true,
-} as const;
 
 export class WebSocketServer {
   private io: SocketIOServer<ClientToServerEvents, ServerToClientEvents>;
@@ -1004,7 +997,8 @@ export class WebSocketServer {
                   throw new Error('Original game not found');
                 }
 
-                // Create new game with swapped player positions (for fairness)
+                const setup = rematchSetup(originalGame);
+                if (!setup) throw new Error('Original rematch lineup is no longer available');
                 const newGame = await prisma.game.create({
                   data: {
                     boardType: originalGame.boardType,
@@ -1013,12 +1007,8 @@ export class WebSocketServer {
                     isRated: originalGame.isRated,
                     allowSpectators: originalGame.allowSpectators,
                     status: 'waiting',
-                    gameState: rematchSetup(originalGame),
+                    ...setup,
                     rngSeed: generateGameSeed(),
-                    player1Id: originalGame.player2Id, // Swap first two players
-                    player2Id: originalGame.player1Id,
-                    player3Id: originalGame.player3Id,
-                    player4Id: originalGame.player4Id,
                   },
                 });
 
