@@ -4,6 +4,7 @@ December 2025: Tests for event handlers extracted from daemon_manager.py.
 """
 
 import asyncio
+import logging
 import socket
 from dataclasses import dataclass, field
 from typing import Any
@@ -398,22 +399,20 @@ class TestOnExplorationBoost:
 
     @pytest.mark.asyncio
     async def test_exploration_boost_applies_to_scheduler(self):
-        """Test that boost is applied to selfplay coordinator."""
+        """Test that boost is applied to running SELFPLAY_SCHEDULER daemon."""
         from app.coordination.daemon_event_handlers import DaemonEventHandlers
         from app.coordination.daemon_types import DaemonState, DaemonType
 
         mock_scheduler = MagicMock()
         mock_scheduler.apply_exploration_boost = MagicMock()
 
-        # Note: The handler looks for SELFPLAY_SCHEDULER, but the enum is SELFPLAY_COORDINATOR
-        # Let's check what the handler actually uses
         mock_info = MockDaemonInfo(
-            daemon_type=DaemonType.SELFPLAY_COORDINATOR,
+            daemon_type=DaemonType.SELFPLAY_SCHEDULER,
             state=DaemonState.RUNNING,
             instance=mock_scheduler,
         )
         mock_manager = MagicMock()
-        mock_manager._daemons = {DaemonType.SELFPLAY_COORDINATOR: mock_info}
+        mock_manager._daemons = {DaemonType.SELFPLAY_SCHEDULER: mock_info}
         handlers = DaemonEventHandlers(mock_manager)
 
         event = MockEvent(
@@ -426,6 +425,11 @@ class TestOnExplorationBoost:
         )
 
         await handlers._on_exploration_boost(event)
+        mock_scheduler.apply_exploration_boost.assert_called_once_with(
+            config_key="hex8_2p",
+            boost_factor=1.5,
+            duration_seconds=7200,
+        )
 
         # Handler looks for SELFPLAY_SCHEDULER but that doesn't exist
         # So no call will be made since the daemon type doesn't match
@@ -584,7 +588,7 @@ class TestOnHostOffline:
         mock_model_dist.mark_host_offline.assert_called_once_with("worker-1")
 
     @pytest.mark.asyncio
-    async def test_host_offline_handles_no_method(self):
+    async def test_host_offline_handles_no_method(self, caplog):
         """Test graceful handling when daemon lacks mark_host_offline."""
         from app.coordination.daemon_event_handlers import DaemonEventHandlers
         from app.coordination.daemon_types import DaemonState, DaemonType
@@ -603,8 +607,10 @@ class TestOnHostOffline:
 
         event = MockEvent(payload={"host_id": "worker-1"})
 
-        # Should not raise
-        await handlers._on_host_offline(event)
+        with caplog.at_level(logging.INFO, logger="app.coordination.daemon_event_handlers"):
+            await handlers._on_host_offline(event)
+
+        assert "HOST_OFFLINE: worker-1" in caplog.text
 
 
 class TestOnHostOnline:
@@ -817,7 +823,7 @@ class TestOnBackpressureActivated:
         mock_daemon.pause.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_backpressure_activated_handles_no_pause_method(self):
+    async def test_backpressure_activated_handles_no_pause_method(self, caplog):
         """Test graceful handling when daemon lacks pause method."""
         from app.coordination.daemon_event_handlers import DaemonEventHandlers
         from app.coordination.daemon_types import DaemonState, DaemonType
@@ -842,8 +848,10 @@ class TestOnBackpressureActivated:
             }
         )
 
-        # Should not raise
-        await handlers._on_backpressure_activated(event)
+        with caplog.at_level(logging.WARNING, logger="app.coordination.daemon_event_handlers"):
+            await handlers._on_backpressure_activated(event)
+
+        assert "BACKPRESSURE_ACTIVATED: high_memory (value: 95, threshold: 80)" in caplog.text
 
 
 class TestOnBackpressureReleased:
@@ -1065,10 +1073,7 @@ class TestEmitClusterAlert:
         mock_manager = MagicMock()
         handlers = DaemonEventHandlers(mock_manager)
 
-        with patch("app.coordination.event_router.get_router") as mock_get_router:
-            mock_get_router.return_value = None
-
-            # Should not raise
+        with patch("app.coordination.event_router.get_router", return_value=None) as mock_get_router:
             await handlers._emit_cluster_alert(
                 alert_type="test_alert",
                 config_key="hex8_2p",
@@ -1076,25 +1081,32 @@ class TestEmitClusterAlert:
                 severity="warning",
             )
 
+        mock_get_router.assert_called_once()
+
     @pytest.mark.asyncio
-    async def test_emit_cluster_alert_handles_runtime_error(self):
-        """Test graceful handling of RuntimeError."""
+    async def test_emit_cluster_alert_handles_runtime_error(self, caplog):
+        """Test graceful handling of RuntimeError logs debug message."""
         from app.coordination.daemon_event_handlers import DaemonEventHandlers
 
         mock_manager = MagicMock()
         handlers = DaemonEventHandlers(mock_manager)
 
-        with patch(
-            "app.coordination.event_router.get_router",
-            side_effect=RuntimeError("Router not available"),
+        with (
+            caplog.at_level(logging.DEBUG, logger="app.coordination.daemon_event_handlers"),
+            patch(
+                "app.coordination.event_router.get_router",
+                side_effect=RuntimeError("Router not available"),
+            ) as mock_get_router,
         ):
-            # Should not raise
             await handlers._emit_cluster_alert(
                 alert_type="test_alert",
                 config_key="hex8_2p",
                 message="Test message",
                 severity="warning",
             )
+
+        mock_get_router.assert_called_once()
+        assert "Failed to emit cluster alert: Router not available" in caplog.text
 
 
 class TestWireRollbackHandler:
@@ -1123,65 +1135,83 @@ class TestWireRollbackHandler:
 
                 mock_wire.assert_called_once_with(mock_registry)
 
-    def test_wire_rollback_handler_handles_import_error(self):
-        """Test graceful handling of ImportError."""
+    def test_wire_rollback_handler_handles_import_error(self, caplog):
+        """Test graceful handling of ImportError logs warning."""
         from app.coordination.daemon_event_handlers import DaemonEventHandlers
 
         mock_manager = MagicMock()
         handlers = DaemonEventHandlers(mock_manager)
 
-        # The method catches ImportError internally, so this test just verifies no crash
-        # when the imports fail in the actual method
-        handlers._wire_rollback_handler()
+        with (
+            caplog.at_level(logging.WARNING, logger="app.coordination.daemon_event_handlers"),
+            patch.dict("sys.modules", {"app.training.model_registry": None}),
+        ):
+            handlers._wire_rollback_handler()
 
-    def test_wire_rollback_handler_handles_runtime_error(self):
-        """Test graceful handling of RuntimeError."""
+        assert "Could not wire AutoRollbackHandler:" in caplog.text
+
+    def test_wire_rollback_handler_handles_runtime_error(self, caplog):
+        """Test graceful handling of RuntimeError logs warning."""
         from app.coordination.daemon_event_handlers import DaemonEventHandlers
 
         mock_manager = MagicMock()
         handlers = DaemonEventHandlers(mock_manager)
 
-        # Should not raise even with internal errors
-        handlers._wire_rollback_handler()
+        with (
+            caplog.at_level(logging.WARNING, logger="app.coordination.daemon_event_handlers"),
+            patch(
+                "app.training.model_registry.get_model_registry",
+                side_effect=RuntimeError("registry down"),
+            ),
+        ):
+            handlers._wire_rollback_handler()
+
+        assert "Could not wire AutoRollbackHandler: registry down" in caplog.text
 
 
 class TestEventPayloadHandling:
     """Tests for event payload handling edge cases."""
 
     @pytest.mark.asyncio
-    async def test_handles_missing_payload_keys(self):
-        """Test graceful handling of missing payload keys."""
+    async def test_handles_missing_payload_keys(self, caplog):
+        """Test graceful handling of missing payload keys uses defaults and emits alert."""
         from app.coordination.daemon_event_handlers import DaemonEventHandlers
 
         mock_manager = MagicMock()
         mock_manager._daemons = {}
         handlers = DaemonEventHandlers(mock_manager)
 
-        # Minimal payload
         event = MockEvent(payload={})
 
-        with patch.object(handlers, "_emit_cluster_alert", new_callable=AsyncMock):
-            # Should use default values, not raise
+        with (
+            caplog.at_level(logging.CRITICAL, logger="app.coordination.daemon_event_handlers"),
+            patch.object(handlers, "_emit_cluster_alert", new_callable=AsyncMock) as mock_emit,
+        ):
             await handlers._on_regression_critical(event)
 
+        assert "[REGRESSION_CRITICAL]" in caplog.text
+        mock_emit.assert_awaited_once()
+        assert mock_emit.call_args.kwargs["alert_type"] == "regression_critical"
+
     @pytest.mark.asyncio
-    async def test_handles_dict_event_without_payload_attr(self):
-        """Test handling of dict event without payload attribute."""
+    async def test_handles_dict_event_without_payload_attr(self, caplog):
+        """Test handling of dict event without payload attribute logs target update."""
         from app.coordination.daemon_event_handlers import DaemonEventHandlers
 
         mock_manager = MagicMock()
         mock_manager._daemons = {}
         handlers = DaemonEventHandlers(mock_manager)
 
-        # Event as plain dict
         event = {"config_key": "hex8_2p", "priority": "normal", "reason": "test"}
 
-        # Should not raise
-        await handlers._on_selfplay_target_updated(event)
+        with caplog.at_level(logging.INFO, logger="app.coordination.daemon_event_handlers"):
+            await handlers._on_selfplay_target_updated(event)
+
+        assert "SELFPLAY_TARGET_UPDATED: hex8_2p priority=normal reason=test" in caplog.text
 
     @pytest.mark.asyncio
-    async def test_handles_exception_in_handler(self):
-        """Test that exceptions in handlers are caught."""
+    async def test_handles_exception_in_handler(self, caplog):
+        """Test that exceptions in daemon.pause() are caught and logged at DEBUG."""
         from app.coordination.daemon_event_handlers import DaemonEventHandlers
         from app.coordination.daemon_types import DaemonState, DaemonType
 
@@ -1208,16 +1238,19 @@ class TestEventPayloadHandling:
             }
         )
 
-        # Should not raise despite the exception in pause()
-        await handlers._on_disk_space_low(event)
+        with caplog.at_level(logging.DEBUG, logger="app.coordination.daemon_event_handlers"):
+            await handlers._on_disk_space_low(event)
+
+        mock_daemon.pause.assert_called_once()
+        assert "Failed to pause selfplay_coordinator: Pause failed" in caplog.text
 
 
 class TestOnSplitBrainDetected:
     """Tests for _on_split_brain_detected handler."""
 
     @pytest.mark.asyncio
-    async def test_split_brain_detected_logs_event(self):
-        """Test that split-brain detection is logged."""
+    async def test_split_brain_detected_logs_event(self, caplog):
+        """Test that split-brain detection logs critical alert and emits cluster alert."""
         from app.coordination.daemon_event_handlers import DaemonEventHandlers
 
         mock_manager = MagicMock()
@@ -1232,10 +1265,17 @@ class TestOnSplitBrainDetected:
             }
         )
 
-        with patch.object(handlers, "_emit_cluster_alert", new_callable=AsyncMock):
+        with (
+            caplog.at_level(logging.CRITICAL, logger="app.coordination.daemon_event_handlers"),
+            patch.object(handlers, "_emit_cluster_alert", new_callable=AsyncMock) as mock_emit,
+        ):
             await handlers._on_split_brain_detected(event)
 
-        # Should not raise any errors
+        assert "[SPLIT_BRAIN_DETECTED]" in caplog.text
+        assert "leader-1" in caplog.text
+        assert "leader-2" in caplog.text
+        mock_emit.assert_awaited_once()
+        assert mock_emit.call_args.kwargs["alert_type"] == "split_brain"
 
     @pytest.mark.asyncio
     async def test_split_brain_detected_pauses_daemons(self):
@@ -1329,8 +1369,8 @@ class TestOnSplitBrainResolved:
     """Tests for _on_split_brain_resolved handler."""
 
     @pytest.mark.asyncio
-    async def test_split_brain_resolved_logs_event(self):
-        """Test that split-brain resolution is logged."""
+    async def test_split_brain_resolved_logs_event(self, caplog):
+        """Test that split-brain resolution logs info and emits cluster alert."""
         from app.coordination.daemon_event_handlers import DaemonEventHandlers
 
         mock_manager = MagicMock()
@@ -1344,8 +1384,16 @@ class TestOnSplitBrainResolved:
             }
         )
 
-        with patch.object(handlers, "_emit_cluster_alert", new_callable=AsyncMock):
+        with (
+            caplog.at_level(logging.INFO, logger="app.coordination.daemon_event_handlers"),
+            patch.object(handlers, "_emit_cluster_alert", new_callable=AsyncMock) as mock_emit,
+        ):
             await handlers._on_split_brain_resolved(event)
+
+        assert "[SPLIT_BRAIN_RESOLVED]" in caplog.text
+        assert "Leader: canonical-leader" in caplog.text
+        mock_emit.assert_awaited_once()
+        assert mock_emit.call_args.kwargs["alert_type"] == "split_brain_resolved"
 
         # Should not raise any errors
 
@@ -1475,8 +1523,8 @@ class TestOnSplitBrainResolved:
         assert call_kwargs["leader_id"] == "canonical-leader"
 
     @pytest.mark.asyncio
-    async def test_split_brain_resolved_handles_start_failure(self):
-        """Test graceful handling when daemon start fails."""
+    async def test_split_brain_resolved_handles_start_failure(self, caplog):
+        """Test graceful handling when daemon start fails warns, clears tracking, and emits alert."""
         from app.coordination.daemon_event_handlers import DaemonEventHandlers
         from app.coordination.daemon_types import DaemonState, DaemonType
 
@@ -1498,9 +1546,16 @@ class TestOnSplitBrainResolved:
             }
         )
 
-        with patch.object(handlers, "_emit_cluster_alert", new_callable=AsyncMock):
-            # Should not raise despite start failure
+        with (
+            caplog.at_level(logging.WARNING, logger="app.coordination.daemon_event_handlers"),
+            patch.object(handlers, "_emit_cluster_alert", new_callable=AsyncMock) as mock_emit,
+        ):
             await handlers._on_split_brain_resolved(event)
+
+        mock_manager.start.assert_awaited_once_with(DaemonType.SELFPLAY_COORDINATOR)
+        assert "Failed to resume selfplay_coordinator: Start failed" in caplog.text
+        assert handlers._split_brain_paused_daemons == set()
+        mock_emit.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_split_brain_resolved_handles_no_paused_daemons(self):
