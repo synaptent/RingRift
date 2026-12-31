@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
+import { formatPosition } from '../../../shared/engine/notation';
 import { storedKey } from '../../../shared/engine/positionKeys';
-import { positionsEqual, type GameState } from '../../../shared/types/game';
+import { positionsEqual, type GameState, type Position } from '../../../shared/types/game';
 import type { ClientSandboxEngine } from '../../sandbox/ClientSandboxEngine';
 import { TurnGuidePanel, type TurnGuidePanelProps } from '../game/TurnGuidePanel';
 import { describeLastTurn } from '../game/turnGuide';
@@ -9,6 +10,7 @@ import { lastTurnScore } from './lastTurnScore';
 interface Props extends Omit<TurnGuidePanelProps, 'lastTurn' | 'phase'> {
   state: GameState;
   engine: Pick<ClientSandboxEngine, 'getStateAtMoveIndex'> | null;
+  placementTargets?: readonly Position[];
   nameOf: (seat: number) => string;
   paused: boolean;
   playing: boolean;
@@ -17,7 +19,7 @@ interface Props extends Omit<TurnGuidePanelProps, 'lastTurn' | 'phase'> {
 }
 
 /** Only replace a simple placement and move. Keep the full recap for jumps, lines and claims. */
-function takeoverPlayer(state: GameState, engine: NonNullable<Props['engine']>) {
+function takeoverMove(state: GameState, engine: NonNullable<Props['engine']>) {
   const { moveHistory: moves, currentPlayer: you } = state;
   if (state.gameStatus !== 'active' || state.currentPhase !== 'ring_placement') return null;
   let end = moves.length - 1;
@@ -58,12 +60,13 @@ function takeoverPlayer(state: GameState, engine: NonNullable<Props['engine']>) 
     return null;
   const { stacks } = before.board;
   const stack = stacks.get(storedKey(stacks, placement.to, before.boardType));
-  return stack?.controllingPlayer === you ? player : null;
+  return stack?.controllingPlayer === you ? move : null;
 }
 
 export function SandboxTurnGuide({
   state,
   engine,
+  placementTargets = [],
   nameOf,
   guide,
   paused,
@@ -79,14 +82,27 @@ export function SandboxTurnGuide({
       explain && engine ? lastTurnScore(state, (step) => engine.getStateAtMoveIndex(step)) : null,
     [explain, engine, state]
   );
-  const takeoverBy = useMemo(
-    () => (explain && engine ? takeoverPlayer(state, engine) : null),
+  const move = useMemo(
+    () => (explain && engine ? takeoverMove(state, engine) : null),
     [explain, engine, state]
   );
-  const takeover =
-    takeoverBy === null
-      ? null
-      : `${nameOf(takeoverBy)} put its ring on top, so it could move your stack.`;
+  let takeover: string | null = null;
+  if (move) {
+    takeover = `${nameOf(move.player)} put its ring on top, so it could move your stack.`;
+    // Landing on a marker can cost the computer its top ring and return control to you.
+    const { stacks } = state.board;
+    const stack = stacks.get(storedKey(stacks, move.to, state.boardType));
+    if (
+      stack?.controllingPlayer === move.player &&
+      placementTargets.some((target) => positionsEqual(target, move.to))
+    ) {
+      const cell = formatPosition(move.to, {
+        boardType: state.boardType,
+        squareRankFromBottom: true,
+      });
+      takeover += ` To take it back, press the stack on ${cell}, then press it again.`;
+    }
+  }
   return (
     <TurnGuidePanel
       {...panel}

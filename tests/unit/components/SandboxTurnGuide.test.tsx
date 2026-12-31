@@ -104,11 +104,15 @@ it('shows the pre-reply calculation alongside the computer turn only when guidin
 it('explains a takeover without hiding points or later actions', () => {
   const { live, at, after } = position();
   const from = { x: 0, y: 0 };
+  const to = { x: 2, y: 3 };
   live.moveHistory[2].to = from;
   live.moveHistory[3].from = from;
+  live.moveHistory[3].to = to;
   live.board.stacks.clear();
+  addStack(live.board, to, 2);
   const props = {
     state: live,
+    placementTargets: [to],
     engine: { getStateAtMoveIndex: at },
     nameOf: () => 'Computer',
     guide: { title: 'Your turn', text: 'Place a ring.', topic: null },
@@ -120,9 +124,20 @@ it('explains a takeover without hiding points or later actions', () => {
   const { rerender } = render(<SandboxTurnGuide {...props} />);
   const guide = screen.getByTestId('turn-guide');
   expect(guide).toHaveTextContent('Computer put its ring on top, so it could move your stack.');
+  expect(guide).toHaveTextContent('To take it back, press the stack on c5, then press it again.');
   expect(guide).toHaveTextContent('Your last turn: 2 rings out × 3 stacks = 6 points.');
+  rerender(<SandboxTurnGuide {...props} placementTargets={[from]} />);
+  expect(guide).toHaveTextContent('Computer put its ring on top');
+  expect(guide).not.toHaveTextContent('take it back');
+  rerender(<SandboxTurnGuide {...props} playing />);
+  expect(guide).not.toHaveTextContent('take it back');
   rerender(<SandboxTurnGuide {...props} beginner={false} />);
   expect(guide).toHaveTextContent('Computer placed 1 ring and moved a stack.');
+  expect(guide).not.toHaveTextContent('take it back');
+  addStack(live.board, to, 1);
+  rerender(<SandboxTurnGuide {...props} state={{ ...live }} />);
+  expect(guide).toHaveTextContent('Computer put its ring on top');
+  expect(guide).not.toHaveTextContent('take it back');
   rerender(<SandboxTurnGuide {...props} engine={null} />);
   expect(guide).not.toHaveTextContent('your stack');
   rerender(<SandboxTurnGuide {...props} engine={{ getStateAtMoveIndex: () => null }} />);
