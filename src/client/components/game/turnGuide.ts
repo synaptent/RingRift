@@ -173,7 +173,7 @@ export function describePicked(
   };
 }
 
-/** Start-of-turn titles say whose turn it is. Later steps in the same turn do not. */
+/** Name the person taking a turn on this screen. */
 function opening(actor: TurnGuideInput['actor'], action: string): string {
   return `${actor.kind === 'you' ? 'Your turn' : actor.name}: ${action}`;
 }
@@ -380,12 +380,15 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
       input.leaving,
       input.canAddRing && 'To add a ring instead, press the stack again.'
     );
+    // Undo can hand the board back to someone mid-turn, without a placement prompt.
+    const sharedMove = actor.kind === 'local' && phase === 'movement';
     const over = picked.jumpOnlyOver;
     if (over) {
       const single = over.length === 1;
+      const target = single ? `over ${over[0]}` : 'a stack';
       const press = marks ? 'Press a marked space' : 'Press a space in a straight line';
       return {
-        title: single ? `Jump over ${over[0]}` : 'Jump a stack',
+        title: sharedMove ? opening(actor, `jump ${target}`) : `Jump ${target}`,
         text: sentences(
           `${press} beyond ${single ? 'it' : listed(over)} to take the top ring.`,
           picked.height > 2 && `Travel at least ${picked.height} spaces from your start.`,
@@ -394,8 +397,9 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
         topic: 'capturing',
       };
     }
+    const move = `move ${picked.height} or more spaces`;
     return {
-      title: `Now move ${picked.height} or more spaces`,
+      title: sharedMove ? opening(actor, move) : `Now ${move}`,
       text: sentences(
         marks ? 'Press a marked space.' : 'Choose a landing in a straight line from your stack.',
         picked.canJump && 'Jumping over a stack takes its top ring.',

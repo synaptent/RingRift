@@ -74,6 +74,16 @@ describe('getTurnGuide', () => {
     expect(guide.title).toBe('Player 2: place a ring');
   });
 
+  it('names the player moving a stack when Undo can hand the screen back', () => {
+    const guide = getTurnGuide({
+      ...base,
+      actor: { name: 'Player 2', kind: 'local' },
+      phase: 'movement',
+      picked,
+    });
+    expect(guide.title).toBe('Player 2: move 2 or more spaces');
+  });
+
   it('says how far the picked stack must move, and only the costs that apply', () => {
     const plain = getTurnGuide({ ...base, phase: 'movement', picked });
     expect(plain.title).toBe('Now move 2 or more spaces');
