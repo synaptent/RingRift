@@ -9,6 +9,12 @@ function mockBoard({ gameId }: { gameId: string }) {
   return <div>Opened {gameId}</div>;
 }
 
+// The route loads lazily after the invite request. Give only the board
+// transition extra time on busy runners, keeping the consent checks separate.
+async function expectRoomOpen() {
+  expect(await screen.findByText('Opened room', {}, { timeout: 5_000 })).toBeVisible();
+}
+
 jest.mock('../../../src/client/pages/BackendGameHost', () => ({
   BackendGameHost: mockBoard,
 }));
@@ -99,7 +105,7 @@ it.each(['login', 'register'])(
     await act(async () => {
       fireEvent.click(submit);
     });
-    expect(await screen.findByText('Opened room')).toBeVisible();
+    await expectRoomOpen();
     expect(window.location.pathname).toBe('/game/room');
     expect(reads).toEqual(['/games/invite/' + code]);
     expect(joins).toEqual(['/games/invite/' + code + '/join']);
@@ -139,7 +145,7 @@ it.each(['/login', '/register'])(
     expect(joins).toEqual([]);
     expect(reads).toEqual(['/games/invite/' + code]);
     fireEvent.click(screen.getByRole('button', { name: 'Join this game' }));
-    expect(await screen.findByText('Opened room')).toBeVisible();
+    await expectRoomOpen();
     expect(joins).toEqual(['/games/invite/' + code + '/join']);
     expect(reads).toHaveLength(2);
   }
@@ -147,7 +153,7 @@ it.each(['/login', '/register'])(
 
 it('reopens an existing seat after login without submitting another join', async () => {
   await reloadWithSession('/login', true);
-  expect(await screen.findByText('Opened room')).toBeVisible();
+  await expectRoomOpen();
   expect(joins).toEqual([]);
   expect(reads).toEqual(['/games/invite/' + code]);
 });
@@ -156,7 +162,7 @@ it('keeps a direct signed-in link to one lookup and one join', async () => {
   window.history.replaceState(null, '', from);
   localStorage.setItem('token', token);
   await renderRestoredApp();
-  expect(await screen.findByText('Opened room')).toBeVisible();
+  await expectRoomOpen();
   expect(joins).toEqual(['/games/invite/' + code + '/join']);
   expect(reads).toEqual(['/games/invite/' + code]);
 });
