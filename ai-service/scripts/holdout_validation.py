@@ -133,63 +133,67 @@ def get_db_connection() -> sqlite3.Connection:
     """Get connection to holdout database, creating if needed."""
     HOLDOUT_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(HOLDOUT_DB_PATH)
-    conn.row_factory = sqlite3.Row
+    try:
+        conn.row_factory = sqlite3.Row
 
-    # Create tables if needed
-    conn.executescript("""
-        CREATE TABLE IF NOT EXISTS holdout_games (
-            game_id TEXT PRIMARY KEY,
-            board_type TEXT NOT NULL,
-            num_players INTEGER NOT NULL,
-            source_file TEXT NOT NULL,
-            reserved_at TEXT NOT NULL,
-            num_positions INTEGER DEFAULT 0,
-            game_data TEXT  -- Full game JSON for position extraction
-        );
+        # Create tables if needed
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS holdout_games (
+                game_id TEXT PRIMARY KEY,
+                board_type TEXT NOT NULL,
+                num_players INTEGER NOT NULL,
+                source_file TEXT NOT NULL,
+                reserved_at TEXT NOT NULL,
+                num_positions INTEGER DEFAULT 0,
+                game_data TEXT  -- Full game JSON for position extraction
+            );
 
-        CREATE INDEX IF NOT EXISTS idx_holdout_board ON holdout_games(board_type, num_players);
+            CREATE INDEX IF NOT EXISTS idx_holdout_board ON holdout_games(board_type, num_players);
 
-        CREATE TABLE IF NOT EXISTS evaluations (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            model_path TEXT NOT NULL,
-            board_type TEXT NOT NULL,
-            num_players INTEGER NOT NULL,
-            holdout_loss REAL NOT NULL,
-            holdout_accuracy REAL NOT NULL,
-            train_loss REAL DEFAULT 0,
-            num_samples INTEGER NOT NULL,
-            evaluated_at TEXT NOT NULL,
-            overfit_gap REAL DEFAULT 0
-        );
+            CREATE TABLE IF NOT EXISTS evaluations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                model_path TEXT NOT NULL,
+                board_type TEXT NOT NULL,
+                num_players INTEGER NOT NULL,
+                holdout_loss REAL NOT NULL,
+                holdout_accuracy REAL NOT NULL,
+                train_loss REAL DEFAULT 0,
+                num_samples INTEGER NOT NULL,
+                evaluated_at TEXT NOT NULL,
+                overfit_gap REAL DEFAULT 0
+            );
 
-        CREATE INDEX IF NOT EXISTS idx_eval_model ON evaluations(model_path, board_type, num_players);
+            CREATE INDEX IF NOT EXISTS idx_eval_model ON evaluations(model_path, board_type, num_players);
 
-        CREATE TABLE IF NOT EXISTS metrics_history (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            model_path TEXT NOT NULL,
-            board_type TEXT NOT NULL,
-            num_players INTEGER NOT NULL,
-            metric_type TEXT NOT NULL,
-            value REAL NOT NULL,
-            recorded_at TEXT NOT NULL
-        );
+            CREATE TABLE IF NOT EXISTS metrics_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                model_path TEXT NOT NULL,
+                board_type TEXT NOT NULL,
+                num_players INTEGER NOT NULL,
+                metric_type TEXT NOT NULL,
+                value REAL NOT NULL,
+                recorded_at TEXT NOT NULL
+            );
 
-        -- Stratified evaluations by game phase
-        CREATE TABLE IF NOT EXISTS stratified_evaluations (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            model_path TEXT NOT NULL,
-            board_type TEXT NOT NULL,
-            num_players INTEGER NOT NULL,
-            phase TEXT NOT NULL,  -- opening, midgame, endgame
-            loss REAL NOT NULL,
-            accuracy REAL NOT NULL,
-            num_samples INTEGER NOT NULL,
-            evaluated_at TEXT NOT NULL
-        );
+            -- Stratified evaluations by game phase
+            CREATE TABLE IF NOT EXISTS stratified_evaluations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                model_path TEXT NOT NULL,
+                board_type TEXT NOT NULL,
+                num_players INTEGER NOT NULL,
+                phase TEXT NOT NULL,  -- opening, midgame, endgame
+                loss REAL NOT NULL,
+                accuracy REAL NOT NULL,
+                num_samples INTEGER NOT NULL,
+                evaluated_at TEXT NOT NULL
+            );
 
-        CREATE INDEX IF NOT EXISTS idx_strat_eval_model ON stratified_evaluations(model_path, board_type, num_players, phase);
-    """)
-    conn.commit()
+            CREATE INDEX IF NOT EXISTS idx_strat_eval_model ON stratified_evaluations(model_path, board_type, num_players, phase);
+        """)
+        conn.commit()
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 
