@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,7 @@ from app.coordination.database_sync_manager import (
     SyncNodeInfo,
 )
 from app.utils.paths import AI_SERVICE_ROOT
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logger = logging.getLogger(__name__)
 
@@ -166,17 +168,15 @@ class RegistrySyncManager(DatabaseSyncManager):
             return
 
         try:
-            conn = sqlite3.connect(str(self.db_path))
-            cursor = conn.cursor()
+            with closing(open_readonly_sqlite(self.db_path, recover_hot_journal=True)) as conn:
+                cursor = conn.cursor()
 
-            cursor.execute("SELECT COUNT(*) FROM models")
-            self._model_count = cursor.fetchone()[0]
-            self._db_state.local_record_count = self._model_count
+                cursor.execute("SELECT COUNT(*) FROM models")
+                self._model_count = cursor.fetchone()[0]
+                self._db_state.local_record_count = self._model_count
 
-            cursor.execute("SELECT COUNT(*) FROM versions")
-            self._version_count = cursor.fetchone()[0]
-
-            conn.close()
+                cursor.execute("SELECT COUNT(*) FROM versions")
+                self._version_count = cursor.fetchone()[0]
         except Exception as e:
             logger.warning(f"Failed to update local stats: {e}")
 
@@ -191,9 +191,11 @@ class RegistrySyncManager(DatabaseSyncManager):
         models_merged = 0
         versions_merged = 0
         source = self._current_sync_source or "unknown"
+        remote_conn: sqlite3.Connection | None = None
+        local_conn: sqlite3.Connection | None = None
 
         try:
-            remote_conn = sqlite3.connect(str(remote_db_path))
+            remote_conn = open_readonly_sqlite(remote_db_path, recover_hot_journal=True)
             remote_conn.row_factory = sqlite3.Row
             local_conn = sqlite3.connect(str(self.db_path))
 
@@ -255,22 +257,25 @@ class RegistrySyncManager(DatabaseSyncManager):
         except Exception as e:
             # C6 fix: Rollback to savepoint on failure to prevent partial merges
             logger.error(f"Database merge failed: {e}")
-            try:
-                local_conn.execute("ROLLBACK TO merge_start")
-                local_conn.execute("ROLLBACK")
-                logger.warning(f"[RegistrySync] Merge rolled back due to error: {e}")
-            except sqlite3.Error as rollback_error:
-                logger.error(f"[RegistrySync] Rollback failed: {rollback_error}")
-            finally:
+            if local_conn is not None:
+                try:
+                    local_conn.execute("ROLLBACK TO merge_start")
+                    local_conn.execute("ROLLBACK")
+                    logger.warning(f"[RegistrySync] Merge rolled back due to error: {e}")
+                except sqlite3.Error as rollback_error:
+                    logger.error(f"[RegistrySync] Rollback failed: {rollback_error}")
+            return False
+        finally:
+            if local_conn is not None:
                 try:
                     local_conn.close()
                 except Exception:
                     pass
+            if remote_conn is not None:
                 try:
                     remote_conn.close()
                 except Exception:
                     pass
-            return False
 
     # =========================================================================
     # HTTP-specific sync (override base for JSON handling)
@@ -320,43 +325,42 @@ class RegistrySyncManager(DatabaseSyncManager):
         versions_merged = 0
 
         try:
-            local_conn = sqlite3.connect(str(self.db_path))
-            cursor = local_conn.cursor()
+            with closing(sqlite3.connect(str(self.db_path))) as local_conn:
+                cursor = local_conn.cursor()
 
-            # Get existing IDs
-            cursor.execute("SELECT model_id FROM models")
-            local_models = {row[0] for row in cursor.fetchall()}
+                # Get existing IDs
+                cursor.execute("SELECT model_id FROM models")
+                local_models = {row[0] for row in cursor.fetchall()}
 
-            cursor.execute("SELECT model_id, version FROM versions")
-            local_versions = {(row[0], row[1]) for row in cursor.fetchall()}
+                cursor.execute("SELECT model_id, version FROM versions")
+                local_versions = {(row[0], row[1]) for row in cursor.fetchall()}
 
-            # Merge models from data
-            for model in data.get('models', []):
-                if model['model_id'] not in local_models:
-                    cursor.execute("""
-                        INSERT INTO models (model_id, name, description, model_type, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?)
-                    """, (model['model_id'], model['name'], model.get('description', ''),
-                          model['model_type'], model['created_at'], model['updated_at']))
-                    models_merged += 1
+                # Merge models from data
+                for model in data.get('models', []):
+                    if model['model_id'] not in local_models:
+                        cursor.execute("""
+                            INSERT INTO models (model_id, name, description, model_type, created_at, updated_at)
+                            VALUES (?, ?, ?, ?, ?, ?)
+                        """, (model['model_id'], model['name'], model.get('description', ''),
+                              model['model_type'], model['created_at'], model['updated_at']))
+                        models_merged += 1
 
-            # Merge versions
-            for version in data.get('versions', []):
-                version_key = (version['model_id'], version['version'])
-                if version_key not in local_versions:
-                    cursor.execute("""
-                        INSERT INTO versions
-                        (model_id, version, stage, file_path, file_hash, file_size_bytes,
-                         metrics_json, training_config_json, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, (version['model_id'], version['version'], version['stage'],
-                          version['file_path'], version['file_hash'], version['file_size_bytes'],
-                          version.get('metrics_json', '{}'), version.get('training_config_json', '{}'),
-                          version['created_at'], version['updated_at']))
-                    versions_merged += 1
+                # Merge versions
+                for version in data.get('versions', []):
+                    version_key = (version['model_id'], version['version'])
+                    if version_key not in local_versions:
+                        cursor.execute("""
+                            INSERT INTO versions
+                            (model_id, version, stage, file_path, file_hash, file_size_bytes,
+                             metrics_json, training_config_json, created_at, updated_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """, (version['model_id'], version['version'], version['stage'],
+                              version['file_path'], version['file_hash'], version['file_size_bytes'],
+                              version.get('metrics_json', '{}'), version.get('training_config_json', '{}'),
+                              version['created_at'], version['updated_at']))
+                        versions_merged += 1
 
-            local_conn.commit()
-            local_conn.close()
+                local_conn.commit()
 
             self._update_local_stats()
 
