@@ -100,6 +100,25 @@ test('a guest plays from setup to a points loss and plays again', async ({ page 
 
   const again = result.getByRole('button', { name: 'Play again' });
   await expect(again).toBeInViewport({ ratio: 1 });
+  await result.getByRole('button', { name: 'Review game' }).tap();
+  const review = page.getByRole('dialog', { name: 'Game review', exact: true });
+  const step = review.getByTestId('review-step');
+  await review.getByRole('button', { name: 'Jump to end' }).tap();
+  await expect(step).toContainText(reason);
+  await expect(step).toBeInViewport({ ratio: 1 });
+  await capture('winning-turn-review');
+
+  // The points are awarded at the turn boundary, not necessarily on the landing.
+  await review.getByText('Points over time', { exact: true }).tap();
+  await review.getByRole('button', { name: 'Step back' }).tap();
+  await expect(step).not.toContainText('Winning turn');
+  await expect(review.getByText('Colour 1: 45', { exact: true })).toBeVisible();
+  await expect(review.getByText('Colour 2: 42', { exact: true })).toBeVisible();
+  await review.getByRole('button', { name: 'Step forward' }).tap();
+  await expect(review.getByText('Colour 2: 48', { exact: true })).toBeVisible();
+  await expect(step).toContainText(reason);
+  await review.getByRole('button', { name: 'Back to result' }).tap();
+  await expect(result.getByText(reason)).toBeVisible();
   await again.tap();
   await expect(result).toBeHidden();
   await opening();
