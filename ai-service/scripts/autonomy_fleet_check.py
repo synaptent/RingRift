@@ -112,17 +112,42 @@ def _service_name_for_role(role: str) -> str:
     raise ValueError(f"Unsupported autonomy role: {role}")
 
 
+def _load_yaml_mapping(path: Path) -> dict[str, Any]:
+    """Load a YAML mapping file with explicit UTF-8 and file-named error reporting."""
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise ValueError(f"Failed to parse YAML config {path}: {exc}") from exc
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"Expected YAML mapping in {path}, got {type(raw).__name__}")
+    return raw
+
+
+def _get_mapping_section(data: dict[str, Any], key: str, path: Path) -> dict[str, Any]:
+    """Return an optional dict section from a YAML mapping, raising ValueError on non-dict."""
+    section = data.get(key)
+    if section is None:
+        return {}
+    if not isinstance(section, dict):
+        raise ValueError(
+            f"Expected mapping for '{key}' in {path}, got {type(section).__name__}"
+        )
+    return section
+
+
 def build_autonomy_targets(
     *,
     role_config_path: Path = DEFAULT_ROLE_CONFIG_PATH,
     hosts_config_path: Path = DEFAULT_HOSTS_CONFIG_PATH,
     only: str = "",
 ) -> list[AutonomyTarget]:
-    hosts = yaml.safe_load(hosts_config_path.read_text()) or {}
-    roles = yaml.safe_load(role_config_path.read_text()) or {}
+    hosts = _load_yaml_mapping(hosts_config_path)
+    roles = _load_yaml_mapping(role_config_path)
 
-    role_nodes = roles.get("nodes", {})
-    host_nodes = hosts.get("hosts", {})
+    role_nodes = _get_mapping_section(roles, "nodes", role_config_path)
+    host_nodes = _get_mapping_section(hosts, "hosts", hosts_config_path)
     targets: list[AutonomyTarget] = []
 
     for node_name, role_cfg in role_nodes.items():
