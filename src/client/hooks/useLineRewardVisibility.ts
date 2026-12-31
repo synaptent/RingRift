@@ -12,6 +12,28 @@ function isReadingElsewhere() {
   );
 }
 
+/** After scrolling down to take a whole line, choose the payment back on the board. */
+export function useLocalLinePayment(
+  table: React.RefObject<HTMLElement | null>,
+  choice: PlayerChoice | null
+) {
+  const payment =
+    choice?.type === 'ring_elimination' &&
+    choice.eliminationContext === 'line' &&
+    choice.options.length > 1
+      ? choice
+      : null;
+  useLayoutEffect(() => {
+    if (!payment || isReadingElsewhere()) return;
+    const grid = table.current?.querySelector<HTMLElement>('[role="grid"]');
+    if (!grid) return;
+    const { top, height } = grid.getBoundingClientRect();
+    if (top < 0 && height <= window.innerHeight) {
+      grid.scrollIntoView?.({ block: 'start', inline: 'nearest', behavior: 'instant' });
+    }
+  }, [payment, table]);
+}
+
 function revealTarget(group: HTMLElement) {
   const bounds = group.getBoundingClientRect();
   const height = window.innerHeight;
