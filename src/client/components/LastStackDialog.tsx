@@ -38,7 +38,7 @@ export function LastStackDialog({
       describedBy="last-stack-description"
       initialFocusRef={cancelRef}
       overlayTestId="last-stack-overlay"
-      className="mx-[min(4vw,1rem)] flex max-h-[92dvh] w-full min-w-0 max-w-md flex-col gap-[min(3dvh,1rem)] overflow-y-auto overscroll-contain wrap-anywhere rounded-2xl bg-raised p-[min(4vw,4dvh,1.5rem)] text-ink shadow-xl"
+      className="mx-[min(4vw,1rem)] flex max-h-[92dvh] w-full min-w-0 max-w-md flex-col gap-[min(3dvh,1rem)] overflow-y-auto overscroll-contain wrap-anywhere rounded-2xl bg-raised transition-[opacity,transform] p-[min(4vw,4dvh,1.5rem)] text-ink shadow-xl"
     >
       <div
         role="region"
