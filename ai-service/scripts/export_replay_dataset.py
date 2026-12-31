@@ -137,6 +137,7 @@ from app.training.replay_export import (
     export_replay_dataset_multi,
 )
 from app.training.replay_filter import REPLAY_FILTER_VERSION
+from app.utils.sqlite_utils import open_readonly_sqlite
 from scripts.lib.cli import BOARD_TYPE_MAP
 
 if HAS_HEURISTIC_EXTRACTOR:
@@ -301,30 +302,25 @@ def build_provenance_report(
         }
 
         try:
-            conn = sqlite3.connect(db_path)
-            conn.row_factory = sqlite3.Row
-            conditions: list[str] = []
-            params: list[Any] = []
-            if board_type is not None:
-                conditions.append("board_type = ?")
-                params.append(board_type)
-            if num_players is not None:
-                conditions.append("num_players = ?")
-                params.append(num_players)
-            where_clause = " AND ".join(conditions) if conditions else "1=1"
-            rows = conn.execute(
-                f"SELECT * FROM games WHERE {where_clause} ORDER BY created_at ASC",
-                params,
-            ).fetchall()
-        except sqlite3.Error as exc:
+            with contextlib.closing(open_readonly_sqlite(db_path)) as conn:
+                conn.row_factory = sqlite3.Row
+                conditions: list[str] = []
+                params: list[Any] = []
+                if board_type is not None:
+                    conditions.append("board_type = ?")
+                    params.append(board_type)
+                if num_players is not None:
+                    conditions.append("num_players = ?")
+                    params.append(num_players)
+                where_clause = " AND ".join(conditions) if conditions else "1=1"
+                rows = conn.execute(
+                    f"SELECT * FROM games WHERE {where_clause} ORDER BY created_at ASC",
+                    params,
+                ).fetchall()
+        except (sqlite3.Error, OSError) as exc:
             db_report["error"] = str(exc)
             db_reports.append(db_report)
             continue
-        finally:
-            try:
-                conn.close()
-            except (NameError, sqlite3.Error):
-                pass
 
         for row in rows:
             metadata_dict = _game_metadata_from_row(row)

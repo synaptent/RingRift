@@ -52,6 +52,7 @@ if str(AI_SERVICE_ROOT) not in sys.path:
 import contextlib
 
 from app.models import BoardType
+from app.utils.sqlite_utils import open_readonly_sqlite
 from scripts.replay_summary import check_summary_path
 
 # Lightweight max-move table to avoid importing training modules (and torch).
@@ -130,6 +131,27 @@ def _write_json(path: Path, payload: dict[str, Any]) -> None:
     path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
 
 
+def _try_read_db_counts(path: Path) -> dict[str, int]:
+    """Best-effort progress counters for the GameReplayDB SQLite file."""
+    try:
+        import sqlite3
+
+        with contextlib.closing(open_readonly_sqlite(path, timeout=0.1)) as conn:
+            cur = conn.cursor()
+            counts: dict[str, int] = {}
+            for table in ("games", "game_moves"):
+                try:
+                    cur.execute(f"SELECT COUNT(*) FROM {table}")
+                    row = cur.fetchone()
+                    if row and row[0] is not None:
+                        counts[f"db_{table}_count"] = int(row[0])
+                except sqlite3.Error:
+                    continue
+            return counts
+    except (sqlite3.Error, OSError):
+        return {}
+
+
 def _start_heartbeat(
     summary_path: Path,
     stage_payload: dict[str, Any],
@@ -141,28 +163,6 @@ def _start_heartbeat(
     """Periodically update the summary JSON so long-running stages are observable."""
     stop_event = threading.Event()
     started = time.monotonic()
-
-    def _try_read_db_counts(path: Path) -> dict[str, int]:
-        """Best-effort progress counters for the GameReplayDB SQLite file."""
-        try:
-            import sqlite3
-
-            uri = f"file:{path.as_posix()}?mode=ro"
-            conn = sqlite3.connect(uri, uri=True, timeout=0.1)
-            cur = conn.cursor()
-            counts: dict[str, int] = {}
-            for table in ("games", "game_moves"):
-                try:
-                    cur.execute(f"SELECT COUNT(*) FROM {table}")
-                    row = cur.fetchone()
-                    if row and row[0] is not None:
-                        counts[f"db_{table}_count"] = int(row[0])
-                except sqlite3.Error:
-                    continue
-            conn.close()
-            return counts
-        except (sqlite3.Error, OSError):
-            return {}
 
     def _beat() -> None:
         while not stop_event.wait(heartbeat_seconds):
