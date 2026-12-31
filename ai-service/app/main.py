@@ -86,7 +86,7 @@ from .board_manager import BoardManager
 from .errors import NetworkRequiredError
 from .game_engine import GameEngine
 from .ai.line_reward import line_reward_prefers_elimination
-from .ai.points_judgement import MOST_LEVELS, hand_judgement_is_better, ladder_levels, level_of_today, log_missing_parts, missing_parts, points_level
+from .ai.points_judgement import hand_judgement_is_better, ladder_levels, level_of_today, log_missing_parts, missing_parts, points_level
 from .ladder_health import checked_board, new_ladder_row
 from .models import (
     AIConfig,
@@ -111,7 +111,7 @@ from .models import (
     RingEliminationChoiceRequest,
     RingEliminationChoiceResponse,
 )
-from .models.core import AI_BOARDS, AIGameState, UncheckedAIGameState, WireGameState
+from .models.core import AI_BOARDS, MOST_LEVELS, AIGameState, UncheckedAIGameState, WireGameState
 from .routes import include_all_routes
 from .rules.default_engine import DefaultRulesEngine
 from .utils.torch_utils import LinkedModelCorruptionError, ModelCorruptionError
@@ -1659,11 +1659,11 @@ async def _whole_turn_move(
 
     It thinks once a turn and keeps its plan for the later steps in the AI cache.
     """
-    from .ai.bot_program import level_player
+    from .ai.bot_program import level_player, takes_turn
 
     state, player, level = request.game_state, request.player_number, request.difficulty
     think_ms, net = tier.whole_turn_ms, tier.whole_turn_net
-    if state.game_status != GameStatus.ACTIVE or state.current_player != player:
+    if state.game_status != GameStatus.ACTIVE or state.current_player != player or not takes_turn(tier, state):
         return None
     started = time.time()
     # Without the seed: a step finds its turn's plan by the position, whatever seed it comes with.
@@ -2649,7 +2649,7 @@ async def choose_line_reward_option(request: LineRewardChoiceRequest):
     one the old behaviour applies.
     """
     try:
-        ai_type = request.ai_type or _select_ai_type(request.difficulty)
+        ai_type = request.ai_type or _select_ai_type(request.difficulty, request.game_state)
 
         if not request.options:
             # Default conservatively to Option 2 semantics when no
@@ -2696,7 +2696,7 @@ async def choose_ring_elimination_option(
     future, but is not yet used directly.
     """
     try:
-        ai_type = request.ai_type or _select_ai_type(request.difficulty)
+        ai_type = request.ai_type or _select_ai_type(request.difficulty, request.game_state)
 
         if not request.options:
             # No options is a protocol error: the engine should never
@@ -2758,7 +2758,7 @@ async def choose_region_order_option(request: RegionOrderChoiceRequest):
     a size-only comparison.
     """
     try:
-        ai_type = request.ai_type or _select_ai_type(request.difficulty)
+        ai_type = request.ai_type or _select_ai_type(request.difficulty, request.game_state)
 
         if not request.options:
             # No options: synthesize a zero-sized region.
@@ -2850,7 +2850,7 @@ async def choose_line_order_option(request: LineOrderChoiceRequest):
     is not yet consulted directly.
     """
     try:
-        ai_type = request.ai_type or _select_ai_type(request.difficulty)
+        ai_type = request.ai_type or _select_ai_type(request.difficulty, request.game_state)
 
         if not request.options:
             # No options is a protocol error: the engine should never ask
@@ -2903,7 +2903,7 @@ async def choose_capture_direction_option(
       every tie went to option 0.
     """
     try:
-        ai_type = request.ai_type or _select_ai_type(request.difficulty)
+        ai_type = request.ai_type or _select_ai_type(request.difficulty, request.game_state)
 
         if not request.options:
             raise HTTPException(
@@ -3540,9 +3540,9 @@ def _generic_profile_use_neural_net(
     return use_nn
 
 
-def _select_ai_type(difficulty: int) -> AIType:
+def _select_ai_type(difficulty: int, state: GameState | None = None) -> AIType:
     """Auto-select AI type based on canonical difficulty mapping."""
-    return _get_difficulty_profile(difficulty)["ai_type"]
+    return _get_difficulty_profile(level_of_today(difficulty, state))["ai_type"]
 
 
 def _get_randomness_for_difficulty(difficulty: int) -> float:
