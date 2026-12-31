@@ -425,7 +425,8 @@ export function GameReviewDialog({
           event.preventDefault();
         }
       }}
-      className="@container group/review mx-2 max-h-[94dvh] w-full max-w-xl overflow-auto rounded-2xl bg-ground text-ink shadow-2xl"
+      // Use the final height immediately on rotation so Tab scrolls to the right position.
+      className="@container group/review mx-2 max-h-[94dvh] w-full max-w-xl overflow-auto rounded-2xl bg-ground text-ink shadow-2xl transition-none"
     >
       {/* Let the browser scroll keyboard focus into view without the header covering it. */}
       <div className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-ground px-4 py-3 group-has-focus-visible/review:static @max-[19rem]:static @max-[19rem]:flex-col @max-[19rem]:items-stretch @max-[19rem]:px-2">
