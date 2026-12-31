@@ -27,7 +27,8 @@ import { isAxiosError } from 'axios';
 import { useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
-import type { BoardType, CreateGameRequest, Position } from '../../shared/types/game';
+import type { BoardType, CreateGameRequest, GameState, Position } from '../../shared/types/game';
+import { rematchChoice } from '../sandbox/scenarioRules';
 import type { LocalConfig, LocalPlayerType, SandboxLaunchIssue } from '../contexts/SandboxContext';
 import type {
   ClientSandboxEngine,
@@ -157,9 +158,9 @@ export interface GameLifecycleActions {
   resetToSetup: () => void;
 
   /**
-   * Start a rematch with the same configuration.
+   * Follow the completed game or use setup after a built-in exercise.
    */
-  rematch: () => void;
+  rematch: (game?: GameState | null) => void;
 }
 
 /**
@@ -459,80 +460,84 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
   }, [launch, resetSandboxEngine, clearScenarioContext, resetGameUIState]);
 
   /**
-   * Start a rematch with the same configuration.
+   * Follow the completed game or use setup after a built-in exercise.
    */
-  const rematch = useCallback(async () => {
-    await launch.run(async (signal) => {
-      const levels = config.playerTypes
-        .slice(0, config.numPlayers)
-        .flatMap((type, i) => (type === 'ai' ? [config.aiDifficulties[i] ?? 4] : []));
-      const mode =
-        deps.bestOfTwoActive === true ||
-        staysOnDevice(
-          config.boardType,
-          rulesForNewGame(config.boardType, config.numPlayers, config.rules)
-        )
-          ? 'local_heuristic'
-          : await checkOpponents(
-              config.boardType,
-              config.numPlayers,
-              levels,
-              false,
-              signal,
-              'rematch'
-            );
-      if (!mode || signal.aborted) return;
+  const rematch = useCallback(
+    async (game?: GameState | null) => {
+      await launch.run(async (signal) => {
+        const rules = game ? rematchChoice(game, config.rules) : config.rules;
+        const levels = config.playerTypes
+          .slice(0, config.numPlayers)
+          .flatMap((type, i) => (type === 'ai' ? [config.aiDifficulties[i] ?? 4] : []));
+        const mode =
+          deps.bestOfTwoActive === true ||
+          staysOnDevice(
+            config.boardType,
+            rulesForNewGame(config.boardType, config.numPlayers, rules)
+          )
+            ? 'local_heuristic'
+            : await checkOpponents(
+                config.boardType,
+                config.numPlayers,
+                levels,
+                false,
+                signal,
+                'rematch'
+              );
+        if (!mode || signal.aborted) return;
 
-      // Reset state and start a new game with the same configuration.
-      // Rematches are treated as generic sandbox games rather than
-      // curated teaching scenarios, so we clear any scenario context.
-      setIsSandboxVictoryModalDismissed(false);
-      setSelected(undefined);
-      setValidTargets([]);
-      clearSandboxChoices();
-      setSandboxStallWarning(null);
-      setSandboxLastProgressAt(null);
-      clearScenarioContext();
+        // Reset state and start a new game with the same configuration.
+        // Rematches are treated as generic sandbox games rather than
+        // curated teaching scenarios, so we clear any scenario context.
+        setIsSandboxVictoryModalDismissed(false);
+        setSelected(undefined);
+        setValidTargets([]);
+        clearSandboxChoices();
+        setSandboxStallWarning(null);
+        setSandboxLastProgressAt(null);
+        clearScenarioContext();
 
-      // Re-initialize with the same config
-      const interactionHandler = createSandboxInteractionHandler(
-        config.playerTypes.slice(0, config.numPlayers)
-      );
-      const engine = initLocalSandboxEngine({
-        boardType: config.boardType,
-        numPlayers: config.numPlayers,
-        playerTypes: config.playerTypes.slice(0, config.numPlayers) as LocalPlayerType[],
-        aiDifficulties: config.aiDifficulties.slice(0, config.numPlayers),
-        rules: config.rules,
-        interactionHandler,
-      });
+        // Re-initialize with the same config
+        const interactionHandler = createSandboxInteractionHandler(
+          config.playerTypes.slice(0, config.numPlayers)
+        );
+        const engine = initLocalSandboxEngine({
+          boardType: config.boardType,
+          numPlayers: config.numPlayers,
+          playerTypes: config.playerTypes.slice(0, config.numPlayers) as LocalPlayerType[],
+          aiDifficulties: config.aiDifficulties.slice(0, config.numPlayers),
+          rules,
+          interactionHandler,
+        });
 
-      // If the first player is AI, start the AI turn loop
-      if (engine) {
-        if (deps.bestOfTwoActive === true) engine.configureOpponents?.(true, 'best_of_2');
-        else engine.configureOpponents?.(mode === 'local_heuristic');
-        const state = engine.getGameState();
-        const current = state.players.find((p) => p.playerNumber === state.currentPlayer);
-        if (current && current.type === 'ai') {
-          maybeRunSandboxAiIfNeeded(engine);
+        // If the first player is AI, start the AI turn loop
+        if (engine) {
+          if (deps.bestOfTwoActive === true) engine.configureOpponents?.(true, 'best_of_2');
+          else engine.configureOpponents?.(mode === 'local_heuristic');
+          const state = engine.getGameState();
+          const current = state.players.find((p) => p.playerNumber === state.currentPlayer);
+          if (current && current.type === 'ai') {
+            maybeRunSandboxAiIfNeeded(engine);
+          }
         }
-      }
-    });
-  }, [
-    launch,
-    deps.bestOfTwoActive,
-    config,
-    createSandboxInteractionHandler,
-    initLocalSandboxEngine,
-    maybeRunSandboxAiIfNeeded,
-    setIsSandboxVictoryModalDismissed,
-    setSelected,
-    setValidTargets,
-    clearSandboxChoices,
-    setSandboxStallWarning,
-    setSandboxLastProgressAt,
-    clearScenarioContext,
-  ]);
+      });
+    },
+    [
+      launch,
+      deps.bestOfTwoActive,
+      config,
+      createSandboxInteractionHandler,
+      initLocalSandboxEngine,
+      maybeRunSandboxAiIfNeeded,
+      setIsSandboxVictoryModalDismissed,
+      setSelected,
+      setValidTargets,
+      clearSandboxChoices,
+      setSandboxStallWarning,
+      setSandboxLastProgressAt,
+      clearScenarioContext,
+    ]
+  );
 
   return {
     actions: {

@@ -8,6 +8,7 @@ export interface LineRewardChoicesProps {
   boardType: BoardType;
   choice: LineRewardChoice;
   waived?: boolean;
+  guardDismiss?: ((close: () => void) => (event?: React.MouseEvent) => void) | undefined;
   onSelect: (optionId: string) => void;
 }
 
@@ -25,7 +26,7 @@ const count = (n: number | undefined) => (n ? `${n} ${n === 1 ? 'space' : 'space
 function freeRangeGrid(
   parts: NonNullable<LineRewardChoice['segments']>,
   boardType: BoardType,
-  onSelect: (id: string) => void
+  choose: (id: string) => React.MouseEventHandler<HTMLButtonElement>
 ) {
   const size = parts[0]?.positions?.length;
   if (parts.length < 3 || !size || !parts.every((p) => p.positions?.length === size)) return null;
@@ -46,7 +47,7 @@ function freeRangeGrid(
               variant="outline"
               className="min-h-[44px] min-w-0 px-1! [overflow-wrap:anywhere]"
               aria-label={label + ' (' + range + ')'}
-              onClick={() => onSelect(part.optionId)}
+              onClick={choose(part.optionId)}
             >
               {range}
             </Button>
@@ -63,8 +64,11 @@ export function LineRewardChoices({
   choice,
   waived = false,
   onSelect,
+  guardDismiss = (close) => close,
 }: LineRewardChoicesProps) {
   const choices = useLineRewardVisibility(choice);
+  // Answering can scroll a stack under the button before the next tap.
+  const choose = (id: string) => guardDismiss(() => onSelect(id));
   const revision = useChoiceRevision(choice);
 
   const segments = choice.segments ?? [];
@@ -86,19 +90,19 @@ export function LineRewardChoices({
         <Button
           variant="outline"
           className="justify-start! text-left"
-          onClick={() => onSelect(whole?.optionId ?? 'option_1_collapse_all_and_eliminate')}
+          onClick={choose(whole?.optionId ?? 'option_1_collapse_all_and_eliminate')}
         >
           <Swatch className="line-segment-collapse-all" />
           {'Take all ' + (wholeCount ?? 'of it') + ' for ' + (waived ? 'free' : 'a ring')}
         </Button>
       )}
-      {freeRangeGrid(parts, boardType, onSelect) ??
+      {freeRangeGrid(parts, boardType, choose) ??
         parts.map((part, index) => (
           <Button
             key={`${part.optionId}-${index}`}
             variant="outline"
             className="justify-start! text-left"
-            onClick={() => onSelect(part.optionId)}
+            onClick={choose(part.optionId)}
           >
             <Swatch className={PART_CLASS[Math.min(index, 2)]} />
             {`Take ${count(part.positions?.length) ?? 'part of it'} for free`}
@@ -111,7 +115,7 @@ export function LineRewardChoices({
         <Button
           variant="outline"
           className="justify-start! text-left"
-          onClick={() => onSelect('option_2_min_collapse_no_elimination')}
+          onClick={choose('option_2_min_collapse_no_elimination')}
         >
           Take part of it for free
         </Button>

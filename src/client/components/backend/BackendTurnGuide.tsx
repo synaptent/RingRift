@@ -391,6 +391,7 @@ export function BackendTurnGuide({
       >
         {canAct && choice?.type === 'line_reward_option' && (
           <LineRewardChoices
+            guardDismiss={guardDismiss}
             waived={linePaymentWaived}
             boardType={gameState.boardType}
             choice={choice}

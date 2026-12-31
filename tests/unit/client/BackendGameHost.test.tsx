@@ -2931,6 +2931,61 @@ describe('BackendGameHost (React host behaviour)', () => {
     }
   });
 
+  it('keeps a second tap on a long line from picking the payment stack', () => {
+    setBackendHostState({ phase: 'line_processing', validMoves: [] });
+    const positions = Array.from({ length: 5 }, (_, x) => ({ x, y: 3 }));
+    const owner = { playerNumber: 1, gameId: 'game-123' };
+    mockPendingChoice = {
+      ...owner,
+      id: 'reward',
+      type: 'line_reward_option',
+      prompt: 'Take a line',
+      options: ['option_1_collapse_all_and_eliminate', 'option_2_min_collapse_no_elimination'],
+      segments: [
+        { optionId: 'whole', positions, isCollapseAll: true },
+        { optionId: 'left', positions: positions.slice(0, 4), isCollapseAll: false },
+        { optionId: 'right', positions: positions.slice(1), isCollapseAll: false },
+      ],
+    };
+    const tap = (button: Element, time: number) => {
+      for (const type of ['pointerdown', 'click']) {
+        const event = new MouseEvent(type, {
+          bubbles: true,
+          detail: 1,
+          clientX: 207,
+          clientY: 381,
+        });
+        Object.defineProperty(event, 'timeStamp', { value: time });
+        fireEvent(button, event);
+      }
+    };
+    const { rerender } = render(<BackendGameHost gameId="game-123" />);
+    tap(screen.getByRole('button', { name: 'Take all 5 spaces for a ring' }), 1000);
+    expect(mockRespondToChoice).toHaveBeenCalledWith('whole');
+
+    const payment = {
+      moveId: 'pay',
+      stackPosition: { x: 0, y: 0 },
+      capHeight: 1,
+      totalHeight: 1,
+      ringsToEliminate: 1,
+    };
+    mockPendingChoice = {
+      ...owner,
+      id: 'payment',
+      type: 'ring_elimination',
+      eliminationContext: 'line',
+      prompt: 'Choose a stack',
+      options: [payment],
+    };
+    rerender(<BackendGameHost gameId="game-123" />);
+    tap(getSquareCell(0, 0), 1080);
+    expect(mockRespondToChoice).toHaveBeenCalledTimes(1);
+    tap(getSquareCell(0, 0), 1430);
+    expect(mockRespondToChoice).toHaveBeenCalledTimes(2);
+    expect(mockRespondToChoice).toHaveBeenLastCalledWith(payment);
+  });
+
   it.each([
     { reverse: false, buried: false },
     { reverse: true, buried: false },

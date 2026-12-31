@@ -143,7 +143,12 @@ function setup(numPlayers = 2, renderBoard = false, rulesSnippet?: string) {
     return answered;
   }
 
-  async function restore(withPayment = true, saved?: GameState, opening?: GameState) {
+  async function restore(
+    withPayment = true,
+    saved?: GameState,
+    opening?: GameState,
+    source: 'custom' | 'curated' | 'vector' = 'custom'
+  ) {
     const position = saved ?? engine().getGameState();
     if (withPayment) {
       position.currentPhase = 'territory_processing';
@@ -183,14 +188,27 @@ function setup(numPlayers = 2, renderBoard = false, rulesSnippet?: string) {
         boardType: 'square8',
         playerCount: numPlayers,
         createdAt: '2026-01-01T00:00:00Z',
-        source: 'custom',
-        ...(saved && { keepSeats: true }),
+        source,
+        ...(saved && source === 'custom' && { keepSeats: true }),
         ...(opening && { opening: serializeGameState(opening) }),
         state: serializeGameState(position),
       });
     });
     if (withPayment) expect(state.sandboxPendingChoice?.type).toBe('ring_elimination');
     else expect(state.sandboxPendingChoice).toBeNull();
+  }
+  async function finishOnTime(first: ReturnType<typeof engine>) {
+    jest.useFakeTimers();
+    try {
+      act(() => {
+        expect(first.forfeitOnTime(first.getGameState().currentPlayer)).toBe(true);
+        state.setSandboxStateVersion((v) => v + 1);
+      });
+      // Finish any board animation before using the result dialog.
+      return within(await screen.findByTestId('victory-modal', {}, { timeout: 6000 }));
+    } finally {
+      jest.useRealTimers();
+    }
   }
   function flag() {
     flagged = true;
@@ -216,6 +234,7 @@ function setup(numPlayers = 2, renderBoard = false, rulesSnippet?: string) {
     start,
     request,
     restore,
+    finishOnTime,
     flag,
   };
 }
@@ -283,6 +302,21 @@ describe('sandbox choice lifetime across game boundaries', () => {
     mockSignedIn = false;
   });
 
+  const tapSameSpot = (button: Element, time: number) =>
+    act(async () => {
+      for (const type of ['pointerdown', 'click']) {
+        const event = new MouseEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          detail: 1,
+          clientX: 329,
+          clientY: 362,
+        });
+        Object.defineProperty(event, 'timeStamp', { value: time });
+        fireEvent(button, event);
+      }
+    });
+
   it.each(['Cancel', 'Place', 'backdrop'])(
     'keeps a second tap on %s in the ring chooser off the board',
     async (action) => {
@@ -295,23 +329,9 @@ describe('sandbox choice lifetime across game boundaries', () => {
         if (!cell) throw new Error('Missing board space');
         return cell;
       };
-      const tap = (button: Element, time: number) =>
-        act(async () => {
-          for (const type of ['pointerdown', 'click']) {
-            const event = new MouseEvent(type, {
-              bubbles: true,
-              cancelable: true,
-              detail: 1,
-              clientX: 329,
-              clientY: 362,
-            });
-            Object.defineProperty(event, 'timeStamp', { value: time });
-            fireEvent(button, event);
-          }
-        });
       fireEvent.contextMenu(space(3, 3));
       const overlay = screen.getByTestId('ring-placement-count-overlay');
-      await tap(
+      await tapSameSpot(
         action === 'backdrop' ? overlay : screen.getByRole('button', { name: action }),
         1000
       );
@@ -326,9 +346,9 @@ describe('sandbox choice lifetime across game boundaries', () => {
         });
       // On a short phone the Place button uncovers a legal diagonal landing.
       const exposed = () => space(placed ? 7 : 5, 7);
-      await tap(exposed(), 1080);
+      await tapSameSpot(exposed(), 1080);
       expect(history()).toHaveLength(placed ? 1 : 0);
-      await tap(exposed(), 1420);
+      await tapSameSpot(exposed(), 1420);
       expect(history()[placed ? 1 : 0]).toMatchObject({
         type: placed ? 'move_stack' : 'place_ring',
         to: { x: placed ? 7 : 5, y: 7 },
@@ -432,18 +452,7 @@ describe('sandbox choice lifetime across game boundaries', () => {
       expect(signal?.aborted).toBe(false);
     }
 
-    if (action === 'Play again') {
-      jest.useFakeTimers();
-      try {
-        act(() => {
-          expect(first.forfeitOnTime(first.getGameState().currentPlayer)).toBe(true);
-          game.state().setSandboxStateVersion((v) => v + 1);
-        });
-        await screen.findByTestId('victory-modal', {}, { timeout: 6000 });
-      } finally {
-        jest.useRealTimers();
-      }
-    }
+    if (action === 'Play again') await game.finishOnTime(first);
     // A live timeout retires the download before the rematch check.
     // A rejected Reset on a still-active board leaves it pending.
     if (when === 'pending') expect(signal?.aborted).toBe(action === 'Play again');
@@ -1093,6 +1102,43 @@ describe('sandbox choice lifetime across game boundaries', () => {
     return game;
   }
 
+  it.each(['live', 'restored'])(
+    'keeps a second tap on a %s line from picking the payment stack',
+    async (kind) => {
+      const game = setup(2, true);
+      const opening = game.engine().getGameState();
+      const current = () => game.engine().getGameState();
+      for (const x of [0, 1, 3, 4]) addMarker(opening.board, { x, y: 2 }, 1);
+      opening.players[0].ringsInHand--;
+      addStack(opening.board, stack, 1);
+      if (kind === 'restored') {
+        opening.currentPhase = 'line_processing';
+        addMarker(opening.board, { x: 2, y: 2 }, 1);
+        opening.players[0].ringsInHand--;
+        addStack(opening.board, { x: 2, y: 3 }, 1);
+      }
+      await game.restore(false, opening);
+      if (kind === 'live') {
+        for (const y of [2, 3]) {
+          await act(async () => {
+            fireEvent.click(getSquareCell(2, y));
+          });
+        }
+      }
+      const name = kind === 'live' ? 'Take all 5 spaces for a ring' : 'Take a6–e6 for a ring';
+      await tapSameSpot(screen.getByRole('button', { name }), 1000);
+      // Finish the animation so the next press reaches the actual payment.
+      fireEvent.keyDown(screen.getByTestId('board-view'), { key: ' ' });
+      expect(current().board.collapsedSpaces.size).toBe(5);
+      expect(game.state().sandboxPendingChoice?.options).toHaveLength(2);
+      await tapSameSpot(getSquareCell(stack.x, stack.y), 1080);
+      expect(current().totalRingsEliminated).toBe(0);
+      await tapSameSpot(getSquareCell(2, 3), 1430);
+      expect(current().totalRingsEliminated).toBe(1);
+      expect(current().board.stacks.has('2,3')).toBe(false);
+    }
+  );
+
   it('lets the player take the second free segment of a restored line', async () => {
     const game = await restoredLine(5);
     await game.visit('/help');
@@ -1337,6 +1383,39 @@ describe('sandbox choice lifetime across game boundaries', () => {
           .getGameState()
           .players.map((p) => p.type)
       ).toEqual(['human', 'human', 'human']);
+    }
+  );
+
+  it.each([
+    { source: 'curated', returnToBoard: false },
+    { source: 'curated', returnToBoard: true },
+    { source: 'vector', returnToBoard: false },
+  ] as const)(
+    'starts with setup rules after a $source exercise (return: $returnToBoard)',
+    async ({ source, returnToBoard }) => {
+      const game = setup();
+      const state = game.state();
+      if (returnToBoard) {
+        act(() => state.setConfig({ ...state.config, rules: { claim: 'last-stack' } }));
+      }
+      const { rulesOptions: _, ...classic } = game.engine().getGameState();
+      await game.restore(false, classic, undefined, source);
+      const practice = game.engine();
+      expect(practice.getGameState().rulesOptions?.scoring).toBeUndefined();
+      if (returnToBoard) {
+        await game.visit('/help');
+        await game.visit('/sandbox');
+        expect(game.engine()).toBe(practice);
+      }
+      const result = await game.finishOnTime(practice);
+      await act(async () => {
+        fireEvent.click(result.getByRole('button', { name: 'Play again' }));
+      });
+      const fresh = game.engine().getGameState();
+      expect(fresh.rulesOptions?.pointsTarget).toBe(48);
+      expect(fresh.rulesOptions?.territoryClaim).toBe(returnToBoard ? undefined : 'keep-a-stack');
+      expect(fresh.players.map((player) => player.ringsInHand)).toEqual([24, 24]);
+      expect(fresh.moveHistory).toHaveLength(0);
     }
   );
 
@@ -2246,20 +2325,8 @@ describe('sandbox choice lifetime across game boundaries', () => {
         game.changeSetup();
         fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
       } else {
-        jest.useFakeTimers();
-        try {
-          act(() => {
-            expect(first.forfeitOnTime(first.getGameState().currentPlayer)).toBe(true);
-            game.state().setSandboxStateVersion((v) => v + 1);
-          });
-          // Finish any board animation before using the result dialog.
-          await screen.findByTestId('victory-modal', {}, { timeout: 6000 });
-        } finally {
-          jest.useRealTimers();
-        }
-        const again = within(screen.getByTestId('victory-modal')).getByRole('button', {
-          name: 'Play again',
-        });
+        const result = await game.finishOnTime(first);
+        const again = result.getByRole('button', { name: 'Play again' });
         await act(async () => {
           fireEvent.click(again);
         });
