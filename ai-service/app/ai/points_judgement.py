@@ -31,6 +31,7 @@ def _easy_rows(*players: str) -> list[tuple[int, dict]]:
 # missing, it plays as that level of today.
 NEW_LADDER: list[tuple[int, dict]] = [
     *_easy_rows("best_of_3", "best_of_6", "quarter", "half"),
+    (2, {"whole_turn_ms": 5_000, "whole_turn_bot": "careful"}),  # the row above, but it often sees your win coming
     (3, {"whole_turn_ms": 10_000, "whole_turn_bot": "greedy"}),  # the best whole turn, no look ahead
     (3, {"whole_turn_ms": 10_000, "whole_turn_bot": "tree_4"}),  # the tree search with 4 trial games a turn
     (3, {"whole_turn_ms": 10_000, "whole_turn_bot": "tree_8"}),

@@ -36,7 +36,7 @@ def new_ladder_row(level: int, tier: LadderTierConfig, fields: dict, whole_turn:
     ``whole_turn`` is the name of the whole-turn player in replies.
     """
     tier, net = replace(tier, **fields), fields.get("whole_turn_net")
-    kind = "easy" if tier.whole_turn_bot in EASY else whole_turn if tier.whole_turn_ms else tier.ai_type.value
+    kind = "heuristic" if tier.whole_turn_bot == "careful" else "easy" if tier.whole_turn_bot in EASY else whole_turn if tier.whole_turn_ms else tier.ai_type.value
     return {
         "difficulty": level,
         "board_type": tier.board_type.value,

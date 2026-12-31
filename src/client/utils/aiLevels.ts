@@ -105,6 +105,10 @@ const PLAYERS: Record<string, [name: string, what: string]> = {
   half: ['Casual', 'Thinks about half of its turns and plays the others at random.'],
   mostly: ['Keen', 'Thinks about most of its turns and plays the others at random.'],
   heuristic: ['Apprentice', 'Looks for the best next step.'],
+  careful: [
+    'Careful',
+    'Looks for the best next step, and in half of its turns checks that you cannot win at once.',
+  ],
   greedy: ['Steady', 'Plays the best whole turn it finds, without looking ahead.'],
   tree_4: ['Curious', 'Tries out four ways the game could go on.'],
   tree_8: ['Eager', 'Tries out eight ways the game could go on.'],
