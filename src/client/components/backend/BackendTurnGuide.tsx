@@ -284,6 +284,7 @@ export function BackendTurnGuide({
                 counts: placement.placeMovesAtPos.map((move) => move.placementCount ?? 1),
                 current: placement.currentCount,
                 onChoose: onPlacementCount,
+                ...(!retryPass && { onCancel: onCancelPlacement }),
               }
             : null
         }
@@ -299,11 +300,7 @@ export function BackendTurnGuide({
             <Button onClick={retryPass} onKeyDown={preventRepeatedChoice}>
               {movingAutomatically ? 'Retry move' : 'Retry pass'}
             </Button>
-          ) : canAct && placement ? (
-            <Button variant="outline" onClick={onCancelPlacement}>
-              Take it back
-            </Button>
-          ) : canAct && optionalStep ? (
+          ) : canAct && !placement && optionalStep ? (
             <Button
               variant="outline"
               key={JSON.stringify([

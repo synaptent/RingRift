@@ -229,3 +229,21 @@ it('lets an incoming question replace a placement preview and keeps its own decl
   fireEvent.keyDown(document.body, { key: 'Enter' });
   expect(sent).not.toHaveBeenCalled();
 });
+
+it('can undo a tentative stack before swapping without committing any rings', () => {
+  const { container, sent } = open();
+  const cell = container.querySelector<HTMLElement>('[data-x="3"][data-y="4"]');
+  if (!cell) throw new Error('Missing placement cell');
+  fireEvent.click(cell);
+  fireEvent.click(cell);
+  const cancel = screen.getByRole('button', { name: 'Take it back' });
+  const count = screen.getByRole('group', { name: 'Rings to place' });
+  expect(count.parentElement).toContainElement(cancel);
+  expect(screen.getByRole('button', { name: '2' })).toHaveAttribute('aria-pressed', 'true');
+  fireEvent.click(cancel);
+  expect(cancel).not.toBeInTheDocument();
+  expect(sent).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Swap colours' }));
+  expect(sent).toHaveBeenCalledTimes(1);
+  expect(sent.mock.calls[0][0].move.moveType).toBe('swap_sides');
+});

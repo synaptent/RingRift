@@ -13,6 +13,8 @@ export interface PlacementCount {
   counts: number[];
   current: number;
   onChoose: (count: number) => void;
+  /** Hosted games preview the placement until a landing is chosen. */
+  onCancel?: () => void;
 }
 
 export interface TurnGuidePanelProps {
@@ -33,10 +35,12 @@ export interface TurnGuidePanelProps {
   children?: ReactNode;
 }
 
-function RingCount({ counts, current, onChoose }: PlacementCount) {
+function RingCount({ counts, current, onChoose, onCancel }: PlacementCount) {
   return (
-    <fieldset aria-live="off" className="flex items-center gap-2">
-      <legend className="float-left mr-1 text-base text-soft">Rings to place</legend>
+    <fieldset aria-live="off" className={clsx('flex items-center', onCancel ? 'gap-1' : 'gap-2')}>
+      <legend className={clsx('float-left text-soft', onCancel ? 'text-sm' : 'mr-1 text-base')}>
+        Rings<span className={onCancel ? 'sr-only lg:not-sr-only' : undefined}> to place</span>
+      </legend>
       {counts.map((count) => (
         <button
           key={count}
@@ -137,12 +141,37 @@ export function TurnGuidePanel({
       <div
         role="status"
         aria-atomic={adjustable ? false : undefined}
-        className={clsx('grid gap-1.5 lg:gap-3', adjustable && 'justify-self-stretch')}
+        className={clsx(
+          'grid gap-1.5 lg:gap-3',
+          adjustable && 'justify-self-stretch',
+          placement?.onCancel && 'max-[22rem]:gap-1'
+        )}
       >
-        <h2 className="text-[1.6rem] leading-[1.05] lg:text-4xl">{guide.title}</h2>
+        {/* Leave space for the controls even when the opponent's clock takes a second row. */}
+        <h2
+          className={clsx(
+            'text-[1.6rem] leading-[1.05] lg:text-4xl',
+            placement?.onCancel && 'max-[22rem]:text-base max-[22rem]:leading-none'
+          )}
+        >
+          {guide.title}
+        </h2>
         {/* A warning can expire between touch-down and release. Keep its wrapping
             text below the choices so the pressed button stays under the finger. */}
-        {adjustable && <RingCount {...adjustable} />}
+        {placement?.onCancel ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {adjustable && <RingCount {...adjustable} />}
+            <Button
+              variant="outline"
+              className="w-14 px-0! py-0! text-sm! leading-4! lg:w-auto lg:px-3!"
+              onClick={placement.onCancel}
+            >
+              Take it back
+            </Button>
+          </div>
+        ) : (
+          adjustable && <RingCount {...adjustable} />
+        )}
         {warning ? (
           <MoveWarning reason={warning} />
         ) : (
