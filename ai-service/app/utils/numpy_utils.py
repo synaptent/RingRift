@@ -30,7 +30,6 @@ from __future__ import annotations
 import logging
 import sys
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 
@@ -50,8 +49,8 @@ if not hasattr(np, "_core"):
         sys.modules["numpy._core._methods"] = _numpy_core._methods
 
 __all__ = [
-    "safe_load_npz",
     "EXPECTED_TRAINING_KEYS",
+    "safe_load_npz",
 ]
 
 logger = logging.getLogger(__name__)
@@ -128,9 +127,8 @@ def safe_load_npz(
         raise FileNotFoundError(f"NPZ file not found: {path}")
 
     # Try safe loading first (no pickle)
+    data = np.load(path, mmap_mode=mmap_mode, allow_pickle=False)
     try:
-        data = np.load(path, mmap_mode=mmap_mode, allow_pickle=False)
-
         # Force eager loading of all arrays to detect object arrays that need pickle.
         # NpzFile loads arrays lazily, so ValueError is raised when accessing, not loading.
         for key in data.files:
@@ -143,6 +141,9 @@ def safe_load_npz(
         return data
 
     except ValueError as safe_error:
+        close = getattr(data, "close", None)
+        if callable(close):
+            close()
         # ValueError is raised when pickle is required but disallowed
         if "allow_pickle=False" not in str(safe_error) and "pickle" not in str(safe_error).lower():
             # Not a pickle-related error, re-raise
@@ -163,13 +164,22 @@ def safe_load_npz(
                 path,
             )
 
-        data = np.load(path, mmap_mode=mmap_mode, allow_pickle=True)
-
-        # Validate keys if requested
-        if expected_keys is not None:
-            _validate_npz_keys(data, expected_keys, path)
-
-        return data
+        fallback_data = np.load(path, mmap_mode=mmap_mode, allow_pickle=True)
+        try:
+            # Validate keys if requested
+            if expected_keys is not None:
+                _validate_npz_keys(fallback_data, expected_keys, path)
+            return fallback_data
+        except BaseException:
+            fallback_close = getattr(fallback_data, "close", None)
+            if callable(fallback_close):
+                fallback_close()
+            raise
+    except BaseException:
+        close = getattr(data, "close", None)
+        if callable(close):
+            close()
+        raise
 
 
 def _validate_npz_keys(
