@@ -241,6 +241,47 @@ describe('the turn guide while a move is on its way to the server', () => {
     expect(guide()).toHaveTextContent('Sending your move');
   });
 
+  it('keeps one Enter from both opening and closing Controls as focus moves', () => {
+    mustMove();
+    const opener = screen.getByTestId('board-controls-button');
+    opener.focus();
+    fireEvent.click(opener);
+    const close = screen.getByTestId('board-controls-close-button');
+    expect(close).toHaveFocus();
+    expect(fireEvent.keyDown(close, { key: 'Enter', repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(close, { key: 'Enter' })).toBe(true);
+    fireEvent.click(close);
+    expect(opener).toHaveFocus();
+    expect(fireEvent.keyDown(opener, { key: 'Enter', repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(opener, { key: 'Enter' })).toBe(true);
+  });
+
+  it.each(['1', 'Take it back'])(
+    'protects the pending rings when Enter returns from Controls to %s',
+    (name) => {
+      const { sent } = open({ currentPhase: 'ring_placement' }, [
+        place,
+        { ...place, id: 'place-2', placementCount: 2 } as Move,
+        { ...place, id: 'place-3', placementCount: 3 } as Move,
+      ]);
+      press(from);
+      const three = screen.getByRole('button', { name: '3', pressed: false });
+      fireEvent.click(three);
+      const target = screen.getByRole('button', { name });
+      target.focus();
+      fireEvent.keyDown(target, { key: '?' });
+      fireEvent.click(screen.getByTestId('board-controls-close-button'));
+      expect(target).toHaveFocus();
+      expect(fireEvent.keyDown(target, { key: 'Enter', repeat: true })).toBe(false);
+      expect(three).toHaveAttribute('aria-pressed', 'true');
+      expect(fireEvent.keyDown(target, { key: 'Enter' })).toBe(true);
+      fireEvent.click(target);
+      if (name === '1') expect(target).toHaveAttribute('aria-pressed', 'true');
+      else expect(three).not.toBeInTheDocument();
+      expect(sent).not.toHaveBeenCalled();
+    }
+  );
+
   it.each(['button', 'stack'])(
     'clears a missed landing when changing the pending count by %s',
     (method) => {

@@ -1,4 +1,5 @@
 import { useRef } from 'react';
+import { preventHeldEnter } from '../utils/playbackShortcuts';
 import { Button } from './ui/Button';
 import { Dialog, type DialogProps } from './ui/Dialog';
 
@@ -79,6 +80,7 @@ export function BoardControlsOverlay({
           className="min-h-11! min-w-11! shrink-0"
           aria-label="Close board controls"
           onClick={onClose}
+          onKeyDown={preventHeldEnter}
           data-testid="board-controls-close-button"
           ref={closeButtonRef}
         >
