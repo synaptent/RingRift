@@ -441,7 +441,7 @@ class TableHandlersMixin(BaseP2PHandler):
                 db_path: str, status: str | None
             ) -> list[tuple[Any, ...]]:
                 """Fetch A/B test rows - runs in thread pool."""
-                with p2p_db_connection(db_path) as conn:
+                with p2p_db_connection(db_path, read_only=True) as conn:
                     cursor = conn.cursor()
                     if status:
                         cursor.execute(
