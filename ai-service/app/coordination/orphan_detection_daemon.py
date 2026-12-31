@@ -145,7 +145,7 @@ class OrphanDetectionDaemon(HandlerBase):
         """
         try:
             self._failed_orphans_db.parent.mkdir(parents=True, exist_ok=True)
-            with sqlite3.connect(self._failed_orphans_db) as conn:
+            with closing(sqlite3.connect(self._failed_orphans_db)) as conn, conn:
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS failed_orphans (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -174,7 +174,7 @@ class OrphanDetectionDaemon(HandlerBase):
         P0.2 Dec 2025: Ensures orphaned data is not permanently lost.
         """
         try:
-            with sqlite3.connect(self._failed_orphans_db) as conn:
+            with closing(sqlite3.connect(self._failed_orphans_db)) as conn, conn:
                 conn.execute("""
                     INSERT OR REPLACE INTO failed_orphans
                     (path, board_type, num_players, game_count, error_message, retry_count, last_retry_at)
@@ -197,7 +197,7 @@ class OrphanDetectionDaemon(HandlerBase):
     def _clear_failed_orphan(self, path: Path) -> None:
         """Remove successfully registered orphan from failed table."""
         try:
-            with sqlite3.connect(self._failed_orphans_db) as conn:
+            with closing(sqlite3.connect(self._failed_orphans_db)) as conn, conn:
                 conn.execute("DELETE FROM failed_orphans WHERE path = ?", (str(path),))
                 conn.commit()
         except Exception as e:
