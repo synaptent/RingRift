@@ -54,11 +54,14 @@ function Choices<T extends string>({
 }) {
   const name = useId();
   return (
-    <fieldset className="min-w-0">
+    <fieldset className="@container min-w-0">
       <legend className="mb-3 font-display text-xl font-bold">{title}</legend>
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid gap-3 sm:@min-[30rem]:grid-cols-3">
         {choices.map((choice) => (
-          <label key={choice.id} className="choice block px-4 py-3">
+          <label
+            key={choice.id}
+            className="choice block px-4 py-3 wrap-anywhere @max-[8rem]:px-1.5"
+          >
             <input
               type="radio"
               name={name}

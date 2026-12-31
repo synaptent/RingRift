@@ -7,7 +7,7 @@ export type BoardControlsOverlayMode = 'backend' | 'sandbox' | 'spectator';
 export interface BoardControlsOverlayProps {
   /** An online game, a game on this device, or an online game being watched. */
   mode: BoardControlsOverlayMode;
-  onClose: () => void;
+  onClose: (event?: React.MouseEvent) => void;
 }
 
 function Key({ children }: { children: string }) {

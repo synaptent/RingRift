@@ -113,7 +113,7 @@ function releaseDialog(layer: DialogLayer) {
 
 export interface DialogProps {
   isOpen: boolean;
-  onClose: () => void;
+  onClose: (event?: React.MouseEvent) => void;
   /** Role for the dialog element (default: dialog). */
   role?: 'dialog' | 'alertdialog' | undefined;
   /**
@@ -280,7 +280,7 @@ export function Dialog({
         closeOnBackdropClick
           ? (event) => {
               if (event.target === event.currentTarget) {
-                onClose();
+                onClose(event);
               }
             }
           : undefined

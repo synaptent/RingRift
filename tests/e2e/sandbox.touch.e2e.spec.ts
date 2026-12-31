@@ -90,6 +90,21 @@ test.describe('Sandbox touch-first flows (mobile)', () => {
     // The page should now tell the other player what to do.
     await expect(page.getByTestId('turn-guide')).toContainText('Player 2');
   });
+
+  test('both players can read the complete score with enlarged text', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+
+    for (const seat of [1, 2]) {
+      const panel = page.getByTestId(`player-panel-${seat}`);
+      await expect(panel).toContainText('Territory');
+      // Check the card itself. A total can cross its edge and still be on screen.
+      await expect.poll(() => panel.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    }
+  });
 });
 
 test.describe('First turn on a landscape phone', () => {
@@ -125,6 +140,23 @@ test.describe('Keeping the opening cell under a finger', () => {
     ['sq8-2h', 3],
     ['hex8-2h', 0],
   ] as const) {
+    test(`${preset} accepts a first tap after rotation with large text`, async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 568 });
+      await goToSandbox(page, '/sandbox?preset=' + preset);
+      const board = page.getByTestId('board-view');
+      await expect(board).toBeVisible();
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '200%';
+      });
+      await page.setViewportSize({ width: 568, height: 320 });
+
+      const cell = board.locator(`button[data-x="${coordinate}"][data-y="${coordinate}"]`);
+      await expect(cell).toBeVisible();
+      await cell.tap();
+      await expect(cell).toHaveAttribute('aria-pressed', 'true');
+      await expect(board.locator('.valid-move-cell').first()).toBeVisible();
+    });
+
     test(`${preset} on a short landscape screen takes the tap at the original point`, async ({
       page,
       browserName,
@@ -154,6 +186,39 @@ test.describe('Keeping the opening cell under a finger', () => {
       await expect(cell).toBeInViewport({ ratio: 1 });
       await page.touchscreen.tap(point.x, point.y);
       await expect(cell).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    test(`${preset} shows the whole ring choice with large text after Undo`, async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 480 });
+      await goToSandbox(page, '/sandbox?preset=' + preset);
+      const board = page.getByTestId('board-view');
+      await expect(board).toBeVisible();
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '200%';
+      });
+      const source = board.locator(`button[data-x="${coordinate}"][data-y="${coordinate}"]`);
+      await source.tap();
+      const counts = page.getByRole('group', { name: 'Rings to place' });
+      const two = counts.getByRole('button', { name: '2', exact: true });
+      await two.tap();
+      await expect(two).toHaveAttribute('aria-pressed', 'true');
+      await board.locator('.valid-move-cell').first().tap();
+      await expect(source).toHaveAccessibleName(/marker/i);
+      await page.getByRole('button', { name: 'Undo', exact: true }).tap();
+
+      // Read the instruction from the top, before a tap can scroll the choices into view.
+      const heading = page.getByTestId('turn-guide').getByRole('heading');
+      // Rounding a half-pixel position up can clip the top of the heading.
+      await heading.evaluate((el) => {
+        window.scrollTo({
+          top: Math.floor(window.scrollY + el.getBoundingClientRect().top),
+          behavior: 'instant',
+        });
+      });
+      await expect(heading).toBeInViewport({ ratio: 1 });
+      await expect(counts).toBeInViewport({ ratio: 1 });
+      await expect(two).toHaveAttribute('aria-pressed', 'true');
+      await expect(source).toHaveAttribute('aria-pressed', 'true');
     });
 
     for (const [width, height, taller] of [
