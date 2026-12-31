@@ -832,24 +832,15 @@ class SyncCoordinator:
     _data_server_port: int = 8766
 
     async def start_data_server(self, port: int = 8766) -> bool:
-        """Start the aria2 data server for serving files to other nodes.
-
-        This allows other nodes to download files from this node using aria2.
-
-        Args:
-            port: Port to serve on (default: 8766)
-
-        Returns:
-            True if server started successfully
-        """
-        if self._data_server_process is not None:
+        """Start the aria2 data server for serving files to other nodes."""
+        if self.is_data_server_running():
             logger.warning("Data server already running")
             return True
 
+        self._data_server_process = None
         self._data_server_port = port
 
         try:
-            # Start the data server as a subprocess
             script_path = Path(__file__).parent.parent.parent / "scripts" / "aria2_data_sync.py"
             if not script_path.exists():
                 logger.error(f"Data server script not found: {script_path}")
@@ -862,13 +853,11 @@ class SyncCoordinator:
             self._data_server_process = await asyncio.create_subprocess_exec(
                 sys.executable, str(script_path), "serve", "--port", str(port),
                 env={**os.environ, **({AUTH_TOKEN_ENV: token} if token else {})},
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
             )
 
-            # Give it a moment to start
             await asyncio.sleep(0.5)
-
             if self._data_server_process.returncode is not None:
                 logger.error("Data server failed to start")
                 self._data_server_process = None
@@ -886,15 +875,23 @@ class SyncCoordinator:
             return False
 
     async def stop_data_server(self) -> None:
-        """Stop the aria2 data server."""
-        if self._data_server_process is None:
+        """Stop the aria2 data server and reap the child process."""
+        proc = self._data_server_process
+        if proc is None:
             return
 
         try:
-            self._data_server_process.terminate()
-            await asyncio.wait_for(self._data_server_process.wait(), timeout=5.0)
+            if proc.returncode is None:
+                proc.terminate()
+                await asyncio.wait_for(proc.wait(), timeout=5.0)
+        except ProcessLookupError:
+            pass
         except asyncio.TimeoutError:
-            self._data_server_process.kill()
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            await proc.wait()
         finally:
             self._data_server_process = None
             update_data_server_status(self._data_server_port, False)
