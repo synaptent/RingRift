@@ -595,7 +595,7 @@ export const SandboxGameHost: React.FC = () => {
     (scenario: LoadableScenario): ClientSandboxEngine | null => {
       // Validation must finish before setConfig or initLocalSandboxEngine.
       const playback = prepareRecordedPlayback(scenario);
-      const { boardType, playerCount, selfPlayMeta, keepSeats, state } = scenario;
+      const { boardType, playerCount, selfPlayMeta, keepSeats, state, source } = scenario;
       const playerTypes = scenario.practice
         ? guidedSeats(playerCount)
         : scenarioSeats(playerCount, Boolean(selfPlayMeta), keepSeats);
@@ -628,7 +628,7 @@ export const SandboxGameHost: React.FC = () => {
         scenario.opening,
         !selfPlayMeta
       );
-      if (scenario.source !== 'custom') builtInPositions.add(engine);
+      if (source === 'curated' || source === 'vector') builtInPositions.add(engine);
       return engine;
     },
     [
