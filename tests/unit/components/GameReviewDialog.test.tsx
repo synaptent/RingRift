@@ -84,6 +84,59 @@ describe('recording review recovery', () => {
     }
   );
 
+  it.each([
+    [
+      'territory_control',
+      [29, 30],
+      'You won. Nobody could play on, so the most territory wins. You claimed 29 spaces.',
+    ],
+    [
+      'ring_elimination',
+      [14, 49],
+      'Player 2 won. Player 2 scored 49 points. The first to 48 wins.',
+    ],
+  ] as const)(
+    'explains a local %s result only at the last step',
+    async (reason, points, expected) => {
+      const end = createTestGameState({
+        gameStatus: 'completed',
+        currentPhase: 'game_over',
+        winner: reason === 'territory_control' ? 1 : 2,
+        territoryVictoryMinimum: 33,
+        players: [
+          createTestPlayer(1, { territorySpaces: 29, ringsInHand: 0 }),
+          createTestPlayer(2, { territorySpaces: 21, ringsInHand: 0 }),
+        ],
+        rulesOptions: { scoring: 'multiplier', pointsTarget: 48 },
+        turnPoints: { points: [...points], ringsAtTurnStart: 0 },
+      });
+      const game: GameReview = {
+        localReason: reason,
+        moves: [{ ...createTestMove(1), type: 'no_territory_action' }],
+        boardAt: () => board,
+        stateAt: (step) => (step === 1 ? end : createTestGameState()),
+      };
+      await act(async () => {
+        render(
+          <GameReviewDialog
+            load={async () => game}
+            onBack={back}
+            {...(reason === 'territory_control' && {
+              nameOf: (seat: number) => (seat === 1 ? 'You' : 'Computer'),
+            })}
+          />
+        );
+      });
+      const step = screen.getByTestId('review-step');
+      expect(step).not.toHaveTextContent(/won/);
+      fireEvent.click(screen.getByRole('button', { name: 'Jump to end' }));
+      expect(step).toHaveTextContent('had no area to claim.');
+      expect(step).toHaveTextContent(expected);
+      fireEvent.click(screen.getByRole('button', { name: 'Step back' }));
+      expect(step).not.toHaveTextContent(/won/);
+    }
+  );
+
   it('explains an opening clock ending on the only board', async () => {
     const engine = new ClientSandboxEngine({
       config: { boardType: 'square8', numPlayers: 2, playerKinds: ['human', 'ai'] },

@@ -1,5 +1,5 @@
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
-import { loadGuestReview } from '../../../src/client/services/gameReview';
+import { loadGuestReview, loadSandboxReview } from '../../../src/client/services/gameReview';
 import { getGuestGame, type LocalGameRecord } from '../../../src/client/services/LocalGameStorage';
 import { SeededRNG } from '../../../src/shared/utils/rng';
 import { pointsTarget } from '../../../src/shared/engine/multiplierScoring';
@@ -69,6 +69,12 @@ describe('offline replay through the production sandbox', () => {
       };
       jest.mocked(getGuestGame).mockResolvedValue(saved);
       const review = await loadGuestReview(saved.id);
+      const immediate = await loadSandboxReview(
+        state,
+        (step) => engine.getStateAtMoveIndex(step),
+        result
+      );
+      expect([immediate.localReason, review.localReason]).toEqual([reason, reason]);
       const frame = (index: number) => {
         const board = review.boardAt(index);
         if (!board) throw new Error(`Missing board at action ${index}`);
