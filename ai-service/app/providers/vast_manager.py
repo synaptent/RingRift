@@ -10,6 +10,7 @@ Requires: vastai CLI installed and configured
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -674,9 +675,8 @@ sleep 2 && pgrep -f generate_data | head -1
                 if proc.returncode == 0 and os.path.exists(local_path):
                     # Count games
                     try:
-                        conn = sqlite3.connect(local_path)
-                        count = conn.execute("SELECT COUNT(*) FROM games").fetchone()[0]
-                        conn.close()
+                        with contextlib.closing(sqlite3.connect(local_path)) as conn:
+                            count = conn.execute("SELECT COUNT(*) FROM games").fetchone()[0]
                         total_games += count
                     except (sqlite3.Error, OSError):
                         pass

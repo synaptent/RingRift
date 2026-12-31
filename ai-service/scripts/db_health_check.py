@@ -78,7 +78,11 @@ def _connect_readonly(db_path: Path, *, in_use: bool = False) -> sqlite3.Connect
     if not in_use and _is_closed_wal(db_path):
         uri += "&immutable=1"
     conn = sqlite3.connect(uri, uri=True)
-    conn.execute("PRAGMA query_only=ON")
+    try:
+        conn.execute("PRAGMA query_only=ON")
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 

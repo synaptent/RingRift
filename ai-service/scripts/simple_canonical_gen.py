@@ -22,31 +22,35 @@ from app.training.initial_state import create_initial_state
 def create_db(db_path: str):
     """Create a SQLite DB with canonical schema."""
     conn = sqlite3.connect(db_path)
-    cur = conn.cursor()
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS game_records (
-            id TEXT PRIMARY KEY,
-            board_type TEXT,
-            num_players INTEGER,
-            winner INTEGER,
-            final_scores TEXT,
-            created_at TEXT,
-            metadata TEXT
-        )
-    """)
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS game_moves (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            game_id TEXT,
-            move_number INTEGER,
-            player INTEGER,
-            move_type TEXT,
-            move_data TEXT,
-            game_phase TEXT,
-            FOREIGN KEY(game_id) REFERENCES game_records(id)
-        )
-    """)
-    conn.commit()
+    try:
+        cur = conn.cursor()
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS game_records (
+                id TEXT PRIMARY KEY,
+                board_type TEXT,
+                num_players INTEGER,
+                winner INTEGER,
+                final_scores TEXT,
+                created_at TEXT,
+                metadata TEXT
+            )
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS game_moves (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                game_id TEXT,
+                move_number INTEGER,
+                player INTEGER,
+                move_type TEXT,
+                move_data TEXT,
+                game_phase TEXT,
+                FOREIGN KEY(game_id) REFERENCES game_records(id)
+            )
+        """)
+        conn.commit()
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 
