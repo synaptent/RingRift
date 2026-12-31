@@ -175,13 +175,23 @@ def _run_cmd_tee(
     assert proc.stdout is not None
 
     lines: list[str] = []
-    for line in proc.stdout:
-        print(line, end="", file=sys.stderr, flush=True)
-        lines.append(line)
-        if len(lines) > max_output_lines:
-            lines.pop(0)
+    try:
+        for line in proc.stdout:
+            print(line, end="", file=sys.stderr, flush=True)
+            lines.append(line)
+            if len(lines) > max_output_lines:
+                lines.pop(0)
 
-    rc = proc.wait()
+        rc = proc.wait()
+    except BaseException:
+        if proc.poll() is None:
+            proc.kill()
+            with suppress(OSError, subprocess.TimeoutExpired):
+                proc.wait(timeout=5)
+        raise
+    finally:
+        with suppress(OSError):
+            proc.stdout.close()
     stdout = "".join(lines)
     return subprocess.CompletedProcess(cmd, rc, stdout=stdout, stderr="")
 
