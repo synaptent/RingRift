@@ -24,9 +24,12 @@ import contextlib
 import gc
 import logging
 import math
+import threading
 import warnings
+from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
@@ -45,17 +48,17 @@ logger = logging.getLogger(__name__)
 # =============================================================================
 
 _NNUE_CACHE: dict[tuple[str, int, str | None, str], nn.Module] = {}
+_NNUE_CACHE_LOCK = threading.RLock()
 
 
 def clear_nnue_cache() -> None:
-    """Clear the NNUE model cache and release memory."""
-    cache_size = len(_NNUE_CACHE)
-
-    for model in _NNUE_CACHE.values():
-        with contextlib.suppress(Exception):
-            model.cpu()
-
-    _NNUE_CACHE.clear()
+    """Clear the NNUE model cache without moving in-use models off GPU/MPS."""
+    with _NNUE_CACHE_LOCK:
+        cache_size = len(_NNUE_CACHE)
+        # Models are not moved to CPU here: searches still running (for
+        # example during /ai/reload_models) may hold them. GPU/MPS memory is
+        # released once nothing references a model any more.
+        _NNUE_CACHE.clear()
 
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
@@ -67,6 +70,20 @@ def clear_nnue_cache() -> None:
 
     if cache_size > 0:
         logger.info(f"Cleared NNUE cache ({cache_size} models)")
+
+
+def clear_reload_model_caches(clear_model_cache_fn: Callable[[], Any] | None = None) -> None:
+    """Clear neural-net and NNUE model caches for live /ai/reload_models requests."""
+    if clear_model_cache_fn is not None:
+        try:
+            clear_model_cache_fn()
+            logger.info("[ModelReload] Cleared model cache")
+        except Exception as e:
+            logger.warning(f"[ModelReload] Error clearing model cache: {e}")
+    try:
+        clear_nnue_cache()
+    except Exception as e:
+        logger.warning(f"[ModelReload] Error clearing NNUE cache: {e}")
 
 
 # =============================================================================
@@ -1623,12 +1640,18 @@ def load_nnue_model(
     # Keep one module per selection and device. Re-resolve the alias on
     # every lookup, including after an offline request allowed fresh weights.
     model_path = Path(model_path)
+    cache_key = (board_type.value, num_players, model_id, str(device))
     digest = checkpoint_digest(model_path)
     if digest and not checkpoint_permitted(model_path, digest):
+        with _NNUE_CACHE_LOCK:
+            _NNUE_CACHE.pop(cache_key, None)
         logger.warning("NNUE checkpoint blocked or checksum mismatch at %s", model_path)
         return None
-    cache_key = (board_type.value, num_players, model_id, str(device))
-    cached = _NNUE_CACHE.get(cache_key)
+    if not digest:
+        with _NNUE_CACHE_LOCK:
+            _NNUE_CACHE.pop(cache_key, None)
+    with _NNUE_CACHE_LOCK:
+        cached = _NNUE_CACHE.get(cache_key)
     if (
         digest and cached is not None
         and cached.loaded_checkpoint_path == str(model_path)
@@ -1670,7 +1693,8 @@ def load_nnue_model(
 
     # Cache the model
     if not model.used_fresh_weights:
-        _NNUE_CACHE[cache_key] = model
+        with _NNUE_CACHE_LOCK:
+            _NNUE_CACHE[cache_key] = model
 
     return model
 
