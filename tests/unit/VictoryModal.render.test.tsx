@@ -321,6 +321,9 @@ describe('VictoryModal final points', () => {
     expect(rows[0].cells[1]).toHaveTextContent('Cara');
     expect(rows[1].cells[1]).toHaveTextContent('Alice');
     expect(rows[2].cells[1]).toHaveTextContent('Bob');
+    // With three columns of numbers a fixed width leaves a phone no room for the names.
+    for (const name of [/^Points/, /^Territory/])
+      expect(screen.getByRole('columnheader', { name })).toHaveClass('@max-[24rem]:w-px');
   });
 
   it('keeps valid legacy tiebreak scores on finished boards', () => {
