@@ -2,6 +2,7 @@ import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
+import { useRematchPress } from '../../../src/client/hooks/useRematchPress';
 import type { GameReviewLoader } from '../../../src/client/services/gameReview';
 import { VictoryModal } from '../../../src/client/components/VictoryModal';
 import { Dialog } from '../../../src/client/components/ui/Dialog';
@@ -808,6 +809,50 @@ describe('VictoryModal – action buttons', () => {
     await userEvent.click(lobbyButton);
 
     expect(onReturnToLobby).toHaveBeenCalled();
+  });
+
+  it('does not start a rematch on a double tap on Back to result', () => {
+    const play = jest.fn();
+    const players = createPlayers();
+
+    function Result() {
+      const { playAgain } = useRematchPress(play, false);
+      return (
+        <VictoryModal
+          isOpen
+          isSandbox
+          players={players}
+          gameState={createGameState(players)}
+          gameResult={createGameResult(2, 'timeout')}
+          onReview={jest.fn(() => new Promise<never>(() => {}))}
+          onRematch={playAgain}
+          onClose={jest.fn()}
+          onReturnToLobby={jest.fn()}
+        />
+      );
+    }
+
+    function tap(button: HTMLElement, time: number) {
+      for (const type of ['pointerdown', 'click']) {
+        const event = new MouseEvent(type, {
+          bubbles: true,
+          detail: 1,
+          clientX: 142,
+          clientY: 294,
+        });
+        Object.defineProperty(event, 'timeStamp', { value: time });
+        fireEvent(button, event);
+      }
+    }
+
+    render(<Result />);
+    fireEvent.click(screen.getByRole('button', { name: 'Review game' }));
+    tap(screen.getByRole('button', { name: 'Back to result' }), 1000);
+    const again = screen.getByRole('button', { name: /play again/i });
+    tap(again, 1050);
+    expect(play).not.toHaveBeenCalled();
+    tap(again, 1500);
+    expect(play).toHaveBeenCalledTimes(1);
   });
 
   it('shows Play Again button when onRematch is provided', () => {
