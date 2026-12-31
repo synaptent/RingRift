@@ -12,6 +12,7 @@ import { WaysToWin } from '../game/WaysToWin';
 import { Button } from '../ui/Button';
 import { GameSyncService } from '../../services/GameSyncService';
 import { getReplayService } from '../../services/ReplayService';
+import { BEST_OF_TWO } from '../../utils/aiLevels';
 import { usesLandTarget } from '../../../shared/engine/core';
 import { countsRealMoves } from '../../../shared/engine/realMoves';
 import { isKeptOutOfSaves } from '../../../shared/engine/standardRules';
@@ -278,8 +279,11 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
     // A browser-hosted board can use a different opponent for each seat.
     // Only a live profile confirms that a seat switched to local play.
     const serviceSeats: string[] = [];
+    if (gameState?.players.some((player) => player.username === BEST_OF_TWO)) {
+      sandboxModeNotes.push(`${BEST_OF_TWO} chooses its moves in your browser.`);
+    }
     for (const player of gameState?.players ?? []) {
-      if (player.type !== 'ai') continue;
+      if (player.type !== 'ai' || player.username === BEST_OF_TWO) continue;
       const seat = `player ${player.playerNumber}`;
       if (player.aiProfile?.mode === 'local_heuristic') {
         sandboxModeNotes.push(

@@ -81,6 +81,7 @@ export interface GameLifecycleDeps {
   timeControl: SandboxTimeControl;
 
   hasBoard: boolean;
+  bestOfTwoActive?: boolean;
   /** Current sandbox configuration */
   config: LocalConfig;
   /** Update sandbox configuration */
@@ -236,7 +237,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
    * Start a game using only the local sandbox engine (no backend attempt).
    */
   const startLocalGame = useCallback(
-    (snapshot: LocalConfig, localOnly = false) => {
+    (snapshot: LocalConfig, localOnly = false, practice?: 'best_of_2') => {
       clearSandboxChoices();
       const interactionHandler = createSandboxInteractionHandler(
         snapshot.playerTypes.slice(0, snapshot.numPlayers)
@@ -255,7 +256,8 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
 
       // If the first player is an AI, immediately start the sandbox AI turn loop.
       if (engine) {
-        engine.configureOpponents?.(localOnly);
+        if (practice) engine.configureOpponents?.(true, practice);
+        else engine.configureOpponents?.(localOnly);
         const state = engine.getGameState();
         const current = state.players.find((p) => p.playerNumber === state.currentPlayer);
         if (current && current.type === 'ai') {
@@ -398,6 +400,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
       );
 
       const snapshot: LocalConfig = {
+        ...(preset.id === 'practice' && { rules: config.rules }),
         boardType: preset.config.boardType,
         numPlayers: preset.config.numPlayers,
         playerTypes: updatedTypes,
@@ -405,7 +408,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
       };
 
       const applyPreset = () => {
-        if (preset.id === 'learn-basics' || preset.id === 'learn-basics-hex8') {
+        if (preset.practice === 'best_of_2') {
           markWelcomeSeen();
           setSandboxMode('beginner'); // Enable beginner mode for tutorial hints
         }
@@ -413,14 +416,28 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
         resetGameUIState();
         setConfig(snapshot);
       };
+      if (preset.practice === 'best_of_2') {
+        // The guided opponent plays on this device and is no level of the ladder.
+        void launch.run(async (signal) => {
+          if (signal.aborted) return;
+          applyPreset();
+          setLastLoadedScenario(null);
+          startLocalGame(snapshot, true, preset.practice);
+        });
+        return;
+      }
       // On the setup screen keep the preset editable even if play is declined.
       if (!hasBoard) applyPreset();
       void startGame(snapshot, hasBoard ? applyPreset : undefined);
     },
     [
       hasBoard,
+      launch,
+      setLastLoadedScenario,
+      startLocalGame,
       config.playerTypes,
       config.aiDifficulties,
+      config.rules,
       setConfig,
       markWelcomeSeen,
       setSandboxMode,
@@ -449,19 +466,21 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
       const levels = config.playerTypes
         .slice(0, config.numPlayers)
         .flatMap((type, i) => (type === 'ai' ? [config.aiDifficulties[i] ?? 4] : []));
-      const mode = staysOnDevice(
-        config.boardType,
-        rulesForNewGame(config.boardType, config.numPlayers, config.rules)
-      )
-        ? 'local_heuristic'
-        : await checkOpponents(
-            config.boardType,
-            config.numPlayers,
-            levels,
-            false,
-            signal,
-            'rematch'
-          );
+      const mode =
+        deps.bestOfTwoActive === true ||
+        staysOnDevice(
+          config.boardType,
+          rulesForNewGame(config.boardType, config.numPlayers, config.rules)
+        )
+          ? 'local_heuristic'
+          : await checkOpponents(
+              config.boardType,
+              config.numPlayers,
+              levels,
+              false,
+              signal,
+              'rematch'
+            );
       if (!mode || signal.aborted) return;
 
       // Reset state and start a new game with the same configuration.
@@ -490,7 +509,8 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
 
       // If the first player is AI, start the AI turn loop
       if (engine) {
-        engine.configureOpponents?.(mode === 'local_heuristic');
+        if (deps.bestOfTwoActive === true) engine.configureOpponents?.(true, 'best_of_2');
+        else engine.configureOpponents?.(mode === 'local_heuristic');
         const state = engine.getGameState();
         const current = state.players.find((p) => p.playerNumber === state.currentPlayer);
         if (current && current.type === 'ai') {
@@ -500,6 +520,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
     });
   }, [
     launch,
+    deps.bestOfTwoActive,
     config,
     createSandboxInteractionHandler,
     initLocalSandboxEngine,

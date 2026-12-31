@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useState } from 'react';
 import clsx from 'clsx';
 import { LocalConfig, LocalPlayerType } from '../contexts/SandboxContext';
-import { QUICK_START_PRESETS, type QuickStartPreset } from '../config/quickStartPresets';
+import { guided, type QuickStartPreset } from '../config/quickStartPresets';
 import { useOfferedLevels } from '../hooks/useOfferedLevels';
 import type { OfferedLevel } from '../utils/aiLevels';
 import { AILevelAvailability } from './AILevelAvailability';
@@ -152,7 +152,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
   const minutes = Math.round(timeControl.initialTimeMs / 60000);
   const seconds = Math.round(timeControl.incrementMs / 1000);
   const board = BOARD_CHOICES.find(({ value }) => value === config.boardType);
-  const guided = QUICK_START_PRESETS.find(({ id }) => id === 'learn-basics');
+  const lesson = guided('practice', config.boardType, config.numPlayers);
 
   const summary = [
     board?.name,
@@ -181,16 +181,12 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
         <div>
           <h2 className="text-2xl font-bold">First game?</h2>
           <p className="max-w-[46ch]">
-            Play an easy computer on the small square board, with each step explained as you reach
-            it.
+            Each step is explained as you reach it. The computer, called Best of two, thinks of two
+            turns and plays the better one. This game: {board?.name}, {config.numPlayers} players.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-          <Button
-            type="button"
-            data-game-start=""
-            onClick={() => guided && onQuickStartPreset(guided)}
-          >
+          <Button type="button" data-game-start="" onClick={() => onQuickStartPreset(lesson)}>
             Start the guided game
           </Button>
           <button

@@ -9,7 +9,8 @@ export interface PositionCheckOptions {
   playback?: boolean;
   fork?: GameState;
   keepSeats?: boolean;
-  rules?: GameState['rulesOptions'];
+  /** Nothing to check: these computers play on this device. */
+  onDevice?: boolean;
   owner?: AbortSignal | undefined;
 }
 

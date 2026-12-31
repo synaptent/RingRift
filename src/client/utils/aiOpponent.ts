@@ -1,5 +1,5 @@
-import { matchingTier, readLevels } from './aiLevels';
-import type { BoardType, CreateGameRequest } from '../../shared/types/game';
+import { BEST_OF_TWO, matchingTier, readLevels } from './aiLevels';
+import type { BoardType, CreateGameRequest, Player } from '../../shared/types/game';
 
 type Mode = 'service' | 'local_heuristic';
 type OpponentChoice = 'back' | 'retry' | 'local';
@@ -292,6 +292,7 @@ export class SandboxOpponents {
 
   cancelPending(): void {
     // A player may return to this board. Keep the consent history.
+    this.practice?.reset();
     const previous = this.pending;
     this.pending = new AbortController();
     previous.abort();
@@ -300,7 +301,8 @@ export class SandboxOpponents {
   constructor(
     private readonly localOnly = false,
     private readonly movesPlayed: () => number = () => 0,
-    private readonly seatFor?: (id: string) => number | undefined
+    private readonly seatFor?: (id: string) => number | undefined,
+    readonly practice?: import('../sandbox/bestOfTwo').BestOfTwo
   ) {}
 
   /** The same consent for a game that was taken back to an earlier move. */
@@ -308,9 +310,24 @@ export class SandboxOpponents {
     movesPlayed: () => number,
     seatFor: (id: string) => number | undefined
   ): SandboxOpponents {
-    const next = new SandboxOpponents(this.localOnly, movesPlayed, seatFor);
+    const next = new SandboxOpponents(this.localOnly, movesPlayed, seatFor, this.practice?.fresh());
     this.local.forEach((move, id) => next.local.set(id, Math.min(move, movesPlayed())));
     return next;
+  }
+
+  /** The seat with the opponent that really plays it, or undefined when a level does. */
+  asPlayed(player: Player): Player | undefined {
+    const localAfterMove = player.type === 'ai' ? this.localAfterMove(player.id) : undefined;
+    if (localAfterMove === undefined) return undefined;
+    return {
+      ...player,
+      ...(this.practice && { username: BEST_OF_TWO }),
+      aiProfile: {
+        mode: 'local_heuristic',
+        difficulty: player.aiProfile?.difficulty ?? player.aiDifficulty ?? 4,
+        localAfterMove,
+      },
+    };
   }
 
   localAfterMove(id: string): number | undefined {

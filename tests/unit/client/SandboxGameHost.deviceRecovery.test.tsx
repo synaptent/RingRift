@@ -96,6 +96,9 @@ it('distinguishes a loaded position from a recorded game and records a fresh rem
   await open();
   await choose();
   expect(engine().getStateAtMoveIndex(0)).not.toBeNull();
+  // The saved guided game comes back with its own opponent, not with a numbered level.
+  expect(engine().bestOfTwoActive).toBe(true);
+  expect(checkOpponents).not.toHaveBeenCalled();
   expect(panel().queryByText('Automatic saving is on.')).not.toBeInTheDocument();
   expect(panel().getByText('This game won’t be saved as a replay.')).toBeInTheDocument();
   expect(panel().getByRole('checkbox', { name: 'Save future games' })).toBeChecked();
@@ -109,7 +112,7 @@ it('distinguishes a loaded position from a recorded game and records a fresh rem
   });
   expect(engine()).not.toBe(restored);
   expect(engine().getGameState().moveHistory).toHaveLength(0);
-  expect(engine().getAIDifficulty(2)).toBe(2);
+  expect(engine().bestOfTwoActive).toBe(true);
   expect(panel().getByText('Automatic saving is on.')).toBeInTheDocument();
   await act(async () => {
     fireEvent.click(getSquareCell(2, 2));

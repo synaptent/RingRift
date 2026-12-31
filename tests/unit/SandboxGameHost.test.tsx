@@ -443,13 +443,9 @@ describe('SandboxGameHost', () => {
         return finish;
       }
 
-      it('keeps the old result off screen from the first render through the guided check', async () => {
-        const finish = openPreset('learn-basics');
-        const oldResult = screen.queryByRole('dialog');
-        await waitFor(() => expect(checkOpponents).toHaveBeenCalledTimes(1));
-        expect(screen.queryByRole('dialog')).toBeNull();
-        expect(oldResult).toBeNull();
-        expect(screen.getByText('Checking AI opponents…')).toBeVisible();
+      it('replaces the old result with a guided local practice board without a service check', async () => {
+        const previous = finishGame(['human', 'ai'], 1, 1);
+        previous.unmount();
         sandboxValue.initLocalSandboxEngine.mockImplementation(() => {
           const current = createTestGameState({ currentPlayer: 1 });
           sandboxValue.sandboxEngine = {
@@ -460,9 +456,14 @@ describe('SandboxGameHost', () => {
           };
           return sandboxValue.sandboxEngine;
         });
-        await act(async () => {
-          finish();
-        });
+        previous.remount('/sandbox?preset=learn-basics');
+        expect(screen.queryByRole('dialog')).toBeNull();
+        await waitFor(() => expect(sandboxValue.initLocalSandboxEngine).toHaveBeenCalledTimes(1));
+        expect(checkOpponents).not.toHaveBeenCalled();
+        expect(sandboxValue.sandboxEngine.configureOpponents).toHaveBeenCalledWith(
+          true,
+          'best_of_2'
+        );
         expect(screen.queryByRole('dialog')).toBeNull();
         expect(sandboxValue.setSandboxMode).toHaveBeenCalledWith('beginner');
         expect(sandboxValue.initLocalSandboxEngine).toHaveBeenCalledTimes(1);
@@ -483,7 +484,7 @@ describe('SandboxGameHost', () => {
             .mockImplementationOnce(
               jest.requireActual('../../src/client/utils/aiOpponent').checkOpponents
             );
-          previous.remount('/sandbox?preset=learn-basics-hex8');
+          previous.remount('/sandbox?preset=hex8-1h-1ai');
           const cancel = await screen.findByRole('button', { name: 'Cancel new game' });
           await user.click(cancel);
           expect(cancel).not.toBeInTheDocument();
@@ -496,12 +497,12 @@ describe('SandboxGameHost', () => {
       });
 
       it('restores the result on cancellation and ignores the late check', async () => {
-        const finish = openPreset('learn-basics-hex8');
+        const finish = openPreset('hex8-1h-1ai');
         await waitFor(() => expect(checkOpponents).toHaveBeenCalledTimes(1));
         expect(checkOpponents).toHaveBeenCalledWith(
           'hex8',
           2,
-          [2],
+          [5],
           false,
           expect.any(AbortSignal),
           'preset'
@@ -1904,7 +1905,7 @@ describe('SandboxGameHost', () => {
   });
 
   describe('setup opponent check focus', () => {
-    function begin(guided = false) {
+    function begin() {
       let decline!: () => void;
       jest.mocked(checkOpponents).mockReturnValueOnce(
         new Promise<null>((resolve) => {
@@ -1918,7 +1919,7 @@ describe('SandboxGameHost', () => {
         </MemoryRouter>
       );
       const start = screen.getByRole('button', {
-        name: guided ? 'Start the guided game' : 'Start game',
+        name: 'Start game',
       });
       start.focus();
       fireEvent.click(start);
@@ -1941,8 +1942,8 @@ describe('SandboxGameHost', () => {
       expect(start).toHaveFocus();
     });
 
-    it('returns to the selected guided game when the player declines an alternative', async () => {
-      const { start, cancel, decline } = begin(true);
+    it('returns to the selected service game when the player declines an alternative', async () => {
+      const { start, cancel, decline } = begin();
       cancel.focus();
       await act(async () => {
         decline();

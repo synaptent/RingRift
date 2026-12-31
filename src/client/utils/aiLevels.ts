@@ -169,3 +169,6 @@ export function offeredLevels(
     return { id, name, shortDescription, usualMs: (USUAL_SECONDS[player] ?? 1) * 1000 };
   });
 }
+
+/** The practice opponent of the guided game. The name also marks its seats in a saved position. */
+export const BEST_OF_TWO = 'Best of two';

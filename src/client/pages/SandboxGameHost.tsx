@@ -47,7 +47,7 @@ import { LineRewardChoices } from '../components/game/LineRewardChoices';
 import { GameTable } from '../components/game/GameTable';
 import { GameTopBar } from '../components/game/GameTopBar';
 import { TurnGuidePanel } from '../components/game/TurnGuidePanel';
-import { namePlayers } from '../components/game/playerNames';
+import { namePlayers, spokenName } from '../components/game/playerNames';
 import {
   DECLINE_LABEL,
   describeChain,
@@ -77,7 +77,7 @@ import { AIThinkTimeProgress } from '../components/AIThinkTimeProgress';
 import { SandboxGameConfig } from '../components/SandboxGameConfig';
 import { SiteNav } from '../components/SiteNav';
 import { BOARD_CHOICES } from '../components/BoardPicker';
-import { QUICK_START_PRESETS } from '../config/quickStartPresets';
+import { guidedSeats, QUICK_START_PRESETS } from '../config/quickStartPresets';
 import type { LoadableScenario } from '../sandbox/scenarioTypes';
 import {
   BoardState,
@@ -567,12 +567,12 @@ export const SandboxGameHost: React.FC = () => {
         playback = false,
         keepSeats = false,
         fork,
-        rules = fork?.rulesOptions,
+        onDevice = !!fork && staysOnDevice(board, fork.rulesOptions),
         owner,
       }: PositionCheckOptions
     ) =>
       runPosition(async (signal) => {
-        if (staysOnDevice(board, rules)) return 'local_heuristic' as const;
+        if (onDevice) return 'local_heuristic' as const;
         const levels = scenarioSeats(count, playback, keepSeats).flatMap((kind, i) =>
           kind === 'ai' ? [config.aiDifficulties[i] ?? 4] : []
         );
@@ -594,7 +594,9 @@ export const SandboxGameHost: React.FC = () => {
       // Validation must finish before setConfig or initLocalSandboxEngine.
       const playback = prepareRecordedPlayback(scenario);
       const { boardType, playerCount, selfPlayMeta, keepSeats } = scenario;
-      const playerTypes = scenarioSeats(playerCount, Boolean(selfPlayMeta), keepSeats);
+      const playerTypes = scenario.practice
+        ? guidedSeats(playerCount)
+        : scenarioSeats(playerCount, Boolean(selfPlayMeta), keepSeats);
       const aiDifficulties = config.aiDifficulties.slice(0, playerCount);
       setConfig((prev) => ({
         ...prev,
@@ -744,7 +746,7 @@ export const SandboxGameHost: React.FC = () => {
           owner: archiveSignal,
           playback: Boolean(selfPlayMeta),
           keepSeats: scenario.keepSeats ?? false,
-          rules: state.rulesOptions,
+          onDevice: !!scenario.practice || staysOnDevice(boardType, state.rulesOptions),
         });
         // A different filter or recording may own the browser by the time the check returns.
         if (archiveSignal?.aborted) return undefined;
@@ -752,7 +754,7 @@ export const SandboxGameHost: React.FC = () => {
         const engine = loadPosition(scenario);
         if (!engine) return archiveSignal && { error: 'Could not load this recording.' };
         loadedFrom.current = opener;
-        engine.configureOpponents(mode === 'local_heuristic');
+        engine.configureOpponents(mode === 'local_heuristic', scenario.practice);
         restorePlacedStack(engine);
         // Finish imported passes here. Only useSandboxAITracking starts live AI turns.
         if (scenario.resumeFromNotation) {
@@ -991,6 +993,7 @@ export const SandboxGameHost: React.FC = () => {
   // Game lifecycle: start, reset, rematch, and preset handlers via extracted hook
   const { actions: lifecycleActions } = useSandboxGameLifecycle({
     hasBoard: !!sandboxEngine,
+    bestOfTwoActive: sandboxEngine?.bestOfTwoActive === true,
     launch,
     clockEnabled: sandboxClockEnabled,
     timeControl: sandboxTimeControl,
@@ -1152,8 +1155,7 @@ export const SandboxGameHost: React.FC = () => {
   // AI service status: tracks connection status and fallback mode
   const { state: aiServiceState, actions: aiServiceActions } = useSandboxAIServiceStatus();
 
-  // A service warning belongs to the game it happened in: clear it when a new
-  // game (or scenario) replaces the engine, so it does not carry over.
+  // A service warning belongs to one game: clear it when a new engine takes over.
   const { resetForNewGame: resetAiServiceStatus } = aiServiceActions;
   useEffect(() => {
     resetAiServiceStatus();
@@ -1173,8 +1175,8 @@ export const SandboxGameHost: React.FC = () => {
   const currentPlayerForAnnouncements =
     shownComputer ??
     sandboxGameState?.players.find((p) => p.playerNumber === sandboxGameState.currentPlayer);
-  const currentPlayerName =
-    currentPlayerForAnnouncements?.username || `Player ${sandboxGameState?.currentPlayer ?? 1}`;
+  const spokenSeat = currentPlayerForAnnouncements?.playerNumber ?? sandboxGameState?.currentPlayer;
+  const currentPlayerName = spokenName(sandboxGameState?.players, spokenSeat ?? 1);
   // Personal feedback requires exactly one human seat in the current roster, including after swaps.
   const humanSeats = sandboxGameState?.players.filter((player) => player.type === 'human');
   const humanSeat = humanSeats?.length === 1 ? humanSeats[0].playerNumber : undefined;
@@ -1201,9 +1203,7 @@ export const SandboxGameHost: React.FC = () => {
     scoreEnding: finalScoring,
     ...(sandboxVictoryResult && { victoryCondition: sandboxVictoryResult.reason }),
     ...(sandboxVictoryResult?.winner !== undefined && {
-      winnerName:
-        sandboxGameState?.players.find((p) => p.playerNumber === sandboxVictoryResult.winner)
-          ?.username || `Player ${sandboxVictoryResult.winner}`,
+      winnerName: spokenName(sandboxGameState?.players, sandboxVictoryResult.winner),
     }),
     isWinner: humanSeat !== undefined && sandboxVictoryResult?.winner === humanSeat,
     announce,

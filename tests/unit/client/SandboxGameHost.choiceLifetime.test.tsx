@@ -1254,7 +1254,7 @@ describe('sandbox choice lifetime across game boundaries', () => {
             reply = resolve;
           })
         );
-        await game.visit('/sandbox?preset=learn-basics');
+        await game.visit('/sandbox?preset=sq8-1h-1ai');
         expect(check).toHaveBeenCalledTimes(1);
         expect(check.mock.calls[0].slice(0, 2)).toEqual(['square8', 2]);
         const whileChecking = game.state().config;
@@ -1447,7 +1447,7 @@ describe('sandbox choice lifetime across game boundaries', () => {
     expect(game.fromScenario()).toBe(true);
     const waiting = game.resolver();
     jest.mocked(checkOpponents).mockResolvedValueOnce(null);
-    await game.visit('/sandbox?preset=learn-basics');
+    await game.visit('/sandbox?preset=sq8-1h-1ai');
     expect(game.fromScenario()).toBe(true);
     expect(game.resolver()).toBe(waiting);
     await act(async () => {
@@ -1469,7 +1469,7 @@ describe('sandbox choice lifetime across game boundaries', () => {
         reply = () => resolve('service');
       })
     );
-    await game.visit('/sandbox?preset=learn-basics');
+    await game.visit('/sandbox?preset=sq8-1h-1ai');
     await game.visit('/sandbox?preset=hex8-2h');
     expect(check).toHaveBeenCalledTimes(1);
     expect(game.engine()).toBe(old);
@@ -1487,7 +1487,7 @@ describe('sandbox choice lifetime across game boundaries', () => {
         .players.map((p) => p.type)
     ).toEqual(['human', 'ai']);
     expect(game.state().config.playerTypes.slice(0, 2)).toEqual(['human', 'ai']);
-    expect(game.state().sandboxMode).toBe('beginner');
+    expect(game.state().sandboxMode).toBe('debug');
     expect(game.fromScenario()).toBe(false);
     expect(game.state().sandboxPendingChoice).toBeNull();
     expect(game.state().sandboxCaptureChoice).toBeNull();
@@ -1503,7 +1503,7 @@ describe('sandbox choice lifetime across game boundaries', () => {
         reply = () => resolve('service');
       })
     );
-    await game.visit('/sandbox?preset=learn-basics');
+    await game.visit('/sandbox?preset=sq8-1h-1ai');
     game.changeSetup();
     await act(async () => {
       reply();
@@ -2025,10 +2025,10 @@ describe('sandbox choice lifetime across game boundaries', () => {
     const game = setup();
     act(() => game.actions().resetToSetup());
     jest.mocked(checkOpponents).mockResolvedValueOnce(null);
-    await game.visit('/sandbox?preset=learn-basics');
+    await game.visit('/sandbox?preset=sq8-1h-1ai');
     expect(game.state().sandboxEngine).toBeNull();
     expect(game.state().config.playerTypes.slice(0, 2)).toEqual(['human', 'ai']);
-    expect(game.state().sandboxMode).toBe('beginner');
+    expect(game.state().sandboxMode).toBe('debug');
   });
 
   it.each([false, true])(

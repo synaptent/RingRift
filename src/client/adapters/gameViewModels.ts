@@ -52,6 +52,7 @@ import {
   type MoveNotationOptions,
 } from '../../shared/engine/notation';
 import type { ConnectionStatus } from '../domain/GameAPI';
+import { BEST_OF_TWO } from '../utils/aiLevels';
 import { hasFinalScore } from '../utils/roomResult';
 import { placesFor } from './finalPlaces';
 import { SCORE_ENDING_LABEL } from '../utils/completedGames';
@@ -685,7 +686,10 @@ function toAIInfoViewModel(player: Player): AIInfoViewModel {
 
   const difficulty = player.aiProfile?.difficulty ?? player.aiDifficulty ?? 5;
   if (player.aiProfile?.mode === 'local_heuristic')
-    return { isAI: true, aiTypeLabel: getAITypeLabel('local') };
+    return {
+      isAI: true,
+      aiTypeLabel: player.username === BEST_OF_TWO ? BEST_OF_TWO : getAITypeLabel('local'),
+    };
   const aiType = player.aiProfile?.aiType;
   const diffInfo = getAIDifficultyInfo(difficulty);
 

@@ -2,7 +2,7 @@ import { test, expect, type Locator, type Response } from '@playwright/test';
 import { deserializeGameState } from '../../src/shared/engine/contracts/serialization';
 import { getValidMoves } from '../../src/shared/engine/orchestration/turnOrchestrator';
 import { matchServiceMove } from '../../src/shared/engine/serviceMove';
-import { assertNoErrors } from './helpers/test-utils';
+import { assertNoErrors, startAgainstLevel2 } from './helpers/test-utils';
 
 test.describe('Landing page', () => {
   test.beforeEach(async ({ page }) => {
@@ -88,11 +88,14 @@ for (const [boardType, width] of [
     test.use({ hasTouch: touch, viewport: { width, height: touch ? 667 : 800 } });
     test.describe.configure({ retries: 0 });
 
-    test('a new guest plays a guided turn and gets a Level 2 reply', async ({ page }, info) => {
+    test('a new guest plays a guided turn against Best of two on this device', async ({ page }) => {
       const errors: string[] = [];
       page.on('pageerror', (error) => errors.push(error.message));
+      const asked: string[] = [];
+      page.on('request', (request) => {
+        if (request.url().includes('/sandbox/ai/move')) asked.push(request.url());
+      });
       const press = (target: Locator) => (touch ? target.tap() : target.click());
-      // Start with a fresh guest profile, not the returning-player sandbox helper.
       if (boardType === 'square8') {
         await page.goto('/');
         const first = page.getByRole('main').getByRole('link').first();
@@ -102,6 +105,32 @@ for (const [boardType, width] of [
       } else {
         await page.goto('/sandbox?preset=learn-basics-hex8');
       }
+      const board = page.getByTestId('board-view');
+      const guide = page.getByTestId('turn-guide');
+      const computer = page.getByTestId('player-panel-2');
+      await expect(guide).toContainText('Your turn: place a ring', { timeout: 30_000 });
+      await expect(computer).toContainText('Best of two');
+      await expect(computer).toContainText('24 rings to place');
+      const cell = (x: number, y: number) => board.locator(`button[data-x="${x}"][data-y="${y}"]`);
+      const center = boardType === 'square8' ? 3 : 0;
+      await press(cell(center, center));
+      await expect(guide).toContainText('Now move 1 or more spaces');
+      await press(cell(center + 1, center));
+      // The computer has placed a ring once its panel counts fewer than 24.
+      await expect(computer).not.toContainText('24 rings to place', { timeout: 30_000 });
+      await expect(guide).toContainText('Your turn: place a ring', { timeout: 30_000 });
+      expect(asked).toEqual([]);
+      await expect(page.getByText('weaker than usual')).toHaveCount(0);
+      await assertNoErrors(page);
+      expect(errors).toEqual([]);
+    });
+
+    test('a new guest plays a turn and gets a Level 2 reply', async ({ page }, info) => {
+      const errors: string[] = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+      const press = (target: Locator) => (touch ? target.tap() : target.click());
+      // Start with a fresh guest profile, not the returning-player sandbox helper.
+      await startAgainstLevel2(page, boardType);
 
       const board = page.getByTestId('board-view');
       const guide = page.getByTestId('turn-guide');

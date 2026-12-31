@@ -26,7 +26,7 @@ for (const [preset, width, cells, goal] of [
         await expect(guide).toContainText('Your turn: place a ring', { timeout: 30_000 });
         await expect(board.locator('button')).toHaveCount(cells);
         await expect(page.getByTestId('player-clock-1')).toHaveText('15:00');
-        await expect(computer).toContainText('Level 2');
+        await expect(computer).toContainText('Best of two');
         for (const panel of [player, computer]) {
           await expect(panel).toContainText('24 rings to place');
           await expect(panel).toContainText(`0 of ${goal}`);
@@ -69,6 +69,11 @@ for (const [preset, width, cells, goal] of [
         'Player 1 ran out of time. Player 2 won.'
       );
       await press(review.getByRole('button', { name: 'Back to result' }));
+      // The setup page reads the list of levels. From here on nothing may ask the service.
+      const asked: string[] = [];
+      page.on('request', (request) => {
+        if (request.url().includes('/sandbox/ai/')) asked.push(request.url());
+      });
       await press(result.getByRole('button', { name: 'Play again' }));
       await expect(result).toBeHidden();
       await opening();
@@ -91,6 +96,14 @@ for (const [preset, width, cells, goal] of [
       }
       await press(first);
       await expect(guide).toContainText('Now move 1 or more spaces');
+
+      // The guided opponent answers on this device: no service, no stand-in warning.
+      await press(board.getByRole('button', { name: /Valid move target/ }).first());
+      // It may place up to three rings at once.
+      await expect(computer).toContainText(/2[1-3] rings to place/, { timeout: 15_000 });
+      await expect(guide).toContainText('Your turn', { timeout: 15_000 });
+      await expect(page.getByText(/weaker/i)).toHaveCount(0);
+      expect(asked).toEqual([]);
       expect(errors).toEqual([]);
     });
   });

@@ -1,21 +1,21 @@
 import { expect, test } from '@playwright/test';
-import { assertNoErrors } from './helpers/test-utils';
+import { assertNoErrors, startAgainstLevel2 } from './helpers/test-utils';
 
 test.describe.configure({ retries: 0 });
 test.use({ hasTouch: true, viewport: { width: 375, height: 667 } });
 
-for (const [preset, reclaim] of [
-  ['learn-basics', true],
-  ['learn-basics-hex8', true],
-  ['learn-basics', false],
-  ['learn-basics-hex8', false],
+for (const [boardType, reclaim] of [
+  ['square8', true],
+  ['hex8', true],
+  ['square8', false],
+  ['hex8', false],
 ] as const) {
   const choice = reclaim ? 'take the stack back' : 'choose another space';
-  test(`${preset}: ${choice} on a phone`, async ({ page }, info) => {
+  test(`${boardType}: ${choice} on a phone`, async ({ page }, info) => {
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     const point = (x: number) =>
-      preset === 'learn-basics' ? { x: x + 3, y: 3 } : { x, y: 0, z: -x };
+      boardType === 'square8' ? { x: x + 3, y: 3 } : { x, y: 0, z: -x };
     const board = page.getByTestId('board-view');
     const cell = (x: number) => {
       const pos = point(x);
@@ -29,12 +29,7 @@ for (const [preset, reclaim] of [
         : { type: 'move_stack', player: 2, from: point(1), to: point(-1) };
       return route.fulfill({ json: { move } });
     });
-    if (preset === 'learn-basics') {
-      await page.goto('/');
-      await page.getByRole('link', { name: 'Start the guided game' }).tap();
-    } else {
-      await page.goto(`/sandbox?preset=${preset}`);
-    }
+    await startAgainstLevel2(page, boardType);
     const guide = page.getByTestId('turn-guide');
     await expect(guide).toContainText('Your turn: place a ring', { timeout: 30_000 });
     await cell(0).tap();
@@ -42,7 +37,7 @@ for (const [preset, reclaim] of [
     await cell(1).tap();
     const recap = guide.getByText('Computer put its ring on top, so it could move your stack.');
     await expect(recap).toBeInViewport({ ratio: 1 });
-    const target = preset === 'learn-basics' ? 'c5' : 'e6';
+    const target = boardType === 'square8' ? 'c5' : 'e6';
     const stack = cell(-1);
     await expect(stack).toHaveAccessibleName(
       new RegExp(`^Cell ${target}[.] Stack height 2, cap 1, player 2`)
@@ -52,7 +47,7 @@ for (const [preset, reclaim] of [
     ).toBeInViewport({ ratio: 1 });
     await expect(guide).toContainText('Your turn: place a ring');
     if (reclaim) {
-      await info.attach(`stack-control-${preset}`, {
+      await info.attach(`stack-control-${boardType}`, {
         body: await page.screenshot({ animations: 'disabled' }),
         contentType: 'image/png',
       });
@@ -62,7 +57,7 @@ for (const [preset, reclaim] of [
       await expect(guide).toContainText('Now move 3 or more spaces');
       await expect(stack).toHaveAttribute('aria-label', /Stack height 3, cap 1, player 1/);
       await expect(cell(2)).toHaveAttribute('aria-label', /valid move target/i);
-      await info.attach(`reclaimed-${preset}`, {
+      await info.attach(`reclaimed-${boardType}`, {
         body: await page.screenshot({ animations: 'disabled' }),
         contentType: 'image/png',
       });
