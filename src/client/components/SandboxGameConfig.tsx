@@ -62,12 +62,12 @@ function LevelPicker({
   const name = useId();
   const level = levels.find(({ id }) => id === value);
   return (
-    <fieldset className="min-w-0">
+    <fieldset className="@container min-w-0">
       <legend className="mb-3 font-display text-xl font-bold">{label}</legend>
       <div
         className={clsx(
-          'grid grid-cols-5 gap-2',
-          levels.length > 10 ? 'sm:grid-cols-7' : 'sm:grid-cols-10'
+          'grid grid-cols-4 gap-2 @min-[11rem]:grid-cols-5',
+          levels.length > 10 ? 'sm:@min-[17rem]:grid-cols-7' : 'sm:@min-[24rem]:grid-cols-10'
         )}
       >
         {levels.map(({ id, name: title }) => (
@@ -203,9 +203,9 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
         </div>
       </section>
 
-      <fieldset className="min-w-0">
+      <fieldset className="@container min-w-0">
         <legend className="mb-3 font-display text-xl font-bold">Who is playing?</legend>
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="grid gap-3 sm:@min-[28rem]:grid-cols-3">
           {(
             [
               [
@@ -223,7 +223,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
               ['watch', 'Two computers', 'Watch them play each other.', ['ai', 'ai']],
             ] as [string, string, string, LocalPlayerType[]][]
           ).map(([value, title, note, types]) => (
-            <label key={value} className="choice block px-4 py-3">
+            <label key={value} className="choice block px-4 py-3 wrap-anywhere">
               <input
                 type="radio"
                 name={opponentName}
