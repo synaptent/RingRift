@@ -379,13 +379,18 @@ export function GameReviewDialog({
           event.preventDefault();
         }
       }}
-      className="mx-2 max-h-[94dvh] w-full max-w-xl overflow-auto rounded-2xl bg-ground text-ink shadow-2xl"
+      className="@container mx-2 max-h-[94dvh] w-full max-w-xl overflow-auto rounded-2xl bg-ground text-ink shadow-2xl"
     >
-      <div className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-ground px-4 py-3">
-        <h2 ref={header} id="review-title" tabIndex={-1} className="text-2xl focus:outline-none">
+      <div className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-ground px-4 py-3 @max-[19rem]:static @max-[19rem]:flex-col @max-[19rem]:items-stretch @max-[19rem]:px-2">
+        <h2
+          ref={header}
+          id="review-title"
+          tabIndex={-1}
+          className="text-2xl wrap-anywhere focus:outline-none"
+        >
           Game review
         </h2>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 wrap-anywhere @min-[19rem]:flex-nowrap">
           {review && board && (
             <Button
               variant="secondary"
@@ -474,7 +479,7 @@ export function GameReviewDialog({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-semibold">Game notation (RGN)</span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2 wrap-anywhere">
                     <Button size="sm" variant="secondary" onClick={() => void handleCopyNotation()}>
                       {copyFeedback === 'Copied' ? 'Copied RGN' : 'Copy RGN'}
                     </Button>
