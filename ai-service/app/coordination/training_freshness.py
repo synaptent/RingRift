@@ -428,9 +428,19 @@ class TrainingFreshnessChecker:
 
     def _get_db_game_count(self, db_path: Path) -> int:
         """Get game count from a database."""
+        if not db_path.exists():
+            return 0
         try:
-            import sqlite3
-            with sqlite3.connect(db_path, timeout=SQLITE_CONNECT_TIMEOUT) as conn:
+            from contextlib import closing
+            from app.utils.sqlite_utils import open_readonly_sqlite
+
+            with closing(
+                open_readonly_sqlite(
+                    db_path,
+                    timeout=SQLITE_CONNECT_TIMEOUT,
+                    recover_hot_journal=True,
+                )
+            ) as conn:
                 cursor = conn.execute("SELECT COUNT(*) FROM games")
                 return cursor.fetchone()[0]
         except Exception as e:
@@ -450,11 +460,20 @@ class TrainingFreshnessChecker:
         Returns:
             Unix timestamp of newest game, or None if unavailable
         """
+        if not db_path.exists():
+            return None
         try:
-            import sqlite3
+            from contextlib import closing
             from datetime import datetime
+            from app.utils.sqlite_utils import open_readonly_sqlite
 
-            with sqlite3.connect(db_path, timeout=SQLITE_CONNECT_TIMEOUT) as conn:
+            with closing(
+                open_readonly_sqlite(
+                    db_path,
+                    timeout=SQLITE_CONNECT_TIMEOUT,
+                    recover_hot_journal=True,
+                )
+            ) as conn:
                 # Get the newest game's created_at timestamp
                 cursor = conn.execute(
                     "SELECT MAX(created_at) FROM games WHERE created_at IS NOT NULL"
