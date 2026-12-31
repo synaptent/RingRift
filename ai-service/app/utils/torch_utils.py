@@ -17,7 +17,8 @@ import contextlib
 import hashlib
 import logging
 import os
-import tempfile
+import secrets
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -73,24 +74,34 @@ def write_checksum_file(model_path: str | Path) -> Path:
     checksum = compute_model_checksum(model_path)
 
     checksum_path = model_path.with_suffix(model_path.suffix + ".sha256")
-    tmp_path: str | None = None
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=checksum_path.parent,
-            prefix=f".{checksum_path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as f:
-            tmp_path = f.name
+        existing_mode: int | None = stat.S_IMODE(checksum_path.stat().st_mode)
+    except OSError:
+        existing_mode = None
+
+    tmp_path: Path | None = None
+    try:
+        # O_CREAT with 0o666 applies the process umask atomically without
+        # mutating global umask state; if replacing an existing sidecar, restore
+        # its permissions before swapping it into place.
+        while True:
+            candidate = checksum_path.parent / f".{checksum_path.name}.{secrets.token_hex(6)}.tmp"
+            try:
+                fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+                tmp_path = candidate
+                break
+            except FileExistsError:
+                continue
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(f"{checksum}  {model_path.name}\n")
+        if existing_mode is not None:
+            os.chmod(tmp_path, existing_mode)
         os.replace(tmp_path, checksum_path)
         tmp_path = None
     finally:
         if tmp_path is not None:
             with contextlib.suppress(OSError):
-                os.unlink(tmp_path)
+                tmp_path.unlink()
 
     logger.info(f"[ModelIntegrity] Wrote checksum to {checksum_path}")
     return checksum_path

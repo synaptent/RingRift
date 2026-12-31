@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -126,3 +128,22 @@ def test_valid_sidecar_and_absent_sidecar_still_work(tmp_path: Path) -> None:
     assert sidecar.exists()
     assert verify_model_checksum(ckpt)[0] is True
     assert "weight" in safe_load_checkpoint(ckpt)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file permission bits")
+def test_write_checksum_file_respects_umask_and_preserves_existing_mode(tmp_path: Path) -> None:
+    """Atomic write_checksum_file must use 0666-umask for new files and preserve existing modes."""
+    from app.utils.torch_utils import write_checksum_file
+
+    ckpt = _make_checkpoint(tmp_path)
+    # Create a reference file to read the effective umask without mutating it.
+    probe = tmp_path / "umask_probe"
+    probe.write_text("", encoding="utf-8")
+    expected_new_mode = stat.S_IMODE(probe.stat().st_mode)
+
+    sidecar = write_checksum_file(ckpt)
+    assert stat.S_IMODE(sidecar.stat().st_mode) == expected_new_mode
+
+    os.chmod(sidecar, 0o640)
+    write_checksum_file(ckpt)
+    assert stat.S_IMODE(sidecar.stat().st_mode) == 0o640
