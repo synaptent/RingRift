@@ -169,13 +169,14 @@ On 30 December 2026 the project owner decided that settings which test best, als
 On joined sides these are 24 rings, **51 points**, [leaving a ring behind](#an-option-leaving-a-ring-behind) at moves and jumps with
 any number of rings a turn, and the rule for [a lost single ring](#a-lost-single-ring). Endings are territory / points / other in percent:
 
-| Rules                                | Average over kinds of player | Learning bot             |
-| ------------------------------------ | ---------------------------- | ------------------------ |
-| **Leaving a ring, to 51 (new game)** | 38 / 50 / 12                 | 41 / 50 / 9, 35 / 60 / 5 |
-| Leaving a ring, to 54                | 43 / 38 / 19                 | 51 / 33 / 16             |
-| Only markers, to 40 (before)         | 40 / 40 / 21                 | 47 / 34 / 19             |
+| Rules                                | Average over kinds of player | Learning bot             | Long games of strong players |
+| ------------------------------------ | ---------------------------- | ------------------------ | ---------------------------- |
+| **Leaving a ring, to 51 (new game)** | 37 / 51 / 13                 | 41 / 50 / 9, 35 / 60 / 5 | 32 / 61 / 8 (200 games)      |
+| Leaving a ring, to 54                | 44 / 39 / 17                 | 51 / 33 / 16             | 45 / 44 / 11                 |
+| Only markers, to 40 (before)         | 40 / 40 / 21                 | 47 / 34 / 19             |                              |
 
-The aim is 30 to 60% by territory, 30 to 60% by points and few other endings. Players that only search end more games by points, 27 / 68 / 5.
+The aim is 30 to 60% by territory, 30 to 60% by points and few other endings. **51 is acceptable and provisional:** the long games end
+1% too often by points. 54 is acceptable too, with more other endings on average. Players that only search end more games by points, 27 / 68 / 5.
 A game started before keeps its rules and its target.
 
 ### Joined sides to 40, the rules before

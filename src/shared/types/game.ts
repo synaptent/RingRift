@@ -280,7 +280,7 @@ export interface RulesOptions {
    */
   realMoves?: 'played';
   /**
-   * 'either' (off by default): a stack of two or more that moves or jumps may leave its top or its
+   * 'either' (new games on joined sides): a stack of two or more that moves or jumps may leave its top or its
    * bottom ring behind instead of a marker (`Move.leaves`). See engine/leaveRing.ts.
    */
   leaveRing?: 'either';
