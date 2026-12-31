@@ -190,6 +190,7 @@ function describeFileResult(source: GameReview['source']): string {
 export function GameReviewDialog({
   load,
   onBack,
+  sandboxResult = false,
   onRetry,
   backLabel = 'Back to result',
   offline = false,
@@ -198,6 +199,8 @@ export function GameReviewDialog({
   /** A corrected result invalidates the old recording until the reader retries. */
   load: GameReviewLoader | null;
   onBack: () => void;
+  /** Back can uncover Play again directly under a fingertip. */
+  sandboxResult?: boolean;
   /** Let the result screen supply the latest board for this attempt. */
   onRetry?: () => void;
   backLabel?: string;
@@ -453,7 +456,12 @@ export function GameReviewDialog({
               {showExport ? 'Hide notation' : 'Export notation'}
             </Button>
           )}
-          <Button variant="secondary" size="sm" onClick={onBack}>
+          <Button
+            variant="secondary"
+            size="sm"
+            data-rematch-choice={sandboxResult ? '' : undefined}
+            onClick={onBack}
+          >
             {backLabel}
           </Button>
         </div>

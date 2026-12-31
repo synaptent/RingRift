@@ -888,6 +888,7 @@ export function VictoryModal({
       <GameReviewDialog
         load={review === 'changed' ? null : review.load}
         onBack={backToResult}
+        sandboxResult={!!isSandbox}
         onRetry={openReview}
         nameOf={(seat) =>
           effectiveViewModel.finalStats.find(({ player }) => player.playerNumber === seat)?.player

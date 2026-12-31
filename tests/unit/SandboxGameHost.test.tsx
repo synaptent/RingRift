@@ -370,7 +370,13 @@ describe('SandboxGameHost', () => {
       expect(await screen.findByTestId('review-step')).toHaveTextContent(
         'Player 1 ran out of time before the first move. Player 2 won.'
       );
-      await user.click(screen.getByText('Back to result'));
+      // Review game and Back to result are separate presses at different locations.
+      await user.pointer({
+        target: screen.getByText('Back to result'),
+        coords: { clientX: 230, clientY: 445 },
+        keys: '[MouseLeft]',
+      });
+      expect(screen.getByRole('button', { name: 'Review game' })).toBeVisible();
       await user.keyboard('{Escape}');
       expect(showResult()).toHaveFocus();
       expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
