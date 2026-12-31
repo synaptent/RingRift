@@ -37,6 +37,23 @@ describe('TeachingOverlay basic rendering', () => {
     expect(lesson).toHaveTextContent('You can pass over markers.');
   });
 
+  it.each(['capturing', 'chain_capture'] as const)(
+    'explains how a marker can give the stack away and end the jumps in %s',
+    (topic) => {
+      render(<TeachingOverlay topic={topic} isOpen onClose={jest.fn()} />);
+
+      const lesson = screen.getByRole('dialog');
+      expect(lesson).toHaveTextContent(/landing on a marker costs your top ring/i);
+      expect(lesson).toHaveTextContent(
+        /if a rival’s ring is now on top, they get the stack and your jumps end/i
+      );
+      expect(lesson).toHaveTextContent(/the ring you lose counts as one out/i);
+      expect(lesson).toHaveTextContent(
+        /in a points game, that earns one point for each stack you own at the end of your turn/i
+      );
+    }
+  );
+
   it('explains which stack can move with and without a placement', () => {
     render(<TeachingOverlay topic="stack_movement" isOpen={true} onClose={jest.fn()} />);
 

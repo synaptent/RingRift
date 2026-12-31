@@ -88,6 +88,11 @@ const card = (topic: string) => {
   return { title: heading, description: body };
 };
 
+const jumpLanding = [
+  'Landing on a marker costs your top ring. If a rival’s ring is now on top, they get the stack and your jumps end.',
+  'The ring you lose counts as one out. In a points game, that earns one point for each stack you own at the end of your turn.',
+];
+
 const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
   ring_placement: {
     ...card('ring_placement'),
@@ -110,9 +115,10 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     ...card('capturing'),
     alsoKnownAs: 'capture capturing overtaking cap height',
     tips: [
+      ...jumpLanding,
       'Count the rings of one colour at the top of each stack. You need at least as many as the stack you jump.',
       'The stack can be next to you or further away, and it can be one of your own. Other stacks and territory block the way, but markers do not.',
-      'Land on any open space beyond it, as long as you travel at least as many spaces as your stack has rings. Landing on a marker costs your top ring.',
+      'Land on any open space beyond it, as long as you travel at least as many spaces as your stack has rings.',
     ],
   },
   chain_capture: {
@@ -121,7 +127,7 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     tips: [
       'Keep using the stack that just landed. If it can jump more than one stack, you choose which.',
       'You can change direction, and even jump back the way you came.',
-      'Look ahead before the first jump: the last one decides where your stack ends up.',
+      ...jumpLanding,
     ],
   },
   line_bonus: {
