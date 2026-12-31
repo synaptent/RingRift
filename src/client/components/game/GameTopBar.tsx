@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
+import type { usePressGuard } from '../../hooks/useRematchPress';
 import { BrandMark } from '../ui/BrandMark';
 import { Button } from '../ui/Button';
 import { ThemeButton } from './ThemeButton';
@@ -10,12 +11,23 @@ export interface GameTopBarProps {
   /** Leaves the game page's own buttons to each kind of game. */
   children?: ReactNode;
   onShowControls: () => void;
+  /** A line choice can scroll Undo or Reset under the player's finger. */
+  pressGuard?: ReturnType<typeof usePressGuard>['guard'];
 }
 
 /** A slim bar in place of the full site menu, so that the board keeps the room. */
-export function GameTopBar({ title, serverQuiet, children, onShowControls }: GameTopBarProps) {
+export function GameTopBar({
+  title,
+  serverQuiet,
+  children,
+  onShowControls,
+  pressGuard,
+}: GameTopBarProps) {
   return (
-    <header className="flex min-h-14 flex-wrap items-center gap-x-1 px-3 max-[400px]:px-1 sm:gap-2 lg:min-h-16 lg:px-[max(1rem,4vw)]">
+    <header
+      {...pressGuard}
+      className="flex min-h-14 flex-wrap items-center gap-x-1 px-3 max-[400px]:px-1 sm:gap-2 lg:min-h-16 lg:px-[max(1rem,4vw)]"
+    >
       <Link
         to="/"
         aria-label="RingRift home"

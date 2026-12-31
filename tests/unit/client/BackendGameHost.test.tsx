@@ -1,5 +1,5 @@
 import React from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { render as renderBare, screen, fireEvent, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
@@ -71,6 +71,7 @@ jest.mock('@/client/contexts/AuthContext', () => ({
   }),
 }));
 
+let mockBoardSession: AbortSignal | null = null;
 const mockFallbackReply = jest.fn();
 let mockFallbackStatus: 'idle' | 'sending' | 'failed' = 'idle';
 let mockFallback: import('../../../src/shared/types/websocket').AIFallbackMeta | null = null;
@@ -83,6 +84,7 @@ let mockRematchOffer: import('../../../src/shared/types/websocket').RematchReque
   null;
 jest.mock('@/client/contexts/GameContext', () => ({
   useGame: () => ({
+    boardSession: mockBoardSession,
     aiFallbackStatus: mockFallbackStatus,
     respondToAIFallback: mockFallbackReply,
     pendingRematchRequest: mockRematchOffer,
@@ -381,6 +383,7 @@ describe('BackendGameHost (React host behaviour)', () => {
     // overrides it explicitly.
     getWeirdStateBanner.mockReturnValue({ type: 'none' });
 
+    mockBoardSession = null;
     mockRematchLastStatus = null;
     mockRematchGameId = null;
     mockRematchOffer = null;
@@ -2931,6 +2934,45 @@ describe('BackendGameHost (React host behaviour)', () => {
     }
   });
 
+  const tapAtSameSpot = (target: Element, time: number) => {
+    for (const type of ['pointerdown', 'click']) {
+      const event = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        detail: 1,
+        clientX: 207,
+        clientY: 381,
+      });
+      Object.defineProperty(event, 'timeStamp', { value: time });
+      fireEvent(target, event);
+    }
+  };
+
+  it.each([
+    ['resign-button', 'resign-dialog-overlay'],
+    ['board-controls-button', 'board-controls-overlay'],
+  ])('keeps a second tap on the %s backdrop from leaving the game', (button, overlay) => {
+    setBackendHostState({});
+    mockBoardSession = new AbortController().signal;
+    renderBare(
+      <MemoryRouter initialEntries={['/game/game-123']}>
+        <Routes>
+          <Route path="/game/:id" element={<BackendGameHost gameId="game-123" />} />
+          <Route path="/" element={<p>Home page</p>} />
+        </Routes>
+      </MemoryRouter>
+    );
+    fireEvent.click(screen.getByTestId(button));
+    tapAtSameSpot(screen.getByTestId(overlay), 1000);
+    expect(screen.queryByTestId(overlay)).toBeNull();
+
+    const home = screen.getByRole('link', { name: 'RingRift home' });
+    tapAtSameSpot(home, 1080);
+    expect(screen.queryByText('Home page')).toBeNull();
+    tapAtSameSpot(home, 1430);
+    expect(screen.getByText('Home page')).toBeInTheDocument();
+  });
+
   it('keeps a second tap on a long line from picking the payment stack', () => {
     setBackendHostState({ phase: 'line_processing', validMoves: [] });
     const positions = Array.from({ length: 5 }, (_, x) => ({ x, y: 3 }));
@@ -2947,20 +2989,8 @@ describe('BackendGameHost (React host behaviour)', () => {
         { optionId: 'right', positions: positions.slice(1), isCollapseAll: false },
       ],
     };
-    const tap = (button: Element, time: number) => {
-      for (const type of ['pointerdown', 'click']) {
-        const event = new MouseEvent(type, {
-          bubbles: true,
-          detail: 1,
-          clientX: 207,
-          clientY: 381,
-        });
-        Object.defineProperty(event, 'timeStamp', { value: time });
-        fireEvent(button, event);
-      }
-    };
     const { rerender } = render(<BackendGameHost gameId="game-123" />);
-    tap(screen.getByRole('button', { name: 'Take all 5 spaces for a ring' }), 1000);
+    tapAtSameSpot(screen.getByRole('button', { name: 'Take all 5 spaces for a ring' }), 1000);
     expect(mockRespondToChoice).toHaveBeenCalledWith('whole');
 
     const payment = {
@@ -2979,9 +3009,9 @@ describe('BackendGameHost (React host behaviour)', () => {
       options: [payment],
     };
     rerender(<BackendGameHost gameId="game-123" />);
-    tap(getSquareCell(0, 0), 1080);
+    tapAtSameSpot(getSquareCell(0, 0), 1080);
     expect(mockRespondToChoice).toHaveBeenCalledTimes(1);
-    tap(getSquareCell(0, 0), 1430);
+    tapAtSameSpot(getSquareCell(0, 0), 1430);
     expect(mockRespondToChoice).toHaveBeenCalledTimes(2);
     expect(mockRespondToChoice).toHaveBeenLastCalledWith(payment);
   });
