@@ -213,14 +213,17 @@ class TestTracingFunctionality:
             assert ctx.trace_id.startswith("trace-")
 
     def test_span_context_manager(self):
-        """Verify span works as context manager."""
+        """Verify span works as context manager and records name, tags, and status."""
         from app.coordination.core_utils import new_trace, span
 
         # span() takes name and optional tags, no context argument
-        with new_trace("test_trace"):
+        with new_trace("test_trace") as ctx:
             with span("test_operation", tag1="value1") as s:
-                # May return None if tracing is disabled
-                pass  # Just verify no exception
+                assert s is not None
+                assert s.name == "test_operation"
+                assert s.tags["tag1"] == "value1"
+            assert s.status == "ok"
+            assert s in ctx.spans
 
     def test_traced_decorator(self):
         """Verify traced decorator works on functions."""
