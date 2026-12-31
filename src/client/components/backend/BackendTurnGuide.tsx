@@ -16,6 +16,7 @@ import type { NO_ACTION_MOVE_TYPES } from '../../hooks/useAutoAdvancePhases';
 import type { PendingRingPlacement } from '../../hooks/useBackendBoardHandlers';
 import { preventRepeatedChoice, useChoiceRevision } from '../../hooks/useChoiceRevision';
 import { useTurnHelp, type RulesUxHelpContext } from '../../hooks/useTurnHelp';
+import { revealBesideBoard } from '../../hooks/useLineRewardVisibility';
 import { AIThinkTimeProgress } from '../AIThinkTimeProgress';
 import { TeachingOverlay } from '../TeachingOverlay';
 import { lineCostsRing } from '../../utils/lineRewardDisplay';
@@ -161,6 +162,20 @@ export function BackendTurnGuide({
     choice?.type === 'line_reward_option' && !lineCostsRing(gameState, choice.playerNumber);
   const revision = useChoiceRevision(choice);
   const canAct = isPlaying && isConnected && !result && (isMyTurn || !!choice);
+
+  // A game can reopen with a jump available and “Don't jump” below the screen.
+  // Only reveal it on arrival. A move during play must not shift the next landing.
+  const skipOnArrival = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const skip = skipOnArrival.current;
+    if (
+      skip &&
+      document.scrollingElement?.scrollTop === 0 &&
+      document.activeElement === document.body
+    ) {
+      revealBesideBoard(skip);
+    }
+  }, []);
 
   // Even one opponent can push the running clock and ring counts off a phone.
   // The swap offer handles its own scroll. Never move a board during placement.
@@ -359,6 +374,7 @@ export function BackendTurnGuide({
                 optionalStep,
                 revision,
               ])}
+              ref={optionalStep === 'capture' ? skipOnArrival : undefined}
               onClick={onDecline}
               onKeyDown={preventRepeatedChoice}
               data-testid={`backend-skip-${optionalStep}-button`}

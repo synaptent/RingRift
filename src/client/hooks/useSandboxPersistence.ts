@@ -88,6 +88,8 @@ export interface SandboxPersistenceState {
   setAutoSaveGames: (enabled: boolean) => void;
   /** Current save status */
   gameSaveStatus: GameSaveStatus;
+  /** Retry this guest recording without changing the saving preference. */
+  retryGuestSave?: () => void;
   /** Number of pending local games */
   pendingLocalGames: number;
   /** Sync service state */
@@ -280,6 +282,19 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
   const initialGameStateRef = useRef<GameState | null>(null);
   const gameSavedRef = useRef(false);
   const recordingRef = useRef<Recording | null>(null);
+
+  // Switching saving off would also cancel pending writes from earlier games.
+  function retryGuestSave() {
+    if (!engine || recordingDisabled.has(engine)) return;
+    const recording = recordings.get(engine);
+    if (
+      recording?.localOnly &&
+      recording === recordingRef.current &&
+      recording.status === 'error'
+    ) {
+      setRecordingStatus(recording, 'idle');
+    }
+  }
 
   // Clone initial game state utility - Safari-safe deep clone
   const cloneInitialGameState = useCallback((state: GameState): GameState => {
@@ -615,6 +630,7 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
     void saveCompletedGame();
   }, [
     autoSaveGames,
+    gameSaveStatus,
     victoryResult,
     engine,
     playerTypes,
@@ -629,6 +645,7 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
     autoSaveGames,
     setAutoSaveGames,
     gameSaveStatus,
+    ...(autoSaveGames && save?.localOnly && gameSaveStatus === 'error' && { retryGuestSave }),
     pendingLocalGames: syncState?.pendingCount ?? 0,
     syncState,
     initialGameStateRef,

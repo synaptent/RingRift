@@ -782,6 +782,7 @@ describe('useSandboxPersistence', () => {
       await waitFor(() => {
         expect(result.current.gameSaveStatus).toBe('error');
       });
+      expect(result.current.retryGuestSave).toBeUndefined();
     });
 
     it('does not save twice for the same game (gameSavedRef prevents re-save)', async () => {

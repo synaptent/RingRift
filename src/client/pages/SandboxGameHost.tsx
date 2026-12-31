@@ -874,11 +874,10 @@ export const SandboxGameHost: React.FC = () => {
     autoSaveGames,
     setAutoSaveGames,
     gameSaveStatus,
+    retryGuestSave,
     pendingLocalGames,
     syncState,
     initialGameStateRef,
-    gameSavedRef: _gameSavedRef,
-    cloneInitialGameState: _cloneInitialGameState,
   } = useSandboxPersistence({
     engine: sandboxEngine,
     playerTypes: config.playerTypes as LocalPlayerType[],
@@ -2856,6 +2855,7 @@ export const SandboxGameHost: React.FC = () => {
                   })}
                   onAdvancedPanelsToggle={setShowAdvancedSidebarPanels}
                   onToggleAutoSave={setAutoSaveGames}
+                  onRetryGuestSave={retryGuestSave}
                   onRefreshLadderHealth={aiTrackingActions.refreshLadderHealth}
                   onCopyLadderHealth={aiTrackingActions.copyLadderHealth}
                   onCopyAiTrace={diagnosticsActions.copyAiTrace}

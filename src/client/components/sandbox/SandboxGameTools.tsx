@@ -134,6 +134,7 @@ export interface SandboxGameToolsProps {
 
   // Handlers - Recording toggle
   onToggleAutoSave: (enabled: boolean) => void;
+  onRetryGuestSave?: (() => void) | undefined;
 
   // Handlers - AI tracking
   onRefreshLadderHealth: () => void;
@@ -205,6 +206,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
   onToggleTerritoryOverlays,
   onAdvancedPanelsToggle,
   onToggleAutoSave,
+  onRetryGuestSave,
   onRefreshLadderHealth,
   onCopyLadderHealth,
   onCopyAiTrace,
@@ -470,6 +472,11 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
         {/* Only the sandbox game owns this receipt. The sync queue spans games. */}
         {!isInReplayMode && saveNote[gameSaveStatus] && (
           <p className="text-base">{saveNote[gameSaveStatus]}</p>
+        )}
+        {!isInReplayMode && onRetryGuestSave && (
+          <Button variant="secondary" onClick={onRetryGuestSave}>
+            Try saving this game again
+          </Button>
         )}
         {isLoggedIn && pendingLocalGames > 0 && !syncAvailable && (
           <p className="text-base">{games} saved on this device</p>
