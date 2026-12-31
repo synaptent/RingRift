@@ -3110,6 +3110,11 @@ async def ai_reload_models(x_admin_key: str | None = Header(None)):
             logger.info("[ModelReload] Cleared model cache")
         except Exception as e:
             logger.warning(f"[ModelReload] Error clearing model cache: {e}")
+    try:
+        from .ai.nnue import clear_nnue_cache
+        clear_nnue_cache()
+    except Exception as e:
+        logger.warning(f"[ModelReload] Error clearing NNUE cache: {e}")
     instance_count = _clear_ai_cache()
     with _probe_lock:
         _probe_cache.clear()
