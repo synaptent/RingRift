@@ -118,7 +118,7 @@ describe('GameHistoryPanel safety regressions', () => {
   });
 
   it('does not render "Invalid Date" for unparseable move timestamps', async () => {
-    (gameApi.getGameHistory as jest.Mock).mockResolvedValue({
+    const history = Promise.resolve({
       gameId: 'g1',
       totalMoves: 1,
       moves: [
@@ -132,12 +132,16 @@ describe('GameHistoryPanel safety regressions', () => {
         },
       ],
     });
+    jest.mocked(gameApi.getGameHistory).mockReturnValue(history);
 
     const { container } = render(<GameHistoryPanel gameId="g1" defaultCollapsed={false} />);
 
-    await waitFor(() => {
-      expect(screen.getByText('Alice')).toBeInTheDocument();
+    // Let React commit the move before checking its timestamp.
+    await act(async () => {
+      await history;
     });
+    expect(screen.getByText('Alice')).toBeInTheDocument();
+    expect(screen.getByText('—')).toBeInTheDocument();
     expect(container.textContent).not.toContain('Invalid Date');
   });
 });
