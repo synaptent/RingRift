@@ -178,6 +178,7 @@ Description (used in [`TeachingOverlay.TEACHING_CONTENT.victory_stalemate`](../.
 Used in [`TeachingOverlay.TEACHING_CONTENT.stack_movement`](../../src/client/components/TeachingOverlay.tsx):
 
 - `"If you placed a ring this turn, only that stack can move. Otherwise, pick one with your ring on top. Move straight at least one space per ring in the stack. You leave a marker behind."`
+- In a practice position that [allows leaving a ring](../rules/STANDARD_RULES.md#an-option-leaving-a-ring-behind), the last sentence changes to “A stack of two or more rings can leave its top or bottom ring instead of a marker.” Joined edges always use the marker sentence.
 
 **Turn guide – Movement**
 See section 8.

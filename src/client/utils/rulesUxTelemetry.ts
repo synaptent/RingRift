@@ -429,6 +429,14 @@ export const ONBOARDING_COPY: OnboardingCopy = {
   ],
 };
 
+export function describeStackMovement(canLeaveRing: boolean): string {
+  const movement =
+    'If you placed a ring this turn, only that stack can move. Otherwise, pick one with your ring on top. Move straight at least one space per ring in the stack.';
+  return canLeaveRing
+    ? `${movement} A stack of two or more rings can leave its top or bottom ring instead of a marker.`
+    : `${movement} You leave a marker behind.`;
+}
+
 /**
  * Main text of the help cards. The cards add a few short points of their own.
  * Keep it aligned with docs/ux/UX_RULES_COPY_SPEC.md and the rules in
@@ -443,7 +451,7 @@ export const TEACHING_TOPICS_COPY: Record<string, TeachingTopicCopy> = {
   stack_movement: {
     topicId: 'stack_movement',
     heading: 'Moving a stack',
-    body: 'If you placed a ring this turn, only that stack can move. Otherwise, pick one with your ring on top. Move straight at least one space per ring in the stack. You leave a marker behind.',
+    body: describeStackMovement(false),
   },
   capturing: {
     topicId: 'capturing',

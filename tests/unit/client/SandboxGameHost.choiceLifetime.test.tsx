@@ -1876,8 +1876,15 @@ describe('sandbox choice lifetime across game boundaries', () => {
     await waitForLanding();
     expect(engine.getGameState().moveHistory).toHaveLength(0);
     fireEvent.click(getSquareCell(0, 0));
-    fireEvent.contextMenu(getSquareCell(0, 0));
-    fireEvent.contextMenu(getSquareCell(0, 0));
+    for (const end of ['top', 'bottom']) {
+      fireEvent.contextMenu(getSquareCell(0, 0));
+      expect(screen.getByTestId('turn-guide')).toHaveTextContent(`leaves its ${end} ring`);
+      fireEvent.click(screen.getByTestId('turn-guide-help'));
+      const lesson = screen.getByRole('dialog', { name: 'Moving a stack' });
+      expect(lesson).toHaveTextContent('top or bottom ring instead of a marker');
+      expect(lesson).not.toHaveTextContent('You leave a marker behind.');
+      fireEvent.click(within(lesson).getByRole('button', { name: 'Close' }));
+    }
     await waitForLanding();
     expect(engine.getGameState().moveHistory).toHaveLength(0);
     await act(async () => {
