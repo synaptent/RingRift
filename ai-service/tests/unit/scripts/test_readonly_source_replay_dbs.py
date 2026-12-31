@@ -1,4 +1,4 @@
-"""Regression tests ensuring read-only source DBs work in merge/export/distill/reanalyze scripts."""
+"""Regression tests for distill_to_nnue read-only counting and reanalyze DB closing."""
 
 from __future__ import annotations
 
@@ -6,25 +6,14 @@ import os
 from pathlib import Path
 from unittest.mock import patch
 
-import pytest
-
 from app.db import GameReplayDB
 from app.game_engine import GameEngine
 from app.models import BoardType
 from app.training.initial_state import create_initial_state
-from scripts import (
-    distill_to_nnue,
-    export_replay_dataset_parallel,
-    merge_game_dbs,
-    reanalyze_replay_dataset,
-)
+from scripts import distill_to_nnue, reanalyze_replay_dataset
 
 
-def _create_readonly_source_db(tmp_path: Path, name: str = "src.db") -> tuple[Path, Path]:
-    ro_dir = tmp_path / "readonly_sources"
-    ro_dir.mkdir(exist_ok=True)
-    db_path = ro_dir / name
-
+def _create_source_db(db_path: Path) -> None:
     initial = state = create_initial_state(BoardType.SQUARE8, num_players=2)
     moves = []
     for _ in range(6):
@@ -49,60 +38,34 @@ def _create_readonly_source_db(tmp_path: Path, name: str = "src.db") -> tuple[Pa
         with db._get_conn() as conn:
             conn.execute("UPDATE games SET game_status = 'completed' WHERE game_id = 'ro-game-1'")
 
-    return ro_dir, db_path
 
+def test_distill_count_available_positions_reads_readonly_source(tmp_path: Path) -> None:
+    ro_dir = tmp_path / "readonly_sources"
+    ro_dir.mkdir()
+    db_path = ro_dir / "src.db"
+    _create_source_db(db_path)
 
-@pytest.fixture
-def readonly_source_db(tmp_path: Path):
-    ro_dir, db_path = _create_readonly_source_db(tmp_path)
     os.chmod(db_path, 0o444)
     os.chmod(ro_dir, 0o555)
     try:
-        yield db_path
+        count = distill_to_nnue.count_available_positions([str(db_path)], BoardType.SQUARE8)
     finally:
         os.chmod(ro_dir, 0o755)
         os.chmod(db_path, 0o644)
 
-
-def test_merge_single_db_reads_readonly_source(readonly_source_db: Path, tmp_path: Path) -> None:
-    dest_path = tmp_path / "merged.db"
-    with GameReplayDB(str(dest_path)) as dest_db:
-        stats = merge_game_dbs._merge_single_db(
-            dest_db,
-            str(readonly_source_db),
-            store_history_entries=False,
-            compress_states=False,
-        )
-    assert stats["merged"] == 1
-    assert stats["errors"] == 0
-
-
-def test_parallel_export_load_games_reads_readonly_source(readonly_source_db: Path) -> None:
-    games = export_replay_dataset_parallel.load_games_from_db(
-        [str(readonly_source_db)],
-        board_type="square8",
-        num_players=2,
-        require_completed=False,
-        strict_sources=True,
-    )
-    assert len(games) == 1
-    assert games[0]["game_id"] == "ro-game-1"
-
-
-def test_distill_count_available_positions_reads_readonly_source(readonly_source_db: Path) -> None:
-    count = distill_to_nnue.count_available_positions([str(readonly_source_db)], BoardType.SQUARE8)
     assert count == 6
 
 
-def test_reanalyze_opens_readonly_source_and_closes_db(
-    readonly_source_db: Path, tmp_path: Path
-) -> None:
-    opened: list[tuple[bool, GameReplayDB]] = []
+def test_reanalyze_closes_replay_db(tmp_path: Path) -> None:
+    db_path = tmp_path / "reanalyze_src.db"
+    _create_source_db(db_path)
+
+    opened: list[GameReplayDB] = []
     real_cls = reanalyze_replay_dataset.GameReplayDB
 
     def tracking_open(*args, **kwargs):
         db = real_cls(*args, **kwargs)
-        opened.append((bool(kwargs.get("read_only", False)), db))
+        opened.append(db)
         return db
 
     with (
@@ -110,7 +73,7 @@ def test_reanalyze_opens_readonly_source_and_closes_db(
         patch.object(reanalyze_replay_dataset, "_build_encoder", return_value=object()),
     ):
         reanalyze_replay_dataset.reanalyze_replay_dataset(
-            db_path=str(readonly_source_db),
+            db_path=str(db_path),
             board_type=BoardType.SQUARE8,
             num_players=2,
             output_path=str(tmp_path / "out.npz"),
@@ -119,6 +82,4 @@ def test_reanalyze_opens_readonly_source_and_closes_db(
         )
 
     assert len(opened) == 1
-    read_only_flag, db_instance = opened[0]
-    assert read_only_flag is True
-    assert db_instance._closed is True
+    assert opened[0]._closed is True

@@ -257,7 +257,7 @@ def reanalyze_replay_dataset(
                     parity_cutoffs[game_id] = safe_max_move
 
     games_processed = 0
-    with GameReplayDB(db_path, read_only=True) as db:
+    with GameReplayDB(db_path) as db:
         games_iter = db.iterate_games(**query_filters)
 
         for meta, initial_state, moves in games_iter:
