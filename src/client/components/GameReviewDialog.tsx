@@ -3,6 +3,7 @@ import type { GameReview, GameReviewLoader } from '../services/gameReview';
 import { type BoardState, type Move, type Position } from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
 import { scorePosition } from '../../shared/engine/finalScore';
+import { playsOnAfterDeparture } from '../../shared/engine/departures';
 import { describeGameResult } from '../utils/gameResultText';
 import {
   describeRecordedChoice,
@@ -133,13 +134,20 @@ function describeEnding(
   }
   if (review.source) return describeFileResult(review.source);
   const reason = review.localReason;
-  if (!reason || reason === 'timeout' || reason === 'resignation' || reason === 'abandonment')
-    return '';
+  if (!reason || reason === 'abandonment') return '';
   const gameState = review.stateAt?.(step);
   if (!gameState || gameState.gameStatus !== 'completed') return '';
   const { winner } = gameState;
   if (reason === 'draw') return winner === undefined ? 'The game ended in a draw.' : '';
   if (winner === undefined) return '';
+
+  // R185 records each departure as a move. The last one describes who
+  // left, but only the completed game tells us who stayed and won.
+  if (reason === 'timeout' || reason === 'resignation') {
+    const departure = reason === 'timeout' ? 'timeout' : 'resign';
+    if (!playsOnAfterDeparture(gameState) || review.moves[step - 1]?.type !== departure) return '';
+    return `${nameOf?.(winner) ?? `Player ${winner}`} won.`;
+  }
 
   // Use the final seats, even if a swap changed who made the opening moves.
   const players = gameState.players.map(({ playerNumber }) => ({
