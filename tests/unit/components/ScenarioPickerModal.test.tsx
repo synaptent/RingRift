@@ -857,8 +857,14 @@ describe('ScenarioPickerModal', () => {
         remove.focus();
         await user.keyboard('{Enter}');
         expect(mockDeleteCustomScenario).not.toHaveBeenCalled();
+        expect(screen.getByRole('button', { name: 'Keep position' })).toHaveFocus();
+        await user.tab();
         const confirm = screen.getByRole('button', { name: 'Delete position' });
-        expect(fireEvent.keyDown(confirm, { key: 'Enter', repeat: true })).toBe(false);
+        expect(confirm).toHaveFocus();
+        for (const activationKey of ['Enter', ' ']) {
+          expect(fireEvent.keyDown(confirm, { key: activationKey, repeat: true })).toBe(false);
+          expect(fireEvent.keyDown(confirm, { key: activationKey })).toBe(true);
+        }
         const replacement = JSON.stringify([{ ...mockCustomScenarios[0], name: 'New copy' }]);
         localStorage.setItem(key, replacement);
         await user.click(confirm);

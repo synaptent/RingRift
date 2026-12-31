@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { CLASSIC_POSITION_NOTE, usesClassicRules } from '../sandbox/scenarioRules';
 import { createPortal } from 'react-dom';
+import { preventRepeatedChoice } from '../hooks/useChoiceRevision';
 import type { LoadableScenario, ScenarioCategory } from '../sandbox/scenarioTypes';
 import { CATEGORY_LABELS, DIFFICULTY_LABELS } from '../sandbox/scenarioTypes';
 import { scenarioPositionError } from '../sandbox/scenarioValidation';
@@ -575,14 +576,9 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
       describedBy={notice ? 'picker-live-status' : undefined}
       initialFocusRef={searchInputRef}
       onKeyDown={(event) => {
-        // A held key must not retry a failed deletion or start another download.
-        if (
-          event.key === 'Enter' &&
-          event.repeat &&
-          !event.nativeEvent.isComposing &&
-          event.target instanceof HTMLButtonElement
-        ) {
-          event.preventDefault();
+        // Holding Space while tabbing from Keep to Delete can activate Delete on release.
+        if (!event.nativeEvent.isComposing && event.target instanceof HTMLButtonElement) {
+          preventRepeatedChoice(event);
         }
       }}
       className="bg-slate-900 rounded-2xl border border-slate-700 w-full max-w-3xl max-h-[90dvh] flex flex-col shadow-2xl"
