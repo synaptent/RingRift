@@ -35,6 +35,7 @@ import random
 import socket
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -46,6 +47,7 @@ from app.config.cluster_auth import load_cluster_auth_token, require_cluster_aut
 from app.config.cluster_listener import PrivateListener
 from app.config.ports import GOSSIP_PORT
 from app.distributed.gossip_channel import GossipAuthError, GossipChannel
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logger = logging.getLogger(__name__)
 
@@ -212,11 +214,10 @@ class GossipSyncDaemon:
             if "schema" in db_path.name:
                 continue
             try:
-                conn = sqlite3.connect(db_path)
-                cursor = conn.execute("SELECT game_id FROM games")
-                for row in cursor:
-                    game_ids.add(row[0])
-                conn.close()
+                with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+                    cursor = conn.execute("SELECT game_id FROM games")
+                    for row in cursor:
+                        game_ids.add(row[0])
             except Exception as e:
                 logger.error(f"Error loading {db_path}: {e}")
 
@@ -397,16 +398,15 @@ class GossipSyncDaemon:
             if "schema" in db_path.name:
                 continue
             try:
-                conn = sqlite3.connect(db_path)
-                placeholders = ",".join(["?" for _ in game_ids])
-                cursor = conn.execute(
-                    f"SELECT * FROM games WHERE game_id IN ({placeholders})",
-                    game_ids
-                )
-                columns = [desc[0] for desc in cursor.description]
-                for row in cursor:
-                    games.append(dict(zip(columns, row, strict=False)))
-                conn.close()
+                with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+                    placeholders = ",".join(["?" for _ in game_ids])
+                    cursor = conn.execute(
+                        f"SELECT * FROM games WHERE game_id IN ({placeholders})",
+                        game_ids
+                    )
+                    columns = [desc[0] for desc in cursor.description]
+                    for row in cursor:
+                        games.append(dict(zip(columns, row, strict=False)))
             except (sqlite3.Error, OSError) as e:
                 logger.debug(f"[GossipSync] Failed to fetch games from {db_path}: {e}")
         return games
