@@ -1012,7 +1012,12 @@ describe('WebSocket Server - Error Paths', () => {
       gameState: unknown,
       maxPlayers = 2,
       isRated = false,
-      timeControl: unknown = null
+      timeControl: unknown = null,
+      seats: {
+        player2Id?: string | null;
+        player3Id?: string | null;
+        player4Id?: string | null;
+      } = {}
     ) {
       const tx = {
         game: {
@@ -1027,6 +1032,7 @@ describe('WebSocket Server - Error Paths', () => {
               player2Id: 'second',
               player3Id: null,
               player4Id: null,
+              ...seats,
               ...(select.gameState && { gameState }),
             })
           ),
@@ -1074,6 +1080,51 @@ describe('WebSocket Server - Error Paths', () => {
         expect(create).not.toHaveBeenCalled();
       }
     );
+
+    it('does not create a hostless rematch if seat two disappeared after the offer', async () => {
+      const create = await acceptFrom({}, 3, false, null, { player2Id: null, player3Id: 'third' });
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it('keeps all four accounts but leaves departures and scores in the finished game', async () => {
+      const rulesOptions = { scoring: 'multiplier', pointsTarget: 24, ringsPerPlayer: 24 };
+      const create = await acceptFrom(
+        {
+          rulesOptions,
+          moveHistory: [{ type: 'resign', player: 3 }],
+          turnPoints: { points: [24, 8, 0, 2] },
+        },
+        4,
+        false,
+        null,
+        { player3Id: 'third', player4Id: 'fourth' }
+      );
+      expect(create).toHaveBeenCalledTimes(1);
+      const { data } = create.mock.calls[0][0];
+      expect(data).toMatchObject({
+        player1Id: 'second',
+        player2Id: userId,
+        player3Id: 'third',
+        player4Id: 'fourth',
+      });
+      expect(data.gameState).toStrictEqual({
+        rulesOptions: { ...rulesOptions, departureProtocol: 'play-on-v1' },
+      });
+    });
+
+    it('keeps a computer reservation behind the returning humans in a fresh room', async () => {
+      const aiOpponents = { count: 1, difficulty: [2] };
+      const create = await acceptFrom({ aiOpponents }, 3, false, null, {
+        player2Id: null,
+        player3Id: 'third',
+      });
+      expect(create.mock.calls[0][0].data).toMatchObject({
+        player1Id: 'third',
+        player2Id: userId,
+        player3Id: null,
+        gameState: { aiOpponents },
+      });
+    });
 
     it('keeps a custom clock in seconds on rematch', async () => {
       const clock = { type: 'rapid', initialTime: 7200, increment: 60 };
@@ -1180,7 +1231,10 @@ describe('WebSocket Server - Error Paths', () => {
       { aiOpponents: { count: 1, difficulty: [42] } },
       { rulesOptions: { swapRuleEnabled: 'false' } },
     ])('does not create a rematch from invalid setup %j', async (setup) => {
-      const create = await acceptFrom(setup, 3);
+      const create = await acceptFrom(
+        setup,
+        typeof setup === 'object' && 'aiOpponents' in setup ? 3 : 2
+      );
       expect(create).not.toHaveBeenCalled();
     });
 
@@ -1205,7 +1259,13 @@ describe('WebSocket Server - Error Paths', () => {
         'landTarget' in rulesOptions ||
         'claimStacks' in rulesOptions ||
         'territoryRules' in rulesOptions;
-      const create = await acceptFrom({ rulesOptions }, multi ? 3 : 2);
+      const create = await acceptFrom(
+        { rulesOptions },
+        multi ? 3 : 2,
+        false,
+        null,
+        multi ? { player3Id: 'third' } : {}
+      );
       expect(create).not.toHaveBeenCalled();
     });
 

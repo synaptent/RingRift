@@ -45,6 +45,9 @@ describe('RematchService', () => {
   const mockGame = {
     id: 'game-1',
     status: 'completed',
+    maxPlayers: 2,
+    gameState: {},
+    isRated: false,
     player1Id: 'user-1',
     player2Id: 'user-2',
     player3Id: null,
@@ -72,6 +75,29 @@ describe('RematchService', () => {
   });
 
   describe('createRematchRequest', () => {
+    it.each([
+      { maxPlayers: 3, player2Id: null, player3Id: 'user-3' },
+      { maxPlayers: 3, player3Id: null },
+      { maxPlayers: 3, player3Id: 'user-2' },
+      { maxPlayers: 2, player2Id: null, gameState: { aiOpponents: { count: 1, difficulty: [2] } } },
+    ])('does not invite an incomplete lineup or a lone human %#', async (seats) => {
+      mockPrisma.game.findUnique.mockResolvedValue({ ...mockGame, ...seats });
+      mockPrisma.rematchRequest.create.mockResolvedValue(mockRequest);
+      const result = await service.createRematchRequest('game-1', 'user-1');
+      expect(result.success).toBe(false);
+      expect(mockPrisma.rematchRequest.create).not.toHaveBeenCalled();
+    });
+
+    it('accepts a third seat reserved for a computer in a serialized game', async () => {
+      mockPrisma.game.findUnique.mockResolvedValue({
+        ...mockGame,
+        maxPlayers: 3,
+        gameState: JSON.stringify({ aiOpponents: { count: 1, difficulty: [2] } }),
+      });
+      mockPrisma.rematchRequest.create.mockResolvedValue(mockRequest);
+      expect((await service.createRematchRequest('game-1', 'user-1')).success).toBe(true);
+    });
+
     it('should create a rematch request successfully', async () => {
       mockPrisma.rematchRequest.findFirst.mockResolvedValue(null);
       mockPrisma.game.findUnique.mockResolvedValue(mockGame);
