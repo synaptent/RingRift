@@ -1180,6 +1180,16 @@ export const BoardView: React.FC<BoardViewProps> = ({
           : 'Empty cell';
     const notes: string[] = [];
     if (highlight?.reviewLabel) notes.push(highlight.reviewLabel);
+    // A shared marker opens the choices. A unique one can submit a move.
+    if (
+      decisionChoiceKind === 'line_reward' &&
+      marker !== undefined &&
+      groupIds.length > 1 &&
+      canTap &&
+      !isSpectator
+    ) {
+      notes.push('Show line choices');
+    }
     if (isCaptureLanding) notes.push('Capture landing, valid move target');
     else if (isCaptureTarget) notes.push('Capture target stack');
     if (isEliminationTarget) notes.push(highlight?.paymentLabel ?? 'Ring elimination candidate');

@@ -21,6 +21,11 @@ function Swatch({ className }: { className: string }) {
 
 const count = (n: number | undefined) => (n ? `${n} ${n === 1 ? 'space' : 'spaces'}` : null);
 
+// Keep both free ranges in view at large text sizes without shrinking
+// the label, swatch or 44px touch target.
+const lineButtonClass =
+  'justify-start! text-left @max-[10rem]:gap-1! @max-[10rem]:px-1! @max-[10rem]:py-1! @max-[10rem]:leading-snug!';
+
 // Show the price once when a long list would hide the later choices.
 // Keep the full cost and coordinates on every button for screen readers.
 function freeRangeGrid(
@@ -82,14 +87,14 @@ export function LineRewardChoices({
       tabIndex={-1}
       aria-description="Choose a button. One marker can belong to several options."
       key={boardType + '-' + revision + '-' + waived}
-      className="grid w-full scroll-mb-2 gap-2 rounded-xl focus:outline-2 focus:outline-offset-2 focus:outline-current"
+      className="@container grid w-full scroll-mb-2 gap-2 rounded-xl focus:outline-2 focus:outline-offset-2 focus:outline-current"
       role="group"
       aria-label="Ways to take this line"
     >
       {(whole || !segments.length) && (
         <Button
           variant="outline"
-          className="justify-start! text-left"
+          className={lineButtonClass}
           onClick={choose(whole?.optionId ?? 'option_1_collapse_all_and_eliminate')}
         >
           <Swatch className="line-segment-collapse-all" />
@@ -101,7 +106,7 @@ export function LineRewardChoices({
           <Button
             key={`${part.optionId}-${index}`}
             variant="outline"
-            className="justify-start! text-left"
+            className={lineButtonClass}
             onClick={choose(part.optionId)}
           >
             <Swatch className={PART_CLASS[Math.min(index, 2)]} />
@@ -114,7 +119,7 @@ export function LineRewardChoices({
       {!segments.length && (
         <Button
           variant="outline"
-          className="justify-start! text-left"
+          className={lineButtonClass}
           onClick={choose('option_2_min_collapse_no_elimination')}
         >
           Take part of it for free

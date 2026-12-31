@@ -81,7 +81,7 @@ export interface ScenarioData {
  * Options for the scenarios hook.
  */
 export interface SandboxScenariosOptions<T extends ScenarioData = ScenarioData> {
-  /** The exercise already running when the player returns to this board. */
+  /** The original position for Reset when the player returns to this board. */
   initialScenario?: T | null | undefined;
   /** Initialize sandbox engine with scenario - parent handles all complex engine creation logic */
   initSandboxWithScenario: (scenario: T) => ClientSandboxEngine | null;
