@@ -998,7 +998,14 @@ export function VictoryModal({
         className="mx-[min(0.75rem,12px)] w-full min-w-0 max-w-xl"
       >
         <div
-          className="flex max-h-[94dvh] flex-col overflow-hidden rounded-3xl bg-slate-800 text-slate-200 shadow-2xl"
+          className={clsx(
+            'flex max-h-[94dvh] flex-col overflow-hidden rounded-3xl bg-slate-800 text-slate-200 shadow-2xl',
+            isSandbox &&
+              onRematch &&
+              onReview &&
+              !onCancelRematchCheck &&
+              'sandbox-result-with-review'
+          )}
           data-testid="victory-modal"
         >
           <div className="@container min-h-0 space-y-5 overflow-y-auto p-[12px] min-[22rem]:px-[20px] lg:px-7 lg:pt-7 lg:pb-4">
@@ -1069,7 +1076,7 @@ export function VictoryModal({
           </div>
 
           {/* Wrapped actions must leave room to read why the game ended. */}
-          <div className="max-h-[54dvh] shrink-0 space-y-2 overflow-y-auto border-t border-slate-700 px-3 py-2 min-[22rem]:px-5 lg:space-y-3 lg:px-7 lg:py-4">
+          <div className="result-actions max-h-[54dvh] shrink-0 space-y-2 overflow-y-auto border-t border-slate-700 px-3 py-2 min-[22rem]:px-5 lg:space-y-3 lg:px-7 lg:py-4">
             {availableRematch && (
               <Button
                 key={availableRematch.gameId}
