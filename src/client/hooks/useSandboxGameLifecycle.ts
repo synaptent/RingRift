@@ -78,6 +78,8 @@ export function launchNotices(issue: SandboxLaunchIssue, viewerId?: string) {
  */
 export interface GameLifecycleDeps {
   launch: ReturnType<typeof useGameLaunch>;
+  /** Capture focus before the old result controls leave the page. */
+  onRematchStarted?: () => void;
   clockEnabled: boolean;
   timeControl: SandboxTimeControl;
 
@@ -512,6 +514,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
 
         // If the first player is AI, start the AI turn loop
         if (engine) {
+          deps.onRematchStarted?.();
           if (deps.bestOfTwoActive === true) engine.configureOpponents?.(true, 'best_of_2');
           else engine.configureOpponents?.(mode === 'local_heuristic');
           const state = engine.getGameState();
@@ -524,6 +527,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
     },
     [
       launch,
+      deps.onRematchStarted,
       deps.bestOfTwoActive,
       config,
       createSandboxInteractionHandler,

@@ -988,8 +988,8 @@ export const SandboxGameHost: React.FC = () => {
     !!sandboxTerritoryRegionPrompt;
   undoRef.current = canUndo && !choosingInDialog ? undoLastStep : null;
 
-  // Game lifecycle: start, reset, rematch, and preset handlers via extracted hook
   const { actions: lifecycleActions } = useSandboxGameLifecycle({
+    onRematchStarted: () => toBoard(setup.boardRematch.current, cancelCheck.current),
     hasBoard: !!sandboxEngine,
     bestOfTwoActive: sandboxEngine?.bestOfTwoActive === true,
     launch,
