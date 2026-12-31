@@ -44,6 +44,7 @@ export function GameTable({ viewModel, nearPlayer, board, guide, tools }: GameTa
     <PlayerPanel
       key={player.playerNumber}
       player={player}
+      serverQuiet={viewModel.isConnectionStale}
       ringGoal={victoryProgress?.ringElimination.threshold ?? 0}
       pointsGoal={victoryProgress?.points?.threshold}
       territoryGoal={

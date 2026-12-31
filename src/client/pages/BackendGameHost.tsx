@@ -1368,7 +1368,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         />
       )}
 
-      <main id="main-content">
+      <main id="main-content" data-online-game="">
         <GameTable
           viewModel={hudViewModel}
           nearPlayer={myPlayer?.playerNumber ?? 1}

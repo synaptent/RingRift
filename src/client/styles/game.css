@@ -196,3 +196,15 @@ body:has(.choice-connection) .room-reconnected {
     line-height: 1.375;
   }
 }
+
+/* A phone can show the running clock while both server warnings are off screen.
+   Reserve its second line before a check is late. Keep the action row steady. */
+@media (width < 64rem) {
+  [data-online-game] .game-table:has([data-turn-clock]) .game-table-guide h2 {
+    min-height: 1.875rem;
+  }
+
+  .game-table:has(.game-table-guide h2) [data-turn-clock] [data-server-delay] {
+    display: block;
+  }
+}

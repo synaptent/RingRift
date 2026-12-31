@@ -385,7 +385,9 @@ it('warns in the header without inserting a row above the opening move when a ch
     act(() => {
       jest.advanceTimersByTime(25_000);
     });
+    const clock = screen.getByTestId('player-clock-2');
     expect(warning()).toBeNull();
+    expect(screen.queryByText('No update')).toBeNull();
     act(() => {
       jest.advanceTimersByTime(11_000);
     });
@@ -395,6 +397,10 @@ it('warns in the header without inserting a row above the opening move when a ch
     const cue = screen.getByText('Server quiet');
     expect(screen.getByRole('banner')).toContainElement(cue);
     expect(cue).toBeVisible();
+    // The header and full message may both have scrolled off a phone.
+    const delay = screen.getByText('No update');
+    expect(clock).toContainElement(delay);
+    expect(delay).toHaveAttribute('aria-hidden', 'true');
     expect(offer).toHaveFocus();
     act(() => {
       socket.io.emit('ping');
@@ -402,6 +408,8 @@ it('warns in the header without inserting a row above the opening move when a ch
     expect(warning()).toBeNull();
     expect(screen.getByText('Server quiet')).toBe(cue);
     expect(cue).not.toBeVisible();
+    expect(clock).toBeInTheDocument();
+    expect(screen.queryByText('No update')).toBeNull();
     expect(offer).toHaveFocus();
     expect(sent).not.toHaveBeenCalled();
   } finally {
