@@ -311,6 +311,7 @@ test.describe('Keeping the opening cell under a finger', () => {
       });
       // Check before tapping. A locator tap would scroll a hidden cell into view.
       for (const size of [
+        { width: 320, height: 568 },
         { width: 667, height: 375 },
         { width: 568, height: 320 },
       ]) {

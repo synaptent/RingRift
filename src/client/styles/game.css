@@ -79,8 +79,27 @@
 /* Keep the scores below the local board at every phone height. Showing
    or hiding the browser bar must not move a different cell under a tap. */
 @media (width < 35rem) {
+  /* At double text size the help button alone could take a third row.
+     Keep 44px targets and let the button labels grow inside them. */
+  .game-top-bar:has(~ [data-local-game]) > a,
+  .game-top-bar:has(~ [data-local-game]) > div > button {
+    --spacing: 4px;
+    --spacing-3: 12px;
+    --spacing-8: 32px;
+  }
+
   [data-local-game] .game-table {
     grid-template-areas: 'board' 'guide' 'others' 'near' 'tools';
+    row-gap: 10px;
+  }
+
+  /* The clock already sits above the heading when space is tight.
+     Keep the first instruction at least as large as the body text. */
+  @container local-guide (width < 16rem) {
+    .game-table-guide :is([data-phase='ring_placement'], [data-phase='movement']) h2 {
+      font-size: clamp(1rem, 10cqi, 1.6rem);
+      line-height: 1;
+    }
   }
 
   [data-local-game] .game-table-others {
