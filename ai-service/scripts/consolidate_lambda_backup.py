@@ -24,6 +24,7 @@ import logging
 import os
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -68,13 +69,12 @@ def find_databases(backup_root: Path) -> list[Path]:
                 continue
             # Check if it has a games table
             try:
-                conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-                cursor = conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name='games'"
-                )
-                if cursor.fetchone():
-                    databases.append(db_path)
-                conn.close()
+                with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
+                    cursor = conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table' AND name='games'"
+                    )
+                    if cursor.fetchone():
+                        databases.append(db_path)
             except sqlite3.Error:
                 # Skip corrupt/locked databases during discovery
                 pass
@@ -85,18 +85,17 @@ def find_databases(backup_root: Path) -> list[Path]:
 def get_game_stats(db_path: Path) -> dict[str, Any]:
     """Get statistics from a game database."""
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        cursor = conn.execute("""
-            SELECT board_type, num_players, COUNT(*) as count
-            FROM games
-            GROUP BY board_type, num_players
-        """)
-        stats = {}
-        for row in cursor:
-            key = f"{row[0]}_{row[1]}p"
-            stats[key] = row[2]
-        conn.close()
-        return stats
+        with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
+            cursor = conn.execute("""
+                SELECT board_type, num_players, COUNT(*) as count
+                FROM games
+                GROUP BY board_type, num_players
+            """)
+            stats = {}
+            for row in cursor:
+                key = f"{row[0]}_{row[1]}p"
+                stats[key] = row[2]
+            return stats
     except sqlite3.Error as e:
         return {"error": str(e)}
 
@@ -104,25 +103,22 @@ def get_game_stats(db_path: Path) -> dict[str, Any]:
 def detect_schema_format(db_path: Path) -> str:
     """Detect whether database uses old (moves column) or new (game_moves table) schema."""
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        # Check if games table has moves column
-        cursor = conn.execute("PRAGMA table_info(games)")
-        columns = [row[1] for row in cursor]
+        with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
+            # Check if games table has moves column
+            cursor = conn.execute("PRAGMA table_info(games)")
+            columns = [row[1] for row in cursor]
 
-        if "moves" in columns:
-            conn.close()
-            return "old"
+            if "moves" in columns:
+                return "old"
 
-        # Check if game_moves table exists
-        cursor = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='game_moves'"
-        )
-        if cursor.fetchone():
-            conn.close()
-            return "new"
+            # Check if game_moves table exists
+            cursor = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='game_moves'"
+            )
+            if cursor.fetchone():
+                return "new"
 
-        conn.close()
-        return "unknown"
+            return "unknown"
     except sqlite3.Error:
         # Database corrupt or inaccessible - return unknown format
         return "unknown"
@@ -193,49 +189,61 @@ def consolidate_to_config(
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Create output database
-    conn = sqlite3.connect(str(output_path))
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS games (
-            game_id TEXT PRIMARY KEY,
-            board_type TEXT,
-            num_players INTEGER,
-            moves TEXT,
-            winner INTEGER,
-            scores TEXT,
-            metadata TEXT,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_board_players ON games(board_type, num_players)")
+    with closing(sqlite3.connect(str(output_path))) as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS games (
+                game_id TEXT PRIMARY KEY,
+                board_type TEXT,
+                num_players INTEGER,
+                moves TEXT,
+                winner INTEGER,
+                scores TEXT,
+                metadata TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_board_players ON games(board_type, num_players)")
 
-    total_games = 0
-    duplicates = 0
+        total_games = 0
+        duplicates = 0
 
-    for db_path in databases:
-        schema_format = "unknown"
-        try:
-            # Detect schema format
-            schema_format = detect_schema_format(db_path)
+        for db_path in databases:
+            schema_format = "unknown"
+            try:
+                # Detect schema format
+                schema_format = detect_schema_format(db_path)
 
-            if schema_format == "unknown":
-                continue
+                if schema_format == "unknown":
+                    continue
 
-            # Attach source database
-            source_conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+                # Attach source database
+                with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as source_conn:
+                    if schema_format == "old":
+                        # Old schema: direct SELECT
+                        cursor = source_conn.execute("""
+                            SELECT game_id, board_type, num_players, moves, winner, scores, metadata
+                            FROM games
+                            WHERE board_type = ? AND num_players = ?
+                        """, (board_type, num_players))
 
-            if schema_format == "old":
-                # Old schema: direct SELECT
-                cursor = source_conn.execute("""
-                    SELECT game_id, board_type, num_players, moves, winner, scores, metadata
-                    FROM games
-                    WHERE board_type = ? AND num_players = ?
-                """, (board_type, num_players))
+                        batch = []
+                        for row in cursor:
+                            batch.append(row)
+                            if len(batch) >= 1000:
+                                # Insert batch
+                                for game in batch:
+                                    try:
+                                        conn.execute("""
+                                            INSERT INTO games (game_id, board_type, num_players, moves, winner, scores, metadata)
+                                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                                        """, game)
+                                        total_games += 1
+                                    except sqlite3.IntegrityError:
+                                        duplicates += 1
+                                batch = []
+                                conn.commit()
 
-                batch = []
-                for row in cursor:
-                    batch.append(row)
-                    if len(batch) >= 1000:
-                        # Insert batch
+                        # Insert remaining
                         for game in batch:
                             try:
                                 conn.execute("""
@@ -245,40 +253,40 @@ def consolidate_to_config(
                                 total_games += 1
                             except sqlite3.IntegrityError:
                                 duplicates += 1
-                        batch = []
                         conn.commit()
 
-                # Insert remaining
-                for game in batch:
-                    try:
-                        conn.execute("""
-                            INSERT INTO games (game_id, board_type, num_players, moves, winner, scores, metadata)
-                            VALUES (?, ?, ?, ?, ?, ?, ?)
-                        """, game)
-                        total_games += 1
-                    except sqlite3.IntegrityError:
-                        duplicates += 1
-                conn.commit()
+                    else:  # new schema
+                        # Get list of game_ids for this config
+                        cursor = source_conn.execute("""
+                            SELECT game_id
+                            FROM games
+                            WHERE board_type = ? AND num_players = ?
+                        """, (board_type, num_players))
 
-            else:  # new schema
-                # Get list of game_ids for this config
-                cursor = source_conn.execute("""
-                    SELECT game_id
-                    FROM games
-                    WHERE board_type = ? AND num_players = ?
-                """, (board_type, num_players))
+                        game_ids = [row[0] for row in cursor]
+                        logger.info(f"  Extracting {len(game_ids)} games from {db_path.name}...")
 
-                game_ids = [row[0] for row in cursor]
-                logger.info(f"  Extracting {len(game_ids)} games from {db_path.name}...")
+                        batch = []
+                        for game_id in game_ids:
+                            game_data = extract_game_from_new_schema(source_conn, game_id)
+                            if game_data:
+                                batch.append(game_data)
 
-                batch = []
-                for game_id in game_ids:
-                    game_data = extract_game_from_new_schema(source_conn, game_id)
-                    if game_data:
-                        batch.append(game_data)
+                            if len(batch) >= 100:
+                                # Insert batch
+                                for game in batch:
+                                    try:
+                                        conn.execute("""
+                                            INSERT INTO games (game_id, board_type, num_players, moves, winner, scores, metadata)
+                                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                                        """, game)
+                                        total_games += 1
+                                    except sqlite3.IntegrityError:
+                                        duplicates += 1
+                                batch = []
+                                conn.commit()
 
-                    if len(batch) >= 100:
-                        # Insert batch
+                        # Insert remaining
                         for game in batch:
                             try:
                                 conn.execute("""
@@ -288,27 +296,11 @@ def consolidate_to_config(
                                 total_games += 1
                             except sqlite3.IntegrityError:
                                 duplicates += 1
-                        batch = []
                         conn.commit()
 
-                # Insert remaining
-                for game in batch:
-                    try:
-                        conn.execute("""
-                            INSERT INTO games (game_id, board_type, num_players, moves, winner, scores, metadata)
-                            VALUES (?, ?, ?, ?, ?, ?, ?)
-                        """, game)
-                        total_games += 1
-                    except sqlite3.IntegrityError:
-                        duplicates += 1
-                conn.commit()
+            except Exception as e:
+                logger.warning(f"Error processing {db_path}: {e}")
 
-            source_conn.close()
-
-        except Exception as e:
-            logger.warning(f"Error processing {db_path}: {e}")
-
-    conn.close()
     logger.info(f"Consolidated {total_games} games to {output_path} ({duplicates} duplicates skipped)")
     return total_games
 
