@@ -41,6 +41,37 @@ def test_discover_reachable_nodes_returns_fast_nodes_when_one_stalls(
     assert elapsed < 0.8, f"discover_reachable_nodes blocked for {elapsed:.2f}s on stalled worker"
 
 
+def test_discover_reachable_nodes_catches_distinct_futures_timeout_error(
+    monkeypatch,
+) -> None:
+    """On Python 3.10 concurrent.futures.TimeoutError is distinct from built-in TimeoutError."""
+
+    class _Py310FuturesTimeoutError(Exception):
+        pass
+
+    fast_node = SimpleNamespace(name="fast-1", best_ip="192.0.2.1")
+    slow_node = SimpleNamespace(name="slow-1", best_ip="192.0.2.2")
+    monkeypatch.setattr(cluster_hosts, "get_active_nodes", lambda: [fast_node, slow_node])
+    monkeypatch.setattr(
+        cluster_hosts,
+        "check_http_endpoint",
+        lambda ip, port, path="/status", timeout=5: {"status": "ok"},
+    )
+    monkeypatch.setattr(cluster_hosts, "FuturesTimeoutError", _Py310FuturesTimeoutError)
+
+    def fake_as_completed(futures, timeout=None):
+        iterator = iter(futures)
+        first = next(iterator)
+        first.result()
+        yield first
+        raise _Py310FuturesTimeoutError("1 (of 2) futures unfinished")
+
+    monkeypatch.setattr(cluster_hosts, "as_completed", fake_as_completed)
+
+    reachable = cluster_hosts.discover_reachable_nodes(port=8766, timeout=1)
+    assert reachable == [(fast_node, {"status": "ok"})]
+
+
 def test_check_http_endpoint_rejects_non_dict_json() -> None:
     """check_http_endpoint() must return None when an endpoint returns a JSON list or scalar."""
 

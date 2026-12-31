@@ -28,7 +28,11 @@ import json
 import socket
 import urllib.request
 import warnings
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import (
+    ThreadPoolExecutor,
+    TimeoutError as FuturesTimeoutError,
+    as_completed,
+)
 from pathlib import Path
 from typing import Any
 
@@ -214,9 +218,9 @@ def discover_reachable_nodes(port: int = ELO_SYNC_PORT, timeout: int = 5) -> lis
                     result = future.result()
                     if result:
                         reachable.append(result)
-                except (OSError, TimeoutError, ValueError):
+                except (OSError, TimeoutError, FuturesTimeoutError, ValueError):
                     pass
-        except TimeoutError:
+        except (TimeoutError, FuturesTimeoutError):
             timed_out = True
     finally:
         executor.shutdown(wait=not timed_out, cancel_futures=timed_out)
