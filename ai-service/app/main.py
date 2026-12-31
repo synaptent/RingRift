@@ -2993,47 +2993,31 @@ async def get_model_versions():
     from pathlib import Path
 
     models_dir = Path(__file__).parent.parent / "models"
-    versions = {}
 
-    # Check NNUE models
-    nnue_dir = models_dir / "nnue"
-    if nnue_dir.exists():
-        for model_file in nnue_dir.glob("*.pt"):
-            try:
-                stat = model_file.stat()
-                with open(model_file, "rb") as f:
-                    # Read first 8KB for quick hash
-                    content = f.read(8192)
-                    hash_prefix = hashlib.sha256(content).hexdigest()[:12]
-                versions[model_file.stem] = {
-                    "path": str(model_file),
-                    "hash": hash_prefix,
-                    "size_mb": round(stat.st_size / 1024 / 1024, 2),
-                    "modified": stat.st_mtime,
-                }
-            except (FileNotFoundError, OSError, PermissionError):
-                pass
-
-    # Check neural net models
-    nn_dir = models_dir / "neural_net"
-    if nn_dir.exists():
-        for model_file in nn_dir.glob("*.pt"):
-            try:
-                stat = model_file.stat()
-                with open(model_file, "rb") as f:
-                    content = f.read(8192)
-                    hash_prefix = hashlib.sha256(content).hexdigest()[:12]
-                versions[model_file.stem] = {
-                    "path": str(model_file),
-                    "hash": hash_prefix,
-                    "size_mb": round(stat.st_size / 1024 / 1024, 2),
-                    "modified": stat.st_mtime,
-                }
-            except (FileNotFoundError, OSError, PermissionError):
-                pass
+    def _scan_models() -> dict[str, Any]:
+        versions: dict[str, Any] = {}
+        for subdir in ("nnue", "neural_net"):
+            model_dir = models_dir / subdir
+            if not model_dir.exists():
+                continue
+            for model_file in model_dir.glob("*.pt"):
+                try:
+                    stat = model_file.stat()
+                    with open(model_file, "rb") as f:
+                        # Read first 8KB for quick hash
+                        hash_prefix = hashlib.sha256(f.read(8192)).hexdigest()[:12]
+                    versions[model_file.stem] = {
+                        "path": str(model_file),
+                        "hash": hash_prefix,
+                        "size_mb": round(stat.st_size / 1024 / 1024, 2),
+                        "modified": stat.st_mtime,
+                    }
+                except (FileNotFoundError, OSError, PermissionError):
+                    pass
+        return versions
 
     return {
-        "models": versions,
+        "models": await asyncio.to_thread(_scan_models),
         "timestamp": time.time(),
     }
 
@@ -3056,32 +3040,34 @@ async def ai_model_freshness(stale_threshold_hours: float = 72.0):
         "hexagonal_2p", "hexagonal_3p", "hexagonal_4p",
     ]
 
-    models = {}
-    stale_count = 0
+    def _scan_freshness() -> tuple[dict[str, Any], int]:
+        models: dict[str, Any] = {}
+        stale_count = 0
+        for config_key in configs:
+            model_path = models_dir / f"canonical_{config_key}.pth"
+            if model_path.exists():
+                try:
+                    stat = model_path.stat()
+                    age_hours = (time.time() - stat.st_mtime) / 3600.0
+                    modified_dt = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc)
+                    is_stale = age_hours > stale_threshold_hours
+                    if is_stale:
+                        stale_count += 1
+                    models[config_key] = {
+                        "path": str(model_path),
+                        "modified": modified_dt.isoformat(),
+                        "age_hours": round(age_hours, 1),
+                        "size_mb": round(stat.st_size / (1024 * 1024), 1),
+                        "stale": is_stale,
+                    }
+                except (OSError, PermissionError) as e:
+                    models[config_key] = {"error": str(e)}
+            else:
+                models[config_key] = {"error": "not_found"}
+                stale_count += 1
+        return models, stale_count
 
-    for config_key in configs:
-        model_path = models_dir / f"canonical_{config_key}.pth"
-        if model_path.exists():
-            try:
-                stat = model_path.stat()
-                age_hours = (time.time() - stat.st_mtime) / 3600.0
-                modified_dt = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc)
-                is_stale = age_hours > stale_threshold_hours
-                if is_stale:
-                    stale_count += 1
-                models[config_key] = {
-                    "path": str(model_path),
-                    "modified": modified_dt.isoformat(),
-                    "age_hours": round(age_hours, 1),
-                    "size_mb": round(stat.st_size / (1024 * 1024), 1),
-                    "stale": is_stale,
-                }
-            except (OSError, PermissionError) as e:
-                models[config_key] = {"error": str(e)}
-        else:
-            models[config_key] = {"error": "not_found"}
-            stale_count += 1
-
+    models, stale_count = await asyncio.to_thread(_scan_freshness)
     return {
         "models": models,
         "stale_count": stale_count,
