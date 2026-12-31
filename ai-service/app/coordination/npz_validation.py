@@ -153,6 +153,10 @@ def validate_npz_structure(
         return result
 
     try:
+        if not hasattr(data, "files"):
+            result.errors.append(f"Not an NPZ archive (loaded {type(data).__name__})")
+            return result
+
         # Get list of arrays
         array_names = list(data.files)
 
@@ -297,31 +301,37 @@ def validate_npz_for_training(
         import numpy as np
 
         data = np.load(path, allow_pickle=True, mmap_mode="r")
+        try:
+            if not hasattr(data, "files"):
+                result.valid = False
+                result.errors.append(f"Not an NPZ archive (loaded {type(data).__name__})")
+                return result
 
-        # Check features array shape matches expected board
-        if "features" in data.files and board_type:
-            features = data["features"]
-            expected_cells = _get_expected_cells(board_type)
+            # Check features array shape matches expected board
+            if "features" in data.files and board_type:
+                features = data["features"]
+                expected_cells = _get_expected_cells(board_type)
 
-            if expected_cells and len(features.shape) >= 2:
-                # Features shape is typically (samples, cells, channels) or (samples, channels, cells)
-                if features.shape[1] != expected_cells and (
-                    len(features.shape) < 3 or features.shape[2] != expected_cells
-                ):
+                if expected_cells and len(features.shape) >= 2:
+                    # Features shape is typically (samples, cells, channels) or (samples, channels, cells)
+                    if features.shape[1] != expected_cells and (
+                        len(features.shape) < 3 or features.shape[2] != expected_cells
+                    ):
+                        result.warnings.append(
+                            f"Features shape {features.shape} may not match board type {board_type} "
+                            f"(expected {expected_cells} cells)"
+                        )
+
+            # Check values array shape matches player count
+            if "values" in data.files and num_players:
+                values = data["values"]
+                if len(values.shape) >= 2 and values.shape[1] != num_players:
                     result.warnings.append(
-                        f"Features shape {features.shape} may not match board type {board_type} "
-                        f"(expected {expected_cells} cells)"
+                        f"Values shape {values.shape} does not match num_players={num_players}"
                     )
-
-        # Check values array shape matches player count
-        if "values" in data.files and num_players:
-            values = data["values"]
-            if len(values.shape) >= 2 and values.shape[1] != num_players:
-                result.warnings.append(
-                    f"Values shape {values.shape} does not match num_players={num_players}"
-                )
-
-        data.close()
+        finally:
+            if hasattr(data, "close"):
+                data.close()
 
     except Exception as e:
         result.warnings.append(f"Could not perform training-specific validation: {e}")
@@ -364,8 +374,13 @@ def quick_npz_check(path: str | Path) -> tuple[bool, str]:
 
         # Just try to open and get file list
         data = np.load(path, allow_pickle=True, mmap_mode="r")
-        array_names = list(data.files)
-        data.close()
+        try:
+            if not hasattr(data, "files"):
+                return False, f"Not an NPZ archive (loaded {type(data).__name__})"
+            array_names = list(data.files)
+        finally:
+            if hasattr(data, "close"):
+                data.close()
 
         if not array_names:
             return False, "No arrays in file"
