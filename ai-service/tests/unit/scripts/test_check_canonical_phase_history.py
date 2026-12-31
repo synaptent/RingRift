@@ -104,3 +104,25 @@ def test_existing_file_preserves_game_selection_and_result(
     with patch.object(history, "check_db", return_value=result) as check:
         assert history.main(["--db", str(db), *options]) == result
     check.assert_called_once_with(str(db), game_ids)
+
+
+@pytest.mark.parametrize("for_migration", [False, True])
+def test_empty_db_beside_wal_is_rejected_without_deleting_wal(
+    tmp_path: Path, for_migration: bool
+) -> None:
+    db = tmp_path / "empty_pending.db"
+    db.write_bytes(b"")
+    wal = db.with_name(db.name + "-wal")
+    wal.write_bytes(b"pending-wal-games")
+
+    with pytest.raises(sqlite3.OperationalError, match="sidecar"):
+        history.replay_database_kind(db, for_migration=for_migration)
+
+    assert wal.exists()
+    assert wal.read_bytes() == b"pending-wal-games"
+
+    with pytest.raises(history.ReplayInputError, match="cannot read replay database"):
+        history.check_db(str(db))
+
+    assert wal.exists()
+    assert wal.read_bytes() == b"pending-wal-games"

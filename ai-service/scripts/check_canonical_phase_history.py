@@ -30,6 +30,7 @@ from typing import Literal
 from app.db.game_replay import GameReplayDB
 from app.db.replay_serialization import UnreadableInitialStateError, UnreadableMovesError
 from app.game_engine import GameEngine
+from app.utils.sqlite_utils import has_sqlite_sidecar
 
 
 class ReplayInputError(ValueError):
@@ -101,6 +102,18 @@ def _has_replay_schema(path: Path, *, for_migration: bool = False) -> bool:
 
 def replay_database_kind(path: Path, *, for_migration: bool = False) -> ReplayDatabaseKind:
     """Distinguish an unrelated database from a damaged replay during discovery."""
+    try:
+        is_empty = path.stat().st_size == 0
+    except OSError:
+        is_empty = False
+    if is_empty:
+        if has_sqlite_sidecar(path):
+            err = sqlite3.OperationalError(
+                f"Refusing to open empty database {path} beside SQLite sidecar"
+            )
+            err.sqlite_errorcode = sqlite3.SQLITE_CANTOPEN
+            raise err
+        return "incomplete"
     try:
         return _inspect_schema(path, "ro")
     except sqlite3.OperationalError as exc:
