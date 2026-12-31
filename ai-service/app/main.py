@@ -16,7 +16,7 @@ import zlib
 import threading
 import time
 from functools import partial
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, closing, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from numbers import Real
@@ -562,6 +562,17 @@ def _put_cached_ai(key: str, ai: Any, seat: tuple[str, int] | None = None) -> No
         _prune_ai_cache(now)
         ai_instances[key] = CachedAIInstance(ai=ai, created_at=now, last_access=now, seat=seat)
         AI_INSTANCE_CACHE_SIZE.set(len(ai_instances))
+
+
+def _clear_ai_cache() -> int:
+    with _ai_cache_lock:
+        entries = list(ai_instances.values())
+        ai_instances.clear()
+        AI_INSTANCE_CACHE_SIZE.set(0)
+    for entry in entries:
+        if not _move_capacity.is_active(entry.seat):
+            release_player(entry.ai)
+    return len(entries)
 
 
 class MoveRequest(BaseModel):
@@ -1444,19 +1455,16 @@ async def admin_velocity_dashboard(
         return {"error": "Elo database not found", "configs": []}
 
     try:
-        conn = sqlite3.connect(str(db_path))
-        cursor = conn.cursor()
-
-        # Get best Elo per config with history for velocity calculation
-        cursor.execute("""
-            SELECT board_type, num_players, MAX(rating) as best_elo,
-                   participant_id, games_played
-            FROM elo_ratings
-            WHERE archived_at IS NULL
-            GROUP BY board_type, num_players
-        """)
-        rows = cursor.fetchall()
-        conn.close()
+        with closing(sqlite3.connect(str(db_path))) as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT board_type, num_players, MAX(rating) as best_elo,
+                       participant_id, games_played
+                FROM elo_ratings
+                WHERE archived_at IS NULL
+                GROUP BY board_type, num_players
+            """)
+            rows = cursor.fetchall()
 
         configs = []
         for board_type, num_players, best_elo, model_id, games in rows:
@@ -2955,10 +2963,7 @@ async def choose_capture_direction_option(
 @app.delete("/ai/cache", dependencies=[Depends(verify_admin_api_key)])
 async def clear_ai_cache():
     """Clear cached AI instances. Requires X-Admin-Key header."""
-    with _ai_cache_lock:
-        removed = len(ai_instances)
-        ai_instances.clear()
-        AI_INSTANCE_CACHE_SIZE.set(0)
+    removed = _clear_ai_cache()
     logger.info("AI cache cleared via admin API", extra={"instances_removed": removed})
     return {"status": "cache cleared", "instances_removed": removed}
 
@@ -3099,23 +3104,16 @@ async def ai_reload_models(x_admin_key: str | None = Header(None)):
     """
     if ADMIN_API_KEY and x_admin_key != ADMIN_API_KEY:
         raise HTTPException(status_code=403, detail="Invalid admin key")
-
-    cleared_count = 0
-
-    # Clear the singleton model cache
     if HAS_MODEL_CACHE:
         try:
             _clear_model_cache()
-            cleared_count += 1
             logger.info("[ModelReload] Cleared model cache")
         except Exception as e:
             logger.warning(f"[ModelReload] Error clearing model cache: {e}")
-
-    # Clear the AI instance cache
-    with _ai_cache_lock:
-        instance_count = len(ai_instances)
-        ai_instances.clear()
-        logger.info(f"[ModelReload] Cleared {instance_count} AI instances from cache")
+    instance_count = _clear_ai_cache()
+    with _probe_lock:
+        _probe_cache.clear()
+    logger.info(f"[ModelReload] Cleared {instance_count} AI instances from cache")
 
     return {
         "status": "ok",
