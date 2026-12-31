@@ -355,6 +355,77 @@ describe('the turn guide while a move is on its way to the server', () => {
     }
   });
 
+  it.each(['square8', 'hex8'] as const)(
+    'clears an old warning when picking a stack and keeps the next miss (%s)',
+    (boardType) => {
+      const hex = boardType === 'hex8';
+      const start = hex ? { x: 0, y: 0, z: 0 } : { x: 0, y: 0 };
+      const near = hex ? { x: 1, y: 0, z: -1 } : { x: 1, y: 0 };
+      const { game, sent, snapshot } = open({ currentPhase: 'ring_placement', boardType }, [
+        { id: 'pass', type: 'skip_placement', player: 1, to: start } as Move,
+        { ...place, to: hex ? { x: 2, y: 1, z: -3 } : { x: 2, y: 1 } } as Move,
+      ]);
+      addStack(game.board, start, 1, 2);
+      addMarker(game.board, near, 2);
+      snapshot();
+      const marker = () =>
+        screen.getByTestId('board-view').querySelector('button[data-x="1"][data-y="0"]');
+
+      press(near);
+      expect(guide()).toHaveTextContent('You cannot place a ring there');
+      expect(marker()).toHaveClass('invalid-move-shake');
+      press(start);
+      expect(guide()).toHaveTextContent('Now move 2 or more spaces');
+      expect(screen.queryByTestId('invalid-move-reason')).toBeNull();
+      expect(marker()).not.toHaveClass('invalid-move-shake');
+
+      press(near);
+      expect(screen.getByTestId('invalid-move-reason')).toBeVisible();
+      snapshot();
+      expect(screen.getByTestId('invalid-move-reason')).toBeVisible();
+      expect(sent).not.toHaveBeenCalled();
+      press({ x: 0, y: 3 });
+      expect(sent).toHaveBeenCalledTimes(1);
+      expect(sent.mock.calls[0][0].move.moveType).toBe('skip_placement');
+    }
+  );
+
+  it('does not warn against a landing the newly picked stack can reach', () => {
+    const other = { x: 5, y: 2 };
+    const target = { x: 5, y: 4 };
+    const { game, snapshot, sent } = open({}, [slide(from, landing), slide(other, target)]);
+    addStack(game.board, other, 1, 2);
+    snapshot();
+    press(from);
+    press(target);
+    expect(guide()).toHaveTextContent('That stack cannot land there');
+    press(other);
+    expect(screen.queryByTestId('invalid-move-reason')).toBeNull();
+    press(target);
+    expect(sent).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears the old warning when a freely chosen stack is put back', () => {
+    const { sent } = open({}, [slide(from, landing), slide({ x: 6, y: 6 }, { x: 6, y: 4 })]);
+    press(from);
+    press({ x: 2, y: 3 });
+    expect(screen.getByTestId('invalid-move-reason')).toBeVisible();
+    press(from);
+    expect(guide()).toHaveTextContent('Your turn: pick a stack');
+    expect(screen.queryByTestId('invalid-move-reason')).toBeNull();
+    expect(sent).not.toHaveBeenCalled();
+  });
+
+  it('keeps the warning when the same stack still has to move', () => {
+    const { sent, snapshot } = mustMove();
+    press({ x: 2, y: 3 });
+    expect(screen.getByTestId('invalid-move-reason')).toBeVisible();
+    press(from);
+    snapshot();
+    expect(screen.getByTestId('invalid-move-reason')).toBeVisible();
+    expect(sent).not.toHaveBeenCalled();
+  });
+
   it('keeps the stack that has to move picked when it is pressed again', () => {
     const { sent } = mustMove();
     press(from);
@@ -369,6 +440,70 @@ describe('the turn guide while a move is on its way to the server', () => {
     expect(guide()).toHaveTextContent('Now move 2 or more spaces');
     press(from);
     expect(guide()).toHaveTextContent('Your turn: pick a stack');
+  });
+
+  it.each([
+    ['square8', 'new'],
+    ['hex8', 'new'],
+    ['square8', 'existing'],
+    ['hex8', 'existing'],
+  ] as const)(
+    'distinguishes a landing from placing on a marker (%s, %s stack)',
+    (boardType, stack) => {
+      const hex = boardType === 'hex8';
+      const start = hex ? { x: 0, y: 0, z: 0 } : { x: 0, y: 0 };
+      const near = hex ? { x: 1, y: 0, z: -1 } : { x: 1, y: 0 };
+      const placing = stack === 'new';
+      const offered = placing
+        ? [
+            { ...place, to: start } as Move,
+            { ...place, id: 'double', to: start, placementCount: 2 } as Move,
+          ]
+        : [
+            { id: 'pass', type: 'skip_placement', player: 1, to: start } as Move,
+            { ...place, to: hex ? { x: 2, y: 1, z: -3 } : { x: 2, y: 1 } } as Move,
+          ];
+      const { game, sent, snapshot } = open({ currentPhase: 'ring_placement', boardType }, offered);
+      if (!placing) addStack(game.board, start, 1, 2);
+      game.board.markers.set(hex ? '1,0,-1' : '1,0', {
+        position: near,
+        player: 2,
+        type: 'regular',
+      });
+      snapshot();
+      press(near);
+      expect(guide()).toHaveTextContent('You cannot place a ring there');
+
+      press(start);
+      if (placing) press(start);
+      expect(guide()).toHaveTextContent('Now move 2 or more spaces');
+      press(near);
+      expect(guide()).toHaveTextContent('That stack cannot land there');
+      expect(guide()).not.toHaveTextContent('cannot place');
+      expect(sent).not.toHaveBeenCalled();
+      press({ x: 0, y: 3 });
+      expect(sent).toHaveBeenCalledTimes(1);
+      const { moveType, position } = sent.mock.calls[0][0].move;
+      expect(moveType).toBe(placing ? 'place_ring' : 'skip_placement');
+      if (placing) expect(JSON.parse(position)).toMatchObject({ to: start, placementCount: 2 });
+    }
+  );
+
+  it('takes a fresh placement on a legal empty space too close for the pending stack', () => {
+    const near = { x: 2, y: 3 };
+    const { sent } = open({ currentPhase: 'ring_placement' }, [
+      place,
+      { ...place, id: 'double', placementCount: 2 } as Move,
+      { ...place, id: 'other', to: near } as Move,
+    ]);
+    press(from);
+    press(from);
+    press(near);
+    expect(screen.queryByTestId('invalid-move-reason')).toBeNull();
+    expect(sent).toHaveBeenCalledTimes(1);
+    const { moveType, position } = sent.mock.calls[0][0].move;
+    expect(moveType).toBe('place_ring');
+    expect(JSON.parse(position)).toMatchObject({ to: near, placementCount: 1 });
   });
 
   it('still says when a stack really cannot move', () => {
@@ -431,6 +566,43 @@ describe('presses on the board while a jump is on its way to the server', () => 
       expect(guide()).not.toHaveTextContent('have to keep jumping');
     }
   );
+
+  it.each(['square8', 'hex8'] as const)(
+    'explains a missed mandatory jump and accepts the next landing on %s',
+    (boardType) => {
+      const cell = (x: number) => (boardType === 'hex8' ? { x, y: 0, z: -x } : { x, y: 0 });
+      const start = boardType === 'hex8' ? -2 : 1;
+      const stack = cell(start);
+      const target = cell(start + 2);
+      const to = cell(start + 4);
+      const moves = [to, cell(start + 5)].map((end) =>
+        jump(stack, target, end, 'continue_capture_segment')
+      );
+      const { game, sent, snapshot } = open({ currentPhase: 'chain_capture', boardType }, moves);
+      addStack(game.board, stack, 1, 2);
+      addStack(game.board, target, 2, 1);
+      snapshot();
+
+      // A new player taps the stack to jump over instead of a space beyond it.
+      press(target);
+      expect(sent).not.toHaveBeenCalled();
+      expect(guide()).toHaveTextContent('You have to keep jumping');
+      press(to);
+      expect(sent).toHaveBeenCalledTimes(1);
+      expect(sent.mock.calls[0][0].move).toMatchObject({ moveType: 'continue_capture_segment' });
+      expect(guide()).toHaveTextContent('Sending your move');
+      expect(guide()).not.toHaveTextContent('You have to keep jumping');
+    }
+  );
+
+  it('waits for the current player’s jump offers before explaining a missed landing', () => {
+    const { snapshot, sent } = open({ currentPhase: 'chain_capture' }, []);
+    press(elsewhere);
+    snapshot({}, [{ ...jumps[0], player: 2 }, slide(from, landing)]);
+    press(elsewhere);
+    expect(sent).not.toHaveBeenCalled();
+    expect(guide()).not.toHaveTextContent('You have to keep jumping');
+  });
 
   it('drops the complaint about an earlier press once the jump leaves', () => {
     const { sent } = jumping();

@@ -115,7 +115,8 @@ export function useStackDrag(options: Options) {
       const picked = latest.current.selected;
       if (picked && positionsEqual(picked, from)) return;
       if (picked && latest.current.onClearSelection) flushSync(latest.current.onClearSelection);
-      if (!cancelled) latest.current.onCellClick?.(from);
+      // A quick release can arrive before React has committed the new targets.
+      if (!cancelled) flushSync(() => latest.current.onCellClick?.(from));
     };
     const onMove = (ev: PointerEvent) => {
       if (cancelled || ev.pointerId !== pointerId) return;

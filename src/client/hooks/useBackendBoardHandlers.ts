@@ -44,6 +44,7 @@ import {
 import type { PartialMove, SubmitMove } from './useGameActions';
 import {
   analyzeInvalidMove as analyzeInvalid,
+  missedDropReason,
   type InvalidMoveReason,
 } from './useInvalidMoveFeedback';
 import type { TerritoryRegionOption } from '../components/TerritoryRegionChoiceDialog';
@@ -1001,6 +1002,7 @@ export function useBackendBoardHandlers(
 
         const hasStack = !!board.stacks.get(posKey);
 
+        let movingStack = false;
         // Skip placement + movement shortcut: if user has selected a stack they control
         // and clicks on a valid landing position, chain skip/no_placement + move_stack
         if (selected && !positionsEqual(selected, pos)) {
@@ -1021,6 +1023,7 @@ export function useBackendBoardHandlers(
             );
             const isValidLanding = landings.some((landing) => positionsEqual(landing, pos));
 
+            movingStack = !!placementSkipMove && landings.length > 0;
             if (placementSkipMove && isValidLanding && movementOwner) {
               submitWithLanding(
                 { type: placementSkipMove.type, to: { x: 0, y: 0 } } as PartialMove,
@@ -1049,6 +1052,16 @@ export function useBackendBoardHandlers(
           gameState.boardType
         );
 
+        // A different placement or friendly stack is still a valid new choice.
+        if (
+          movingStack &&
+          !placeMovesAtPos.length &&
+          board.stacks.get(posKey)?.controllingPlayer !== gameState.currentPlayer
+        ) {
+          triggerInvalidMove(pos, 'out_of_range');
+          return;
+        }
+
         // Case 1: Clicking on same position as pending placement - increment count
         if (pendingRingPlacement && positionsEqual(pendingRingPlacement.position, pos)) {
           const counts = pendingRingPlacement.placeMovesAtPos.map((m) => m.placementCount ?? 1);
@@ -1064,10 +1077,11 @@ export function useBackendBoardHandlers(
             (m) => (m.placementCount ?? 1) === pendingRingPlacement.currentCount
           );
 
+          let validLandings: Position[] = [];
           if (pendingPlaceMove) {
             // After placement, we'd need to move from pendingRingPlacement.position
             // Check if clicked position is a valid landing (movement or capture)
-            const validLandings = computeValidLandingsWithCaptures(
+            validLandings = computeValidLandingsWithCaptures(
               board,
               pendingRingPlacement.position,
               gameState.currentPlayer,
@@ -1097,15 +1111,7 @@ export function useBackendBoardHandlers(
 
           // An empty legal cell starts a new choice below.
           if (hasStack || !placeMovesAtPos.length) {
-            const reason = analyzeInvalid(gameState, pos, {
-              isPlayer,
-              isMyTurn,
-              isConnected: isConnectionActive,
-              selectedPosition: pendingRingPlacement.position,
-              validMoves: validMoves ?? undefined,
-              mustMoveFrom,
-            });
-            triggerInvalidMove(pos, reason);
+            triggerInvalidMove(pos, missedDropReason(gameState.currentPhase, validLandings));
             return;
           }
         }
@@ -1207,54 +1213,31 @@ export function useBackendBoardHandlers(
         return;
       }
 
-      // Chain capture phase: clicking valid landing positions continues the chain
       if (gameState.currentPhase === 'chain_capture') {
-        if (!Array.isArray(validMoves) || validMoves.length === 0) {
-          return;
-        }
-
-        // Look for continue_capture_segment or overtaking_capture moves to this position
-        const chainMoves = validMoves.filter(
-          (m) =>
-            (m.type === 'continue_capture_segment' || m.type === 'overtaking_capture') &&
-            m.to &&
-            sameCell(m.to, pos)
+        // Offers can arrive after the board on reconnect. Only prompt for a
+        // landing once there is a jump to make. A mandatory jump has no skip.
+        const jumps = validMoves?.filter(
+          (m) => (m.type === 'continue_capture_segment' || m.type === 'overtaking_capture') && m.to
         );
+        if (!jumps?.length) return;
 
-        if (chainMoves.length > 0) {
-          const preferredOrigin = selected ?? mustMoveFrom;
-          const chainMove =
-            (preferredOrigin
-              ? chainMoves.find((m) => m.from && sameCell(m.from, preferredOrigin))
-              : undefined) ?? chainMoves[0];
-          // Include captureTarget for capture moves
-          const captureTarget = extractCaptureTarget(chainMove);
-          submitMove({
-            type: chainMove.type,
-            from: chainMove.from,
-            to: chainMove.to,
-            captureTarget,
-          } as PartialMove);
-          // Don't clear selection - let the auto-selection effect handle the next capture
+        const chainMoves = jumps.filter((m) => sameCell(m.to, pos));
+        if (chainMoves.length === 0) {
+          triggerInvalidMove(pos, 'chain_capture_must_continue');
           return;
         }
 
-        // Also check for skip_capture move if clicking outside valid targets
-        const skipMove = validMoves.find((m) => m.type === 'skip_capture');
-        if (skipMove) {
-          // Let user click elsewhere to potentially skip (or just don't submit)
-          // For now, show feedback that this isn't a valid chain capture target
-          const reason = analyzeInvalid(gameState, pos, {
-            isPlayer,
-            isMyTurn,
-            isConnected: isConnectionActive,
-            selectedPosition: selected,
-            validMoves: validMoves ?? undefined,
-            mustMoveFrom,
-          });
-          triggerInvalidMove(pos, reason);
-          return;
-        }
+        const preferredOrigin = selected ?? mustMoveFrom;
+        const chainMove =
+          (preferredOrigin
+            ? chainMoves.find((m) => m.from && sameCell(m.from, preferredOrigin))
+            : undefined) ?? chainMoves[0];
+        submitMove({
+          type: chainMove.type,
+          from: chainMove.from,
+          to: chainMove.to,
+          captureTarget: extractCaptureTarget(chainMove),
+        } as PartialMove);
         return;
       }
 
