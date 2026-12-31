@@ -19,8 +19,7 @@ function repeats(tap: ReturnType<typeof remember>, event: Press) {
 
 /** A repeated press can land on a choice or on a newly exposed board. */
 export function useRematchPress(start: () => void, playing: boolean) {
-  const last = useRef<ReturnType<typeof remember>>(null);
-  const repeated = useRef(false);
+  const { last, guard } = usePressGuard(playing);
 
   function playAgain(event: MouseEvent<HTMLButtonElement>) {
     last.current = remember(event);
@@ -67,6 +66,13 @@ export function useRematchPress(start: () => void, playing: boolean) {
     };
   }, [playing]);
 
+  return { playAgain, guardDismiss, guard };
+}
+
+function usePressGuard(playing: boolean) {
+  const last = useRef<ReturnType<typeof remember>>(null);
+  const repeated = useRef(false);
+
   function onPointerDownCapture(event: PointerEvent) {
     repeated.current = playing && repeats(last.current, event);
     last.current = null;
@@ -84,13 +90,33 @@ export function useRematchPress(start: () => void, playing: boolean) {
   }
 
   return {
-    playAgain,
-    guardDismiss,
+    last,
     guard: {
       onPointerDownCapture,
       onTouchStartCapture,
       onClickCapture: ignoreRepeat,
       onDoubleClickCapture: ignoreRepeat,
+    },
+  };
+}
+
+// On a short screen, closing More can scroll a board cell or a ring count
+// under the finger. A repeat on the toggle itself can still reopen it.
+export function useMorePress() {
+  const { last, guard } = usePressGuard(true);
+  const toggle = (target: EventTarget) =>
+    target instanceof Element && target.closest('[data-game-more]');
+
+  return {
+    ...guard,
+    onPointerDownCapture(event: PointerEvent) {
+      if (toggle(event.target)) last.current = null;
+      guard.onPointerDownCapture(event);
+    },
+    onClick(event: MouseEvent) {
+      // The native summary click toggles the details after bubbling.
+      const summary = toggle(event.target);
+      if (summary && summary.parentElement?.hasAttribute('open')) last.current = remember(event, 8);
     },
   };
 }
