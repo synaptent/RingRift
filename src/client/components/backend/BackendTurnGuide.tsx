@@ -253,8 +253,14 @@ export function BackendTurnGuide({
 
   const { topic } = guide;
   const showSwap = canAct && onSwapColours;
+  // An automatic move needs no landing tap. Keep its progress or retry instruction visible.
   const showHint =
-    isPlaying && isConnected && !result && gameState.gameStatus === 'active' && !passTitle;
+    isPlaying &&
+    isConnected &&
+    !result &&
+    gameState.gameStatus === 'active' &&
+    !passTitle &&
+    !movingAutomatically;
   return (
     <>
       <TimedTurnGuide
