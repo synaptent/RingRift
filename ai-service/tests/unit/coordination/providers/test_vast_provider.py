@@ -545,20 +545,16 @@ class TestVastProviderCLI:
 
     @pytest.mark.asyncio
     async def test_run_cli_adds_raw_flag(self):
-        """Test CLI execution adds --raw flag."""
+        """Test CLI execution appends --raw flag."""
         provider = VastProvider(cli_path="/usr/bin/vastai")
+        mock_result = MagicMock(stdout="[]", stderr="", returncode=0)
 
-        with patch("asyncio.get_running_loop") as mock_loop:
-            mock_executor = MagicMock()
-            mock_loop.return_value.run_in_executor = AsyncMock()
+        with patch(
+            "app.coordination.providers.vast_provider.async_subprocess_run",
+            new=AsyncMock(return_value=mock_result),
+        ) as mock_run:
+            stdout, stderr, rc = await provider._run_cli("show", "instances")
 
-            # Create a mock subprocess result
-            mock_result = MagicMock()
-            mock_result.stdout = "[]"
-            mock_result.stderr = ""
-            mock_result.returncode = 0
-
-            with patch("subprocess.run", return_value=mock_result) as mock_run:
-                # Bypass the async executor by directly testing the lambda
-                # This is a simplified test
-                pass
+        assert (stdout, stderr, rc) == ("[]", "", 0)
+        mock_run.assert_awaited_once()
+        assert mock_run.await_args.args[0] == ["/usr/bin/vastai", "show", "instances", "--raw"]

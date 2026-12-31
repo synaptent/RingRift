@@ -1612,8 +1612,10 @@ class TestTaskCallback:
             await task
         except ValueError:
             pass
-        # Should not raise — callback handles the exception gracefully
-        daemon._on_task_done(task)
+        with patch("app.coordination.unified_queue_populator.logger") as mock_logger:
+            daemon._on_task_done(task)
+        mock_logger.error.assert_called_once()
+        assert "Test failure" in mock_logger.error.call_args.args[0]
 
     @pytest.mark.asyncio
     @patch("app.coordination.unified_queue_populator.UnifiedQueuePopulator._load_existing_elo")
@@ -1629,8 +1631,9 @@ class TestTaskCallback:
             await task
         except asyncio.CancelledError:
             pass
-        # Should not raise
-        daemon._on_task_done(task)
+        with patch("app.coordination.unified_queue_populator.logger") as mock_logger:
+            daemon._on_task_done(task)
+        mock_logger.error.assert_not_called()
 
 
 # =============================================================================
