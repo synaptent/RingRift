@@ -166,7 +166,7 @@ let resetAfterReload = false;
 // SandboxProvider retains the engine across route changes. A rematch or a
 // freshly loaded scenario gets a new engine, even if it reuses a game ID.
 const recordedCompletions = new WeakSet<ClientSandboxEngine>();
-const builtInPositions = new WeakMap<ClientSandboxEngine, LoadableScenario>();
+const resetPositions = new WeakMap<ClientSandboxEngine, LoadableScenario>();
 const untimedGames = new WeakSet<ClientSandboxEngine>();
 // Wall time in the result summary includes time away during an active game.
 // The player clock and recorded move times have separate lifecycles.
@@ -196,8 +196,8 @@ const consumedDiagnostics = new WeakSet<object>();
 function continueGame(from: ClientSandboxEngine, to: ClientSandboxEngine, gameId: string) {
   // A result that was already counted is not counted again.
   if (recordedCompletions.has(from)) recordedCompletions.add(to);
-  const exercise = builtInPositions.get(from);
-  if (exercise) builtInPositions.set(to, exercise);
+  const position = resetPositions.get(from);
+  if (position) resetPositions.set(to, position);
   const time = matchTimes.get(from);
   if (time) matchTimes.set(to, { ...time, gameId, durationMs: null });
   const thinking = aiTimings.get(from);
@@ -597,7 +597,7 @@ export const SandboxGameHost: React.FC = () => {
     (scenario: LoadableScenario): ClientSandboxEngine | null => {
       // Validation must finish before setConfig or initLocalSandboxEngine.
       const playback = prepareRecordedPlayback(scenario);
-      const { boardType, playerCount, selfPlayMeta, keepSeats, state, source } = scenario;
+      const { boardType, playerCount, selfPlayMeta, keepSeats, state } = scenario;
       const playerTypes = scenario.practice
         ? guidedSeats(playerCount)
         : scenarioSeats(playerCount, Boolean(selfPlayMeta), keepSeats);
@@ -630,10 +630,6 @@ export const SandboxGameHost: React.FC = () => {
         scenario.opening,
         !selfPlayMeta
       );
-      if (source === 'curated' || source === 'vector') {
-        builtInPositions.set(engine, scenario);
-        void logSandboxScenarioLoaded(scenario);
-      }
       return engine;
     },
     [
@@ -650,7 +646,7 @@ export const SandboxGameHost: React.FC = () => {
   }, []);
 
   // Scenarios hook - manages replay, history, and scenario state
-  const exercise = sandboxEngine && builtInPositions.get(sandboxEngine);
+  const position = sandboxEngine && resetPositions.get(sandboxEngine);
   const {
     lastLoadedScenario,
     setLastLoadedScenario,
@@ -677,7 +673,7 @@ export const SandboxGameHost: React.FC = () => {
     originalScenarioRef,
   } = useSandboxScenarios<LoadableScenario>({
     initSandboxWithScenario,
-    initialScenario: exercise,
+    initialScenario: position,
     onStateVersionChange: handleStateVersionChange,
     onUIStateReset: resetGameUIState,
   });
@@ -754,6 +750,9 @@ export const SandboxGameHost: React.FC = () => {
         if (!mode) return archiveSignal && { error: 'Could not start playback.' };
         const engine = loadPosition(scenario);
         if (!engine) return archiveSignal && { error: 'Could not load this recording.' };
+        // Only a successful playable load owns Reset. Forks and recordings stay separate.
+        if (!selfPlayMeta) resetPositions.set(engine, scenario);
+        if (scenario.source === 'curated') void logSandboxScenarioLoaded(scenario);
         loadedFrom.current = opener;
         engine.configureOpponents(mode === 'local_heuristic', scenario.practice);
         restorePlacedStack(engine);
@@ -1162,6 +1161,7 @@ export const SandboxGameHost: React.FC = () => {
   }, [sandboxEngine, resetAiServiceStatus]);
 
   const sandboxVictoryResult = sandboxEngine ? sandboxEngine.getVictoryResult() : null;
+  const exercise = position?.source === 'curated' || position?.source === 'vector';
   const rematch = useRematchPress(
     () => lifecycleActions.rematch(exercise ? null : sandboxGameState),
     isConfigured && !!sandboxEngine && !sandboxVictoryResult
