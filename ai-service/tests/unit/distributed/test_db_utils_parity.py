@@ -309,8 +309,11 @@ def test_timed_query_handles_connection_closed_inside_context() -> None:
     """timed_query must not raise ProgrammingError in finally if conn was closed inside the block."""
     conn = sqlite3.connect(":memory:")
     with timed_query(conn, timeout_seconds=5.0):
-        conn.execute("SELECT 1").fetchone()
+        row = conn.execute("SELECT 1").fetchone()
         conn.close()
+    assert row == (1,)
+    with pytest.raises(sqlite3.ProgrammingError):
+        conn.execute("SELECT 1")
 
 
 def test_load_state_safely_rejects_non_dict_json_and_copies_default(tmp_path) -> None:
