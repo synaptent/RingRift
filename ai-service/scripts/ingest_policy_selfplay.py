@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import os
 import subprocess
 import sys
@@ -54,16 +55,24 @@ class IngestSummary:
 
 
 def _policy_entropy_bits(mcts_policy: dict[str, float]) -> float:
-    probs = [float(prob) for prob in mcts_policy.values() if float(prob) > 0]
+    probs: list[float] = []
+    for prob in mcts_policy.values():
+        if isinstance(prob, bool):
+            raise ValueError(f"Invalid boolean policy probability: {prob!r}")
+        val = float(prob)
+        if not math.isfinite(val) or val < 0.0:
+            raise ValueError(f"Invalid policy probability: {prob!r}")
+        if val > 0.0:
+            probs.append(val)
     if len(probs) <= 1:
         return 0.0
-    total = sum(probs)
-    if total <= 0:
-        return 0.0
+    total = math.fsum(probs)
+    if not math.isfinite(total) or total <= 0.0:
+        raise ValueError(f"Invalid policy probability sum: {total!r}")
     entropy = 0.0
     for prob in probs:
         normalized = prob / total
-        entropy -= normalized * np.log2(normalized)
+        entropy -= normalized * float(np.log2(normalized))
     return max(float(entropy), 0.0)
 
 
@@ -286,7 +295,7 @@ def ingest_policy_selfplay_files(
         raise ValueError(
             f"Completion rate too low: {completion_rate:.3f} < {completion_rate_threshold:.3f}"
         )
-    if policy_entropy_mean < policy_entropy_threshold:
+    if not math.isfinite(policy_entropy_mean) or policy_entropy_mean < policy_entropy_threshold:
         raise ValueError(
             f"Policy entropy too low: {policy_entropy_mean:.3f} < {policy_entropy_threshold:.3f}"
         )
@@ -294,15 +303,14 @@ def ingest_policy_selfplay_files(
     output_dir.mkdir(parents=True, exist_ok=True)
     state_dir.mkdir(parents=True, exist_ok=True)
     timestamp = time.time_ns()
-    filtered_jsonl = state_dir / f"filtered_{board_type}_{num_players}p_{timestamp}.jsonl"
-    filtered_jsonl.write_text(
-        "".join(json.dumps(record, sort_keys=True) + "\n" for record in accepted_records),
-        encoding="utf-8",
-    )
-
     output_npz = output_dir / f"supplemental_{board_type}_{num_players}p_{timestamp}.npz"
     # Expose the supplemental file only after validation and manifest enrichment.
     with tempfile.TemporaryDirectory(dir=output_dir) as stage:
+        filtered_jsonl = Path(stage) / f"filtered_{board_type}_{num_players}p_{timestamp}.jsonl"
+        filtered_jsonl.write_text(
+            "".join(json.dumps(record, sort_keys=True) + "\n" for record in accepted_records),
+            encoding="utf-8",
+        )
         candidate = Path(stage) / output_npz.name
         stats = convert_jsonl_to_npz(
             [filtered_jsonl],
@@ -318,8 +326,12 @@ def ingest_policy_selfplay_files(
             raise ValueError("JSONL conversion produced no usable training samples")
 
         fingerprint = compute_fingerprint(str(candidate))
-        if fingerprint.value_std <= min_value_std:
+        if not math.isfinite(fingerprint.value_std) or fingerprint.value_std <= min_value_std:
             raise ValueError(f"Degenerate value targets: std={fingerprint.value_std:.6g}")
+        if not math.isfinite(fingerprint.policy_entropy_median):
+            raise ValueError(
+                f"Non-finite fingerprint policy entropy: {fingerprint.policy_entropy_median!r}"
+            )
 
         manifest = {
             "board_type": board_type,
@@ -370,7 +382,7 @@ def ingest_policy_selfplay_files(
         files_seen=len(files),
         files_processed=len(processed_sources_now),
         games_seen=games_seen,
-        games_kept=len(accepted_records),
+        games_kept=stats.games_processed,
         duplicates_skipped=duplicates_skipped,
         policy_target_moves=policy_target_moves,
         completion_rate=completion_rate,
