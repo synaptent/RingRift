@@ -30,6 +30,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
 import { v4 as uuid } from 'uuid';
+import { activeDialogOpener } from '../components/ui/Dialog';
 import { ChoiceDialog } from '../components/ChoiceDialog';
 import { VictoryModal, type TrainingSubmissionState } from '../components/VictoryModal';
 import { getReplayService } from '../services/ReplayService';
@@ -336,14 +337,6 @@ export const SandboxGameHost: React.FC = () => {
     () => sandboxEngine?.getGameState() ?? null,
     [sandboxEngine, _sandboxStateVersion, sandboxPendingChoice, sandboxCaptureChoice]
   );
-
-  // Launch Game sits below the fold. Do not retain the setup page's
-  // scroll offset when the board replaces it. Ordinary moves keep the view.
-  const resumedEngine = useRef<ClientSandboxEngine | null>(null);
-  useEffect(() => {
-    if (sandboxEngine && sandboxEngine !== resumedEngine.current && document.scrollingElement)
-      document.scrollingElement.scrollTop = 0;
-  }, [sandboxEngine]);
 
   const [boardSelection, boardSelectionActions] = useSandboxBoardSelection();
   const selected = boardSelection.selectedCell ?? undefined;
@@ -676,7 +669,7 @@ export const SandboxGameHost: React.FC = () => {
     setHistoryViewIndex,
     hasHistorySnapshots,
     setHasHistorySnapshots,
-    handleLoadScenario: hookHandleLoadScenario,
+    handleLoadScenario: loadPosition,
     handleForkFromReplay: hookHandleForkFromReplay,
     clearScenarioContext,
     originalScenarioRef,
@@ -730,9 +723,10 @@ export const SandboxGameHost: React.FC = () => {
     if (action === 'save') diagnosticsActions.setShowSaveStateDialog(true);
   };
 
-  const view = { ready: !!sandboxEngine, history: isViewingHistory, replay: isInReplayMode };
+  const view = { engine: sandboxEngine, history: isViewingHistory, replay: isInReplayMode };
   const reviewing = view.history || view.replay;
-  const { table, backToGame, toBoard } = useHistoryReturn(view, exitHistory, stopLoad, clearReplay);
+  const navigation = useHistoryReturn(view, exitHistory, stopLoad, clearReplay);
+  const { table, backToGame, toBoard, loadedFrom, resumedEngine } = navigation;
   const handleLoadScenario = useCallback(
     async (scenario: LoadableScenario, archiveSignal?: AbortSignal) => {
       try {
@@ -746,6 +740,7 @@ export const SandboxGameHost: React.FC = () => {
             return undefined;
           }
         }
+        const opener = scenario.selfPlayMeta ? null : activeDialogOpener();
         const mode = await checkScenario(boardType, playerCount, {
           owner: archiveSignal,
           playback: Boolean(selfPlayMeta),
@@ -755,8 +750,9 @@ export const SandboxGameHost: React.FC = () => {
         // A different filter or recording may own the browser by the time the check returns.
         if (archiveSignal?.aborted) return undefined;
         if (!mode) return archiveSignal && { error: 'Could not start playback.' };
-        const engine = hookHandleLoadScenario(scenario);
+        const engine = loadPosition(scenario);
         if (!engine) return archiveSignal && { error: 'Could not load this recording.' };
+        loadedFrom.current = opener;
         engine.configureOpponents(mode === 'local_heuristic');
         restorePlacedStack(engine);
         // Finish imported passes here. Only useSandboxAITracking starts live AI turns.
@@ -776,7 +772,7 @@ export const SandboxGameHost: React.FC = () => {
       }
       return undefined;
     },
-    [checkScenario, hookHandleLoadScenario, restorePlacedStack, handleStateVersionChange]
+    [checkScenario, loadedFrom, loadPosition, restorePlacedStack, handleStateVersionChange]
   );
 
   async function handleForkFromReplay(state: GameState) {
