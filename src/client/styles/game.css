@@ -297,6 +297,9 @@ body:has(.room-reconnected) .choice-connection {
   visibility: visible;
 }
 
+/* A local save can finish before or after review opens. Keep its announcement
+   but don't cover the review title, Export notation or Back to result. */
+body:has(#review-title) .sandbox-save-success,
 body:has(.choice-connection) .room-reconnected {
   clip-path: inset(50%);
   pointer-events: none;
