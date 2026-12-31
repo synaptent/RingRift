@@ -524,28 +524,33 @@ class EloReconciler:
         try:
             # Export matches from remote - construct Python script as single string
             python_script = f'''python3 -c "
-import sqlite3
+import contextlib
 import json
+import os
+import sqlite3
 from pathlib import Path
 db_path = Path({remote_db_path!r}).expanduser()
 if not db_path.exists():
     print(json.dumps(dict(error='DB not found')))
+elif db_path.stat().st_size == 0 and any(os.path.lexists(f'{{db_path}}{{s}}') for s in ('-wal', '-journal')):
+    print(json.dumps(dict(error='DB empty with pending sidecar')))
 else:
-    conn = sqlite3.connect(str(db_path))
-    conn.row_factory = sqlite3.Row
-    cur = conn.cursor()
-    cur.execute(\"\"\"
-        SELECT match_id, player1_id, player2_id, winner_id,
-               player1_rating_before, player2_rating_before,
-               player1_rating_after, player2_rating_after,
-               board_type, num_players, game_length, timestamp, source
-        FROM match_history
-        WHERE timestamp > datetime('now', '-7 days')
-        ORDER BY timestamp DESC
-        LIMIT 10000
-    \"\"\")
-    matches = [dict(row) for row in cur.fetchall()]
-    conn.close()
+    uri = f'{{db_path.resolve().as_uri()}}?mode=rw'
+    with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
+        conn.execute('PRAGMA query_only=ON')
+        conn.row_factory = sqlite3.Row
+        cur = conn.cursor()
+        cur.execute(\"\"\"
+            SELECT match_id, player1_id, player2_id, winner_id,
+                   player1_rating_before, player2_rating_before,
+                   player1_rating_after, player2_rating_after,
+                   board_type, num_players, game_length, timestamp, source
+            FROM match_history
+            WHERE timestamp > datetime('now', '-7 days')
+            ORDER BY timestamp DESC
+            LIMIT 10000
+        \"\"\")
+        matches = [dict(row) for row in cur.fetchall()]
     print(json.dumps(dict(matches=matches)))
 "'''
             ssh_args = [
