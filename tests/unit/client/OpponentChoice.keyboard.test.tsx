@@ -161,7 +161,7 @@ describe('opponent choices over a game', () => {
     };
   }
 
-  it('keeps the first button focused when only later choices overflow', async () => {
+  function useNativePrompt() {
     Object.defineProperty(prototype, 'showModal', {
       configurable: true,
       value(this: HTMLDialogElement) {
@@ -169,6 +169,10 @@ describe('opponent choices over a game', () => {
         this.querySelector('button')?.focus();
       },
     });
+  }
+
+  it('keeps the first button focused when only later choices overflow', async () => {
+    useNativePrompt();
     const height = jest.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(800);
     try {
       const { choice, back } = prompt();
@@ -216,6 +220,51 @@ describe('opponent choices over a game', () => {
       }
     }
   );
+
+  it('releases a hidden opponent button when text or orientation changes', async () => {
+    const disconnect = jest.fn();
+    let resize: () => void = () => undefined;
+    const watcher = jest.spyOn(window, 'ResizeObserver').mockImplementation((report) => {
+      const observer = { observe: jest.fn(), unobserve: jest.fn(), disconnect };
+      resize = () => report([], observer);
+      return observer;
+    });
+    try {
+      const user = userEvent.setup();
+      const { back, local, choice } = prompt();
+      const title = screen.getByRole('heading', { name: /Choose/ });
+      const card = title.parentElement;
+      if (!card) throw new Error('Missing opponent dialog');
+      await user.tab();
+      expect(local).toHaveFocus();
+
+      const bounds = (bottom: number, top = 0) => ({ top, bottom }) as DOMRect;
+      jest.spyOn(card, 'getBoundingClientRect').mockReturnValue(bounds(500));
+      const button = jest.spyOn(local, 'getBoundingClientRect').mockReturnValue(bounds(460, 416));
+      resize();
+      expect(local).toHaveFocus();
+      button.mockReturnValue(bounds(720, 676));
+      local.scrollIntoView = jest.fn();
+      card.scrollTop = 80;
+      resize();
+      expect(local.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+      expect(local).toHaveFocus();
+
+      card.scrollTop = 0;
+      resize();
+      expect(title).toHaveFocus();
+      await user.keyboard('[Enter]');
+      expect(local).toBeInTheDocument();
+
+      await user.tab();
+      expect(back).toHaveFocus();
+      controller.abort();
+      await expect(choice).resolves.toBe(false);
+      expect(disconnect).toHaveBeenCalled();
+    } finally {
+      watcher.mockRestore();
+    }
+  });
 
   it('keeps Tab and Shift+Tab among the choices above the result', async () => {
     const user = userEvent.setup();
@@ -427,14 +476,29 @@ describe('opponent choices over a game', () => {
     expect(next).toHaveFocus();
   });
 
+  it('keeps shortcuts off the underlying game when focus leaves the native prompt', async () => {
+    const toggle = jest.fn();
+    renderHook(() => useGlobalGameShortcuts({ onShowHelp: toggle }));
+    useNativePrompt();
+    const { back, close, choice } = prompt();
+    // Shift+Tab can leave the browser's native dialog with body as the event target.
+    back.blur();
+    expect(document.body).toHaveFocus();
+    fireEvent.keyDown(document.body, { key: '?' });
+    expect(toggle).not.toHaveBeenCalled();
+    expect(fireEvent.keyDown(document.body, { key: 'Escape', repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(document.body, { key: 'Escape' })).toBe(true);
+    expect(close).not.toHaveBeenCalled();
+    controller.abort();
+    await expect(choice).resolves.toBe(false);
+    fireEvent.keyDown(document.body, { key: '?' });
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(toggle).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
   it('leaves the browser in charge of native Tab and Escape above the result', async () => {
-    Object.defineProperty(prototype, 'showModal', {
-      configurable: true,
-      value(this: HTMLDialogElement) {
-        this.open = true;
-        this.querySelector('button')?.focus();
-      },
-    });
+    useNativePrompt();
     const { back, close, choice } = prompt();
     expect(fireEvent.keyDown(back, { key: 'Enter', repeat: true })).toBe(false);
     expect(fireEvent.keyDown(back, { key: 'Escape', repeat: true })).toBe(false);

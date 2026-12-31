@@ -77,8 +77,11 @@ function askOpponent(
   return new Promise((resolve) => {
     const opener = document.activeElement;
     let panel: HTMLElement = dialog;
+    let resize: ResizeObserver | undefined;
     const finish = (value: string) => {
       signal?.removeEventListener('abort', cancel);
+      resize?.disconnect();
+      document.body.removeEventListener('keydown', onBodyKeyDown);
       dialog.onclose = null;
       const hadFocus = panel.contains(document.activeElement);
       panel.remove();
@@ -104,6 +107,11 @@ function askOpponent(
         event.preventDefault();
       }
     };
+    // Shift+Tab can leave a native prompt open with focus on the page.
+    // Keep Escape native and don't send it or shortcuts to a dialog underneath.
+    const onBodyKeyDown = (event: KeyboardEvent) => {
+      if (dialog.open && event.target === document.body) onChoiceKeyDown(event);
+    };
     const buttons = dialog.querySelectorAll('button');
     for (const button of buttons) {
       // Space activates on release. Require the press on this same choice.
@@ -126,6 +134,25 @@ function askOpponent(
       };
     }
     const focusPrompt = (card: HTMLElement) => {
+      const focusTitle = () => {
+        title.tabIndex = -1;
+        title.focus({ preventScroll: true });
+        card.scrollTop = 0;
+      };
+      // Rotation or larger type can leave Enter attached to a choice below the fold.
+      if (typeof ResizeObserver !== 'undefined') {
+        resize = new ResizeObserver(() => {
+          const active = document.activeElement;
+          if (!active || !actions.contains(active)) return;
+          const view = card.getBoundingClientRect();
+          const choice = active.getBoundingClientRect();
+          if (choice.top >= view.top && choice.bottom <= view.bottom) return;
+          if (card.scrollTop === 0) focusTitle();
+          else active.scrollIntoView({ block: 'nearest' });
+        });
+        resize.observe(card);
+        resize.observe(actions);
+      }
       // Focusing a button first can scroll the entire explanation out of view.
       if (card.scrollHeight > card.clientHeight) {
         // A later button can overflow while the first is already visible and focused.
@@ -138,9 +165,7 @@ function askOpponent(
         ) {
           return;
         }
-        title.tabIndex = -1;
-        title.focus({ preventScroll: true });
-        card.scrollTop = 0;
+        focusTitle();
       } else if (card !== dialog) {
         buttons[0]?.focus();
       }
@@ -152,6 +177,7 @@ function askOpponent(
       try {
         dialog.showModal();
         focusPrompt(dialog);
+        document.body.addEventListener('keydown', onBodyKeyDown);
         return;
       } catch {
         dialog.remove();
