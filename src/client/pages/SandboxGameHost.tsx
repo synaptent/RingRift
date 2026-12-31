@@ -134,7 +134,7 @@ import { continueRecording, useSandboxPersistence } from '../hooks/useSandboxPer
 import { useSandboxEvaluation } from '../hooks/useSandboxEvaluation';
 import { useRematchPress } from '../hooks/useRematchPress';
 import { useHistoryReturn, useSetupFocus } from '../hooks/useHistoryReturn';
-import { useSandboxScenarios, type LoadedScenario } from '../hooks/useSandboxScenarios';
+import { useSandboxScenarios } from '../hooks/useSandboxScenarios';
 import { useGameSoundEffects } from '../hooks/useGameSoundEffects';
 import { continueClock, useSandboxClock } from '../hooks/useSandboxClock';
 import { useSandboxAITracking } from '../hooks/useSandboxAITracking';
@@ -165,7 +165,7 @@ let resetAfterReload = false;
 // SandboxProvider retains the engine across route changes. A rematch or a
 // freshly loaded scenario gets a new engine, even if it reuses a game ID.
 const recordedCompletions = new WeakSet<ClientSandboxEngine>();
-const builtInPositions = new WeakSet<ClientSandboxEngine>();
+const builtInPositions = new WeakMap<ClientSandboxEngine, LoadableScenario>();
 const untimedGames = new WeakSet<ClientSandboxEngine>();
 // Wall time in the result summary includes time away during an active game.
 // The player clock and recorded move times have separate lifecycles.
@@ -195,7 +195,8 @@ const consumedDiagnostics = new WeakSet<object>();
 function continueGame(from: ClientSandboxEngine, to: ClientSandboxEngine, gameId: string) {
   // A result that was already counted is not counted again.
   if (recordedCompletions.has(from)) recordedCompletions.add(to);
-  if (builtInPositions.has(from)) builtInPositions.add(to);
+  const exercise = builtInPositions.get(from);
+  if (exercise) builtInPositions.set(to, exercise);
   const time = matchTimes.get(from);
   if (time) matchTimes.set(to, { ...time, gameId, durationMs: null });
   const thinking = aiTimings.get(from);
@@ -595,7 +596,7 @@ export const SandboxGameHost: React.FC = () => {
     (scenario: LoadableScenario): ClientSandboxEngine | null => {
       // Validation must finish before setConfig or initLocalSandboxEngine.
       const playback = prepareRecordedPlayback(scenario);
-      const { boardType, playerCount, selfPlayMeta, keepSeats, state } = scenario;
+      const { boardType, playerCount, selfPlayMeta, keepSeats, state, source } = scenario;
       const playerTypes = scenario.practice
         ? guidedSeats(playerCount)
         : scenarioSeats(playerCount, Boolean(selfPlayMeta), keepSeats);
@@ -628,7 +629,10 @@ export const SandboxGameHost: React.FC = () => {
         scenario.opening,
         !selfPlayMeta
       );
-      if (scenario.source !== 'custom') builtInPositions.add(engine);
+      if (source === 'curated' || source === 'vector') {
+        builtInPositions.set(engine, scenario);
+        void logSandboxScenarioLoaded(scenario);
+      }
       return engine;
     },
     [
@@ -640,15 +644,12 @@ export const SandboxGameHost: React.FC = () => {
     ]
   );
 
-  const handleScenarioLoadComplete = useCallback((scenario: LoadedScenario) => {
-    void logSandboxScenarioLoaded(scenario as LoadableScenario);
-  }, []);
-
   const handleStateVersionChange = useCallback(() => {
     setSandboxStateVersion((v) => v + 1);
   }, []);
 
   // Scenarios hook - manages replay, history, and scenario state
+  const exercise = sandboxEngine && builtInPositions.get(sandboxEngine);
   const {
     lastLoadedScenario,
     setLastLoadedScenario,
@@ -675,7 +676,7 @@ export const SandboxGameHost: React.FC = () => {
     originalScenarioRef,
   } = useSandboxScenarios<LoadableScenario>({
     initSandboxWithScenario,
-    onScenarioLoaded: handleScenarioLoadComplete,
+    initialScenario: exercise,
     onStateVersionChange: handleStateVersionChange,
     onUIStateReset: resetGameUIState,
   });
@@ -1160,7 +1161,6 @@ export const SandboxGameHost: React.FC = () => {
   }, [sandboxEngine, resetAiServiceStatus]);
 
   const sandboxVictoryResult = sandboxEngine ? sandboxEngine.getVictoryResult() : null;
-  const exercise = sandboxEngine && builtInPositions.has(sandboxEngine);
   const rematch = useRematchPress(
     () => lifecycleActions.rematch(exercise ? null : sandboxGameState),
     isConfigured && !!sandboxEngine && !sandboxVictoryResult

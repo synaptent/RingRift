@@ -5,6 +5,7 @@ import {
   loadCuratedScenarios,
 } from '../../../src/client/sandbox/scenarioLoader';
 import { CLASSIC_POSITION_NOTE } from '../../../src/client/sandbox/scenarioRules';
+import { logSandboxScenarioLoaded } from '../../../src/client/sandbox/sandboxRulesUxTelemetry';
 import React from 'react';
 import { toast } from 'react-hot-toast';
 import { getSquareCell } from './SandboxGameHost.testUtils';
@@ -21,6 +22,7 @@ import * as lifecycle from '../../../src/client/hooks/useSandboxGameLifecycle';
 import * as interactions from '../../../src/client/hooks/useSandboxInteractions';
 import * as clock from '../../../src/client/hooks/useSandboxClock';
 import * as board from '../../../src/client/components/sandbox/SandboxBoardSection';
+import * as sidebar from '../../../src/client/components/sandbox/SandboxGameTools';
 import { addMarker, addStack, createTestMove } from '../../utils/fixtures';
 import type { GameState, Move, PlayerChoice } from '../../../src/shared/types/game';
 import * as picker from '../../../src/client/components/ScenarioPickerModal';
@@ -409,6 +411,34 @@ describe('sandbox choice lifetime across game boundaries', () => {
     const { rulesOptions: _, ...classic } = game.engine().getGameState();
     await game.restore(false, classic);
     expect(screen.getByText(CLASSIC_POSITION_NOTE)).toBeVisible();
+  });
+
+  it('keeps the exercise and Reset on return without reloading the board or repeating the lesson event', async () => {
+    const lesson = 'Close the square along the top edge.';
+    const game = setup(2, true, lesson);
+    jest.mocked(logSandboxScenarioLoaded).mockClear();
+    await game.restore(false, undefined, undefined, 'curated');
+    const exercise = game.engine();
+    expect(screen.getByText(lesson)).toBeVisible();
+    await game.visit('/help');
+    await game.visit('/sandbox');
+    expect(game.engine()).toBe(exercise);
+    expect(screen.getByText(lesson)).toBeVisible();
+    expect(logSandboxScenarioLoaded).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+    });
+    expect(game.engine()).not.toBe(exercise);
+    expect(screen.getByText(lesson)).toBeVisible();
+    expect(logSandboxScenarioLoaded).toHaveBeenCalledTimes(2);
+    const result = await game.finishOnTime(game.engine());
+    await act(async () => {
+      fireEvent.click(result.getByRole('button', { name: 'Play again' }));
+    });
+    await game.visit('/help');
+    await game.visit('/sandbox');
+    expect(screen.queryByText(lesson)).toBeNull();
+    expect(game.fromScenario()).toBe(false);
   });
 
   it('keeps the practice lesson with its original board across replay', async () => {
@@ -1383,6 +1413,41 @@ describe('sandbox choice lifetime across game boundaries', () => {
           .getGameState()
           .players.map((p) => p.type)
       ).toEqual(['human', 'human', 'human']);
+    }
+  );
+
+  it.each([
+    { boardType: 'square8', setupRules: { classic: true }, original: {} },
+    { boardType: 'square8', setupRules: { edges: 'sides' }, original: { classic: true } },
+    { boardType: 'hex8', setupRules: {}, original: { claim: 'last-stack' } },
+  ] as const)(
+    'repeats the rules of a $boardType replay fork after setup $setupRules',
+    async ({ boardType, setupRules, original }) => {
+      const panel = jest.spyOn(sidebar, 'SandboxGameTools').mockReturnValue(null);
+      const game = setup();
+      act(() => game.state().setConfig((prev) => ({ ...prev, boardType, rules: original })));
+      game.start();
+      const position = game.engine().getGameState();
+      act(() => game.state().setConfig((prev) => ({ ...prev, rules: setupRules })));
+      const tools = panel.mock.calls.at(-1)?.[0];
+      if (!tools) throw new Error('Missing game tools');
+      await act(async () => {
+        await tools.onForkFromReplay(position);
+      });
+      const fork = game.engine();
+      expect(fork.getGameState().id).not.toBe(position.id);
+      expect(fork.getGameState().boardType).toBe(boardType);
+      expect(fork.getGameState().rulesOptions).toEqual(position.rulesOptions);
+      expect(game.fromScenario()).toBe(false);
+      const result = await game.finishOnTime(fork);
+      jest.mocked(checkOpponents).mockClear();
+      await act(async () => {
+        fireEvent.click(result.getByRole('button', { name: 'Play again' }));
+      });
+      expect(game.engine()).not.toBe(fork);
+      expect(game.engine().getGameState().rulesOptions).toEqual(position.rulesOptions);
+      expect(jest.mocked(checkOpponents).mock.calls.map((call) => call[5])).toEqual(['rematch']);
+      expect(game.state().config.rules).toEqual(setupRules);
     }
   );
 

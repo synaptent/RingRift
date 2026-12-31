@@ -512,6 +512,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
       intensity: 'primary' | 'secondary';
       groupIds?: string[];
       reviewLabel?: string | undefined;
+      paymentLabel?: string | undefined;
     };
 
     const map = new Map<string, HighlightMeta>();
@@ -522,6 +523,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
           const next: HighlightMeta = {
             intensity: h.intensity,
             reviewLabel: h.reviewLabel,
+            paymentLabel: h.paymentLabel,
           };
           if (h.groupId) {
             next.groupIds = [h.groupId];
@@ -530,6 +532,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
           continue;
         }
 
+        // Multiple offers at one position do not imply a unique payment.
         const preferred = existing.intensity === 'primary' ? existing : h;
 
         const nextGroupIds = existing.groupIds ? [...existing.groupIds] : [];
@@ -1179,7 +1182,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
     if (highlight?.reviewLabel) notes.push(highlight.reviewLabel);
     if (isCaptureLanding) notes.push('Capture landing, valid move target');
     else if (isCaptureTarget) notes.push('Capture target stack');
-    if (isEliminationTarget) notes.push('Ring elimination candidate');
+    if (isEliminationTarget) notes.push(highlight?.paymentLabel ?? 'Ring elimination candidate');
     if (isTerritoryOption) {
       notes.push(
         groupIds.length > 1

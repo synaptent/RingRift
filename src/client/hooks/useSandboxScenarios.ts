@@ -81,6 +81,8 @@ export interface ScenarioData {
  * Options for the scenarios hook.
  */
 export interface SandboxScenariosOptions<T extends ScenarioData = ScenarioData> {
+  /** The exercise already running when the player returns to this board. */
+  initialScenario?: T | null | undefined;
   /** Initialize sandbox engine with scenario - parent handles all complex engine creation logic */
   initSandboxWithScenario: (scenario: T) => ClientSandboxEngine | null;
   /** Callback when scenario is loaded (for telemetry, etc.) */
@@ -134,6 +136,20 @@ export interface SandboxScenariosState<T extends ScenarioData = ScenarioData> {
 // MAIN HOOK
 // ═══════════════════════════════════════════════════════════════════════════
 
+function describeScenario(scenario: ScenarioData): LoadedScenario {
+  return {
+    id: scenario.id,
+    name: scenario.name,
+    description: scenario.description,
+    onboarding: scenario.onboarding,
+    rulesConcept: scenario.rulesConcept,
+    rulesSnippet: scenario.rulesSnippet,
+    source: scenario.source,
+    boardType: scenario.boardType ?? scenario.gameState?.boardType,
+    playerCount: scenario.playerCount ?? scenario.gameState?.players.length,
+  };
+}
+
 /**
  * Hook for managing scenario loading and replay in sandbox mode.
  *
@@ -149,8 +165,10 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
   const { initSandboxWithScenario, onScenarioLoaded, onStateVersionChange, onUIStateReset } =
     options;
 
-  // Scenario state
-  const [lastLoadedScenario, setLastLoadedScenario] = useState<LoadedScenario | null>(null);
+  // Restore only the notes and Reset target. The engine has kept the live turn.
+  const [lastLoadedScenario, setLastLoadedScenario] = useState<LoadedScenario | null>(() =>
+    options.initialScenario ? describeScenario(options.initialScenario) : null
+  );
   const [showScenarioPicker, setShowScenarioPicker] = useState(false);
   const [showSelfPlayBrowser, setShowSelfPlayBrowser] = useState(false);
 
@@ -177,7 +195,7 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
   }, []);
 
   // Ref to store the original scenario for reset
-  const originalScenarioRef = useRef<T | null>(null);
+  const originalScenarioRef = useRef<T | null>(options.initialScenario ?? null);
 
   // Load a scenario - simplified to delegate complex logic to parent
   // Returns the created engine so the caller can use it for replay without
@@ -197,19 +215,7 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
       // Reset parent's UI state (selection, pending choices, etc.)
       onUIStateReset?.();
 
-      // Track loaded scenario metadata - handle both internal (gameState) and external (boardType/playerCount) formats
-      const loadedScenario: LoadedScenario = {
-        id: scenario.id,
-        name: scenario.name,
-        description: scenario.description,
-        onboarding: scenario.onboarding,
-        rulesConcept: scenario.rulesConcept,
-        rulesSnippet: scenario.rulesSnippet,
-        source: scenario.source,
-        boardType: scenario.boardType ?? scenario.gameState?.boardType,
-        playerCount: scenario.playerCount ?? scenario.gameState?.players.length,
-      };
-
+      const loadedScenario = describeScenario(scenario);
       setLastLoadedScenario(loadedScenario);
       onScenarioLoaded?.(loadedScenario);
 
