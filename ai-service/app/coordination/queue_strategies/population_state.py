@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import logging
-import sqlite3
 from pathlib import Path
 
 from app.coordination.event_utils import make_config_key
 from app.coordination.queue_strategies.common import DEFAULT_CURRICULUM_WEIGHTS
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logger = logging.getLogger(__name__)
 
@@ -74,8 +75,9 @@ class QueuePopulationStateMixin:
             return
 
         try:
-            # December 27, 2025: Use context manager to prevent connection leaks
-            with sqlite3.connect(str(db_path), timeout=10.0) as conn:
+            with closing(
+                open_readonly_sqlite(db_path, timeout=10.0, recover_hot_journal=True)
+            ) as conn:
                 cursor = conn.cursor()
 
                 # Exclude baseline participants (random, heuristic) and
