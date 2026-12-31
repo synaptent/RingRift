@@ -1,9 +1,8 @@
 """Internal, move-only review of finished two-player classic games."""
 
 import logging
-import threading
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 
 import numpy as np
 from fastapi import APIRouter, HTTPException
@@ -17,14 +16,6 @@ from app.rules.history_contract import validate_canonical_move
 logger = logging.getLogger(__name__)
 router = APIRouter()
 _MODELS = Path(__file__).resolve().parents[2] / "models"
-_REVIEW_CACHE_LOCK = threading.Lock()
-_REVIEW_NET_CACHE: dict[BoardType, tuple[Path, str, Any]] = {}
-
-
-def clear_review_cache() -> None:
-    """Drop cached review models so the next review reloads from disk."""
-    with _REVIEW_CACHE_LOCK:
-        _REVIEW_NET_CACHE.clear()
 
 
 class ReviewRequest(BaseModel):
@@ -94,43 +85,20 @@ def _load(board: BoardType):
     target = path.resolve(strict=True)
     digest = checkpoint_digest(path)
     if not digest or not checkpoint_permitted(path, digest):
-        with _REVIEW_CACHE_LOCK:
-            _REVIEW_NET_CACHE.pop(board, None)
         raise RuntimeError("unavailable review checkpoint")
-
-    with _REVIEW_CACHE_LOCK:
-        cached = _REVIEW_NET_CACHE.get(board)
-        if cached is not None and cached[0] == target and cached[1] == digest:
-            net = cached[2]
-            if (
-                net.loaded_checkpoint_sha256 == digest
-                and net.loaded_checkpoint_path
-                and Path(net.loaded_checkpoint_path).resolve() == target
-                and path.resolve(strict=True) == target
-                and checkpoint_digest(path) == digest
-                and checkpoint_permitted(path, digest)
-                and not net.per_player_value_heads_trained
-            ):
-                return net
-            _REVIEW_NET_CACHE.pop(board, None)
-
-        config = AIConfig(
-            difficulty=8, num_players=2, nn_model_id=str(target), allow_fresh_weights=False
-        )
-        net = NeuralNetAI(1, config, board_type=board, num_players=2)
-        if (
-            net.loaded_checkpoint_sha256 != digest
-            or not net.loaded_checkpoint_path
-            or Path(net.loaded_checkpoint_path).resolve() != target
-            or path.resolve(strict=True) != target
-            or checkpoint_digest(path) != digest
-            or not checkpoint_permitted(path, digest)
-            or net.per_player_value_heads_trained
-        ):
-            _REVIEW_NET_CACHE.pop(board, None)
-            raise RuntimeError("expected canonical mover-value checkpoint")
-        _REVIEW_NET_CACHE[board] = (target, digest, net)
-        return net
+    config = AIConfig(difficulty=8, num_players=2, nn_model_id=str(target), allow_fresh_weights=False)
+    net = NeuralNetAI(1, config, board_type=board, num_players=2)
+    if (
+        net.loaded_checkpoint_sha256 != digest
+        or not net.loaded_checkpoint_path
+        or Path(net.loaded_checkpoint_path).resolve() != target
+        or path.resolve(strict=True) != target
+        or checkpoint_digest(path) != digest
+        or not checkpoint_permitted(path, digest)
+        or net.per_player_value_heads_trained
+    ):
+        raise RuntimeError("expected canonical mover-value checkpoint")
+    return net
 
 
 def _alternative(state: GameState, legal: list[Move], played: Move, policy: np.ndarray):

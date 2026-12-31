@@ -201,55 +201,6 @@ def test_no_fallback_trace(monkeypatch, score, fallback):
     assert error.value.status_code == 503
 
 
-def test_load_caches_verified_model_and_rechecks_policy(tmp_path, monkeypatch):
-    target = tmp_path / "weights.pth"
-    target.write_bytes(b"v1")
-    digest_v1 = hashlib.sha256(b"v1").hexdigest()
-    alias = tmp_path / "canonical_square8_2p.pth"
-    alias.symlink_to(target)
-    alias.with_suffix(".pth.sha256").write_text(digest_v1)
-    target.with_suffix(".pth.sha256").write_text(digest_v1)
-
-    calls = 0
-
-    def fake_load(*args, **kwargs):
-        nonlocal calls
-        calls += 1
-        current_digest = hashlib.sha256(target.read_bytes()).hexdigest()
-        return SimpleNamespace(
-            loaded_checkpoint_path=str(target),
-            loaded_checkpoint_sha256=current_digest,
-            per_player_value_heads_trained=False,
-            load_index=calls,
-        )
-
-    monkeypatch.setattr(game_review, "_MODELS", tmp_path)
-    monkeypatch.setattr(neural_net, "NeuralNetAI", fake_load)
-
-    first = game_review._load(BoardType.SQUARE8)
-    second = game_review._load(BoardType.SQUARE8)
-    assert first is second
-    assert calls == 1
-
-    # Revoking the declaration must immediately block serving even when cached.
-    alias.with_suffix(".pth.sha256").write_text("0" * 64)
-    with pytest.raises(RuntimeError, match="unavailable review checkpoint"):
-        game_review._load(BoardType.SQUARE8)
-
-    # Updating weights and sidecars must reload once and cache the new network.
-    target.write_bytes(b"v2")
-    digest_v2 = hashlib.sha256(b"v2").hexdigest()
-    alias.with_suffix(".pth.sha256").write_text(digest_v2)
-    target.with_suffix(".pth.sha256").write_text(digest_v2)
-
-    third = game_review._load(BoardType.SQUARE8)
-    fourth = game_review._load(BoardType.SQUARE8)
-    assert third is fourth
-    assert third is not first
-    assert third.loaded_checkpoint_sha256 == digest_v2
-    assert calls == 2
-
-
 def test_review_logs_warning_on_503(monkeypatch, caplog):
     monkeypatch.setattr(game_review, "_replay", lambda req: ([decision()], 1))
 
