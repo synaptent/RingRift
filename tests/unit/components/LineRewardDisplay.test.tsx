@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import { lineRange } from '../../../src/client/utils/lineRewardDisplay';
@@ -58,6 +58,51 @@ describe('identifying free line segments', () => {
     expect(screen.getByRole('button', { name: /g6, h6, a6, b6/ })).toBeVisible();
     await user.click(screen.getByRole('button', { name: /h6, a6, b6, c6/ }));
     expect(select.mock.calls).toEqual([['second']]);
+  });
+
+  it.each([
+    ['square8', 'e6–h6'],
+    ['hex8', 'e4–e1'],
+  ] as const)(
+    'offers all five free ranges together with their cost on %s',
+    async (boardType, last) => {
+      const { choice } = offer(boardType, 8);
+      const select = jest.fn();
+      const user = userEvent.setup();
+      render(<LineRewardChoices boardType={boardType} choice={choice} onSelect={select} />);
+      const free = screen.getByRole('group', { name: 'Take 4 spaces for free' });
+      const buttons = within(free).getAllByRole('button');
+      expect(buttons.map((button) => button.textContent)).toEqual(
+        choice.segments?.slice(1).map((part) => lineRange(part.positions, boardType))
+      );
+      expect(buttons[4]).toHaveAccessibleName('Take 4 spaces for free (' + last + ')');
+      await user.click(buttons[4]);
+      expect(select.mock.calls).toEqual([['free-4']]);
+    }
+  );
+
+  it('keeps every square in a joined three-space choice and submits the exact range', async () => {
+    const { choice } = offer('square8', 6);
+    const cells = [5, 6, 7, 0, 1, 2].map((x) => ({ x, y: 2 }));
+    choice.linePositions = cells;
+    choice.segments = [
+      { optionId: 'pay', isCollapseAll: true, positions: cells },
+      ...cells.slice(2).map((_, i) => ({
+        optionId: 'short-' + i,
+        isCollapseAll: false,
+        positions: cells.slice(i, i + 3),
+      })),
+    ];
+    const select = jest.fn();
+    const user = userEvent.setup();
+    render(<LineRewardChoices boardType="square8" choice={choice} onSelect={select} />);
+    const free = screen.getByRole('group', { name: 'Take 3 spaces for free' });
+    const button = within(free).getByRole('button', {
+      name: 'Take 3 spaces for free (h6, a6, b6)',
+    });
+    expect(button).toHaveTextContent('h6, a6, b6');
+    await user.click(button);
+    expect(select.mock.calls).toEqual([['short-2']]);
   });
 
   it('distinguishes joined ranks and corners from ordinary lines', () => {
