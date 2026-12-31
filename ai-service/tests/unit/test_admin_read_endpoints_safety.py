@@ -81,7 +81,7 @@ def test_admin_sync_status_does_not_create_sync_coordinator_and_offloads_when_ru
     assert worker_threads[0] is not loop_thread
 
 
-def test_admin_health_coordinators_starts_nothing_and_runs_off_event_loop(
+def test_admin_health_coordinators_starts_nothing_and_reports_real_bandwidth_manager(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     created: list[str] = []
@@ -97,22 +97,36 @@ def test_admin_health_coordinators_starts_nothing_and_runs_off_event_loop(
     monkeypatch.setattr(BandwidthManager, "__init__", _forbid("BandwidthManager"))
     monkeypatch.setattr(SyncFacade, "__init__", _forbid("SyncFacade"))
 
-    loop_thread = threading.current_thread()
-    observed_threads: list[threading.Thread] = []
-    real_collect = coord_metrics.collect_all_coordinator_metrics_sync
-
-    def _wrapped_collect():
-        observed_threads.append(threading.current_thread())
-        return real_collect()
-
-    monkeypatch.setattr(coord_metrics, "collect_all_coordinator_metrics_sync", _wrapped_collect)
-
+    # 1. When nothing is running, GET /admin/health/coordinators creates nothing.
     result = asyncio.run(main.admin_health_coordinators(True))
     assert created == []
     assert result["coordinator_count"] == 0
     assert result["coordinators"] == {}
-    assert len(observed_threads) == 1
-    assert observed_threads[0] is not loop_thread
+
+    # 2. When a real BandwidthManager is running, both the route (on event loop)
+    # and collect_all_coordinator_metrics_sync() in a worker thread (used by
+    # /admin/health/full) report it without losing it to a missing async get_stats().
+    monkeypatch.undo()
+    bm = BandwidthManager.get_instance()
+    assert bm is BandwidthManager._instance
+
+    loop_thread = threading.current_thread()
+    observed_threads: list[threading.Thread] = []
+    real_collect = coord_metrics.collect_all_coordinator_metrics_sync
+
+    def _record_thread():
+        observed_threads.append(threading.current_thread())
+        return real_collect()
+
+    monkeypatch.setattr(coord_metrics, "collect_all_coordinator_metrics_sync", _record_thread)
+
+    route_res = asyncio.run(main.admin_health_coordinators(True))
+    assert observed_threads == [loop_thread]
+    assert "BandwidthManager" in route_res["coordinators"]
+    assert route_res["coordinator_count"] >= 1
+
+    worker_res = asyncio.run(asyncio.to_thread(real_collect))
+    assert "BandwidthManager" in worker_res["coordinators"]
 
 
 def test_admin_health_full_runs_off_event_loop(

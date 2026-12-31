@@ -1167,7 +1167,7 @@ async def admin_health_coordinators(
     try:
         from app.metrics.coordinator import collect_all_coordinator_metrics_sync
 
-        metrics = await asyncio.to_thread(collect_all_coordinator_metrics_sync)
+        metrics = collect_all_coordinator_metrics_sync()
         coordinators = metrics.get("coordinators", {})
 
         # Build detailed response

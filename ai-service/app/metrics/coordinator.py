@@ -19,7 +19,6 @@ Usage:
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import Any, Final
 
@@ -362,14 +361,8 @@ async def collect_all_coordinator_metrics() -> dict[str, Any]:
 
 
 def collect_all_coordinator_metrics_sync() -> dict[str, Any]:
-    """Synchronous wrapper for collect_all_coordinator_metrics."""
-    try:
-        asyncio.get_running_loop()
-        # If there's a running loop, use the sync versions
-        return _collect_sync()
-    except RuntimeError:
-        # No running loop, safe to create one
-        return asyncio.run(collect_all_coordinator_metrics())
+    """Synchronous collection of metrics from all already-running coordinators."""
+    return _collect_sync()
 
 
 def _collect_sync() -> dict[str, Any]:
