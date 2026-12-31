@@ -1,6 +1,6 @@
 import { render } from '@testing-library/react';
 import type { PlayerChoice } from '../../../src/shared/types/game';
-import { useLinePaymentVisibility } from '../../../src/client/hooks/useLineRewardVisibility';
+import { useStackPaymentVisibility } from '../../../src/client/hooks/useLineRewardVisibility';
 
 const choice: PlayerChoice = {
   id: 'cost',
@@ -15,7 +15,7 @@ const choice: PlayerChoice = {
     {
       moveId: 'pay',
       stackPosition: { x: 1, y: 0 },
-      capHeight: 2,
+      capHeight: 1,
       totalHeight: 2,
       ringsToEliminate: 1,
     },
@@ -29,33 +29,37 @@ function Notice({
   offer?: PlayerChoice | null;
   ready?: boolean;
 }) {
-  const notice = useLinePaymentVisibility(offer, ready);
+  const notice = useStackPaymentVisibility(offer, ready);
   return (
     <main>
       <div className="game-table">
         <div role="grid" />
-        {offer && <p ref={notice}>Remove a ring at b8</p>}
+        <div className="game-table-guide">{offer && <p ref={notice}>Remove a ring at b8</p>}</div>
       </div>
     </main>
   );
 }
 
-describe('paying for a whole line on a phone', () => {
+describe('paying for a line or territory on a phone', () => {
   const page = document.documentElement;
   const original = Object.getOwnPropertyDescriptor(document, 'scrollingElement');
   let boardTop = 176;
+  let boardHeight = 48;
   let hidden = 116;
   beforeEach(() => {
     page.scrollTop = 0;
     boardTop = 176;
+    boardHeight = 48;
     hidden = 116;
     Object.defineProperty(document, 'scrollingElement', { configurable: true, value: page });
     jest.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
       this: HTMLElement
     ) {
-      const top =
-        this.getAttribute('role') === 'grid' ? boardTop : window.innerHeight + hidden - 48;
-      return { top, bottom: top + 48, height: 48 } as DOMRect;
+      const grid = this.getAttribute('role') === 'grid';
+      const height = grid ? boardHeight : 48;
+      const gap = this.classList.contains('game-table-guide') ? 120 : 0;
+      const top = grid ? boardTop : window.innerHeight + hidden - height - gap;
+      return { top, bottom: top + height, height } as DOMRect;
     });
   });
   afterEach(() => {
@@ -86,13 +90,36 @@ describe('paying for a whole line on a phone', () => {
     render(<Notice />);
     expect(page.scrollTop).toBe(0);
   });
+  it('brings the lower stacks back when even the shortest full prompt would not fit', () => {
+    boardTop = 522;
+    boardHeight = 281;
+    hidden = 1042;
+    render(<Notice />);
+    expect(boardTop - page.scrollTop).toBeGreaterThanOrEqual(0);
+    expect(boardTop + boardHeight - page.scrollTop).toBeLessThanOrEqual(window.innerHeight);
+  });
+  it('returns to the timer when the choice scrolls above a sticky landscape board', () => {
+    boardTop = 24;
+    page.scrollTop = 542;
+    hidden = -window.innerHeight - 40;
+    render(<Notice />);
+    expect(page.scrollTop).toBeLessThanOrEqual(542 - 40 - 48 - 120);
+    expect(page.scrollTop).toBeGreaterThanOrEqual(0);
+  });
   it('leaves a visible notice alone', () => {
     hidden = -30;
     render(<Notice />);
     expect(page.scrollTop).toBe(0);
   });
-  it('leaves other phases alone', () => {
-    render(<Notice offer={{ ...choice, eliminationContext: 'territory' }} />);
+  it('shows a territory deadline even when the same stack just paid for a line', () => {
+    const { rerender } = render(<Notice />);
+    page.scrollTop = 0;
+    rerender(<Notice offer={{ ...choice, eliminationContext: 'territory' }} />);
+    expect(page.scrollTop).toBeGreaterThanOrEqual(hidden);
+    expect(page.scrollTop).toBeLessThanOrEqual(boardTop);
+  });
+  it.each(['forced', 'recovery'] as const)('leaves %s choices alone', (eliminationContext) => {
+    render(<Notice offer={{ ...choice, eliminationContext }} />);
     expect(page.scrollTop).toBe(0);
   });
   it('leaves the board in place under an open dialog', () => {

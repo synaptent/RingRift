@@ -131,15 +131,21 @@ export function useLineRewardVisibility(choice: LineRewardChoice) {
   return ref;
 }
 
-/** A line payment is made on the board. Keep the top row accessible while showing the clock. */
-export function useLinePaymentVisibility(choice: PlayerChoice | null | undefined, ready: boolean) {
+/** Pay for a line or territory on the board. Keep the top row accessible while showing the clock. */
+export function useStackPaymentVisibility(choice: PlayerChoice | null | undefined, ready: boolean) {
   const notice = useRef<HTMLParagraphElement>(null);
   const shown = useRef<string | null>(null);
   const offer =
     choice?.type === 'ring_elimination' &&
-    choice.eliminationContext === 'line' &&
+    (choice.eliminationContext === 'line' || choice.eliminationContext === 'territory') &&
     choice.timeoutAction
-      ? JSON.stringify([choice.gameId, choice.id, choice.playerNumber, choice.options])
+      ? JSON.stringify([
+          choice.gameId,
+          choice.id,
+          choice.playerNumber,
+          choice.eliminationContext,
+          choice.options,
+        ])
       : null;
 
   useLayoutEffect(() => {
@@ -150,21 +156,22 @@ export function useLinePaymentVisibility(choice: PlayerChoice | null | undefined
     const label = notice.current;
     if (!ready || !label || shown.current === offer) return;
     shown.current = offer;
-    revealBesideBoard(label);
+    revealBesideBoard(label, 'payment');
   }, [offer, ready]);
 
   return notice;
 }
 
 /** Reveal a short prompt only if the playable top row can stay on screen. */
-export function revealBesideBoard(label: HTMLElement, kind: 'payment' | 'swap' = 'payment') {
+export function revealBesideBoard(label: HTMLElement, kind?: 'payment' | 'swap') {
   if (isReadingElsewhere()) return;
 
   const grid = label.closest('.game-table, main')?.querySelector('[role="grid"]');
   const page = document.scrollingElement;
   if (!grid || !page) return;
   const hidden = Math.ceil(label.getBoundingClientRect().bottom - window.innerHeight);
-  const room = Math.floor(grid.getBoundingClientRect().top);
+  const bounds = grid.getBoundingClientRect();
+  const room = Math.floor(bounds.top);
   if (kind === 'swap') {
     // Don't move a keyboard user's return target out of view when Help closes.
     const focus = document.activeElement;
@@ -176,10 +183,12 @@ export function revealBesideBoard(label: HTMLElement, kind: 'payment' | 'swap' =
     ) {
       return;
     }
+  }
 
-    // A sticky board can stay on screen while rotation puts the whole
-    // instruction above it. Include the clock, without cutting off the offer.
-    const guide = label.closest('.game-table-guide');
+  // A sticky board can stay in view after rotation or a line menu scrolls
+  // the new instruction above it. Include the clock and the full offer.
+  const guide = label.closest('.game-table-guide');
+  if (kind === 'swap' || (kind === 'payment' && guide)) {
     const top = Math.min(room, Math.floor((guide ?? label).getBoundingClientRect().top));
     if (top < 0 && hidden <= top) {
       page.scrollTop += Math.max(hidden, top - 8);
@@ -187,5 +196,10 @@ export function revealBesideBoard(label: HTMLElement, kind: 'payment' | 'swap' =
     }
   }
   if (hidden <= 0) return;
-  if (hidden <= room) page.scrollTop += Math.min(hidden + 8, room);
+  if (hidden <= room) {
+    page.scrollTop += Math.min(hidden + 8, room);
+  } else if (kind === 'payment' && room > 0 && bounds.bottom > window.innerHeight) {
+    // Even if the notice wraps past the screen, show the lower stacks.
+    page.scrollTop += room;
+  }
 }

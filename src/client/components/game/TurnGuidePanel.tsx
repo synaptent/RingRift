@@ -31,6 +31,8 @@ export interface TurnGuidePanelProps {
   placement?: PlacementCount | null | undefined;
   /** Time left for a decision, when it has a limit. */
   countdownMs?: number | null | undefined;
+  /** Keep the automatic payment above a long explanation on short screens. */
+  stackPaymentNotice?: ReactNode;
   /** The live player's clock while inspecting a different position. */
   liveTimeMs?: number | undefined;
   onHelp?: MouseEventHandler<HTMLButtonElement> | undefined;
@@ -138,24 +140,44 @@ export function TurnGuidePanel({
   swapOffer,
   placement,
   countdownMs,
+  stackPaymentNotice,
   liveTimeMs,
   onHelp,
   actions,
   children,
 }: TurnGuidePanelProps) {
   const adjustable = placement && placement.counts.length > 1 ? placement : null;
-  const compact = !!(swapOffer || placement?.onCancel);
+  const compact = !!(swapOffer || placement?.onCancel || stackPaymentNotice);
   const timeLeft = countdownMs == null ? null : formatDecisionCountdown(countdownMs);
+  // Keep the hint's footprint when a shorter warning replaces it. A shrinking
+  // page can scroll a different stack under the player's second tap.
+  const hint = (guide.text || warning) && (
+    <div className="grid items-start *:col-start-1 *:row-start-1">
+      {guide.text && (
+        <p
+          aria-hidden={warning ? true : undefined}
+          className={clsx('text-pretty text-soft lg:text-lg', warning && 'invisible')}
+        >
+          {guide.text}
+        </p>
+      )}
+      {warning && <MoveWarning reason={warning} />}
+    </div>
+  );
+  const recap = lastTurn && <p className="text-sm text-soft sm:text-base">{lastTurn}</p>;
   return (
     <section
       ref={panelRef}
       aria-label="What to do now"
-      className="grid content-start justify-items-start gap-2 [overflow-wrap:anywhere] lg:gap-3"
+      className={clsx(
+        'grid content-start justify-items-start [overflow-wrap:anywhere] lg:gap-3',
+        stackPaymentNotice ? 'gap-1' : 'gap-2'
+      )}
       data-testid="turn-guide"
       data-phase={phase}
     >
       <div
-        role="status"
+        role={stackPaymentNotice ? undefined : 'status'}
         aria-atomic={adjustable ? false : undefined}
         className={clsx(
           'grid gap-1.5 lg:gap-3',
@@ -172,7 +194,7 @@ export function TurnGuidePanel({
             lastTurn && !compact && 'max-[22rem]:text-lg max-[22rem]:leading-tight'
           )}
         >
-          {guide.title}
+          {stackPaymentNotice ? 'Pick a stack' : guide.title}
         </h2>
         {/* A warning can expire between touch-down and release. Keep its wrapping
             text below the choices so the pressed button stays under the finger. */}
@@ -200,23 +222,9 @@ export function TurnGuidePanel({
         {/* Keep the first-turn choice above wrapping prose. Undo stays on the
             opposite edge even if its button wraps to a new row. */}
         {swapOffer}
-        {/* A shorter warning can shrink the page and scroll the board under
-            the next tap. Reserve the wrapped hint's space without reading it out. */}
-        {(guide.text || warning) && (
-          <div className="grid items-start *:col-start-1 *:row-start-1">
-            {guide.text && (
-              <p
-                aria-hidden={warning ? true : undefined}
-                className={clsx('text-pretty text-soft lg:text-lg', warning && 'invisible')}
-              >
-                {guide.text}
-              </p>
-            )}
-            {warning && <MoveWarning reason={warning} />}
-          </div>
-        )}
+        {!stackPaymentNotice && hint}
       </div>
-      {lastTurn && <p className="text-sm text-soft sm:text-base">{lastTurn}</p>}
+      {!stackPaymentNotice && recap}
       {timeLeft !== null && (
         <p
           className={clsx(
@@ -226,12 +234,21 @@ export function TurnGuidePanel({
           data-choice-clock=""
           data-testid="decision-countdown"
         >
-          {timeLeft} left to choose
+          {timeLeft} {stackPaymentNotice ? 'left' : 'left to choose'}
           <span className="choice-connection" aria-hidden="true">
             {' · Online'}
           </span>
         </p>
       )}
+      {/* Announce the cost and any correction together, without reading out every tick. */}
+      {stackPaymentNotice && (
+        <div role="status" className="grid gap-1 lg:gap-3">
+          <span className="sr-only">{guide.title}.</span>
+          {stackPaymentNotice}
+          {hint}
+        </div>
+      )}
+      {stackPaymentNotice && recap}
       {children}
       {(actions || onHelp || liveTimeMs != null) && (
         <div className="flex flex-wrap items-center gap-2">
