@@ -68,6 +68,25 @@ test('a guest can see how the computer passed 48 points and start over', async (
     body: await page.screenshot({ animations: 'disabled' }),
     contentType: 'image/png',
   });
+  // Opening the tools leaves Look back behind the dialog. At larger text sizes
+  // its playback buttons used to widen the entire page, hiding the territory score.
+  await page.setViewportSize({ width: 320, height: 430 });
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '150%';
+  });
+  const scores = result.getByRole('table', { name: 'Final scores' });
+  await expect(scores).toBeVisible();
+  await expect
+    .poll(() =>
+      scores.evaluate((table) => {
+        const panel = table.parentElement!;
+        return [
+          document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          panel.scrollWidth - panel.clientWidth,
+        ];
+      })
+    )
+    .toEqual([0, 0]);
   await result.getByRole('button', { name: 'See the board' }).tap();
   const guide = page.getByTestId('turn-guide');
   await expect(guide).toContainText(explanation);

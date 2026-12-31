@@ -224,13 +224,16 @@ function FinalScores({
     `py-2 text-right font-display text-xl tabular-nums ${
       deciding ? 'font-bold text-slate-100' : 'text-slate-300'
     }`;
+  const scoreHeader = 'w-24 py-2 pl-2 text-right font-medium @max-[18rem]:w-px @max-[18rem]:pl-1';
   const target = (n: number | undefined) =>
     n === undefined ? null : (
-      <span className="block text-sm font-normal text-slate-400">{n} wins</span>
+      <span className="block text-sm font-normal text-slate-400 @max-[18rem]:text-xs">
+        {n} wins
+      </span>
     );
 
   return (
-    <table className="w-full text-base">
+    <table className="w-full text-base @max-[18rem]:text-sm">
       <caption className="sr-only">Final scores</caption>
       <thead>
         <tr className="border-b border-slate-600 align-bottom text-slate-300">
@@ -242,11 +245,11 @@ function FinalScores({
           <th scope="col" className="py-2 text-left font-medium">
             Player
           </th>
-          <th scope="col" className="w-24 py-2 text-right font-medium">
+          <th scope="col" className={scoreHeader}>
             {showPoints ? 'Points' : 'Rings out'}
             {target(showPoints ? pointsGoal : ringTarget)}
           </th>
-          <th scope="col" className="w-24 py-2 text-right font-medium">
+          <th scope="col" className={scoreHeader}>
             Territory
             {target(territoryTarget)}
           </th>
@@ -258,10 +261,14 @@ function FinalScores({
             {showPlaces && <td className="py-2 text-slate-300">{PLACE_NAMES[stat.place ?? 0]}</td>}
             <th scope="row" className="py-2 text-left font-medium text-slate-100">
               <span className="flex items-center gap-2">
-                <svg viewBox="-18 -18 36 36" className="w-6 shrink-0" aria-hidden="true">
+                <svg
+                  viewBox="-18 -18 36 36"
+                  className="w-6 shrink-0 @max-[18rem]:hidden"
+                  aria-hidden="true"
+                >
                   <MarkerArt player={stat.player.playerNumber} mode={colorVisionMode} />
                 </svg>
-                <span className="min-w-0 break-words">
+                <span className="min-w-0 [overflow-wrap:anywhere]">
                   {stat.player.username || `Player ${stat.player.playerNumber}`}
                   {stat.isWinner && <span className="sr-only"> (winner)</span>}
                   {showPlaces && stat.placeNote && (
@@ -992,7 +999,7 @@ export function VictoryModal({
           className="flex max-h-[94dvh] flex-col overflow-hidden rounded-3xl bg-slate-800 text-slate-200 shadow-2xl"
           data-testid="victory-modal"
         >
-          <div className="min-h-0 space-y-5 overflow-y-auto p-3 min-[22rem]:px-5 lg:px-7 lg:pt-7 lg:pb-4">
+          <div className="@container min-h-0 space-y-5 overflow-y-auto p-3 min-[22rem]:px-5 lg:px-7 lg:pt-7 lg:pb-4">
             <div className="flex items-center gap-3 sm:gap-5 [&>svg]:max-w-[20%]">
               {stack.length > 0 && (
                 <WinnersStack
