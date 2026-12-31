@@ -2,6 +2,7 @@ import type { MouseEventHandler, ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import type { usePressGuard } from '../../hooks/useRematchPress';
 import { BrandMark } from '../ui/BrandMark';
+import { preventHeldEnter } from '../../utils/playbackShortcuts';
 import { Button } from '../ui/Button';
 import { ThemeButton } from './ThemeButton';
 
@@ -62,6 +63,7 @@ export function GameTopBar({
           aria-label="Show board controls"
           title="Controls (?)"
           onClick={onShowControls}
+          onKeyDown={preventHeldEnter}
           data-testid="board-controls-button"
         >
           ?
