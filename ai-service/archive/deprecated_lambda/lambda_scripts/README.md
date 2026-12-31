@@ -12,7 +12,6 @@ because no active deployment or runtime code still references this archive.
 - `lambda_gpu_setup.sh` - Initial GPU instance setup for Lambda nodes
 - `setup_new_lambda_instances.sh` - Batch setup for new Lambda instances
 - `lambda_cli.py` - CLI wrapper for Lambda Labs API
-- `lambda_watchdog.py` - Health monitoring for Lambda nodes
 
 ## Migration Notes
 

@@ -6,7 +6,9 @@ Updated: December 28, 2026
 
 The [December 27 baseline](../data/code_health_baseline.json) found 17 candidates
 under `ai-service/app/`. Nine moved to [historical source](../../ai-service/archive/retired_app/)
-with their relative paths preserved. The [surface contract](../../ai-service/tests/contracts/test_app_surface_area.py)
+with their relative paths preserved; four unreferenced standalone copies were later
+removed, leaving five files under `ai-service/archive/retired_app/`. The
+[surface contract](../../ai-service/tests/contracts/test_app_surface_area.py)
 now caps the remaining set at eight. The snapshot still records the starting point.
 
 ### Archived
@@ -22,12 +24,12 @@ copies, not an alternate import path. Paths below are relative to the former
   the names still exist in the daemon registry, but their custom runners in
   `coordination/runners/health_runners.py` only warn and return. Neither runner
   loads the class. No monitoring was switched on or off.
-- `coordination/error_handling.py`, `utils/exceptions.py` and `utils/board_type_utils.py`:
-  standalone helpers without package exports, registrations or supported callers.
-- `p2p/config_profiles.py`: the package uses `p2p/config.py`; no launch script
-  or workflow selects these presets.
-- `utils/load_throttle.py`: the improvement loop defines its own load checks.
-  The old README example named a class the helper did not provide.
+- `utils/exceptions.py`: standalone helper without package exports,
+  registrations or supported callers.
+
+Four other archived copies (`coordination/error_handling.py`, `p2p/config_profiles.py`,
+`utils/board_type_utils.py`, and `utils/load_throttle.py`) were removed after
+verification confirmed zero active callers.
 
 ### Retained
 
