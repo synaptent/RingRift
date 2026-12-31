@@ -4,16 +4,33 @@ import { revealBesideBoard } from '../hooks/useLineRewardVisibility';
 import { Button } from './ui/Button';
 
 /** A second player can miss the swap altogether by making an ordinary first move. */
-export function SwapOffer({ onSwap }: { onSwap: () => void }) {
+export function SwapOffer({ onSwap, covered }: { onSwap: () => void; covered?: boolean }) {
   const offer = useRef<HTMLDivElement>(null);
   const explanation = useId();
   useEffect(() => {
-    // Opening a saved game resets the page in the parent effect.
-    // Measure once that reset has finished, if the choice is still here.
-    queueMicrotask(() => {
-      if (offer.current) revealBesideBoard(offer.current);
-    });
-  }, []);
+    if (covered) return;
+    const reveal = () => {
+      if (offer.current) revealBesideBoard(offer.current, 'swap');
+    };
+    // Let the parent reset a saved game or return focus from Help first.
+    queueMicrotask(reveal);
+
+    // A turn of the phone moves the guide between rows and columns.
+    // Ignore the height changes caused by scrolling the browser bar away.
+    let width = window.innerWidth;
+    let frame: number | undefined;
+    const resize = () => {
+      if (width === window.innerWidth) return;
+      width = window.innerWidth;
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(reveal);
+    };
+    window.addEventListener('resize', resize);
+    return () => {
+      window.removeEventListener('resize', resize);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
+  }, [covered]);
 
   return (
     <div ref={offer} className="flex w-full items-center gap-2">

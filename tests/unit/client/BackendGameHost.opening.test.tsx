@@ -286,3 +286,63 @@ it.each([1, 2])('brings only my running clock to the turn guide when I am seat %
   expect(screen.queryByTestId('player-clock-' + viewer)).not.toBeInTheDocument();
   expect(sent).not.toHaveBeenCalled();
 });
+
+it('recovers the opening swap after turning a phone but leaves deliberate scrolling alone', async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(document, 'scrollingElement');
+  const page = document.createElement('div');
+  const width = window.innerWidth;
+  Object.defineProperty(document, 'scrollingElement', { configurable: true, value: page });
+  let hidden = 0;
+  let room = 124;
+  const bounds = jest
+    .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+    .mockImplementation(function (this: HTMLElement) {
+      const board = this.getAttribute('role') === 'grid';
+      const top = board ? room : window.innerHeight + hidden - 44;
+      return { top, bottom: top + 44, height: 44 } as DOMRect;
+    });
+  const resize = async (w: number) => {
+    window.innerWidth = w;
+    await act(async () => {
+      fireEvent.resize(window);
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    });
+  };
+  try {
+    const { sent, container } = open();
+    await act(async () => {
+      page.scrollTop = 7;
+    });
+    hidden = 86;
+    await resize(width);
+    expect(page.scrollTop).toBe(7);
+    await resize(320);
+    expect(page.scrollTop).toBe(101);
+    room = 12;
+    page.scrollTop = 32;
+    await resize(450);
+    expect(page.scrollTop).toBe(32);
+    // A return to portrait can put the first row above the screen.
+    room = -30;
+    hidden = -110;
+    page.scrollTop = 100;
+    await resize(375);
+    expect(page.scrollTop).toBe(62);
+
+    room = 124;
+    hidden = 86;
+    page.scrollTop = 32;
+    const edit = document.createElement('input');
+    container.append(edit);
+    edit.focus();
+    await resize(568);
+    expect(page.scrollTop).toBe(32);
+    expect(edit).toHaveFocus();
+    expect(sent).not.toHaveBeenCalled();
+  } finally {
+    window.innerWidth = width;
+    bounds.mockRestore();
+    if (descriptor) Object.defineProperty(document, 'scrollingElement', descriptor);
+    else Reflect.deleteProperty(document, 'scrollingElement');
+  }
+});

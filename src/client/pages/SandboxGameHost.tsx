@@ -2276,8 +2276,7 @@ export const SandboxGameHost: React.FC = () => {
   const swapColours = () => {
     if (!sandboxEngine) return;
     sandboxEngine.applySwapSidesForCurrentPlayer();
-    setSelected(undefined);
-    setValidTargets([]);
+    clearBoardSelection();
     setSandboxPendingChoice(null);
     setSandboxStateVersion((v) => v + 1);
   };
@@ -2407,6 +2406,7 @@ export const SandboxGameHost: React.FC = () => {
       );
     }
 
+    const helpOpen = showBoardControls || !!help.overlay;
     const placement = humanToAct ? (sandboxEngine?.getPlacementChoice?.() ?? null) : null;
     const guide = getTurnGuide({
       phase,
@@ -2492,7 +2492,7 @@ export const SandboxGameHost: React.FC = () => {
             onSelect={answerLineReward}
           />
         )}
-        {canSwapColours && <SwapOffer onSwap={swapColours} />}
+        {canSwapColours && <SwapOffer onSwap={swapColours} covered={helpOpen} />}
         {onlyComputers && (
           <WatchControls
             paused={isPaused}
