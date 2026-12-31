@@ -48,6 +48,7 @@ from app.coordination.database_sync_manager import (
 from app.coordination.sync_base import CircuitBreakerConfig
 from app.training.elo_merge import merge_matches, read_matches, sort_by_time
 from app.utils.checksum_utils import compute_string_checksum
+from app.utils.sqlite_utils import open_readonly_sqlite, sqlite_cantopen_error
 from app.utils.env_config import get_str
 from app.utils.file_utils import write_atomic
 
@@ -309,25 +310,30 @@ class EloSyncManager(DatabaseSyncManager):
         if not self.db_path.exists():
             return
 
-        conn = None
         try:
-            conn = sqlite3.connect(self.db_path)
-            cursor = conn.cursor()
-            cursor.execute("SELECT COUNT(*) FROM match_history")
-            self._elo_state.local_record_count = cursor.fetchone()[0]
-            self._db_state.local_record_count = self._elo_state.local_record_count
+            wal_path = Path(f"{self.db_path}-wal")
+            if (
+                self.db_path.stat().st_size == 0
+                and wal_path.exists()
+                and wal_path.stat().st_size > 0
+            ):
+                raise sqlite_cantopen_error(
+                    f"Refusing to open empty database {self.db_path} beside WAL file {wal_path.name}"
+                )
+            with contextlib.closing(sqlite3.connect(self.db_path)) as conn:
+                cursor = conn.cursor()
+                cursor.execute("SELECT COUNT(*) FROM match_history")
+                self._elo_state.local_record_count = cursor.fetchone()[0]
+                self._db_state.local_record_count = self._elo_state.local_record_count
 
-            # Calculate hash for change detection
-            cursor.execute("SELECT COUNT(*), MAX(timestamp) FROM match_history")
-            count, max_ts = cursor.fetchone()
-            hash_value = compute_string_checksum(f"{count}:{max_ts}", algorithm="md5")
-            self._elo_state.local_hash = hash_value
-            self._db_state.local_hash = hash_value
+                # Calculate hash for change detection
+                cursor.execute("SELECT COUNT(*), MAX(timestamp) FROM match_history")
+                count, max_ts = cursor.fetchone()
+                hash_value = compute_string_checksum(f"{count}:{max_ts}", algorithm="md5")
+                self._elo_state.local_hash = hash_value
+                self._db_state.local_hash = hash_value
         except (sqlite3.Error, OSError, ValueError, TypeError) as e:
             logger.warning(f"Failed to update local stats: {e}")
-        finally:
-            if conn is not None:
-                conn.close()
 
     async def _merge_databases(self, remote_db_path: Path) -> bool:
         """
@@ -370,11 +376,8 @@ class EloSyncManager(DatabaseSyncManager):
             Number of new matches inserted.
         """
         rejected: list[Any] = []
-        remote_conn = sqlite3.connect(remote_db_path)
-        try:
+        with contextlib.closing(open_readonly_sqlite(remote_db_path, recover_hot_journal=True)) as remote_conn:
             matches = sort_by_time(read_matches(remote_conn))
-        finally:
-            remote_conn.close()
         inserted, _ = merge_matches(self.db_path, matches, rejected)
         if rejected:
             logger.warning(
@@ -571,7 +574,7 @@ class EloSyncManager(DatabaseSyncManager):
     def _copy_database(self, target: Path) -> str:
         """Make a consistent copy in one file while others may write, and return its SHA256."""
         with (
-            contextlib.closing(sqlite3.connect(self.db_path)) as source,
+            contextlib.closing(open_readonly_sqlite(self.db_path, recover_hot_journal=True)) as source,
             contextlib.closing(sqlite3.connect(target)) as copy,
         ):
             source.backup(copy)
