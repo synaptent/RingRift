@@ -37,7 +37,10 @@ def _repo_relative(path: Path) -> str:
 
 
 def _load_json(path: Path) -> dict[str, Any]:
-    return json.loads(path.read_text(encoding="utf-8"))
+    loaded = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(loaded, dict):
+        raise ValueError(f"{_repo_relative(path)} must contain a JSON object")
+    return loaded
 
 
 def _load_yaml(path: Path) -> dict[str, Any]:
@@ -126,7 +129,11 @@ def validate(manifest_path: Path = DEFAULT_MANIFEST, runbook_path: Path = DEFAUL
 
         if role == "trainer":
             config = role_spec.get("target_config")
-            board_type, players = _parse_target_config(str(config))
+            try:
+                board_type, players = _parse_target_config(str(config))
+            except ValueError as exc:
+                errors.append(f"{node_name}: {exc}")
+                continue
             if manifest_node.get("target_config") != config:
                 errors.append(f"{node_name}: target_config mismatch for trainer")
             if manifest_node.get("board_type") != board_type:
@@ -162,7 +169,13 @@ def validate(manifest_path: Path = DEFAULT_MANIFEST, runbook_path: Path = DEFAUL
 
     for service_file in _service_files_from_manifest(manifest):
         checks += 1
-        text = service_file.read_text(encoding="utf-8")
+        if not service_file.is_file():
+            continue
+        try:
+            text = service_file.read_text(encoding="utf-8")
+        except OSError as exc:
+            errors.append(f"failed to read {_repo_relative(service_file)}: {exc}")
+            continue
         if "Restart=always" not in text:
             errors.append(f"{_repo_relative(service_file)} must document Restart=always")
         if "WantedBy=multi-user.target" not in text:
