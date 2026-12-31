@@ -71,6 +71,7 @@ from app.db.replay_batch_queries import validate_replay_limit
 from app.db.replay_serialization import UnreadableMovesError
 from app.game_engine import GameEngine
 from app.rules.history_validation import validate_canonical_config_for_game
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 try:
     from app.utils.resource_guard import can_proceed, wait_for_resources
@@ -193,12 +194,8 @@ def _count_games_in_db_ro(db_path: Path) -> int | None:
     read-only SQLite connection instead of GameReplayDB.
     """
     try:
-        conn = sqlite3.connect(
-            f"file:{db_path}?mode=ro",
-            uri=True,
-            timeout=1.0,
-        )
-    except sqlite3.Error:
+        conn = open_readonly_sqlite(db_path, timeout=1.0)
+    except (sqlite3.Error, OSError):
         return None
 
     try:
@@ -232,7 +229,7 @@ def collect_db_stats(db_path: Path) -> dict[str, Any]:
         return {"error": "db_missing", "db_path": str(db_path)}
 
     try:
-        conn = sqlite3.connect(str(db_path), timeout=1.0)
+        conn = open_readonly_sqlite(db_path, timeout=1.0)
     except Exception as exc:
         return {"error": "failed_to_open_db", "db_path": str(db_path), "message": str(exc)}
 
