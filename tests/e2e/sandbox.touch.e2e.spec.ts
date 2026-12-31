@@ -150,6 +150,33 @@ test.describe('First turn on a landscape phone', () => {
     await expect(marker).toHaveClass(/valid-move-cell/);
   });
 
+  test('Chart keeps the first ring choices and clock in view after Undo', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('ringrift:look', 'chart'));
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
+    await expect(page.locator('html')).toHaveAttribute('data-look', 'chart');
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+
+    const board = page.getByTestId('board-view');
+    await board.locator('button[data-x="3"][data-y="3"]').tap();
+    const counts = page.getByRole('group', { name: 'Rings to place' });
+    // A locator tap on the count would scroll the active clock off the screen.
+    await expect(counts).toBeInViewport({ ratio: 1 });
+    const two = counts.getByRole('button', { name: '2', exact: true });
+    await two.tap();
+    await expect(two).toHaveAttribute('aria-pressed', 'true');
+    await board.locator('.valid-move-cell').first().tap();
+    await expect(page.getByTestId('turn-guide')).toContainText('Player 2');
+    await expect(page.getByTestId('player-clock-2')).toBeInViewport({ ratio: 1 });
+
+    await page.getByRole('button', { name: 'Undo', exact: true }).tap();
+    await expect(two).toHaveAttribute('aria-pressed', 'true');
+    await expect(counts).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('player-clock-1')).toBeInViewport({ ratio: 1 });
+    await expect(board).toBeInViewport({ ratio: 1 });
+  });
+
   test('choose two rings and move without scrolling the board', async ({ page }) => {
     await goToSandbox(page, '/sandbox?preset=sq8-2h');
     const board = page.getByTestId('board-view');

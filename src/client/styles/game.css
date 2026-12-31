@@ -104,6 +104,22 @@
     --spacing-3: 12px;
   }
 
+  /* The alternate cards and the active clock share an inset. Leave room
+     for the ring count beside the board, even with enlarged text. */
+  html[data-look]:not([data-look='tabletop']) [data-local-game] {
+    --guide-x: clamp(8px, 50% - 5rem, 1rem);
+    --guide-y: clamp(4px, 100svh - 10rem, 0.75rem);
+  }
+
+  html[data-look]:not([data-look='tabletop']) [data-local-game] .game-table-guide {
+    padding: var(--guide-y) var(--guide-x);
+  }
+
+  html[data-look]:not([data-look='tabletop']) [data-local-game] [data-turn-clock] {
+    top: var(--guide-y);
+    right: var(--guide-x);
+  }
+
   /* A player can change the size of the first stack before moving.
      Keep those choices beside the board when large text narrows the guide.
      Allow 3.5rem for the label plus three 44px buttons and three 8px gaps. */
