@@ -511,40 +511,32 @@ export function TeachingOverlay({
 
   if (!isOpen || !content) return null;
 
-  const cardClasses = `w-full max-w-md max-h-[85dvh] overflow-y-auto rounded-2xl bg-raised text-ink shadow-2xl ${className}`;
+  const cardClasses = `w-full min-w-0 max-w-md max-h-[85dvh] overflow-y-auto overscroll-contain wrap-anywhere rounded-2xl bg-raised text-ink shadow-2xl ${className}`;
 
   const cardBody = (
-    <div className="p-5 sm:p-6">
-      <div className="flex items-start justify-between gap-4">
+    <>
+      <div className="p-[min(5vw,1.25rem)] sm:p-6">
         <h2 id={titleId} className="text-2xl leading-tight font-bold">
           {content.title}
         </h2>
-        <button
-          ref={closeButtonRef}
-          type="button"
-          onKeyDown={preventHeldEnter}
-          onClick={dismiss}
-          className="-mt-2 -mr-2 grid size-11 shrink-0 place-items-center rounded-full text-soft hover:bg-deep hover:text-ink"
-          aria-label="Close"
-        >
-          <svg
-            className="size-5"
-            fill="none"
-            viewBox="0 0 24 24"
-            stroke="currentColor"
-            aria-hidden="true"
-          >
-            <path strokeLinecap="round" strokeWidth={2.5} d="M6 18L18 6M6 6l12 12" />
-          </svg>
-        </button>
+        <p className="mt-2 text-lg leading-snug">{content.description}</p>
+        <ul className="mt-4 list-disc space-y-2 pl-5 text-soft marker:text-line">
+          {content.tips.map((tip) => (
+            <li key={tip}>{tip}</li>
+          ))}
+        </ul>
       </div>
-      <p className="mt-2 text-lg leading-snug">{content.description}</p>
-      <ul className="mt-4 list-disc space-y-2 pl-5 text-soft marker:text-line">
-        {content.tips.map((tip) => (
-          <li key={tip}>{tip}</li>
-        ))}
-      </ul>
-    </div>
+      <button
+        ref={closeButtonRef}
+        type="button"
+        onKeyDown={preventHeldEnter}
+        onClick={dismiss}
+        aria-label="Close"
+        className="sticky bottom-0 min-h-11 w-full border-t border-line bg-raised text-ink hover:bg-deep py-2 font-semibold"
+      >
+        Close
+      </button>
+    </>
   );
 
   if (position === 'center') {
