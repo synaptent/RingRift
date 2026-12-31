@@ -104,6 +104,31 @@
     --spacing-3: 12px;
   }
 
+  /* A player can change the size of the first stack before moving.
+     Keep those choices beside the board when large text narrows the guide.
+     Allow 3.5rem for the label plus three 44px buttons and three 8px gaps. */
+  @container local-guide (calc(3.5rem + 156px) <= width < 16rem) {
+    .game-table-guide h2:has(+ fieldset[aria-live='off']) {
+      font-size: clamp(1rem, 10cqi, 1.6rem);
+      line-height: 1;
+    }
+
+    .game-table-guide fieldset[aria-live='off'] {
+      gap: 8px;
+    }
+
+    .game-table-guide fieldset[aria-live='off'] legend {
+      float: left;
+      margin-right: 0;
+      font-size: 0.875rem;
+      line-height: 1.15;
+    }
+
+    .game-table-guide fieldset[aria-live='off'] button {
+      min-height: 44px;
+    }
+  }
+
   .game-table {
     /* Size for the toolbar being visible. A returning bar must not shrink
        the board and put a neighbouring cell under the player's finger. */

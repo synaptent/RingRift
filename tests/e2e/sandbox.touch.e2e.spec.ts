@@ -180,7 +180,7 @@ test.describe('Keeping the opening cell under a finger', () => {
     ['sq8-2h', 3],
     ['hex8-2h', 0],
   ] as const) {
-    test(`${preset} accepts a first tap after rotation with large text`, async ({ page }) => {
+    test(`${preset} chooses three rings after rotation with large text`, async ({ page }) => {
       await page.setViewportSize({ width: 320, height: 568 });
       await goToSandbox(page, '/sandbox?preset=' + preset);
       const board = page.getByTestId('board-view');
@@ -205,6 +205,15 @@ test.describe('Keeping the opening cell under a finger', () => {
       await cell.tap();
       await expect(cell).toHaveAttribute('aria-pressed', 'true');
       await expect(board.locator('.valid-move-cell').first()).toBeVisible();
+
+      // Check before tapping. A tap would scroll the count into view and move the board.
+      const counts = page.getByRole('group', { name: 'Rings to place' });
+      await expect(counts).toBeInViewport({ ratio: 1 });
+      const three = counts.getByRole('button', { name: '3', exact: true });
+      await three.tap();
+      await expect(three).toHaveAttribute('aria-pressed', 'true');
+      await board.locator('.valid-move-cell').first().tap();
+      await expect(board.getByRole('button', { name: /Stack height 3, cap 3/ })).toBeVisible();
     });
 
     test(`${preset} on a short landscape screen takes the tap at the original point`, async ({
