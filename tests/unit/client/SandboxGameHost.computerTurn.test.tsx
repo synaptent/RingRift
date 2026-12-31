@@ -163,6 +163,55 @@ describe('the turn after the computer', () => {
     expect(clock(1)).not.toBe(left);
   });
 
+  it.each(['capture', 'chain_capture'])(
+    'waits for the landing marks before asking for a %s decision',
+    async (phase) => {
+      const { game, press, view, guide, wait } = await open('You and a friend');
+      const finish = () => fireEvent.pointerDown(screen.getByTestId('board-view'));
+      const decline = () => screen.queryByRole('button', { name: "Don't jump" });
+      // d8 and f8 give the second player an optional jump. If declined,
+      // the first player can jump from b8 over d8 and must then jump f8.
+      await press(3, 4);
+      await press(3, 0);
+      finish();
+      await press(5, 4);
+      await press(5, 0);
+      if (phase === 'chain_capture') {
+        finish();
+        await act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: "Don't jump" }));
+        });
+        await press(1, 0);
+        await press(4, 0);
+      }
+
+      expect(game().currentPhase).toBe(phase);
+      const moves = game().moveHistory.length;
+      expect(view().decisionHighlights).toBeUndefined();
+      expect(view().validTargets).toEqual([]);
+      expect(guide()).toContain('Press the board to skip ahead.');
+      expect(guide()).not.toContain('Press a marked space');
+      expect(decline()).toBeNull();
+
+      if (phase === 'capture') finish();
+      else {
+        for (let i = 0; i < 30 && !view().decisionHighlights; i++) await wait(100);
+      }
+      expect(game().moveHistory).toHaveLength(moves);
+      expect(view().decisionHighlights?.highlights).toContainEqual({
+        positionKey: phase === 'capture' ? '2,0' : '6,0',
+        intensity: 'primary',
+      });
+      if (phase === 'capture') {
+        expect(guide()).toContain('You can jump a stack');
+        expect(decline()).toBeVisible();
+      } else {
+        expect(guide()).toContain('Keep jumping');
+        expect(decline()).toBeNull();
+      }
+    }
+  );
+
   it('leaves the clocks of two people at one screen alone', async () => {
     const { press, wait, guide, clock } = await open('You and a friend');
     await press(3, 4);
