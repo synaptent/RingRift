@@ -1792,7 +1792,7 @@ describe('sandbox choice lifetime across game boundaries', () => {
     await act(async () => {
       fireEvent.click(within(guide).getByRole('button', { name: '3' }));
     });
-    expect(guide).toHaveTextContent('Now move 3 or more spaces');
+    expect(guide).toHaveTextContent('Player 1: move 3 or more spaces');
     expect(guide).toHaveTextContent('straight line');
     await tap(1);
     expect(guide).toHaveTextContent('That stack cannot land there');
@@ -2107,13 +2107,13 @@ describe('sandbox choice lifetime across game boundaries', () => {
   });
 
   it.each([
-    { existing: false, blocked: true },
-    { existing: false, blocked: false },
-    { existing: true, blocked: true },
-    { existing: true, blocked: false },
+    { existing: false, blocked: true, title: 'Player 1: jump over h8 ←' },
+    { existing: false, blocked: false, title: 'Player 1: move 1 or more spaces' },
+    { existing: true, blocked: true, title: 'Jump over h8 ←' },
+    { existing: true, blocked: false, title: 'Now move 1 or more spaces' },
   ])(
     'explains a jump across joined sides (existing stack $existing, other way blocked $blocked)',
-    async ({ existing, blocked }) => {
+    async ({ existing, blocked, title }) => {
       const game = setup(2, true);
       const state = game.engine().getGameState();
       state.rulesOptions = { ...state.rulesOptions, boardEdges: 'joined' };
@@ -2149,7 +2149,7 @@ describe('sandbox choice lifetime across game boundaries', () => {
         expect(toG8.some((move) => move.type === 'move_stack')).toBe(!blocked);
       }
       const guide = screen.getByTestId('turn-guide');
-      expect(guide).toHaveTextContent(blocked ? 'Jump over h8 ←' : 'Now move 1 or more spaces');
+      expect(within(guide).getByRole('heading')).toHaveAccessibleName(title);
       if (existing)
         expect(guide).toHaveTextContent('To add a ring instead, press the stack again.');
       if (!blocked) expect(guide).toHaveTextContent('Jumping over a stack takes its top ring.');

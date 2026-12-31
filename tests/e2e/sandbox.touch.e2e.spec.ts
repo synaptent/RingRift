@@ -266,7 +266,7 @@ test.describe('First turn on a landscape phone', () => {
     await expect(heading).not.toBeInViewport();
     await stack.tap();
     await expect(stack).toHaveAccessibleName(/Stack height 2, cap 1, player 2/i);
-    await expect(heading).toHaveText('Now move 2 or more spaces');
+    await expect(heading).toHaveText('Player 2: move 2 or more spaces');
     await expect(heading).toBeInViewport({ ratio: 1 });
     expect(await stack.boundingBox()).toEqual(start);
   });
@@ -388,6 +388,7 @@ test.describe('Keeping the opening cell under a finger', () => {
 
       // Read the instruction from the top, before a tap can scroll the choices into view.
       const heading = page.getByTestId('turn-guide').getByRole('heading');
+      await expect(heading).toHaveAccessibleName('Player 1: move 2 or more spaces');
       // Rounding a half-pixel position up can clip the top of the heading.
       await heading.evaluate((el) => {
         window.scrollTo({

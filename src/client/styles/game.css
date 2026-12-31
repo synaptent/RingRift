@@ -130,6 +130,8 @@
      Keep those choices beside the board when large text narrows the guide.
      Allow 3.5rem for the label plus three 44px buttons and three 8px gaps. */
   @container local-guide (calc(3.5rem + 156px) <= width < 16rem) {
+    /* A move from an occupied stack names the player but has no ring buttons. */
+    .game-table-guide [data-phase='movement'] h2,
     .game-table-guide h2:has(+ fieldset[aria-live='off']) {
       font-size: clamp(1rem, 10cqi, 1.6rem);
       line-height: 1;
