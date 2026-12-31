@@ -1,6 +1,7 @@
 import {
   areasOnOffer,
   describeChain,
+  describeJumps,
   describeLandings,
   describeLastTurn,
   getTurnGuide,
@@ -14,6 +15,7 @@ import type {
   Position,
   RingStack,
 } from '../../../src/shared/types/game';
+import { addMarker, createTestGameState, createTestMove } from '../../utils/fixtures';
 
 const base: TurnGuideInput = {
   phase: 'ring_placement',
@@ -135,6 +137,40 @@ describe('getTurnGuide', () => {
     const choice = { type: 'capture_direction', options: [] } as unknown as PlayerChoice;
     expect(getTurnGuide({ ...base, phase: 'capture', choice }).topic).toBe('capturing');
     expect(getTurnGuide({ ...base, phase: 'chain_capture', choice }).topic).toBe('chain_capture');
+  });
+
+  it('warns only for the offered hex jump landings, including with move marks off', () => {
+    const state = createTestGameState({
+      boardType: 'hex8',
+      currentPhase: 'capture',
+      currentPlayer: 1,
+    });
+    const to = { x: 1, y: 0, z: -1 };
+    addMarker(state.board, { x: 1, y: 0 }, 1);
+    const move = createTestMove(1, { type: 'overtaking_capture', to }) as Move;
+    expect(describeJumps(state, [move]).jumpOnMarker).toBe(true);
+    expect(describeJumps(state, [{ ...move, player: 2 }]).jumpOnMarker).toBe(false);
+    expect(describeJumps(state, [{ ...move, type: 'skip_capture' }]).jumpOnMarker).toBe(false);
+    const offer = (landingPosition: Position) => {
+      const choice: PlayerChoice = {
+        id: 'jump',
+        gameId: state.id,
+        type: 'capture_direction',
+        playerNumber: 1,
+        prompt: 'Where?',
+        options: [{ targetPosition: { x: 0, y: 0, z: 0 }, landingPosition, capturedCapHeight: 1 }],
+      };
+      return getTurnGuide({
+        ...base,
+        phase: 'capture',
+        choice,
+        showValidTargets: false,
+        ...describeJumps(state, [move], choice),
+      }).text;
+    };
+    expect(offer(to)).toContain('Landing on a marker costs your top ring.');
+    expect(offer(to)).not.toContain('marked space');
+    expect(offer({ x: 2, y: 0, z: -2 })).not.toContain('costs');
   });
 
   it('names the stack that has to jump again and what it can jump', () => {

@@ -1833,6 +1833,34 @@ describe('sandbox choice lifetime across game boundaries', () => {
     expect(fingerprintGameState(automatic)).toBe(fingerprintGameState(manual));
   });
 
+  it('keeps the marker cost visible when a move becomes an optional jump and after Undo', async () => {
+    const game = setup(2, true);
+    jest.useFakeTimers();
+    const tap = async (x: number) => {
+      await act(async () => {
+        fireEvent.click(getSquareCell(x, 0));
+      });
+    };
+    await tap(4);
+    await tap(3);
+    await tap(0);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '2', pressed: false }));
+    });
+    const warning = 'Landing on a marker costs your top ring.';
+    const guide = () => screen.getByTestId('turn-guide');
+    expect(guide()).toHaveTextContent(warning);
+    await tap(2);
+    await screen.findByRole('heading', { name: 'You can jump a stack' }, { timeout: 3000 });
+    expect(guide()).toHaveTextContent(warning);
+    await tap(4);
+    expect(game.engine().getGameState().currentPlayer).toBe(1);
+    expect(guide()).not.toHaveTextContent(warning);
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await screen.findByRole('heading', { name: 'You can jump a stack' }, { timeout: 3000 });
+    expect(guide()).toHaveTextContent(warning);
+  });
+
   it('starts a forced jump after placing on an occupied stack', async () => {
     const game = setup(2, true);
     const state = game.engine().getGameState();

@@ -10,6 +10,7 @@ import {
   type Position,
   type RingEliminationChoice,
 } from '../../../shared/types/game';
+import { storedKey } from '../../../shared/engine/positionKeys';
 import { isDeparture } from '../../../shared/engine/departures';
 import { formatPosition, formatWay } from '../../../shared/engine/notation';
 import { claimCostsLastStack } from '../../utils/lastStack';
@@ -70,6 +71,8 @@ export interface TurnGuideInput {
   isSending?: boolean | undefined;
   /** The player holds no stack and can only slide a marker. */
   mustSlide: boolean;
+  /** One of the offered jump landings would cost the top ring. */
+  jumpOnMarker?: boolean;
   /** The stack in the middle of a chain of jumps, and what it can jump next. */
   chain?: { from: string; over: string[] } | null | undefined;
   /** What the player has to give up rings for, while the choice itself has yet to arrive. */
@@ -88,6 +91,8 @@ export interface TurnGuide {
   text: string;
   topic: TeachingTopic | null;
 }
+
+const MARKER_COST = 'Landing on a marker costs your top ring.';
 
 const sentences = (...parts: Array<string | false | null | undefined>) =>
   parts.filter(Boolean).join(' ');
@@ -114,6 +119,31 @@ export function describeChain(moves: readonly Move[], board: BoardState): TurnGu
     jumps.flatMap((move) => (move.captureTarget ? [name(move.captureTarget)] : []))
   );
   return over.size > 0 ? { from: name(from), over: [...over] } : null;
+}
+
+function hasMarker(board: Pick<BoardState, 'type' | 'markers'>, to: Position) {
+  return board.markers.has(storedKey(board.markers, to, board.type));
+}
+
+/** A jump can be offered before the player selects anything. Use the actual landing choices. */
+export function describeJumps(
+  { board, currentPlayer, currentPhase }: GameState,
+  moves: readonly Move[],
+  choice?: PlayerChoice | null
+): Pick<TurnGuideInput, 'chain' | 'jumpOnMarker'> {
+  if (choice?.type === 'capture_direction') {
+    return {
+      jumpOnMarker: choice.options.some(({ landingPosition }) => hasMarker(board, landingPosition)),
+    };
+  }
+  if (currentPhase !== 'capture' && currentPhase !== 'chain_capture') return {};
+  const chain = currentPhase === 'chain_capture';
+  const type = chain ? 'continue_capture_segment' : 'overtaking_capture';
+  const jumps = moves.filter((move) => move.player === currentPlayer && move.type === type);
+  return {
+    chain: chain ? describeChain(jumps, board) : null,
+    jumpOnMarker: jumps.some((move) => hasMarker(board, move.to)),
+  };
 }
 
 /** What stays on the space of the chosen stack, and how to change that. */
@@ -216,6 +246,7 @@ function forChoice(
   optional: boolean,
   {
     claimReason,
+    jumpOnMarker,
     lastStackClaims,
     claimAfterSlide,
     linePaymentWaived,
@@ -256,10 +287,12 @@ function forChoice(
     case 'capture_direction':
       return {
         title: 'Choose where to land',
-        text:
-          showValidTargets === false
+        text: sentences(
+          showValidTargets === false || jumpOnMarker
             ? 'Choose where to land beyond the stack. You take its top ring.'
             : 'Press a marked space. You take the top ring of the stack you jump.',
+          jumpOnMarker && MARKER_COST
+        ),
         topic: 'capturing',
       };
   }
@@ -291,15 +324,18 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
   const marks = input.showValidTargets !== false;
   const landing = marks ? 'a marked space' : 'a landing space';
   if (phase === 'chain_capture') {
+    const action = input.chain
+      ? sentences(
+          `Your stack on ${input.chain.from} has to jump again, over ${listed(input.chain.over)}.`,
+          marks && !input.jumpOnMarker
+            ? 'Press a marked space to land there.'
+            : 'Choose where to land after the jump.',
+          input.leaving
+        )
+      : `Once you start, you jump until there is nothing left to take. Press ${landing}.`;
     return {
       title: 'Keep jumping',
-      text: input.chain
-        ? sentences(
-            `Your stack on ${input.chain.from} has to jump again, over ${listed(input.chain.over)}.`,
-            marks ? 'Press a marked space to land there.' : 'Choose where to land after the jump.',
-            input.leaving
-          )
-        : `Once you start, you jump until there is nothing left to take. Press ${landing}.`,
+      text: sentences(action, input.jumpOnMarker && MARKER_COST),
       topic: 'chain_capture',
     };
   }
@@ -307,7 +343,10 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
     return {
       title: optionalStep ? 'You can jump a stack' : 'Jump a stack',
       text: sentences(
-        `Press ${landing} to jump over a stack and take its top ring.`,
+        input.jumpOnMarker
+          ? 'Press beyond the stack to take its top ring.'
+          : `Press ${landing} to jump over a stack and take its top ring.`,
+        input.jumpOnMarker && MARKER_COST,
         input.leaving
       ),
       topic: 'capturing',
@@ -376,7 +415,7 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
       };
     }
     const details = sentences(
-      picked.canLandOnMarker && 'Landing on a marker costs your top ring.',
+      picked.canLandOnMarker && MARKER_COST,
       input.leaving,
       input.canAddRing && 'To add a ring instead, press the stack again.'
     );
@@ -529,7 +568,7 @@ export function describeLandings(
 ): LandingOptions {
   const options = {
     canLand: landings.length > 0,
-    canLandOnMarker: landings.some((to) => board.markers.has(positionToString(to))),
+    canLandOnMarker: landings.some((to) => hasMarker(board, to)),
   };
   // A joined board can offer a move and a jump to the same square. Use the
   // engine's routes when available, including the direction across the edge.

@@ -50,7 +50,7 @@ import { TurnGuidePanel } from '../components/game/TurnGuidePanel';
 import { namePlayers, spokenName } from '../components/game/playerNames';
 import {
   DECLINE_LABEL,
-  describeChain,
+  describeJumps,
   describeClaimCost,
   areasOnOffer,
   describePicked,
@@ -2422,7 +2422,7 @@ export const SandboxGameHost: React.FC = () => {
       }),
       showValidTargets: overlays.showValidTargets,
       mustSlide: allValidMoves.some((move) => move.type === 'recovery_slide'),
-      chain: describeChain(allValidMoves, sandboxGameState.board),
+      ...describeJumps(sandboxGameState, allValidMoves, activePendingChoice),
       optionalStep,
       claimReason: whyClaimable(sandboxGameState.board, areasOnOffer(activePendingChoice), nameOf),
       lastStackClaims: describeClaimCost(sandboxGameState, areasOnOffer(activePendingChoice)),
