@@ -312,7 +312,7 @@ class DataSyncCoordinator:
                         continue
 
                     # Quick game count query
-                    with p2p_db_connection(db_file, timeout=5.0) as conn:
+                    with p2p_db_connection(db_file, timeout=5.0, read_only=True) as conn:
                         try:
                             cursor = conn.execute(
                                 "SELECT COUNT(*) FROM games WHERE status = 'completed'"
