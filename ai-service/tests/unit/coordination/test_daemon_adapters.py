@@ -430,22 +430,26 @@ class TestAdapterLifecycle:
         config = DaemonAdapterConfig(acquire_role=False)
         adapter = AutoSyncDaemonAdapter(config)
 
-        # Mock the daemon creation and run
+        started = asyncio.Event()
+
+        async def _mark_started():
+            started.set()
+
         mock_daemon = MagicMock()
-        mock_daemon.start = AsyncMock()
+        mock_daemon.start = AsyncMock(side_effect=_mark_started)
+        mock_daemon.stop = AsyncMock()
         mock_daemon.is_running = MagicMock(side_effect=[True, False])
 
         with patch.object(adapter, "_create_daemon", new_callable=AsyncMock, return_value=mock_daemon):
-            # Run should complete without trying to acquire a role
             task = asyncio.create_task(adapter.run())
-            await asyncio.sleep(0.1)  # Let it start
-            adapter._running = False  # Stop the loop
+            await asyncio.wait_for(started.wait(), timeout=1.0)
+            adapter._running = False
             task.cancel()
-
-            try:
+            with pytest.raises(asyncio.CancelledError):
                 await task
-            except asyncio.CancelledError:
-                pass
+
+        mock_daemon.start.assert_awaited_once()
+        assert adapter._running is False
 
     @pytest.mark.asyncio
     async def test_run_daemon_creation_failure(self):
