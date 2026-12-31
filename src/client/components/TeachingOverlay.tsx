@@ -106,9 +106,10 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     ...card('stack_movement'),
     tips: [
       'Stacks block a normal move. A jump lands beyond one stack and takes its top ring.',
+      'Landing on any marker costs the stack its top ring. If that uncovers a rival’s ring, they get the stack.',
+      'You get credit for the ring you lose. In a points game, no stacks at turn end means zero points.',
       'Territory blocks both moves. You can pass over markers.',
       'Passing over a rival’s marker turns it into yours. Passing over your own marker turns its space into your territory.',
-      'Landing on any marker costs the stack its top ring. That ring counts as one you took out.',
     ],
   },
   capturing: {

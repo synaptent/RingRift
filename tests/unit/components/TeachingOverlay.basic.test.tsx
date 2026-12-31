@@ -27,6 +27,16 @@ describe('TeachingOverlay basic rendering', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('explains how a marker can return the moving stack to a rival', () => {
+    render(<TeachingOverlay topic="stack_movement" isOpen onClose={jest.fn()} />);
+
+    const lesson = screen.getByRole('dialog');
+    expect(lesson).toHaveTextContent('Landing on any marker costs the stack its top ring.');
+    expect(lesson).toHaveTextContent('If that uncovers a rival’s ring, they get the stack.');
+    expect(lesson).toHaveTextContent('You get credit for the ring you lose.');
+    expect(lesson).toHaveTextContent('In a points game, no stacks at turn end means zero points.');
+  });
+
   it('distinguishes a normal move from a jump in the movement lesson', () => {
     render(<TeachingOverlay topic="stack_movement" isOpen onClose={jest.fn()} />);
 
