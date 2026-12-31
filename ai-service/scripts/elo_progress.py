@@ -218,65 +218,64 @@ def print_training_stats(config_key: str | None = None, days: float = 7.0):
     """
     import sqlite3
     import time
-    from pathlib import Path
+    from contextlib import closing
 
     # Use the training coordinator's database
     from app.utils.paths import DATA_DIR
+    from app.utils.sqlite_utils import open_readonly_sqlite
     db_path = DATA_DIR / "training_coordination.db"
 
     if not db_path.exists():
         print(f"Training database not found: {db_path}")
         return
 
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        conn.row_factory = sqlite3.Row
 
-    # Check if training_history table exists
-    cursor = conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='training_history'"
-    )
-    if not cursor.fetchone():
-        print(f"\ntraining_history table not found in {db_path}")
-        print("This table is created when training runs complete.")
-        print("Run a training job first to populate this data.")
-        conn.close()
-        return
+        # Check if training_history table exists
+        cursor = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='training_history'"
+        )
+        if not cursor.fetchone():
+            print(f"\ntraining_history table not found in {db_path}")
+            print("This table is created when training runs complete.")
+            print("Run a training job first to populate this data.")
+            return
 
-    since = time.time() - (days * 86400)
+        since = time.time() - (days * 86400)
 
-    # Build query
-    query = """
-        SELECT
-            job_id,
-            board_type,
-            num_players,
-            node_name,
-            started_at,
-            completed_at,
-            status,
-            final_val_loss,
-            final_elo,
-            before_elo,
-            epochs_completed
-        FROM training_history
-        WHERE completed_at > ?
-    """
-    params = [since]
+        # Build query
+        query = """
+            SELECT
+                job_id,
+                board_type,
+                num_players,
+                node_name,
+                started_at,
+                completed_at,
+                status,
+                final_val_loss,
+                final_elo,
+                before_elo,
+                epochs_completed
+            FROM training_history
+            WHERE completed_at > ?
+        """
+        params = [since]
 
-    if config_key:
-        # Parse config_key (e.g., "hex8_2p" -> "hex8", 2)
-        parts = config_key.rsplit("_", 1)
-        if len(parts) == 2 and parts[1].endswith("p"):
-            board_type = parts[0]
-            num_players = int(parts[1][:-1])
-            query += " AND board_type = ? AND num_players = ?"
-            params.extend([board_type, num_players])
+        if config_key:
+            # Parse config_key (e.g., "hex8_2p" -> "hex8", 2)
+            parts = config_key.rsplit("_", 1)
+            if len(parts) == 2 and parts[1].endswith("p"):
+                board_type = parts[0]
+                num_players = int(parts[1][:-1])
+                query += " AND board_type = ? AND num_players = ?"
+                params.extend([board_type, num_players])
 
-    query += " ORDER BY completed_at DESC"
+        query += " ORDER BY completed_at DESC"
 
-    cursor = conn.execute(query, params)
-    rows = list(cursor.fetchall())
-    conn.close()
+        cursor = conn.execute(query, params)
+        rows = list(cursor.fetchall())
 
     if not rows:
         print(f"\nNo training runs found in the last {days:.1f} days")
