@@ -9,21 +9,30 @@ export function SwapOffer({ onSwap, covered }: { onSwap: () => void; covered?: b
   const explanation = useId();
   useEffect(() => {
     if (covered) return;
+    let revealedAt: number | undefined;
     const reveal = () => {
-      if (offer.current) revealBesideBoard(offer.current, 'swap');
+      if (!offer.current) return;
+      revealBesideBoard(offer.current, 'swap');
+      revealedAt = document.scrollingElement?.scrollTop;
     };
     // Let the parent reset a saved game or return focus from Help first.
     queueMicrotask(reveal);
 
-    // A turn of the phone moves the guide between rows and columns.
-    // Ignore the height changes caused by scrolling the browser bar away.
+    // Rotation changes the layout. When the browser bar returns, only follow
+    // the offer if the player has left the page where we showed it.
     let width = window.innerWidth;
+    let height = window.innerHeight;
     let frame: number | undefined;
     const resize = () => {
-      if (width === window.innerWidth) return;
-      width = window.innerWidth;
-      if (frame !== undefined) cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(reveal);
+      if (frame !== undefined) return;
+      frame = requestAnimationFrame(() => {
+        frame = undefined;
+        const shorter = window.innerHeight < height;
+        const turned = window.innerWidth !== width;
+        width = window.innerWidth;
+        height = window.innerHeight;
+        if (turned || (shorter && document.scrollingElement?.scrollTop === revealedAt)) reveal();
+      });
     };
     window.addEventListener('resize', resize);
     return () => {

@@ -292,6 +292,7 @@ it('recovers the opening swap after turning a phone but leaves deliberate scroll
   const descriptor = Object.getOwnPropertyDescriptor(document, 'scrollingElement');
   const page = document.createElement('div');
   const width = window.innerWidth;
+  const height = window.innerHeight;
   Object.defineProperty(document, 'scrollingElement', { configurable: true, value: page });
   let hidden = 0;
   let room = 124;
@@ -314,6 +315,19 @@ it('recovers the opening swap after turning a phone but leaves deliberate scroll
     await act(async () => {
       page.scrollTop = 7;
     });
+    // A shorter viewport can hide a visible offer even without rotating.
+    window.innerHeight = height - 64;
+    hidden = 56;
+    await resize(width);
+    expect(page.scrollTop).toBe(71);
+    window.innerHeight = height;
+    hidden = -8;
+    await resize(width);
+    expect(page.scrollTop).toBe(71);
+
+    // The player moved the page. Do not undo that when the bar comes back.
+    page.scrollTop = 7;
+    window.innerHeight = height - 90;
     hidden = 86;
     await resize(width);
     expect(page.scrollTop).toBe(7);
@@ -342,6 +356,7 @@ it('recovers the opening swap after turning a phone but leaves deliberate scroll
     expect(sent).not.toHaveBeenCalled();
   } finally {
     window.innerWidth = width;
+    window.innerHeight = height;
     bounds.mockRestore();
     if (descriptor) Object.defineProperty(document, 'scrollingElement', descriptor);
     else Reflect.deleteProperty(document, 'scrollingElement');
