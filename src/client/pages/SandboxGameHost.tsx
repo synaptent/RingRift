@@ -77,7 +77,7 @@ import { AIThinkTimeProgress } from '../components/AIThinkTimeProgress';
 import { SandboxGameConfig } from '../components/SandboxGameConfig';
 import { SiteNav } from '../components/SiteNav';
 import { BOARD_CHOICES } from '../components/BoardPicker';
-import { QUICK_START_PRESETS } from '../config/quickStartPresets';
+import { guidedSeats, QUICK_START_PRESETS } from '../config/quickStartPresets';
 import type { LoadableScenario } from '../sandbox/scenarioTypes';
 import {
   BoardState,
@@ -597,7 +597,9 @@ export const SandboxGameHost: React.FC = () => {
       // Validation must finish before setConfig or initLocalSandboxEngine.
       const playback = prepareRecordedPlayback(scenario);
       const { boardType, playerCount, selfPlayMeta, keepSeats } = scenario;
-      const playerTypes = scenarioSeats(playerCount, Boolean(selfPlayMeta), keepSeats);
+      const playerTypes = scenario.practice
+        ? guidedSeats(playerCount)
+        : scenarioSeats(playerCount, Boolean(selfPlayMeta), keepSeats);
       const aiDifficulties = config.aiDifficulties.slice(0, playerCount);
       setConfig((prev) => ({
         ...prev,

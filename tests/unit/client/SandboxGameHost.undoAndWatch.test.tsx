@@ -33,7 +33,8 @@ jest.mock('../../../src/client/hooks/useSandboxAIServiceStatus', () => ({
   useSandboxAIServiceStatus: () => ({ state: {}, actions: { resetForNewGame: jest.fn() } }),
 }));
 
-async function open(choice: string) {
+/** With a number of players the guided game starts instead of the ordinary one. */
+async function open(choice: string, guided?: number) {
   const surface = jest.spyOn(board, 'SandboxBoardSection').mockReturnValue(null);
   let state!: ReturnType<typeof useSandbox>;
   function Host() {
@@ -54,8 +55,10 @@ async function open(choice: string) {
     </ThemeProvider>
   );
   fireEvent.click(screen.getByLabelText(new RegExp(`^${choice}`)));
+  if (guided) act(() => state.setConfig((c) => ({ ...c, numPlayers: guided })));
   await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
+    const start = guided ? 'Start the guided game' : 'Start game';
+    fireEvent.click(screen.getByRole('button', { name: start }));
   });
   const engine = () => state.sandboxEngine as ClientSandboxEngine;
   const view = () => surface.mock.calls.at(-1)?.[0] as board.SandboxBoardSectionProps;
@@ -122,6 +125,58 @@ describe('seats when loading a saved position', () => {
         .players.map((p) => p.type)
     ).toEqual(['human', expected]);
   });
+
+  it.each([2, 3, 4])(
+    'brings a guided game for %i players back with its own seats, also after Play again',
+    async (count) => {
+      jest.mocked(checkOpponents).mockClear();
+      const seats = ['human', ...Array(count - 1).fill('ai')];
+      const guide = async (players: number) => {
+        const game = await open(computer, players);
+        expect(game.engine().bestOfTwoActive).toBe(true);
+        return game;
+      };
+      const game = await guide(count);
+      await game.press({ x: 3, y: 4 });
+      saveCurrentGameState(game.engine().getGameState(), {
+        name: 'Lesson',
+        opening: game.engine().getSerializedOpening(),
+      });
+      cleanup();
+      jest.restoreAllMocks();
+      const modal = jest.spyOn(picker, 'ScenarioPickerModal').mockReturnValue(null);
+      // A guided game with another number of seats leaves its own setup behind.
+      const fresh = await guide(count === 2 ? 4 : 2);
+      const before = fresh.engine();
+      await act(async () => {
+        modal.mock.calls.at(-1)?.[0].onSelectScenario(loadCustomScenarios()[0]);
+      });
+      const loaded = fresh.engine();
+      const expectSeats = () => {
+        const { players } = fresh.engine().getGameState();
+        expect(players.map((p) => p.type)).toEqual(seats);
+        expect(players.slice(1).every((p) => p.username === 'Best of two')).toBe(true);
+        expect(fresh.engine().bestOfTwoActive).toBe(true);
+      };
+      expect(loaded).not.toBe(before);
+      expect(fresh.moves()).toEqual(['place_ring']);
+      expectSeats();
+      await act(async () => {
+        finish(loaded, 1);
+        fresh.state().setSandboxStateVersion((v) => v + 1);
+      });
+      for (let i = 0; i < 2; i++) {
+        fireEvent.keyDown(document.body, { key: ' ' });
+        fireEvent.keyUp(document.body, { key: ' ' });
+      }
+      fireEvent.click(screen.getAllByRole('button', { name: 'Play again' })[0]);
+      await act(async () => {});
+      expect(fresh.engine()).not.toBe(loaded);
+      expect(fresh.moves()).toEqual([]);
+      expectSeats();
+      expect(checkOpponents).not.toHaveBeenCalled();
+    }
+  );
 
   it('keeps the ordinary two-player scenario opponent', async () => {
     const modal = jest.spyOn(picker, 'ScenarioPickerModal').mockReturnValue(null);
