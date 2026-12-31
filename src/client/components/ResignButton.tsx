@@ -1,4 +1,5 @@
 import { useEffect, useState, useRef } from 'react';
+import { preventRepeatedChoice } from '../hooks/useChoiceRevision';
 import { usePressGuard } from '../hooks/useRematchPress';
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
@@ -69,6 +70,7 @@ export function ResignButton({
         variant="secondary"
         size="sm"
         className="min-h-11!"
+        onKeyDown={preventRepeatedChoice}
         onClick={guardOpening(() => setIsConfirmOpen(true))}
         disabled={isUnavailable}
         aria-haspopup="dialog"
@@ -80,6 +82,7 @@ export function ResignButton({
       <Dialog
         isOpen={isConfirmOpen && !isUnavailable}
         openingGuard={openingGuard}
+        onKeyDown={preventRepeatedChoice}
         onClose={handleCancel}
         role="alertdialog"
         labelledBy="resign-dialog-title"

@@ -81,6 +81,21 @@ describe('resignation availability', () => {
     expect(onConfirmOpenChange).not.toHaveBeenCalled();
   });
 
+  it.each(['resign-button', 'resign-cancel-button', 'resign-confirm-button'])(
+    'requires a fresh key press when focus reaches %s',
+    (id) => {
+      render(<Controlled onResign={jest.fn()} />);
+      if (id !== 'resign-button') openDialog();
+      const button = screen.getByTestId(id);
+      button.focus();
+
+      for (const key of ['Enter', ' ']) {
+        expect(fireEvent.keyDown(button, { key, repeat: true })).toBe(false);
+        expect(fireEvent.keyDown(button, { key })).toBe(true);
+      }
+    }
+  );
+
   it('still lets a connected player cancel and then confirm a fresh request', () => {
     const onResign = jest.fn();
     render(<Controlled onResign={onResign} />);
