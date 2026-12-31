@@ -51,10 +51,7 @@ function position(rings = 2, stacks = 3) {
   ];
   const frame = (step: number, score: number, out: number, start: number) =>
     createTestGameState({
-      players: [
-        createTestPlayer(1, { eliminatedRings: out }),
-        createTestPlayer(2, { type: 'ai' }),
-      ],
+      players: [createTestPlayer(1, { eliminatedRings: out }), createTestPlayer(2, { type: 'ai' })],
       rulesOptions: { scoring: 'multiplier', pointsTarget: 48 },
       currentPlayer: step === 2 ? 2 : 1,
       currentPhase: step === 1 ? 'territory_processing' : 'ring_placement',
@@ -215,4 +212,34 @@ it('explains the winning payment only for a confirmed points finish with matchin
   expect(view()?.description).toBe(reason);
   delete before.turnPoints;
   expect(view()?.description).toBe(reason);
+});
+
+it('waits for the previous move to finish before inviting the next player to place', () => {
+  const state = createTestGameState({
+    players: [createTestPlayer(1), createTestPlayer(2)],
+    currentPlayer: 2,
+    currentPhase: 'ring_placement',
+    moveHistory: [{ ...createTestMove(1), type: 'move_stack' }],
+  });
+  const props = {
+    state,
+    engine: null,
+    nameOf: (seat: number) => `Player ${seat}`,
+    guide: { title: 'Player 2: place a ring', text: 'Press any marked space.', topic: null },
+    paused: false,
+    playing: true,
+    showLastTurn: true,
+    beginner: false,
+  };
+  const { rerender } = render(<SandboxTurnGuide {...props} />);
+  const guide = screen.getByTestId('turn-guide');
+  expect(guide).not.toHaveTextContent('place a ring');
+  expect(guide).not.toHaveTextContent('marked space');
+  expect(guide).toHaveTextContent('Player 2');
+  expect(guide).toHaveTextContent('skips the animation');
+
+  rerender(<SandboxTurnGuide {...props} playing={false} />);
+  expect(guide).toHaveTextContent('Player 2: place a ring');
+  expect(guide).toHaveTextContent('Press any marked space.');
+  expect(guide).not.toHaveTextContent('skips the animation');
 });

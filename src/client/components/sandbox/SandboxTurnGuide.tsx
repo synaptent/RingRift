@@ -139,6 +139,17 @@ export function SandboxTurnGuide({
     () => (explain && engine ? takeoverMove(state, engine) : null),
     [explain, engine, state]
   );
+  let instruction = guide;
+  if (playing && showLastTurn && state.currentPhase === 'ring_placement') {
+    // The next player's clock is running, but the first press only finishes
+    // the previous move. The board shows placement targets once it settles.
+    instruction = {
+      ...guide,
+      title: nameOf(state.currentPlayer),
+      text: 'Pressing the board skips the animation. Then you can play.',
+    };
+  }
+
   let takeover: string | null = null;
   if (move) {
     takeover = `${nameOf(move.player)} put its ring on top, so it could move your stack.`;
@@ -169,7 +180,7 @@ export function SandboxTurnGuide({
               text: 'Press Play to go on, or Next move to see one move at a time.',
               topic: null,
             }
-          : guide
+          : instruction
       }
       lastTurn={
         showLastTurn
