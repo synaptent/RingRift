@@ -212,6 +212,31 @@ test.describe('First turn on a landscape phone', () => {
     expect(await board.boundingBox()).toEqual(start);
   });
 
+  test('closing help after rotation brings the local board back into view', async ({ page }) => {
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+    const board = page.getByTestId('board-view');
+    const help = page.getByTestId('turn-guide-help');
+    await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await expect(board).toBeInViewport({ ratio: 1 });
+    await help.tap();
+    const close = page.getByRole('dialog').getByRole('button', { name: 'Close' });
+    await expect(close).toBeVisible();
+    await page.setViewportSize({ width: 320, height: 568 });
+    // Reproduce a browser keeping the help button in place as the columns stack.
+    await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await expect(board).not.toBeInViewport();
+    await close.tap();
+    await expect(close).toBeHidden();
+    // Check before touching the board. A locator tap could scroll it back for us.
+    await expect(board).toBeInViewport({ ratio: 1 });
+    const cell = board.locator('button[data-x="3"][data-y="3"]');
+    await cell.tap();
+    await expect(cell).toHaveAttribute('aria-pressed', 'true');
+  });
+
   test('choose two rings and move without scrolling the board', async ({ page }) => {
     await goToSandbox(page, '/sandbox?preset=sq8-2h');
     const board = page.getByTestId('board-view');
