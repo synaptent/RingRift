@@ -22,14 +22,34 @@ from typing import Optional, Union
 
 
 SQLITE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
+_SQLITE_CANTOPEN_CODE = 14
+_SQLITE_BUSY_CODE = 5
+_SQLITE_LOCKED_CODE = 6
 _READONLY_SQLITE_ERRORS = frozenset(
     code
     for code in (
-        getattr(sqlite3, "SQLITE_READONLY", None),
-        getattr(sqlite3, "SQLITE_READONLY_ROLLBACK", None),
+        getattr(sqlite3, "SQLITE_READONLY", 8),
+        getattr(sqlite3, "SQLITE_READONLY_ROLLBACK", 776),
     )
     if code is not None
 )
+
+
+def sqlite_cantopen_error(msg: str) -> sqlite3.OperationalError:
+    """Build a SQLITE_CANTOPEN OperationalError safely on Python 3.10 and 3.11+."""
+    err = sqlite3.OperationalError(msg)
+    cantopen = getattr(sqlite3, "SQLITE_CANTOPEN", _SQLITE_CANTOPEN_CODE)
+    with contextlib.suppress(AttributeError):
+        err.sqlite_errorcode = cantopen
+    return err
+
+
+def is_sqlite_cantopen(exc: BaseException) -> bool:
+    """Return whether exc represents SQLITE_CANTOPEN on Python 3.10 or 3.11+."""
+    err_code = getattr(exc, "sqlite_errorcode", None)
+    if err_code is not None:
+        return err_code == getattr(sqlite3, "SQLITE_CANTOPEN", _SQLITE_CANTOPEN_CODE)
+    return "unable to open database file" in str(exc).lower()
 
 
 def has_sqlite_sidecar(path: Path) -> bool:
@@ -152,9 +172,7 @@ def open_readonly_sqlite(
             msg = f"Refusing to open empty database {path} beside WAL file {wal_path.name}"
         else:
             msg = f"Refusing to open empty database {path}"
-        err = sqlite3.OperationalError(msg)
-        err.sqlite_errorcode = sqlite3.SQLITE_CANTOPEN
-        raise err
+        raise sqlite_cantopen_error(msg)
 
     uri = path.resolve().as_uri()
     needs_journal_recovery = False
@@ -165,7 +183,7 @@ def open_readonly_sqlite(
     except sqlite3.OperationalError as e:
         conn.close()
         err_code = getattr(e, "sqlite_errorcode", None)
-        is_closed_wal = err_code == sqlite3.SQLITE_CANTOPEN and not wal_path.exists()
+        is_closed_wal = is_sqlite_cantopen(e) and not wal_path.exists()
         is_readonly_err = (
             err_code in _READONLY_SQLITE_ERRORS
             if err_code is not None
@@ -205,7 +223,9 @@ def write_sqlite_snapshot(
 
     def give_up_if_locked(status: int, remaining: int, total: int) -> None:
         # backup() alone retries indefinitely when the database stays locked.
-        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and time.monotonic() > deadline:
+        busy = getattr(sqlite3, "SQLITE_BUSY", _SQLITE_BUSY_CODE)
+        locked = getattr(sqlite3, "SQLITE_LOCKED", _SQLITE_LOCKED_CODE)
+        if status in (busy, locked) and time.monotonic() > deadline:
             raise sqlite3.OperationalError(f"Database stayed locked for {timeout:g} seconds")
 
     source.backup(target, progress=give_up_if_locked)
