@@ -874,6 +874,7 @@ export const SandboxGameHost: React.FC = () => {
     autoSaveGames,
     setAutoSaveGames,
     gameSaveStatus,
+    retryGuestSave,
     pendingLocalGames,
     syncState,
     initialGameStateRef,
@@ -2856,6 +2857,7 @@ export const SandboxGameHost: React.FC = () => {
                   })}
                   onAdvancedPanelsToggle={setShowAdvancedSidebarPanels}
                   onToggleAutoSave={setAutoSaveGames}
+                  onRetryGuestSave={retryGuestSave}
                   onRefreshLadderHealth={aiTrackingActions.refreshLadderHealth}
                   onCopyLadderHealth={aiTrackingActions.copyLadderHealth}
                   onCopyAiTrace={diagnosticsActions.copyAiTrace}

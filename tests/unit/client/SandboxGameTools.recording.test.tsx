@@ -330,6 +330,20 @@ describe('about this game', () => {
 });
 
 describe('recording sync availability', () => {
+  it('offers a local retry alongside the failed game only, never a replay', () => {
+    const onRetryGuestSave = jest.fn();
+    const view = (isInReplayMode: boolean) =>
+      sidebar(0, 'idle', null, { gameSaveStatus: 'error', isInReplayMode, onRetryGuestSave });
+    const { rerender } = render(view(false));
+    const name = 'Try saving this game again';
+    const retry = screen.getByRole('button', { name });
+    expect(retry).toBeVisible();
+    fireEvent.click(retry);
+    expect(onRetryGuestSave).toHaveBeenCalledTimes(1);
+    rerender(view(true));
+    expect(screen.queryByRole('button', { name })).toBeNull();
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
     mockConfigured.mockReturnValue(true);
