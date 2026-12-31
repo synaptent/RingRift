@@ -279,14 +279,26 @@ class TestCacheInvalidatorSubscriptionLifecycle:
         from app.ai.cache_invalidation import ModelPromotionCacheInvalidator
 
         inv = ModelPromotionCacheInvalidator(invalidation_cooldown_seconds=0.0, clear_gpu_memory=False)
-        inv._cache_invalidators = {"eval_cache": lambda: 0, "export_cache": lambda: 0, "model_cache": lambda: 0}
+        calls = {"eval_cache": 0, "export_cache": 0, "model_cache": 0}
+
+        def _make_inv(name: str):
+            def _clear() -> int:
+                calls[name] += 1
+                return 1
+
+            return _clear
+
+        inv._cache_invalidators = {name: _make_inv(name) for name in calls}
         event = SimpleNamespace(payload=None)
         inv._on_training_completed(event)
         inv._on_hyperparameter_updated(event)
         inv._on_optimization_completed(event)
-        with patch.object(inv, "_emit_invalidation_event"):
+        with patch.object(inv, "_emit_invalidation_event") as mock_emit:
             inv._on_regression_detected(event)
             inv._on_model_promoted(event)
+
+        assert calls == {"eval_cache": 5, "export_cache": 4, "model_cache": 3}
+        assert mock_emit.call_count == 2
 
     def test_unsubscribe_uses_the_bus_that_registered_the_handler(self):
         from unittest.mock import Mock, patch

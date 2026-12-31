@@ -517,9 +517,12 @@ class TestDynamicEnsemble:
         assert 0.0 in ensemble.performance_history[1]
 
     def test_update_invalid_index(self, ensemble):
-        """Test updating invalid model index doesn't crash."""
-        # Should not raise
+        """Test updating invalid model index leaves weights and history unchanged."""
+        weights_before = [c.weight for c in ensemble.configs]
+        history_before = {k: list(v) for k, v in ensemble.performance_history.items()}
         ensemble.update_weights(999, 1.0)
+        assert [c.weight for c in ensemble.configs] == weights_before
+        assert {k: list(v) for k, v in ensemble.performance_history.items()} == history_before
 
 
 class TestCreateEnsembleFromDirectory:

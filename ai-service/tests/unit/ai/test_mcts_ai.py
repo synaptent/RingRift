@@ -596,8 +596,9 @@ class TestMCTSAI:
 
         ai = MCTSAI(player_number=1, config=ai_config)
         ai.config = ai_config  # Set config manually after mock init
-        # At D6+, MCTS should attempt to use neural network guidance
-        # (may fall back to heuristic if model not available)
+        assert ai.use_incremental_search is True
+        assert (ai.neural_net is not None) == (ai.nn_batcher is not None)
+        assert (ai.neural_net is None) == ai._pending_nnue_policy_init
 
     @patch("app.ai.mcts_ai.HeuristicAI.__init__")
     def test_normalized_entropy_empty(self, mock_heuristic_init, ai_config):
