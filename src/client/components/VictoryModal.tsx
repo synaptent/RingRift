@@ -112,6 +112,7 @@ interface VictoryModalProps {
   onClose: () => void;
   /** Restore the final position before closing via See the board. Escape keeps the current view. */
   onShowBoard?: React.MouseEventHandler<HTMLButtonElement> | undefined;
+  canKeepReviewing?: boolean;
   onReturnToLobby: () => void;
   onReview?: GameReviewLoader | undefined;
   /** Final position used to verify the recording, independent of the result summary. */
@@ -701,6 +702,7 @@ export function VictoryModal({
   gameEndExplanation,
   onClose,
   onShowBoard,
+  canKeepReviewing,
   onReturnToLobby,
   onReview,
   reviewPosition,
@@ -1102,7 +1104,7 @@ export function VictoryModal({
               >
                 See the board
               </Button>
-              {onShowBoard && (
+              {canKeepReviewing && (
                 <Button type="button" variant="secondary" onClick={onClose}>
                   Keep reviewing
                 </Button>

@@ -70,6 +70,22 @@ export function useHistoryReturn(
     exitHistory();
   }
 
+  // Dismissing the result restores its opener, which may be below the board.
+  // Wait for that focus change before scrolling on an explicit board request.
+  const revealBoard = useRef(false);
+  function showBoard(event: MouseEvent<HTMLButtonElement>) {
+    revealBoard.current = true;
+    if (view.history || view.replay) backToGame(event);
+  }
+  useEffect(() => {
+    if (!revealBoard.current) return;
+    revealBoard.current = false;
+    const board = getBoard();
+    if (board && isInTopDialog(board)) {
+      board.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    }
+  });
+
   const toBoard = useCallback((trigger: HTMLElement | null, cancel: HTMLButtonElement | null) => {
     const restore = captureFocusReturn(trigger) ?? captureFocusReturn(cancel);
     if (!restore) return;
@@ -80,7 +96,14 @@ export function useHistoryReturn(
     };
   }, []);
 
-  return { table: { ref: table, onKeyDown }, backToGame, toBoard, loadedFrom, resumedEngine };
+  return {
+    table: { ref: table, onKeyDown },
+    backToGame,
+    showBoard,
+    toBoard,
+    loadedFrom,
+    resumedEngine,
+  };
 }
 
 /** Keep keyboard navigation inside practice when switching between setup and play. */

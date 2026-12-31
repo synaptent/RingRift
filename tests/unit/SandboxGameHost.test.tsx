@@ -334,6 +334,20 @@ describe('SandboxGameHost', () => {
       expect(screen.getByTestId('review-step')).toHaveTextContent('e5');
     });
 
+    it('brings the final board into view only when requested', async () => {
+      const user = userEvent.setup();
+      finishGame(['human', 'ai'], 1, 2, 'timeout');
+      const board = screen.getByTestId('board-view');
+      const show = jest.fn();
+      board.scrollIntoView = show;
+      await user.keyboard('{Escape}');
+      expect(show).not.toHaveBeenCalled();
+      await user.click(screen.getByRole('button', { name: 'See the result' }));
+      await user.click(screen.getByRole('button', { name: 'See the board' }));
+      expect(show).toHaveBeenCalledTimes(1);
+      expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+    });
+
     it('reopens the finished board result and review without a rematch', async () => {
       const user = userEvent.setup();
       finishGame(['human', 'ai'], 1, 2, 'timeout');

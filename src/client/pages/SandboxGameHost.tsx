@@ -2690,7 +2690,6 @@ export const SandboxGameHost: React.FC = () => {
           onDismiss={aiServiceActions.dismissMessage}
         />
       </div>
-
       {sandboxGameState && (
         <VictoryModal
           isOpen={resultOpen}
@@ -2712,7 +2711,8 @@ export const SandboxGameHost: React.FC = () => {
           gameDurationMs={sandboxGameDurationMs}
           aiAverageThinkTimeMsByPlayer={sandboxAiAverageThinkTimeMsByPlayer}
           sessionRecord={humanSeat === undefined ? null : sandboxSessionRecord}
-          onShowBoard={reviewing ? backToGame : undefined}
+          onShowBoard={navigation.showBoard}
+          canKeepReviewing={reviewing}
           onClose={() => {
             launch.cancel();
             setIsSandboxVictoryModalDismissed(true);
