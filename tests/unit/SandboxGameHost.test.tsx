@@ -343,7 +343,12 @@ describe('SandboxGameHost', () => {
       await user.keyboard('{Escape}');
       expect(show).not.toHaveBeenCalled();
       await user.click(screen.getByRole('button', { name: 'See the result' }));
-      await user.click(screen.getByRole('button', { name: 'See the board' }));
+      // The return button is at a different position in the reopened dialog.
+      await user.pointer({
+        target: screen.getByRole('button', { name: 'See the board' }),
+        coords: { clientX: 230, clientY: 445 },
+        keys: '[MouseLeft]',
+      });
       expect(show).toHaveBeenCalledTimes(1);
       expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
     });
@@ -616,26 +621,27 @@ describe('SandboxGameHost', () => {
       }
     );
 
+    async function tapResult(button: HTMLElement, time: number) {
+      await act(async () => {
+        for (const type of ['pointerdown', 'click']) {
+          const event = new MouseEvent(type, {
+            clientX: 230,
+            clientY: 445,
+            detail: 1,
+            bubbles: true,
+          });
+          fireEvent(button, Object.defineProperty(event, 'timeStamp', { value: time }));
+        }
+      });
+    }
+
     it.each([
       ['See the board', 'Play again'],
       ['Change the game', 'Start the guided game'],
     ])('does not start another game on a repeated %s tap', async (leave, start) => {
       mockedUseAuth.mockReturnValue({ ...mockedUseAuth(), user: null });
       const { refresh } = finishGame(['human', 'ai'], 1, 2, 'timeout');
-      const tap = async (button: HTMLElement, time: number) => {
-        await act(async () => {
-          for (const type of ['pointerdown', 'click']) {
-            const event = new MouseEvent(type, {
-              clientX: 230,
-              clientY: 445,
-              detail: 1,
-              bubbles: true,
-            });
-            fireEvent(button, Object.defineProperty(event, 'timeStamp', { value: time }));
-          }
-        });
-      };
-      await tap(screen.getByRole('button', { name: leave }), 1000);
+      await tapResult(screen.getByRole('button', { name: leave }), 1000);
       if (leave === 'Change the game') {
         expect(sandboxValue.resetSandboxEngine).toHaveBeenCalled();
         sandboxValue.sandboxEngine = null;
@@ -644,11 +650,36 @@ describe('SandboxGameHost', () => {
       }
 
       const launch = screen.getByRole('button', { name: start });
-      await tap(launch, 1120);
+      await tapResult(launch, 1120);
       expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
-      await tap(launch, 1600);
+      await tapResult(launch, 1600);
       expect(sandboxValue.initLocalSandboxEngine).toHaveBeenCalledTimes(1);
     });
+
+    it.each(['Review game', 'Play again'])(
+      'does not select %s on a second tap of See the result',
+      async (action) => {
+        finishGame(['human', 'ai'], 1, 2, 'timeout');
+        const engine = sandboxValue.sandboxEngine;
+        engine.getStateAtMoveIndex = (step: number) => (step === 0 ? engine.getGameState() : null);
+        await userEvent.setup().keyboard('{Escape}');
+        await tapResult(screen.getByRole('button', { name: 'See the result' }), 1000);
+
+        const result = screen.getByTestId('victory-modal');
+        const button = within(result).getByRole('button', { name: action });
+        await tapResult(button, 1120);
+        expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+        expect(screen.queryByTestId('review-step')).toBeNull();
+        expect(result).toBeVisible();
+
+        await tapResult(button, 1600);
+        if (action === 'Review game') {
+          expect(await screen.findByTestId('review-step')).toBeVisible();
+        } else {
+          expect(sandboxValue.initLocalSandboxEngine).toHaveBeenCalledTimes(1);
+        }
+      }
+    );
 
     it.each(['result', 'board'])(
       'keeps a repeated Play again tap off the fresh board from the %s',

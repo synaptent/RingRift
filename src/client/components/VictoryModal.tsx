@@ -1096,6 +1096,7 @@ export function VictoryModal({
                 <Button
                   type="button"
                   variant="secondary"
+                  data-rematch-choice={isSandbox ? '' : undefined}
                   onClick={() => {
                     onCancelRematchCheck?.();
                     openReview();
