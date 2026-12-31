@@ -1439,32 +1439,28 @@ async def admin_velocity_dashboard(
 
     Returns velocity (Elo points/day) and ETA to 2000 Elo for each config.
     """
-    import sqlite3
     from pathlib import Path
+    from .utils.sqlite_utils import open_readonly_sqlite
 
     TARGET_ELO = 2000.0
-
-    # Find Elo database
     candidates = [
         Path(__file__).parent.parent / "data" / "unified_elo.db",
         Path("/lambda/nfs/RingRift/elo/unified_elo.db"),
     ]
     db_path = next((c for c in candidates if c.exists()), None)
-
     if not db_path:
         return {"error": "Elo database not found", "configs": []}
 
+    def _read_rows() -> list[tuple[Any, ...]]:
+        with closing(open_readonly_sqlite(db_path)) as conn:
+            return conn.cursor().execute(
+                "SELECT board_type, num_players, MAX(rating) as best_elo, "
+                "participant_id, games_played FROM elo_ratings "
+                "WHERE archived_at IS NULL GROUP BY board_type, num_players"
+            ).fetchall()
+
     try:
-        with closing(sqlite3.connect(str(db_path))) as conn:
-            cursor = conn.cursor()
-            cursor.execute("""
-                SELECT board_type, num_players, MAX(rating) as best_elo,
-                       participant_id, games_played
-                FROM elo_ratings
-                WHERE archived_at IS NULL
-                GROUP BY board_type, num_players
-            """)
-            rows = cursor.fetchall()
+        rows = await asyncio.to_thread(_read_rows)
 
         configs = []
         for board_type, num_players, best_elo, model_id, games in rows:
