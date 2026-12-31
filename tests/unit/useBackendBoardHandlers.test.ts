@@ -1699,3 +1699,66 @@ describe('same-turn placement refresh', () => {
     }
   );
 });
+
+describe('missing a stack while paying for a line', () => {
+  it.each(['square8', 'hex8'] as const)(
+    'keeps the %s question open and explains the missed press',
+    (boardType) => {
+      const gameState = createTestGameState({
+        boardType,
+        currentPhase: 'line_processing',
+        currentPlayer: 1,
+      });
+      const stackPosition = boardType === 'hex8' ? { x: -4, y: 0, z: 4 } : { x: 1, y: 0 };
+      const rival = boardType === 'hex8' ? { x: -3, y: -1, z: 4 } : { x: 2, y: 0 };
+      addStack(gameState.board, stackPosition, 1, 2);
+      addStack(gameState.board, rival, 2, 2);
+      const option = {
+        moveId: 'pay',
+        stackPosition,
+        capHeight: 2,
+        totalHeight: 2,
+        ringsToEliminate: 1,
+      };
+      const deps = createDeps({
+        gameState,
+        pendingChoice: {
+          type: 'ring_elimination',
+          id: 'pick',
+          gameId: gameState.id,
+          playerNumber: 1,
+          eliminationContext: 'line',
+          prompt: 'Pay for your line',
+          options: [option],
+        },
+        onRespondToChoice: jest.fn(),
+      });
+      const { result } = renderHook(() => useBackendBoardHandlers(deps));
+      act(() => result.current.handleCellClick(rival, gameState.board));
+      expect(deps.triggerInvalidMove).toHaveBeenCalledWith(rival, 'must_choose_payment_stack');
+      expect(deps.onRespondToChoice).not.toHaveBeenCalled();
+      act(() => result.current.handleCellClick(stackPosition, gameState.board));
+      expect(deps.onRespondToChoice).toHaveBeenCalledTimes(1);
+      expect(deps.onRespondToChoice).toHaveBeenCalledWith(deps.pendingChoice, option);
+      expect(deps.triggerInvalidMove).toHaveBeenCalledTimes(1);
+      expect(deps.submitMoveById).not.toHaveBeenCalled();
+      expect(deps.submitMove).not.toHaveBeenCalled();
+    }
+  );
+
+  it('gives the same hint after reconnect with only the payment moves', () => {
+    const gameState = createTestGameState({ currentPhase: 'line_processing', currentPlayer: 1 });
+    const stack = { x: 1, y: 0 };
+    const empty = { x: 0, y: 0 };
+    addStack(gameState.board, stack, 1, 2);
+    const payment = createMove('eliminate_rings_from_stack', 1, stack);
+    const deps = createDeps({ gameState, validMoves: [payment] });
+    const { result } = renderHook(() => useBackendBoardHandlers(deps));
+    act(() => result.current.handleCellClick(empty, gameState.board));
+    expect(deps.triggerInvalidMove).toHaveBeenCalledWith(empty, 'must_choose_payment_stack');
+    expect(deps.submitMoveById).not.toHaveBeenCalled();
+    act(() => result.current.handleCellClick(stack, gameState.board));
+    expect(deps.submitMoveById).toHaveBeenCalledTimes(1);
+    expect(deps.submitMoveById).toHaveBeenCalledWith(payment.id);
+  });
+});

@@ -974,12 +974,10 @@ export function useBackendBoardHandlers(
           );
           if (matching) {
             currentRespondToChoice(currentPendingChoice, matching);
-            return;
+          } else if (options.length > 0) {
+            triggerInvalidMove(pos, 'must_choose_payment_stack');
           }
-          // If valid options exist, block fall-through (must click a valid target)
-          if (options.length > 0) {
-            return;
-          }
+          return;
         }
       }
 
@@ -1322,7 +1320,12 @@ export function useBackendBoardHandlers(
           return;
         }
 
-        // If clicking elsewhere during elimination, show feedback
+        // On reconnect the same marked stacks can arrive as moves alone.
+        if (eliminationMoves.length === validMoves.length) {
+          triggerInvalidMove(pos, 'must_choose_payment_stack');
+          return;
+        }
+
         const reason = analyzeInvalid(gameState, pos, {
           isPlayer,
           isMyTurn,
