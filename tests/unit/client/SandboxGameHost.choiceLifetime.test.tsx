@@ -1794,6 +1794,11 @@ describe('sandbox choice lifetime across game boundaries', () => {
     });
     expect(guide).toHaveTextContent('Player 1: move 3 or more spaces');
     expect(guide).toHaveTextContent('straight line');
+    fireEvent.click(screen.getByTestId('board-controls-button'));
+    expect(screen.getByTestId('board-controls-basic-section')).toHaveTextContent(
+      'Move marks are off. Press where you want to land'
+    );
+    fireEvent.click(screen.getByTestId('board-controls-close-button'));
     await tap(1);
     expect(guide).toHaveTextContent('That stack cannot land there');
     expect(guide).not.toHaveTextContent('marked space');

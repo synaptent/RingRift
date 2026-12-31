@@ -137,9 +137,10 @@ export function useBoardDialogs(
   return {
     press,
     tableGuard: { ...table.guard, onClick: rememberLanding },
-    controls: (setOpen: (open: boolean) => void) => ({
+    controls: (setOpen: (open: boolean) => void, showValidTargets: boolean) => ({
       open: table.guardDismiss(() => setOpen(true)),
       dialog: {
+        showValidTargets,
         openingGuard: table.guard,
         onClose: table.guardDismiss(() => setOpen(false)),
       },

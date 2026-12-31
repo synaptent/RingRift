@@ -730,7 +730,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     validMoves,
     play: (to) => gameState && handleBackendCellClick(to, gameState.board),
   });
-  const controls = boardDialogs.controls(setShowBoardControls);
+  const controls = boardDialogs.controls(setShowBoardControls, showValidTargets);
 
   useEffect(() => {
     if (!pendingRingPlacement) return;

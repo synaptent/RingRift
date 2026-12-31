@@ -2322,7 +2322,7 @@ export const SandboxGameHost: React.FC = () => {
     sandboxEngine
   );
   const lesson = overlay && { ...overlay, onClose: rematch.guardDismiss(overlay.onClose) };
-  const controls = boardDialogs.controls(setShowBoardControls);
+  const controls = boardDialogs.controls(setShowBoardControls, overlays.showValidTargets);
 
   const thinkingAi =
     sandboxGameState?.gameStatus === 'active'

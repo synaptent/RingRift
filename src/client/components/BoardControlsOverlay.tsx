@@ -9,6 +9,7 @@ export interface BoardControlsOverlayProps {
   openingGuard?: DialogProps['openingGuard'];
   /** An online game, a game on this device, or an online game being watched. */
   mode: BoardControlsOverlayMode;
+  showValidTargets?: boolean;
   onClose: (event?: React.MouseEvent) => void;
 }
 
@@ -45,7 +46,12 @@ const KEYS: ReadonlyArray<{
 ];
 
 /** How to work the board, opened from the "?" button or the ? key. */
-export function BoardControlsOverlay({ mode, onClose, openingGuard }: BoardControlsOverlayProps) {
+export function BoardControlsOverlay({
+  mode,
+  onClose,
+  openingGuard,
+  showValidTargets = true,
+}: BoardControlsOverlayProps) {
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const keys = KEYS.filter(
     ({ only }) => !only || only === mode || (only === 'play' && mode !== 'spectator')
@@ -88,8 +94,10 @@ export function BoardControlsOverlay({ mode, onClose, openingGuard }: BoardContr
           ) : (
             <>
               <p className="text-soft">
-                Press a marked space to use it, or drag a stack there. After you place rings, you
-                must move that stack.
+                {showValidTargets
+                  ? 'Press a marked space to use it, or drag a stack there.'
+                  : 'Move marks are off. Press where you want to land, or drag your stack there.'}{' '}
+                After you place rings, you must move that stack.
               </p>
               <p className="text-soft">{PLACING[mode]}</p>
             </>

@@ -173,12 +173,22 @@ describe('the turn guide while a move is on its way to the server', () => {
       const board = screen.getByTestId('board-view');
       expect(board.querySelector('.valid-move-cell')).toBeNull();
       expect(guide()).not.toHaveTextContent('marked space');
+      fireEvent.click(screen.getByTestId('board-controls-button'));
+      expect(screen.getByTestId('board-controls-basic-section')).toHaveTextContent(
+        'Move marks are off. Press where you want to land'
+      );
+      fireEvent.click(screen.getByTestId('board-controls-close-button'));
       fireEvent.click(screen.getByText('More'));
       fireEvent(screen.getByTestId('backend-advanced-sidebar-panels'), new Event('toggle'));
       const marks = screen.getByLabelText('Mark the spaces I can use');
       fireEvent.click(marks);
       expect(board.querySelector('.valid-move-cell')).not.toBeNull();
       expect(guide()).toHaveTextContent('marked space');
+      fireEvent.click(screen.getByTestId('board-controls-button'));
+      expect(screen.getByTestId('board-controls-basic-section')).toHaveTextContent(
+        'Press a marked space'
+      );
+      fireEvent.click(screen.getByTestId('board-controls-close-button'));
       fireEvent.click(marks);
       expect(board.querySelector('.valid-move-cell')).toBeNull();
       press({ x: 3, y: 4 });
