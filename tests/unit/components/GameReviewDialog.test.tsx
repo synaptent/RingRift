@@ -10,6 +10,7 @@ import {
   processTurn,
 } from '../../../src/shared/engine/orchestration/turnOrchestrator';
 import {
+  addStack,
   createTestBoard,
   createTestMove,
   createTestGameState,
@@ -139,6 +140,46 @@ describe('recording review recovery', () => {
       expect(step).not.toHaveTextContent(/won/);
     }
   );
+
+  it.each([47, 46])('checks a winning turn against the previous %i points', async (points) => {
+    const last = { ...createTestMove(2), type: 'no_territory_action' as const };
+    const before = createTestGameState({
+      currentPlayer: 2,
+      currentPhase: 'territory_processing',
+      players: [createTestPlayer(1), createTestPlayer(2, { eliminatedRings: 3 })],
+      rulesOptions: { scoring: 'multiplier', pointsTarget: 48 },
+      turnPoints: { points: [45, points], ringsAtTurnStart: 2 },
+    });
+    addStack(before.board, { x: 2, y: 1 }, 2);
+    addStack(before.board, { x: 4, y: 3 }, 2);
+    const end = createTestGameState({
+      ...before,
+      gameStatus: 'completed',
+      currentPhase: 'game_over',
+      moveHistory: [last],
+      winner: 2,
+      turnPoints: { points: [45, 49], ringsAtTurnStart: 0 },
+    });
+    const game: GameReview = {
+      localReason: 'ring_elimination',
+      moves: [last],
+      boardAt: () => end.board,
+      stateAt: (step) => (step === 1 ? end : before),
+    };
+    await act(async () => {
+      render(<GameReviewDialog load={async () => game} onBack={back} />);
+    });
+    const step = screen.getByTestId('review-step');
+    fireEvent.click(screen.getByRole('button', { name: 'Jump to end' }));
+    expect(step).toHaveTextContent('Player 2 scored 49 points. The first to 48 wins.');
+    if (points === 47) {
+      expect(step).toHaveTextContent('Winning turn: 1 ring out × 2 stacks = 2 points.');
+    } else {
+      expect(step).not.toHaveTextContent('Winning turn');
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Step back' }));
+    expect(step).not.toHaveTextContent('Winning turn');
+  });
 
   it.each([
     ['timeout', 'timeout', 'Player 2 ran out of time.'],

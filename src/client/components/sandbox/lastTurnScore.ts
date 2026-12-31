@@ -79,7 +79,15 @@ export function lastTurnScore(state: GameState, at: (step: number) => GameState 
   return gain && `Your last turn: ${gain}`;
 }
 
-/** The result dialog and the guide over the final board share this explanation. */
+/** The result, final board and last review step use the same verified calculation. */
+export function winningTurnText(state: GameState, at: (step: number) => GameState | null) {
+  const { winner } = state;
+  if (state.players.length !== 2 || state.gameStatus !== 'completed' || winner === undefined)
+    return null;
+  const gain = turnGain(at(state.moveHistory.length - 1), state, winner);
+  return gain && `Winning turn: ${gain}`;
+}
+
 export function toSandboxVictoryViewModel(
   result: GameResult | null,
   state: GameState | null,
@@ -93,14 +101,10 @@ export function toSandboxVictoryViewModel(
     options.you === undefined ||
     view?.decidedBy !== 'points' ||
     !state?.moveHistory.length ||
-    state.players.length !== 2 ||
-    state.gameStatus !== 'completed' ||
-    state.winner === undefined ||
     state.winner !== result.winner
   )
     return view;
 
-  const before = history.getStateAtMoveIndex(state.moveHistory.length - 1);
-  const gain = turnGain(before, state, state.winner);
-  return gain ? { ...view, description: `${view.description} Winning turn: ${gain}` } : view;
+  const turn = winningTurnText(state, (step) => history.getStateAtMoveIndex(step));
+  return turn ? { ...view, description: `${view.description} ${turn}` } : view;
 }

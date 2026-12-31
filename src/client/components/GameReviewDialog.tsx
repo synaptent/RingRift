@@ -23,6 +23,7 @@ import { ReviewAnalysis } from './ReviewAnalysis';
 import { BoardView } from './BoardView';
 import { HistoryPlaybackPanel } from './HistoryPlaybackPanel';
 import { ReviewScoreChart } from './ReviewScoreChart';
+import { winningTurnText } from './sandbox/lastTurnScore';
 
 // Allow time for large recordings. A stalled read must still leave a way to retry.
 const REVIEW_TIMEOUT_MS = 30_000;
@@ -163,7 +164,14 @@ function describeEnding(
     gameState,
     lpsRoundsRequired: gameState.lpsRoundsRequired ?? gameState.rulesOptions?.lpsRoundsRequired,
   });
-  return `${text.title}. ${text.reason}`;
+  const result = `${text.title}. ${text.reason}`;
+  if (text.decidedBy !== 'points' || !review.stateAt || !step) return result;
+  if (gameState.moveHistory?.length !== step) return result;
+  const last = review.moves[step - 1];
+  const recorded = gameState.moveHistory[step - 1];
+  if (recorded?.player !== last.player || recorded.type !== last.type) return result;
+  const turn = winningTurnText(gameState, review.stateAt);
+  return turn ? `${result} ${turn}` : result;
 }
 
 // A resignation or timeout may have no corresponding action in the file.
