@@ -7,10 +7,9 @@ label checks still apply. See TRAINING_DATA_REGISTRY.md for the incident scope.
 from __future__ import annotations
 
 import hashlib
-import sqlite3
-from contextlib import closing
 import pickletools
 import zipfile
+from contextlib import closing
 from functools import lru_cache
 from pathlib import Path
 
@@ -73,13 +72,14 @@ def is_sqlite(path: str | Path) -> bool:
 def reserved_in_sources(paths) -> set[str]:
     """Inspect source memberships before filtering, deduplication or capping."""
     from app.training.export_source_policy import _is_truthy_db_value, _metadata_dict_from_game_meta, has_human_player
+    from app.utils.sqlite_utils import open_readonly_sqlite
 
     reserved = set()
     for path in paths:
         source = Path(path)
         if not is_sqlite(source):
             continue  # The reader decides how missing inputs are handled. Other formats use per-record checks.
-        with closing(sqlite3.connect(source.absolute().as_uri() + "?mode=ro", uri=True)) as db:
+        with closing(open_readonly_sqlite(source)) as db:
             fields = {row[1] for row in db.execute("PRAGMA table_info(games)")}
             optional = ("source", "metadata_json", "excluded_from_training")
             if not fields.intersection(optional):

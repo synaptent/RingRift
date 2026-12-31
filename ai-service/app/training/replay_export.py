@@ -846,10 +846,11 @@ def export_replay_dataset_multi(
             if fail_on_orphans:
                 # Get the list of orphan game IDs for the exception
                 try:
-                    conn = sqlite3.connect(str(db_path))
-                    conn.row_factory = sqlite3.Row
-                    orphan_games = MoveDataValidator.get_games_without_moves(conn, MIN_MOVES_REQUIRED)
-                    conn.close()
+                    from app.utils.sqlite_utils import open_readonly_sqlite
+
+                    with contextlib.closing(open_readonly_sqlite(db_path)) as conn:
+                        conn.row_factory = sqlite3.Row
+                        orphan_games = MoveDataValidator.get_games_without_moves(conn, MIN_MOVES_REQUIRED)
                     orphan_ids = [gid for gid, _ in orphan_games]
                 except Exception:
                     orphan_ids = []  # Can't get IDs, use empty list
