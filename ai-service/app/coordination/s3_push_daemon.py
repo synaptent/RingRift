@@ -288,16 +288,32 @@ class S3PushDaemon(HandlerBase):
             if s3_key.startswith("consolidated/training/") and file_size > 0:
                 try:
                     s3_size = await self._get_s3_file_size(s3_uri)
-                    if s3_size > 0 and file_size < s3_size * 0.8:
-                        logger.warning(
-                            f"[S3PushDaemon] Skipping {local_path.name}: local "
-                            f"({file_size / 1e6:.1f}MB) < S3 ({s3_size / 1e6:.1f}MB). "
-                            f"Won't overwrite larger training data."
-                        )
-                        self._last_push_times[str(local_path)] = mtime
-                        return False
-                except Exception:
-                    pass  # Can't check S3 size, proceed with push
+                except Exception as e:
+                    logger.warning(
+                        f"[S3PushDaemon] Could not verify S3 size for {local_path.name}: {e}. "
+                        "Skipping push to avoid overwriting larger training data."
+                    )
+                    self._push_stats.push_errors += 1
+                    self._push_stats.last_error = f"S3 size check failed: {e}"
+                    return False
+
+                if s3_size is None:
+                    logger.warning(
+                        f"[S3PushDaemon] Could not verify S3 size for {local_path.name}. "
+                        "Skipping push to avoid overwriting larger training data."
+                    )
+                    self._push_stats.push_errors += 1
+                    self._push_stats.last_error = f"S3 size check failed for {s3_uri}"
+                    return False
+
+                if s3_size > 0 and file_size < s3_size * 0.8:
+                    logger.warning(
+                        f"[S3PushDaemon] Skipping {local_path.name}: local "
+                        f"({file_size / 1e6:.1f}MB) < S3 ({s3_size / 1e6:.1f}MB). "
+                        "Won't overwrite larger training data."
+                    )
+                    self._last_push_times[str(local_path)] = mtime
+                    return False
 
             # January 2026: Retry loop with exponential backoff
             last_error: str | None = None
@@ -403,8 +419,14 @@ class S3PushDaemon(HandlerBase):
             self._push_stats.last_error = str(e)
             return False
 
-    async def _get_s3_file_size(self, s3_uri: str) -> int:
-        """Get the size of a file on S3. Returns 0 if not found or error."""
+    async def _get_s3_file_size(self, s3_uri: str) -> int | None:
+        """Get the size of an exact S3 object in bytes.
+
+        Returns:
+            Byte size if the exact object exists, 0 if confirmed absent,
+            or None if the S3 listing failed or produced unparseable output.
+        """
+        target_name = s3_uri.rstrip("/").rsplit("/", 1)[-1]
         try:
             result = await asyncio.to_thread(
                 subprocess.run,
@@ -413,14 +435,41 @@ class S3PushDaemon(HandlerBase):
                 text=True,
                 timeout=30,
             )
-            if result.returncode == 0 and result.stdout.strip():
+        except (subprocess.TimeoutExpired, OSError) as e:
+            logger.warning(f"[S3PushDaemon] Failed to query S3 size for {s3_uri}: {e}")
+            return None
+
+        if result.returncode == 0:
+            lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+            if not lines:
+                return 0
+            for line in lines:
                 # Output format: "2026-03-06 03:54:48  221871742 hex8_2p.npz"
-                parts = result.stdout.strip().split()
-                if len(parts) >= 3:
-                    return int(parts[2])
-        except Exception:
-            pass
-        return 0
+                parts = line.split(None, 3)
+                if len(parts) < 4:
+                    logger.warning(
+                        f"[S3PushDaemon] Unexpected aws s3 ls output for {s3_uri}: {line!r}"
+                    )
+                    return None
+                if parts[3] == target_name:
+                    try:
+                        return int(parts[2])
+                    except ValueError as e:
+                        logger.warning(
+                            f"[S3PushDaemon] Invalid size in aws s3 ls output for {s3_uri}: {e}"
+                        )
+                        return None
+            return 0
+
+        stderr = (result.stderr or "").strip()
+        if result.returncode == 1 and not stderr and not result.stdout.strip():
+            return 0
+
+        logger.warning(
+            f"[S3PushDaemon] aws s3 ls failed for {s3_uri} "
+            f"(rc={result.returncode}): {stderr or 'no stderr'}"
+        )
+        return None
 
     def _get_event_subscriptions(self) -> dict[str, Any]:
         """Get event subscriptions for this daemon.
