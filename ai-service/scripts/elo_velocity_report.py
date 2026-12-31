@@ -28,11 +28,14 @@ import argparse
 import sqlite3
 import sys
 import time
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
 # Add ai-service to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 DEFAULT_TARGET_ELO = 1600
 DB_PATH = Path(__file__).parent.parent / "data" / "unified_elo.db"
@@ -43,85 +46,84 @@ def get_elo_velocity(db_path: Path, hours: int = 24, target_elo: float = DEFAULT
 
     Returns dict of config_key -> {rating, velocity, games, gap, hours_to_target}
     """
-    conn = sqlite3.connect(str(db_path))
-    cursor = conn.cursor()
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        cursor = conn.cursor()
 
-    now = time.time()
-    cutoff = now - (hours * 3600)  # Unix timestamp for lookback
+        now = time.time()
+        cutoff = now - (hours * 3600)  # Unix timestamp for lookback
 
-    # Get current ratings for canonical models
-    cursor.execute("""
-        SELECT
-            r.participant_id,
-            r.board_type,
-            r.num_players,
-            r.rating,
-            r.games_played
-        FROM elo_ratings r
-        WHERE r.participant_id LIKE 'canonical_%'
-        ORDER BY r.board_type, r.num_players
-    """)
-
-    results = {}
-    for participant_id, board_type, num_players, rating, games in cursor.fetchall():
-        config = f"{board_type}_{num_players}p"
-
-        # Find historical rating from lookback period
+        # Get current ratings for canonical models
         cursor.execute("""
-            SELECT rating
-            FROM rating_history
-            WHERE participant_id = ?
-              AND board_type = ?
-              AND num_players = ?
-              AND timestamp < ?
-            ORDER BY timestamp DESC
-            LIMIT 1
-        """, (participant_id, board_type, num_players, cutoff))
+            SELECT
+                r.participant_id,
+                r.board_type,
+                r.num_players,
+                r.rating,
+                r.games_played
+            FROM elo_ratings r
+            WHERE r.participant_id LIKE 'canonical_%'
+            ORDER BY r.board_type, r.num_players
+        """)
 
-        old_row = cursor.fetchone()
-        if old_row:
-            old_rating = old_row[0]
-            velocity = (rating - old_rating) / hours
-        else:
-            # No historical data, check if there's ANY history
+        results = {}
+        for participant_id, board_type, num_players, rating, games in cursor.fetchall():
+            config = f"{board_type}_{num_players}p"
+
+            # Find historical rating from lookback period
             cursor.execute("""
-                SELECT MIN(timestamp), MIN(rating)
+                SELECT rating
                 FROM rating_history
                 WHERE participant_id = ?
                   AND board_type = ?
                   AND num_players = ?
-            """, (participant_id, board_type, num_players))
-            first_row = cursor.fetchone()
-            if first_row and first_row[0]:
-                first_timestamp, first_rating = first_row
-                elapsed_hours = (now - first_timestamp) / 3600
-                if elapsed_hours > 0:
-                    velocity = (rating - first_rating) / elapsed_hours
+                  AND timestamp < ?
+                ORDER BY timestamp DESC
+                LIMIT 1
+            """, (participant_id, board_type, num_players, cutoff))
+
+            old_row = cursor.fetchone()
+            if old_row:
+                old_rating = old_row[0]
+                velocity = (rating - old_rating) / hours
+            else:
+                # No historical data, check if there's ANY history
+                cursor.execute("""
+                    SELECT MIN(timestamp), MIN(rating)
+                    FROM rating_history
+                    WHERE participant_id = ?
+                      AND board_type = ?
+                      AND num_players = ?
+                """, (participant_id, board_type, num_players))
+                first_row = cursor.fetchone()
+                if first_row and first_row[0]:
+                    first_timestamp, first_rating = first_row
+                    elapsed_hours = (now - first_timestamp) / 3600
+                    if elapsed_hours > 0:
+                        velocity = (rating - first_rating) / elapsed_hours
+                    else:
+                        velocity = 0.0
                 else:
                     velocity = 0.0
+
+            gap = target_elo - rating
+            if velocity > 0 and gap > 0:
+                hours_to_target = gap / velocity
+            elif gap <= 0:
+                hours_to_target = 0  # Already at target
             else:
-                velocity = 0.0
+                hours_to_target = float('inf')
 
-        gap = target_elo - rating
-        if velocity > 0 and gap > 0:
-            hours_to_target = gap / velocity
-        elif gap <= 0:
-            hours_to_target = 0  # Already at target
-        else:
-            hours_to_target = float('inf')
+            # Use the latest entry if multiple canonical models exist for same config
+            if config not in results or rating > results[config]['rating']:
+                results[config] = {
+                    'participant': participant_id,
+                    'rating': rating,
+                    'velocity': velocity,
+                    'games': games,
+                    'gap': gap,
+                    'hours_to_target': hours_to_target,
+                }
 
-        # Use the latest entry if multiple canonical models exist for same config
-        if config not in results or rating > results[config]['rating']:
-            results[config] = {
-                'participant': participant_id,
-                'rating': rating,
-                'velocity': velocity,
-                'games': games,
-                'gap': gap,
-                'hours_to_target': hours_to_target,
-            }
-
-    conn.close()
     return results
 
 
