@@ -191,10 +191,20 @@ export function TurnGuidePanel({
         {/* Keep the first-turn choice above wrapping prose. Undo stays on the
             opposite edge even if its button wraps to a new row. */}
         {swapOffer}
-        {warning ? (
-          <MoveWarning reason={warning} />
-        ) : (
-          guide.text && <p className="text-pretty text-soft lg:text-lg">{guide.text}</p>
+        {/* A shorter warning can shrink the page and scroll the board under
+            the next tap. Reserve the wrapped hint's space without reading it out. */}
+        {(guide.text || warning) && (
+          <div className="grid items-start *:col-start-1 *:row-start-1">
+            {guide.text && (
+              <p
+                aria-hidden={warning ? true : undefined}
+                className={clsx('text-pretty text-soft lg:text-lg', warning && 'invisible')}
+              >
+                {guide.text}
+              </p>
+            )}
+            {warning && <MoveWarning reason={warning} />}
+          </div>
         )}
       </div>
       {lastTurn && <p className="text-sm text-soft sm:text-base">{lastTurn}</p>}
