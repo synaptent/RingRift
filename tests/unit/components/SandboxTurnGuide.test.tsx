@@ -101,6 +101,41 @@ it('shows the pre-reply calculation alongside the computer turn only when guidin
   expect(guide).not.toHaveTextContent('Your last turn');
 });
 
+it('explains a takeover without hiding points or later actions', () => {
+  const { live, at, after } = position();
+  const from = { x: 0, y: 0 };
+  live.moveHistory[2].to = from;
+  live.moveHistory[3].from = from;
+  live.board.stacks.clear();
+  const props = {
+    state: live,
+    engine: { getStateAtMoveIndex: at },
+    nameOf: () => 'Computer',
+    guide: { title: 'Your turn', text: 'Place a ring.', topic: null },
+    paused: false,
+    playing: false,
+    showLastTurn: true,
+    beginner: true,
+  };
+  const { rerender } = render(<SandboxTurnGuide {...props} />);
+  const guide = screen.getByTestId('turn-guide');
+  expect(guide).toHaveTextContent('Computer put its ring on top, so it could move your stack.');
+  expect(guide).toHaveTextContent('Your last turn: 2 rings out × 3 stacks = 6 points.');
+  rerender(<SandboxTurnGuide {...props} beginner={false} />);
+  expect(guide).toHaveTextContent('Computer placed 1 ring and moved a stack.');
+  rerender(<SandboxTurnGuide {...props} engine={null} />);
+  expect(guide).not.toHaveTextContent('your stack');
+  rerender(<SandboxTurnGuide {...props} engine={{ getStateAtMoveIndex: () => null }} />);
+  expect(guide).toHaveTextContent('Computer placed 1 ring and moved a stack.');
+  const line: Move = { ...createTestMove(2), type: 'process_line' };
+  const state = { ...live, moveHistory: [...live.moveHistory, line] };
+  rerender(<SandboxTurnGuide {...props} state={state} />);
+  expect(guide).toHaveTextContent('Computer placed 1 ring, moved a stack and made a line.');
+  addStack(after.board, from, 2);
+  rerender(<SandboxTurnGuide {...props} />);
+  expect(guide).toHaveTextContent('Computer placed 1 ring and moved a stack.');
+});
+
 it('uses singular units and follows the seat across reordered snapshots', () => {
   const { live, at, after } = position(1, 1);
   after.players.reverse();

@@ -346,3 +346,64 @@ it('recovers the opening swap after turning a phone but leaves deliberate scroll
     else Reflect.deleteProperty(document, 'scrollingElement');
   }
 });
+
+it('keeps a lost opponent notice after the opening controls until they return', () => {
+  const { game, socket, container, sent } = open();
+  const cell = container.querySelector<HTMLElement>('[data-x="3"][data-y="4"]');
+  if (!cell) throw new Error('Missing placement cell');
+  const player = game.players[0];
+  const data = { gameId: game.id, player, playerNumber: player.playerNumber };
+  fireEvent.click(cell);
+  fireEvent.click(cell);
+  const undo = screen.getByRole('button', { name: 'Take it back' });
+  undo.focus();
+  act(() => {
+    socket.emit('player_disconnected', { data });
+  });
+  const waiting = screen.getByText(/Waiting for them to come back/);
+  expect(waiting.closest('[role="status"]')).toHaveTextContent(player.username);
+  // A new row above the board or placement buttons moves the next tap.
+  expect(undo.compareDocumentPosition(waiting) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(undo).toHaveFocus();
+  act(() => {
+    socket.emit('player_reconnected', { data });
+  });
+  expect(waiting).not.toBeInTheDocument();
+  expect(undo).toHaveFocus();
+  expect(screen.getByRole('button', { name: '2' })).toHaveAttribute('aria-pressed', 'true');
+  expect(sent).not.toHaveBeenCalled();
+});
+
+it('warns in the header without inserting a row above the opening move when a check is late', () => {
+  jest.useFakeTimers();
+  try {
+    const { socket, sent } = open();
+    const offer = screen.getByRole('button', { name: 'Swap colours' });
+    offer.focus();
+    const warning = () => screen.queryByText(/this picture may be out of date/i);
+    act(() => {
+      jest.advanceTimersByTime(25_000);
+    });
+    expect(warning()).toBeNull();
+    act(() => {
+      jest.advanceTimersByTime(11_000);
+    });
+    const notice = screen.getByText(/this picture may be out of date/i);
+    expect(notice.closest('[role="status"]')).toBeInTheDocument();
+    expect(offer.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const cue = screen.getByText('Server quiet');
+    expect(screen.getByRole('banner')).toContainElement(cue);
+    expect(cue).toBeVisible();
+    expect(offer).toHaveFocus();
+    act(() => {
+      socket.io.emit('ping');
+    });
+    expect(warning()).toBeNull();
+    expect(screen.getByText('Server quiet')).toBe(cue);
+    expect(cue).not.toBeVisible();
+    expect(offer).toHaveFocus();
+    expect(sent).not.toHaveBeenCalled();
+  } finally {
+    jest.useRealTimers();
+  }
+});

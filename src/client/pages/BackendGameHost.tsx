@@ -1157,6 +1157,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     };
   })();
 
+  const serverQuiet = playing && hudViewModel.isConnectionStale;
   const showChat =
     !isPlayer ||
     chatMessages.length > 0 ||
@@ -1164,7 +1165,11 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
 
   return (
     <div className="min-h-screen bg-ground text-ink">
-      <GameTopBar title={boardName} onShowControls={() => setShowBoardControls(true)}>
+      <GameTopBar
+        title={boardName}
+        serverQuiet={serverQuiet}
+        onShowControls={() => setShowBoardControls(true)}
+      >
         {!isPlayer && <span className="text-base text-soft">Watching</span>}
         {(!isPlayer || !playing || watchingAfterElimination) && (
           <Button
@@ -1227,11 +1232,6 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
               onReview={showVictoryModal}
             />
           )}
-        {hudViewModel.isConnectionStale && playing && (
-          <StatusBanner variant="warning">
-            The game server has been quiet for a while, so this picture may be out of date.
-          </StatusBanner>
-        )}
 
         {/* A held click must not answer a replacement offer. Keep the same
             controls when the server repeats the original offer. */}
@@ -1252,15 +1252,6 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
               respond={respondToAIFallback}
             />
           )}
-
-        {/* Opponents have disconnected but the game continues */}
-        {awaitedOpponents.length > 0 && !gameEndedByAbandonment && !victoryState && (
-          <StatusBanner variant="warning">
-            {awaitedOpponents.length === 1
-              ? `${awaitedOpponents[0].username || 'A player'} has lost their connection. Waiting for them to come back…`
-              : `${awaitedOpponents.length} players have lost their connection. Waiting for them to come back…`}
-          </StatusBanner>
-        )}
 
         {gameEndedByAbandonment && (
           <StatusBanner
@@ -1462,6 +1453,19 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
           }
           tools={
             <>
+              {/* A late check must not move a different cell under a tap. */}
+              {serverQuiet && (
+                <StatusBanner variant="warning" className="mb-2">
+                  The game server has been quiet for a while, so this picture may be out of date.
+                </StatusBanner>
+              )}
+              {awaitedOpponents.length > 0 && !gameEndedByAbandonment && !victoryState && (
+                <StatusBanner variant="warning" className="mb-2 [overflow-wrap:anywhere]">
+                  {awaitedOpponents.length === 1
+                    ? `${awaitedOpponents[0].username || 'A player'} has lost their connection. Waiting for them to come back…`
+                    : `${awaitedOpponents.length} players have lost their connection. Waiting for them to come back…`}
+                </StatusBanner>
+              )}
               {showChat && (
                 <ChatPanel
                   messages={chatMessages}
