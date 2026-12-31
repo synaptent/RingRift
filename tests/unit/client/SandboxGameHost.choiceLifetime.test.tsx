@@ -1132,9 +1132,15 @@ describe('sandbox choice lifetime across game boundaries', () => {
     return game;
   }
 
-  it.each(['live', 'restored'])(
-    'keeps a second tap on a %s line from picking the payment stack',
-    async (kind) => {
+  const exposedControls = [
+    ['live', 'payment stack'],
+    ['restored', 'payment stack'],
+    ['live', 'Undo'],
+    ['restored', 'Reset'],
+  ];
+  it.each(exposedControls)(
+    'keeps a second tap on a %s line off the newly exposed %s',
+    async (kind, target) => {
       const game = setup(2, true);
       const opening = game.engine().getGameState();
       const current = () => game.engine().getGameState();
@@ -1161,6 +1167,18 @@ describe('sandbox choice lifetime across game boundaries', () => {
       fireEvent.keyDown(screen.getByTestId('board-view'), { key: ' ' });
       expect(current().board.collapsedSpaces.size).toBe(5);
       expect(game.state().sandboxPendingChoice?.options).toHaveLength(2);
+      if (target !== 'payment stack') {
+        // Scrolling back to the board can put the toolbar under the same finger.
+        const action = screen.getByRole('button', { name: target });
+        expect(action).toBeEnabled();
+        await tapSameSpot(action, 1080);
+        expect(current().board.collapsedSpaces.size).toBe(5);
+        expect(game.state().sandboxPendingChoice?.type).toBe('ring_elimination');
+        await tapSameSpot(action, 1430);
+        expect(current().board.collapsedSpaces.size).toBe(0);
+        expect(current().currentPhase).toBe(kind === 'live' ? 'movement' : 'line_processing');
+        return;
+      }
       await tapSameSpot(getSquareCell(stack.x, stack.y), 1080);
       expect(current().totalRingsEliminated).toBe(0);
       await tapSameSpot(getSquareCell(2, 3), 1430);

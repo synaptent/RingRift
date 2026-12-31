@@ -1449,8 +1449,8 @@ export const SandboxGameHost: React.FC = () => {
   const reviewAt = isInReplayMode ? reviewMoves?.length : historyViewIndex;
 
   const boardTypeValue = sandboxBoardState?.type ?? config.boardType;
-  const boardChoice = BOARD_CHOICES.find(({ value }) => value === boardTypeValue);
-  const boardDisplayLabel = boardChoice?.name ?? boardTypeValue;
+  const boardName = BOARD_CHOICES.find((b) => b.value === boardTypeValue)?.name ?? boardTypeValue;
+  const openControls = () => setShowBoardControls(true);
 
   // Share one expensive legal move enumeration across all board controls.
   const allValidMoves = React.useMemo(() => {
@@ -2624,7 +2624,7 @@ export const SandboxGameHost: React.FC = () => {
   // The active game
   return (
     <div {...setup.keys} className="min-h-screen bg-ground text-ink">
-      <GameTopBar title={boardDisplayLabel} onShowControls={() => setShowBoardControls(true)}>
+      <GameTopBar title={boardName} onShowControls={openControls} pressGuard={rematch.guard}>
         {lastLoadedScenario && (
           <Button
             variant="ghost"
@@ -2792,7 +2792,7 @@ export const SandboxGameHost: React.FC = () => {
                   onClearSelection={canUnpick ? clearSandboxSelection : undefined}
                   onAnimationComplete={playback.onAnimationComplete}
                   onReplayAnimationComplete={() => setReplayAnimation(null)}
-                  onShowBoardControls={() => setShowBoardControls(true)}
+                  onShowBoardControls={openControls}
                 />
               )
             }
@@ -2808,7 +2808,7 @@ export const SandboxGameHost: React.FC = () => {
                   isLoggedIn={!!user}
                   isBeginnerMode={isBeginnerMode}
                   developerToolsEnabled={developerToolsEnabled}
-                  boardName={boardDisplayLabel}
+                  boardName={boardName}
                   ringGoal={tableHud?.victoryProgress?.ringElimination.threshold}
                   pointsGoal={tableHud?.victoryProgress?.points?.threshold}
                   territoryGoal={tableHud?.victoryProgress?.territory.threshold}
