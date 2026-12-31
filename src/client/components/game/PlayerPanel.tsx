@@ -36,7 +36,7 @@ function Clock({ player, serverQuiet }: Pick<PlayerPanelProps, 'player' | 'serve
           : `${player.username}: ${minutes} minutes ${seconds} seconds left`
       }
       className={clsx(
-        'ml-auto shrink-0 font-display text-xl font-bold tabular-nums',
+        'ml-auto shrink-0 basis-[4.75ch] text-end font-display text-xl font-bold tabular-nums',
         ms < 30_000 ? 'text-red-300' : running ? 'text-ink' : 'text-soft'
       )}
       data-testid={`player-clock-${player.playerNumber}`}
@@ -145,9 +145,10 @@ export function PlayerPanel({
       style={{ '--seat': face } as CSSProperties}
       data-testid={`player-panel-${player.playerNumber}`}
     >
-      <div className="col-span-full flex min-w-0 items-start gap-x-2">
-        {/* Keep the colour beside its name. Wrap the hand count before moving the clock. */}
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2">
+      <div className="col-span-full flex min-w-0 flex-wrap items-start gap-x-2">
+        {/* Wrap the hand count first. When even the seat and colour would be
+            squeezed, let the clock move to the next line. */}
+        <div className="flex min-w-0 flex-[1_1_6.5rem] flex-wrap items-center gap-x-2">
           <span className="flex min-w-0 items-center gap-2">
             <span
               aria-hidden="true"
