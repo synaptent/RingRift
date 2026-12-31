@@ -1,4 +1,5 @@
 import { lineRange } from '../../utils/lineRewardDisplay';
+import { useLineRewardVisibility } from '../../hooks/useLineRewardVisibility';
 import type { BoardType, LineRewardChoice } from '../../../shared/types/game';
 import { useChoiceRevision } from '../../hooks/useChoiceRevision';
 import { Button } from '../ui/Button';
@@ -26,6 +27,7 @@ export function LineRewardChoices({
   waived = false,
   onSelect,
 }: LineRewardChoicesProps) {
+  const choices = useLineRewardVisibility(choice);
   const revision = useChoiceRevision(choice);
 
   const segments = choice.segments ?? [];
@@ -35,8 +37,9 @@ export function LineRewardChoices({
 
   return (
     <div
+      ref={choices}
       key={boardType + '-' + revision + '-' + waived}
-      className="grid w-full gap-2"
+      className="grid w-full scroll-mb-2 gap-2"
       role="group"
       aria-label="Ways to take this line"
     >
