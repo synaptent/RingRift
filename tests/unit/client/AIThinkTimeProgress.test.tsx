@@ -22,6 +22,16 @@ function thinking(
 }
 
 describe('AIThinkTimeProgress', () => {
+  beforeEach(() => {
+    // Rendering on a busy runner must not count toward the computer's turn.
+    jest.useFakeTimers({ now: 1_000_000 });
+  });
+
+  afterEach(() => {
+    cleanup();
+    jest.useRealTimers();
+  });
+
   it('shows a typical time for a strong level early in its search', () => {
     thinking(10, 1_000, 'square8', 2);
     expect(screen.getByText('Level 10 usually takes about 30 seconds.')).toBeInTheDocument();
@@ -41,11 +51,14 @@ describe('AIThinkTimeProgress', () => {
     ['square19', 8],
   ] as const)('gives the measured level 6 time on %s until an answer is late', (board, seconds) => {
     const text = `Level 6 usually takes about ${seconds} seconds for each step, and a turn often has two or more steps.`;
-    expect(thinking(6, 1_000, board, 2)).toHaveTextContent(text);
-    expect(thinking(6, (seconds + 1.5) * 1_000, board, 2)).toHaveTextContent(text);
-    expect(thinking(6, (seconds + 2.5) * 1_000, board, 2)).toHaveTextContent(
-      'Still looking. Level 6 can take up to 30 seconds.'
-    );
+    const message = thinking(6, 1_000, board, 2);
+    expect(message).toHaveTextContent(text);
+
+    // Keep the usual estimate through the two-second grace period.
+    act(() => jest.advanceTimersByTime(seconds * 1_000 + 1_000));
+    expect(message).toHaveTextContent(text);
+    act(() => jest.advanceTimersByTime(250));
+    expect(message).toHaveTextContent('Still looking. Level 6 can take up to 30 seconds.');
   });
 
   it.each([3, 4])('gives no level 6 time with %i players', (players) => {
@@ -71,11 +84,9 @@ describe('AIThinkTimeProgress', () => {
   ] as const)(
     'fills the bar on %s with %i players at level %i after %i ms to %d',
     (board, players, level, elapsedMs, expected) => {
-      jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
       thinking(level, elapsedMs, board, players);
       const bar = screen.getByTestId('ai-think-time-progress').querySelector('[style]');
       expect(bar).toHaveStyle({ width: `${expected * 100}%` });
-      jest.restoreAllMocks();
     }
   );
 
