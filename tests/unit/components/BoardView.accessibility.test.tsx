@@ -1,7 +1,10 @@
 import { render, screen, act, waitFor, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { BoardView } from '../../../src/client/components/BoardView';
-import type { BoardState, Position } from '../../../src/shared/types/game';
+import { deriveBoardDecisionHighlights } from '../../../src/client/adapters/gameViewModels';
+import { positionToString } from '../../../src/shared/types/game';
+import type { BoardState, Position, RingEliminationChoice } from '../../../src/shared/types/game';
+import { createTestGameState } from '../../utils/fixtures';
 
 function emptyBoard(): BoardState {
   return {
@@ -17,6 +20,63 @@ function emptyBoard(): BoardState {
 }
 
 describe('BoardView accessibility announcements', () => {
+  it.each(['square8', 'hex8'] as const)('names the offered payment on %s stacks', (boardType) => {
+    const game = createTestGameState({ boardType, currentPlayer: 1 });
+    const position = boardType === 'hex8' ? { x: 0, y: 0, z: 0 } : { x: 0, y: 0 };
+    game.board.stacks.set(positionToString(position), {
+      position,
+      rings: [1, 1, 1, 2],
+      stackHeight: 4,
+      capHeight: 3,
+      controllingPlayer: 1,
+    });
+    const option = {
+      stackPosition: position,
+      moveId: 'payment',
+      capHeight: 3,
+      totalHeight: 4,
+      ringsToEliminate: 3,
+    };
+    const area: RingEliminationChoice = {
+      id: 'area',
+      gameId: game.id,
+      playerNumber: 1,
+      type: 'ring_elimination',
+      eliminationContext: 'territory',
+      prompt: 'Pick a stack',
+      options: [option],
+    };
+    const board = (choice: RingEliminationChoice | null) => {
+      const decisionHighlights = deriveBoardDecisionHighlights(game, choice);
+      return (
+        <BoardView
+          boardType={boardType}
+          board={game.board}
+          {...(decisionHighlights && { decisionHighlights })}
+        />
+      );
+    };
+    const { container, rerender } = render(board(area));
+    const stack = () => container.querySelector('button[data-x="0"][data-y="0"]');
+    expect(stack()).toHaveAccessibleName(/Stack height 4, cap 3, player 1.*Remove 3 rings/);
+
+    const one = { ...option, ringsToEliminate: 1 };
+    rerender(board({ ...area, eliminationContext: 'line', options: [one] }));
+    expect(stack()).toHaveAccessibleName(/Remove 1 ring from this stack/);
+
+    for (const choice of [
+      { ...area, options: [one] },
+      { ...area, options: [option, one] },
+      { ...area, options: [{ ...option, totalHeight: 5 }] },
+      { ...area, eliminationContext: 'forced' as const },
+    ]) {
+      rerender(board(choice));
+      expect(stack()).toHaveAccessibleName(/Ring elimination candidate$/);
+    }
+    rerender(board(null));
+    expect(stack()).not.toHaveAccessibleName(/Remove|elimination candidate/);
+  });
+
   it('announces valid move count when a piece is selected', () => {
     const selected: Position = { x: 1, y: 1 };
     const validTargets: Position[] = [

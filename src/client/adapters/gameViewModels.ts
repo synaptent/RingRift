@@ -390,6 +390,8 @@ export interface DecisionHighlight {
   intensity: DecisionHighlightIntensity;
   /** What happened here on a recorded step, distinct from a live offer. */
   reviewLabel?: string | undefined;
+  /** Cost of selecting this stack in the current line or territory choice. */
+  paymentLabel?: string;
   /**
    * Optional grouping identifier used by some decision kinds (e.g., territory
    * region order) to associate multiple highlighted cells with the same
@@ -1369,7 +1371,25 @@ export function deriveBoardDecisionHighlights(
       // Each option exposes a concrete stackPosition; highlight all such
       // stacks as primary candidates.
       for (const option of pendingChoice.options) {
-        pushPosition(option.stackPosition, 'primary');
+        if (!option.stackPosition) continue;
+        const positionKey = positionToString(option.stackPosition);
+        const highlight: DecisionHighlight = { positionKey, intensity: 'primary' };
+        const stack = gameState.board.stacks.get(positionKey);
+        const { ringsToEliminate: count, capHeight, totalHeight } = option;
+        // The same stack can cost one ring for a line or its whole cap for territory.
+        if (
+          stack &&
+          stack.controllingPlayer === pendingChoice.playerNumber &&
+          stack.stackHeight === totalHeight &&
+          stack.capHeight === capHeight &&
+          capHeight > 0 &&
+          capHeight <= totalHeight &&
+          ((pendingChoice.eliminationContext === 'line' && count === 1) ||
+            (pendingChoice.eliminationContext === 'territory' && count === capHeight))
+        ) {
+          highlight.paymentLabel = `Remove ${count} ${count === 1 ? 'ring' : 'rings'} from this stack`;
+        }
+        highlights.push(highlight);
       }
       break;
     }
