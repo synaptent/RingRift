@@ -165,8 +165,9 @@ def stored_game_problem(
     Reads the rest of the record (count, move numbers, winner and saved positions) from
     the database itself. A database that can't be read raises sqlite3.Error.
     """
-    # as_uri() quotes the path. mode=ro neither creates nor changes a file.
-    conn = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True, timeout=30)
+    from app.utils.sqlite_utils import open_readonly_sqlite
+
+    conn = open_readonly_sqlite(db_path, timeout=30)
     try:
         return game_problem(conn, game_id, initial_state, moves)
     finally:

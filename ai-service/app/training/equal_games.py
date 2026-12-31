@@ -13,7 +13,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import sqlite3
 import zlib
 from collections import Counter
 from contextlib import closing, nullcontext
@@ -181,13 +180,14 @@ def evaluation_keys(
     from app.db import GameReplayDB
     from app.training.replay_filter import with_right_board_size
     from app.training.training_exclusions import is_sqlite
+    from app.utils.sqlite_utils import open_readonly_sqlite
 
     keys: set[str] = set()
     incomplete = 0
     for db_path in dict.fromkeys(map(str, db_paths)) if reserved else ():
         if not is_sqlite(db_path):
             continue  # The reader decides how other inputs are handled
-        with closing(sqlite3.connect(Path(db_path).absolute().as_uri() + "?mode=ro", uri=True)) as conn:
+        with closing(open_readonly_sqlite(db_path)) as conn:
             rows = conn.execute(
                 "SELECT game_id FROM games WHERE board_type = ? AND num_players = ?", (board_type.value, num_players)
             )
