@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { BoardControlsOverlay } from '../../../src/client/components/BoardControlsOverlay';
 import {
   TeachingOverlay,
@@ -142,6 +143,38 @@ it.each(['dialog-overlay', 'cancel-button', 'confirm-button'])(
     tap(exposed, 1420);
     expect(resign).toHaveBeenCalledTimes(target === 'confirm-button' ? 1 : 0);
     expect(screen.queryByRole('alertdialog')).toBeNull();
+  }
+);
+
+async function pressAgain(target: string) {
+  const user = userEvent.setup({ delay: null });
+  const resign = jest.fn();
+  render(<ResignButton onResign={resign} />);
+  const opener = screen.getByTestId('resign-button');
+  // Both clicks are at the same point. Include the browser's mouse focus step.
+  const clock = jest.spyOn(Event.prototype, 'timeStamp', 'get').mockReturnValue(1000);
+  await user.click(opener);
+  clock.mockReturnValue(1080);
+  await user.click(screen.getByTestId(`resign-${target}`));
+  clock.mockRestore();
+  return { user, resign, opener };
+}
+
+it('allows focus to move to the warning text on a later tap', async () => {
+  const { user } = await pressAgain('dialog-overlay');
+  const warning = screen.getByRole('region');
+  await user.click(warning);
+  expect(warning).toHaveFocus();
+});
+
+it.each(['dialog-overlay', 'confirm-button'])(
+  'keeps focus on Keep playing after an ignored repeat over %s',
+  async (target) => {
+    const { user, resign, opener } = await pressAgain(target);
+    expect(screen.getByTestId('resign-cancel-button')).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(resign).not.toHaveBeenCalled();
+    expect(opener).toHaveFocus();
   }
 );
 
