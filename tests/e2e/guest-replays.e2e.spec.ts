@@ -113,16 +113,38 @@ test('guest can reopen an offline save without uploading or exposing the sync qu
   await page.getByRole('button', { name: 'Step forward' }).click();
   await expect(page.getByText('Move 1 of 1')).toBeVisible();
 
-  // Enlarging text used to put Back to saves beyond the right edge of the dialog.
-  await page.setViewportSize({ width: 320, height: 568 });
+  // The collapsed score chart is the last tab stop. Moving back from it
+  // must leave the focused playback control visible below the review title.
+  await page.setViewportSize({ width: 640, height: 320 });
   await page.evaluate(() => {
     document.documentElement.style.fontSize = '200%';
   });
   const review = page.getByRole('dialog', { name: 'Game review' });
+  const notation = review.getByRole('button', { name: 'Export notation' });
+  await notation.focus();
+  await page.keyboard.press('Shift+Tab');
+  await expect(review.locator('summary').filter({ hasText: 'over time' })).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  const speed = review.getByRole('button', { name: '5x', exact: true });
+  await expect(speed).toBeFocused();
+  expect(
+    await speed.evaluate((button) => {
+      const box = button.getBoundingClientRect();
+      return button.contains(
+        document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+      );
+    })
+  ).toBe(true);
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await expect(notation).toBeFocused();
+
+  // Enlarging text used to put Back to saves beyond the right edge of the dialog.
+  await page.setViewportSize({ width: 320, height: 568 });
   const back = review.getByRole('button', { name: 'Back to saves' });
   await expect(back).toBeInViewport({ ratio: 1 });
   expect(await review.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-  await review.getByRole('button', { name: 'Export notation' }).click();
+  await notation.click();
   await expect(review.getByRole('button', { name: 'Download .rgn' })).toBeVisible();
   expect(await review.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   await back.click();
