@@ -204,7 +204,7 @@ def _merge_single_db(
             New game_ids will be added to this set.
     """
     MoveDataValidator.require_normalized_moves(src_path)
-    src_db = GameReplayDB(src_path)
+    src_db = GameReplayDB(src_path, read_only=True)
     stats = {"total": 0, "merged": 0, "skipped_conflict": 0, "skipped_dedupe": 0, "errors": 0}
     src_label = os.path.basename(src_path)
 
