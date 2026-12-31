@@ -469,6 +469,7 @@ function RematchSection({
         {onCancelRematchCheck && <p role="status">Checking the computer players…</p>}
         <Button
           key={onCancelRematchCheck ? 'stop' : 'play'}
+          data-rematch-choice=""
           ref={trackButton}
           onKeyDown={(event) => {
             if (event.key !== 'Enter' && event.key !== ' ') return;

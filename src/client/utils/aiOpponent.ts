@@ -70,6 +70,7 @@ function askOpponent(
     button.className =
       'mt-2 block min-h-11 w-full rounded-xl border-2 border-soft px-4 py-2 font-display font-bold hover:bg-ground';
     button.value = value;
+    button.dataset.rematchChoice = '';
     actions.append(button);
   }
   return new Promise((resolve) => {

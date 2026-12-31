@@ -3,6 +3,7 @@ import { act, fireEvent, render, renderHook, screen } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { HistoryPlaybackPanel } from '../../../src/client/components/HistoryPlaybackPanel';
 import { Dialog } from '../../../src/client/components/ui/Dialog';
+import { useRematchPress } from '../../../src/client/hooks/useRematchPress';
 import { useGlobalGameShortcuts } from '../../../src/client/hooks/useKeyboardNavigation';
 import {
   checkOpponents,
@@ -32,6 +33,39 @@ describe('opponent choices over a game', () => {
     else Reflect.deleteProperty(prototype, 'showModal');
     global.fetch = originalFetch;
   });
+
+  it.each(['square8', 'hex8'] as const)(
+    'does not treat the second Play again tap as consent to a weaker opponent on %s',
+    async (board) => {
+      global.fetch = jest.fn().mockRejectedValue(new TypeError('offline'));
+      let choice!: ReturnType<typeof checkOpponents>;
+      const { result } = renderHook(() =>
+        useRematchPress(() => {
+          choice = checkOpponents(board, 2, [2], false, controller.signal, 'rematch');
+        }, false)
+      );
+      render(<button onClick={result.current.playAgain}>Play again</button>);
+      const press = (target: HTMLElement, time: number) => {
+        for (const type of ['pointerdown', 'click']) {
+          const event = new MouseEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            detail: 1,
+            clientX: 188,
+            clientY: 318,
+          });
+          fireEvent(target, Object.defineProperty(event, 'timeStamp', { value: time }));
+        }
+      };
+      press(screen.getByText('Play again'), 1000);
+      const weaker = await screen.findByRole('button', { name: /weaker/i });
+      press(weaker, 1140);
+      expect(weaker).toBeInTheDocument();
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+      press(weaker, 1550);
+      await expect(choice).resolves.toBe('local_heuristic');
+    }
+  );
 
   function prompt() {
     const close = jest.fn();
