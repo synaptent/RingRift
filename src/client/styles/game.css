@@ -305,6 +305,15 @@ body:has(.choice-connection) .room-reconnected {
   pointer-events: none;
 }
 
+/* On short screens the result opens under the toast. Keep the save
+   announcement without covering the title or the reason the game ended. */
+@media (max-height: 30rem) {
+  body:has(#victory-title) .sandbox-save-success {
+    clip-path: inset(50%);
+    pointer-events: none;
+  }
+}
+
 /* Narrow side panels wrap the five-space choice. Keep the clock above all
    three answers in landscape. Buttons keep their 44px minimum height. */
 @media (35rem <= width < 64rem) and (max-height: 22rem) {
