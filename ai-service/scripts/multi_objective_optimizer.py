@@ -31,6 +31,7 @@ import json
 import os
 import sqlite3
 import sys
+from contextlib import closing
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -42,6 +43,7 @@ import numpy as np
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 
 # Unified logging setup
+from app.utils.sqlite_utils import open_readonly_sqlite
 from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("multi_objective_optimizer")
@@ -123,40 +125,39 @@ def load_training_history(db_path: Path) -> list[TrainingMetrics]:
         logger.warning(f"Database not found: {db_path}")
         return []
 
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
     metrics = []
 
     try:
-        cursor = conn.execute("""
-            SELECT
-                board_type || '_' || num_players || 'p' as config,
-                initial_elo as elo_start,
-                final_elo as elo_end,
-                gpu_hours,
-                games_generated,
-                training_samples,
-                completed_at as timestamp
-            FROM training_history
-            WHERE completed_at IS NOT NULL
-            ORDER BY completed_at DESC
-            LIMIT 100
-        """)
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.execute("""
+                SELECT
+                    board_type || '_' || num_players || 'p' as config,
+                    initial_elo as elo_start,
+                    final_elo as elo_end,
+                    gpu_hours,
+                    games_generated,
+                    training_samples,
+                    completed_at as timestamp
+                FROM training_history
+                WHERE completed_at IS NOT NULL
+                ORDER BY completed_at DESC
+                LIMIT 100
+            """)
 
-        for row in cursor:
-            metrics.append(TrainingMetrics(
-                config=row["config"],
-                elo_start=row["elo_start"] or 1500.0,
-                elo_end=row["elo_end"] or 1500.0,
-                gpu_hours=row["gpu_hours"] or 0.0,
-                games_generated=row["games_generated"] or 0,
-                training_samples=row["training_samples"] or 0,
-                timestamp=row["timestamp"] or "",
-            ))
+            for row in cursor:
+                metrics.append(TrainingMetrics(
+                    config=row["config"],
+                    elo_start=row["elo_start"] or 1500.0,
+                    elo_end=row["elo_end"] or 1500.0,
+                    gpu_hours=row["gpu_hours"] or 0.0,
+                    games_generated=row["games_generated"] or 0,
+                    training_samples=row["training_samples"] or 0,
+                    timestamp=row["timestamp"] or "",
+                ))
     except sqlite3.OperationalError as e:
         logger.warning(f"Error reading training history: {e}")
 
-    conn.close()
     return metrics
 
 

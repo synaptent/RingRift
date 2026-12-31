@@ -15,9 +15,16 @@ import argparse
 import json
 import sqlite3
 import sys
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+_AI_SERVICE_ROOT = Path(__file__).resolve().parent.parent
+if str(_AI_SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_AI_SERVICE_ROOT))
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 
 # Move type mapping from JSONL format to game_moves format
@@ -220,34 +227,36 @@ def process_database(db_path: str, dry_run: bool = False) -> tuple[int, int]:
         print(f"Database not found: {db_path}")
         return 0, 0
 
-    conn = sqlite3.connect(db_path)
+    opener = (
+        open_readonly_sqlite(db_path, recover_hot_journal=True)
+        if dry_run
+        else sqlite3.connect(db_path)
+    )
+    with closing(opener) as conn:
+        games = get_games_needing_migration(conn)
+        if not games:
+            print(f"  No games need migration in {Path(db_path).name}")
+            return 0, 0
 
-    games = get_games_needing_migration(conn)
-    if not games:
-        print(f"  No games need migration in {Path(db_path).name}")
-        conn.close()
-        return 0, 0
+        print(f"  Found {len(games)} games needing migration in {Path(db_path).name}")
 
-    print(f"  Found {len(games)} games needing migration in {Path(db_path).name}")
+        total_moves = 0
+        games_processed = 0
 
-    total_moves = 0
-    games_processed = 0
+        for i, (game_id, metadata_json) in enumerate(games):
+            moves_migrated = migrate_game_moves(conn, game_id, metadata_json, dry_run)
+            if moves_migrated > 0:
+                total_moves += moves_migrated
+                games_processed += 1
 
-    for i, (game_id, metadata_json) in enumerate(games):
-        moves_migrated = migrate_game_moves(conn, game_id, metadata_json, dry_run)
-        if moves_migrated > 0:
-            total_moves += moves_migrated
-            games_processed += 1
+            if (i + 1) % 500 == 0:
+                print(f"    Progress: {i + 1}/{len(games)} games, {total_moves} moves")
+                if not dry_run:
+                    conn.commit()
 
-        if (i + 1) % 500 == 0:
-            print(f"    Progress: {i + 1}/{len(games)} games, {total_moves} moves")
-            if not dry_run:
-                conn.commit()
+        if not dry_run:
+            conn.commit()
 
-    if not dry_run:
-        conn.commit()
-
-    conn.close()
     return games_processed, total_moves
 
 
@@ -303,10 +312,19 @@ def main():
 
     total_games = 0
     total_moves = 0
+    unreadable_dbs = 0
 
     for db_path in databases:
         print(f"\nProcessing {db_path}...")
-        games, moves = process_database(db_path, args.dry_run)
+        if args.dry_run:
+            try:
+                games, moves = process_database(db_path, args.dry_run)
+            except sqlite3.Error as exc:
+                unreadable_dbs += 1
+                print(f"Error reading {db_path}: {exc}", file=sys.stderr)
+                continue
+        else:
+            games, moves = process_database(db_path, args.dry_run)
         total_games += games
         total_moves += moves
         if games > 0:
@@ -316,6 +334,9 @@ def main():
     print(f"Total: {total_moves} moves migrated from {total_games} games")
     if args.dry_run:
         print("(Dry run - no changes were made)")
+    if unreadable_dbs:
+        print(f"Skipped {unreadable_dbs} unreadable database(s)", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
