@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,8 @@ import numpy as np
 from scipy import stats
 
 from app.utils.datetime_utils import iso_now
+from app.utils.file_utils import write_atomic
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +87,7 @@ class BalanceIssue:
 
 @dataclass
 class BalanceReport:
-    """Complete game balance analysis report."""
+    """Complete game balance report. Player keys are zero-based in both formats."""
     # Metadata
     analysis_date: str
     total_games: int
@@ -153,7 +156,7 @@ class GameBalanceAnalyzer:
 
     def _get_connection(self) -> sqlite3.Connection:
         """Get database connection."""
-        conn = sqlite3.connect(str(self.db_path))
+        conn = open_readonly_sqlite(self.db_path)
         conn.row_factory = sqlite3.Row
         return conn
 
@@ -162,39 +165,70 @@ class GameBalanceAnalyzer:
         board_type: str | None = None,
         num_players: int | None = None,
         limit: int | None = None,
+        *,
+        all_configs: bool = False,
     ) -> list[dict[str, Any]]:
-        """Load completed games from database."""
-        with self._get_connection() as conn:
-            cursor = conn.cursor()
+        """Normalize both storage formats to zero-based report seats, newest first."""
+        if limit is not None and limit < 0:
+            raise ValueError("Game limit must be nonnegative")
+        with closing(self._get_connection()) as conn:
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(games)")}
+            if {"game_status", "total_moves"} <= columns:
+                replay = True
+                length, status = "total_moves", "game_status"
+            elif {"status", "move_history"} <= columns:
+                replay = False
+                length, status = "move_history", "status"
+            else:
+                raise sqlite3.OperationalError("Unsupported games schema for balance analysis")
 
-            query = """
+            date = "COALESCE(completed_at, created_at)" if "completed_at" in columns else "created_at"
+            query = f"""
                 SELECT game_id, board_type, num_players, winner,
-                       move_history, created_at, completed_at
+                       {length}, created_at, {date} AS completed_at
                 FROM games
-                WHERE status = 'completed'
+                WHERE {status} IN ('completed', 'finished')
             """
-            params = []
-
+            params: list[str | int] = []
             bt = board_type or self.board_type
-            np_ = num_players or self.num_players
-
-            if bt:
+            np_ = num_players if num_players is not None else self.num_players
+            if not all_configs and bt:
                 query += " AND board_type = ?"
                 params.append(bt)
-
-            if np_:
+            if not all_configs and np_ is not None:
                 query += " AND num_players = ?"
                 params.append(np_)
-
-            query += " ORDER BY completed_at DESC"
-
-            if limit:
+            query += " ORDER BY completed_at DESC, game_id DESC"
+            if limit is not None:
                 query += " LIMIT ?"
                 params.append(limit)
 
-            cursor.execute(query, params)
-            games = [dict(row) for row in cursor.fetchall()]
-
+            games = []
+            first_seat = 1 if replay else 0
+            for row in conn.execute(query, params):
+                game = dict(row)
+                players, winner = game["num_players"], game["winner"]
+                if not isinstance(players, int) or not 2 <= players <= 4:
+                    raise ValueError("Invalid player count in completed game")
+                # GameReplayDB numbers players 1..N. In the inline format
+                # player zero actually won, even in an all-first-seat sample.
+                if replay and winner == 0:
+                    winner = None
+                if winner is not None:
+                    if not isinstance(winner, int) or winner not in range(first_seat, first_seat + players):
+                        raise ValueError("Invalid winner in completed game")
+                    winner -= first_seat
+                game["winner"] = winner
+                if replay:
+                    if not isinstance(game["total_moves"], int) or game["total_moves"] < 0:
+                        raise ValueError("Invalid move count in completed game")
+                else:
+                    try:
+                        history = json.loads(game.pop("move_history"))
+                    except (ValueError, TypeError):
+                        history = None
+                    game["total_moves"] = len(history) if isinstance(history, list) else None
+                games.append(game)
         return games
 
     def _calculate_win_rate_stats(
@@ -249,14 +283,14 @@ class GameBalanceAnalyzer:
         games: list[dict[str, Any]],
     ) -> GameLengthStats:
         """Calculate game length statistics."""
-        lengths = []
-        for game in games:
-            try:
-                history = json.loads(game.get("move_history") or "[]")
-                lengths.append(len(history))
-            except (json.JSONDecodeError, TypeError):
-                continue
+        return self._length_stats(self._game_lengths(games))
 
+    @staticmethod
+    def _game_lengths(games: list[dict[str, Any]]) -> list[int]:
+        return [g["total_moves"] for g in games if g["total_moves"] is not None]
+
+    @staticmethod
+    def _length_stats(lengths: list[int]) -> GameLengthStats:
         if not lengths:
             return GameLengthStats(
                 mean=0, median=0, std=0, min=0, max=0,
@@ -293,10 +327,15 @@ class GameBalanceAnalyzer:
             BalanceReport with detailed analysis
         """
         bt = board_type or self.board_type or "square8"
-        np_ = num_players or self.num_players or 2
+        np_ = num_players if num_players is not None else self.num_players
+        if np_ is None:
+            np_ = 2
+        if not isinstance(np_, int) or not 2 <= np_ <= 4:
+            raise ValueError("Invalid player count for balance analysis")
 
-        games = self._load_games(bt, np_)
+        return self._report_for_games(self._load_games(bt, np_), bt, np_)
 
+    def _report_for_games(self, games: list[dict[str, Any]], bt: str, np_: int) -> BalanceReport:
         if not games:
             return BalanceReport(
                 analysis_date=iso_now(),
@@ -341,22 +380,10 @@ class GameBalanceAnalyzer:
             )
 
         # First-player analysis (player 0)
-        first_player_stats = player_win_rates.get(0, self._calculate_win_rate_stats(
-            0, 0, 0, expected_rate
-        ))
+        first_player_stats = player_win_rates[0]
         first_player_advantage = first_player_stats.advantage
-
-        # Game length statistics
-        game_length_stats = self._calculate_game_length_stats(games)
-
-        # Length distribution
-        length_distribution = []
-        for game in games:
-            try:
-                history = json.loads(game.get("move_history") or "[]")
-                length_distribution.append(len(history))
-            except (json.JSONDecodeError, TypeError):
-                continue
+        length_distribution = self._game_lengths(games)
+        game_length_stats = self._length_stats(length_distribution)
 
         # Detect balance issues
         balance_issues = self._detect_balance_issues(
@@ -556,34 +583,24 @@ class GameBalanceAnalyzer:
 
     def analyze_all_configs(self) -> CrossConfigAnalysis:
         """Analyze balance across all board/player configurations."""
-        configs = [
-            {"board_type": "square8", "num_players": 2},
-            {"board_type": "square8", "num_players": 3},
-            {"board_type": "square8", "num_players": 4},
-            {"board_type": "square19", "num_players": 2},
-            {"board_type": "hexagonal", "num_players": 2},
-        ]
-
-        per_config_stats = {}
-        all_issues = []
-
-        for config in configs:
-            bt = config["board_type"]
-            np_ = config["num_players"]
-            key = f"{bt}_{np_}p"
-
-            try:
-                report = self.analyze(bt, np_)
-                per_config_stats[key] = report
-                all_issues.extend(report.balance_issues)
-            except Exception as e:
-                logger.warning(f"Error analyzing {key}: {e}")
-
-        # Cross-config issues (e.g., one config much harder than others)
+        # Keep the historical empty report keys for consumers. Discover
+        # additional configurations, including Hex8, in the same read.
+        groups: dict[tuple[str, int], list[dict[str, Any]]] = {
+            ("square8", 2): [],
+            ("square8", 3): [],
+            ("square8", 4): [],
+            ("square19", 2): [],
+            ("hexagonal", 2): [],
+        }
+        for game in self._load_games(all_configs=True):
+            groups.setdefault((game["board_type"], game["num_players"]), []).append(game)
+        configs = [{"board_type": board, "num_players": n} for board, n in groups]
+        per_config_stats = {
+            f"{board}_{n}p": self._report_for_games(games, board, n)
+            for (board, n), games in groups.items()
+        }
         cross_issues = []
-
-        # Compare first-player advantages across configs
-        fpa_values = {k: r.first_player_advantage for k, r in per_config_stats.items()}
+        fpa_values = {k: r.first_player_advantage for k, r in per_config_stats.items() if r.total_games}
         if fpa_values:
             fpa_mean = np.mean(list(fpa_values.values()))
             fpa_std = np.std(list(fpa_values.values()))
@@ -595,8 +612,8 @@ class GameBalanceAnalyzer:
                         severity="moderate",
                         description=f"{config} has unusual first-player advantage ({fpa:+.1%} vs avg {fpa_mean:+.1%})",
                         affected_group=config,
-                        win_rate=fpa + 0.5,  # Approximate
-                        expected_rate=0.5,
+                        win_rate=per_config_stats[config].first_player_stats.win_rate,
+                        expected_rate=per_config_stats[config].first_player_stats.expected_rate,
                         p_value=0.0,
                         confidence_interval=(0, 0),
                         recommendation="This configuration may need specific balancing",
@@ -624,8 +641,9 @@ class GameBalanceAnalyzer:
         Returns:
             Report as string
         """
-        report = self.analyze(board_type, num_players)
+        return self._render_report(self.analyze(board_type, num_players), output_path)
 
+    def _render_report(self, report: BalanceReport, output_path: Path | None) -> str:
         # Build detailed report
         lines = [
             "=" * 70,
@@ -677,9 +695,13 @@ class GameBalanceAnalyzer:
         report_text = "\n".join(lines)
 
         if output_path:
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(output_path, "w") as f:
-                f.write(report_text)
+            output = Path(output_path).resolve()
+            source = self.db_path.resolve()
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                protected = source.with_name(source.name + suffix)
+                if output == protected or (output.exists() and protected.exists() and output.samefile(protected)):
+                    raise ValueError("Report would replace the input database or a SQLite sidecar")
+            write_atomic(output_path, report_text)
             logger.info(f"Saved balance report to {output_path}")
 
         return report_text
@@ -698,9 +720,10 @@ class GameBalanceAnalyzer:
         Returns:
             List of balance snapshots over time
         """
+        if window_size <= 0 or step_size <= 0:
+            raise ValueError("Window and step must be positive")
         games = self._load_games()
-        if not games:
-            return []
+        games.reverse()  # From earliest completion to latest.
 
         snapshots = []
         n_games = len(games)
@@ -714,7 +737,8 @@ class GameBalanceAnalyzer:
 
             # First player wins
             first_player_wins = sum(1 for g in window if g.get("winner") == 0)
-            fpa = first_player_wins / len(window) - 0.5  # Deviation from 50%
+            expected_wins = sum(1 / game["num_players"] for game in window)
+            fpa = (first_player_wins - expected_wins) / len(window)
 
             # Get timestamp
             first_game = window[0]
@@ -723,8 +747,8 @@ class GameBalanceAnalyzer:
             snapshots.append({
                 "start_index": start,
                 "end_index": start + window_size,
-                "first_game_date": first_game.get("created_at"),
-                "last_game_date": last_game.get("created_at"),
+                "first_game_date": first_game["completed_at"],
+                "last_game_date": last_game["completed_at"],
                 "first_player_advantage": fpa,
                 "draw_rate": draw_rate,
                 "games_in_window": len(window),
@@ -752,7 +776,7 @@ def analyze_game_balance(
     """
     analyzer = GameBalanceAnalyzer(db_path, board_type, num_players)
 
+    report = analyzer.analyze()
     if output_path:
-        analyzer.generate_report(output_path)
-
-    return analyzer.analyze()
+        analyzer._render_report(report, output_path)
+    return report

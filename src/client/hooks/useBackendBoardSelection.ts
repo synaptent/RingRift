@@ -23,7 +23,8 @@
 
 import { useState, useMemo, useEffect, useLayoutEffect, useCallback } from 'react';
 import type { Position, GameState, Move } from '../../shared/types/game';
-import { positionsEqual } from '../../shared/types/game';
+import { positionsEqual, positionToString } from '../../shared/types/game';
+import { onlineBoardCell, onlinePlacementTargets } from '../utils/onlineChoice';
 
 /**
  * Board selection state managed by the hook.
@@ -133,6 +134,32 @@ export function useBackendBoardSelection(
     setValidTargets([]);
   }, []);
 
+  // A reconnect can mix axial and cube cells in one list. Compare and draw
+  // board cells here, keeping the original moves for submission.
+  const movementCells = useMemo(() => {
+    if (
+      !gameState ||
+      !Array.isArray(validMoves) ||
+      (gameState.currentPhase !== 'movement' && gameState.currentPhase !== 'capture')
+    )
+      return [];
+    return validMoves.flatMap((move) => {
+      if (
+        move.player !== gameState.currentPlayer ||
+        !move.from ||
+        !move.to ||
+        (move.type !== 'move_stack' && move.type !== 'overtaking_capture')
+      )
+        return [];
+      return [
+        {
+          from: onlineBoardCell(move.from, gameState.boardType),
+          to: onlineBoardCell(move.to, gameState.boardType),
+        },
+      ];
+    });
+  }, [gameState, validMoves]);
+
   // Must-move stack highlighting: prioritize server-provided mustMoveFromStackKey
   // (set after ring placement), otherwise infer from validMoves when all moves
   // originate from the same stack.
@@ -143,25 +170,15 @@ export function useBackendBoardSelection(
     if (gameState.mustMoveFromStackKey) {
       const parsed = parseStackKey(gameState.mustMoveFromStackKey);
       if (parsed) {
-        return parsed;
+        return onlineBoardCell(parsed, gameState.boardType);
       }
     }
 
-    // Priority 2: Infer from validMoves (all moves from same origin)
-    if (!Array.isArray(validMoves)) return undefined;
-    if (gameState.currentPhase !== 'movement' && gameState.currentPhase !== 'capture') {
-      return undefined;
-    }
-
-    const origins = validMoves
-      .filter((m) => m.from && (m.type === 'move_stack' || m.type === 'overtaking_capture'))
-      .map((m) => m.from as Position);
-
-    if (origins.length === 0) return undefined;
-    const first = origins[0];
-    const allSame = origins.every((p) => positionsEqual(p, first));
-    return allSame ? first : undefined;
-  }, [validMoves, gameState]);
+    const first = movementCells[0]?.from;
+    return first && movementCells.every(({ from }) => positionsEqual(from, first))
+      ? first
+      : undefined;
+  }, [gameState, movementCells]);
 
   // Extract chain capture path for visualisation during chain_capture phase.
   // The path includes the starting position and all landing positions visited
@@ -215,20 +232,12 @@ export function useBackendBoardSelection(
     // those with placement cells can turn a missed drag into a ring placement.
     if (!gameState || currentPhase !== 'ring_placement' || selected) return;
 
-    if (Array.isArray(validMoves) && validMoves.length > 0) {
-      const placementTargets = validMoves
-        .filter((m) => m.type === 'place_ring' && m.to !== undefined)
-        .map((m) => m.to as Position);
-
-      setValidTargets((prev) => {
-        if (prev.length !== placementTargets.length) return placementTargets;
-        const allMatch = prev.every((p) => placementTargets.some((pt) => positionsEqual(p, pt)));
-        return allMatch ? prev : placementTargets;
-      });
-    } else {
-      // Only clear if not already empty, avoiding unnecessary re-renders
-      setValidTargets((prev) => (prev.length === 0 ? prev : []));
-    }
+    const targets = onlinePlacementTargets(gameState, validMoves);
+    setValidTargets((prev) => {
+      if (prev.length !== targets.length) return targets;
+      const keys = new Set(targets.map(positionToString));
+      return prev.every((p) => keys.has(positionToString(p))) ? prev : targets;
+    });
   }, [currentPhase, validMoves, gameState, selected]);
 
   // Auto-select mustMoveFrom stack and highlight valid targets during movement phase.
@@ -250,27 +259,27 @@ export function useBackendBoardSelection(
       return mustMoveFrom;
     });
 
-    // Compute and highlight valid landing positions for this stack
-    const landings = validMoves
-      .filter(
-        (m) =>
-          (m.type === 'move_stack' || m.type === 'overtaking_capture') &&
-          m.from &&
-          positionsEqual(m.from, mustMoveFrom)
-      )
-      .map((m) => m.to)
-      .filter((t): t is Position => t !== undefined);
+    const targets = new Map<string, Position>();
+    for (const { from, to } of movementCells) {
+      if (positionsEqual(from, mustMoveFrom)) targets.set(positionToString(to), to);
+    }
+    const landings = [...targets.values()];
 
     setValidTargets((prev) => {
-      if (
-        prev.length === landings.length &&
-        prev.every((p) => landings.some((l) => positionsEqual(p, l)))
-      ) {
+      if (prev.length === landings.length && prev.every((p) => targets.has(positionToString(p)))) {
         return prev;
       }
       return landings;
     });
-  }, [decision, isMovementPhase, hasMustMoveFrom, mustMoveFrom, validMoves, isSendingMove]);
+  }, [
+    decision,
+    isMovementPhase,
+    hasMustMoveFrom,
+    mustMoveFrom,
+    movementCells,
+    validMoves,
+    isSendingMove,
+  ]);
 
   return {
     selected,

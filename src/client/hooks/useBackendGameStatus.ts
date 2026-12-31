@@ -27,6 +27,8 @@ import { isPlayerEliminated } from '../../shared/engine/aggregates/VictoryAggreg
 import type { GameState, GameResult } from '../../shared/types/game';
 import { departureOf, playsOnAfterDeparture } from '../../shared/engine/departures';
 import type { RulesUxWeirdStateType } from '../../shared/telemetry/rulesUxEvents';
+import { placesFor } from '../adapters/finalPlaces';
+import { hasFinalScore } from '../utils/roomResult';
 import { finalPointTable, scoreEnding } from '../utils/scoreEnding';
 import { sendRulesUxEvent } from '../utils/rulesUxTelemetry';
 
@@ -175,13 +177,21 @@ export function useBackendGameStatus(deps: UseBackendGameStatusDeps): UseBackend
     const board = gameState?.id === routeGameId ? gameState : undefined;
     const table = finalPointTable(victoryState, board);
     const score = victoryState.finalScore;
-    const places = victoryState.finalRanking;
+    // Older results get their places from the board. Compare what the
+    // player sees, including whether a departure is now known to be a timeout.
+    const places =
+      !board || hasFinalScore(victoryState, board.players.length)
+        ? placesFor(victoryState, board)
+        : undefined;
+    const departures = [...(places?.left ?? [])]
+      .sort()
+      .map((seat) => [seat, !!board && departureOf(board, seat) === 'timeout']);
     return JSON.stringify([
       score?.ringsEliminated,
       score?.territorySpaces,
       score?.ringsRemaining,
       places?.ranks,
-      [...(places?.left ?? [])].sort(),
+      departures,
       [...(places?.eliminationOrderUnknown ?? [])].sort(),
       table?.target,
       table && Object.fromEntries(table.totals),

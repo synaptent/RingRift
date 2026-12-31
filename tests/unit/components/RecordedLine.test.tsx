@@ -414,3 +414,87 @@ it('does not announce live capture targets or highlight a stale representative d
   expect(marked()).toEqual([]);
   expect(marked('secondary')).toEqual([]);
 });
+
+it('clears a broken recorded marker run from both the caption and the review board', async () => {
+  const broken = { ...moves[2], collapsedMarkers: cells.filter(({ x }) => x !== 2) };
+  render(
+    <GameReviewDialog
+      load={async () => ({ moves: [moves[2], broken], boardAt: () => state.board })}
+      offline
+      onBack={jest.fn()}
+    />
+  );
+  const scrubber = await screen.findByLabelText('Move scrubber');
+  fireEvent.change(scrubber, { target: { value: '1' } });
+  expect(marked()).toHaveLength(4);
+  fireEvent.change(scrubber, { target: { value: '2' } });
+  expect(marked()).toEqual([]);
+  const caption = screen.getByTestId('review-step');
+  expect(caption).toHaveTextContent(/line/i);
+  expect(caption).not.toHaveTextContent(/\b[a-e]6\b/);
+});
+
+it('checks a recorded marker run against the board axes and the shortest multiplayer line', () => {
+  const row = [-1, 0, 1].map((x) => ({ x, y: 0, z: -x }));
+  const bent = [-1, 0, 1].map((x) => ({ x, y: x, z: -2 * x }));
+  const { formedLines: _line, ...choice } = moves[2];
+  const hex = (collapsedMarkers: typeof row) =>
+    describeRecordedDecision({ ...choice, collapsedMarkers }, { boardType: 'hex8' });
+  expect(hex([row[1], row[0], row[2]])).toMatch(/chose .+ for the line/);
+  expect(hex(bent)).toBe('chose how to score a line');
+  const short = { ...choice, collapsedMarkers: cells.slice(0, 3) };
+  expect(describeRecordedDecision(short, bottom)).toContain('a6–c6');
+  expect(describeRecordedDecision(short, { boardType: 'square19' })).toBe(
+    'chose how to score a line'
+  );
+});
+
+it('falls back to the slide and its payer when recovery geometry has a gap', async () => {
+  const move: Move = {
+    ...createTestMove(1),
+    type: 'recovery_slide',
+    from: { x: 2, y: 2 },
+    to: { x: 3, y: 3 },
+    recoveryMode: 'line',
+    recoveryOption: 1,
+    extractionStacks: ['7,7'],
+    collapsePositions: [1, 3, 4, 5].map((y) => ({ x: 3, y })),
+  };
+  render(
+    <GameReviewDialog
+      load={async () => ({ moves: [move], boardAt: () => state.board })}
+      offline
+      onBack={jest.fn()}
+    />
+  );
+  fireEvent.change(await screen.findByLabelText('Move scrubber'), { target: { value: '1' } });
+  const caption = await screen.findByTestId('review-step');
+  expect(caption).toHaveTextContent(/c6 to d5.*gave up 1 buried ring from h1/);
+  expect(marked('secondary')).toEqual(['2,2', '7,7']);
+  expect(marked()).toEqual(['3,3']);
+  expect(caption).not.toHaveTextContent(/line|d7|d4|d3/);
+  expect(screen.queryByLabelText(/Selected line/)).toBeNull();
+});
+
+it('checks recovery geometry on Hex8 and preserves joined Square8 segments', () => {
+  const free: Move = {
+    ...createTestMove(1),
+    type: 'recovery_slide',
+    from: { x: 0, y: -1, z: 1 },
+    to: { x: 0, y: 0, z: 0 },
+    recoveryMode: 'line',
+    recoveryOption: 2,
+    extractionStacks: [],
+  };
+  const hex = (collapsePositions: NonNullable<Move['collapsePositions']>) =>
+    describeRecordedDecision({ ...free, collapsePositions }, { boardType: 'hex8' });
+  expect(hex([-1, 0, 1].map((x) => ({ x, y: x, z: -2 * x })))).not.toMatch(/free segment/);
+  expect(hex([0, -1, 1].map((x) => ({ x, y: 0, z: -x })))).toMatch(/free segment/);
+  const joined = {
+    ...free,
+    from: { x: 0, y: 1 },
+    to: { x: 0, y: 2 },
+    collapsePositions: [6, 7, 0, 1].map((x) => ({ x, y: 2 })),
+  };
+  expect(describeRecordedDecision(joined, bottom)).toContain('free segment g6, h6, a6, b6');
+});

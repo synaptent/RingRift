@@ -46,6 +46,7 @@ function renderApp(seated = false) {
       boardType: 'hex8',
       maxPlayers: 2,
       status: 'waiting',
+      isRated: false,
       allowSpectators: false,
       playerCount: 1,
       players,
@@ -80,7 +81,7 @@ it.each(['login', 'register'])(
   'joins once after submitting the invitation %s form',
   async (form) => {
     window.history.replaceState(null, '', from);
-    renderApp();
+    await renderRestoredApp();
     const create = await screen.findByRole('link', { name: 'Create an account' });
     if (form === 'register') fireEvent.click(create);
     const submit = await screen.findByRole('button', {

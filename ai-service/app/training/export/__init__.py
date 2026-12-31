@@ -1,8 +1,9 @@
 """Training data export module.
 
-This module provides a modular export pipeline for converting game databases
-into NPZ training datasets. It replaces the monolithic export_replay_dataset.py
-script with focused, testable components.
+The offline export_dataset and ExportOrchestrator entry points use the serial
+replay exporter shared with the CLI. They require canonical evidence for
+training outputs. Use experimental_*.npz for analysis. Lower-level helpers
+are available independently, including in the serving image.
 
 Components:
     - config: Configuration dataclasses (ExportConfig, FilterConfig, ExportResult)

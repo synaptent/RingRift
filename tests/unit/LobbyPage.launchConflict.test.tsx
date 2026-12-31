@@ -135,8 +135,8 @@ it('recovers from an unconfirmed seat without retrying or following a late succe
   jest.useFakeTimers();
   let resolve!: () => void;
   (gameApi.joinGame as jest.Mock).mockReturnValueOnce(
-    new Promise<void>((done) => {
-      resolve = done;
+    new Promise<{ id: string }>((done) => {
+      resolve = () => done({ id: 'alpha' });
     })
   );
   lobby();

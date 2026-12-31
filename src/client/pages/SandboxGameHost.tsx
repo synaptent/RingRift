@@ -50,7 +50,6 @@ import {
   DECLINE_LABEL,
   describeChain,
   describeClaimCost,
-  describeLastTurn,
   areasOnOffer,
   describePicked,
   getTurnGuide,
@@ -59,10 +58,12 @@ import {
   type OptionalStep,
   LAST_MOVE_GUIDE,
 } from '../components/game/turnGuide';
-import { StatusBanner } from '../components/ui/StatusBanner';
 import { Button } from '../components/ui/Button';
+import { SandboxWarnings } from '../components/sandbox/SandboxWarnings';
 import { PracticeNotes } from '../components/sandbox/PracticeNotes';
 import { SandboxResultGuide } from '../components/sandbox/SandboxResultGuide';
+import { SandboxTurnGuide } from '../components/sandbox/SandboxTurnGuide';
+import { toSandboxVictoryViewModel } from '../components/sandbox/lastTurnScore';
 import { OnboardingModal } from '../components/OnboardingModal';
 // Sandbox components for decomposed view
 import { SandboxBoardSection, SandboxGameTools } from '../components/sandbox';
@@ -103,7 +104,6 @@ import { useBoardPlayback, withShownTotals } from '../hooks/useBoardPlayback';
 import {
   toBoardViewModel,
   toSandboxEventLogViewModel,
-  toVictoryViewModel,
   toHUDViewModel,
   deriveBoardDecisionHighlights,
 } from '../adapters/gameViewModels';
@@ -123,9 +123,10 @@ import {
 import { useSandboxDiagnostics } from '../hooks/useSandboxDiagnostics';
 import { useBoardOverlays } from '../hooks/useBoardViewProps';
 import { useSandboxLaunch } from '../hooks/useSandboxLaunch';
-import { usePositionCheck } from '../hooks/usePositionCheck';
+import { usePositionCheck, type PositionCheckOptions } from '../hooks/usePositionCheck';
 import { checkOpponents } from '../utils/aiOpponent';
 import { chainPathOf } from '../utils/chainPath';
+import { preventHeldEnter } from '../utils/playbackShortcuts';
 import { sandboxReplayOpponents, sandboxReplayPlayer } from '../sandbox/sandboxReplayPlayers';
 import { continueRecording, useSandboxPersistence } from '../hooks/useSandboxPersistence';
 import { useSandboxEvaluation } from '../hooks/useSandboxEvaluation';
@@ -136,7 +137,7 @@ import { continueClock, useSandboxClock } from '../hooks/useSandboxClock';
 import { useSandboxAITracking } from '../hooks/useSandboxAITracking';
 import { useSandboxAIServiceStatus } from '../hooks/useSandboxAIServiceStatus';
 import { useSandboxBoardSelection } from '../hooks/useSandboxBoardSelection';
-import { useSandboxGameLifecycle } from '../hooks/useSandboxGameLifecycle';
+import { launchNotices, useSandboxGameLifecycle } from '../hooks/useSandboxGameLifecycle';
 import { useGlobalGameShortcuts } from '../hooks/useKeyboardNavigation';
 import { useSoundOptional } from '../contexts/SoundContext';
 import { AIServiceStatusBanner } from '../components/AIServiceStatusBanner';
@@ -289,7 +290,7 @@ export const SandboxGameHost: React.FC = () => {
     config,
     setConfig,
     isConfigured,
-    backendSandboxError,
+    backendSandboxError: launchIssue,
     setBackendSandboxError,
     sandboxEngine,
     sandboxPendingChoice,
@@ -313,6 +314,7 @@ export const SandboxGameHost: React.FC = () => {
     initLocalSandboxEngine,
     resetSandboxEngine,
   } = useSandbox();
+  const { backendSandboxError, onlineWarning } = launchNotices(launchIssue, user?.id);
 
   // Local-only diagnostics / UX state
   const [isSandboxVictoryModalDismissed, setIsSandboxVictoryModalDismissed] = useState(false);
@@ -574,19 +576,15 @@ export const SandboxGameHost: React.FC = () => {
         keepSeats = false,
         fork,
         rules = fork?.rulesOptions,
-      }: {
-        playback?: boolean;
-        keepSeats?: boolean;
-        fork?: GameState;
-        rules?: GameState['rulesOptions'];
-      }
+        owner,
+      }: PositionCheckOptions
     ) =>
       runPosition(async (signal) => {
         if (staysOnDevice(board, rules)) return 'local_heuristic' as const;
         const levels = scenarioSeats(count, playback, keepSeats).flatMap((kind, i) =>
           kind === 'ai' ? [config.aiDifficulties[i] ?? 4] : []
         );
-        if (!fork) return checkLoad(board, count, levels, signal);
+        if (!fork) return checkLoad(board, count, levels, signal, owner);
         // Forks follow the replay cursor. A late answer must not
         // release a newer check started after the player moved on.
         pendingFork.current = { position: fork, signal };
@@ -749,6 +747,7 @@ export const SandboxGameHost: React.FC = () => {
           }
         }
         const mode = await checkScenario(boardType, playerCount, {
+          owner: archiveSignal,
           playback: Boolean(selfPlayMeta),
           keepSeats: scenario.keepSeats ?? false,
           rules: state.rulesOptions,
@@ -1834,7 +1833,6 @@ export const SandboxGameHost: React.FC = () => {
     [allValidMoves, displayGameState, isPersonsTurn, sandboxGameState]
   );
 
-  // Derive board VM + HUD-like summaries
   // Until something is picked, marks left over from an area or a payment say nothing
   // about this move, so only the places for a new ring count.
   const nothingPicked =
@@ -1872,9 +1870,7 @@ export const SandboxGameHost: React.FC = () => {
     sandboxGameState?.gameStatus === 'active' &&
     canPickStacks(sandboxGameState.currentPhase) &&
     !activePendingChoice &&
-    !sandboxRingPlacementCountPrompt &&
-    sandboxRecoveryChoices.length === 0 &&
-    !sandboxTerritoryRegionPrompt
+    !choosingInDialog
       ? {
           player: sandboxGameState.currentPlayer,
           targets: selected ? validTargets : [],
@@ -2053,18 +2049,12 @@ export const SandboxGameHost: React.FC = () => {
       })
     : null;
 
-  const sandboxVictoryViewModel = sandboxVictoryResult
-    ? toVictoryViewModel(
-        sandboxVictoryResult,
-        sandboxGameState?.players ?? [],
-        sandboxGameState ?? undefined,
-        {
-          currentUserId: user?.id,
-          you: humanSeat,
-          colorVisionMode,
-        }
-      )
-    : null;
+  const sandboxVictoryViewModel = toSandboxVictoryViewModel(
+    sandboxVictoryResult,
+    sandboxGameState,
+    { currentUserId: user?.id, you: humanSeat, colorVisionMode },
+    isBeginnerMode && !isInReplayMode ? sandboxEngine : null
+  );
 
   // Create unified HUD view model using toHUDViewModel (matches backend host pattern)
   const sandboxLpsTracking = sandboxEngine?.getLpsTrackingState();
@@ -2420,13 +2410,12 @@ export const SandboxGameHost: React.FC = () => {
       );
     }
 
-    const isHuman = sandboxCurrentPlayer?.type === 'human';
     const placement = humanToAct ? (sandboxEngine?.getPlacementChoice?.() ?? null) : null;
-    const { topic, ...guideText } = getTurnGuide({
+    const guide = getTurnGuide({
       phase,
       actor: {
         name: nameOf(sandboxGameState.currentPlayer),
-        kind: !isHuman ? 'computer' : humanSeat === undefined ? 'local' : 'you',
+        kind: !isPersonsTurn ? 'computer' : humanSeat === undefined ? 'local' : 'you',
       },
       choice: activePendingChoice,
       linePaymentWaived,
@@ -2439,6 +2428,7 @@ export const SandboxGameHost: React.FC = () => {
         placement,
         ringToLeave: ringToLeave.shown,
       }),
+      showValidTargets: overlays.showValidTargets,
       mustSlide: allValidMoves.some((move) => move.type === 'recovery_slide'),
       chain: describeChain(allValidMoves, sandboxGameState.board),
       optionalStep,
@@ -2450,25 +2440,18 @@ export const SandboxGameHost: React.FC = () => {
       ),
     });
 
+    const { topic } = guide;
     return (
-      <TurnGuidePanel
-        phase={phase}
-        guide={
-          isPaused && !stepping
-            ? {
-                // The board finishes the turn on show.
-                title: playback.playing ? 'Pausing after this turn' : 'Paused',
-                text: 'Press Play to go on, or Next move to see one move at a time.',
-                topic: null,
-              }
-            : { ...guideText, topic }
-        }
+      <SandboxTurnGuide
+        state={sandboxGameState}
+        engine={sandboxEngine}
+        nameOf={nameOf}
+        guide={guide}
+        paused={isPaused && !stepping}
+        playing={playback.playing}
+        showLastTurn={humanToAct && !selected}
+        beginner={isBeginnerMode && isLocalPlayerTurn}
         warning={humanToAct ? invalidMoveMessage : null}
-        lastTurn={
-          humanToAct && !selected
-            ? describeLastTurn(sandboxGameState.moveHistory, sandboxGameState.currentPlayer, nameOf)
-            : null
-        }
         placement={
           placement && { ...placement, onChoose: (count) => void changePlacementCount(count) }
         }
@@ -2558,7 +2541,7 @@ export const SandboxGameHost: React.FC = () => {
             )}
           </div>
         )}
-      </TurnGuidePanel>
+      </SandboxTurnGuide>
     );
   };
 
@@ -2681,6 +2664,7 @@ export const SandboxGameHost: React.FC = () => {
             title="Take back your last move (Ctrl+Z or ⌘Z)"
             disabled={!canUndo}
             onClick={undoLastStep}
+            onKeyDown={preventHeldEnter}
           >
             Undo
           </Button>
@@ -2703,35 +2687,13 @@ export const SandboxGameHost: React.FC = () => {
           onAnnouncementSpoken={removeAnnouncement}
         />
 
-        {sandboxStallWarning && (
-          <StatusBanner
-            variant="warning"
-            actions={
-              <>
-                {developerToolsEnabled && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={diagnosticsActions.copyAiTrace}
-                  >
-                    Copy AI trace
-                  </Button>
-                )}
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setSandboxStallWarning(null)}
-                >
-                  Dismiss
-                </Button>
-              </>
-            }
-          >
-            {sandboxStallWarning}
-          </StatusBanner>
-        )}
+        <SandboxWarnings
+          onlineWarning={onlineWarning}
+          onDismissOnline={() => setBackendSandboxError(null)}
+          stallWarning={sandboxStallWarning}
+          onDismissStall={() => setSandboxStallWarning(null)}
+          onCopyTrace={developerToolsEnabled ? diagnosticsActions.copyAiTrace : undefined}
+        />
 
         {/* AI service fallback warning - shown when using local heuristics instead of service */}
         <AIServiceStatusBanner
@@ -2820,6 +2782,7 @@ export const SandboxGameHost: React.FC = () => {
                 <SandboxBoardSection
                   boardState={sandboxBoardState}
                   liveSession={sandboxEngine}
+                  currentPlayerNumber={sandboxCurrentPlayerNumber}
                   boardViewModel={sandboxBoardViewModel}
                   selectedPosition={boardMarks.selected}
                   validTargets={boardMarks.targets}

@@ -315,6 +315,7 @@ class MoveUndo:
     chain_capture_stack: list["MoveUndo"] | None = None
 
     # === Lazy backing containers (allocated on first touch) ===
+    recovery_stack_order: tuple[str, ...] | None = field(default=None, init=False, repr=False)
     original_stacks: dict | None = field(default=None, init=False, repr=False)
     original_markers: dict | None = field(default=None, init=False, repr=False)
     original_collapsed: dict | None = field(default=None, init=False, repr=False)
@@ -1071,7 +1072,12 @@ class MutableGameState:
         elif move.type == MoveType.FORCED_ELIMINATION:
             self._make_forced_elimination(move, undo)
         elif move.type == MoveType.RECOVERY_SLIDE:
-            self._make_recovery_slide(move, undo)
+            try:
+                self._make_recovery_slide(move, undo)
+            except ValueError:
+                # Even a stale recovery has already taken the phase/player out of the hash.
+                self.unmake_move(undo)
+                raise
         elif move.type == MoveType.SKIP_RECOVERY:
             # No board changes - just phase transition (handled below)
             pass
@@ -1124,6 +1130,9 @@ class MutableGameState:
                     self._stacks.pop(key, None)
                 else:
                     self._stacks[key] = stack.copy()
+        if undo.recovery_stack_order is not None:
+            # Re-inserting a struck stack at the end changes the next default extraction.
+            self._stacks = {key: self._stacks[key] for key in undo.recovery_stack_order}
         if undo.original_markers:
             for key, marker in undo.original_markers.items():
                 if marker is _ABSENT:
@@ -2035,163 +2044,15 @@ class MutableGameState:
         self._make_eliminate_rings_from_stack(move, undo)
 
     def _make_recovery_slide(self, move: Move, undo: MoveUndo) -> None:
-        """Apply RECOVERY_SLIDE move (RR-CANON-R110-R115).
+        """Apply the same R112–115 payment and cells as replay, recording the stored keys for undo."""
+        from app.board_manager import BoardManager
+        from app.rules.recovery import _validate_recovery_line
 
-        Recovery slides allow temporarily eliminated players to reenter by
-        sliding markers to form lines or reposition.
-        """
+        if not move.from_pos or not move.to:
+            raise ValueError("Missing recovery slide coordinates")
+
         player = move.player
-        from_key = move.from_pos.to_key() if move.from_pos else None
-        to_key = move.to.to_key() if move.to else None
-
-        if not from_key or not to_key:
-            return
-
-        # Pydantic fields are snake_case (recoveryMode etc. are only aliases;
-        # getattr on an alias name always returned the default).
-        recovery_mode = getattr(move, 'recovery_mode', None)
-
-        # Handle stack-strike recovery: marker attacks adjacent stack
-        if recovery_mode == "stack_strike":
-            # Remove marker
-            if from_key in self._markers:
-                undo.removed_markers[from_key] = self._markers[from_key].copy()
-                marker_hash = self._zobrist.get_marker_hash(from_key, player)
-                self._zobrist_hash ^= marker_hash
-                del self._markers[from_key]
-
-            # Strike the stack - eliminate top ring
-            if to_key in self._stacks:
-                stack = self._stacks[to_key]
-                undo.modified_stacks[to_key] = stack.copy()
-                if stack.rings:
-                    stack.rings.pop()
-                    stack.stack_height = len(stack.rings)
-                    # Credit elimination to recovering player
-                    if player not in undo.prev_eliminated_rings:
-                        undo.prev_eliminated_rings[player] = (
-                            self._players[player].eliminated_rings
-                            if player in self._players else 0
-                        )
-                    if player in self._players:
-                        self._players[player].eliminated_rings += 1
-                    self._total_rings_eliminated += 1
-
-                    if stack.stack_height == 0:
-                        undo.removed_stacks[to_key] = undo.modified_stacks.pop(to_key)
-                        del self._stacks[to_key]
-                    else:
-                        # Recalculate cap
-                        stack.controlling_player = stack.rings[-1]
-                        cap_height = 0
-                        for r in reversed(stack.rings):
-                            if r == stack.controlling_player:
-                                cap_height += 1
-                            else:
-                                break
-                        stack.cap_height = cap_height
-
-        # Move marker from from_pos to to_pos (stack-strike sacrificed it above)
-        if recovery_mode != "stack_strike" and from_key in self._markers:
-            marker = self._markers[from_key]
-            undo.removed_markers[from_key] = marker.copy()
-            marker_hash = self._zobrist.get_marker_hash(from_key, marker.player)
-            self._zobrist_hash ^= marker_hash
-            del self._markers[from_key]
-
-            # Add marker at new position
-            new_marker = MutableMarker(position=move.to, player=player)
-            self._markers[to_key] = new_marker
-            undo.added_markers.add(to_key)
-            new_hash = self._zobrist.get_marker_hash(to_key, player)
-            self._zobrist_hash ^= new_hash
-
-        # For line recovery, collapse markers
-        if recovery_mode not in ("fallback", "stack_strike"):
-            # A paid move that completes one line does not name it (R115).
-            collapse_positions = (
-                getattr(move, 'collapse_positions', None)
-                or self._completed_recovery_line(move.to, player)
-            )
-            if collapse_positions:
-                for pos in collapse_positions:
-                    pos_key = pos.to_key()
-                    if pos_key in self._markers:
-                        m = self._markers[pos_key]
-                        undo.removed_markers[pos_key] = m.copy()
-                        mh = self._zobrist.get_marker_hash(pos_key, m.player)
-                        self._zobrist_hash ^= mh
-                        del self._markers[pos_key]
-
-                    # Add to collapsed
-                    if pos_key not in self._collapsed:
-                        self._collapsed[pos_key] = player
-                        undo.added_collapsed.add(pos_key)
-                        # Update territory count
-                        if player not in undo.prev_territory_spaces:
-                            undo.prev_territory_spaces[player] = (
-                                self._players[player].territory_spaces
-                                if player in self._players else 0
-                            )
-                        if player in self._players:
-                            self._players[player].territory_spaces += 1
-
-        # Extract buried rings for cost (Option 1 = 1, Option 2 = 0)
-        recovery_option = getattr(move, 'recovery_option', None) or 1
-        cost = 1 if recovery_option == 1 else 0
-
-        # Fallback-class recovery always costs 1
-        if recovery_mode in ("fallback", "stack_strike"):
-            cost = 1
-
-        if cost > 0:
-            extraction_stacks = getattr(move, 'extraction_stacks', None)
-            if extraction_stacks:
-                for stack_key in extraction_stacks:
-                    if stack_key in self._stacks:
-                        stack = self._stacks[stack_key]
-                        # Keep the pre-move snapshot if a stack-strike already
-                        # touched this stack.
-                        if stack_key not in undo.modified_stacks:
-                            undo.modified_stacks[stack_key] = stack.copy()
-                        # Find player's bottommost ring
-                        try:
-                            idx = stack.rings.index(player)
-                            stack.rings.pop(idx)
-                            stack.stack_height = len(stack.rings)
-                            # Credit self-elimination
-                            if player not in undo.prev_eliminated_rings:
-                                undo.prev_eliminated_rings[player] = (
-                                    self._players[player].eliminated_rings
-                                    if player in self._players else 0
-                                )
-                            if player in self._players:
-                                self._players[player].eliminated_rings += 1
-                            self._total_rings_eliminated += 1
-
-                            if stack.stack_height == 0:
-                                undo.removed_stacks[stack_key] = (
-                                    undo.modified_stacks.pop(stack_key)
-                                )
-                                del self._stacks[stack_key]
-                            else:
-                                stack.controlling_player = stack.rings[-1]
-                                cap_height = 0
-                                for r in reversed(stack.rings):
-                                    if r == stack.controlling_player:
-                                        cap_height += 1
-                                    else:
-                                        break
-                                stack.cap_height = cap_height
-                            break
-                        except ValueError:
-                            pass
-
-    def _completed_recovery_line(self, to: Position, player: int) -> list[Position]:
-        """The first line completed at ``to``, as the rules engine picks it."""
-        from app.rules.recovery import _completed_lines_at
-
-        # The helper only reads these board fields.
+        # These lookups only need a read view of the mutable board.
         board = SimpleNamespace(
             type=self._board_type,
             size=self._board_size,
@@ -2199,9 +2060,56 @@ class MutableGameState:
             stacks=self._stacks,
             collapsed_spaces=self._collapsed,
         )
-        line_length = get_effective_line_length(self._board_type, self._max_players)
-        lines = _completed_lines_at(board, player, to, line_length)
-        return lines[0] if lines else []
+        mode = move.recovery_mode
+        positions: list[Position] = []
+        free = False
+        if mode not in ("fallback", "stack_strike"):
+            validation = _validate_recovery_line(board, move, self._max_players)
+            if not validation.valid:
+                raise ValueError(validation.reason)
+            free = validation.option_used == 2
+            positions = list(move.collapse_positions or ()) if free else validation.line_positions
+        payment = None if free else stack_payments.select_recovery_payment(move, self._stacks)
+
+        def remove_marker(pos: Position) -> None:
+            key = BoardManager.get_marker_key(pos, board)
+            marker = self._markers.get(key)
+            if not marker or marker.player != player:
+                raise ValueError("Missing recovery marker")
+            del self._markers[key]
+            undo.removed_markers[key] = marker.copy()
+            self._zobrist_hash ^= self._zobrist.get_marker_hash(key, marker.player)
+
+        remove_marker(move.from_pos)
+        if mode == "stack_strike":
+            target = BoardManager.get_stack_key(move.to, board)
+            stack = self._stacks.get(target)
+            if not stack or not stack.rings:
+                raise ValueError("No stack to strike")
+            if stack.stack_height == 1 or (stack.stack_height == 2 and payment and payment[0] == target):
+                undo.recovery_stack_order = tuple(self._stacks)
+            self._remove_stack_ring(target, player, undo)
+        else:
+            to_key = move.to.to_key()
+            self._markers[to_key] = MutableMarker(position=move.to, player=player)
+            undo.added_markers.add(to_key)
+            self._zobrist_hash ^= self._zobrist.get_marker_hash(to_key, player)
+
+        if positions:
+            for pos in positions:
+                remove_marker(pos)
+                key = pos.to_key()
+                self._collapsed[key] = player
+                undo.added_collapsed.add(key)
+                self._zobrist_hash ^= self._zobrist.get_collapsed_hash(key)
+            if player in self._players:
+                owner = self._players[player]
+                undo.prev_territory_spaces[player] = owner.territory_spaces
+                owner.territory_spaces += len(positions)
+
+        if payment is not None:
+            key, index = payment
+            self._remove_stack_ring(key, player, undo, index)
 
     def _make_process_line(self, move: Move, undo: MoveUndo) -> None:
         """Apply line processing move (PROCESS_LINE, CHOOSE_LINE_OPTION, etc.).

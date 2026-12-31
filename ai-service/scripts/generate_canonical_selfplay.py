@@ -67,6 +67,7 @@ if str(AI_SERVICE_ROOT) not in sys.path:
 from app.coordination.canonical_replay_check import NO_LIMIT, ReplayRound
 from app.coordination.pulled_databases import merge_pulled
 from app.db.game_replay import GameReplayDB
+from app.db.replay_batch_queries import validate_replay_limit
 from app.db.replay_serialization import UnreadableMovesError
 from app.game_engine import GameEngine
 from app.rules.history_validation import validate_canonical_config_for_game
@@ -297,6 +298,7 @@ def run_selfplay_and_parity(
       - run a small canonical self-play soak, and
       - run TS↔Python parity on the resulting DB.
     """
+    validate_replay_limit(parity_limit_games_per_db, "parity_limit_games_per_db")
     summary_path = db_path.with_suffix(db_path.suffix + ".parity_gate.json")
     gate_env = _canonical_gate_env(board_type)
 
@@ -330,10 +332,7 @@ def run_selfplay_and_parity(
                     "num_games": num_games,
                     "returncode": 1,
                 }
-            if (
-                num_existing_games > 5000
-                and (not parity_limit_games_per_db or parity_limit_games_per_db <= 0)
-            ):
+            if num_existing_games > 5000 and parity_limit_games_per_db == 0:
                 print(
                     "[generate_canonical_selfplay] WARNING: parity-only mode will check ALL games "
                     "in this DB; consider setting --parity-limit-games-per-db for a quick smoke pass.",
@@ -352,7 +351,7 @@ def run_selfplay_and_parity(
             "--progress-every",
             "25",
         ]
-        if parity_limit_games_per_db and parity_limit_games_per_db > 0:
+        if parity_limit_games_per_db > 0:
             cmd += ["--limit-games-per-db", str(parity_limit_games_per_db)]
     else:
         print(
@@ -1138,6 +1137,10 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     parsed = parser.parse_args(argv)
+    try:
+        validate_replay_limit(parsed.parity_limit_games_per_db, "--parity-limit-games-per-db")
+    except ValueError as exc:
+        parser.error(str(exc))
 
     # Validate required --board argument
     if not parsed.board:

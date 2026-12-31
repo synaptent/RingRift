@@ -116,7 +116,7 @@ export function exportGoldenGameRecord(argv: string[]): void {
     if (detail.completed === false || !detail.completedAt) {
       throw new Error('A golden game must be completed');
     }
-    const final = service.getStateAtMove(dbPath, detail.gameId, detail.totalMoves);
+    const final = service.getStateAtMove(dbPath, detail.gameId, detail.totalMoves, detail);
     const record = verifiedSelfPlayRecord(detail, final);
     record.metadata.tags.push(
       'golden_candidate',

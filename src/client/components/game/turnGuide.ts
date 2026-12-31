@@ -54,6 +54,8 @@ export interface TurnGuideInput {
   };
   /** The decision the person at this screen has to make, if any. */
   choice?: PlayerChoice | null | undefined;
+  /** Ordinary move marks can be hidden independently of payment and area highlights. */
+  showValidTargets?: boolean;
   /** At least one legal placement exists. */
   canPlace: boolean;
   /** The player may move without placing first. */
@@ -212,7 +214,13 @@ function forPayment(reason: RingEliminationChoice['eliminationContext'], single 
 function forChoice(
   choice: PlayerChoice,
   optional: boolean,
-  { claimReason, lastStackClaims, claimAfterSlide, linePaymentWaived }: TurnGuideInput
+  {
+    claimReason,
+    lastStackClaims,
+    claimAfterSlide,
+    linePaymentWaived,
+    showValidTargets,
+  }: TurnGuideInput
 ): TurnGuide {
   switch (choice.type) {
     case 'line_order':
@@ -248,7 +256,10 @@ function forChoice(
     case 'capture_direction':
       return {
         title: 'Choose where to land',
-        text: 'Press a marked space. You take the top ring of the stack you jump.',
+        text:
+          showValidTargets === false
+            ? 'Choose where to land beyond the stack. You take its top ring.'
+            : 'Press a marked space. You take the top ring of the stack you jump.',
         topic: 'capturing',
       };
   }
@@ -277,15 +288,18 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
 
   if (input.isSending) return { title: 'Sending your move', text: '', topic: null };
 
+  const marks = input.showValidTargets !== false;
+  const landing = marks ? 'a marked space' : 'a landing space';
   if (phase === 'chain_capture') {
     return {
       title: 'Keep jumping',
       text: input.chain
         ? sentences(
-            `Your stack on ${input.chain.from} has to jump again, over ${listed(input.chain.over)}. Press a marked space to land there.`,
+            `Your stack on ${input.chain.from} has to jump again, over ${listed(input.chain.over)}.`,
+            marks ? 'Press a marked space to land there.' : 'Choose where to land after the jump.',
             input.leaving
           )
-        : 'Once you start, you jump until there is nothing left to take. Press a marked space.',
+        : `Once you start, you jump until there is nothing left to take. Press ${landing}.`,
       topic: 'chain_capture',
     };
   }
@@ -293,7 +307,7 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
     return {
       title: optionalStep ? 'You can jump a stack' : 'Jump a stack',
       text: sentences(
-        'Press a marked space to jump over a stack and take its top ring.',
+        `Press ${landing} to jump over a stack and take its top ring.`,
         input.leaving
       ),
       topic: 'capturing',
@@ -325,7 +339,9 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
     return picked
       ? {
           title: 'Slide one space',
-          text: 'Press a marked space next to your marker.',
+          text: marks
+            ? 'Press a marked space next to your marker.'
+            : 'Choose a space next to your marker.',
           topic: 'recovery_action',
         }
       : {
@@ -340,14 +356,16 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
       if (input.canAddRing) {
         return {
           title: 'Press it again to add a ring',
-          text: 'Your ring goes on top, so the stack is yours to move. Or press any other marked space.',
+          text: `Your ring goes on top, so the stack is yours to move. Or ${marks ? 'press any other marked space' : 'place a ring elsewhere'}.`,
           topic: 'ring_placement',
         };
       }
       if (phase === 'ring_placement' && canPlace) {
         return {
           title: 'That stack cannot move',
-          text: 'Press a marked space to place a ring instead.',
+          text: marks
+            ? 'Press a marked space to place a ring instead.'
+            : 'Place a ring elsewhere instead.',
           topic: 'ring_placement',
         };
       }
@@ -360,7 +378,7 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
     return {
       title: `Now move ${picked.height} or more spaces`,
       text: sentences(
-        'Press a marked space.',
+        marks ? 'Press a marked space.' : 'Choose a landing in a straight line from your stack.',
         picked.canJump && 'Jumping over a stack takes its top ring.',
         picked.canLandOnMarker && 'Landing on a marker costs your top ring.',
         input.leaving,
@@ -374,12 +392,17 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
     return canMoveNow
       ? {
           title: opening(actor, 'place a ring or move a stack'),
-          text: 'Press a marked space to add rings there. To move instead, press a stack with your ring on top.',
+          text: sentences(
+            marks ? 'Press a marked space to add rings there.' : 'Choose where to add rings.',
+            'To move instead, press a stack with your ring on top.'
+          ),
           topic: 'ring_placement',
         }
       : {
           title: opening(actor, 'place a ring'),
-          text: 'Press any marked space. Then you move that stack.',
+          text: marks
+            ? 'Press any marked space. Then you move that stack.'
+            : 'Choose where to place your ring. Then move that stack.',
           topic: 'ring_placement',
         };
   }

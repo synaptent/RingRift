@@ -272,6 +272,51 @@ class TestEBMOTrainerParity:
         trainer.optimizer.step()
         trainer.scheduler.step()
 
+    @staticmethod
+    def _input_only_trainer(preload: bool) -> EBMOTrainer:
+        # No network, optimizer or training step.
+        trainer = EBMOTrainer.__new__(EBMOTrainer)
+        trainer.config = EBMOTrainingConfig(batch_size=1, num_workers=0, preload_data=preload)
+        trainer.model = SimpleNamespace(config=_small_ebmo_config())
+        return trainer
+
+    @pytest.mark.parametrize("preload", [False, True])
+    @pytest.mark.parametrize("training", [False, True])
+    @pytest.mark.parametrize("version", [None, 3, 4])
+    def test_trainer_refuses_inputs_whose_feature_version_it_would_lose(
+        self, tmp_path: Path, version: int | None, training: bool, preload: bool
+    ) -> None:
+        """Even one homogeneous file must match the unversioned EBMO checkpoints."""
+        np.savez(
+            tmp_path / "shard[1].npz",
+            features=np.zeros((1, 14, 8, 8), dtype=np.float32),
+            values=np.array([1.0], dtype=np.float32),
+            **({} if version is None else {"feature_version": np.asarray(version)}),
+        )
+        trainer = self._input_only_trainer(preload)
+        directory = str(tmp_path) if training else None
+        patterns = None if training else [str(tmp_path / "shard*.npz")]
+        if version == 4:
+            with pytest.raises(ValueError, match="feature versions"):
+                trainer._create_dataloader(directory, patterns, shuffle=training)
+        else:
+            loader = trainer._create_dataloader(directory, patterns, shuffle=training)
+            assert next(iter(loader))[-1].item() == 1.0
+
+    def test_trainer_checks_the_named_directory_even_with_brackets(self, tmp_path: Path) -> None:
+        for name, version in [("train[1]", 4), ("train1", 3)]:
+            directory = tmp_path / name
+            directory.mkdir()
+            np.savez(
+                directory / "part.npz",
+                features=np.zeros((1, 14, 8, 8), dtype=np.float32),
+                values=np.array([1.0], dtype=np.float32),
+                feature_version=version,
+            )
+        trainer = self._input_only_trainer(preload=True)
+        with pytest.raises(ValueError, match="feature versions"):
+            trainer._create_dataloader(str(tmp_path / "train[1]"), None)
+
     def test_ebmo_trainer_empty_data_dir_is_an_error_not_synthetic(
         self, tmp_path: Path
     ) -> None:

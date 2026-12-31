@@ -1,15 +1,8 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
 import type { LeaderboardQueryInput } from '../../shared/validation/schemas';
+import { leaderboardEntry, type LeaderboardPlayer } from './leaderboardPage';
 
-type Player = {
-  id: string;
-  username: string;
-  rating: number;
-  gamesPlayed: number;
-  gamesWon: number;
-};
-
-type PageRow = { total: number } & (Player | { id: null });
+type PageRow = { total: number } & (LeaderboardPlayer | { id: null });
 
 /** Count a player's appearances in rated seats and rank by overall rating.
  * The count and page share one snapshot, including offsets beyond the last player.
@@ -55,19 +48,8 @@ export async function filteredLeaderboard(
 
   // A count-only row carries the total for an empty page.
   const users = rows
-    .filter((row): row is Player & { total: number } => row.id !== null)
-    .map(({ id, username, rating, gamesPlayed, gamesWon }, index) => ({
-      id,
-      username,
-      rating,
-      gamesPlayed,
-      gamesWon,
-      winRate:
-        gamesPlayed > 0
-          ? Math.min(100, Math.max(0, Math.round((gamesWon / gamesPlayed) * 10000) / 100))
-          : 0,
-      rank: safeOffset + index + 1,
-    }));
+    .filter((row): row is LeaderboardPlayer & { total: number } => row.id !== null)
+    .map((row, index) => leaderboardEntry(row, safeOffset + index + 1));
   const rawTotal = rows[0]?.total ?? 0;
   const parsedTotal = Number(rawTotal);
   return { users, total: Number.isFinite(parsedTotal) && parsedTotal >= 0 ? parsedTotal : 0 };

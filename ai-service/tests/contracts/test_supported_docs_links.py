@@ -30,6 +30,7 @@ AUDIENCE_GUIDES = {
         "packages/ringrift-env/README.md",
         "https://github.com/synaptent/RingRift/releases/tag/public-model-artifacts-2026-04-28",
         "docs/research/SILENT_ALPHAZERO_FAILURES_ARTICLE.md",
+        "docs/research/MULTIPLAYER_EVALUATION.md",
     },
     "docs/start-here/CONTRIBUTOR.md": {
         "QUICKSTART.md",
@@ -49,6 +50,7 @@ SUPPORTED_DOCS = (
     "docs/RESEARCH_SNAPSHOT.md",
     "docs/RESULTS.md",
     "docs/REPRODUCIBILITY.md",
+    "docs/research/MULTIPLAYER_EVALUATION.md",
     "docs/ARCHITECTURE_OVERVIEW.md",
     "docs/CODEBASE_QUALITY_PROGRAM.md",
     "docs/security/SECURITY_THREAT_MODEL.md",

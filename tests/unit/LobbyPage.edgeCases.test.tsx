@@ -179,8 +179,8 @@ describe('LobbyPage edge cases', () => {
     let resolveJoin!: () => void;
     (gameApi.joinGame as jest.Mock).mockImplementation(
       () =>
-        new Promise<void>((res) => {
-          resolveJoin = res;
+        new Promise<{ id: string }>((res) => {
+          resolveJoin = () => res({ id: 'g-join' });
         })
     );
 

@@ -49,15 +49,31 @@ export class RulesBackendFacade {
   };
 
   constructor(
-    private readonly engine: GameEngine,
-    private readonly pythonClient: PythonRulesClient
+    private readonly engine: Pick<
+      GameEngine,
+      'runningHumanClock' | 'getGameState' | 'getValidMoves' | 'makeMove' | 'makeMoveById'
+    >,
+    private readonly pythonClient: Pick<PythonRulesClient, 'evaluateMove'>
   ) {}
+
+  // The timeout callback may still be waiting for the game lock or retrying
+  // it. A late move could otherwise cancel that clock and earn an increment,
+  // or swap the expired seat to the opponent. Leave adjudication to the timer.
+  private expiredClock(): RulesResult | undefined {
+    if (this.engine.runningHumanClock()?.timeRemaining === 0) {
+      return { success: false, error: 'Player clock has expired' };
+    }
+    return undefined;
+  }
 
   /**
    * Apply a canonical Move payload for the current game using the
    * configured rules backend mode.
    */
   async applyMove(move: Omit<Move, 'id' | 'timestamp' | 'moveNumber'>): Promise<RulesResult> {
+    const expired = this.expiredClock();
+    if (expired) return expired;
+
     // swap_sides is a backend-only meta-move; do not route it through
     // the Python rules service even in python/shadow modes.
     if (move.type === 'swap_sides') {
@@ -131,6 +147,9 @@ export class RulesBackendFacade {
    * This mirrors GameEngine.makeMoveById.
    */
   async applyMoveById(playerNumber: number, moveId: string): Promise<RulesResult> {
+    const expired = this.expiredClock();
+    if (expired) return expired;
+
     const mode = getRulesMode();
     const beforeState = this.engine.getGameState();
 

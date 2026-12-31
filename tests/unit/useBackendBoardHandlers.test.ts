@@ -195,7 +195,180 @@ describe('useBackendBoardHandlers', () => {
     });
   });
 
+  describe.each(['hex8', 'hexagonal'] as const)('offered hex placement on %s', (boardType) => {
+    const cell = { x: -1, y: 0, z: 1 };
+    const axial = { x: -1, y: 0 };
+    const offer = (to: Position, ...counts: number[]) =>
+      counts.map((placementCount) =>
+        createMove('place_ring', 1, to, undefined, { placementCount })
+      );
+    const open = (validMoves: Move[]) => {
+      const gameState = createTestGameState({
+        boardType,
+        currentPlayer: 1,
+        currentPhase: 'ring_placement',
+        numPlayers: 2,
+      });
+      const deps = createDeps({ gameState, validMoves });
+      const { result, rerender } = renderHook(useBackendBoardHandlers, { initialProps: deps });
+      return {
+        result,
+        board: gameState.board,
+        send: deps.submitMove,
+        targets: deps.setValidTargets,
+        refresh: (moves: Move[]) => rerender({ ...deps, validMoves: moves }),
+      };
+    };
+    it.each(['tap', 'double', 'dialog'] as const)('submits the server cell by %s', (gesture) => {
+      const { result, board, send } = open(
+        gesture === 'tap' ? offer(axial, 2) : offer(axial, 3, 2, 1)
+      );
+      act(() => {
+        if (gesture === 'tap') result.current.handleCellClick(cell, board);
+        if (gesture === 'double') result.current.handleCellDoubleClick(cell, board);
+        if (gesture === 'dialog') result.current.handleCellContextMenu(cell, board);
+      });
+      if (gesture === 'dialog') {
+        expect(result.current.ringPlacementCountPrompt?.maxCount).toBe(3);
+        act(() => result.current.handleConfirmRingPlacementCount(2));
+      }
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'place_ring', to: axial, placementCount: 2 })
+      );
+    });
+    it('preserves a held press across equivalent cells but invalidates a withdrawn count', () => {
+      const { result, refresh } = open(offer(axial, 2, 1));
+      const key = () => result.current.placementTouchKey(cell);
+      const original = key();
+      expect(original).not.toBeNull();
+      refresh([...offer(cell, 1), ...offer(axial, 2, 2)]);
+      expect(key()).toBe(original);
+      refresh(offer(cell, 1));
+      expect(key()).not.toBe(original);
+    });
+    it.each(['preview', 'dialog'] as const)('retains the %s and uses the reissued cell', (mode) => {
+      const { result, board, send, refresh } = open(offer(cell, 1, 2, 3));
+      const tap = () => act(() => result.current.handleCellClick(cell, board));
+      if (mode === 'preview') {
+        tap();
+        tap();
+      } else act(() => result.current.handleCellContextMenu(cell, board));
+      refresh(offer(axial, 3, 1, 2));
+      expect(send).not.toHaveBeenCalled();
+      if (mode === 'preview') {
+        expect(result.current.pendingRingPlacement?.currentCount).toBe(2);
+        act(() => result.current.confirmPendingRingPlacement());
+      } else {
+        expect(result.current.ringPlacementCountPrompt?.maxCount).toBe(3);
+        act(() => result.current.handleConfirmRingPlacementCount(2));
+      }
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith(expect.objectContaining({ to: axial, placementCount: 2 }));
+    });
+    it('drops the old intent if a count disappeared on refresh', () => {
+      const { result, board, send, refresh } = open(offer(cell, 1, 2));
+      act(() => result.current.handleCellClick(cell, board));
+      act(() => result.current.handleCellClick(cell, board));
+      const old = result.current.confirmPendingRingPlacement;
+      refresh([...offer(axial, 1), ...offer({ x: -1, y: 1 }, 2)]);
+      act(() => old());
+      expect(result.current.pendingRingPlacement).toBeNull();
+      expect(send).not.toHaveBeenCalled();
+    });
+    it('restores distinct available cells on cancellation', () => {
+      const { result, targets } = open([
+        ...offer(axial, 1, 2),
+        ...offer(cell, 3),
+        createMove('place_ring', 2, { x: 1, y: 1 }),
+      ]);
+      act(() => result.current.clearPendingRingPlacement());
+      expect(targets).toHaveBeenLastCalledWith([cell]);
+    });
+  });
+
   describe('queued movement ownership', () => {
+    it.each([
+      ['hex8', 'place_ring', 'axial action'],
+      ['hexagonal', 'place_ring', 'axial action'],
+      ['hex8', 'place_ring', 'axial placement'],
+      ['hex8', 'skip_placement', 'axial action'],
+      ['hexagonal', 'no_placement_action', 'axial action'],
+      ['hex8', 'place_ring', 'different count'],
+      ['hex8', 'place_ring', 'different board'],
+    ] as const)(
+      'completes a queued hex landing only for its %s %s (%s)',
+      (boardType, type, scenario) => {
+        const gameState = createTestGameState({
+          boardType,
+          currentPlayer: 1,
+          currentPhase: 'ring_placement',
+          numPlayers: 2,
+        });
+        const { board } = gameState;
+        const from = { x: -1, y: 0, z: 1 };
+        const to = { x: 2, y: 0, z: -2 };
+        const placing = type === 'place_ring';
+        if (!placing) addStack(board, from, 1, 1);
+        const deps = createDeps({
+          gameState,
+          selected: placing ? undefined : from,
+          validMoves: placing
+            ? [1, 2].map((placementCount) =>
+                createMove(type, 1, from, undefined, { placementCount })
+              )
+            : [createMove(type, 1, from)],
+        });
+        const view = renderHook(useBackendBoardHandlers, { initialProps: deps });
+        if (placing) act(() => view.result.current.handleCellClick(from, board));
+        act(() => view.result.current.handleCellClick(to, board));
+        expect(deps.submitMove).toHaveBeenCalledTimes(1);
+        expect(deps.submitMove).toHaveBeenCalledWith(
+          expect.objectContaining({ type }),
+          expect.any(Function)
+        );
+
+        const recorded = createMove(
+          type,
+          1,
+          scenario === 'axial placement' ? { x: -1, y: 0 } : from,
+          undefined,
+          { placementCount: scenario === 'different count' ? 2 : 1 }
+        );
+        const nextBoard = scenario === 'different board' ? 'hexagonal' : boardType;
+        const next = createTestGameState({
+          boardType: nextBoard,
+          currentPlayer: 1,
+          currentPhase: 'movement',
+          numPlayers: 2,
+        });
+        addStack(next.board, from, 1, 1);
+        const follow = {
+          ...deps,
+          gameState: { ...next, id: gameState.id, moveHistory: [recorded] },
+        };
+        view.rerender({ ...follow, validMoves: null });
+        expect(deps.submitMove).toHaveBeenCalledTimes(1);
+        const axial = scenario === 'axial action';
+        const landing = createMove(
+          'move_stack',
+          1,
+          axial ? { x: 2, y: 0 } : to,
+          axial ? { x: -1, y: 0 } : from
+        );
+        view.rerender({ ...follow, validMoves: [landing] });
+        view.rerender({ ...follow, validMoves: [landing] });
+        if (scenario === 'different count' || scenario === 'different board') {
+          expect(deps.submitMove).toHaveBeenCalledTimes(1);
+          return;
+        }
+        expect(deps.submitMove).toHaveBeenCalledTimes(2);
+        expect(deps.submitMove).toHaveBeenLastCalledWith(
+          expect.objectContaining({ type: 'move_stack', from: landing.from, to: landing.to })
+        );
+      }
+    );
+
     it.each([
       ['place_ring', 'place_ring', 1, true],
       ['place_ring', 'place_ring', 2, false],
@@ -508,6 +681,63 @@ describe('useBackendBoardHandlers', () => {
       expect(setSelected).toHaveBeenCalledWith(undefined);
       expect(setValidTargets).toHaveBeenCalledWith([]);
     });
+  });
+
+  it('prefers the selected axial origin when two jumps reach the same hex landing', () => {
+    const gameState = createTestGameState({
+      boardType: 'hex8',
+      currentPhase: 'capture',
+      currentPlayer: 1,
+    });
+    const selected = { x: 2, y: -3, z: 1 };
+    const landing = { x: 2, y: 0, z: -2 };
+    const from = { x: 2, y: -3 };
+    const captureTarget = { x: 2, y: -1 };
+    const deps = createDeps({
+      gameState,
+      selected,
+      validMoves: [
+        createMove(
+          'overtaking_capture',
+          1,
+          landing,
+          { x: -1, y: 0, z: 1 },
+          { captureTarget: { x: 1, y: 0, z: -1 } }
+        ),
+        createMove('overtaking_capture', 1, landing, from, { captureTarget }),
+      ],
+    });
+    const { result } = renderHook(() => useBackendBoardHandlers(deps));
+    act(() => result.current.handleCellClick(landing, gameState.board));
+    expect(deps.submitMove).toHaveBeenCalledWith({
+      type: 'overtaking_capture',
+      from,
+      captureTarget,
+      to: landing,
+    });
+  });
+
+  it('combines mixed 2D/3D hex capture offers at a nonzero third coordinate', () => {
+    const gameState = createTestGameState({
+      boardType: 'hex8',
+      currentPhase: 'chain_capture',
+      currentPlayer: 1,
+    });
+    const from = { x: -1, y: 0, z: 1 };
+    const axial = { x: -1, y: 0 };
+    const to = { x: 2, y: 0, z: -2 };
+    const deps = createDeps({
+      gameState,
+      validMoves: [
+        createMove('continue_capture_segment', 1, { x: 2, y: 0 }, axial),
+        createMove('continue_capture_segment', 1, to, from),
+        createMove('continue_capture_segment', 1, { x: 3, y: 0 }, from),
+        createMove('continue_capture_segment', 1, { x: 4, y: 0 }, { x: -1, y: 0, z: 3 }),
+      ],
+    });
+    renderHook(() => useBackendBoardHandlers(deps));
+    expect(deps.setSelected).toHaveBeenCalledWith(from);
+    expect(deps.setValidTargets).toHaveBeenCalledWith([to, { x: 3, y: 0, z: -3 }]);
   });
 
   it('keeps overlapping line segments distinct on Hex8 and accepts a unique end', () => {

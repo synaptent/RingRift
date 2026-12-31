@@ -53,6 +53,7 @@ except ImportError:  # Windows
 
 from app.utils.game_files import may_hold_games
 from app.utils.paths import AI_SERVICE_ROOT
+from app.utils.sqlite_utils import SQLITE_SIDECAR_SUFFIXES, has_sqlite_sidecar, write_sqlite_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -261,7 +262,6 @@ _LOCK_NAME = f"{_MARKER_NAME}.lock"
 _TMP_PREFIX = ".ramdrive_sync_tmp_"
 _TMP_SUFFIX = ".part"
 _DB_SUFFIXES = (".db", ".sqlite", ".sqlite3")
-_SQLITE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
 _COPY_CHUNK_SIZE = 65536
 _LOCK_TIMEOUT = 120.0  # Seconds to wait for another program that copies the same folder
 _BACKUP_TIMEOUT = 30.0  # Seconds to wait for a locked database
@@ -278,10 +278,6 @@ _CHANGING_COLUMNS = {
     "source", "quality_score", "quality_category", "engine_mode", "opponent_type",
     "opponent_model_id", "parity_status", "parity_checked_at", "parity_divergence_move",
 }  # fmt: skip
-
-
-def _has_sidecar(path: Path) -> bool:
-    return any(os.path.lexists(f"{path}{suffix}") for suffix in _SQLITE_SIDECAR_SUFFIXES)
 
 
 def _is_db_name(name: str) -> bool:
@@ -346,7 +342,7 @@ def _table_continues(conn: sqlite3.Connection, name: str) -> bool:
 
 
 def _database_continues(new_path: Path, old_path: Path) -> bool:
-    if _has_sidecar(old_path):
+    if has_sqlite_sidecar(old_path):
         return False  # In use, or its newest games are in the -wal file
     try:
         with closing(sqlite3.connect(_sqlite_ro_uri(new_path), uri=True, timeout=5.0)) as conn:
@@ -400,7 +396,7 @@ def _identity(st: os.stat_result) -> tuple:
 def _disk_state(path: Path) -> tuple:
     """What changes when another program writes, replaces or opens the file."""
     st = os.lstat(path)
-    return (*_identity(st), _has_sidecar(path))
+    return (*_identity(st), has_sqlite_sidecar(path))
 
 
 @contextmanager
@@ -434,7 +430,7 @@ def _locked(path: Path) -> Iterator[int | None]:
 
 def _claim(path: Path) -> tuple | None:
     """Create path as an empty file and return its state, or None if the name is taken."""
-    if _has_sidecar(path):
+    if has_sqlite_sidecar(path):
         return None
     try:
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -469,27 +465,16 @@ def _leads_to_storage_drive(link: Path, ram_root: Path) -> bool:
 def _backup_sqlite(src: Path, dst: Path) -> None:
     src_conn: sqlite3.Connection | None = None
     dst_conn: sqlite3.Connection | None = None
-    deadline = time.monotonic() + _BACKUP_TIMEOUT
-
-    def give_up_if_locked(status: int, remaining: int, total: int) -> None:
-        # backup() alone would try again for as long as the database is locked
-        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and time.monotonic() > deadline:
-            raise sqlite3.OperationalError(f"{src} stayed locked for {_BACKUP_TIMEOUT:.0f} seconds")
-
     try:
         src_conn = sqlite3.connect(_sqlite_ro_uri(src), uri=True, timeout=min(5.0, _BACKUP_TIMEOUT))
         dst_conn = sqlite3.connect(str(dst), timeout=5.0)
-        src_conn.backup(dst_conn, progress=give_up_if_locked)
-        dst_conn.execute("PRAGMA journal_mode=DELETE").fetchall()
-        check = dst_conn.execute("PRAGMA quick_check").fetchall()
-        if check != [("ok",)]:
-            raise sqlite3.DatabaseError(f"integrity check failed: {check}")
+        write_sqlite_snapshot(src_conn, dst_conn, timeout=_BACKUP_TIMEOUT)
     finally:
         if dst_conn is not None:
             dst_conn.close()
         if src_conn is not None:
             src_conn.close()
-        for suffix in _SQLITE_SIDECAR_SUFFIXES:
+        for suffix in SQLITE_SIDECAR_SUFFIXES:
             Path(f"{dst}{suffix}").unlink(missing_ok=True)
 
 
@@ -770,7 +755,7 @@ class RamdriveSyncer:
                     fname == _MARKER_NAME
                     or fname.startswith(f"{_MARKER_NAME}.")
                     or (fname.startswith(_TMP_PREFIX) and fname.endswith(_TMP_SUFFIX))
-                    or fname.lower().endswith(_SQLITE_SIDECAR_SUFFIXES)
+                    or fname.lower().endswith(SQLITE_SIDECAR_SUFFIXES)
                 ):
                     continue
 

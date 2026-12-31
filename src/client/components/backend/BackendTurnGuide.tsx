@@ -13,7 +13,7 @@ import type { DecisionAutoResolvedMeta } from '../../../shared/types/websocket';
 import type { HUDViewModel } from '../../adapters/gameViewModels';
 import type { NO_ACTION_MOVE_TYPES } from '../../hooks/useAutoAdvancePhases';
 import type { PendingRingPlacement } from '../../hooks/useBackendBoardHandlers';
-import { useChoiceRevision } from '../../hooks/useChoiceRevision';
+import { preventRepeatedChoice, useChoiceRevision } from '../../hooks/useChoiceRevision';
 import { useTurnHelp, type RulesUxHelpContext } from '../../hooks/useTurnHelp';
 import { AIThinkTimeProgress } from '../AIThinkTimeProgress';
 import { TeachingOverlay } from '../TeachingOverlay';
@@ -56,6 +56,7 @@ export interface BackendTurnGuideProps {
   onChoose: (choice: PlayerChoice, option: PlayerChoice['options'][number]) => void;
   selected: Position | undefined;
   landings: readonly Position[];
+  showValidTargets?: boolean;
   placement: PendingRingPlacement | null;
   onPlacementCount: (count: number) => void;
   onCancelPlacement: () => void;
@@ -130,6 +131,7 @@ export function BackendTurnGuide({
   onChoose,
   selected,
   landings,
+  showValidTargets = true,
   placement,
   onPlacementCount,
   onCancelPlacement,
@@ -220,6 +222,7 @@ export function BackendTurnGuide({
       (placement?.currentCount ?? 0);
     return getTurnGuide({
       phase,
+      showValidTargets,
       actor: {
         name: nameOf(currentPlayer),
         kind: canAct ? 'you' : isComputer ? 'computer' : 'remote',
@@ -279,7 +282,9 @@ export function BackendTurnGuide({
           result?.onShow ? (
             <Button onClick={result.onShow}>See the result</Button>
           ) : retryPass ? (
-            <Button onClick={retryPass}>{movingAutomatically ? 'Retry move' : 'Retry pass'}</Button>
+            <Button onClick={retryPass} onKeyDown={preventRepeatedChoice}>
+              {movingAutomatically ? 'Retry move' : 'Retry pass'}
+            </Button>
           ) : canAct && placement ? (
             <Button variant="outline" onClick={onCancelPlacement}>
               Take it back
@@ -296,6 +301,7 @@ export function BackendTurnGuide({
                 revision,
               ])}
               onClick={onDecline}
+              onKeyDown={preventRepeatedChoice}
               data-testid={`backend-skip-${optionalStep}-button`}
             >
               {DECLINE_LABEL[optionalStep]}
@@ -322,7 +328,7 @@ export function BackendTurnGuide({
             <p className="text-soft">
               Or take over the first player's position. You can only do this now.
             </p>
-            <Button variant="outline" onClick={onSwapColours}>
+            <Button variant="outline" onKeyDown={preventRepeatedChoice} onClick={onSwapColours}>
               Swap colours
             </Button>
           </div>

@@ -20,9 +20,9 @@ function Key({ children }: { children: string }) {
 
 const PLACING: Record<BoardControlsOverlayMode, string | null> = {
   sandbox:
-    'After you place a ring, you can place up to three before you move the stack. Holding a finger on a space, or right-clicking it, asks how many first.',
+    'Press an empty space to place a ring. Press it again to add a ring, up to three before you move. Hold a finger down or right-click to choose how many first. Use Undo to take back the placement.',
   backend:
-    'To place more than one ring, press the same space again before you move. Cancel or Esc takes the rings back.',
+    'To change the ring count, press the same space again. While the rings are still a preview, choose Take it back or press Esc to cancel.',
   spectator: null,
 };
 
@@ -33,7 +33,7 @@ const KEYS: ReadonlyArray<{
 }> = [
   { keys: ['Arrow keys'], does: 'Move around the board' },
   { keys: ['Enter', 'Space'], does: 'Press the outlined space', only: 'play' },
-  { keys: ['Esc'], does: 'Let go of the stack you picked', only: 'play' },
+  { keys: ['Esc'], does: 'Clear your selection when free to choose another stack', only: 'play' },
   { keys: ['Ctrl+Z', '⌘Z'], does: 'Take back your last move', only: 'sandbox' },
   { keys: ['Home', 'End'], does: 'Go to the first or last space' },
   { keys: ['M'], does: 'Turn sound on or off' },
@@ -85,8 +85,8 @@ export function BoardControlsOverlay({ mode, onClose }: BoardControlsOverlayProp
           ) : (
             <>
               <p className="text-soft">
-                Press a marked space to use it, or drag a stack there. To let go of a stack you
-                picked, press it again.
+                Press a marked space to use it, or drag a stack there. After you place rings, you
+                must move that stack.
               </p>
               <p className="text-soft">{PLACING[mode]}</p>
             </>

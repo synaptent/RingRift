@@ -210,11 +210,17 @@ class TestS3Storage:
 
             storage = S3Storage(bucket="test-bucket")
 
+            def write_download(bucket, key, path):
+                assert (bucket, key) == ("test-bucket", "test-key")
+                Path(path).write_bytes(b"downloaded")
+
+            mock_s3.download_file.side_effect = write_download
             with tempfile.TemporaryDirectory() as tmpdir:
                 dest = os.path.join(tmpdir, "dest.txt")
                 storage.download("test-key", dest)
 
                 mock_s3.download_file.assert_called_once()
+                assert Path(dest).read_bytes() == b"downloaded"
 
     def test_s3_exists_mocked(self):
         """Test S3 exists with mocked client."""

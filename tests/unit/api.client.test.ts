@@ -384,10 +384,17 @@ describe('API Client', () => {
           isPrivate: false,
           maxPlayers: 2,
         };
+        const createdGame = {
+          ...mockGame,
+          boardType: createRequest.boardType,
+          isRated: createRequest.isRated,
+          player2Id: null,
+          status: 'waiting',
+        };
         const mockResponse = {
           data: {
             data: {
-              game: mockGame,
+              game: createdGame,
             },
           },
         };
@@ -398,7 +405,7 @@ describe('API Client', () => {
         expect(mockAxiosInstance.post).toHaveBeenCalledWith('/games', createRequest, {
           timeout: 30_000,
         });
-        expect(result).toEqual(mockGame);
+        expect(result).toEqual(createdGame);
       });
 
       it('should create game with AI opponents', async () => {
@@ -414,10 +421,17 @@ describe('API Client', () => {
             mode: 'local_heuristic',
           },
         };
+        const createdGame = {
+          ...mockGame,
+          boardType: createRequest.boardType,
+          isRated: createRequest.isRated,
+          player2Id: null,
+          status: 'active',
+        };
         const mockResponse = {
           data: {
             data: {
-              game: mockGame,
+              game: createdGame,
             },
           },
         };
@@ -428,8 +442,35 @@ describe('API Client', () => {
         expect(mockAxiosInstance.post).toHaveBeenCalledWith('/games', createRequest, {
           timeout: 30_000,
         });
-        expect(result).toEqual(mockGame);
+        expect(result).toEqual(createdGame);
       });
+
+      it.each([
+        [2, 'active'],
+        [3, 'waiting'],
+      ] as const)(
+        'creation reply matches the request with one AI and %s seats',
+        async (maxPlayers, status) => {
+          const request: CreateGameRequest = {
+            boardType: 'square8',
+            timeControl: mockTimeControl,
+            isRated: false,
+            isPrivate: false,
+            maxPlayers,
+            aiOpponents: { count: 1, difficulty: [4], mode: 'service' },
+          };
+          const createdGame = {
+            id: 'game-with-ai',
+            player1Id: 'user-123',
+            player2Id: null,
+            maxPlayers,
+            status,
+          };
+          mockAxiosInstance.post.mockResolvedValueOnce({ data: { data: { game: createdGame } } });
+          await expect(gameApi.createGame(request)).resolves.toEqual(createdGame);
+          expect(mockAxiosInstance.post).toHaveBeenCalledTimes(1);
+        }
+      );
 
       it('should handle game creation failure', async () => {
         const error = new Error('Invalid board type') as AxiosError;

@@ -39,6 +39,7 @@ import type { WebSocketServer } from '../websocket/server';
 import { assertUserCanViewGame } from './game/accessControl';
 import type { GameRouteContext } from './game/routeContext';
 import { toGameReply } from './game/gameReply';
+import { playerGamePage } from './game/playerGames';
 import { joinGame } from './game/joinGame';
 import { registerCreateGameRoute } from './game/createGameRoute';
 import { registerLeaveGameRoute } from './game/leaveGameRoute';
@@ -618,7 +619,7 @@ sandboxHelperRoutes.get(
  *     summary: Get user's games
  *     description: |
  *       Returns a paginated list of games the authenticated user is participating in.
- *       Can be filtered by game status.
+ *       Filter by status, board and seat count. Completed includes older finished games.
  *     tags: [Games]
  *     security:
  *       - bearerAuth: []
@@ -629,6 +630,19 @@ sandboxHelperRoutes.get(
  *           type: string
  *           enum: [waiting, active, completed, abandoned, paused]
  *         description: Filter by game status
+ *       - in: query
+ *         name: boardType
+ *         schema:
+ *           type: string
+ *           enum: [square8, square19, hex8, hexagonal]
+ *         description: Filter by board
+ *       - in: query
+ *         name: maxPlayers
+ *         schema:
+ *           type: integer
+ *           minimum: 2
+ *           maximum: 4
+ *         description: Filter by the configured number of seats
  *       - in: query
  *         name: limit
  *         schema:
@@ -684,7 +698,7 @@ router.get(
   '/',
   validateQuery(GameListingQuerySchema),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-    const { status, limit, offset } = getValidatedQuery<GameListingQueryInput>(req);
+    const query = getValidatedQuery<GameListingQueryInput>(req);
 
     const prisma = getDatabaseClient();
     if (!prisma) {
@@ -693,33 +707,7 @@ router.get(
 
     const userId = getAuthUserId(req);
 
-    const whereClause: Prisma.GameWhereInput = {
-      OR: [
-        { player1Id: userId },
-        { player2Id: userId },
-        { player3Id: userId },
-        { player4Id: userId },
-      ],
-    };
-
-    if (status === PrismaGameStatus.completed) {
-      whereClause.status = { in: [PrismaGameStatus.completed, PrismaGameStatus.finished] };
-    } else if (status) {
-      whereClause.status = status;
-    }
-
-    const games = await prisma.game.findMany({
-      where: whereClause,
-      include: {
-        player1: { select: { id: true, username: true, rating: true } },
-        player2: { select: { id: true, username: true, rating: true } },
-        player3: { select: { id: true, username: true, rating: true } },
-        player4: { select: { id: true, username: true, rating: true } },
-      },
-      orderBy: { createdAt: 'desc' },
-      take: limit,
-      skip: offset,
-    });
+    const { games, pagination } = await playerGamePage(prisma, userId, query);
 
     // Project a lightweight terminal result reason for completed/abandoned games
     // so profile/recent-games views can distinguish resignation/abandonment/timeout
@@ -745,20 +733,7 @@ router.get(
       };
     });
 
-    const total = await prisma.game.count({ where: whereClause });
-
-    res.json({
-      success: true,
-      data: {
-        games: serializedGames,
-        pagination: {
-          total,
-          limit,
-          offset,
-          hasMore: offset + limit < total,
-        },
-      },
-    });
+    res.json({ success: true, data: { games: serializedGames, pagination } });
   })
 );
 

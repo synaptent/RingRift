@@ -95,3 +95,43 @@ it('does not infer a target or use unrelated or invalid capture metadata', () =>
     expect(reviewStepHighlights({ ...jump, captureTarget }, 'square8')).toEqual(endpoints);
   }
 });
+
+it('puts each axial recording on the same Hex8 cells as the original two jumps', async () => {
+  const review = jumps('hex8');
+  const moves = review.moves.map((jump, i) => {
+    const moveNumber = i + 1;
+    const moveData = JSON.stringify({ ...jump, moveNumber }, (key, value) =>
+      key === 'z' ? undefined : value
+    );
+    const step = readStoredMove({ moveNumber, moveType: jump.type, moveData }, moveNumber, 2);
+    if (!step.from || !step.to || !step.captureTarget) throw new Error('Incomplete jump');
+    return { ...jump, from: step.from, to: step.to, captureTarget: step.captureTarget };
+  });
+  render(<GameReviewDialog load={async () => ({ ...review, moves })} onBack={jest.fn()} />);
+  const slider = await screen.findByLabelText('Move scrubber');
+  for (const step of [1, 2, 1]) {
+    fireEvent.change(slider, { target: { value: String(step) } });
+    const [x, over, to] = step === 1 ? [-3, -2, -1] : [-1, 2, 3];
+    expect(screen.getByTestId('review-step')).toHaveTextContent(step === 1 ? 'e7' : 'e3');
+    expect(screen.getByLabelText(/Move started here/)).toHaveAttribute('data-x', String(x));
+    expect(screen.getByLabelText(/Jumped over this cell/)).toHaveAttribute('data-x', String(over));
+    expect(screen.getByLabelText(/Move ended here/)).toHaveAttribute('data-x', String(to));
+    expect(moves[step - 1].captureTarget.z).toBeUndefined();
+  }
+});
+
+it.each([
+  { x: -2, y: 0, z: -2 },
+  { x: -3, y: 0 },
+  { x: -1, y: 0 },
+])('does not give an axial recording a false jump target at %p', async (captureTarget) => {
+  const review = jumps('hex8');
+  const moves = [{ ...review.moves[0], captureTarget }];
+  render(<GameReviewDialog load={async () => ({ ...review, moves })} onBack={jest.fn()} />);
+  fireEvent.change(await screen.findByLabelText('Move scrubber'), { target: { value: '1' } });
+  const text = screen.getByTestId('review-step').textContent ?? '';
+  expect(text.match(/e8/g)).toHaveLength(1);
+  expect(text.match(/e6/g)).toHaveLength(1);
+  expect(text).not.toContain('e7');
+  expect(screen.queryByLabelText(/Jumped over this cell/)).toBeNull();
+});

@@ -8,7 +8,7 @@ import { ButtonLink } from '../components/ui/ButtonLink';
 import { InlineAlert } from '../components/ui/InlineAlert';
 import { useAuth } from '../contexts/AuthContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
-import { gameApi } from '../services/api';
+import { gameApi, UnconfirmedGameCreation } from '../services/api';
 import { extractErrorMessage } from '../utils/errorReporting';
 
 const TIME_CONTROL = { type: 'rapid', initialTime: 900, increment: 10 } as const;
@@ -18,7 +18,7 @@ function PrivateGameCreator({ viewerId }: { viewerId: string }) {
   const navigate = useNavigate();
   const [board, setBoard] = useState<BoardType>('square8');
   const [creating, setCreating] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ message: string; unconfirmed: boolean } | null>(null);
   const busy = useRef(false);
   const mounted = useRef(true);
   useLayoutEffect(() => {
@@ -47,7 +47,10 @@ function PrivateGameCreator({ viewerId }: { viewerId: string }) {
       if (mounted.current) navigate(`/game/${game.id}`);
     } catch (err: unknown) {
       if (mounted.current)
-        setError(extractErrorMessage(err, 'Could not create the game. Try again.'));
+        setError({
+          message: extractErrorMessage(err, 'Could not create the game. Try again.'),
+          unconfirmed: err instanceof UnconfirmedGameCreation,
+        });
     } finally {
       busy.current = false;
       if (mounted.current) setCreating(false);
@@ -57,10 +60,27 @@ function PrivateGameCreator({ viewerId }: { viewerId: string }) {
   return (
     <>
       <BoardPicker online value={board} onChange={setBoard} />
-      {error && <InlineAlert variant="error">{error}</InlineAlert>}
-      <Button type="button" size="lg" disabled={creating} onClick={() => void createGame()}>
-        {creating ? 'Creating the game…' : 'Create the game'}
-      </Button>
+      {error && <InlineAlert variant="error">{error.message}</InlineAlert>}
+      <div className="flex flex-wrap gap-3">
+        {error?.unconfirmed && (
+          <ButtonLink to="/lobby" size="lg">
+            Check my games
+          </ButtonLink>
+        )}
+        <Button
+          type="button"
+          size="lg"
+          variant={error?.unconfirmed ? 'outline' : 'primary'}
+          disabled={creating}
+          onClick={() => void createGame()}
+        >
+          {creating
+            ? 'Creating the game…'
+            : error?.unconfirmed
+              ? 'Create another game'
+              : 'Create the game'}
+        </Button>
+      </div>
     </>
   );
 }

@@ -425,6 +425,103 @@ describe('SelfPlayGameService', () => {
       });
     });
 
+    describe('coherent replay reads', () => {
+      // Commit on a second connection between two real SELECTs. No sleeps,
+      // writes through the read-only handle or assumptions about relative speed.
+      function duringRead<T>(before: RegExp, update: string, read: () => T) {
+        const writer = new Database(archive);
+        try {
+          writer.pragma('journal_mode = WAL');
+          const reader = service['getDb'](archive);
+          const prepare = reader.prepare.bind(reader);
+          let committed = false;
+          const spy = jest.spyOn(reader, 'prepare').mockImplementation((sql) => {
+            if (!committed && before.test(sql)) {
+              writer.exec(update);
+              committed = true;
+            }
+            return prepare(sql);
+          });
+          try {
+            const result = read();
+            expect(committed).toBe(true);
+            expect(reader.inTransaction).toBe(false);
+            return result;
+          } finally {
+            spy.mockRestore();
+          }
+        } finally {
+          writer.close();
+        }
+      }
+
+      it('keeps the move list together with the summary while a game grows', () => {
+        const db = new Database(archive);
+        try {
+          db.exec("UPDATE games SET total_moves=0, total_turns=0 WHERE game_id='game-003'");
+        } finally {
+          db.close();
+        }
+        const read = () => service.getGame(archive, 'game-003');
+        const before = duringRead(
+          /FROM game_moves/i,
+          `BEGIN;
+           UPDATE games SET total_moves=1, total_turns=1 WHERE game_id='game-003';
+           INSERT INTO game_moves (game_id,move_number,turn_number,player,phase,move_type,move_json)
+           VALUES ('game-003',0,1,1,'ring_placement','place_ring','{"type":"place_ring","player":1}');
+           COMMIT;`,
+          read
+        );
+        expect(before).toMatchObject({ totalMoves: 0, moves: [] });
+        expect(read()).toMatchObject({ totalMoves: 1, moves: [{ moveNumber: 0 }] });
+      });
+
+      it('counts games and outcomes in the same snapshot when a recording arrives', () => {
+        const read = () => service.getStats(archive);
+        const before = duringRead(
+          /GROUP BY num_players/i,
+          `INSERT INTO games (game_id,board_type,num_players,winner,total_moves,created_at,completed_at)
+           VALUES ('new','square8',2,2,0,'2026-01-01','2026-01-02')`,
+          read
+        );
+        expect(before).toMatchObject({ totalGames: 3, byNumPlayers: { 2: 2, 3: 1 } });
+        expect(before.byWinner).toEqual({ p1: 1, draw: 1, unfinished: 1 });
+        expect(read()).toMatchObject({
+          totalGames: 4,
+          byNumPlayers: { 2: 3 },
+          byWinner: { p2: 1 },
+        });
+      });
+
+      it.each(['active', 'paused', 'abandoned', 'waiting'])(
+        'keeps a listed seat out of the win totals while status is %s',
+        (status) => {
+          const db = new Database(archive);
+          try {
+            db.exec('ALTER TABLE games ADD COLUMN game_status TEXT');
+            db.prepare("UPDATE games SET game_status = ? WHERE game_id = 'game-001'").run(status);
+          } finally {
+            db.close();
+          }
+          expect(service.listGames(archive, { hasWinner: true })).toMatchObject([
+            { gameId: 'game-001', completed: false, winner: 1 },
+          ]);
+          expect(service.getStats(archive).byWinner).toEqual({ draw: 1, unfinished: 2 });
+        }
+      );
+
+      it('does not treat an empty completion time as a win in a timestamp-only archive', () => {
+        const db = new Database(archive);
+        try {
+          db.exec("UPDATE games SET completed_at = '' WHERE game_id = 'game-001'");
+        } finally {
+          db.close();
+        }
+        expect(service.getGame(archive, 'game-001')).toMatchObject({ completed: false, winner: 1 });
+        expect(service.getStats(archive).byWinner).toEqual({ draw: 1, unfinished: 2 });
+      });
+    });
+
     describe('playback cache', () => {
       function copies(count: number) {
         return Array.from({ length: count }, (_, i) => {
@@ -821,6 +918,11 @@ describe('strict self-play import and fixture curation', () => {
       expect(source.terminationReason).toBe(label);
     }
   );
+
+  it('refuses a detail from a different recording without rereading the file', () => {
+    const service = new SelfPlayGameService();
+    expect(service.getStateAtMove('synthetic.db', 'different', 0, detail)).toBeNull();
+  });
 
   it('cannot curate an explicitly unfinished game even with a last-move timestamp', () => {
     expect(() => verifiedSelfPlayRecord({ ...detail, completed: false }, final)).toThrow(

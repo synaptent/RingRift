@@ -26,7 +26,9 @@ import { computeProgressSnapshot, hashGameState } from '../../src/shared/engine'
 import * as turnOrchestrator from '../../src/shared/engine/orchestration/turnOrchestrator';
 import * as envFlags from '../../src/shared/utils/envFlags';
 import * as parity from '../../src/server/utils/rulesParityMetrics';
-import type { GameState, Move, LpsTrackingState } from '../../src/shared/types/game';
+import type { LpsTrackingState } from '../../src/shared/engine/lpsTracking';
+import type { ProcessTurnResult } from '../../src/shared/engine/orchestration/types';
+import type { GameState, Move } from '../../src/shared/types/game';
 import { createTestGameState } from '../utils/fixtures';
 
 describe('RulesBackendFacade safety regressions', () => {
@@ -47,6 +49,7 @@ describe('RulesBackendFacade safety regressions', () => {
 
     const engine = {
       getGameState: jest.fn(() => beforeState),
+      runningHumanClock: jest.fn(),
       makeMove: jest.fn(async () => {
         callCount += 1;
         // Real stateful GameEngine rejects the duplicate second call of the same move.
@@ -69,12 +72,13 @@ describe('RulesBackendFacade safety regressions', () => {
       })),
     };
 
-    const facade = new RulesBackendFacade(engine as never, pythonClient as never);
+    const facade = new RulesBackendFacade(engine, pythonClient);
     const result = await facade.applyMove({
       type: 'place_ring',
       player: 1,
       to: { x: 0, y: 0 },
-    } as Omit<Move, 'id' | 'timestamp' | 'moveNumber'>);
+      thinkTime: 0,
+    });
 
     expect(engine.makeMove).toHaveBeenCalledTimes(1);
     expect(result.success).toBe(true);
@@ -98,6 +102,7 @@ describe('RulesBackendFacade safety regressions', () => {
 
     const engine = {
       getGameState: jest.fn(() => beforeState),
+      runningHumanClock: jest.fn(),
       makeMove: jest.fn(async () => {
         throw new Error('TS internal state error');
       }),
@@ -114,14 +119,15 @@ describe('RulesBackendFacade safety regressions', () => {
       })),
     };
 
-    const facade = new RulesBackendFacade(engine as never, pythonClient as never);
+    const facade = new RulesBackendFacade(engine, pythonClient);
 
     await expect(
       facade.applyMove({
         type: 'place_ring',
         player: 1,
         to: { x: 0, y: 0 },
-      } as Omit<Move, 'id' | 'timestamp' | 'moveNumber'>)
+        thinkTime: 0,
+      })
     ).rejects.toThrow('TS internal state error');
 
     await expect(facade.applyMoveById(1, 'm1')).rejects.toThrow('TS makeMoveById crash');
@@ -145,6 +151,7 @@ describe('RulesBackendFacade safety regressions', () => {
 
     const engine = {
       getGameState: jest.fn(() => beforeState),
+      runningHumanClock: jest.fn(),
       makeMove: jest.fn(async () => ({ success: true, gameState: afterState })),
       makeMoveById: jest.fn(),
       getValidMoves: jest.fn(),
@@ -160,12 +167,13 @@ describe('RulesBackendFacade safety regressions', () => {
       })),
     };
 
-    const facade = new RulesBackendFacade(engine as never, pythonClient as never);
+    const facade = new RulesBackendFacade(engine, pythonClient);
     await facade.applyMove({
       type: 'place_ring',
       player: 1,
       to: { x: 0, y: 0 },
-    } as Omit<Move, 'id' | 'timestamp' | 'moveNumber'>);
+      thinkTime: 0,
+    });
 
     expect(metricsSpy).toHaveBeenCalledWith({
       mismatchType: 'hash',
@@ -178,6 +186,24 @@ describe('RulesBackendFacade safety regressions', () => {
 });
 
 describe('TurnEngineAdapter safety regressions', () => {
+  function completedTurn(nextState: GameState, processedMove: Move): ProcessTurnResult {
+    return {
+      nextState,
+      status: 'complete',
+      pendingDecision: undefined,
+      victoryResult: undefined,
+      metadata: {
+        processedMove,
+        durationMs: 1,
+        phasesTraversed: [],
+        linesDetected: 0,
+        regionsProcessed: 0,
+        sInvariantBefore: 0,
+        sInvariantAfter: 0,
+      },
+    };
+  }
+
   afterEach(() => {
     jest.restoreAllMocks();
   });
@@ -209,17 +235,7 @@ describe('TurnEngineAdapter safety regressions', () => {
           context: { description: 'no territory' },
         });
         resolvedMoves.push(m1, m2);
-        return {
-          nextState: state,
-          status: 'complete',
-          metadata: {
-            processedMove: _move,
-            durationMs: 1,
-            phasesTraversed: [],
-            sInvariantBefore: 0,
-            sInvariantAfter: 0,
-          },
-        };
+        return completedTurn(state, _move);
       });
 
     const adapter = new TurnEngineAdapter({
@@ -258,24 +274,18 @@ describe('TurnEngineAdapter safety regressions', () => {
     const baseState = createTestGameState();
     const emitted: Array<{ event: string; payload: unknown }> = [];
 
-    jest.spyOn(turnOrchestrator, 'processTurnAsync').mockResolvedValueOnce({
-      nextState: baseState,
-      status: 'complete',
-      victoryResult: {
-        isGameOver: true,
-        winner: undefined,
-        reason: 'stalemate_resolution',
-        scores: [],
-        tieBreaker: undefined,
-      },
-      metadata: {
-        processedMove: {} as Move,
-        durationMs: 1,
-        phasesTraversed: [],
-        sInvariantBefore: 0,
-        sInvariantAfter: 0,
-      },
-    });
+    jest
+      .spyOn(turnOrchestrator, 'processTurnAsync')
+      .mockImplementationOnce(async (state, move) => ({
+        ...completedTurn(state, move),
+        victoryResult: {
+          isGameOver: true,
+          winner: undefined,
+          reason: 'stalemate_resolution',
+          scores: [],
+          tieBreaker: undefined,
+        },
+      }));
 
     const adapter = new TurnEngineAdapter({
       stateAccessor: {

@@ -17,6 +17,7 @@ import os
 import random
 import sys
 import time
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from itertools import combinations
@@ -31,7 +32,7 @@ PROJECT_ROOT = SCRIPT_DIR.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from app.ai.serving_checkpoint import checkpoint_digest, QUARANTINED
+from app.ai.serving_checkpoint import checkpoint_digest, checkpoint_permitted
 from app.ai.heuristic_ai import HeuristicAI
 from app.ai.random_ai import RandomAI
 from app.models import AIConfig, BoardType, GameStatus
@@ -311,6 +312,23 @@ def _block_interval(scores: list[float], players: int, seed: int) -> tuple[float
     return min(low, estimates[49]), max(high, estimates[1950])
 
 
+def _checkpoint_identities(
+    participants: Iterable[Participant], *, dry_run: bool = False
+) -> dict[str, str | None]:
+    identities = {}
+    for entry in participants:
+        if entry.kind != "model":
+            continue
+        if not entry.path:
+            raise ValueError(f"model participant {entry.name!r} has no path")
+        path = Path(entry.path)
+        digest = checkpoint_digest(path)
+        if not dry_run and (not digest or not checkpoint_permitted(path, digest)):
+            raise SystemExit(f"Missing, quarantined or checksum-mismatched model for {entry.name}")
+        identities[entry.name] = digest
+    return identities
+
+
 def _play_pair_game(
     env,
     ai_cache: dict[tuple[str, int], Any],
@@ -320,6 +338,7 @@ def _play_pair_game(
     game_index: int,
     budget: int,
     seed_base: int,
+    identities: dict[str, str | None],
 ) -> tuple[int | None, int]:
     num_players = env.num_players if hasattr(env, "num_players") else loop.NUM_PLAYERS
     a_player = (game_index % num_players) + 1
@@ -357,8 +376,15 @@ def _play_pair_game(
         selected = _matched_action(ai.select_move(state), legal)
         participant = a if current_player == a_player else b
         if participant.kind == "model":
-            actual = getattr(getattr(ai, "neural_net", None), "loaded_checkpoint_path", None)
-            if not actual or Path(actual).resolve() != Path(participant.path).resolve():
+            net = getattr(ai, "neural_net", None)
+            actual = getattr(net, "loaded_checkpoint_path", None)
+            expected = identities.get(participant.name)
+            if (
+                not actual
+                or Path(actual).resolve() != Path(participant.path).resolve()
+                or not expected
+                or getattr(net, "loaded_checkpoint_sha256", None) != expected
+            ):
                 raise RuntimeError(f"Unexpected model or fallback for {participant.name}")
         state, _, done, info = env.step(selected)
         move_count += 1
@@ -380,7 +406,13 @@ def run_pair(
     games: int,
     budget: int,
     seed_base: int,
+    identities: dict[str, str | None] | None = None,
 ) -> dict[str, Any]:
+    # Pin the pair to the same bytes recorded in the report, including when
+    # an earlier pair took long enough for a checkpoint to be replaced.
+    pinned = _checkpoint_identities((a, b))
+    if identities is not None and any(identities.get(k) != v for k, v in pinned.items()):
+        raise RuntimeError("Checkpoint changed before gauntlet pair")
     start = time.time()
     a_wins = 0
     b_wins = 0
@@ -402,6 +434,7 @@ def run_pair(
             game_index=game_index,
             budget=budget,
             seed_base=seed_base,
+            identities=pinned,
         )
         scores.append((1.0 / players) if winner is None else float(winner == a_player))
         seat_key = str(a_player)
@@ -428,6 +461,8 @@ def run_pair(
                 draws,
             )
 
+    if _checkpoint_identities((a, b)) != pinned:
+        raise RuntimeError("Checkpoint changed during gauntlet pair")
     score = _score_from_counts(a_wins, b_wins, draws, num_players=players)
     ci_low, ci_high = _wilson_interval(a_wins + (1.0 / players) * draws, games)
     lower, upper = _block_interval(scores, players, seed_base)
@@ -572,7 +607,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Pin a participant rating for anchored least-squares calibration.",
     )
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--resume", action="store_true")
+    parser.add_argument(
+        "--resume", action="store_true",
+        help="Continue a matching run. Model runs require verified checkpoint identities (v3).",
+    )
     parser.add_argument("--dry-run", action="store_true")
     return parser
 
@@ -602,18 +640,15 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     payload: dict[str, Any] = _load_existing_results(args.output) if args.resume else {}
-    identities = {}
-    for entry in participants.values():
-        if entry.kind == "model" and entry.path:
-            digest = checkpoint_digest(Path(entry.path))
-            if not args.dry_run and (not digest or digest in QUARANTINED):
-                raise SystemExit(f"Missing or quarantined model for {entry.name}")
-            identities[entry.name] = digest
+    identities = _checkpoint_identities(participants.values(), dry_run=args.dry_run)
+    if identities and payload and payload.get("schema_version") == 2:
+        raise SystemExit("Cannot resume path-only model results; use a new --output file")
     previous = dict(payload)
     completed = dict(payload.get("pair_results_by_key", {}))
     payload.update(
         {
-            "schema_version": 2,
+            # Never reuse model scores from path-only checks on resume.
+            "schema_version": 3 if identities else 2,
             "checkpoint_sha256": identities,
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "purpose": (
@@ -662,6 +697,7 @@ def main(argv: list[str] | None = None) -> int:
             games=args.games,
             budget=args.budget,
             seed_base=args.seed_base,
+            identities=identities,
         )
         payload["pair_results_by_key"] = completed
         payload["pair_results"] = list(completed.values())

@@ -1,5 +1,7 @@
+import pytest
+
 from app.models import BoardType, MoveType, Position
-from app.models.game_record import MoveRecord, _generate_rrn, parse_rrn_move
+from app.models.game_record import MoveRecord, _generate_rrn, parse_rrn_move, rrn_to_moves
 
 
 def test_signed_coordinates_and_canonical_decisions():
@@ -19,3 +21,19 @@ def test_signed_coordinates_and_canonical_decisions():
             assert _generate_rrn(record, board) == notation
             assert parse_rrn_move(notation, board) == (kind, start, end)
         assert parse_rrn_move("O2", board)[0] == MoveType.CHOOSE_LINE_OPTION
+
+
+@pytest.mark.parametrize("kind", [MoveType.RESIGN, MoveType.TIMEOUT])
+def test_departure_tokens_in_compact_record(kind):
+    record = MoveRecord(moveNumber=3, player=1, thinkTimeMs=0, type=kind)
+    token = _generate_rrn(record, BoardType.SQUARE8)
+    assert token == f"?{kind.value}"
+    board, players, seed, moves = rrn_to_moves(f"square8:2:12345:Pa1 Ph8 {token}")
+    assert (board, players, seed) == (BoardType.SQUARE8, 2, 12345)
+    assert moves[2] == (kind, None, None)
+
+
+@pytest.mark.parametrize("token", ["?claim", "?resign2", "?timeout+", "?move_ring", "?place_ring"])
+def test_unknown_or_spatial_tokens_are_not_bare_actions(token):
+    with pytest.raises(ValueError):
+        parse_rrn_move(token, BoardType.SQUARE8)

@@ -1,0 +1,168 @@
+import '@testing-library/jest-dom';
+import { render, screen } from '@testing-library/react';
+import { SandboxTurnGuide } from '../../../src/client/components/sandbox/SandboxTurnGuide';
+import {
+  lastTurnScore,
+  toSandboxVictoryViewModel,
+} from '../../../src/client/components/sandbox/lastTurnScore';
+import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
+import { rulesForNewGame } from '../../../src/shared/engine/standardRules';
+import type { GameState, Move } from '../../../src/shared/types/game';
+import {
+  addStack,
+  createTestGameState,
+  createTestMove,
+  createTestPlayer,
+} from '../../utils/fixtures';
+
+it('explains a marker payment after a complete reply including automatic phase records', async () => {
+  const game = new ClientSandboxEngine({
+    config: {
+      boardType: 'square8',
+      numPlayers: 2,
+      playerKinds: ['human', 'human'],
+      rulesOptions: rulesForNewGame('square8', 2),
+    },
+    interactionHandler: { requestChoice: jest.fn() },
+  });
+  // As in the engine scoring example, the single ring landing back on h5
+  // disappears, leaving the stack on h3. Play the reply by hand as well.
+  for (const [x, y, toX, toY, count] of [
+    [7, 4, 7, 2, 1],
+    [6, 5, 0, 5, 2],
+    [1, 4, 7, 4, 1],
+    [3, 7, 3, 6, 1],
+  ]) {
+    expect(await game.tryPlaceRings({ x, y }, count)).toBe(true);
+    await game.handleHumanCellClick({ x: toX, y: toY });
+  }
+  expect(game.getGameState().currentPlayer).toBe(1);
+  expect(lastTurnScore(game.getGameState(), (step) => game.getStateAtMoveIndex(step))).toBe(
+    'Your last turn: 1 ring out × 1 stack = 1 point.'
+  );
+});
+
+function position(rings = 2, stacks = 3) {
+  const moves: Move[] = [
+    { ...createTestMove(1), type: 'move_stack' },
+    { ...createTestMove(1), type: 'eliminate_rings_from_stack' },
+    { ...createTestMove(2), type: 'place_ring' },
+    { ...createTestMove(2), type: 'move_stack' },
+  ];
+  const frame = (step: number, score: number, out: number, start: number) =>
+    createTestGameState({
+      players: [
+        createTestPlayer(1, { eliminatedRings: out }),
+        createTestPlayer(2, { type: 'ai' }),
+      ],
+      rulesOptions: { scoring: 'multiplier', pointsTarget: 48 },
+      currentPlayer: step === 2 ? 2 : 1,
+      currentPhase: step === 1 ? 'territory_processing' : 'ring_placement',
+      moveHistory: moves.slice(0, step),
+      turnPoints: { points: [score, 0], ringsAtTurnStart: start },
+    });
+  const earned = rings * stacks;
+  const before = frame(1, 4, 2 + rings - 1, 2);
+  const after = frame(2, 4 + earned, 2 + rings, 0);
+  for (let x = 0; x < stacks; x++) addStack(after.board, { x, y: 0 }, 1);
+  addStack(after.board, { x: 4, y: 4 }, 2);
+  const live = frame(4, 4 + earned, 2 + rings, 2 + rings);
+  addStack(live.board, { x: 0, y: 0 }, 1);
+  const at = (step: number): GameState | null => [null, before, after][step] ?? null;
+  return { before, after, live, at };
+}
+
+it('shows the pre-reply calculation alongside the computer turn only when guiding the player', () => {
+  const { live, at } = position();
+  const props = {
+    state: live,
+    engine: { getStateAtMoveIndex: at },
+    nameOf: (seat: number) => (seat === 1 ? 'You' : 'Computer'),
+    guide: { title: 'Your turn', text: 'Place a ring.', topic: null },
+    paused: false,
+    playing: false,
+    showLastTurn: true,
+    beginner: true,
+  };
+  const { rerender } = render(<SandboxTurnGuide {...props} />);
+  const guide = screen.getByTestId('turn-guide');
+  expect(guide).toHaveTextContent('Computer placed 1 ring and moved a stack.');
+  expect(guide).toHaveTextContent('Your last turn: 2 rings out × 3 stacks = 6 points.');
+  rerender(<SandboxTurnGuide {...props} beginner={false} />);
+  expect(guide).not.toHaveTextContent('Your last turn');
+  expect(guide).toHaveTextContent('Computer placed 1 ring and moved a stack.');
+  rerender(<SandboxTurnGuide {...props} playing />);
+  expect(guide).not.toHaveTextContent('Your last turn');
+  rerender(<SandboxTurnGuide {...props} showLastTurn={false} />);
+  expect(guide).not.toHaveTextContent('Computer placed');
+  expect(guide).not.toHaveTextContent('Your last turn');
+  rerender(<SandboxTurnGuide {...props} paused playing />);
+  expect(guide).toHaveTextContent('Pausing after this turn');
+  expect(guide).not.toHaveTextContent('Your last turn');
+});
+
+it('uses singular units and follows the seat across reordered snapshots', () => {
+  const { live, at, after } = position(1, 1);
+  after.players.reverse();
+  after.turnPoints?.points.reverse();
+  expect(lastTurnScore(live, at)).toBe('Your last turn: 1 ring out × 1 stack = 1 point.');
+});
+
+it('omits a missing or inconsistent score instead of guessing', () => {
+  const { live, at, after, before } = position();
+  expect(lastTurnScore(live, () => null)).toBeNull();
+  expect(lastTurnScore(live, (step) => (step === 1 ? before : null))).toBeNull();
+  after.board.stacks.clear();
+  expect(lastTurnScore(live, at)).toBeNull();
+  delete before.turnPoints;
+  expect(lastTurnScore(live, at)).toBeNull();
+});
+
+it('does not report a previous gain twice or explain an unfinished or classic turn', () => {
+  const { live, at } = position(0, 2);
+  expect(lastTurnScore(live, at)).toBeNull();
+  const { live: next, at: read } = position();
+  expect(lastTurnScore({ ...next, currentPhase: 'movement' }, read)).toBeNull();
+  expect(lastTurnScore({ ...next, rulesOptions: {} }, read)).toBeNull();
+});
+
+it.each(['forced_elimination', 'swap_sides', 'resign'] as const)('skips %s', (type) => {
+  const { live, at } = position();
+  live.moveHistory[1].type = type;
+  expect(lastTurnScore(live, at)).toBeNull();
+});
+
+it('explains the winning payment only for a confirmed points finish with matching history', () => {
+  const { before, after, at } = position();
+  before.turnPoints = { points: [44, 8], ringsAtTurnStart: 2 };
+  after.turnPoints = { points: [50, 8], ringsAtTurnStart: 0 };
+  after.gameStatus = 'completed';
+  after.currentPhase = 'game_over';
+  after.winner = 1;
+  const result = {
+    winner: 1,
+    reason: 'ring_elimination' as const,
+    finalScore: {
+      ringsEliminated: { 1: 4, 2: 0 },
+      ringsRemaining: { 1: 3, 2: 1 },
+      territorySpaces: { 1: 0, 2: 0 },
+    },
+  };
+  const history = { getStateAtMoveIndex: at };
+  const view = () => toSandboxVictoryViewModel(result, after, { you: 1 }, history);
+  const reason = 'You scored 50 points. The first to 48 wins.';
+  expect(view()?.description).toBe(`${reason} Winning turn: 2 rings out × 3 stacks = 6 points.`);
+  expect(toSandboxVictoryViewModel(result, after, { you: 1 }, null)?.description).toBe(reason);
+  expect(toSandboxVictoryViewModel(result, after, {}, history)?.description).not.toContain(
+    'Winning turn'
+  );
+  for (const other of ['territory_control', 'timeout'] as const) {
+    const different = { ...result, reason: other };
+    const otherView = toSandboxVictoryViewModel(different, after, { you: 1 }, history);
+    expect(otherView?.description).not.toContain('Winning turn');
+  }
+  before.turnPoints.points = [45, 8];
+  expect(view()?.description).toBe(reason);
+  delete before.turnPoints;
+  expect(view()?.description).toBe(reason);
+});

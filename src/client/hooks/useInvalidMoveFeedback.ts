@@ -25,9 +25,10 @@
 
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { toast } from 'react-hot-toast';
-import type { Position, GameState } from '../../shared/types/game';
+import type { Position, GameState, MoveType } from '../../shared/types/game';
 import { positionToString } from '../../shared/types/game';
 import { useSoundOptional } from '../contexts/SoundContext';
+import { onlineCellMatch } from '../utils/onlineChoice';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Types
@@ -73,7 +74,7 @@ export interface InvalidMoveFeedbackResult {
   shakingCellKey: string | null;
   /** Why the last press did nothing, for a few seconds afterwards */
   invalidMoveMessage: string | null;
-  /** Forget the last reason, because the game has moved on */
+  /** Clear the stale reason and its cell animation when the decision changes */
   clearInvalidMoveMessage: () => void;
   /** Trigger invalid move feedback for a position with a reason */
   triggerInvalidMove: (position: Position, reason: InvalidMoveReason) => void;
@@ -95,9 +96,13 @@ export interface AnalyzeInvalidMoveOptions {
   isConnected?: boolean;
   // Allow undefined explicitly for exactOptionalPropertyTypes compatibility
   selectedPosition?: Position | null | undefined;
-  // Accept Move[]: `from` and `to` can be undefined (e.g. skip_placement / no_*_action)
   validMoves?:
-    | Array<{ type?: string; from?: Position | undefined; to?: Position | undefined }>
+    | Array<{
+        type?: string;
+        player?: number;
+        from?: Position | undefined;
+        to?: Position | undefined;
+      }>
     | undefined;
   mustMoveFrom?: Position | undefined;
 }
@@ -126,19 +131,19 @@ export function getReasonExplanation(reason: InvalidMoveReason): string {
     case 'opponent_stack':
       return 'You can only move a stack with your ring on top.';
     case 'out_of_range':
-      return 'That stack cannot land there. Press a marked space.';
+      return 'That stack cannot land there.';
     case 'blocked_path':
       return 'Something is in the way.';
     case 'invalid_placement_position':
-      return 'You cannot place a ring there. Press a marked space.';
+      return 'You cannot place a ring there. Try another space.';
     case 'stack_on_stack_not_allowed':
-      return 'You cannot place a ring on that stack. Press a marked space.';
+      return 'You cannot place a ring on that stack. Try another space.';
     case 'no_valid_moves_from_here':
       return 'That stack cannot move. Pick another one.';
     case 'must_move_forced_stack':
       return 'You have to move the marked stack.';
     case 'chain_capture_must_continue':
-      return 'You have to keep jumping. Press a marked space.';
+      return 'You have to keep jumping. Choose where to land beyond the next stack.';
     case 'unknown':
     default:
       return 'You cannot do that now.';
@@ -190,10 +195,20 @@ export function analyzeInvalidMove(
   const posKey = positionToString(position);
   const hasStack = !!board.stacks.get(posKey);
 
+  // Passes can carry a placeholder destination at (0, 0), also a real board cell.
+  const sameCell = onlineCellMatch(board.type);
+  const offeredAtCell = (type: MoveType) =>
+    validMoves.some(
+      (move) =>
+        move.type === type &&
+        (move.player === undefined || move.player === gameState.currentPlayer) &&
+        !!move.to &&
+        sameCell(move.to, position)
+    );
+
   // Chain capture phase: must continue the chain
   if (phase === 'chain_capture') {
-    const isValidChainTarget = validMoves.some((m) => !!m.to && positionToString(m.to) === posKey);
-    if (!isValidChainTarget) {
+    if (!offeredAtCell('continue_capture_segment') && !offeredAtCell('overtaking_capture')) {
       return 'chain_capture_must_continue';
     }
   }
@@ -211,8 +226,7 @@ export function analyzeInvalidMove(
 
   // Ring placement phase
   if (phase === 'ring_placement') {
-    const isValidPlacement = validMoves.some((m) => !!m.to && positionToString(m.to) === posKey);
-    if (!isValidPlacement) {
+    if (!offeredAtCell('place_ring')) {
       if (hasStack) {
         return 'stack_on_stack_not_allowed';
       }
@@ -299,7 +313,6 @@ export function useInvalidMoveFeedback(
 
   // Ensure pending shake timeout is cleared on unmount
   useEffect(() => clearExistingTimeout, [clearExistingTimeout]);
-  const clearInvalidMoveMessage = useCallback(() => setInvalidMoveMessage(null), []);
   useEffect(
     () => () => {
       if (messageTimeoutRef.current) clearTimeout(messageTimeoutRef.current);
@@ -312,6 +325,13 @@ export function useInvalidMoveFeedback(
     clearExistingTimeout();
     setShakingCellKey(null);
   }, [clearExistingTimeout]);
+
+  const clearInvalidMoveMessage = useCallback(() => {
+    clearShake();
+    if (messageTimeoutRef.current) clearTimeout(messageTimeoutRef.current);
+    messageTimeoutRef.current = null;
+    setInvalidMoveMessage(null);
+  }, [clearShake]);
 
   // Trigger invalid move feedback
   const triggerInvalidMove = useCallback(

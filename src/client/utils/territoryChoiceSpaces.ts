@@ -11,7 +11,8 @@ type Territories = BoardState['territories'] | undefined;
 // coordinate that is also a playable cell on both square and hex boards.
 export function territoryChoiceSpaces(
   option: RegionOrderChoice['options'][number],
-  territories: Territories
+  territories: Territories,
+  sameCell = positionsEqual
 ): readonly Position[] {
   const { regionId, size, representativePosition, spaces } = option;
   if (regionId === 'skip' || size <= 0) return [];
@@ -22,8 +23,7 @@ export function territoryChoiceSpaces(
   if (!representativePosition) return [];
   if (territories) {
     for (const area of territories.values()) {
-      if (area.spaces?.some((cell) => positionsEqual(cell, representativePosition)))
-        return area.spaces;
+      if (area.spaces?.some((cell) => sameCell(cell, representativePosition))) return area.spaces;
     }
   }
   return [representativePosition];
@@ -32,9 +32,10 @@ export function territoryChoiceSpaces(
 export function territoryChoicesAt(
   choice: RegionOrderChoice,
   position: Position,
-  territories: Territories
+  territories: Territories,
+  sameCell = positionsEqual
 ) {
   return choice.options.filter((option) =>
-    territoryChoiceSpaces(option, territories).some((cell) => positionsEqual(cell, position))
+    territoryChoiceSpaces(option, territories, sameCell).some((cell) => sameCell(cell, position))
   );
 }

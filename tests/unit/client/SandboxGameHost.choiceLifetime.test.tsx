@@ -282,6 +282,50 @@ describe('sandbox choice lifetime across game boundaries', () => {
     mockSignedIn = false;
   });
 
+  it('does not let a finger held across a move place the next player’s ring', async () => {
+    jest.useFakeTimers();
+    const game = setup(2, true);
+    const state = () => game.engine().getGameState();
+    const space = (x: number, y = 0) => {
+      const button = screen
+        .getByTestId('board-view')
+        .querySelector(`button[data-x="${x}"][data-y="${y}"]`);
+      if (!button) throw new Error('Missing board space');
+      return button;
+    };
+    const play = (x: number, y = 0) =>
+      act(async () => {
+        fireEvent.click(space(x, y));
+      });
+    const wait = (ms: number) => act(() => jest.advanceTimersByTimeAsync(ms));
+    await play(0);
+    await play(1);
+    await wait(2400);
+    await play(0, 2);
+    await play(1, 2);
+    await wait(2400);
+    // A finger rests on the destination while another input completes the move.
+    await play(1);
+    const hold = () => fireEvent.touchStart(space(2), { touches: [{ clientX: 20, clientY: 20 }] });
+    hold();
+    await play(2);
+    expect(state()).toMatchObject({ currentPlayer: 2, currentPhase: 'ring_placement' });
+    const count = state().moveHistory.length;
+    await wait(750);
+    fireEvent.touchEnd(space(2));
+    expect(state().moveHistory).toHaveLength(count);
+    await wait(1800);
+    hold();
+    await wait(750);
+    fireEvent.touchEnd(space(2));
+    expect(state().moveHistory).toHaveLength(count + 1);
+    expect(state().moveHistory.at(-1)).toMatchObject({
+      type: 'place_ring',
+      player: 2,
+      placementCount: 1,
+    });
+  });
+
   it('says which practice positions use the classic rules', async () => {
     const game = setup(2, true, 'Close the square along the top edge.');
     await game.restore(false);
@@ -1444,6 +1488,44 @@ describe('sandbox choice lifetime across game boundaries', () => {
     expect(game.state().config).toEqual(prior);
   });
 
+  it('guides a second landing attempt with the move marks off', async () => {
+    const game = setup(2, true);
+    const panel = screen.getByTestId('sandbox-advanced-sidebar-panels');
+    if (!panel.hasAttribute('open')) {
+      fireEvent.click(within(panel).getByText('More'));
+      fireEvent(panel, new Event('toggle'));
+    }
+    const marks = within(panel).getByLabelText('Mark the spaces I can use');
+    fireEvent.click(marks);
+    const guide = screen.getByTestId('turn-guide');
+    expect(guide).toHaveTextContent('Choose where to place your ring');
+    const tap = async (x: number) => {
+      const button = screen
+        .getByTestId('board-view')
+        .querySelector(`button[data-x="${x}"][data-y="0"]`);
+      if (!button) throw new Error('Missing board cell');
+      await act(async () => {
+        fireEvent.click(button);
+      });
+    };
+    await tap(0);
+    await act(async () => {
+      fireEvent.click(within(guide).getByRole('button', { name: '3' }));
+    });
+    expect(guide).toHaveTextContent('Now move 3 or more spaces');
+    expect(guide).toHaveTextContent('straight line');
+    await tap(1);
+    expect(guide).toHaveTextContent('That stack cannot land there');
+    expect(guide).not.toHaveTextContent('marked space');
+    expect(game.engine().getGameState().moveHistory).toHaveLength(1);
+    await tap(3);
+    expect(game.engine().getGameState().moveHistory[1]).toMatchObject({
+      type: 'move_stack',
+      to: { x: 3, y: 0 },
+    });
+    expect(marks).not.toBeChecked();
+  });
+
   it('records the same forced first jump as a manual jump after Undo', async () => {
     const game = setup(2, true);
     const state = game.engine().getGameState();
@@ -1501,7 +1583,12 @@ describe('sandbox choice lifetime across game boundaries', () => {
     state.rulesOptions = { ...state.rulesOptions, leaveRing: 'either' };
     jest.useFakeTimers();
     await game.restore(false, state);
-    expect(game.engine().getValidMoves(1).map((m) => m.leaves)).toEqual([undefined, 'top']);
+    expect(
+      game
+        .engine()
+        .getValidMoves(1)
+        .map((m) => m.leaves)
+    ).toEqual([undefined, 'top']);
     await waitForLanding();
     expect(game.engine().getGameState().moveHistory).toHaveLength(0);
   });
@@ -1582,7 +1669,12 @@ describe('sandbox choice lifetime across game boundaries', () => {
     state.rulesOptions = { ...state.rulesOptions, leaveRing: 'either' };
     jest.useFakeTimers();
     await game.restore(false, state);
-    expect(game.engine().getValidMoves(1).map((m) => m.leaves)).toEqual([undefined, 'top']);
+    expect(
+      game
+        .engine()
+        .getValidMoves(1)
+        .map((m) => m.leaves)
+    ).toEqual([undefined, 'top']);
     await waitForLanding();
     expect(game.engine().getGameState().moveHistory).toHaveLength(0);
   });
@@ -1634,11 +1726,12 @@ describe('sandbox choice lifetime across game boundaries', () => {
       await game.restore(false, oneLanding(game));
       expect(game.engine().getValidMoves(1)).toMatchObject([{ type: 'move_stack' }]);
       await waitForLanding();
-      expect(game.engine().getGameState().moveHistory.map((m) => m.type)).toEqual([
-        'move_stack',
-        'no_line_action',
-        'no_territory_action',
-      ]);
+      expect(
+        game
+          .engine()
+          .getGameState()
+          .moveHistory.map((m) => m.type)
+      ).toEqual(['move_stack', 'no_line_action', 'no_territory_action']);
       const automatic = record();
       fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
       await waitForLanding();
@@ -1650,6 +1743,84 @@ describe('sandbox choice lifetime across game boundaries', () => {
       }
       await waitForLanding();
       expect(record()).toEqual(automatic);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('drops the placement warning after picking a stack on the next practice turn', async () => {
+    const game = setup(2, true);
+    const tap = async (x: number, y: number) => {
+      await act(async () => {
+        fireEvent.click(getSquareCell(x, y));
+      });
+    };
+    await tap(1, 0);
+    await tap(1, 2);
+    await tap(6, 7);
+    await tap(6, 5);
+    const history = () => game.engine().getGameState().moveHistory;
+    const steps = history().length;
+    expect(game.engine().getGameState().currentPlayer).toBe(1);
+
+    // A marker cannot take a new placement but is a legal landing.
+    await tap(1, 0);
+    expect(screen.getByTestId('invalid-move-reason')).toHaveTextContent('cannot place');
+    await tap(1, 2);
+    expect(screen.getByTestId('turn-guide')).toHaveTextContent('Now move 1 or more spaces');
+    expect(game.engine().getValidLandingPositionsForCurrentPlayer({ x: 1, y: 2 })).toContainEqual({
+      x: 1,
+      y: 0,
+    });
+    expect(screen.queryByTestId('invalid-move-reason')).toBeNull();
+    expect(getSquareCell(1, 0)).not.toHaveClass('invalid-move-shake');
+    expect(history()).toHaveLength(steps);
+
+    await tap(1, 3);
+    expect(history().slice(steps, steps + 2)).toMatchObject([
+      { type: 'skip_placement' },
+      { type: 'move_stack', from: { x: 1, y: 2 }, to: { x: 1, y: 3 } },
+    ]);
+  });
+
+  it('clears a missed landing only when the placed count actually changes', async () => {
+    const game = setup(2, true);
+    jest.useFakeTimers();
+    try {
+      const click = async (target: HTMLElement) => {
+        await act(async () => {
+          fireEvent.click(target);
+        });
+      };
+      await click(getSquareCell(0, 0));
+      const choose = (name: string) =>
+        click(
+          within(screen.getByRole('group', { name: 'Rings to place' })).getByRole('button', {
+            name,
+          })
+        );
+      await choose('3');
+      await click(getSquareCell(1, 0));
+      expect(screen.getByTestId('invalid-move-reason')).toHaveTextContent('cannot land');
+      expect(getSquareCell(1, 0)).toHaveClass('invalid-move-shake');
+      await choose('3');
+      expect(screen.getByTestId('invalid-move-reason')).toHaveTextContent('cannot land');
+      jest.spyOn(game.engine(), 'changePlacementCount').mockResolvedValueOnce(false);
+      await choose('1');
+      expect(screen.getByTestId('invalid-move-reason')).toHaveTextContent('cannot land');
+
+      await choose('1');
+      expect(game.engine().getGameState().moveHistory).toMatchObject([
+        { type: 'place_ring', placementCount: 1 },
+      ]);
+      expect(screen.queryByTestId('invalid-move-reason')).toBeNull();
+      expect(getSquareCell(1, 0)).not.toHaveClass('invalid-move-shake');
+      expect(getSquareCell(1, 0)).toHaveClass('valid-move-cell');
+      await click(getSquareCell(1, 0));
+      expect(game.engine().getGameState().moveHistory[1]).toMatchObject({
+        type: 'move_stack',
+        to: { x: 1, y: 0 },
+      });
     } finally {
       jest.useRealTimers();
     }
@@ -1694,27 +1865,58 @@ describe('sandbox choice lifetime across game boundaries', () => {
     expect(after.board.stacks.get('2,0')?.rings).toEqual([1]);
   });
 
-  it('keeps the landing manual while a different ring count is possible', async () => {
-    const game = setup(2, true);
-    const position = game.engine().getGameState();
-    for (const key of ['0,1', '1,1', '3,0']) position.board.collapsedSpaces.set(key, 2);
-    position.players[1].territorySpaces = 3;
-    await game.restore(false, position);
-    jest.useFakeTimers();
-    try {
-      for (let count = 1; count <= 2; count++) {
+  it.each(['two clicks', 'double click', 'count dialog'])(
+    'keeps the landing manual while a different ring count is possible after %s',
+    async (method) => {
+      const game = setup(2, true);
+      const position = game.engine().getGameState();
+      for (const key of ['0,1', '1,1', '3,0']) position.board.collapsedSpaces.set(key, 2);
+      position.players[1].territorySpaces = 3;
+      await game.restore(false, position);
+      jest.useFakeTimers();
+      try {
+        if (method === 'double click') {
+          await act(async () => {
+            fireEvent.doubleClick(getSquareCell(0, 0));
+          });
+        } else if (method === 'count dialog') {
+          fireEvent.contextMenu(getSquareCell(0, 0));
+          await act(async () => {
+            fireEvent.click(screen.getByRole('button', { name: 'Place' }));
+          });
+        } else {
+          for (let count = 1; count <= 2; count++) {
+            await act(async () => {
+              fireEvent.click(getSquareCell(0, 0));
+            });
+          }
+        }
+        expect(game.engine().getGameState().moveHistory).toMatchObject([
+          { type: 'place_ring', placementCount: 2 },
+        ]);
+        expect(game.engine().getValidMoves(1)).toMatchObject([{ type: 'move_stack' }]);
+        await waitForLanding();
+        expect(game.engine().getGameState().moveHistory).toMatchObject([
+          { type: 'place_ring', placementCount: 2 },
+        ]);
+        expect(game.engine().getPlacementChoice()?.counts).toEqual([1, 2]);
+        const group = screen.getByRole('group', { name: 'Rings to place' });
+        expect(within(group).getByRole('button', { name: '2' })).toHaveAttribute(
+          'aria-pressed',
+          'true'
+        );
         await act(async () => {
-          fireEvent.click(getSquareCell(0, 0));
+          fireEvent.click(within(group).getByRole('button', { name: '1' }));
         });
+        expect(game.engine().getGameState().moveHistory).toMatchObject([
+          { type: 'place_ring', placementCount: 1 },
+        ]);
+        expect(game.engine().getGameState().board.stacks.get('0,0')?.rings).toEqual([1]);
+      } finally {
+        jest.useRealTimers();
       }
-      expect(game.engine().getPlacementChoice()?.counts).toEqual([1, 2]);
-      expect(game.engine().getValidMoves(1)).toMatchObject([{ type: 'move_stack' }]);
-      await waitForLanding();
-      expect(game.engine().getGameState().moveHistory).toMatchObject([{ type: 'place_ring' }]);
-    } finally {
-      jest.useRealTimers();
     }
-  });
+  );
 
   it('finishes a saved blocked turn with the requested cap and an explicit history', async () => {
     const game = setup(2, true);

@@ -70,7 +70,7 @@ import type { AIFallbackMeta, PositionEvaluationPayload } from '../../shared/typ
 import { toAIFallbackMeta } from '../../shared/utils/aiFallbackText';
 import type { LocalAIRng } from '../../shared/engine';
 import { matchesCheckpoint, type CheckpointHash } from '../services/checkpointHash';
-import { toClientState } from './clientState';
+import { isPlayersTurn, toClientState } from './clientState';
 import { sendGameState } from './sendGameState';
 import { SeededRNG } from '../../shared/utils/rng';
 import { GameSessionStatus, deriveGameSessionStatus } from '../../shared/stateMachines/gameSession';
@@ -544,6 +544,8 @@ export class GameSession {
 
     this.gameEngine.enableMoveDrivenDecisionPhases();
 
+    // Both completion labels allow the same legacy checkpoints.
+    const completed = game.status === 'completed' || game.status === 'finished';
     let replayedResult: GameResult | undefined;
     // Rebuild before starting clocks or allowing players to submit new moves.
     if (game.moves.length) {
@@ -560,9 +562,7 @@ export class GameSession {
           gameStateSnapshot._checkpoint !== history.length ||
           !matchesCheckpoint(
             gameStateSnapshot,
-            game.status === 'completed'
-              ? asOlderLastPlayerWin(state, gameStateSnapshot.result)
-              : state
+            completed ? asOlderLastPlayerWin(state, gameStateSnapshot.result) : state
           )
         ) {
           throw new Error('Checkpoint does not match replay');
@@ -571,7 +571,7 @@ export class GameSession {
           this.gameEngine.restorePendingLeavers(gameStateSnapshot._internalState.pendingLeavers);
           this.gameEngine.verifyInternalStateAfterReplay(
             gameStateSnapshot._internalState,
-            game.status === 'completed'
+            completed
           );
         }
         this.gameEngine.restorePlayerClocks(gameStateSnapshot.players ?? []);
@@ -638,7 +638,7 @@ export class GameSession {
         : undefined;
     const result = gameStateSnapshot.result ?? replayedResult ?? closed;
     if (result) {
-      if (!['completed', 'abandoned', 'finished'].includes(game.status))
+      if (!completed && game.status !== 'abandoned')
         throw new Error('Terminal result in a live game');
       this.gameEngine.restoreRecordedResult(result, replayedResult, game.status === 'abandoned');
       const final = readGameSnapshot(game.finalState);
@@ -1502,14 +1502,7 @@ export class GameSession {
           const socket = this.io.sockets.sockets.get(socketId) as AuthenticatedSocket | undefined;
           if (!socket) continue;
 
-          const isPlayer = updatedState.players.some((p) => p.id === socket.userId);
-          // Only send valid moves to the active player
-          const isActivePlayer =
-            updatedState.gameStatus === 'active' &&
-            isPlayer &&
-            updatedState.players.find((p) => p.id === socket.userId)?.playerNumber ===
-              updatedState.currentPlayer;
-          const validMoves = isActivePlayer
+          const validMoves = isPlayersTurn(updatedState, socket.userId)
             ? this.gameEngine.getValidMoves(updatedState.currentPlayer)
             : [];
 

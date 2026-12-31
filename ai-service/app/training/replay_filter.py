@@ -13,12 +13,14 @@ import json
 import sqlite3
 import zlib
 from collections import Counter
+from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from app.db.game_replay import GameReplayDB
     from app.models import GameState, Move
     from app.training.equal_games import Copy, Tally
 
@@ -214,7 +216,8 @@ def game_problem(
 
 
 def first_good_copy(
-    copies: list[Copy], loaded: Copy, initial_state: GameState, moves: list[Move]
+    copies: list[Copy], loaded: Copy, initial_state: GameState, moves: list[Move],
+    *, readers: Mapping[str, GameReplayDB] | None = None,
 ) -> tuple[str | None, Copy, GameState, list[Move]]:
     """Find the first of the copies that passes. The position and moves of one, loaded, are already read.
 
@@ -226,8 +229,8 @@ def first_good_copy(
     for copy in copies:
         start, copy_moves = initial_state, moves
         if copy != loaded:
-            db = GameReplayDB(copy.db_path)
-            try:
+            reader = nullcontext(readers[copy.db_path]) if readers is not None else GameReplayDB(copy.db_path)
+            with reader as db:
                 try:
                     start = db.get_initial_state(copy.game_id)
                 except (ValueError, TypeError, KeyError, OSError, EOFError, zlib.error):
@@ -241,8 +244,6 @@ def first_good_copy(
                 except (ValueError, TypeError, KeyError, OSError, EOFError, zlib.error):
                     first_problem = first_problem or UNREADABLE_MOVES
                     continue
-            finally:
-                db.close()
             start = with_right_board_size(start)
         problem = stored_game_problem(copy.db_path, copy.game_id, start, copy_moves)
         if problem is None:

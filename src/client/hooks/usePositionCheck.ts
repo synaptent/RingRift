@@ -5,6 +5,14 @@ import type { ClientSandboxEngine } from '../sandbox/ClientSandboxEngine';
 import { checkOpponents } from '../utils/aiOpponent';
 import { activeHumanGame, playedSince } from '../utils/playedSince';
 
+export interface PositionCheckOptions {
+  playback?: boolean;
+  fork?: GameState;
+  keepSeats?: boolean;
+  rules?: GameState['rulesOptions'];
+  owner?: AbortSignal | undefined;
+}
+
 /** A load must not replace play that continued after the picker closed. */
 export function usePositionCheck(
   engine: ClientSandboxEngine | null,
@@ -27,10 +35,23 @@ export function usePositionCheck(
   useLayoutEffect(() => cancelIfPlayed(state), [cancelIfPlayed, state]);
 
   const checkLoad = useCallback(
-    async (board: GameState['boardType'], count: number, levels: number[], signal: AbortSignal) => {
+    async (
+      board: GameState['boardType'],
+      count: number,
+      levels: number[],
+      signal: AbortSignal,
+      owner?: AbortSignal
+    ) => {
+      if (owner?.aborted) return null;
       // Even a watched game with no human moves can have a pending load.
       const before = levels.length ? activeHumanGame(engine?.getGameState()) : null;
       pending.current = { signal, before };
+      // Free this launch immediately so a newer choice can start even if
+      // the original check ignores cancellation and answers much later.
+      const stop = () => {
+        if (pending.current?.signal === signal && !signal.aborted) cancel();
+      };
+      owner?.addEventListener('abort', stop, { once: true });
       try {
         const mode = await checkOpponents(
           board,
@@ -47,10 +68,11 @@ export function usePositionCheck(
         if (signal.aborted) return null;
         throw error;
       } finally {
+        owner?.removeEventListener('abort', stop);
         if (pending.current?.signal === signal) pending.current = null;
       }
     },
-    [cancelIfPlayed, engine]
+    [cancel, cancelIfPlayed, engine]
   );
 
   // A cancelled check may still be settling behind a fork or a rematch.

@@ -211,10 +211,42 @@ describe('BoardView Touch Gestures', () => {
         },
       ],
       [
+        'a second finger held outside the board',
+        (cell) => {
+          const outside = document.body;
+          const second = createTouch(outside, { identifier: 1 });
+          const fingers = [createTouch(cell), second];
+          expect(
+            fireEvent.touchStart(outside, { touches: fingers, changedTouches: [second] })
+          ).toBe(true);
+          act(() => {
+            jest.advanceTimersByTime(LONG_PRESS_DELAY_MS + 100);
+          });
+          fireEvent.touchEnd(outside, { touches: [fingers[0]], changedTouches: [second] });
+          fireEvent.touchEnd(cell);
+        },
+      ],
+      [
         'an off-board contact',
         (cell) => {
           // A second finger can start outside the board and only show up at release.
           fireEvent.touchEnd(cell, { touches: [createTouch(document.body, { identifier: 1 })] });
+        },
+      ],
+      [
+        'switching apps without a blur or touchcancel',
+        (cell) => {
+          const hidden = jest.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+          try {
+            fireEvent(document, new Event('visibilitychange'));
+            act(() => {
+              jest.advanceTimersByTime(LONG_PRESS_DELAY_MS + 100);
+            });
+          } finally {
+            hidden.mockRestore();
+          }
+          fireEvent(document, new Event('visibilitychange'));
+          fireEvent.touchEnd(cell);
         },
       ],
       [
@@ -275,6 +307,43 @@ describe('BoardView Touch Gestures', () => {
       }
       expect(click).toHaveBeenCalledTimes(2);
     });
+
+    it.each(['same cell', 'different cell', 'changed offer', 'blur', 'no first click'])(
+      'handles a shortcut redraw during the second tap on %s',
+      (change) => {
+        const click = jest.fn();
+        const shortcut = jest.fn();
+        const board = {
+          ...createEmptyBoardState(),
+          type: boardType,
+          size: boardType === 'hex8' ? 9 : 8,
+        };
+        const view = (editing: boolean) => (
+          <BoardView
+            boardType={boardType}
+            board={board}
+            onCellClick={click}
+            onCellDoubleClick={editing ? undefined : shortcut}
+            touchKey={() => (editing && change === 'changed offer' ? 'other' : 'same')}
+          />
+        );
+        const { container, rerender } = render(view(false));
+        const [first, other] = Array.from(container.querySelectorAll('button[data-x]'));
+        const second = change === 'different cell' ? other : first;
+        fireEvent(first, createTouchEvent('touchstart', first));
+        fireEvent.touchEnd(first);
+        fireEvent(second, createTouchEvent('touchstart', second));
+        if (change !== 'no first click') nativeTouch(first, 'click');
+        click.mockClear();
+        rerender(view(true));
+        if (change === 'blur') fireEvent.blur(window);
+        fireEvent.touchEnd(second);
+        nativeTouch(second, 'click');
+        nativeTouch(second, 'dblclick');
+        expect(click).toHaveBeenCalledTimes(change === 'same cell' ? 1 : 0);
+        expect(shortcut).not.toHaveBeenCalled();
+      }
+    );
 
     it('handles a double tap once even with a late native double click', () => {
       const { cell, click, doubleClick } = setup();

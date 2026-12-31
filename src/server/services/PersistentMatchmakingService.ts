@@ -256,7 +256,7 @@ export class PersistentMatchmakingService {
       this.heartbeatInFlight = true;
       void (async () => {
         await this.updateHeartbeat();
-        await this.retireOrphans();
+        if (!this.stopped) await this.retireOrphans();
       })()
         .catch((error) => logger.warn('Matchmaking heartbeat tick failed', { error }))
         .finally(() => {
@@ -299,6 +299,7 @@ export class PersistentMatchmakingService {
     const matchedUserIds = new Set<string>();
 
     for (const entry of entries) {
+      if (this.stopped) return;
       if (matchedUserIds.has(entry.userId)) continue;
       if (entry.matchCreationInProgress) continue;
 
@@ -318,6 +319,8 @@ export class PersistentMatchmakingService {
 
   private async cleanupStaleEntries(): Promise<void> {
     for (const entry of [...this.localQueue.values()]) {
+      // Closing sockets during a restart is not a player cancellation.
+      if (this.stopped) return;
       if (this.localQueue.get(entry.userId) !== entry) continue;
       const connected = this.isCurrent(entry);
       // A direct join can still be awaiting a committed match when the expiry timer fires.
@@ -374,6 +377,7 @@ export class PersistentMatchmakingService {
 
   private isCurrent(entry: QueueEntry): boolean {
     return (
+      !this.stopped &&
       this.localQueue.get(entry.userId) === entry &&
       this.wsServer.hasLiveSocket(entry.userId, entry.socketId)
     );
@@ -402,6 +406,8 @@ export class PersistentMatchmakingService {
     let gameId: string;
     try {
       gameId = await serializableWrite(db, async (tx) => {
+        // A retry can start after shutdown even when the first claim began earlier.
+        if (this.stopped) throw new TicketChanged();
         const claimed = await tx.matchmakingQueue.updateMany({
           where: { id: { in: ids }, status: 'searching', serverId: this.serverId },
           data: { status: 'matching' },
@@ -453,6 +459,9 @@ export class PersistentMatchmakingService {
         return game.id;
       });
     } catch (error) {
+      // Throwing inside the callback rolled back this pair. Leave the tickets
+      // to normal heartbeat expiry instead of starting a recovery read.
+      if (this.stopped && error instanceof TicketChanged) return false;
       // A lost acknowledgement can follow a successful commit. Only retain
       // tickets that are still searching here. Never undo a committed match.
       if (!(error instanceof TicketChanged))

@@ -342,7 +342,8 @@ export function rrnToPosition(notation: string, boardType: BoardType): Position 
  * - Chain capture: {from}x{target}-{to}+
  * - Line processing: L{coord} (first marker in line)
  * - Territory processing: T{coord} (representative position)
- * - Skip: -
+ * - Skip placement: -
+ * - Departures: ?resign or ?timeout (like other RRN tokens, these omit the actor)
  * - Swap sides: S
  *
  * Examples:
@@ -352,7 +353,7 @@ export function rrnToPosition(notation: string, boardType: BoardType): Position 
  * - "d4xd5-d6+" - Capture with continuation available
  * - "La3"       - Process line starting at a3
  * - "Tb2"       - Process territory region at b2
- * - "-"         - Skip (placement/capture)
+ * - "-"         - Skip placement
  * - "S"         - Swap sides (pie rule)
  */
 export interface RRNMove {
@@ -512,6 +513,8 @@ export function parseRRNMove(notation: string, boardType: BoardType): ParsedRRNM
       'no_movement_action',
       'no_territory_action',
       'no_placement_action',
+      'resign',
+      'timeout',
     ];
     const moveType = actions.find((t) => t === trimmed.slice(1));
     if (moveType) return { moveType };

@@ -243,6 +243,30 @@ describe('sandbox undo', () => {
     expect(game.undoButton()).toBeDisabled();
   });
 
+  it('takes back just the landing when Enter is held on Undo', async () => {
+    const game = await open('You and a friend');
+    const from = { x: 3, y: 4 };
+    await game.press(from);
+    await game.press({ x: 3, y: 2 });
+    const undo = game.undoButton();
+    undo.focus();
+    // jsdom needs the native button click for an uncancelled Enter.
+    const enter = async (repeat: boolean) => {
+      expect(undo).toHaveFocus();
+      await act(async () => {
+        if (fireEvent.keyDown(undo, { key: 'Enter', repeat })) fireEvent.click(undo, { detail: 0 });
+      });
+    };
+    await enter(false);
+    expect(game.moves()).toEqual(['place_ring']);
+    await enter(true);
+    expect(game.moves()).toEqual(['place_ring']);
+    expect(game.view().selectedPosition).toEqual(from);
+    fireEvent.keyUp(undo, { key: 'Enter' });
+    await enter(false);
+    expect(game.moves()).toEqual([]);
+  });
+
   it('keeps the required stack selected if tapped again after Undo', async () => {
     const game = await open('You and a friend');
     const stack = { x: 3, y: 2 };

@@ -16,7 +16,7 @@ import logging
 import sqlite3
 import zlib
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
+    from app.db.game_replay import GameReplayDB
     from app.models import BoardType, GameState, Move
 
 logger = logging.getLogger(__name__)
@@ -169,6 +170,8 @@ def evaluation_keys(
     board_type: BoardType,
     num_players: int,
     keys_in_file: set[str] | None = None,
+    *,
+    readers: Mapping[str, GameReplayDB] | None = None,
 ) -> set[str]:
     """The keys of all games in these databases whose ids are kept out of training.
 
@@ -191,8 +194,8 @@ def evaluation_keys(
             game_ids = [row[0] for row in rows if str(row[0]) in reserved]
         if not game_ids:
             continue
-        db = GameReplayDB(db_path)
-        try:
+        reader = nullcontext(readers[db_path]) if readers is not None else GameReplayDB(db_path)
+        with reader as db:
             for game_id in game_ids:
                 try:
                     start, moves = db.get_initial_state(game_id), db.get_moves(game_id)
@@ -206,8 +209,6 @@ def evaluation_keys(
                         keys.add(game_key(with_right_board_size(start), moves, keys_in_file))
                 except (ValueError, TypeError, KeyError, OSError, EOFError, zlib.error):
                     incomplete += 1
-        finally:
-            db.close()
     if incomplete:
         logger.warning(
             "%d evaluation games can't be read completely. A training game equal to one of them isn't noticed.", incomplete

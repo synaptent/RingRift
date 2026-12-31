@@ -109,6 +109,8 @@ export interface BoardViewProps {
   selectedPosition?: Position | undefined;
   validTargets?: Position[];
   onCellClick?: ((position: Position) => void) | undefined;
+  /** Identify the action under a finger only while a gesture is in progress. */
+  touchKey?: ((pos: Position) => string | null) | undefined;
   /** Allow an online host to group native clicks by the browser's click count. */
   dispatchCellClick?:
     | ((pos: Position, detail: number, handle: ((to: Position) => void) | undefined) => void)
@@ -268,6 +270,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
   selectedPosition,
   validTargets = [],
   onCellClick,
+  touchKey,
   dispatchCellClick = (pos, _detail, handle) => handle?.(pos),
   onCellDoubleClick,
   onCellContextMenu,
@@ -308,13 +311,14 @@ export const BoardView: React.FC<BoardViewProps> = ({
     onCellClick,
     onClearSelection,
   });
-  const { boardRef: boardContainerRef, dropped, setDropped } = dragging;
+  const { boardRef: boardContainerRef, dropped, setDropped, cancelPress } = dragging;
   const draggedKey = dragging.dragged ? positionToString(dragging.dragged) : null;
   const cellRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
   // Touch gesture state - persists across renders for double-tap detection
   // Per RR-CANON-R076, this is a Host/Adapter Layer UX concern
   const touchStateRef = useRef<{
+    origin: { pos: Position; offer: string | null | undefined } | null;
     lastTapKey: string | null;
     lastTapTime: number;
     clickAfterTap: boolean;
@@ -324,6 +328,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
     startY: number;
     handledKey: string | null;
   }>({
+    origin: null,
     lastTapKey: null,
     lastTapTime: 0,
     clickAfterTap: false,
@@ -374,11 +379,20 @@ export const BoardView: React.FC<BoardViewProps> = ({
     const ts = touchStateRef.current;
     if (ts.longPressTimer) clearTimeout(ts.longPressTimer);
     ts.longPressTimer = null;
-    if (ts.activeKey !== null) ts.handledKey = ts.activeKey;
+    // A browser can send the click after touchend has cleared activeKey.
+    if (ts.origin) ts.handledKey = positionToString(ts.origin.pos);
     ts.activeKey = null;
+    ts.origin = null;
     ts.lastTapKey = null;
     ts.clickAfterTap = false;
   }, []);
+
+  // The double-tap interval only groups taps. A delayed native action still
+  // belongs to the original offer until a fresh touch replaces it.
+  React.useLayoutEffect(() => {
+    const origin = touchStateRef.current.origin;
+    if (origin && origin.offer !== touchKey?.(origin.pos)) cancelTouchGesture();
+  }, [touchKey, cancelTouchGesture]);
 
   const handleTouchMove = (e: React.TouchEvent) => {
     const { startX, startY } = touchStateRef.current;
@@ -393,20 +407,69 @@ export const BoardView: React.FC<BoardViewProps> = ({
     cancelTouchGesture();
   };
 
+  // A pinch can start on a space and add a finger in the margin. The cell
+  // won't see that second touch until release, after a hold can already fire.
+  useEffect(() => {
+    if (isSpectator) return;
+    const onTouch = (event: TouchEvent) => {
+      if (event.touches.length > 1) cancelTouchGesture();
+    };
+    window.addEventListener('touchstart', onTouch, { capture: true, passive: true });
+    return () => window.removeEventListener('touchstart', onTouch, true);
+  }, [isSpectator, cancelTouchGesture]);
+
   // Replay removes the live handlers without unmounting the board. Retire both
   // halves of a gesture on that boundary, but not on ordinary handler re-renders.
   const canTap = !!onCellClick;
   const canLongPress = !!longPressAction;
   const canDoubleTap = !!onCellDoubleClick;
+  const listenForInterruptions = !isSpectator && (canTap || canLongPress || canDoubleTap);
   React.useLayoutEffect(() => {
-    if (!isSpectator && (canTap || canLongPress || canDoubleTap)) {
-      window.addEventListener('blur', cancelTouchGesture);
+    const interrupt = () => {
+      cancelTouchGesture();
+      cancelPress();
+    };
+    // A phone can hide the page without sending blur or touchcancel.
+    const onVisibilityChange = () => {
+      if (document.hidden) interrupt();
+    };
+    if (listenForInterruptions) {
+      window.addEventListener('blur', interrupt);
+      document.addEventListener('visibilitychange', onVisibilityChange);
     }
     return () => {
-      window.removeEventListener('blur', cancelTouchGesture);
+      window.removeEventListener('blur', interrupt);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       cancelTouchGesture();
     };
-  }, [liveSession, isSpectator, canTap, canLongPress, canDoubleTap, cancelTouchGesture]);
+  }, [
+    liveSession,
+    isSpectator,
+    canTap,
+    canLongPress,
+    listenForInterruptions,
+    cancelTouchGesture,
+    cancelPress,
+  ]);
+
+  // Placing the first ring turns off the two-ring shortcut. If its click
+  // arrived while the next tap was down on that stack, let the ordinary
+  // click edit the count. Never carry that tap onto a different landing.
+  React.useLayoutEffect(() => {
+    const ts = touchStateRef.current;
+    if (
+      canTap &&
+      !canDoubleTap &&
+      ts.clickAfterTap &&
+      ts.activeKey &&
+      ts.activeKey === ts.lastTapKey
+    ) {
+      ts.lastTapKey = null;
+      ts.clickAfterTap = false;
+      return;
+    }
+    cancelTouchGesture();
+  }, [canTap, canDoubleTap, cancelTouchGesture]);
 
   // Screen reader announcements
   const [announcement, setAnnouncement] = useState<string>('');
@@ -986,6 +1049,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
       const ts = touchStateRef.current;
       if (ts.longPressTimer) clearTimeout(ts.longPressTimer);
       ts.activeKey = key;
+      ts.origin = { pos, offer: touchKey?.(pos) };
       ts.startX = e.touches[0].clientX;
       ts.startY = e.touches[0].clientY;
       ts.handledKey = null;
@@ -1158,6 +1222,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
         data-y={pos.y}
         data-z={layout.hex ? pos.z : undefined}
         data-owner={owner}
+        data-stack-pickup={
+          canDrag && !selectedPosition && !isSelected && !intensity && !showTarget
+            ? 'true'
+            : undefined
+        }
         data-decision-highlight={intensity}
         data-line-overlay={lineOverlayPlayer !== undefined ? 'true' : undefined}
         data-line-overlay-player={lineOverlayPlayer}

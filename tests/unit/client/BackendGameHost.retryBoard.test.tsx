@@ -7,15 +7,17 @@ import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import { useAuth } from '../../../src/client/contexts/AuthContext';
+import * as Sound from '../../../src/client/contexts/SoundContext';
 import { GameProvider } from '../../../src/client/contexts/GameContext';
 import { BackendGameHost } from '../../../src/client/pages/BackendGameHost';
 import { gameApi } from '../../../src/client/services/api';
 import * as gameReview from '../../../src/client/services/gameReview';
+import * as ranking from '../../../src/shared/engine/finalRanking';
 import { scorePosition } from '../../../src/shared/engine/finalScore';
 import { serializeBoardState } from '../../../src/shared/engine/contracts/serialization';
 import type { LineOrderChoice } from '../../../src/shared/types/game';
 import type { AIFallbackMeta } from '../../../src/shared/types/websocket';
-import { addMarker, createTestGameState } from '../../utils/fixtures';
+import { addMarker, addStack, createTestGameState } from '../../utils/fixtures';
 
 jest.mock('socket.io-client', () => ({ io: jest.fn() }));
 jest.mock('../../../src/client/contexts/AuthContext', () => ({ useAuth: jest.fn() }));
@@ -377,6 +379,36 @@ it('shows the abandoned room result without offering a new rematch', () => {
   expect(within(dialog).queryByRole('button', { name: 'Accept' })).toBeNull();
   expect(ask()).toBeNull();
 });
+
+it.each([3, 4])(
+  'does not offer a duplicate rematch after a later invitation expires in a %i-seat room',
+  (numPlayers) => {
+    const position = createTestGameState({ numPlayers, currentPlayer: 2 });
+    const { socket, request, dialog } = openRematchDialog('completed', 'timeout', position);
+    const result = within(dialog);
+    const ask = () => result.queryByRole('button', { name: 'Ask for a rematch' });
+    expect(ask()).toBeEnabled();
+    act(() => {
+      socket.emit('rematch_response', {
+        gameId: request.gameId,
+        requestId: 'first',
+        status: 'accepted',
+        newGameId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+      });
+    });
+    expect(ask()).toBeNull();
+    act(() => {
+      socket.emit('rematch_requested', request);
+    });
+    expect(result.getByRole('button', { name: 'Accept' })).toBeEnabled();
+    act(() => {
+      jest.advanceTimersByTime(60000);
+    });
+    expect(result.queryByRole('button', { name: 'Accept' })).toBeNull();
+    expect(result.getByRole('button', { name: 'Open previous rematch' })).toBeEnabled();
+    expect(ask()).toBeNull();
+  }
+);
 
 it('keeps an accepted rematch accessible from an abandoned room', () => {
   const { socket, request, dialog } = openRematchDialog('abandoned', 'abandonment');
@@ -770,6 +802,24 @@ it('lets a player request the missing final board without losing the last positi
   expect(io).toHaveBeenCalledTimes(2);
 });
 
+it('keeps Retry final board after a conflicting late winner until the right board arrives', async () => {
+  const { position, outcome } = reviewRoom();
+  position('paused');
+  outcome(2);
+  const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 });
+  fireEvent.click(within(dialog).getByText('See the board'));
+  position('completed', 1);
+  act(() => {
+    jest.advanceTimersByTime(2000);
+  });
+  expect(screen.getByRole('heading', { name: 'Last known position' })).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Retry final board' })).toBeEnabled();
+  position('completed', 2);
+  expect(screen.queryByRole('button', { name: 'Retry final board' })).toBeNull();
+  expect(screen.getByRole('heading', { name: 'Final board' })).toBeVisible();
+  expect(io).toHaveBeenCalledTimes(1);
+});
+
 it('cancels the final board offer on a late snapshot without disturbing the player', async () => {
   const { position, outcome } = reviewRoom();
   position('paused');
@@ -786,6 +836,89 @@ it('cancels the final board offer on a late snapshot without disturbing the play
   expect(screen.queryByRole('button', { name: 'Retry final board' })).toBeNull();
   expect(screen.getByRole('heading', { name: 'Final board' })).toHaveFocus();
   expect(io).toHaveBeenCalledTimes(1);
+});
+
+describe('hosted ending sounds', () => {
+  function listen() {
+    const endings: string[] = [];
+    jest.spyOn(Sound, 'useSoundOptional').mockReturnValue({
+      muted: false,
+      volume: 1,
+      turnStartSound: true,
+      audioAvailable: true,
+      toggleMute: jest.fn(),
+      setVolume: jest.fn(),
+      setPreference: jest.fn(),
+      playSound(effect) {
+        if (['victory', 'defeat', 'draw'].includes(effect)) endings.push(effect);
+      },
+    });
+    return endings;
+  }
+
+  it.each([
+    ['losing player', 1, 2, 'defeat'],
+    ['winning player', 2, 2, 'victory'],
+    ['spectator', 0, 2, 'victory'],
+    ['draw', 1, undefined, 'draw'],
+  ] as const)('waits for the first roster and plays once for a %s', (_, seat, winner, sound) => {
+    const endings = listen();
+    const game = createTestGameState({ numPlayers: 2, currentPlayer: 1 });
+    const gameId = game.id;
+    const timestamp = new Date().toISOString();
+    const user = seat ? game.players[seat - 1] : { id: 'spectator' };
+    jest.mocked(useAuth).mockReturnValue({ user } as unknown as ReturnType<typeof useAuth>);
+    const { socket } = nextSocket();
+    render(
+      <MemoryRouter>
+        <GameProvider>
+          <BackendGameHost gameId={gameId} />
+        </GameProvider>
+      </MemoryRouter>
+    );
+    const gameResult = winner ? { reason: 'timeout', winner } : { reason: 'draw' };
+    act(() => {
+      socket.emit('connect');
+      socket.emit('game_over', { type: 'game_over', data: { gameId, gameResult }, timestamp });
+    });
+    expect(screen.getByText('The final board is unavailable.')).toBeVisible();
+    const early = [...endings];
+    const gameState = {
+      ...game,
+      board: serializeBoardState(game.board),
+      gameStatus: 'completed',
+      currentPhase: 'game_over',
+      winner,
+    };
+    act(() => {
+      socket.emit('game_state', { type: 'game_update', data: { gameId, gameState }, timestamp });
+    });
+    expect(screen.getByTestId('board-view')).toBeVisible();
+    act(() => {
+      socket.emit('game_over', { type: 'game_over', data: { gameId, gameResult }, timestamp });
+    });
+    expect({ early, endings }).toEqual({ early: [], endings: [sound] });
+  });
+
+  it('uses the retained playing seats when only the final board is missing', () => {
+    const endings = listen();
+    const { socket, gameId, snapshot } = openReturningGame();
+    snapshot(socket);
+    act(() => {
+      socket.emit('game_over', {
+        type: 'game_over',
+        data: { gameId, gameResult: { reason: 'timeout', winner: 2 } },
+        timestamp: new Date().toISOString(),
+      });
+    });
+    // Allow the table's existing pause at the end of the game.
+    act(() => {
+      jest.advanceTimersByTime(2000);
+    });
+    expect(endings).toEqual(['defeat']);
+    snapshot(socket, 'completed');
+    expect(endings).toEqual(['defeat']);
+  });
 });
 
 it.each(['late reply', 'manual retry', 'connected retry'])(
@@ -1025,7 +1158,7 @@ function returnToOpponentOffer() {
     });
   };
   act(() => send());
-  return { send, replies, gameId };
+  return { send, replies, gameId, gameState, socket };
 }
 
 it.each([
@@ -1101,6 +1234,62 @@ function livePrompts() {
     .map((region) => region.textContent)
     .join('');
 }
+
+describe('spoken turn availability', () => {
+  it('silences the retained turn until the rejoined board arrives', () => {
+    const { socket, snapshot } = openReturningGame();
+    expect(livePrompts()).toBe('');
+    snapshot(socket);
+    expect(livePrompts()).toContain("TestPlayer2's turn");
+    act(() => {
+      socket.connected = false;
+      socket.emit('disconnect', 'transport close');
+    });
+    expect(livePrompts()).toBe('');
+    expect(screen.getByTestId('board-view')).toBeVisible();
+    act(() => {
+      socket.io.emit('reconnect_attempt', 1);
+      socket.connected = true;
+      socket.emit('connect');
+    });
+    expect(livePrompts()).toBe('');
+    snapshot(socket);
+    expect(livePrompts()).toContain("TestPlayer2's turn");
+  });
+
+  it('does not announce a turn while the computer is waiting for a human answer', () => {
+    const { send, gameId, gameState, socket } = returnToOpponentOffer();
+    expect(livePrompts()).toBe('');
+    const resume = (aiFallback?: AIFallbackMeta) =>
+      act(() => {
+        socket.emit('game_state', {
+          type: 'game_update',
+          data: { gameId, gameState, validMoves: [], meta: aiFallback ? { aiFallback } : {} },
+          timestamp: new Date().toISOString(),
+        });
+      });
+
+    resume();
+    expect(livePrompts()).toContain("TestPlayer2's turn");
+    act(() => send({ offerId: 'second', retryOnly: true }));
+    expect(livePrompts()).toBe('');
+    // A completed weaker move reports the fallback without asking a question.
+    resume({ playerNumber: 2, aiTier: 7, reason: 'timeout' });
+    expect(livePrompts()).toContain("TestPlayer2's turn");
+  });
+
+  it('announces a timeout that ends the game instead of reviving the last turn', () => {
+    const { socket, gameId } = returnToOpponentOffer();
+    act(() => {
+      socket.emit('game_over', {
+        type: 'game_over',
+        data: { gameId, gameResult: { reason: 'timeout', winner: 2 } },
+        timestamp: new Date().toISOString(),
+      });
+    });
+    expect(livePrompts()).toBe('Game over. TestPlayer2 won on time.');
+  });
+});
 
 it('retires turn announcements during a pause on the same connection', () => {
   const { socket, snapshot, join } = openReturningGame();
@@ -1220,6 +1409,816 @@ it('only answers the reissued choice after a paused game resumes', () => {
   ]);
 });
 
+it.each([
+  ['hex8', 'line_processing', 'press'],
+  ['hex8', 'territory_processing', 'pulse'],
+  ['hex8', 'forced_elimination', 'press'],
+  ['hexagonal', 'forced_elimination', 'pulse'],
+  ['hexagonal', 'territory_processing', 'press'],
+  ['hex8', 'line_processing', 'cube'],
+] as const)(
+  'handles a %s restored stack payment without a question (%s, %s)',
+  (boardType, currentPhase, check) => {
+    const game = createTestGameState({ boardType, currentPlayer: 1, currentPhase, numPlayers: 2 });
+    const cube = (x: number) => ({ x, y: 0, z: -x });
+    addStack(game.board, cube(-1), 1, 2);
+    addStack(game.board, cube(1), 1, 2);
+    const { gameId, socket } = openReturningGame(undefined, game);
+    const paid = jest.fn();
+    socket.on('player_move_by_id', paid);
+    const type =
+      currentPhase === 'forced_elimination' ? 'forced_elimination' : 'eliminate_rings_from_stack';
+    const validMoves = [-1, 1].map((x) => ({
+      type,
+      id: 'pay-' + x,
+      player: 1,
+      moveNumber: 1,
+      to: x < 0 || check === 'cube' ? cube(x) : { x, y: 0 },
+    }));
+    act(() => {
+      socket.emit('game_state', {
+        type: 'game_update',
+        data: {
+          gameId,
+          gameState: { ...game, board: serializeBoardState(game.board) },
+          validMoves,
+        },
+        timestamp: new Date().toISOString(),
+      });
+    });
+    const board = screen.getByTestId('board-view');
+    const target = board.querySelector('button[data-x="1"][data-y="0"][data-z="-1"]');
+    if (!target) throw new Error('Missing right stack');
+    if (check !== 'press') {
+      expect(target).toHaveClass('decision-pulse-elimination');
+      expect(board.querySelectorAll('.decision-pulse-elimination')).toHaveLength(2);
+    }
+    expect(paid).not.toHaveBeenCalled();
+    fireEvent.click(target);
+    expect(paid.mock.calls).toEqual([[{ gameId, moveId: 'pay-1' }]]);
+    if (check !== 'cube') expect(validMoves[1]?.to).not.toHaveProperty('z');
+  }
+);
+
+it.each([
+  ['hex8', 'pulse'],
+  ['hex8', 'press'],
+  ['hex8', 'cube'],
+  ['hexagonal', 'press'],
+] as const)('handles a %s hex payment after reconnect (%s)', (boardType, test) => {
+  const game = createTestGameState({
+    boardType,
+    currentPlayer: 1,
+    currentPhase: 'line_processing',
+    numPlayers: 2,
+  });
+  const left = { x: -1, y: 0, z: 1 };
+  const right = { x: 1, y: 0, z: -1 };
+  addStack(game.board, left, 1, 2);
+  addStack(game.board, right, 1, 2);
+  const { gameId, socket, snapshot } = openReturningGame(undefined, game);
+  snapshot(socket);
+  const replied = jest.fn();
+  const moved = jest.fn();
+  socket.on('player_choice_response', replied);
+  socket.on('player_move', moved);
+  const options = [left, right].map((cell) => ({
+    stackPosition: test === 'cube' ? cell : { x: cell.x, y: cell.y },
+    moveId: 'pay-' + cell.x,
+    capHeight: 2,
+    totalHeight: 2,
+    ringsToEliminate: 1,
+  }));
+  act(() => {
+    socket.emit('player_choice_required', {
+      gameId,
+      id: 'cost',
+      type: 'ring_elimination',
+      eliminationContext: 'line',
+      playerNumber: 1,
+      prompt: 'Which stack?',
+      options,
+    });
+  });
+  const button = (x: number) => {
+    const cell = screen
+      .getByTestId('board-view')
+      .querySelector(`button[data-x="${x}"][data-y="0"][data-z="${-x}"]`);
+    if (!cell) throw new Error('Missing payment cell');
+    return cell;
+  };
+  if (test !== 'press') {
+    expect(button(-1)).toHaveClass('decision-pulse-elimination');
+    expect(button(1)).toHaveClass('decision-pulse-elimination');
+  }
+  fireEvent.click(button(1));
+  expect(replied).toHaveBeenCalledTimes(1);
+  expect(replied.mock.calls[0][0].selectedOption).toBe(options[1]);
+  if (test !== 'cube') expect(options[1]?.stackPosition).not.toHaveProperty('z');
+  expect(moved).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['hex8', 'pulse'],
+  ['hex8', 'press'],
+  ['hexagonal', 'press'],
+  ['hex8', 'representative'],
+  ['hex8', 'overlap'],
+  ['hex8', 'unavailable'],
+  ['hex8', 'replaced'],
+  ['hex8', 'cube'],
+] as const)('handles a %s restored claim without a question (%s)', (boardType, check) => {
+  const game = createTestGameState({
+    boardType,
+    currentPlayer: 1,
+    currentPhase: 'territory_processing',
+    numPlayers: 2,
+  });
+  addStack(game.board, { x: -1, y: 0, z: 1 }, 1, 2);
+  const { gameId, socket } = openReturningGame(undefined, game);
+  const sent = jest.fn();
+  const replied = jest.fn();
+  socket.on('player_move_by_id', sent);
+  socket.on('player_choice_response', replied);
+  const start = { x: 1, y: 0 };
+  const end = check === 'cube' ? { x: 2, y: 0, z: -2 } : { x: 2, y: 0 };
+  const claim = {
+    type: 'choose_territory_option',
+    id: 'area',
+    player: 1,
+    moveNumber: 1,
+    to: check === 'representative' ? end : start,
+    ...(check === 'representative'
+      ? {}
+      : {
+          disconnectedRegions: [
+            { spaces: [start, end], controllingPlayer: 1, isDisconnected: true },
+          ],
+        }),
+  };
+  const other = { type: claim.type, id: 'other', player: 1, moveNumber: 1, to: { ...end, z: -2 } };
+  const skip = {
+    type: 'skip_territory_processing',
+    id: 'skip',
+    player: 1,
+    moveNumber: 1,
+    to: { x: 0, y: 0 },
+  };
+  const restore = (shared: boolean) =>
+    act(() => {
+      socket.emit('game_state', {
+        type: 'game_update',
+        data: {
+          gameId,
+          gameState: { ...game, board: serializeBoardState(game.board) },
+          validMoves: shared ? [claim, other, skip] : [claim, { ...other, player: 2 }, skip],
+        },
+        timestamp: new Date().toISOString(),
+      });
+    });
+  const shared = check === 'overlap' || check === 'replaced';
+  restore(shared);
+  const button = (x: number) => {
+    const cell = screen
+      .getByTestId('board-view')
+      .querySelector(`button[data-x="${x}"][data-y="0"][data-z="${-x}"]`);
+    if (!cell) throw new Error('Missing region cell');
+    return cell;
+  };
+  if (check === 'unavailable') {
+    act(() => {
+      socket.emit('player_choice_required', {
+        gameId,
+        playerNumber: 1,
+        id: 'missing',
+        type: 'region_order',
+        options: [],
+      });
+    });
+    expect(button(2)).not.toHaveClass('decision-pulse-territory');
+    fireEvent.click(button(2));
+    expect(sent).not.toHaveBeenCalled();
+    return;
+  }
+  expect(button(0)).not.toHaveClass('decision-pulse-territory');
+  fireEvent.click(button(0));
+  expect(sent).not.toHaveBeenCalled();
+  if (check === 'pulse') {
+    expect(button(1)).toHaveClass('decision-pulse-territory');
+    expect(button(2)).toHaveClass('decision-pulse-territory');
+  }
+  fireEvent.click(button(2));
+  if (shared) {
+    expect(sent).not.toHaveBeenCalled();
+    const dialog = within(screen.getByTestId('territory-region-choice-overlay'));
+    const [first, second] = dialog.getAllByRole('button');
+    if (!first || !second) throw new Error('Missing territory choices');
+    if (check === 'replaced') {
+      restore(false);
+      expect(screen.queryByTestId('territory-region-choice-overlay')).toBeNull();
+      fireEvent.click(second);
+      expect(sent).not.toHaveBeenCalled();
+      fireEvent.click(button(2));
+    } else fireEvent.click(second);
+  }
+  expect(sent.mock.calls).toEqual([[{ gameId, moveId: check === 'overlap' ? 'other' : 'area' }]]);
+  expect(replied).not.toHaveBeenCalled();
+  expect(start).not.toHaveProperty('z');
+});
+
+it.each([
+  ['hex8', 'pulse'],
+  ['hex8', 'press'],
+  ['hex8', 'mapped'],
+  ['hex8', 'representative'],
+  ['hex8', 'overlap'],
+  ['hexagonal', 'press'],
+] as const)('handles %s hex claims on return (%s)', (boardType, test) => {
+  const game = createTestGameState({
+    boardType,
+    currentPlayer: 1,
+    currentPhase: 'territory_processing',
+    numPlayers: 2,
+  });
+  addStack(game.board, { x: -1, y: 0, z: 1 }, 1, 2);
+  const start = { x: 1, y: 0 };
+  const end = { x: 2, y: 0 };
+  const mapped = test === 'mapped' || test === 'representative';
+  if (mapped) {
+    game.board.territories.set(test === 'mapped' ? 'a' : 'old', {
+      controllingPlayer: 1,
+      isDisconnected: true,
+      spaces:
+        test === 'mapped'
+          ? [start, end]
+          : [
+              { ...start, z: -1 },
+              { ...end, z: -2 },
+            ],
+    });
+  }
+  const { gameId, socket, snapshot } = openReturningGame(undefined, game);
+  snapshot(socket);
+  const replied = jest.fn();
+  const moved = jest.fn();
+  socket.on('player_choice_response', replied);
+  socket.on('player_move', moved);
+  const claim = {
+    regionId: 'a',
+    moveId: 'claim-a',
+    size: 2,
+    representativePosition: start,
+    ...(mapped ? {} : { spaces: [start, end] }),
+  };
+  const other = {
+    regionId: 'b',
+    moveId: 'claim-b',
+    size: 1,
+    representativePosition: { ...end, z: -2 },
+    spaces: [{ ...end, z: -2 }],
+  };
+  const skip = {
+    regionId: 'skip',
+    moveId: 'skip',
+    size: 0,
+    representativePosition: { x: 0, y: 0 },
+  };
+  act(() => {
+    socket.emit('player_choice_required', {
+      gameId,
+      id: 'claim',
+      type: 'region_order',
+      playerNumber: 1,
+      prompt: 'Claim?',
+      options: test === 'overlap' ? [claim, other, skip] : [claim, skip],
+    });
+  });
+  const button = (x: number) => {
+    const cell = screen
+      .getByTestId('board-view')
+      .querySelector(`button[data-x="${x}"][data-y="0"][data-z="${-x}"]`);
+    if (!cell) throw new Error('Missing region cell');
+    return cell;
+  };
+  expect(button(0)).not.toHaveClass('decision-pulse-territory');
+  fireEvent.click(button(0));
+  expect(replied).not.toHaveBeenCalled();
+  if (test === 'pulse') {
+    expect(button(1)).toHaveClass('decision-pulse-territory');
+    expect(button(2)).toHaveClass('decision-pulse-territory');
+  }
+  fireEvent.click(button(2));
+  if (test === 'overlap') {
+    expect(replied).not.toHaveBeenCalled();
+    const dialog = within(screen.getByTestId('territory-region-choice-overlay'));
+    const [first] = dialog.getAllByRole('button');
+    if (!first) throw new Error('Missing first claim');
+    // These cells are neighbours on different rows of the hex grid.
+    const picture = within(first).getByTestId('spaces-picture');
+    const marked = Array.from(picture.querySelectorAll('rect[data-marked]'));
+    expect(marked).toHaveLength(2);
+    expect(marked[0]?.getAttribute('y')).not.toBe(marked[1]?.getAttribute('y'));
+    fireEvent.click(first);
+  }
+  expect(replied).toHaveBeenCalledTimes(1);
+  expect(replied.mock.calls[0][0].selectedOption).toBe(claim);
+  expect(claim.representativePosition).not.toHaveProperty('z');
+  expect(moved).not.toHaveBeenCalled();
+});
+
+describe.each(['square8', 'hex8'] as const)('%s line touch', (boardType) => {
+  it.each([
+    'late question',
+    'new question',
+    'new move',
+    'different markers',
+    'paid line',
+    'same choices',
+    'overlap',
+  ])('only claims the markers touched after a reconnect (%s)', (change) => {
+    const game = createTestGameState({
+      boardType,
+      currentPlayer: 1,
+      currentPhase: 'line_processing',
+      numPlayers: 2,
+    });
+    const hex = boardType === 'hex8';
+    addStack(game.board, hex ? { x: 2, y: -1, z: -1 } : { x: 2, y: 1 }, 1, 2);
+    const row = Array.from({ length: 6 }, (_, i) => ({ x: hex ? i - 3 : i, y: 0 }));
+    const markers = row.map(({ x, y }) => (hex ? { x, y, z: -x } : { x, y }));
+    for (const pos of markers) addMarker(game.board, pos, 1);
+    const { gameId, socket, snapshot } = openReturningGame(undefined, game);
+    snapshot(socket);
+    const answer = jest.fn();
+    socket.on('player_choice_response', answer);
+    const offer = (fresh: boolean) => {
+      const cells = fresh ? markers : row;
+      const left = { optionId: 'left', positions: cells.slice(0, 4), isCollapseAll: false };
+      const right = {
+        optionId: fresh && change === 'new move' ? 'other' : 'right',
+        positions: fresh && change === 'different markers' ? cells.slice(1, 5) : cells.slice(2),
+        isCollapseAll: false,
+      };
+      const paid = { optionId: 'right', positions: cells, isCollapseAll: true };
+      const segments =
+        fresh && change === 'paid line'
+          ? [paid]
+          : change === 'overlap'
+            ? [{ ...paid, optionId: 'all' }, left, right]
+            : fresh
+              ? [right, left]
+              : [left, right];
+      const id = fresh && change === 'new question' ? 'another' : 'line';
+      act(() => {
+        socket.emit('player_choice_required', {
+          gameId,
+          id,
+          playerNumber: 1,
+          prompt: 'Which markers?',
+          type: 'line_reward_option',
+          options: segments.map((segment) =>
+            segment.isCollapseAll
+              ? 'option_1_collapse_all_and_eliminate'
+              : 'option_2_min_collapse_no_elimination'
+          ),
+          segments,
+          linePositions: cells,
+        });
+      });
+      return {
+        choiceId: id,
+        choiceType: 'line_reward_option',
+        playerNumber: 1,
+        selectedOption: right.optionId,
+      };
+    };
+    if (change !== 'late question') offer(false);
+    const target = () =>
+      screen.getByTestId('board-view').querySelector(`button[data-x="${row[4].x}"][data-y="0"]`);
+    const cell = target();
+    if (!cell) throw new Error('Missing marker');
+    const down = () => fireEvent.touchStart(cell, { touches: [{ clientX: 5, clientY: 5 }] });
+    const up = () => fireEvent.touchEnd(cell, { touches: [] });
+    const click = () => {
+      const event = new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 });
+      Object.defineProperty(event, 'pointerType', { value: 'touch' });
+      fireEvent(cell, event);
+    };
+    down();
+    const held = change === 'paid line' || change === 'new question';
+    if (!held) up();
+    const expected = offer(true);
+    expect(target()).toBe(cell);
+    if (held) up();
+    act(() => {
+      jest.advanceTimersByTime(350);
+    });
+    click();
+    if (change !== 'same choices') {
+      expect(answer).not.toHaveBeenCalled();
+      if (change === 'overlap') return;
+      down();
+      up();
+      click();
+    }
+    expect(answer.mock.calls).toEqual([[expected]]);
+  });
+});
+
+it.each([
+  ['hex8', 'order'],
+  ['hex8', 'group'],
+  ['hex8', 'overlap'],
+  ['hexagonal', 'overlap'],
+  ['hex8', 'one end'],
+  ['hexagonal', 'one end'],
+  ['hex8', 'context'],
+] as const)('handles %s line markers on return (%s)', (boardType, test) => {
+  const game = createTestGameState({
+    boardType,
+    currentPlayer: 1,
+    currentPhase: 'line_processing',
+    numPlayers: 2,
+  });
+  addStack(game.board, { x: 2, y: -1, z: -1 }, 1, 2);
+  const row = [-2, -1, 0, 1, 2].map((x) => ({ x, y: 0 }));
+  const markers = row.map(({ x, y }) => ({ x, y, z: -x - y }));
+  for (const pos of markers) addMarker(game.board, pos, 1);
+  const lines = [
+    { lineId: 'row', moveId: 'row-first', markerPositions: row },
+    {
+      lineId: 'column',
+      moveId: 'column-first',
+      markerPositions: [-1, 0, 1, 2].map((y) => ({ x: 0, y })),
+    },
+  ];
+  if (test === 'order') {
+    for (const { x, y } of lines[1].markerPositions) addMarker(game.board, { x, y, z: -x - y }, 1);
+  }
+  const { gameId, socket, snapshot } = openReturningGame(undefined, game);
+  snapshot(socket);
+  const replied = jest.fn();
+  const moved = jest.fn();
+  socket.on('player_choice_response', replied);
+  socket.on('player_move', moved);
+  const question = { gameId, id: 'line', playerNumber: 1, prompt: 'Which markers?' };
+  const button = (x: number) => {
+    const cell = screen
+      .getByTestId('board-view')
+      .querySelector(`button[data-x="${x}"][data-y="0"][data-z="${-x}"]`);
+    if (!cell) throw new Error('Missing line marker');
+    return cell;
+  };
+  if (test === 'order') {
+    act(() => {
+      socket.emit('player_choice_required', { ...question, type: 'line_order', options: lines });
+    });
+    expect(button(2)).toHaveClass('line-formation-burst');
+    fireEvent.click(screen.getAllByRole('option')[0]);
+    expect(replied.mock.calls[0][0].selectedOption).toBe(lines[0]);
+    return;
+  }
+  const free = [
+    { optionId: 'left', positions: row.slice(0, 4), isCollapseAll: false },
+    { optionId: 'right', positions: row.slice(1), isCollapseAll: false },
+  ];
+  const segments =
+    test === 'one end'
+      ? free
+      : test === 'context'
+        ? [free[0]]
+        : [{ optionId: 'paid', positions: markers, isCollapseAll: true }, ...free];
+  act(() => {
+    socket.emit('player_choice_required', {
+      ...question,
+      type: 'line_reward_option',
+      options: segments.map((segment) =>
+        segment.isCollapseAll
+          ? 'option_1_collapse_all_and_eliminate'
+          : 'option_2_min_collapse_no_elimination'
+      ),
+      segments,
+      linePositions: row,
+    });
+  });
+  if (test === 'group') {
+    expect(button(1)).toHaveClass(
+      'line-segment-collapse-all',
+      'line-segment-min-1',
+      'line-segment-min-2'
+    );
+    expect(button(1)).not.toHaveClass('line-segment-context');
+  } else if (test === 'context') {
+    expect(button(2)).toHaveClass('line-segment-context');
+    fireEvent.click(button(2));
+    expect(replied).not.toHaveBeenCalled();
+  } else {
+    if (test === 'overlap') {
+      // The paid option uses cube cells. The free options describe the same cells as axial pairs.
+      fireEvent.click(button(1));
+      expect(replied).not.toHaveBeenCalled();
+      const parts = screen.getAllByRole('button', { name: /4 .*free/i });
+      expect(parts).toHaveLength(2);
+      fireEvent.click(parts[1]);
+    } else {
+      fireEvent.click(button(2));
+    }
+    expect(replied.mock.calls).toEqual([
+      [
+        {
+          choiceId: 'line',
+          choiceType: 'line_reward_option',
+          playerNumber: 1,
+          selectedOption: 'right',
+        },
+      ],
+    ]);
+  }
+  expect(row[4]).not.toHaveProperty('z');
+  expect(moved).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['paid ID on a free segment', { optionId: 'whole' }],
+  ['repeated free ID', { optionId: 'first' }],
+  ['blank ID', { optionId: ' ' }],
+  ['missing ID', { optionId: undefined }],
+  ['wrong ring cost', { isCollapseAll: true }],
+  ['missing ring cost', { isCollapseAll: undefined }],
+  ['missing segment', 'missing'],
+  ['empty markers', { positions: [] }],
+  ['legacy without segments', 'absent'],
+  ['legacy empty segments', 'empty'],
+] as const)('handles a reissued line reward with %s', (_, damage) => {
+  const game = createTestGameState({
+    boardType: 'square8',
+    currentPlayer: 1,
+    currentPhase: 'line_processing',
+    numPlayers: 2,
+  });
+  const row = [1, 2, 3, 4, 5].map((x) => ({ x, y: 2 }));
+  for (const pos of row) addMarker(game.board, pos, 1);
+  addStack(game.board, { x: 1, y: 3 }, 1, 2);
+  const { gameId, socket, snapshot } = openReturningGame(undefined, game);
+  snapshot(socket);
+  const replied = jest.fn();
+  socket.on('player_choice_response', replied);
+  const all = 'option_1_collapse_all_and_eliminate';
+  const part = 'option_2_min_collapse_no_elimination';
+  const offer = {
+    id: 'claim-line',
+    gameId,
+    playerNumber: 1,
+    prompt: 'Which part?',
+    type: 'line_reward_option',
+    linePositions: row,
+    options: [all, part, part],
+  };
+  const present = (data: object) => socket.emit('player_choice_required', { ...offer, ...data });
+  if (damage === 'empty' || damage === 'absent') {
+    act(() => {
+      present({
+        options: [all, part],
+        ...(damage === 'empty' ? { segments: [] } : {}),
+      });
+    });
+    fireEvent.click(screen.getByRole('button', { name: /take part of it for free/i }));
+    expect(replied.mock.calls).toEqual([
+      [
+        {
+          choiceId: 'claim-line',
+          choiceType: 'line_reward_option',
+          playerNumber: 1,
+          selectedOption: part,
+        },
+      ],
+    ]);
+    return;
+  }
+  const whole = { optionId: 'whole', positions: row, isCollapseAll: true };
+  const left = { optionId: 'first', positions: row.slice(0, 4), isCollapseAll: false };
+  const right = { optionId: 'last', positions: row.slice(1), isCollapseAll: false };
+  const segments = [whole, left, right];
+  const freeButtons = () => screen.queryAllByRole('button', { name: /4 .*free/i });
+  act(() => {
+    present({ segments });
+  });
+  const [old] = freeButtons();
+  expect(old).toBeEnabled();
+
+  const broken = damage === 'missing' ? [whole, left] : [whole, left, { ...right, ...damage }];
+  act(() => {
+    present({ segments: broken });
+    old.click();
+  });
+  expect(replied).not.toHaveBeenCalled();
+  // The server resolves an ID to the first matching move. Never let a free button
+  // select the whole line or a different free segment.
+  const stale = freeButtons();
+  if (stale[1]) fireEvent.click(stale[1]);
+  expect(replied).not.toHaveBeenCalled();
+  expect(stale).toHaveLength(0);
+
+  act(() => {
+    present({ segments });
+  });
+  const restored = freeButtons();
+  expect(restored).toHaveLength(2);
+  fireEvent.click(restored[1]);
+  expect(replied.mock.calls).toEqual([
+    [
+      {
+        choiceId: 'claim-line',
+        choiceType: 'line_reward_option',
+        playerNumber: 1,
+        selectedOption: 'last',
+      },
+    ],
+  ]);
+});
+
+it.each([
+  ['hex8', 'capture', 'question'],
+  ['hexagonal', 'chain_capture', 'question'],
+  ['hex8', 'capture', 'pulses'],
+  ['hex8', 'chain_capture', 'targets'],
+  ['hex8', 'capture', 'press'],
+  ['hex8', 'chain_capture', 'press'],
+  ['hexagonal', 'capture', 'press'],
+  ['hexagonal', 'chain_capture', 'press'],
+  ['hex8', 'capture', 'cube'],
+] as const)('plays a %s hex capture on return (%s, %s)', (boardType, currentPhase, check) => {
+  const game = createTestGameState({ boardType, currentPlayer: 1, currentPhase, numPlayers: 2 });
+  const cube = (x: number) => ({ x, y: 0, z: -x });
+  const point = (x: number) => (check === 'cube' ? cube(x) : { x, y: 0 });
+  addStack(game.board, cube(-1), 1, 2);
+  addStack(game.board, cube(1), 2, 1);
+  const { socket, gameId } = openReturningGame(undefined, game);
+  const moves = jest.fn();
+  socket.on('player_move', moves);
+  const type = currentPhase === 'capture' ? 'overtaking_capture' : 'continue_capture_segment';
+  const jumps = [2, 3].map((x) => ({
+    type,
+    id: 'jump-' + x,
+    player: 1,
+    moveNumber: 1,
+    from: point(-1),
+    captureTarget: point(1),
+    to: point(x),
+  }));
+  const skip = { type: 'skip_capture', id: 'skip', player: 1, moveNumber: 1, to: cube(0) };
+  act(() => {
+    socket.emit('game_state', {
+      type: 'game_update',
+      data: {
+        gameId,
+        gameState: { ...game, board: serializeBoardState(game.board) },
+        validMoves: currentPhase === 'capture' ? [...jumps, skip] : jumps,
+      },
+      timestamp: new Date().toISOString(),
+    });
+  });
+  const cell = (x: number) => {
+    const button = screen
+      .getByTestId('board-view')
+      .querySelector(`button[data-x="${x}"][data-y="0"][data-z="${-x}"]`);
+    if (!button) throw new Error('Missing hex');
+    return button;
+  };
+  expect(moves).not.toHaveBeenCalled();
+  if (check === 'question') {
+    const replies = jest.fn();
+    socket.on('player_choice_response', replies);
+    const options = jumps.map((jump) => ({
+      targetPosition: jump.captureTarget,
+      landingPosition: jump.to,
+      capturedCapHeight: 1,
+    }));
+    act(() => {
+      socket.emit('player_choice_required', {
+        gameId,
+        id: 'where',
+        type: 'capture_direction',
+        playerNumber: 1,
+        prompt: 'Which landing?',
+        options,
+      });
+    });
+    expect(cell(1)).toHaveClass('capture-target-pulse');
+    expect(cell(3)).toHaveClass('decision-pulse-capture');
+    // A press behind the question cannot send a regular move.
+    fireEvent.click(cell(3));
+    expect(moves).not.toHaveBeenCalled();
+    expect(replies).not.toHaveBeenCalled();
+    fireEvent.click(screen.getAllByRole('option')[1]);
+    expect(replies).toHaveBeenCalledTimes(1);
+    expect(replies.mock.calls[0][0].selectedOption).toBe(options[1]);
+    expect(moves).not.toHaveBeenCalled();
+    return;
+  }
+  if (check === 'pulses') {
+    expect(cell(1)).toHaveClass('capture-target-pulse');
+    expect(cell(2)).toHaveClass('decision-pulse-capture');
+    expect(cell(3)).toHaveClass('decision-pulse-capture');
+  }
+  if (check === 'targets') {
+    expect(cell(-1)).toHaveAttribute('aria-pressed', 'true');
+    for (const x of [2, 3]) expect(cell(x)).toHaveAccessibleName(/valid move target/i);
+  }
+  fireEvent.click(cell(3));
+  expect(moves).toHaveBeenCalledTimes(1);
+  const [answer] = moves.mock.calls[0];
+  expect(answer.gameId).toBe(gameId);
+  expect(answer.move.moveType).toBe(type);
+  expect(JSON.parse(answer.move.position)).toEqual({
+    from: point(-1),
+    captureTarget: point(1),
+    to: point(3),
+  });
+});
+
+it.each([
+  ['hex8', 'two-part key'],
+  ['hex8', 'three-part key'],
+  ['hex8', 'mixed origin'],
+  ['hex8', 'pick'],
+  ['hex8', 'jump'],
+  ['hexagonal', 'pick'],
+  ['hexagonal', 'jump'],
+  ['hex8', 'cube'],
+] as const)('plays a %s hex movement on return (%s)', (boardType, check) => {
+  const game = createTestGameState({
+    boardType,
+    currentPlayer: 1,
+    currentPhase: 'movement',
+    numPlayers: 2,
+  });
+  const cube = (x: number) => ({ x, y: 0, z: -x });
+  const offer = (x: number) => (check === 'cube' ? cube(x) : { x, y: 0 });
+  const other = { x: -1, y: 2, z: -1 };
+  addStack(game.board, cube(-1), 1, 1);
+  addStack(game.board, other, 1, 1);
+  if (check === 'jump') addStack(game.board, cube(1), 2, 1);
+  if (check !== 'pick' && check !== 'mixed origin')
+    game.mustMoveFromStackKey = check === 'two-part key' ? '-1,0' : '-1,0,1';
+  const { socket, gameId } = openReturningGame(undefined, game);
+  const moves = jest.fn();
+  socket.on('player_move', moves);
+  const from = offer(-1);
+  const to = offer(2);
+  const jump = check === 'jump';
+  const intended = {
+    id: 'play',
+    moveNumber: 1,
+    player: 1,
+    type: jump ? 'overtaking_capture' : 'move_stack',
+    from,
+    to,
+    ...(jump ? { captureTarget: offer(1) } : {}),
+  };
+  const validMoves = [
+    {
+      id: 'other',
+      moveNumber: 1,
+      player: 1,
+      type: 'move_stack',
+      from: check === 'pick' ? other : check === 'mixed origin' ? cube(-1) : from,
+      to: check === 'pick' ? { x: 1, y: 2, z: -3 } : offer(-2),
+    },
+    intended,
+  ];
+  act(() => {
+    socket.emit('game_state', {
+      type: 'game_update',
+      data: { gameId, gameState: { ...game, board: serializeBoardState(game.board) }, validMoves },
+      timestamp: new Date().toISOString(),
+    });
+  });
+  const cell = (x: number) => {
+    const button = screen
+      .getByTestId('board-view')
+      .querySelector(`button[data-x="${x}"][data-y="0"][data-z="${-x}"]`);
+    if (!button) throw new Error('Missing hex');
+    return button;
+  };
+  if (check === 'pick') fireEvent.click(cell(-1));
+  if (check !== 'jump') {
+    expect(cell(-1)).toHaveAttribute('aria-pressed', 'true');
+    expect(cell(2)).toHaveAccessibleName(/valid move target/i);
+  }
+  expect(moves).not.toHaveBeenCalled();
+  fireEvent.click(cell(2));
+  expect(moves).toHaveBeenCalledTimes(1);
+  const [answer] = moves.mock.calls[0];
+  expect(answer.gameId).toBe(gameId);
+  expect(answer.move.moveType).toBe(intended.type);
+  expect(JSON.parse(answer.move.position)).toEqual({
+    from,
+    to,
+    ...(jump ? { captureTarget: offer(1) } : {}),
+  });
+});
+
 it('answers a refreshed line prompt only on the replacement socket after Retry', () => {
   const { gameId, socket } = openReturningGame();
   const oldReply = jest.fn();
@@ -1249,7 +2248,7 @@ it('answers a refreshed line prompt only on the replacement socket after Retry',
     for (const pos of markerPositions) addMarker(state.board, pos, 1);
     return { lineId, moveId: 'line-' + lineId, markerPositions };
   });
-  function resume(timeoutMs: number) {
+  function resume(timeoutMs: number, offered = options) {
     replacement.socket.emit('game_state', {
       type: 'game_update',
       data: {
@@ -1265,7 +2264,7 @@ it('answers a refreshed line prompt only on the replacement socket after Retry',
       type: 'line_order',
       prompt: 'Choose a line',
       playerNumber: 1,
-      options,
+      options: offered,
       timeoutMs,
     } satisfies LineOrderChoice);
   }
@@ -1285,6 +2284,11 @@ it('answers a refreshed line prompt only on the replacement socket after Retry',
   });
   expect(screen.queryByRole('option')).not.toBeInTheDocument();
   expect(screen.getByTestId('resign-button')).toBeInTheDocument();
+  expect(reply).not.toHaveBeenCalled();
+
+  // A prompt without any buttons must not trap the player in a modal.
+  act(() => resume(5200, []));
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   expect(reply).not.toHaveBeenCalled();
 
   act(() => resume(5000));
@@ -2053,4 +3057,146 @@ it.each([
   snapshot(socket);
   expect(screen.getByTestId('board-view')).toBeVisible();
   expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+});
+
+it.each([
+  ['missing ranks', { left: [1] }],
+  ['unreadable departures', { ranks: { 1: 3, 2: 1, 3: 2 }, left: {} }],
+  ['unreadable ties', { ranks: { 1: 2, 2: 1, 3: 2 }, eliminationOrderUnknown: 3 }],
+  ['a different first seat', { ranks: { 1: 1, 2: 3, 3: 2 } }],
+] as const)('keeps the scores and accepts corrected hosted places after %s', (_, broken) => {
+  const { gameId, socket } = openReturningGame();
+  const finish = (finalRanking: unknown) =>
+    act(() => {
+      socket.emit('game_over', {
+        type: 'game_over',
+        data: {
+          gameId,
+          gameResult: { reason: 'timeout', winner: 2, finalScore: completeScore, finalRanking },
+        },
+        timestamp: new Date().toISOString(),
+      });
+    });
+  finish(broken);
+  const dialog = screen.getByRole('dialog');
+  expect(within(dialog).getByRole('table')).toHaveTextContent('TestPlayer2 (winner)');
+  expect(within(dialog).getByRole('table')).toHaveTextContent('12');
+  expect(within(dialog).queryByRole('columnheader', { name: 'Place' })).toBeNull();
+  fireEvent.click(within(dialog).getByText('See the board'));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  finish({ ranks: { 1: 3, 2: 1, 3: 2 }, left: [1] });
+  const table = within(screen.getByRole('dialog')).getByRole('table');
+  expect(table).toHaveTextContent('Place');
+  expect(table).toHaveTextContent('left the game');
+  expect(io).toHaveBeenCalledTimes(1);
+});
+
+describe('late room places', () => {
+  function room() {
+    const { socket, game, gameId } = openReturningGame();
+    const end = (second: 2 | 3, left?: 'timeout' | 'resign') => {
+      const { board } = createTestGameState();
+      addMarker(board, { x: 3, y: 2 }, second);
+      return {
+        ...game,
+        board: serializeBoardState(board),
+        gameStatus: 'completed',
+        currentPhase: 'game_over',
+        winner: 1,
+        rulesOptions: { departureProtocol: 'play-on-v1' },
+        moveHistory: left ? [{ type: left, player: 3, moveNumber: 1, to: { x: 0, y: 0 } }] : [],
+      };
+    };
+    const send = (
+      gameState: ReturnType<typeof end> | undefined,
+      reason?: string,
+      hosted = false
+    ) => {
+      const timestamp = new Date().toISOString();
+      act(() => {
+        if (!reason) {
+          socket.emit('game_state', {
+            type: 'game_update',
+            data: { gameId, gameState, validMoves: [] },
+            timestamp,
+          });
+          return;
+        }
+        const gameResult = {
+          reason,
+          winner: 1,
+          finalScore: scorePosition(game),
+          ...(hosted && { finalRanking: { ranks: { 1: 1, 2: 2, 3: 3 }, left: [3] } }),
+        };
+        socket.emit('game_over', {
+          type: 'game_over',
+          data: { gameId, gameState, gameResult },
+          timestamp,
+        });
+      });
+    };
+    return { end, send };
+  }
+
+  function dismiss() {
+    fireEvent.click(within(screen.getByRole('dialog')).getByText('See the board'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  }
+  const table = () => within(screen.getByRole('dialog')).getByRole('table');
+
+  it('shows newly available places after a result without its final board', () => {
+    const { end, send } = room();
+    const calculate = jest.spyOn(ranking, 'rankingForResult');
+    send(undefined, 'game_completed');
+    expect(calculate).not.toHaveBeenCalled();
+    expect(table()).not.toHaveTextContent('Place');
+    dismiss();
+    send(end(2));
+    expect(table()).toHaveTextContent('Place');
+    dismiss();
+    // The dismissal hook and visible table share the same possible tiebreak replay.
+    expect(calculate).toHaveBeenCalledTimes(1);
+    send(end(2));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it.each(['game_completed', 'draw'])(
+    'shows a corrected marker tiebreak once for %s with a winner',
+    (reason) => {
+      const { end, send } = room();
+      send(end(2), reason);
+      expect(within(table()).getAllByRole('row')[2]).toHaveTextContent('TestPlayer2');
+      dismiss();
+      send(end(2));
+      expect(screen.queryByRole('dialog')).toBeNull();
+      send(end(3));
+      expect(within(table()).getAllByRole('row')[2]).toHaveTextContent('TestPlayer3');
+      dismiss();
+      send(end(3), reason);
+      expect(screen.queryByRole('dialog')).toBeNull();
+    }
+  );
+
+  it('shows a restored departure after a timeout announcement', () => {
+    const { end, send } = room();
+    send(end(2), 'timeout');
+    expect(table()).not.toHaveTextContent('Place');
+    dismiss();
+    send(end(2, 'timeout'));
+    expect(table()).toHaveTextContent('ran out of time');
+  });
+
+  it('keeps supplied ranks through marker changes but shows a corrected departure note', () => {
+    const { end, send } = room();
+    send(end(2), 'timeout', true);
+    expect(table()).toHaveTextContent('left the game');
+    dismiss();
+    send(end(3, 'resign'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    send(end(3, 'timeout'));
+    expect(table()).toHaveTextContent('ran out of time');
+    dismiss();
+    send(end(3, 'timeout'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
 });

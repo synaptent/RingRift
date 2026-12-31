@@ -136,6 +136,14 @@ function createMockGameState(overrides: Partial<GameState> = {}): GameState {
 }
 
 describe('GameContext', () => {
+  function lineOption(moveId = 'line-1') {
+    return {
+      lineId: 'row',
+      moveId,
+      markerPositions: [0, 1, 2, 3].map((x) => ({ x, y: 0 })),
+    };
+  }
+
   beforeEach(() => {
     jest.clearAllMocks();
     capturedHandlers = null;
@@ -830,7 +838,7 @@ describe('GameContext', () => {
         type: 'line_order',
         playerNumber: 1,
         prompt: 'Choose a line',
-        options: [],
+        options: [lineOption()],
         timeoutMs: 5000,
       };
       const player = { id: 'other', username: 'Opponent' };
@@ -1325,6 +1333,41 @@ describe('GameContext', () => {
           expect(result.current.pendingRematchRequest).toEqual(request);
         }
       );
+
+      it('keeps the live offer answerable when an expired lookup arrives late', async () => {
+        const result = await changeRoom();
+        const live = { ...newer, expiresAt: new Date(Date.now() + 30_000).toISOString() };
+        const stale = { ...request, expiresAt: new Date(Date.now() - 1).toISOString() };
+        act(() => {
+          capturedHandlers?.onRematchRequested?.(live);
+          capturedHandlers?.onRematchRequested?.(stale);
+        });
+
+        expect(result.current.pendingRematchRequest).toEqual(live);
+        act(() => result.current.acceptRematch(live.id));
+        expect(mockRespondToRematch).toHaveBeenCalledWith(live.id, true);
+      });
+
+      it('keeps an acceptance in flight across an expired lookup and opens the new room', async () => {
+        const result = await changeRoom();
+        const live = { ...newer, expiresAt: new Date(Date.now() + 30_000).toISOString() };
+        act(() => capturedHandlers?.onRematchRequested?.(live));
+        mockRespondToRematch.mockReturnValueOnce(true);
+        act(() => result.current.acceptRematch(live.id));
+        act(() =>
+          capturedHandlers?.onRematchRequested?.({
+            ...request,
+            expiresAt: new Date().toISOString(),
+          })
+        );
+        const pendingReply = result.current.rematchReply;
+        act(() => capturedHandlers?.onRematchResponse?.({ ...accepted, requestId: live.id }));
+
+        expect(result.current.rematchGameId).toBe(nextGame);
+        expect(pendingReply).toBe('accept');
+        expect(result.current.pendingRematchRequest).toBeNull();
+        expect(mockRespondToRematch).toHaveBeenCalledTimes(1);
+      });
 
       it('ignores retired offers and old answer buttons while a new offer is displayed', async () => {
         const result = await changeRoom();
@@ -1884,7 +1927,7 @@ describe('GameContext', () => {
       type: 'line_order',
       playerNumber: 1,
       prompt: 'Choose line',
-      options: [],
+      options: [lineOption()],
       timeoutMs: 5000,
     };
     const selected = { moveId: 'line-1' };
@@ -2009,7 +2052,14 @@ describe('GameContext', () => {
           id: 'next',
           type: 'region_order',
           prompt: 'Choose a region',
-          options: [],
+          options: [
+            {
+              regionId: 'one',
+              size: 1,
+              representativePosition: { x: 1, y: 1 },
+              moveId: 'region-1',
+            },
+          ],
         };
         act(() => {
           capturedHandlers?.onDecisionPhaseTimeoutWarning?.({
@@ -2512,7 +2562,7 @@ describe('GameContext', () => {
         type: 'line_order',
         gameId: 'game-123',
         prompt: 'Choose line formation order',
-        options: [],
+        options: [lineOption()],
       } as PlayerChoice;
 
       act(() => {
@@ -2673,7 +2723,7 @@ describe('GameContext', () => {
         type: 'line_order',
         gameId: 'game-123',
         prompt: 'Choose line',
-        options: [],
+        options: [lineOption('move-1')],
       } as PlayerChoice;
 
       act(() => {
@@ -2707,7 +2757,7 @@ describe('GameContext', () => {
         type: 'line_order',
         gameId: 'game-123',
         prompt: 'Choose line',
-        options: [],
+        options: [lineOption()],
       } as PlayerChoice;
 
       act(() => {

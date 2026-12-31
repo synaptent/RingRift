@@ -2,6 +2,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import request from 'supertest';
 import { useLoopbackApp } from '../../helpers/loopbackApp';
 
+const mockSeatPlayers = jest.fn();
 const mockGame = {
   count: jest.fn().mockResolvedValue(1),
   findMany: jest.fn(),
@@ -10,7 +11,13 @@ const mockGame = {
 };
 
 jest.mock('../../../src/server/database/connection', () => ({
-  getDatabaseClient: () => ({ game: mockGame }),
+  getDatabaseClient: () => ({
+    $transaction(read: (tx: unknown) => unknown) {
+      return read(this);
+    },
+    user: { findMany: mockSeatPlayers },
+    game: mockGame,
+  }),
   withQueryTimeoutStrict: async (query: Promise<unknown>) => ({ success: true, data: await query }),
 }));
 
@@ -74,6 +81,7 @@ describe('Games as sent to clients', () => {
   });
 
   beforeEach(() => {
+    mockSeatPlayers.mockResolvedValue([user, other]);
     setWebSocketServer(null);
     mockGame.findMany.mockResolvedValue([row]);
     mockGame.findUnique.mockResolvedValue({ ...row, winner: null, moves: [] });

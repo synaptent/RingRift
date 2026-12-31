@@ -941,7 +941,7 @@ At the WebSocket boundary, **all rules interactions are expressed in terms of ca
 
 - The `game_state` event (`GameStateUpdateMessage`) always includes:
   - `gameState: GameState` – full authoritative state.
-  - `validMoves: Move[]` – the orchestrator/adapter-provided set of legal actions for the active player (empty array for spectators).
+  - `validMoves: Move[]` – legal actions for the player on turn. Waiting players and spectators receive the same board with an empty move list, including on join and reconnect.
   - Optional `meta.diffSummary.decisionAutoResolved` when a pending decision was auto-resolved (timeout/disconnect/fallback).
 - Clients submit actions via:
   - `player_move` with a `PlayerMovePayload` that carries a `MovePayload` (type + positions).

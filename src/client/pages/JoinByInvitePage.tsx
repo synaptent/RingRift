@@ -3,6 +3,7 @@ import { InviteCodeSchema } from '../../shared/validation/schemas';
 import {
   useEffect,
   useEffectEvent,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -41,6 +42,8 @@ const inviteDetails = z
     maxPlayers: z.number().int().min(2).max(4),
     playerCount: z.number().int().nonnegative(),
     allowSpectators: z.boolean(),
+    // A missing rating must not prevent recovery of an existing seat.
+    isRated: z.boolean().optional().catch(undefined),
     players: z
       .array(
         z.object({
@@ -58,16 +61,36 @@ const inviteDetails = z
       players.length <= playerCount && playerCount <= maxPlayers
   );
 type InviteInfo = z.infer<typeof inviteDetails>;
+// Only a confirmation of an open seat accepts a specific count. A full
+// room must lose a player before a retry can succeed.
+type SeatTerms = Pick<InviteInfo, 'isRated' | 'allowSpectators'> & { playerCount?: number };
+
+function seatSettings(info: InviteInfo) {
+  const rating =
+    info.isRated === undefined ? 'Rating unknown.' : info.isRated ? 'Rated.' : 'Unrated.';
+  return rating + (info.allowSpectators ? ' Spectators allowed.' : ' Spectators not allowed.');
+}
+
 type InviteRoom = Pick<InviteInfo, 'id' | 'inviteCode' | 'boardType' | 'maxPlayers'>;
 
-// An already-seated join can return just the ID. A full reply must agree
-// with the preview on every room field it supplies.
+// Keep room identity stable even when occupancy or spectator access changes.
 function matchesRoom(expected: InviteRoom, reply: { id: string } & Partial<InviteRoom>) {
   return (
     reply.id === expected.id &&
     (reply.inviteCode === undefined || reply.inviteCode === expected.inviteCode) &&
     (reply.boardType === undefined || reply.boardType === expected.boardType) &&
     (reply.maxPlayers === undefined || reply.maxPlayers === expected.maxPlayers)
+  );
+}
+
+// An already-seated join may return just the ID. If the server also
+// sends settings or status, check them before opening the board.
+function matchesJoin(info: InviteInfo, reply: { id: string } & Partial<InviteInfo>) {
+  return (
+    matchesRoom(info, reply) &&
+    (reply.isRated === undefined || reply.isRated === info.isRated) &&
+    (reply.allowSpectators === undefined || reply.allowSpectators === info.allowSpectators) &&
+    (reply.status === undefined || reply.status === 'waiting' || reply.status === 'active')
   );
 }
 
@@ -80,8 +103,8 @@ function Invitation({ inviteCode }: { inviteCode: string | undefined }) {
   const { user } = useAuth();
   const userId = user?.id;
   const [attempt, setAttempt] = useState(0);
-  // The link owns the room across retries and confirmations. Never carry
-  // players, occupancy or spectator permissions across attempts.
+  // The link owns the room identity. Only the current viewer owns the
+  // seat terms they accepted, which we compare against a fresh lookup.
   const expectedRoom = useRef<InviteRoom | null>(null);
   const focusFor = useRef<string | null>(null);
   const location = useLocation();
@@ -90,8 +113,11 @@ function Invitation({ inviteCode }: { inviteCode: string | undefined }) {
 
   // A storage event can briefly sign a tab out while the new profile loads.
   // Don't send that tab through login and automatically seat a different account.
-  const [joinAs, setJoinAs] = useState<string | null | undefined>(marked ? null : userId);
-  const needsConfirmation = joinAs !== userId;
+  // Keep the settings the viewer actually accepted across a failed lookup.
+  const [joinAs, setJoinAs] = useState<{ userId: string | undefined; terms?: SeatTerms } | null>(
+    marked ? null : { userId }
+  );
+  const needsConfirmation = !joinAs || joinAs.userId !== userId;
   useLayoutEffect(() => {
     if (needsConfirmation) setJoinAs(null);
     // The account can change while this page is unmounted. Mark the first
@@ -136,11 +162,22 @@ function Invitation({ inviteCode }: { inviteCode: string | undefined }) {
   return (
     <InviteAttempt
       key={JSON.stringify([userId, needsConfirmation, attempt])}
-      confirmJoin={needsConfirmation ? () => setJoinAs(userId) : undefined}
+      needsConfirmation={needsConfirmation}
+      confirmJoin={({ isRated, allowSpectators, playerCount }) => {
+        setJoinAs({ userId, terms: { isRated, allowSpectators, playerCount } });
+        setAttempt(attempt + 1);
+      }}
+      confirmedTerms={needsConfirmation ? undefined : joinAs.terms}
       username={user?.username}
       expectedRoom={expectedRoom}
       focusFor={focusFor}
-      onRetry={() => setAttempt(attempt + 1)}
+      onRetry={(info) => {
+        if (!needsConfirmation && !joinAs.terms && info) {
+          const { isRated, allowSpectators } = info;
+          setJoinAs(isRated === undefined ? null : { userId, terms: { isRated, allowSpectators } });
+        }
+        setAttempt(attempt + 1);
+      }}
       inviteCode={inviteCode}
       userId={userId}
     />
@@ -150,7 +187,9 @@ function Invitation({ inviteCode }: { inviteCode: string | undefined }) {
 function InviteAttempt({
   expectedRoom,
   focusFor,
+  needsConfirmation,
   confirmJoin,
+  confirmedTerms,
   username,
   inviteCode,
   userId,
@@ -158,9 +197,11 @@ function InviteAttempt({
 }: {
   expectedRoom: RefObject<InviteRoom | null>;
   focusFor: RefObject<string | null>;
-  confirmJoin: (() => void) | undefined;
+  needsConfirmation: boolean;
+  confirmJoin: (terms: SeatTerms) => void;
+  confirmedTerms: SeatTerms | undefined;
   username: string | undefined;
-  onRetry: () => void;
+  onRetry: (info: InviteInfo | null) => void;
   inviteCode: string | undefined;
   userId: string | undefined;
 }) {
@@ -170,7 +211,8 @@ function InviteAttempt({
   const redirect = useEffectEvent((to: string, state?: { from: string }) =>
     navigate(to, { replace: true, state })
   );
-  const needsConfirmation = !!confirmJoin;
+  const retryId = useId();
+  const [seatsChanged, setSeatsChanged] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [gameInfo, setGameInfo] = useState<InviteInfo | null>(null);
   const [retry, setRetry] = useState<'join' | 'check' | null>(null);
@@ -279,6 +321,15 @@ function InviteAttempt({
         throw error;
       });
       if (resolveSeat(info)) return;
+      if (
+        confirmedTerms &&
+        ((info.isRated !== undefined && info.isRated !== confirmedTerms.isRated) ||
+          info.allowSpectators !== confirmedTerms.allowSpectators)
+      ) {
+        throw new Error(
+          'The invitation changed. Check the rating and spectator settings with the host before joining.'
+        );
+      }
       // playerCount includes reserved AI seats. Only this initial read can
       // offer another attempt, never the recovery after an uncertain write.
       if (info.playerCount === info.maxPlayers) {
@@ -287,7 +338,23 @@ function InviteAttempt({
         setError('This game is full. Try again if a seat opens up.');
         return;
       }
+      if (info.isRated === undefined) {
+        setIsJoining(false);
+        setRetry('join');
+        setError('Could not verify whether this game is rated. Please try again.');
+        return;
+      }
       if (needsConfirmation) {
+        setIsJoining(false);
+        return;
+      }
+      // Taking the last seat can start play. Let the viewer decide again
+      // before a write, never from a recovery read after a lost reply.
+      if (
+        confirmedTerms?.playerCount !== undefined &&
+        info.playerCount !== confirmedTerms.playerCount
+      ) {
+        setSeatsChanged(true);
         setIsJoining(false);
         return;
       }
@@ -297,9 +364,10 @@ function InviteAttempt({
           INVITE_JOIN_TIMEOUT_MS,
           'Could not confirm your seat. Check your games in the lobby.'
         );
-        if (!cancelled && result && matchesRoom(info, result)) {
+        if (!cancelled && result && matchesJoin(info, result)) {
           redirect('/game/' + info.id);
-        } else if (!cancelled) throw new Error('The invitation changed. Please reopen the link.');
+        } else if (!cancelled)
+          throw new Error('The invitation changed. Check your seat before trying to join again.');
       } catch (error) {
         if (cancelled) return;
         setGameInfo(null);
@@ -317,7 +385,7 @@ function InviteAttempt({
       cancelled = true;
       cancelRequest?.();
     };
-  }, [inviteCode, userId, needsConfirmation, expectedRoom, seatChecks]);
+  }, [inviteCode, userId, needsConfirmation, confirmedTerms, expectedRoom, seatChecks]);
 
   // The focused button disappears while loading, sometimes across a new
   // attempt. Put the answer before the next action in the keyboard path.
@@ -344,8 +412,20 @@ function InviteAttempt({
   }
   const checkOnly = retry === 'check';
   const retryLabel = checkOnly ? 'Check my seat' : 'Try again';
+  const reviewFirst =
+    needsConfirmation || (!confirmedTerms && gameInfo && gameInfo.isRated === undefined);
+  const retryDescription = checkOnly
+    ? 'Check for your seat without requesting another.'
+    : (gameInfo ? seatSettings(gameInfo) + ' ' : '') +
+      (reviewFirst
+        ? 'We’ll ask before taking a seat.'
+        : 'Trying again can take an open seat and start the game.');
+  const retryAction = checkOnly ? recheck : () => onRetry(gameInfo);
 
-  const askToJoin = !isJoining && !error && gameInfo ? confirmJoin : undefined;
+  const askToJoin =
+    !isJoining && !error && gameInfo && (needsConfirmation || seatsChanged)
+      ? () => confirmJoin(gameInfo)
+      : undefined;
   if (!error && !askToJoin) {
     return (
       <AccountPage
@@ -374,7 +454,14 @@ function InviteAttempt({
       }
       intro={
         <p ref={focusAnswer} tabIndex={-1} className="break-words">
-          {askToJoin ? <>Join this game as {username || 'the current player'}?</> : error}
+          {askToJoin ? (
+            <>
+              {seatsChanged && 'The seat count changed. '}Join this game as{' '}
+              {username || 'the current player'}?
+            </>
+          ) : (
+            error
+          )}
         </p>
       }
     >
@@ -382,11 +469,20 @@ function InviteAttempt({
         <p className="text-soft">
           {board?.name ?? gameInfo.boardType} board, {gameInfo.playerCount} of {gameInfo.maxPlayers}{' '}
           seats taken
+          {askToJoin &&
+            gameInfo.playerCount + 1 === gameInfo.maxPlayers &&
+            '. Joining can start the game.'}
         </p>
       )}
+      {askToJoin && gameInfo && <p>{seatSettings(gameInfo)}</p>}
+      {retry && <p id={retryId}>{retryDescription}</p>}
       <div className="flex flex-wrap gap-3">
         {(askToJoin || retry) && (
-          <Button type="button" onClick={requestFrom(askToJoin ?? (checkOnly ? recheck : onRetry))}>
+          <Button
+            type="button"
+            aria-describedby={retry ? retryId : undefined}
+            onClick={requestFrom(askToJoin ?? retryAction)}
+          >
             {askToJoin ? 'Join this game' : retryLabel}
           </Button>
         )}

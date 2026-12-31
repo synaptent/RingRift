@@ -1,3 +1,4 @@
+import { usePositionAction } from '../../hooks/usePositionAction';
 import { preventHeldEnter } from '../../utils/playbackShortcuts';
 import React from 'react';
 import { ReplayPanel } from '../ReplayPanel';
@@ -223,6 +224,16 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
   const showSync = syncAvailable && (pendingLocalGames > 0 || syncState?.status === 'error');
   const retryHelpId = React.useId();
   const pausePlayback = React.useRef<(() => void) | null>(null);
+  const pauseReplay = React.useRef<(() => void) | null>(null);
+  const saveAction = usePositionAction(
+    isInReplayMode ? (reviewPosition ?? null) : isViewingHistory ? historyViewIndex : 'live',
+    () => (isInReplayMode ? pauseReplay : pausePlayback).current?.(),
+    () => {
+      // A moving stack can be between spaces. Save only a real board.
+      showLatestPosition?.();
+      onSaveState();
+    }
+  );
   const historyRegion = React.useRef<HTMLDivElement>(null);
   const syncFailed = showSync && syncState?.status === 'error';
   const retryAt = syncFailed ? syncState.nextRetryAt : null;
@@ -488,15 +499,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
           </div>
         )}
         <div className="flex flex-wrap gap-2">
-          <Button
-            variant="secondary"
-            onClick={() => {
-              // A moving stack can be between spaces. Save only a real board.
-              showLatestPosition?.();
-              onSaveState();
-            }}
-            onKeyDown={preventHeldEnter}
-          >
+          <Button variant="secondary" {...saveAction}>
             {showLatestPosition ? 'Save latest position' : 'Save this position'}
           </Button>
           <Button variant="secondary" onClick={onLoadScenario} onKeyDown={preventHeldEnter}>
@@ -520,6 +523,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
         hostHistoryIndex={isViewingHistory ? historyViewIndex : undefined}
         onForkFromPosition={onForkFromReplay}
         forkRef={forkRef}
+        pauseRef={pauseReplay}
         onAnimationChange={onReplayAnimationChange}
         defaultCollapsed={true}
       />

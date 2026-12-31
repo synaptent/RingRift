@@ -36,7 +36,11 @@ import type {
 } from '../../shared/types/game';
 import { territoryChoiceSpaces } from '../utils/territoryChoiceSpaces';
 import { BOARD_CONFIGS, isSquareBoard, positionToString } from '../../shared/types/game';
-import { describeRecordedDecision, describeRecordedTravel } from './decisionHistory';
+import {
+  describeRecordedDecision,
+  describeRecordedTravel,
+  legacyTerritoryDetails,
+} from './decisionHistory';
 import {
   computeRingEliminationVictoryThreshold,
   computeTerritoryVictoryMinimum,
@@ -49,6 +53,7 @@ import {
 } from '../../shared/engine/notation';
 import type { ConnectionStatus } from '../domain/GameAPI';
 import { hasFinalScore } from '../utils/roomResult';
+import { placesFor } from './finalPlaces';
 import { SCORE_ENDING_LABEL } from '../utils/completedGames';
 import { PLAYER_THEMES, type ColorVisionMode, type PlayerTheme } from '../utils/playerTheme';
 import { getChoiceViewModel, getChoiceViewModelForType } from './choiceViewModels';
@@ -63,8 +68,6 @@ import {
 import { getWeirdStateBanner, type WeirdStateBanner } from '../utils/gameStateWeirdness';
 import { pointsTarget, usesMultiplierScoring } from '../../shared/engine/multiplierScoring';
 import { departureOf } from '../../shared/engine/departures';
-import { rankingForResult } from '../../shared/engine/finalRanking';
-import type { FinalRanking } from '../../shared/engine/rankPlayers';
 import type { GameEndExplanation } from '../..//shared/engine/gameEndExplanation';
 import { namePlayers } from '../components/game/playerNames';
 import { describeGameResult } from '../utils/gameResultText';
@@ -1491,20 +1494,7 @@ function describeHistoryEntry(
     }
     case 'process_territory_region': {
       const decisionTag = getDecisionTagForMove(action) ?? '';
-      const regionCount =
-        action.claimedTerritory?.length ?? action.disconnectedRegions?.length ?? 0;
-      const eliminatedTotal = (action.eliminatedRings ?? []).reduce(
-        (sum, entry) => sum + entry.count,
-        0
-      );
-      const parts: string[] = [];
-      if (regionCount > 0) {
-        parts.push(`${regionCount} region${regionCount === 1 ? '' : 's'}`);
-      }
-      if (eliminatedTotal > 0) {
-        parts.push(`${eliminatedTotal} ring${eliminatedTotal === 1 ? '' : 's'} eliminated`);
-      }
-      const detail = parts.length > 0 ? ` (${parts.join(', ')})` : '';
+      const detail = legacyTerritoryDetails(action);
       return `${moveLabel} — ${decisionTag}Territory / elimination processing by ${playerLabel}${detail}`;
     }
     case 'skip_placement': {
@@ -1908,23 +1898,6 @@ export interface ToVictoryViewModelOptions {
   you?: number | undefined;
   /** Optional color vision mode for accessibility */
   colorVisionMode?: ColorVisionMode | undefined;
-}
-
-const computedPlaces = new WeakMap<GameResult, FinalRanking | null>();
-
-/**
- * Hosted results carry their places. Sandbox games and older results do not, so
- * work them out here, once per result because a tie can need a full replay.
- */
-function placesFor(result: GameResult, state: GameState): FinalRanking | undefined {
-  if (result.finalRanking) return result.finalRanking;
-  if (state.gameStatus === 'active') return undefined;
-  let places = computedPlaces.get(result);
-  if (places === undefined) {
-    places = rankingForResult(state, result) ?? null;
-    computedPlaces.set(result, places);
-  }
-  return places ?? undefined;
 }
 
 /**

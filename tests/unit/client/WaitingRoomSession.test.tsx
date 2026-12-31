@@ -190,3 +190,45 @@ it('allows a new guest player to load their own details after a sign-in change',
   expect(screen.queryByText(link)).toBeNull();
   expect(reads[1]).toEqual(['/games/room', 'Bearer ' + token]);
 });
+
+it.each(['same account', 'new account'])(
+  'hides the invite and second cancel after an unreadable cancellation (%s)',
+  async (viewer) => {
+    render(room(host.id));
+    await screen.findByText(link);
+    const send = api.defaults.adapter as import('axios').AxiosAdapter;
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    api.defaults.adapter = async (config) => {
+      const result = await send(config);
+      if (config.method === 'post') return { ...result, data: '<html>gateway</html>' };
+      await pending;
+      return result;
+    };
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel game' }));
+    });
+    expect(reads).toEqual(
+      ['/games/room', '/games/room/leave', '/games/room'].map((url) => [url, expect.any(String)])
+    );
+    expect(screen.queryByText(link)).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.getByRole('link', { name: 'Back to lobby' })).toBeVisible();
+    if (viewer === 'new account') {
+      signIn(visitor.id);
+      fireEvent(window, new StorageEvent('storage', { key: 'token' }));
+    }
+    await act(async () => finish());
+    if (viewer === 'new account') {
+      expectRetired();
+      expect(reads).toHaveLength(3);
+      return;
+    }
+    expect(copy()).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Cancel game' })).toBeEnabled();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(reads).toHaveLength(3);
+  }
+);

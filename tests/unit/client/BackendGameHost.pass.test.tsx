@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 import { EventEmitter } from 'events';
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import { io } from 'socket.io-client';
@@ -556,28 +557,70 @@ describe.each(['square8', 'hex8'] as const)('%s automatic pass', (boardType) => 
   });
 });
 
+async function retryOffline(
+  button: HTMLElement,
+  { socket, sent }: ReturnType<typeof open>,
+  move: Move['type']
+) {
+  const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+  socket.connected = false;
+  button.focus();
+  await user.keyboard('{Enter>}');
+  expect(sent).not.toHaveBeenCalled();
+  expect(button).toHaveFocus();
+
+  socket.connected = true;
+  expect(fireEvent.keyDown(button, { key: 'Enter', repeat: true })).toBe(false);
+  await user.keyboard('{/Enter}');
+  expect(sent).not.toHaveBeenCalled();
+  await user.keyboard('{Enter}');
+  expect(sent).toHaveBeenCalledTimes(1);
+  expect(sent.mock.calls[0][0].move.moveType).toBe(move);
+}
+
+it('requires a fresh Enter after an offline pass retry', async () => {
+  const game = open('hex8');
+  game.socket.connected = false;
+  tick(); // The automatic pass fails first, leaving Retry pass available.
+  await retryOffline(screen.getByRole('button', { name: 'Retry pass' }), game, 'no_line_action');
+});
+
+function optionalMoves(skip: Move['type'], action: Move['type']) {
+  return [
+    { id: 'leave', type: skip, player: 1, to: { x: 0, y: 0 } },
+    {
+      id: 'play',
+      type: action,
+      player: 1,
+      from: { x: 2, y: 2 },
+      to: { x: 2, y: 5 },
+      captureTarget: { x: 2, y: 3 },
+    },
+  ] as Move[];
+}
+
 describe('optional passes during an online decision', () => {
-  it.each([
+  const optionalSteps = [
     ['capture', 'capture', 'skip_capture', 'overtaking_capture'],
     ['recovery', 'movement', 'skip_recovery', 'recovery_slide'],
     ['territory', 'territory_processing', 'skip_territory_processing', 'choose_territory_option'],
-  ] as const)(
+  ] as const;
+
+  it.each(optionalSteps)(
+    'requires a fresh Enter after an offline %s decline',
+    async (step, phase, skip, action) => {
+      const game = open('square8');
+      game.publish(1, 'optional', [], phase, optionalMoves(skip, action));
+      await retryOffline(screen.getByTestId('backend-skip-' + step + '-button'), game, skip);
+    }
+  );
+
+  it.each(optionalSteps)(
     'retires the %s button as soon as a server prompt arrives',
     (step, phase, skip, action) => {
       const { sent, publish, socket, ask } = open('square8');
       const button = () => screen.queryByTestId('backend-skip-' + step + '-button');
-      const moves = [
-        { id: 'leave', type: skip, player: 1, to: { x: 0, y: 0 } },
-        {
-          id: 'play',
-          type: action,
-          player: 1,
-          from: { x: 2, y: 2 },
-          to: { x: 2, y: 5 },
-          captureTarget: { x: 2, y: 3 },
-        },
-      ] as Move[];
-      publish(1, 'optional', [], phase, moves);
+      publish(1, 'optional', [], phase, optionalMoves(skip, action));
       tick();
       expect(sent).not.toHaveBeenCalled();
       const prior = button();
