@@ -27,6 +27,7 @@ import logging
 import re
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -111,7 +112,7 @@ class ModelDeduplicator:
     def _init_cache_db(self) -> None:
         """Initialize the checksum cache database."""
         self._cache_db.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(self._cache_db) as conn:
+        with closing(sqlite3.connect(self._cache_db)) as conn, conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS model_checksums (
                     sha256 TEXT PRIMARY KEY,
@@ -147,7 +148,7 @@ class ModelDeduplicator:
         self, file_path: Path, file_size: int, mtime: float
     ) -> str | None:
         """Get cached checksum if file hasn't changed."""
-        with sqlite3.connect(self._cache_db) as conn:
+        with closing(sqlite3.connect(self._cache_db)) as conn, conn:
             cursor = conn.execute(
                 "SELECT sha256 FROM file_cache "
                 "WHERE file_path = ? AND file_size = ? AND mtime = ?",
@@ -160,7 +161,7 @@ class ModelDeduplicator:
         self, file_path: Path, sha256: str, file_size: int, mtime: float
     ) -> None:
         """Cache a computed checksum."""
-        with sqlite3.connect(self._cache_db) as conn:
+        with closing(sqlite3.connect(self._cache_db)) as conn, conn:
             conn.execute(
                 "INSERT OR REPLACE INTO file_cache "
                 "(file_path, sha256, file_size, mtime) VALUES (?, ?, ?, ?)",
@@ -383,7 +384,7 @@ class ModelDeduplicator:
 
     def _save_to_db(self, models: list[UniqueModel]) -> None:
         """Save unique models to the cache database."""
-        with sqlite3.connect(self._cache_db) as conn:
+        with closing(sqlite3.connect(self._cache_db)) as conn, conn:
             for model in models:
                 conn.execute(
                     """
@@ -409,7 +410,7 @@ class ModelDeduplicator:
     def load_from_db(self) -> list[UniqueModel]:
         """Load cached unique models from database."""
         models = []
-        with sqlite3.connect(self._cache_db) as conn:
+        with closing(sqlite3.connect(self._cache_db)) as conn, conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.execute("SELECT * FROM model_checksums")
             for row in cursor:
