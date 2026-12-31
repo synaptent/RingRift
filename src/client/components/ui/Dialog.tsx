@@ -1,8 +1,18 @@
 import React, { useEffect, useEffectEvent, useRef } from 'react';
 import type { usePressGuard } from '../../hooks/useRematchPress';
 
-const FOCUSABLE_SELECTORS =
-  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"]):not([disabled])';
+function tabStops(container: HTMLElement) {
+  const candidates = container.querySelectorAll<HTMLElement>(
+    'a[href], button, textarea, input, select, details > summary:first-of-type, [tabindex]'
+  );
+  return Array.from(candidates).filter(
+    (node) =>
+      node.tabIndex >= 0 &&
+      !node.matches(':disabled, [disabled], input[type="hidden"]') &&
+      // A closed disclosure keeps only its first summary and its children in the tab order.
+      !node.closest('[hidden], [inert], details:not([open]) > :not(summary:first-of-type)')
+  );
+}
 
 interface DialogLayer {
   container: HTMLElement;
@@ -105,7 +115,7 @@ function releaseDialog(layer: DialogLayer) {
   }
   if (current && !current.container.contains(document.activeElement)) {
     // A live game may have removed or disabled the original trigger.
-    for (const node of current.container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTORS)) {
+    for (const node of tabStops(current.container)) {
       node.focus();
       if (document.activeElement === node) break;
     }
@@ -198,8 +208,7 @@ export function Dialog({
 
       const el = dialogRef.current;
       if (!el) return;
-      const focusable = Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTORS));
-      focusable[0]?.focus();
+      tabStops(el)[0]?.focus();
     };
 
     focusDialog();
@@ -218,9 +227,7 @@ export function Dialog({
 
       const el = dialogRef.current;
       if (!el) return;
-      const focusable = Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTORS)).filter(
-        (node) => node.tabIndex >= 0 && !node.hasAttribute('disabled')
-      );
+      const focusable = tabStops(el);
       if (focusable.length === 0) return;
 
       const first = focusable[0];
