@@ -28,7 +28,7 @@ function Clock({ player }: { player: PlayerViewModel }) {
   return (
     <span
       role="timer"
-      data-turn-clock={running && player.isUserPlayer ? '' : undefined}
+      data-turn-clock={running && (player.localClock || player.isUserPlayer) ? '' : undefined}
       aria-label={
         lastFraction
           ? `${player.username}: less than a second left`

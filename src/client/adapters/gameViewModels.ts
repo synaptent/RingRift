@@ -141,6 +141,8 @@ export interface PlayerViewModel {
   points?: number;
   timeRemaining?: number;
   clockRunning?: boolean;
+  /** A local person plays here even when several people share the device. */
+  localClock?: boolean;
   /** How the player left a game that the others play on. */
   departure?: 'resign' | 'timeout';
   aiInfo: AIInfoViewModel;

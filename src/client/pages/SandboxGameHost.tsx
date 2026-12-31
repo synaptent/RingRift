@@ -2078,17 +2078,16 @@ export const SandboxGameHost: React.FC = () => {
     sandboxHudVM = {
       ...sandboxHudVM,
       players: sandboxHudVM.players.map(({ timeRemaining: _stored, ...player }) =>
-        timed
+        timed && !player.aiInfo.isAI
           ? {
               ...player,
+              localClock: true,
               timeRemaining:
                 sandboxPlayerTimes[player.playerNumber] ?? sandboxTimeControl.initialTimeMs,
             }
           : player
       ),
     };
-  }
-  if (sandboxHudVM) {
     sandboxHudVM = { ...sandboxHudVM, players: namePlayers(sandboxHudVM.players, humanSeat) };
     if (playback.playing) sandboxHudVM = withShownTotals(sandboxHudVM, playback.shown);
     if (shownComputer && isPersonsTurn) {
@@ -2760,7 +2759,7 @@ export const SandboxGameHost: React.FC = () => {
       />
 
       {tableHud && (
-        <main {...table} id="main-content">
+        <main {...table} id="main-content" data-local-game="">
           <GameTable
             viewModel={tableHud}
             nearPlayer={nearSeat ?? 1}

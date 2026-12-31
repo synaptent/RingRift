@@ -21,14 +21,14 @@
   padding-inline: 0.25rem;
 }
 
-/* The near panel can sit a full screen below the board. Place its one
-   running clock beside the instruction, outside the live announcement. */
+/* A local player can sit on either side of the board. Keep the running
+   clock beside the instruction, outside the live announcement. */
 @media (width < 64rem) {
-  .game-table:has(.game-table-near [data-turn-clock]) {
+  .game-table:has([data-turn-clock]) {
     position: relative;
   }
 
-  .game-table:has(.game-table-guide h2) .game-table-near [data-turn-clock] {
+  .game-table:has(.game-table-guide h2) [data-turn-clock] {
     position: absolute;
     grid-area: guide;
     top: 0;
@@ -37,26 +37,36 @@
     line-height: 1.25;
   }
 
-  html[data-look]:not([data-look='tabletop']) .game-table-near [data-turn-clock] {
+  html[data-look]:not([data-look='tabletop']) [data-turn-clock] {
     top: 0.75rem;
     right: 1rem;
   }
 
-  .game-table:has(.game-table-near [data-turn-clock]) .game-table-guide h2 {
+  .game-table:has([data-turn-clock]) .game-table-guide h2 {
     margin-inline-end: 4rem;
   }
 }
 
 @media (width < 22rem) {
-  html[data-look]:not([data-look='tabletop'])
-    .game-table:has(.game-table-near [data-turn-clock])
-    .game-table-guide {
+  html[data-look]:not([data-look='tabletop']) .game-table:has([data-turn-clock]) .game-table-guide {
     padding: 0.25rem 0.375rem;
   }
 
-  html[data-look]:not([data-look='tabletop']) .game-table-near [data-turn-clock] {
+  html[data-look]:not([data-look='tabletop']) [data-turn-clock] {
     top: 0.25rem;
     right: 0.375rem;
+  }
+}
+
+/* On a short phone, the scores above a local board can push the running
+   clock and the ring count off screen. Keep the board still between turns. */
+@media (width < 35rem) and (height < 43rem) {
+  [data-local-game] .game-table {
+    grid-template-areas: 'board' 'guide' 'others' 'near' 'tools';
+  }
+
+  [data-local-game] .game-table-others {
+    grid-area: others;
   }
 }
 
