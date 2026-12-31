@@ -484,7 +484,7 @@ def new_ladder(core, monkeypatch, network, programs, tmp_path):
 
 
 NEW_PLAYERS = {BoardType.SQUARE8: ["random", *["whole_turn"] * 4, "heuristic", *["whole_turn"] * 4, "brs", "minimax"],  # then the mix
-               BoardType.HEX8: ["random", *["whole_turn"] * 3, "heuristic", "whole_turn", "brs", "minimax"]}
+               BoardType.HEX8: ["random", *["whole_turn"] * 3, "heuristic", "whole_turn", "brs", *["minimax"] * 2]}
 EVERY_NEW_LEVEL = [(board, level) for board, (_, rows) in NEW_LADDERS.items() for level in range(1, len(rows) + 1)]
 
 
@@ -516,7 +516,7 @@ def test_the_service_names_the_missing_parts_at_its_start(new_ladder, monkeypatc
         (tmp_path / "other" / name).write_bytes(b"not a network")
     monkeypatch.setattr(points_judgement, "MODELS_DIR", tmp_path / "other")
     assert [part.split(":")[0] for part in points_judgement.new_ladder_missing()] == [
-        *(f"square8 level {d}" for d in (8, 9, 10, 13, 14, 17)), *(f"hex8 level {d}" for d in (6, 9, 12))]
+        *(f"square8 level {d}" for d in (8, 9, 10, 13, 14, 17)), *(f"hex8 level {d}" for d in (6, 10, 13))]
     with TestClient(main.app):
         pass
     assert caplog.text.count("[New ladder] Missing") == 9
@@ -574,9 +574,9 @@ def test_the_new_ladder_is_off_and_only_for_the_settings_it_was_measured_with(mo
     new, *others, hex8 = [tiers(g, 17) for g in games]
     assert others == [[*game, *game[-1:] * 7] for game in before[1:-1]]  # above 10: level 10
     assert [new[0], new[5]] == before[0][:2] and [hex8[0], hex8[4]] == before[-1][:2]
-    assert hex8[11:] == hex8[11:12] * 6  # 12 levels
-    for ladder in (new, hex8[:12]):
-        assert len({(t.ai_type if not t.whole_turn_ms else None, t.whole_turn_ms and (t.whole_turn_bot or t.whole_turn_style), t.whole_turn_share)
+    assert hex8[12:] == hex8[12:13] * 5  # 13 levels
+    for ladder in (new, hex8[:13]):
+        assert len({((t.ai_type, t.think_time_ms) if not t.whole_turn_ms else None, t.whole_turn_ms and (t.whole_turn_bot or t.whole_turn_style), t.whole_turn_share)
                     for t in ladder}) == len(ladder)
 
 

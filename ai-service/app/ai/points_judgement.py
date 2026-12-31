@@ -51,6 +51,8 @@ NEW_HEX8_LADDER: list[tuple[int, dict]] = [
     *_easy_rows("best_of_3", "quarter", "mostly"),
     (3, {"whole_turn_ms": 10_000, "whole_turn_bot": "greedy"}),
     (4, {"ai_type": AIType.BRS, "think_time_ms": 1_000, "turn_limit": None}),
+    # 63.5% [60.1, 66.8] against the row above, and the row below 69% [66, 72] against it, 800 games each.
+    (5, {"ai_type": AIType.MINIMAX, "think_time_ms": 300, "turn_limit": None}),
     (5, {"ai_type": AIType.MINIMAX, "think_time_ms": 1_000, "turn_limit": None}),
     (6, {"whole_turn_ms": 15_000, "whole_turn_bot": "styles"}),
     (7, {"whole_turn_ms": 1_000, "whole_turn_style": "alpha_beta"}),
