@@ -54,17 +54,15 @@ class TestCheckDatabaseIntegrity:
         assert is_healthy is True
         assert msg == "ok"
 
-    def test_nonexistent_file_creates_empty_db(self, tmp_path):
-        """Test that sqlite3.connect creates empty DB for nonexistent file."""
+    def test_nonexistent_file_returns_false_without_creating_db(self, tmp_path):
+        """Test that checking a nonexistent file fails closed without creating a file."""
         db_path = tmp_path / "nonexistent.db"
 
-        # Note: sqlite3.connect creates the file if it doesn't exist
-        # so this will actually succeed as an empty valid database
         is_healthy, msg = check_database_integrity(db_path)
 
-        # Empty DB is valid
-        assert is_healthy is True
-        assert msg == "ok"
+        assert is_healthy is False
+        assert "does not exist" in msg
+        assert not db_path.exists()
 
     def test_corrupted_file_returns_false(self, tmp_path):
         """Test that a corrupted file returns (False, error_message)."""
@@ -685,6 +683,9 @@ class TestIntegrityHardeningRegressions:
 
             def cursor(self):
                 return self._inner.cursor()
+
+            def execute(self, *args, **kwargs):
+                return self._inner.execute(*args, **kwargs)
 
             def interrupt(self):
                 return self._inner.interrupt()

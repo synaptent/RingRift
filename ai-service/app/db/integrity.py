@@ -26,12 +26,15 @@ from __future__ import annotations
 import contextlib
 import os
 import sqlite3
+import stat
 import subprocess
 import tempfile
 from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from app.utils.sqlite_utils import has_sqlite_sidecar, open_readonly_sqlite
 
 # Default timeout for integrity checks (30 seconds)
 # Can be overridden via environment variable
@@ -68,6 +71,18 @@ def check_database_integrity(
     if timeout_seconds is None:
         timeout_seconds = DEFAULT_INTEGRITY_CHECK_TIMEOUT
 
+    db_path = Path(db_path)
+    try:
+        file_stat = db_path.stat()
+    except FileNotFoundError:
+        return False, f"file does not exist: {db_path}"
+    except OSError as e:
+        return False, f"check failed: {e}"
+    if not stat.S_ISREG(file_stat.st_mode):
+        return False, f"not a regular file: {db_path}"
+    if file_stat.st_size == 0 and has_sqlite_sidecar(db_path):
+        return False, f"empty database file with pending sidecar: {db_path}"
+
     # If timeout disabled, use direct connection (faster but can hang)
     if timeout_seconds <= 0:
         return _check_integrity_direct(db_path)
@@ -75,7 +90,7 @@ def check_database_integrity(
     # Use subprocess for reliable timeout enforcement
     try:
         result = subprocess.run(
-            ["sqlite3", str(db_path), "PRAGMA integrity_check;"],
+            ["sqlite3", "-readonly", str(db_path), "PRAGMA integrity_check;"],
             capture_output=True,
             text=True,
             timeout=timeout_seconds,
@@ -88,6 +103,12 @@ def check_database_integrity(
                 return False, output or "unknown integrity error"
         else:
             error_msg = result.stderr.strip() or "sqlite3 command failed"
+            if not has_sqlite_sidecar(db_path) and (
+                result.returncode == 14
+                or "unable to open database file" in error_msg.lower()
+            ):
+                # Closed WAL-mode DBs without sidecars fail under -readonly on macOS SQLite.
+                return _check_integrity_with_interrupt(db_path, timeout_seconds)
             return False, error_msg
     except subprocess.TimeoutExpired:
         # Timeout - fall back to quick header check
@@ -104,7 +125,7 @@ def _check_integrity_direct(db_path: Path) -> tuple[bool, str]:
     """Direct integrity check without timeout (for small DBs or when timeout disabled)."""
     conn = None
     try:
-        conn = sqlite3.connect(str(db_path), timeout=10.0)
+        conn = open_readonly_sqlite(db_path, timeout=10.0, allow_empty=True)
         cursor = conn.cursor()
         cursor.execute("PRAGMA integrity_check")
         result = cursor.fetchone()
@@ -147,7 +168,7 @@ def _check_integrity_quick(db_path: Path) -> tuple[bool, str]:
             return False, "invalid SQLite header"
 
         # Try to open and query schema (validates page structure)
-        conn = sqlite3.connect(str(db_path), timeout=5.0)
+        conn = open_readonly_sqlite(db_path, timeout=5.0)
         try:
             cursor = conn.cursor()
             cursor.execute("SELECT count(*) FROM sqlite_master")
@@ -178,7 +199,7 @@ def _check_integrity_with_interrupt(
     def run_check():
         nonlocal conn
         try:
-            conn = sqlite3.connect(str(db_path), timeout=10.0)
+            conn = open_readonly_sqlite(db_path, timeout=10.0, allow_empty=True)
             cursor = conn.cursor()
             cursor.execute("PRAGMA integrity_check")
             result_container["result"] = cursor.fetchone()
