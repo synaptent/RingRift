@@ -345,6 +345,64 @@ describe('BoardView Touch Gestures', () => {
       }
     );
 
+    it.each(['tap', 'click'])('starts a fresh tap after a %s on another control', (action) => {
+      const { cell, click, doubleClick } = setup();
+      const undo = render(<button>Take it back</button>).getByText('Take it back');
+      fireEvent.touchEnd(cell);
+      nativeTouch(cell, 'click');
+      if (action === 'tap') {
+        fireEvent(undo, createTouchEvent('touchstart', undo));
+        fireEvent.touchEnd(undo);
+      } else {
+        fireEvent.click(undo);
+      }
+
+      fireEvent(cell, createTouchEvent('touchstart', cell));
+      fireEvent.touchEnd(cell);
+      nativeTouch(cell, 'click');
+      expect(doubleClick).not.toHaveBeenCalled();
+      expect(click).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([true, false])(
+      'keeps taps together only while the preview survives (undo %s)',
+      (undo) => {
+        const click = jest.fn();
+        const doubleClick = jest.fn();
+        const board = {
+          ...createEmptyBoardState(),
+          type: boardType,
+          size: boardType === 'hex8' ? 9 : 8,
+        };
+        const view = (show: boolean) => (
+          <BoardView
+            boardType={boardType}
+            board={board}
+            onCellClick={click}
+            onCellDoubleClick={doubleClick}
+            pendingRingPlacement={show ? { positionKey: '0,0', playerNumber: 1, count: 1 } : null}
+          />
+        );
+        const { container, rerender } = render(view(false));
+        const cell = container.querySelector('button[data-x="0"][data-y="0"]');
+        if (!cell) throw new Error('Missing center cell');
+        const tap = () => {
+          fireEvent(cell, createTouchEvent('touchstart', cell));
+          fireEvent.touchEnd(cell);
+          nativeTouch(cell, 'click');
+        };
+        tap();
+        rerender(view(true));
+        // Escape clears the preview without an intervening touch.
+        rerender(view(!undo));
+        tap();
+        // The browser can still join the taps across a keyboard undo.
+        nativeTouch(cell, 'dblclick');
+        expect(doubleClick).toHaveBeenCalledTimes(undo ? 0 : 1);
+        expect(click).toHaveBeenCalledTimes(undo ? 2 : 1);
+      }
+    );
+
     it('handles a double tap once even with a late native double click', () => {
       const { cell, click, doubleClick } = setup();
       fireEvent.touchEnd(cell);

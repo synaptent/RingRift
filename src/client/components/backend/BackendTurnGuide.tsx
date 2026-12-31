@@ -161,8 +161,8 @@ export function BackendTurnGuide({
   const revision = useChoiceRevision(choice);
   const canAct = isPlaying && isConnected && !result && (isMyTurn || !!choice);
 
-  // Two or three scores can push even the running clock below the screen.
-  // Bring the guide into view before a tap, never while choosing a landing.
+  // Even one opponent can push the running clock and ring counts off a phone.
+  // The swap offer handles its own scroll. Never move a board during placement.
   const shown = useRef<string | null>(null);
   const opening =
     canAct &&
@@ -170,7 +170,8 @@ export function BackendTurnGuide({
     !placement &&
     !selected &&
     phase === 'ring_placement' &&
-    gameState.players.length > 2 &&
+    !onSwapColours &&
+    !isSendingMove &&
     !moveHistory.some((move) => move.player === currentPlayer)
       ? gameState.id
       : null;
@@ -194,11 +195,10 @@ export function BackendTurnGuide({
     const board = grid.getBoundingClientRect();
     const turn = guide.getBoundingClientRect();
     // Leave side-by-side layouts alone and keep every playable row in view.
-    if (turn.top < board.bottom || turn.bottom <= window.innerHeight) return;
-    page.scrollTop = Math.max(
-      0,
-      Math.min(Math.floor(board.top) - 8, Math.ceil(turn.bottom - window.innerHeight) + 8)
-    );
+    // Allow a little room for a returning browser bar before the first tap.
+    const below = Math.ceil(turn.bottom) + 16 - window.innerHeight;
+    if (turn.top < board.bottom || below <= 0) return;
+    page.scrollTop = Math.max(0, Math.min(Math.floor(board.top) - 8, below));
   }, [opening]);
 
   const retryPass = canAct && !choice && onRetryPass;
@@ -314,6 +314,11 @@ export function BackendTurnGuide({
       <TimedTurnGuide
         phase={phase}
         guide={guide}
+        swapOffer={
+          showSwap && (
+            <SwapOffer compact onSwap={showSwap} covered={controlsOpen || !!help.overlay} />
+          )
+        }
         warning={showHint ? warning : null}
         lastTurn={
           !result && isConnected && !selected && !placement
@@ -376,7 +381,6 @@ export function BackendTurnGuide({
             Time is nearly up. If you don't choose, the game chooses for you.
           </p>
         )}
-        {showSwap && <SwapOffer onSwap={showSwap} covered={controlsOpen || !!help.overlay} />}
         {!result && isConnected && thinkingAI && (
           <ComputerProgress
             key={[
