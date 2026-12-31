@@ -14,9 +14,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
-import subprocess
 from collections.abc import Callable, Coroutine, Sequence
-from contextlib import contextmanager
+from contextlib import closing, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
@@ -161,6 +160,16 @@ class SubprocessResult:
         return self.returncode == 0
 
 
+async def _kill_and_reap(proc: asyncio.subprocess.Process | None) -> None:
+    """Kill and reap a running subprocess, tolerating concurrent exit."""
+    if proc is None:
+        return
+    if proc.returncode is None:
+        with suppress(ProcessLookupError):
+            proc.kill()
+    await proc.wait()
+
+
 async def async_subprocess_run(
     cmd: Sequence[str],
     *,
@@ -238,16 +247,16 @@ async def async_subprocess_run(
         return result
 
     except asyncio.TimeoutError:
-        # Kill the process on timeout
-        if proc is not None:
-            proc.kill()
-            await proc.wait()
+        await _kill_and_reap(proc)
         raise SubprocessTimeoutError(
             f"Command {cmd[0]} timed out after {timeout}s",
             returncode=-1,
             stdout="",
             stderr="",
         )
+    except asyncio.CancelledError:
+        await _kill_and_reap(proc)
+        raise
 
 
 async def async_subprocess_shell(
@@ -312,15 +321,16 @@ async def async_subprocess_shell(
         return result
 
     except asyncio.TimeoutError:
-        if proc is not None:
-            proc.kill()
-            await proc.wait()
+        await _kill_and_reap(proc)
         raise SubprocessTimeoutError(
             f"Shell command timed out after {timeout}s",
             returncode=-1,
             stdout="",
             stderr="",
         )
+    except asyncio.CancelledError:
+        await _kill_and_reap(proc)
+        raise
 
 
 # =============================================================================
@@ -371,7 +381,7 @@ def _execute_sqlite_sync(
     row_factory: Callable[[sqlite3.Cursor, tuple[Any, ...]], Any] | None = None,
 ) -> SqliteResult:
     """Synchronous SQLite execution (runs in thread pool)."""
-    with sqlite3.connect(str(db_path), timeout=timeout) as conn:
+    with closing(sqlite3.connect(str(db_path), timeout=timeout)) as conn, conn:
         if row_factory:
             conn.row_factory = row_factory
         cursor = conn.cursor()
@@ -395,7 +405,7 @@ def _executemany_sqlite_sync(
     timeout: float = 30.0,
 ) -> SqliteResult:
     """Synchronous SQLite executemany (runs in thread pool)."""
-    with sqlite3.connect(str(db_path), timeout=timeout) as conn:
+    with closing(sqlite3.connect(str(db_path), timeout=timeout)) as conn, conn:
         cursor = conn.cursor()
         cursor.executemany(query, params_seq)
         conn.commit()
