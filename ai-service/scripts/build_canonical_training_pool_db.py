@@ -23,7 +23,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.parse
 import uuid
 from collections import Counter
 from collections.abc import Iterable, Sequence
@@ -43,6 +42,7 @@ import contextlib
 from app.db.game_replay import GameReplayDB
 from app.training.export_source_policy import _is_truthy_db_value
 from app.training.training_exclusions import has_reserved_id, is_reserved_id, source_is_reserved
+from app.utils.sqlite_utils import open_readonly_sqlite
 from app.rules.history_validation import (
     validate_canonical_config_for_game,
     validate_canonical_history_for_game,
@@ -86,12 +86,7 @@ def _build_env() -> dict[str, str]:
 
 def _connect_sqlite(db_path: Path, *, readonly: bool) -> sqlite3.Connection:
     if readonly:
-        quoted = urllib.parse.quote(str(db_path), safe="/:")
-        return sqlite3.connect(
-            f"file:{quoted}?mode=ro",
-            uri=True,
-            timeout=60.0,
-        )
+        return open_readonly_sqlite(db_path, timeout=60.0, recover_hot_journal=True)
     return sqlite3.connect(str(db_path), timeout=60.0)
 
 
