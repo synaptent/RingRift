@@ -27,7 +27,19 @@ from app.ai.turn_race import TurnRaceAI
 from app.ai.turn_tactics import _moves_for
 from app.config.ladder_config import get_ladder_tier_config, list_ladder_tiers
 from app.game_engine import GameEngine
-from app.models import AIConfig, AIType, BoardType, GamePhase, GameStatus, MarkerInfo, Move, Position, RealMoveCount
+from app.models import (
+    AIConfig,
+    AIType,
+    BoardType,
+    GamePhase,
+    GameStatus,
+    MarkerInfo,
+    Move,
+    Position,
+    RealMoveCount,
+    RingStack,
+    TurnPoints,
+)
 from app.training.initial_state import create_initial_state
 
 BOARDS = (BoardType.SQUARE8, BoardType.HEX8)
@@ -239,6 +251,60 @@ def test_a_bot_program_ends_a_game_counted_by_real_moves_as_the_rules_do(program
         text = line[:-1] + str(solo_turns) + "\n"
         answer = subprocess.run(program, input=text, capture_output=True, text=True, cwd=programs, check=True).stdout
         assert (answer == "OVER\n") is over
+
+
+def put_on_the_board(state, player, board, points):
+    """The position of a line of the bot programs (square8), at the start of ``player``'s turn."""
+    def at(cell):
+        return Position(x=ord(cell[0]) - ord("a"), y=int(cell[1:]) - 1)
+
+    def cells(part):
+        return [] if part == "-" else part.split(",")
+
+    stacks, *others, hand, removed = board.split()
+    for cell, rings in (part.split(":") for part in cells(stacks)):
+        rings, p = [int(c) for c in rings], at(cell)
+        cap = len(rings) - max((i + 1 for i, ring in enumerate(rings) if ring != rings[-1]), default=0)
+        state.board.stacks[p.to_key()] = RingStack(
+            position=p, rings=rings, stack_height=len(rings), cap_height=cap, controlling_player=rings[-1])
+    for i, part in enumerate(others):
+        for p in map(at, cells(part)):
+            if i < 2:
+                state.board.markers[p.to_key()] = MarkerInfo(player=i + 1, position=p, type="regular")
+            else:
+                state.board.collapsed_spaces[p.to_key()] = i - 1
+    for one, in_hand, out in zip(state.players, hand.split(","), removed.split(","), strict=True):
+        one.rings_in_hand, one.eliminated_rings = int(in_hand), int(out)
+        state.board.eliminated_rings[str(one.player_number)] = int(out)
+        one.territory_spaces = list(state.board.collapsed_spaces.values()).count(one.player_number)
+    state.total_rings_eliminated = sum(one.eliminated_rings for one in state.players)
+    state.current_player = player
+    state.turn_points = TurnPoints(points=tuple(map(int, points.split(","))),
+                                   rings_at_turn_start=state.players[player - 1].eliminated_rings)
+
+
+def test_a_turn_with_many_claims_is_found(programs, core):
+    """Real turns. The claims of two can be made in so many orders that the lookup gave up, and an older player took over."""
+    turns = [
+        (2, "a4:1222,a5:1,b2:2,c2:12,c4:1111,h1:22112,h8:2 c3,e5,f7,f8,g2,h2 a1,b1,d1,f1,f3,g4,h5,h7 b4,d4 - 14,15 1,0", "2,0",
+         "P1 a4:1222,a5:1,b2:2,c2:12,c4:1111,e5:2 c3,f7,f8 a1,b1,h7 b4,d4 d1,e1,f1,g1,h1,e2,f2,g2,h2,f3,g3,h3,g4,h4,h5 14,12 1,8", "2,32",
+         "place e2 x3 ; move e2-e5 ; line d1/5 all ; pay1 e5 ; claim@g3 ; paycap h1 ; claim@e1 ; paycap h8"),
+        (1, "a1:111,a2:2121111,a3:111,a4:2211,b1:2,b3:11,b5:222,h1:2 b6,d3,e2,g4 d1,e1,f2,h3 b7,c4,e4,e6,f8 "
+            "a7,a8,b2,b8,c7,c8,d6,d7,d8,e7,e8,f5,f6,f7,g6,g7,g8,h5,h6,h7,h8 3,1 3,17", "11,30",
+         "P2 a2:2121111,a4:2211,b1:2,b3:11,b5:222,d1:1 d3,b6 - e1,f1,g1,h1,e2,f2,g2,h2,f3,g3,h3,c4,e4,f4,g4,e6,b7,f8 "
+         "b2,f5,h5,d6,f6,g6,h6,a7,c7,d7,e7,f7,g7,h7,a8,b8,c8,d8,e8,g8,h8 1,1 11,17", "43,30",
+         "place f3 x2 ; move f3-d1 ; claim@f4 ; paycap a1 ; claim@f1 ; paycap a3"),
+        # A recovery takes a buried ring, so a stack does not only lose rings from the top.
+        (2, "a1:21,a3:111,h1:112111,h4:1 a4,e4 a8,c2,e3,e5,h8 c3,c6,d4,h3 - 9,17 5,5", "16,0",
+         "P1 a1:1,a3:111,h1:11111,h4:1 a4,e4 e5,a8,h8 c3,h3,d4,c6 d2,d3,e3 9,17 5,7", "16,0",
+         "slide c2-d2 ; extract a1 ; claim@d3 ; extract h1"),
+    ]
+    for me, board, points, after_turn, points_after, steps in turns:
+        state = with_points(start(BoardType.SQUARE8))
+        put_on_the_board(state, me, board, points)
+        assert bot_program.position_line(state).split(" | ")[:2] == [f"P{me} {board}", points]
+        turn = bot_program._Turn(state, after_turn, points_after, steps)
+        assert turn.plan() and turn.tries < 1000
 
 
 @pytest.mark.parametrize("bot", ["tree", "styles"])

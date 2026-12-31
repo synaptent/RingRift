@@ -214,6 +214,9 @@ class _Turn:
         self.board = _sorted_cells(board)
         self.steps = [step.split() for step in steps.split(" ; ")]
         self.tries = 0
+        self.stacks = [part.split(":") for part in self.board[0].split(",") if ":" in part]
+        self.land = [set(cells.split(",")) for cells in self.board[3:5]]
+        self.dead: set[tuple] = set()  # positions, with the steps still to come, that lead nowhere
 
     def plan(self) -> list[tuple[tuple, tuple]] | None:
         placed = self.state.current_phase != GamePhase.RING_PLACEMENT and self.steps[0] == ["skip"]
@@ -235,6 +238,9 @@ class _Turn:
             return plan if self._ends_here(state) else None
         check_search_cancelled()
         here = (state.id, state.board.type, position(_encode(state)))
+        # Claims can be made in many orders that meet in the same positions, and land taken is never given back.
+        if (i, here) in self.dead or (self.winner is None and not self._can_still_fit(state)):
+            return None
         for move in _moves_for(state):
             used = self._uses(move, self.steps[i] if i < len(self.steps) else [])
             if used is None:
@@ -243,7 +249,23 @@ class _Turn:
             found = self._from(GameEngine.apply_move(state, move), i + used, [*plan, step])
             if found is not None:
                 return found
+        self.dead.add((i, here))
         return None
+
+    def _can_still_fit(self, state: GameState) -> bool:
+        """Land taken so far must be land in the answer; after the movement, stacks only lose rings (a recovery takes a buried one)."""
+        kind, stacks = state.board.type, state.board.stacks
+
+        def name(key: str) -> str:
+            return _cell(kind, *map(int, key.split(",")[:2]))
+
+        if any(name(key) not in self.land[owner - 1] for key, owner in state.board.collapsed_spaces.items()):
+            return False
+        if state.current_phase not in (GamePhase.LINE_PROCESSING, GamePhase.TERRITORY_PROCESSING):
+            return True
+        now = {name(key): iter("".join(map(str, stack.rings))) for key, stack in stacks.items()}
+        # ``in`` moves the iterator on: the answer's rings must be there in the same order.
+        return all(cell in now and all(ring in now[cell] for ring in rings) for cell, rings in self.stacks)
 
     def _uses(self, move: Move, step: list[str]) -> int | None:
         """How many steps of the answer this move plays (0 for choices it does not name), or None if it does not fit."""
