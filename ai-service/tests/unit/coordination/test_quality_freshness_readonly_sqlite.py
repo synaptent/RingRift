@@ -101,8 +101,9 @@ async def test_quality_monitor_preserves_wal_and_closes_connection(tmp_path: Pat
 
 def test_quality_feedback_preserves_wal_closes_connection_and_handles_row_error(
     tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """QualityFeedbackMixin must preserve -wal, close SQLite connections, and not crash on sqlite3.Row."""
+    """QualityFeedbackMixin must preserve -wal, return 0.3 on damaged DBs, close connections, and not crash on sqlite3.Row."""
     mixin = _DummyQualityFeedback()
 
     empty_db = tmp_path / "empty.db"
@@ -111,10 +112,17 @@ def test_quality_feedback_preserves_wal_closes_connection_and_handles_row_error(
     wal_bytes = b"pending-quality-feedback-wal"
     wal_path.write_bytes(wal_bytes)
 
-    score_empty = mixin._assess_selfplay_quality(str(empty_db), games_count=10)
-    assert 0.0 <= score_empty <= 1.0
+    score_empty = mixin._assess_selfplay_quality(str(empty_db), games_count=1000)
+    assert score_empty == 0.3
     assert wal_path.exists()
     assert wal_path.read_bytes() == wal_bytes
+
+    damaged_db = tmp_path / "damaged.db"
+    damaged_db.write_bytes(b"not-a-valid-sqlite-database-header")
+    with caplog.at_level("WARNING"):
+        score_damaged = mixin._assess_selfplay_quality(str(damaged_db), games_count=1000)
+    assert score_damaged == 0.3
+    assert any("damaged.db" in rec.message for rec in caplog.records)
 
     real_db = tmp_path / "real.db"
     _create_games_db(real_db)

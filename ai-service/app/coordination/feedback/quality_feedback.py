@@ -142,7 +142,10 @@ class QualityFeedbackMixin:
 
         except ImportError:
             logger.debug("UnifiedQualityScorer not available, using count heuristic")
-        except (sqlite3.Error, OSError, AttributeError, TypeError, ValueError, RuntimeError) as e:
+        except (sqlite3.Error, OSError) as e:
+            logger.warning(f"[QualityFeedback] Failed to read {db_path}: {e}")
+            return 0.3
+        except (AttributeError, TypeError, ValueError, RuntimeError) as e:
             logger.debug(f"Quality assessment error: {e}")
 
         # Fallback to count-based heuristic
