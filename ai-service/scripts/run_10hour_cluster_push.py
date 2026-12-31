@@ -23,8 +23,15 @@ import os
 import subprocess
 import sys
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+
+_AI_SERVICE_ROOT = Path(__file__).resolve().parent.parent
+if str(_AI_SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_AI_SERVICE_ROOT))
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logging.basicConfig(
     level=logging.INFO,
@@ -202,25 +209,21 @@ def generate_launch_commands(jobs: list[JobPlan]) -> list[str]:
 
 async def check_elo_status() -> dict:
     """Check current Elo status for all configs."""
-    import sqlite3
-
     db_path = Path("data/unified_elo.db")
     if not db_path.exists():
         return {}
 
-    conn = sqlite3.connect(str(db_path))
-    cursor = conn.execute("""
-        SELECT board_type, num_players, MAX(rating) as best_elo, SUM(games_played) as total_games
-        FROM elo_ratings
-        GROUP BY board_type, num_players
-    """)
-
     status = {}
-    for row in cursor:
-        key = f"{row[0]}_{row[1]}p"
-        status[key] = {"elo": row[2], "games": row[3]}
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        cursor = conn.execute("""
+            SELECT board_type, num_players, MAX(rating) as best_elo, SUM(games_played) as total_games
+            FROM elo_ratings
+            GROUP BY board_type, num_players
+        """)
+        for row in cursor:
+            key = f"{row[0]}_{row[1]}p"
+            status[key] = {"elo": row[2], "games": row[3]}
 
-    conn.close()
     return status
 
 
