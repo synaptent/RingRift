@@ -70,23 +70,52 @@ test('a guest can see how the computer passed 48 points and start over', async (
   });
   // Opening the tools leaves Look back behind the dialog. At larger text sizes
   // its playback buttons used to widen the entire page, hiding the territory score.
-  await page.setViewportSize({ width: 320, height: 430 });
-  await page.evaluate(() => {
-    document.documentElement.style.fontSize = '150%';
-  });
   const scores = result.getByRole('table', { name: 'Final scores' });
   await expect(scores).toBeVisible();
+  for (const [height, size] of [
+    [430, 150],
+    [480, 200],
+  ] as const) {
+    await page.setViewportSize({ width: 320, height });
+    await page.evaluate((zoom) => {
+      document.documentElement.style.fontSize = zoom + '%';
+    }, size);
+    await expect
+      .poll(() =>
+        scores.evaluate((table) => {
+          const panel = table.parentElement;
+          if (!panel) return null;
+          return [
+            document.documentElement.scrollWidth - document.documentElement.clientWidth,
+            panel.scrollWidth - panel.clientWidth,
+          ];
+        })
+      )
+      .toEqual([0, 0]);
+  }
+  // The fixed actions used to cover even the first sentence. Check the end
+  // of the score before tapping or scrolling the explanation into view.
+  await expect(result.getByRole('button', { name: 'Play again' })).toBeInViewport({ ratio: 1 });
   await expect
     .poll(() =>
-      scores.evaluate((table) => {
-        const panel = table.parentElement!;
-        return [
-          document.documentElement.scrollWidth - document.documentElement.clientWidth,
-          panel.scrollWidth - panel.clientWidth,
-        ];
+      result.getByText(explanation).evaluate((text) => {
+        const node = text.firstChild;
+        if (!(node instanceof Text)) return false;
+        const range = document.createRange();
+        range.setStart(node, 0);
+        range.setEnd(node, 'The computer scored 49 points.'.length);
+        const lines = Array.from(range.getClientRects());
+        return (
+          lines.length > 0 &&
+          lines.every((rect) =>
+            text.contains(
+              document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+            )
+          )
+        );
       })
     )
-    .toEqual([0, 0]);
+    .toBe(true);
   await result.getByRole('button', { name: 'See the board' }).tap();
   const guide = page.getByTestId('turn-guide');
   await expect(guide).toContainText(explanation);
