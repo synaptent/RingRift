@@ -117,13 +117,12 @@ def main():
 
     # Load original data
     logger.info(f"Loading {args.input}...")
-    data = np.load(args.input, allow_pickle=True)
-
-    features = data["features"]
-    globals_arr = data["globals"]
-    values = data["values"]
-    policy_indices = data["policy_indices"]
-    policy_values = data["policy_values"]
+    with np.load(args.input, allow_pickle=True) as data:
+        features = data["features"]
+        globals_arr = data["globals"]
+        values = data["values"]
+        policy_indices = data["policy_indices"]
+        policy_values = data["policy_values"]
 
     logger.info(f"Loaded {len(features)} samples")
 
