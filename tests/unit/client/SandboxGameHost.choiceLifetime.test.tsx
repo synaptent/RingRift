@@ -1850,15 +1850,24 @@ describe('sandbox choice lifetime across game boundaries', () => {
     }
   });
 
-  it.each([true, false])(
-    'explains a jump across joined sides with the other way blocked: %s',
-    async (blocked) => {
+  it.each([
+    { existing: false, blocked: true },
+    { existing: false, blocked: false },
+    { existing: true, blocked: true },
+    { existing: true, blocked: false },
+  ])(
+    'explains a jump across joined sides (existing stack $existing, other way blocked $blocked)',
+    async ({ existing, blocked }) => {
       const game = setup(2, true);
       const state = game.engine().getGameState();
       state.rulesOptions = { ...state.rulesOptions, boardEdges: 'joined' };
       state.board.edges = 'joined';
       addStack(state.board, { x: 7, y: 0 }, 2);
       state.players[1].ringsInHand--;
+      if (existing) {
+        addStack(state.board, { x: 0, y: 0 }, 1);
+        state.players[0].ringsInHand--;
+      }
       // From a8, left over h8 is a jump. Right reaches the same squares unless b8 is closed.
       const walls = ['7,7', '0,7', '1,7', '7,1', '0,1', '1,1'];
       if (blocked) walls.push('1,0');
@@ -1869,17 +1878,24 @@ describe('sandbox choice lifetime across game boundaries', () => {
         fireEvent.click(getSquareCell(0, 0));
       });
       const moves = game.engine().getValidMoves(1);
-      const toG8 = moves.filter(({ to }) => to.x === 6 && to.y === 0);
-      expect(toG8).toContainEqual(
-        expect.objectContaining({
-          type: 'overtaking_capture',
-          captureTarget: { x: 7, y: 0 },
-          direction: { x: -1, y: 0 },
-        })
-      );
-      expect(toG8.some((move) => move.type === 'move_stack')).toBe(!blocked);
+      if (existing) {
+        expect(game.engine().getGameState().currentPhase).toBe('ring_placement');
+        expect(moves.some((move) => move.type === 'skip_placement')).toBe(true);
+      } else {
+        const toG8 = moves.filter(({ to }) => to.x === 6 && to.y === 0);
+        expect(toG8).toContainEqual(
+          expect.objectContaining({
+            type: 'overtaking_capture',
+            captureTarget: { x: 7, y: 0 },
+            direction: { x: -1, y: 0 },
+          })
+        );
+        expect(toG8.some((move) => move.type === 'move_stack')).toBe(!blocked);
+      }
       const guide = screen.getByTestId('turn-guide');
       expect(guide).toHaveTextContent(blocked ? 'Jump over h8 ←' : 'Now move 1 or more spaces');
+      if (existing)
+        expect(guide).toHaveTextContent('To add a ring instead, press the stack again.');
       if (!blocked) expect(guide).toHaveTextContent('Jumping over a stack takes its top ring.');
       fireEvent.click(screen.getByTestId('turn-guide-help'));
       const lesson = screen.getByRole('dialog', {
@@ -1895,6 +1911,9 @@ describe('sandbox choice lifetime across game boundaries', () => {
           fireEvent.click(within(choice).getByRole('button', { name: /^Go left, over the edge/ }));
         });
       }
+      expect(game.engine().getGameState().moveHistory[0].type).toBe(
+        existing ? 'skip_placement' : 'place_ring'
+      );
       expect(game.engine().getGameState().moveHistory[1]).toMatchObject({
         type: 'overtaking_capture',
         to: { x: 6, y: 0 },

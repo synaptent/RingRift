@@ -19,8 +19,9 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
-import { useState, useCallback } from 'react';
-import type { Position } from '../../shared/types/game';
+import { useState, useCallback, useMemo } from 'react';
+import type { GameState, Move, Position } from '../../shared/types/game';
+import { movesBeforePlacement } from '../sandbox/joinedEdgeWays';
 
 /**
  * Board selection state managed by the hook.
@@ -30,6 +31,8 @@ export interface BoardSelectionState {
   selectedCell: Position | null;
   /** Cells highlighted as valid targets for the current selection */
   highlightedCells: Position[];
+  /** Routes for the guide when a joined board offers several ways to a highlighted cell. */
+  joinedRoutes?: readonly Move[] | undefined;
 }
 
 /**
@@ -61,7 +64,7 @@ export type UseSandboxBoardSelectionReturn = [BoardSelectionState, BoardSelectio
  *
  * @returns Tuple of [state, actions] for board selection management
  */
-export function useSandboxBoardSelection(): UseSandboxBoardSelectionReturn {
+export function useSandboxBoardSelection(game?: GameState | null): UseSandboxBoardSelectionReturn {
   // Currently selected cell on the board (using undefined internally to match prior state,
   // but exposed as null for cleaner external API)
   const [selected, setSelected] = useState<Position | undefined>(undefined);
@@ -85,9 +88,21 @@ export function useSandboxBoardSelection(): UseSandboxBoardSelectionReturn {
     setValidTargets([]);
   }, []);
 
+  // Before placement the legal turn actions do not yet include the routes.
+  // Reuse them across clock ticks and changes of stack on the same board.
+  const preview =
+    selected && game?.currentPhase === 'ring_placement' && game.board.edges === 'joined'
+      ? game
+      : null;
+  const joinedRoutes = useMemo(
+    () => (preview ? movesBeforePlacement(preview) : undefined),
+    [preview]
+  );
+
   const state: BoardSelectionState = {
     selectedCell: selected ?? null,
     highlightedCells: validTargets,
+    joinedRoutes,
   };
 
   const actions: BoardSelectionActions = {

@@ -340,7 +340,7 @@ export const SandboxGameHost: React.FC = () => {
     [sandboxEngine, _sandboxStateVersion, sandboxPendingChoice, sandboxCaptureChoice]
   );
 
-  const [boardSelection, boardSelectionActions] = useSandboxBoardSelection();
+  const [boardSelection, boardSelectionActions] = useSandboxBoardSelection(sandboxGameState);
   const selected = boardSelection.selectedCell ?? undefined;
   const validTargets = boardSelection.highlightedCells;
   const setSelected = (pos: Position | undefined) =>
@@ -2418,7 +2418,7 @@ export const SandboxGameHost: React.FC = () => {
       ...describePicked(sandboxGameState, nameOf, {
         selected,
         validTargets,
-        validMoves: allValidMoves,
+        validMoves: boardSelection.joinedRoutes ?? allValidMoves,
         placementTargets,
         placement,
         ringToLeave: ringToLeave.shown,

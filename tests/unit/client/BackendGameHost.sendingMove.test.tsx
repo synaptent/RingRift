@@ -673,10 +673,10 @@ describe('presses on the board while a jump is on its way to the server', () => 
   it('drops the complaint about an earlier press once the jump leaves', () => {
     const { sent } = jumping();
     press(elsewhere);
-    expect(guide()).toHaveTextContent('That stack cannot land there');
+    expect(guide()).toHaveTextContent('Press beyond the stack.');
     press(landing);
     expect(sent).toHaveBeenCalledTimes(1);
-    expect(guide()).not.toHaveTextContent('cannot land');
+    expect(guide()).not.toHaveTextContent('Press beyond the stack.');
   });
 
   it.each(['player_move', undefined])('takes a new press after a refusal (%s)', (event) => {

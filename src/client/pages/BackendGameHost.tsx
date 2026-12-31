@@ -82,7 +82,7 @@ import { useSoundOptional } from '../contexts/SoundContext';
 
 // Import extracted hooks
 import { useBackendBoardSelection } from '../hooks/useBackendBoardSelection';
-import { usePlacementGesture } from '../hooks/usePlacementGesture';
+import { returnPlacementFocus, usePlacementGesture } from '../hooks/usePlacementGesture';
 import { useBackendBoardHandlers } from '../hooks/useBackendBoardHandlers';
 import {
   onlineBoardCell,
@@ -755,10 +755,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       if (target) {
         const tagName = target.tagName;
         const isEditableTag = tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT';
-        const isContentEditable = (target as HTMLElement).isContentEditable;
-        if (isEditableTag || isContentEditable) {
-          return;
-        }
+        if (isEditableTag || target.isContentEditable) return;
       }
 
       // Enter on Help, Cancel or any other focused control must keep
@@ -771,6 +768,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         confirmPendingRingPlacement();
       } else if (event.key === 'Escape') {
         event.preventDefault();
+        returnPlacementFocus(target);
         clearPendingRingPlacement();
       }
     };

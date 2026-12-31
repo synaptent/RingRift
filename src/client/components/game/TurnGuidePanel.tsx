@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
+import { returnPlacementFocus } from '../../hooks/usePlacementGesture';
 import type { MouseEventHandler, ReactNode } from 'react';
 import { preventHeldEnter } from '../../utils/playbackShortcuts';
 import clsx from 'clsx';
@@ -50,7 +51,7 @@ function RingCount({ counts, current, onChoose, onCancel }: PlacementCount) {
           aria-pressed={count === current}
           onClick={() => onChoose(count)}
           className={clsx(
-            'min-h-11 min-w-11 touch-manipulation rounded-xl font-display text-lg font-bold',
+            'min-h-11 min-w-[44px] touch-manipulation rounded-xl font-display text-lg font-bold lg:min-w-11',
             count === current ? 'bg-ink text-ground' : 'bg-raised text-ink hover:bg-line'
           )}
         >
@@ -172,7 +173,7 @@ export function TurnGuidePanel({
         {/* A warning can expire between touch-down and release. Keep its wrapping
             text below the choices so the pressed button stays under the finger. */}
         {placement?.onCancel ? (
-          <div className="flex flex-wrap items-center gap-2">
+          <div data-placement-controls="" className="flex flex-wrap items-center gap-2">
             {adjustable && <RingCount {...adjustable} />}
             <Button
               variant="outline"
@@ -180,7 +181,10 @@ export function TurnGuidePanel({
                 'w-14 px-0! py-0! text-sm! leading-4! lg:w-auto lg:px-3!',
                 swapOffer && 'ml-auto'
               )}
-              onClick={placement.onCancel}
+              onClick={(event) => {
+                if (event.detail === 0) returnPlacementFocus(event.currentTarget);
+                placement.onCancel?.();
+              }}
             >
               Take it back
             </Button>

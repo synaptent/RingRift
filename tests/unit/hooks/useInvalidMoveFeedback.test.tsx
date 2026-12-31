@@ -334,6 +334,37 @@ describe('analyzeInvalidMove', () => {
     }
   );
 
+  it.each([false, true])(
+    'points past the stack after a short tap on an optional jump (selected %s)',
+    (selected) => {
+      const state = createMockGameState({ currentPhase: 'capture' });
+      const from = createPosition(2, 0);
+      const gap = createPosition(3, 0);
+      const jump = {
+        type: 'overtaking_capture',
+        player: 1,
+        from,
+        captureTarget: createPosition(4, 0),
+        to: createPosition(5, 0),
+      };
+      const skip = { type: 'skip_capture', to: gap };
+      const options = { selectedPosition: selected ? from : null, validMoves: [jump, skip] };
+      const reason = analyzeInvalidMove(state, gap, options);
+      expect(getReasonExplanation(reason)).toBe('Press beyond the stack.');
+      expect(analyzeInvalidMove(state, gap, { ...options, validMoves: [skip] })).not.toBe(reason);
+      expect(analyzeInvalidMove(state, jump.to, options)).not.toBe(reason);
+      expect(
+        analyzeInvalidMove(state, gap, { ...options, validMoves: [{ ...jump, player: 2 }] })
+      ).not.toBe(reason);
+      expect(analyzeInvalidMove(state, gap, { ...options, selectedPosition: jump.to })).not.toBe(
+        reason
+      );
+      expect(analyzeInvalidMove({ ...state, currentPhase: 'movement' }, gap, options)).toBe(
+        selected ? 'out_of_range' : 'empty_cell_in_movement'
+      );
+    }
+  );
+
   it('only suggests a jump offered to this player from the selected stack', () => {
     const state = createMockGameState();
     const from = createPosition(0, 0);
