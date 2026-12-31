@@ -50,7 +50,7 @@ function RingCount({ counts, current, onChoose, onCancel }: PlacementCount) {
           aria-pressed={count === current}
           onClick={() => onChoose(count)}
           className={clsx(
-            'min-h-11 min-w-11 touch-manipulation rounded-xl font-display text-lg font-bold',
+            'min-h-11 min-w-[44px] touch-manipulation rounded-xl font-display text-lg font-bold lg:min-w-11',
             count === current ? 'bg-ink text-ground' : 'bg-raised text-ink hover:bg-line'
           )}
         >
