@@ -1018,6 +1018,30 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       expect(mockSession.maybePerformAITurn).not.toHaveBeenCalled();
     });
 
+    it('restores the payment when line selection times out while the decider joins', async () => {
+      socket.userId = userId;
+      const paymentBoard = { ...pending.intermediateState, pendingLineRewardElimination: true };
+      socket.join.mockImplementationOnce(async () => {
+        pending = {
+          choice: { ...pending.choice, type: 'ring_elimination', id: 'pay', timeoutMs: 29250 },
+          intermediateState: paymentBoard,
+        };
+      });
+      const lock = jest.spyOn(server.sessionManager, 'withGameLock');
+
+      await join();
+
+      expect(lock).not.toHaveBeenCalled();
+      expect(socket.leave).not.toHaveBeenCalled();
+      expect(boards()).toHaveLength(1);
+      expect(boards()[0][1].data).toMatchObject({
+        gameState: { pendingLineRewardElimination: true },
+        validMoves: [],
+      });
+      expect(handler.resumeChoice).toHaveBeenCalledTimes(1);
+      expect(handler.resumeChoice).toHaveBeenCalledWith(1, 'pay', socket.id);
+    });
+
     it('announces a new deciding seat exactly once if resume misses the deadline', async () => {
       socket.userId = userId;
       handler.resumeChoice.mockReturnValue(false);
