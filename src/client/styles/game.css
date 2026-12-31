@@ -104,6 +104,12 @@
     --spacing-3: 12px;
   }
 
+  /* When the next player places a ring the recap disappears. Anchoring
+     to a score below it can shift the board under the player's finger. */
+  [data-local-game] .game-table {
+    overflow-anchor: none;
+  }
+
   /* The alternate cards and the active clock share an inset. Leave room
      for the ring count beside the board, even with enlarged text. */
   html[data-look]:not([data-look='tabletop']) [data-local-game] {

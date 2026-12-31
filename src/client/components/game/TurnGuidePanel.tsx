@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { returnPlacementFocus } from '../../hooks/usePlacementGesture';
-import type { MouseEventHandler, ReactNode } from 'react';
+import type { MouseEventHandler, ReactNode, Ref } from 'react';
 import { preventHeldEnter } from '../../utils/playbackShortcuts';
 import clsx from 'clsx';
 import type { GamePhase } from '../../../shared/types/game';
@@ -19,6 +19,7 @@ export interface PlacementCount {
 }
 
 export interface TurnGuidePanelProps {
+  panelRef?: Ref<HTMLElement>;
   guide: TurnGuide;
   phase: GamePhase;
   /** Why the last press did nothing. */
@@ -128,6 +129,7 @@ function MoveWarning({ reason }: { reason: string }) {
  * it, or on a phone the player's own score.
  */
 export function TurnGuidePanel({
+  panelRef,
   guide,
   phase,
   warning,
@@ -145,6 +147,7 @@ export function TurnGuidePanel({
   const timeLeft = countdownMs == null ? null : formatDecisionCountdown(countdownMs);
   return (
     <section
+      ref={panelRef}
       aria-label="What to do now"
       className="grid content-start justify-items-start gap-2 [overflow-wrap:anywhere] lg:gap-3"
       data-testid="turn-guide"

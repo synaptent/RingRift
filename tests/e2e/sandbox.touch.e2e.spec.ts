@@ -177,6 +177,41 @@ test.describe('First turn on a landscape phone', () => {
     await expect(board).toBeInViewport({ ratio: 1 });
   });
 
+  test('a scrolled phone shows the next player without moving the board', async ({ page }) => {
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+    const board = page.getByTestId('board-view');
+    await board.locator('button[data-x="3"][data-y="3"]').tap();
+    const landing = board.locator('.valid-move-cell').first();
+    await expect(landing).toBeVisible();
+
+    // Scroll down to read the rest of the instructions. The board stays playable.
+    const heading = page.getByTestId('turn-guide').getByRole('heading');
+    await heading.evaluate((el) => {
+      window.scrollTo({
+        top: Math.ceil(window.scrollY + el.getBoundingClientRect().bottom) + 16,
+        behavior: 'instant',
+      });
+    });
+    await expect(heading).not.toBeInViewport();
+    await expect(board).toBeInViewport({ ratio: 1 });
+    const start = await board.boundingBox();
+    await landing.tap();
+    await expect(heading).toContainText('Player 2');
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('player-clock-2')).toBeInViewport({ ratio: 1 });
+    expect(await board.boundingBox()).toEqual(start);
+
+    // Placing the next ring removes the recap below the guide.
+    const next = board.locator('button[data-x="6"][data-y="6"]');
+    await expect(next).toHaveClass(/valid-move-cell/);
+    await next.tap();
+    await expect(next).toHaveAttribute('aria-pressed', 'true');
+    expect(await board.boundingBox()).toEqual(start);
+  });
+
   test('choose two rings and move without scrolling the board', async ({ page }) => {
     await goToSandbox(page, '/sandbox?preset=sq8-2h');
     const board = page.getByTestId('board-view');

@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useLayoutEffect, useMemo, useRef } from 'react';
 import { formatPosition } from '../../../shared/engine/notation';
 import { storedKey } from '../../../shared/engine/positionKeys';
 import { positionsEqual, type GameState, type Position } from '../../../shared/types/game';
@@ -7,7 +7,7 @@ import { TurnGuidePanel, type TurnGuidePanelProps } from '../game/TurnGuidePanel
 import { describeLastTurn } from '../game/turnGuide';
 import { lastTurnScore } from './lastTurnScore';
 
-interface Props extends Omit<TurnGuidePanelProps, 'lastTurn' | 'phase'> {
+interface Props extends Omit<TurnGuidePanelProps, 'lastTurn' | 'phase' | 'panelRef'> {
   state: GameState;
   engine: Pick<ClientSandboxEngine, 'getStateAtMoveIndex'> | null;
   placementTargets?: readonly Position[];
@@ -63,6 +63,52 @@ function takeoverMove(state: GameState, engine: NonNullable<Props['engine']>) {
   return stack?.controllingPlayer === you ? move : null;
 }
 
+// With the board pinned beside the guide, a player can finish a move
+// while the next player's name and clock are above the screen.
+function revealHandoff(panel: HTMLElement | null) {
+  const guide = panel?.closest<HTMLElement>('.game-table-guide');
+  const board = guide?.closest('.game-table')?.querySelector<HTMLElement>('.game-table-board');
+  if (!guide || !board) return;
+  const top = guide.getBoundingClientRect().top;
+  if (top >= 0) return;
+  if (document.querySelector('[aria-modal="true"], dialog[open]')) return;
+  if (document.activeElement !== document.body && !board.contains(document.activeElement)) return;
+
+  // Only the side-by-side phone layout starts the guide next to the board.
+  // A board already sliding past the end of its sticky area would jump.
+  if (!window.matchMedia('(35rem <= width < 64rem) and (orientation: landscape)').matches) return;
+  const bounds = board.getBoundingClientRect();
+  const pinned = parseFloat(getComputedStyle(board).top);
+  if (Math.abs(bounds.top - pinned) < 1 && bounds.bottom <= window.innerHeight) {
+    // Align the guide with the pinned board. Round toward the board staying pinned.
+    window.scrollBy({ top: Math.ceil(top - bounds.top), behavior: 'instant' });
+  }
+}
+
+function useLocalHandoff(state: GameState, engine: Props['engine']) {
+  const panel = useRef<HTMLElement>(null);
+  const previous = useRef<{ engine: Props['engine']; seat: number; moves: number } | null>(null);
+  const { currentPlayer: seat, currentPhase: phase } = state;
+  const moves = state.moveHistory.length;
+  const human = state.players.some((p) => p.playerNumber === seat && p.type === 'human');
+
+  useLayoutEffect(() => {
+    const before = previous.current;
+    previous.current = engine && human ? { engine, seat, moves } : null;
+    if (
+      before &&
+      before.engine === engine &&
+      human &&
+      before.seat !== seat &&
+      moves > before.moves &&
+      phase === 'ring_placement'
+    ) {
+      revealHandoff(panel.current);
+    }
+  }, [engine, human, moves, phase, seat]);
+  return panel;
+}
+
 export function SandboxTurnGuide({
   state,
   engine,
@@ -76,6 +122,8 @@ export function SandboxTurnGuide({
   children,
   ...panel
 }: Props) {
+  // A human landing can still be animating when the next turn begins.
+  const panelRef = useLocalHandoff(state, paused ? null : engine);
   const explain = beginner && showLastTurn && !playing && !paused;
   const score = useMemo(
     () =>
@@ -106,6 +154,7 @@ export function SandboxTurnGuide({
   return (
     <TurnGuidePanel
       {...panel}
+      panelRef={panelRef}
       phase={state.currentPhase}
       guide={
         paused
@@ -119,7 +168,7 @@ export function SandboxTurnGuide({
       }
       lastTurn={
         showLastTurn
-          ? takeover ?? describeLastTurn(state.moveHistory, state.currentPlayer, nameOf)
+          ? (takeover ?? describeLastTurn(state.moveHistory, state.currentPlayer, nameOf))
           : null
       }
     >
