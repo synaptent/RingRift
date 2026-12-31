@@ -45,6 +45,24 @@
   .game-table:has([data-turn-clock]) .game-table-guide h2 {
     margin-inline-end: 4rem;
   }
+
+  /* A small screen or larger text can leave only a few letters per line
+     beside the clock and ring buttons. Use the full width for each label. */
+  [data-local-game] .game-table-guide {
+    container: local-guide / inline-size;
+  }
+
+  @container local-guide (width < 10rem) {
+    .game-table:has([data-turn-clock]) .game-table-guide h2 {
+      margin-inline-end: 0;
+      padding-top: 1.5rem;
+    }
+
+    .game-table-guide fieldset[aria-live='off'] legend {
+      float: none;
+      margin-right: 0;
+    }
+  }
 }
 
 @media (width < 22rem) {

@@ -173,6 +173,33 @@ test.describe('Keeping the opening cell under a finger', () => {
       await expect(cell).toHaveAttribute('aria-pressed', 'true');
     });
 
+    test(`${preset} shows the whole ring choice with large text after Undo`, async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 480 });
+      await goToSandbox(page, '/sandbox?preset=' + preset);
+      const board = page.getByTestId('board-view');
+      await expect(board).toBeVisible();
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '200%';
+      });
+      const source = board.locator(`button[data-x="${coordinate}"][data-y="${coordinate}"]`);
+      await source.tap();
+      const counts = page.getByRole('group', { name: 'Rings to place' });
+      const two = counts.getByRole('button', { name: '2', exact: true });
+      await two.tap();
+      await expect(two).toHaveAttribute('aria-pressed', 'true');
+      await board.locator('.valid-move-cell').first().tap();
+      await expect(source).toHaveAccessibleName(/marker/i);
+      await page.getByRole('button', { name: 'Undo', exact: true }).tap();
+
+      // Read the instruction from the top, before a tap can scroll the choices into view.
+      const heading = page.getByTestId('turn-guide').getByRole('heading');
+      await heading.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+      await expect(heading).toBeInViewport({ ratio: 1 });
+      await expect(counts).toBeInViewport({ ratio: 1 });
+      await expect(two).toHaveAttribute('aria-pressed', 'true');
+      await expect(source).toHaveAttribute('aria-pressed', 'true');
+    });
+
     for (const [width, height, taller] of [
       [375, 680, 700],
       [844, 500, 528],
