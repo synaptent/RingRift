@@ -28,6 +28,8 @@ export interface TurnGuidePanelProps {
   lastTurn?: string | null | undefined;
   /** This turn only, before the player commits a placement. */
   swapOffer?: ReactNode;
+  /** A local player can decline a jump after moving. */
+  jumpOffer?: ReactNode;
   placement?: PlacementCount | null | undefined;
   /** Time left for a decision, when it has a limit. */
   countdownMs?: number | null | undefined;
@@ -138,6 +140,7 @@ export function TurnGuidePanel({
   warning,
   lastTurn,
   swapOffer,
+  jumpOffer,
   placement,
   countdownMs,
   stackPaymentNotice,
@@ -147,7 +150,7 @@ export function TurnGuidePanel({
   children,
 }: TurnGuidePanelProps) {
   const adjustable = placement && placement.counts.length > 1 ? placement : null;
-  const compact = !!(swapOffer || placement?.onCancel || stackPaymentNotice);
+  const compact = !!(swapOffer || jumpOffer || placement?.onCancel || stackPaymentNotice);
   const timeLeft = countdownMs == null ? null : formatDecisionCountdown(countdownMs);
   // Keep the hint's footprint when a shorter warning replaces it. A shrinking
   // page can scroll a different stack under the player's second tap.
@@ -222,6 +225,8 @@ export function TurnGuidePanel({
         {/* Keep the first-turn choice above wrapping prose. Undo stays on the
             opposite edge even if its button wraps to a new row. */}
         {swapOffer}
+        {/* Keep the choice to decline a jump above the wrapping landing hint. */}
+        {jumpOffer && <div className="grid max-lg:*:py-0.5!">{jumpOffer}</div>}
         {!stackPaymentNotice && hint}
       </div>
       {!stackPaymentNotice && recap}
