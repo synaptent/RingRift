@@ -91,8 +91,7 @@ function ComputerProgress({
       isAiThinking
       thinkingStartedAt={startedAt}
       aiDifficulty={player.aiProfile?.difficulty ?? player.aiDifficulty ?? 5}
-      boardType={gameState.boardType}
-      playerCount={gameState.players.length}
+      game={gameState}
     />
   );
 }
