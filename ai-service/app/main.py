@@ -1106,7 +1106,7 @@ async def health_check():
     from fastapi.responses import JSONResponse
     from app.distributed.health_registry import health_endpoint_handler
 
-    result = {**health_endpoint_handler(), "compiled_turn_search": fast_turn_search.status()}
+    result = {**(await asyncio.to_thread(health_endpoint_handler)), "compiled_turn_search": fast_turn_search.status()}
     status_code = 200 if result["status"] == "healthy" else 503
     return JSONResponse(content=result, status_code=status_code)
 
@@ -1120,7 +1120,7 @@ async def readiness_check():
     from fastapi.responses import JSONResponse
     from app.distributed.health_registry import readiness_check as check_ready
 
-    is_ready = check_ready()
+    is_ready = await asyncio.to_thread(check_ready)
     return JSONResponse(
         content={"ready": is_ready},
         status_code=200 if is_ready else 503,

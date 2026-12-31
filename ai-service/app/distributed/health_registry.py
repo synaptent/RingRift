@@ -26,6 +26,7 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 import time
@@ -366,7 +367,7 @@ class HealthRegistry:
         try:
             import psutil
 
-            cpu_percent = psutil.cpu_percent(interval=0.1)
+            cpu_percent = psutil.cpu_percent(interval=None)
             memory = psutil.virtual_memory()
             disk = psutil.disk_usage("/")
 
@@ -400,22 +401,20 @@ class HealthRegistry:
     def _check_database(self) -> ComponentHealthStatus:
         """Check database connectivity."""
         try:
-            import sqlite3
-
             from app.distributed.db_utils import get_db_path
+            from app.utils.sqlite_utils import open_readonly_sqlite
 
             # Check Elo database
             elo_path = get_db_path("elo", create_dirs=False)
             if elo_path.exists():
-                conn = sqlite3.connect(str(elo_path), timeout=5)
-                conn.execute("SELECT 1")
-                conn.close()
+                with contextlib.closing(open_readonly_sqlite(elo_path, timeout=5)) as conn:
+                    conn.execute("SELECT 1").fetchone()
                 return ComponentHealthStatus.ok("Database connectivity OK", elo_db=str(elo_path))
             else:
                 return ComponentHealthStatus.warning("Elo database not found", elo_db=str(elo_path))
 
         except Exception as e:
-            return ComponentHealthStatus.error(f"Database check failed: {e}")
+            return ComponentHealthStatus.warning(f"Database check failed: {e}")
 
 
 # =============================================================================
@@ -554,7 +553,11 @@ def check_disk() -> ComponentHealthStatus:
         import psutil
         from app.utils.paths import DATA_DIR
 
-        disk = psutil.disk_usage(str(DATA_DIR))
+        target = DATA_DIR
+        while not target.exists() and target.parent != target:
+            target = target.parent
+
+        disk = psutil.disk_usage(str(target))
         pct = disk.percent
 
         if pct >= 95:
@@ -562,20 +565,20 @@ def check_disk() -> ComponentHealthStatus:
                 f"Disk critically full: {pct:.1f}%",
                 percent=pct,
                 free_gb=disk.free / (1024 ** 3),
-                path=str(DATA_DIR),
+                path=str(target),
             )
         elif pct >= 85:
             return ComponentHealthStatus.warning(
                 f"Disk usage high: {pct:.1f}%",
                 percent=pct,
                 free_gb=disk.free / (1024 ** 3),
-                path=str(DATA_DIR),
+                path=str(target),
             )
         return ComponentHealthStatus.ok(
             f"Disk OK: {pct:.1f}%",
             percent=pct,
             free_gb=disk.free / (1024 ** 3),
-            path=str(DATA_DIR),
+            path=str(target),
         )
     except ImportError:
         return ComponentHealthStatus.unknown("psutil not installed")
@@ -589,13 +592,14 @@ def check_database() -> ComponentHealthStatus:
     try:
         import sqlite3
         from app.utils.paths import DATA_DIR
+        from app.utils.sqlite_utils import open_readonly_sqlite
 
         # Try to connect to the main games database
         games_dir = DATA_DIR / "games"
         if not games_dir.exists():
             return ComponentHealthStatus.warning("No games directory found", path=str(games_dir))
 
-        db_files = list(games_dir.glob("*.db"))
+        db_files = sorted(games_dir.glob("*.db"))
         if not db_files:
             return ComponentHealthStatus.ok("No databases to check", db_count=0)
 
@@ -605,20 +609,14 @@ def check_database() -> ComponentHealthStatus:
         test_db = None
 
         for db_file in db_files[:5]:  # Only check first 5 to keep it fast
-            conn = None
             try:
-                conn = sqlite3.connect(str(db_file), timeout=2)
-                cursor = conn.cursor()
-                cursor.execute("SELECT 1")
-                cursor.fetchone()
+                with contextlib.closing(open_readonly_sqlite(db_file, timeout=2)) as conn:
+                    conn.execute("SELECT 1").fetchone()
                 valid_count += 1
                 if test_db is None:
                     test_db = db_file
             except sqlite3.DatabaseError:
                 invalid_files.append(db_file.name)
-            finally:
-                if conn is not None:
-                    conn.close()
 
         if valid_count == 0:
             return ComponentHealthStatus.warning(
