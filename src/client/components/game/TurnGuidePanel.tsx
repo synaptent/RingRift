@@ -159,6 +159,9 @@ export function TurnGuidePanel({
           data-testid="decision-countdown"
         >
           {timeLeft} left to choose
+          <span className="choice-connection" aria-hidden="true">
+            {' · Online'}
+          </span>
         </p>
       )}
       {children}

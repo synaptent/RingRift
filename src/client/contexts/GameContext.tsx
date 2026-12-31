@@ -875,7 +875,7 @@ export function GameProvider({
             setError(null);
           }
           if (retry === 'rejoin') {
-            toast.success('Reconnected!', { id: 'reconnecting' });
+            toast.success('Reconnected!', { id: 'reconnecting', className: 'room-reconnected' });
           }
         }
       },
