@@ -20,19 +20,21 @@
   padding-inline: 0.25rem;
 }
 
-@media (min-width: 64rem) {
+/* Put the next action beside the board on short phones. The scores may
+   need several rows, so show them below the guide and give tools the full width. */
+@media (35rem <= width < 64rem) and (max-height: 32rem) {
   .game-table {
-    --board-max-height: calc(100dvh - 6.5rem);
+    --board-max-height: calc(100dvh - 4rem);
 
     grid-template:
+      'board guide' auto
       'board others' auto
-      'board guide' minmax(15rem, 1fr)
-      'board near' auto
-      'board tools' auto / minmax(0, 1fr) 22.5rem;
-    gap: 1.25rem 3.25rem;
-    padding: 0 max(1rem, 4vw) 1.5rem;
+      'board near' 1fr
+      'tools tools' auto / min(52%, 100% - 18rem) minmax(0, 1fr);
   }
+}
 
+@media (min-width: 64rem), (min-width: 35rem) and (max-height: 32rem) {
   .game-table-others {
     grid-area: others;
   }
@@ -47,9 +49,6 @@
 
   .game-table-guide {
     grid-area: guide;
-    align-self: center;
-    min-height: 0;
-    padding: 0;
   }
 
   .game-table-near {
@@ -58,6 +57,26 @@
 
   .game-table-tools {
     grid-area: tools;
+  }
+}
+
+@media (min-width: 64rem) {
+  .game-table {
+    --board-max-height: calc(100dvh - 6.5rem);
+
+    grid-template:
+      'board others' auto
+      'board guide' minmax(15rem, 1fr)
+      'board near' auto
+      'board tools' auto / minmax(0, 1fr) 22.5rem;
+    gap: 1.25rem 3.25rem;
+    padding: 0 max(1rem, 4vw) 1.5rem;
+  }
+
+  .game-table-guide {
+    align-self: center;
+    min-height: 0;
+    padding: 0;
   }
 }
 

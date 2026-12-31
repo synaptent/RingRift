@@ -63,3 +63,29 @@ test.describe('Sandbox touch-first flows (mobile)', () => {
     await expect(page.getByTestId('turn-guide')).toContainText('Player 2');
   });
 });
+
+test.describe('First turn on a landscape phone', () => {
+  test.use({ hasTouch: true, viewport: { width: 568, height: 320 } });
+
+  test('choose two rings and move without scrolling the board', async ({ page }) => {
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
+    const board = page.getByTestId('board-view');
+    await expect(board).toBeInViewport({ ratio: 1 });
+    const start = await board.boundingBox();
+
+    const source = board.locator('button[data-x="3"][data-y="3"]');
+    await source.tap();
+    // Check before tapping a count. Playwright scrolls its tap target into view.
+    const counts = page.getByRole('group', { name: 'Rings to place' });
+    await expect(counts).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('turn-guide').getByRole('heading')).toBeInViewport({ ratio: 1 });
+    const two = counts.getByRole('button', { name: '2', exact: true });
+    await two.tap();
+    await expect(two).toHaveAttribute('aria-pressed', 'true');
+    expect(await board.boundingBox()).toEqual(start);
+
+    await board.locator('.valid-move-cell').first().tap();
+    await expect(source).toHaveAccessibleName(/marker/i);
+    await expect(board.getByRole('button', { name: /Stack height 2, cap 2/ })).toBeVisible();
+  });
+});
