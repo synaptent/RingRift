@@ -128,6 +128,23 @@ it('allows closing the new lesson right away at another spot or by keyboard', ()
   expect(screen.queryByLabelText('Close')).toBeNull();
 });
 
+it.each(['dialog-overlay', 'cancel-button', 'confirm-button'])(
+  'keeps a second tap on Resign from activating %s',
+  (target) => {
+    const resign = jest.fn();
+    render(<ResignButton onResign={resign} />);
+    tap(screen.getByTestId('resign-button'), 1000);
+    const exposed = screen.getByTestId(`resign-${target}`);
+    tap(exposed, 1080);
+    expect(resign).not.toHaveBeenCalled();
+    expect(exposed.isConnected).toBe(true);
+
+    tap(exposed, 1420);
+    expect(resign).toHaveBeenCalledTimes(target === 'confirm-button' ? 1 : 0);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  }
+);
+
 it.each(['Keep playing', 'backdrop'])('does not place a ring by tapping %s twice', (way) => {
   const play = jest.fn();
   const resign = jest.fn();
