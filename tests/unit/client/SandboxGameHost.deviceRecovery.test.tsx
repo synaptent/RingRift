@@ -26,7 +26,7 @@ afterEach(() => {
   toast.remove();
 });
 
-async function saveDuringMovement() {
+async function saveDuringMovement(preset = 'sq8-2h') {
   global.fetch = jest.fn(async () => ({ ok: false, status: 503 }) as Response);
   jest.spyOn(local, 'getPendingCount').mockResolvedValue(0);
   let sandbox!: ReturnType<typeof useSandbox>;
@@ -35,7 +35,7 @@ async function saveDuringMovement() {
     return <SandboxGameHost />;
   }
   render(
-    <MemoryRouter initialEntries={['/sandbox?preset=sq8-2h']}>
+    <MemoryRouter initialEntries={[`/sandbox?preset=${preset}`]}>
       <SandboxProvider>
         <Board />
       </SandboxProvider>
@@ -71,8 +71,52 @@ async function saveDuringMovement() {
       fireEvent.click(screen.getByRole('button', { name: 'Load' }));
     });
   };
-  return { engine, bytes, open, choose };
+  const finishOnTime = async () => {
+    await act(async () => {
+      expect(engine().forfeitOnTime(1)).toBe(true);
+      sandbox.setSandboxStateVersion((v) => v + 1);
+    });
+    // Skip the final move and score animations.
+    for (let i = 0; i < 2; i++) {
+      fireEvent.keyDown(document.body, { key: ' ' });
+      fireEvent.keyUp(document.body, { key: ' ' });
+    }
+    return within(await screen.findByTestId('victory-modal'));
+  };
+  return { engine, bytes, open, choose, finishOnTime };
 }
+
+it('distinguishes a loaded position from a recorded game and records a fresh rematch', async () => {
+  const store = jest
+    .spyOn(local, 'storeGameLocally')
+    .mockResolvedValue({ success: true, id: 'game' });
+  const { engine, open, choose, finishOnTime } = await saveDuringMovement('learn-basics');
+  const panel = () => within(screen.getByTestId('sandbox-advanced-sidebar-panels'));
+  expect(panel().getByText('Automatic saving is on.')).toBeInTheDocument();
+  await open();
+  await choose();
+  expect(engine().getStateAtMoveIndex(0)).not.toBeNull();
+  expect(panel().queryByText('Automatic saving is on.')).not.toBeInTheDocument();
+  expect(panel().getByText('This game won’t be saved as a replay.')).toBeInTheDocument();
+  expect(panel().getByRole('checkbox', { name: 'Save future games' })).toBeChecked();
+  const restored = engine();
+  const result = await finishOnTime();
+  expect(result.getByText(/You ran out of time/)).toBeVisible();
+  expect(engine()).toBe(restored);
+  expect(store).not.toHaveBeenCalled();
+  await act(async () => {
+    fireEvent.click(result.getByRole('button', { name: 'Play again' }));
+  });
+  expect(engine()).not.toBe(restored);
+  expect(engine().getGameState().moveHistory).toHaveLength(0);
+  expect(engine().getAIDifficulty(2)).toBe(2);
+  expect(panel().getByText('Automatic saving is on.')).toBeInTheDocument();
+  await act(async () => {
+    fireEvent.click(getSquareCell(2, 2));
+  });
+  await finishOnTime();
+  expect(store).toHaveBeenCalledTimes(1);
+});
 
 it('recovers a mid-turn position in place when browser storage becomes available again', async () => {
   const { engine, bytes, open, choose } = await saveDuringMovement();

@@ -44,7 +44,7 @@ import { GameSyncService, type SyncState } from '../services/GameSyncService';
 /**
  * Save status for UI feedback.
  */
-export type GameSaveStatus = 'idle' | 'saving' | 'saved' | 'saved-local' | 'error';
+export type GameSaveStatus = 'idle' | 'unrecorded' | 'saving' | 'saved' | 'saved-local' | 'error';
 
 /**
  * Re-export SyncState for consumers.
@@ -254,7 +254,9 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
   const gameSaveStatus =
     save &&
     save.engine === engine &&
-    (save.localOnly || (serverPersistenceEnabled && save.accountId === accountId))
+    (save.status === 'unrecorded' ||
+      save.localOnly ||
+      (serverPersistenceEnabled && save.accountId === accountId))
       ? save.status
       : 'idle';
   const [syncSnapshot, setSyncSnapshot] = useState<{
@@ -315,7 +317,8 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
         localOnly: recording?.localOnly === true,
       });
     };
-    reflect(recording?.status ?? 'idle');
+    // A loaded position can have undo history without a recording for this game.
+    reflect(recording?.status ?? (engine ? 'unrecorded' : 'idle'));
     recording?.listeners.add(reflect);
     return () => {
       recording?.listeners.delete(reflect);

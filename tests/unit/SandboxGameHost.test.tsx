@@ -1311,7 +1311,9 @@ describe('SandboxGameHost', () => {
         const { store } = pendingShare();
         win('missing');
         expect(share()).toBeNull();
-        expect(screen.getByText(/starting position/i)).toBeInTheDocument();
+        expect(
+          screen.getByText(/Sharing requires a recording from the starting position/i)
+        ).toBeInTheDocument();
         expect(store).not.toHaveBeenCalled();
       });
       it('does not share a different board’s opening', () => {

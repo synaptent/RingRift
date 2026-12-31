@@ -1343,7 +1343,7 @@ export const SandboxGameHost: React.FC = () => {
       if (!getReplayService().isConfigured()) {
         unavailable = 'The replay service is unavailable. You can still review your game here.';
       } else if (initialGameStateRef.current?.id !== gameId) {
-        unavailable = 'The starting position is missing, so this game cannot be shared for review.';
+        unavailable = 'Sharing requires a recording from the starting position.';
       }
       setTrainingSubmissionState({
         isAvailable: request.pending || !unavailable,
