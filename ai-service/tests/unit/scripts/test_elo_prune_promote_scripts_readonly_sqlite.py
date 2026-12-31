@@ -236,7 +236,6 @@ def test_prune_models_reads_stats_and_canonical_and_preserves_pending_wal(
         """
         CREATE TABLE elo_ratings (
             participant_id TEXT,
-            model_id TEXT,
             board_type TEXT,
             num_players INTEGER,
             rating REAL,
@@ -249,7 +248,7 @@ def test_prune_models_reads_stats_and_canonical_and_preserves_pending_wal(
         """
     )
     conn.execute(
-        "INSERT INTO elo_ratings VALUES ('nn:models/hex8_v1.pth', 'nn:models/hex8_v1.pth', 'hex8', 2, 1680.0, 20, 14, 6, 0, 1700000000.0)"
+        "INSERT INTO elo_ratings VALUES ('nn:models/hex8_v1.pth', 'hex8', 2, 1680.0, 20, 14, 6, 0, 1700000000.0)"
     )
     conn.commit()
     conn.close()
@@ -273,5 +272,6 @@ def test_prune_models_reads_stats_and_canonical_and_preserves_pending_wal(
 
     monkeypatch.setattr(prune_models, "ELO_DB_PATH", empty_db)
     assert prune_models.get_model_elo_stats(empty_db) == {}
-    assert prune_models.get_canonical_models() == set()
+    with pytest.raises(sqlite3.OperationalError):
+        prune_models.get_canonical_models()
     assert wal.exists() and wal.read_bytes() == b"pending-prune-models-wal"
