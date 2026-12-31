@@ -19,19 +19,11 @@ function repeats(tap: ReturnType<typeof remember>, event: Press) {
 
 /** A repeated press can land on a choice or on a newly exposed board. */
 export function useRematchPress(start: () => void, playing: boolean) {
-  const { last, guard } = usePressGuard(playing);
+  const { last, guard, guardDismiss } = usePressGuard(playing);
 
   function playAgain(event: MouseEvent<HTMLButtonElement>) {
     last.current = remember(event);
     start();
-  }
-
-  function guardDismiss(close: () => void) {
-    return (event?: MouseEvent) => {
-      // Touch hit testing can shift a click on the close icon by 6–7 CSS pixels.
-      last.current = event ? remember(event, 8) : null;
-      close();
-    };
   }
 
   // The opponent choice is a native dialog outside the React tree. While
@@ -69,9 +61,18 @@ export function useRematchPress(start: () => void, playing: boolean) {
   return { playAgain, guardDismiss, guard };
 }
 
-function usePressGuard(playing: boolean) {
+/** Protect the board exposed by dismissing a panel, without delaying deliberate moves. */
+export function usePressGuard(playing = true) {
   const last = useRef<ReturnType<typeof remember>>(null);
   const repeated = useRef(false);
+
+  function guardDismiss(close: () => void) {
+    return (event?: MouseEvent) => {
+      // Touch hit testing can shift a click on the close icon by 6–7 CSS pixels.
+      last.current = event ? remember(event, 8) : null;
+      close();
+    };
+  }
 
   function onPointerDownCapture(event: PointerEvent) {
     repeated.current = playing && repeats(last.current, event);
@@ -91,6 +92,7 @@ function usePressGuard(playing: boolean) {
 
   return {
     last,
+    guardDismiss,
     guard: {
       onPointerDownCapture,
       onTouchStartCapture,
