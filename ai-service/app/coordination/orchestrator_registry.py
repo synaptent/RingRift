@@ -292,9 +292,9 @@ class OrchestratorRegistry(SingletonMixin):
     def _get_conn(self):
         """Get a database connection with proper settings."""
         conn = sqlite3.connect(str(self._db_path), timeout=float(SQLITE_SHORT_TIMEOUT))
-        conn.row_factory = sqlite3.Row
-        conn.execute(f'PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_SHORT_MS}')
         try:
+            conn.row_factory = sqlite3.Row
+            conn.execute(f'PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_SHORT_MS}')
             yield conn
         finally:
             conn.close()
