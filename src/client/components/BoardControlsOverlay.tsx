@@ -58,16 +58,16 @@ export function BoardControlsOverlay({ mode, onClose }: BoardControlsOverlayProp
       overlayClassName="z-40 items-center justify-center"
       backdropClassName="bg-black/60"
       initialFocusRef={closeButtonRef}
-      className="mx-4 max-h-[92dvh] w-full min-w-0 max-w-lg overflow-y-auto overscroll-contain rounded-2xl bg-ground text-ink"
+      className="@container mx-[min(4vw,1rem)] max-h-[92dvh] w-full min-w-0 max-w-lg overflow-y-auto overscroll-contain rounded-2xl bg-ground text-ink wrap-anywhere"
     >
-      <div className="sticky top-0 z-10 flex items-center justify-between gap-3 bg-ground py-3 pr-3 pl-5">
-        <h2 id="board-controls-title" className="text-2xl">
+      <div className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-ground px-[min(4vw,1rem)] py-2">
+        <h2 id="board-controls-title" className="text-lg @min-[11rem]:text-2xl">
           Controls
         </h2>
         <Button
           variant="ghost"
           size="sm"
-          className="min-h-11! min-w-11!"
+          className="min-h-11! min-w-11! shrink-0"
           aria-label="Close board controls"
           onClick={onClose}
           data-testid="board-controls-close-button"
@@ -77,7 +77,7 @@ export function BoardControlsOverlay({ mode, onClose }: BoardControlsOverlayProp
         </Button>
       </div>
 
-      <div className="grid gap-6 px-5 pb-6">
+      <div className="grid gap-6 px-[min(5vw,1.25rem)] pb-6">
         <section className="grid gap-2" data-testid="board-controls-basic-section">
           <h3 className="text-lg">Mouse or touch</h3>
           {mode === 'spectator' ? (
@@ -95,7 +95,7 @@ export function BoardControlsOverlay({ mode, onClose }: BoardControlsOverlayProp
 
         <section className="grid gap-2" data-testid="board-controls-keyboard-section">
           <h3 className="text-lg">Keyboard</h3>
-          <dl className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2">
+          <dl className="grid grid-cols-1 items-center gap-x-4 gap-y-2 @min-[17rem]:grid-cols-[auto_1fr]">
             {keys.map(({ keys: names, does }) => (
               <div key={does} className="contents">
                 <dt className="flex flex-wrap gap-1.5">
@@ -103,7 +103,7 @@ export function BoardControlsOverlay({ mode, onClose }: BoardControlsOverlayProp
                     <Key key={name}>{name}</Key>
                   ))}
                 </dt>
-                <dd className="text-soft">{does}</dd>
+                <dd className="text-soft @max-[17rem]:mb-2">{does}</dd>
               </div>
             ))}
           </dl>
