@@ -28,6 +28,7 @@ import argparse
 import shutil
 import sqlite3
 import sys
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -43,6 +44,7 @@ ARCHIVE_DIR = AI_SERVICE_ROOT / "models" / "archive"
 ELO_DB_PATH = AI_SERVICE_ROOT / "data" / "unified_elo.db"  # Canonical Elo database
 
 from app.config.thresholds import ARCHIVE_ELO_THRESHOLD
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 # Default thresholds
 DEFAULT_MIN_ELO = ARCHIVE_ELO_THRESHOLD  # Prune models below this Elo
@@ -74,30 +76,31 @@ def get_model_elo_stats(db_path: Path) -> dict[str, ModelStats]:
         return {}
 
     stats = {}
-    conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
 
     try:
-        # Get all NN model ratings from elo_ratings table
-        # Schema: participant_id, board_type, num_players, rating, games_played, wins, losses, draws, last_update
-        cursor.execute("""
-            SELECT
-                participant_id,
-                board_type,
-                num_players,
-                rating,
-                games_played,
-                wins,
-                losses,
-                draws,
-                last_update
-            FROM elo_ratings
-            WHERE participant_id LIKE 'nn:%' OR participant_id LIKE '%.pth%'
-               OR participant_id LIKE 'ringrift_%' OR participant_id LIKE 'sq%'
-               OR participant_id LIKE 'hex%' OR participant_id LIKE 'v%'
-        """)
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+            cursor = conn.cursor()
+            # Get all NN model ratings from elo_ratings table
+            # Schema: participant_id, board_type, num_players, rating, games_played, wins, losses, draws, last_update
+            cursor.execute("""
+                SELECT
+                    participant_id,
+                    board_type,
+                    num_players,
+                    rating,
+                    games_played,
+                    wins,
+                    losses,
+                    draws,
+                    last_update
+                FROM elo_ratings
+                WHERE participant_id LIKE 'nn:%' OR participant_id LIKE '%.pth%'
+                   OR participant_id LIKE 'ringrift_%' OR participant_id LIKE 'sq%'
+                   OR participant_id LIKE 'hex%' OR participant_id LIKE 'v%'
+            """)
+            rows = cursor.fetchall()
 
-        for row in cursor.fetchall():
+        for row in rows:
             model_id, board_type, num_players, elo, games, wins, losses, draws, _last_played = row
 
             # Extract model filename from model_id
@@ -144,8 +147,6 @@ def get_model_elo_stats(db_path: Path) -> dict[str, ModelStats]:
 
     except sqlite3.Error as e:
         print(f"Database error: {e}")
-    finally:
-        conn.close()
 
     return stats
 
@@ -167,19 +168,20 @@ def get_canonical_models() -> set[str]:
 
     # Also check the unified Elo database for top-ranked models per config
     if ELO_DB_PATH.exists():
-        conn = sqlite3.connect(ELO_DB_PATH)
-        cursor = conn.cursor()
         try:
-            # Get top model for each board_type/num_players combo
-            cursor.execute("""
-                SELECT model_id, board_type, num_players, rating as elo
-                FROM elo_ratings
-                WHERE games_played >= 10
-                ORDER BY board_type, num_players, rating DESC
-            """)
+            with closing(open_readonly_sqlite(ELO_DB_PATH, recover_hot_journal=True)) as conn:
+                cursor = conn.cursor()
+                # Get top model for each board_type/num_players combo
+                cursor.execute("""
+                    SELECT model_id, board_type, num_players, rating as elo
+                    FROM elo_ratings
+                    WHERE games_played >= 10
+                    ORDER BY board_type, num_players, rating DESC
+                """)
+                rows = cursor.fetchall()
 
             seen_configs = set()
-            for row in cursor.fetchall():
+            for row in rows:
                 model_id, board_type, num_players, elo = row
                 config_key = f"{board_type}_{num_players}p"
                 if config_key not in seen_configs:
@@ -194,8 +196,6 @@ def get_canonical_models() -> set[str]:
 
         except sqlite3.Error:
             pass
-        finally:
-            conn.close()
 
     return canonical
 
