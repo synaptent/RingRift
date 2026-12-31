@@ -91,6 +91,60 @@
 /* Put the next action beside the board in landscape. The scores may
    need several rows, so show them below the guide and give tools the full width. */
 @media (35rem <= width < 64rem) and (orientation: landscape) {
+  /* At double text size the toolbar can take three rows and hide the
+     first move. Keep the spacing at its normal size and let the labels
+     and icons grow. Dialogs opened from the bar keep their own spacing. */
+  .game-top-bar {
+    row-gap: 0;
+  }
+
+  .game-top-bar > a,
+  .game-top-bar > div > button {
+    --spacing: 4px;
+    --spacing-3: 12px;
+  }
+
+  /* The alternate cards and the active clock share an inset. Leave room
+     for the ring count beside the board, even with enlarged text. */
+  html[data-look]:not([data-look='tabletop']) [data-local-game] {
+    --guide-x: clamp(8px, 50% - 5rem, 1rem);
+    --guide-y: clamp(4px, 100svh - 10rem, 0.75rem);
+  }
+
+  html[data-look]:not([data-look='tabletop']) [data-local-game] .game-table-guide {
+    padding: var(--guide-y) var(--guide-x);
+  }
+
+  html[data-look]:not([data-look='tabletop']) [data-local-game] [data-turn-clock] {
+    top: var(--guide-y);
+    right: var(--guide-x);
+  }
+
+  /* A player can change the size of the first stack before moving.
+     Keep those choices beside the board when large text narrows the guide.
+     Allow 3.5rem for the label plus three 44px buttons and three 8px gaps. */
+  @container local-guide (calc(3.5rem + 156px) <= width < 16rem) {
+    .game-table-guide h2:has(+ fieldset[aria-live='off']) {
+      font-size: clamp(1rem, 10cqi, 1.6rem);
+      line-height: 1;
+    }
+
+    .game-table-guide fieldset[aria-live='off'] {
+      gap: 8px;
+    }
+
+    .game-table-guide fieldset[aria-live='off'] legend {
+      float: left;
+      margin-right: 0;
+      font-size: 0.875rem;
+      line-height: 1.15;
+    }
+
+    .game-table-guide fieldset[aria-live='off'] button {
+      min-height: 44px;
+    }
+  }
+
   .game-table {
     /* Size for the toolbar being visible. A returning bar must not shrink
        the board and put a neighbouring cell under the player's finger. */

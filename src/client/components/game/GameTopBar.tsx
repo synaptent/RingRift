@@ -26,7 +26,7 @@ export function GameTopBar({
   return (
     <header
       {...pressGuard}
-      className="flex min-h-14 flex-wrap items-center gap-x-1 px-3 max-[400px]:px-1 sm:gap-2 lg:min-h-16 lg:px-[max(1rem,4vw)]"
+      className="game-top-bar flex min-h-14 flex-wrap items-center gap-x-1 px-3 max-[400px]:px-1 sm:gap-2 lg:min-h-16 lg:px-[max(1rem,4vw)]"
     >
       <Link
         to="/"
