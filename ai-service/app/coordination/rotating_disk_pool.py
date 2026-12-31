@@ -35,6 +35,7 @@ import os
 import shutil
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -177,7 +178,7 @@ class RotatingDiskPoolManager:
     def _init_database(self) -> None:
         """Initialize the metadata database."""
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(self._db_path) as conn:
+        with closing(sqlite3.connect(self._db_path)) as conn, conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS pool_files (
                     path TEXT PRIMARY KEY,
@@ -221,7 +222,7 @@ class RotatingDiskPoolManager:
         Returns:
             Total bytes used by tracked pool files
         """
-        with sqlite3.connect(self._db_path) as conn:
+        with closing(sqlite3.connect(self._db_path)) as conn, conn:
             cursor = conn.execute("SELECT COALESCE(SUM(size_bytes), 0) FROM pool_files")
             return cursor.fetchone()[0]
 
@@ -252,7 +253,7 @@ class RotatingDiskPoolManager:
         quota = self.get_pool_quota_bytes()
         usage = self.get_pool_usage_bytes()
 
-        with sqlite3.connect(self._db_path) as conn:
+        with closing(sqlite3.connect(self._db_path)) as conn, conn:
             cursor = conn.execute("SELECT COUNT(*) FROM pool_files")
             file_count = cursor.fetchone()[0]
 
@@ -297,7 +298,7 @@ class RotatingDiskPoolManager:
             size_bytes = path.stat().st_size
             path_str = str(path.absolute())
 
-            with sqlite3.connect(self._db_path) as conn:
+            with closing(sqlite3.connect(self._db_path)) as conn, conn:
                 conn.execute(
                     """
                     INSERT OR REPLACE INTO pool_files
@@ -334,7 +335,7 @@ class RotatingDiskPoolManager:
         now = time.time()
         max_age_seconds = self.config.cleanup_age_hours * 3600
 
-        with sqlite3.connect(self._db_path) as conn:
+        with closing(sqlite3.connect(self._db_path)) as conn, conn:
             # First pass: remove expired files
             cursor = conn.execute(
                 """
@@ -417,7 +418,7 @@ class RotatingDiskPoolManager:
             Number of entries removed
         """
         removed = 0
-        with sqlite3.connect(self._db_path) as conn:
+        with closing(sqlite3.connect(self._db_path)) as conn, conn:
             cursor = conn.execute("SELECT path FROM pool_files")
             for (path_str,) in cursor.fetchall():
                 if not Path(path_str).exists():
