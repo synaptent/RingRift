@@ -13,9 +13,12 @@ Security Note:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import os
+import secrets
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -71,11 +74,51 @@ def write_checksum_file(model_path: str | Path) -> Path:
     checksum = compute_model_checksum(model_path)
 
     checksum_path = model_path.with_suffix(model_path.suffix + ".sha256")
-    with open(checksum_path, "w") as f:
-        f.write(f"{checksum}  {model_path.name}\n")
+    try:
+        existing_mode: int | None = stat.S_IMODE(checksum_path.stat().st_mode)
+    except OSError:
+        existing_mode = None
+
+    tmp_path: Path | None = None
+    try:
+        # O_CREAT with 0o666 applies the process umask atomically without
+        # mutating global umask state; if replacing an existing sidecar, restore
+        # its permissions before swapping it into place.
+        while True:
+            candidate = checksum_path.parent / f".{checksum_path.name}.{secrets.token_hex(6)}.tmp"
+            try:
+                fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+                tmp_path = candidate
+                break
+            except FileExistsError:
+                continue
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(f"{checksum}  {model_path.name}\n")
+        if existing_mode is not None:
+            os.chmod(tmp_path, existing_mode)
+        os.replace(tmp_path, checksum_path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink()
 
     logger.info(f"[ModelIntegrity] Wrote checksum to {checksum_path}")
     return checksum_path
+
+
+def _read_sidecar_checksum(sidecar: Path) -> str | None:
+    """Read a single-line SHA-256 sidecar file; return None if missing, empty, or malformed."""
+    try:
+        if not sidecar.is_file() or sidecar.stat().st_size > 4096:
+            return None
+        lines = sidecar.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return None
+    if len(lines) != 1:
+        return None
+    parts = lines[0].split(maxsplit=1)
+    return parts[0] if parts else None
 
 
 def verify_model_checksum(
@@ -113,31 +156,38 @@ def verify_model_checksum(
     model_path = Path(model_path)
     computed = compute_model_checksum(model_path)
 
-    # Get expected checksum
-    expected = expected_checksum
+    # Get expected checksum; fail closed when an explicit checksum/file or
+    # existing sidecar path (including empty files or broken symlinks) is unusable.
+    expected: str | None = None
+    unusable_source: str | None = None
 
-    if expected is None and checksum_file:
-        checksum_file = Path(checksum_file)
-        if checksum_file.exists():
-            with open(checksum_file) as f:
-                line = f.readline().strip()
-                # Format: <checksum>  <filename>
-                expected = line.split()[0] if line else None
-
-    if expected is None:
-        # Try default sidecar file
+    if expected_checksum is not None:
+        expected = expected_checksum.strip()
+        if not expected:
+            unusable_source = "empty expected_checksum"
+    elif checksum_file is not None:
+        sidecar = Path(checksum_file)
+        expected = _read_sidecar_checksum(sidecar)
+        if expected is None:
+            unusable_source = f"unreadable or malformed checksum file {sidecar}"
+    else:
         sidecar = model_path.with_suffix(model_path.suffix + ".sha256")
-        if sidecar.exists():
-            with open(sidecar) as f:
-                line = f.readline().strip()
-                expected = line.split()[0] if line else None
+        if not os.path.lexists(sidecar):
+            logger.debug(f"[ModelIntegrity] No checksum file for {model_path.name}")
+            return True, computed
+        expected = _read_sidecar_checksum(sidecar)
+        if expected is None:
+            unusable_source = f"unreadable or malformed checksum file {sidecar}"
 
-    if expected is None:
-        # No checksum to verify against
-        logger.debug(f"[ModelIntegrity] No checksum file for {model_path.name}")
-        return True, computed
+    if unusable_source is not None:
+        msg = f"Invalid model checksum source for {model_path.name}: {unusable_source}."
+        if strict:
+            raise RuntimeError(msg)
+        logger.error(f"[ModelIntegrity] {msg}")
+        return False, computed
 
     # Compare checksums
+    assert expected is not None
     is_valid = computed.lower() == expected.lower()
 
     if not is_valid:
@@ -176,11 +226,11 @@ def _checksum_files(path: Path) -> list[tuple[Path, type[ModelCorruptionError]]]
     """
     found: list[tuple[Path, type[ModelCorruptionError]]] = []
     own = Path(f"{path}.sha256")
-    if own.exists():
+    if os.path.lexists(own):
         found.append((own, ModelCorruptionError))
     if path.is_symlink():
         target = Path(f"{path.resolve()}.sha256")
-        if target.exists():
+        if os.path.lexists(target) and target != own:
             found.append((target, LinkedModelCorruptionError))
     return found
 
