@@ -92,6 +92,62 @@ describe('opponent choices over a game', () => {
     };
   }
 
+  it('keeps the first button focused when only later choices overflow', async () => {
+    Object.defineProperty(prototype, 'showModal', {
+      configurable: true,
+      value(this: HTMLDialogElement) {
+        this.open = true;
+        this.querySelector('button')?.focus();
+      },
+    });
+    const height = jest.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(800);
+    try {
+      const { choice, back } = prompt();
+      expect(back).toHaveFocus();
+      controller.abort();
+      await expect(choice).resolves.toBe(false);
+    } finally {
+      height.mockRestore();
+    }
+  });
+
+  it.each(['native', 'fallback'])(
+    'starts a scrolling %s prompt at the explanation and keeps the choices reachable',
+    async (kind) => {
+      if (kind === 'native') {
+        Object.defineProperty(prototype, 'showModal', {
+          configurable: true,
+          value(this: HTMLDialogElement) {
+            this.open = true;
+            this.querySelector('button')?.focus();
+            this.scrollTop = 300;
+          },
+        });
+      }
+      const user = userEvent.setup();
+      const height = jest.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(800);
+      try {
+        const { choice, back, local } = prompt();
+        const title = screen.getByRole('heading', { name: /Choose/ });
+        expect(title).toHaveFocus();
+        expect(title.parentElement?.scrollTop).toBe(0);
+        if (kind === 'fallback') {
+          await user.tab({ shift: true });
+          expect(local).toHaveFocus();
+          await user.tab();
+          expect(back).toHaveFocus();
+        } else {
+          await user.tab();
+          expect(back).toHaveFocus();
+        }
+        controller.abort();
+        await expect(choice).resolves.toBe(false);
+      } finally {
+        height.mockRestore();
+      }
+    }
+  );
+
   it('keeps Tab and Shift+Tab among the choices above the result', async () => {
     const user = userEvent.setup();
     const { back, local, choice } = prompt();

@@ -38,12 +38,12 @@ function askOpponent(
     }
   }
   dialog.className =
-    'm-auto w-11/12 max-w-sm rounded-xl border-2 border-line bg-raised p-6 text-ink shadow-xl backdrop:bg-black/70';
+    'm-auto w-11/12 max-w-sm @container wrap-anywhere rounded-xl border-2 border-line bg-raised p-[min(1.5rem,10vw)] text-ink shadow-xl backdrop:bg-black/70';
   dialog.className += ' [@media(max-height:480px)]:max-w-2xl [@media(max-height:480px)]:p-3';
   dialog.setAttribute('aria-label', 'Choose your opponent');
   const title = document.createElement('h2');
   title.textContent = 'Choose your opponent';
-  title.className = 'mb-2 text-2xl';
+  title.className = 'mb-2 text-2xl focus:outline-none';
   const copy = document.createElement('p');
   copy.textContent = message;
   copy.className = 'mb-4 text-base';
@@ -59,9 +59,10 @@ function askOpponent(
           ['back', alternative],
           ['local', action],
         ];
-  // Keep the way back on screen beside the other choices on short phones.
+  // Three 9rem buttons and two half-rem gaps fit at the original 520px
+  // phone width. Stack them when larger text needs more room.
   const actions = document.createElement('div');
-  actions.className = 'gap-2 [@media(max-height:480px)_and_(min-width:520px)]:flex';
+  actions.className = 'gap-2 [@media(max-height:480px)]:@min-[28rem]:flex';
   dialog.append(actions);
   for (const [value, label] of choices) {
     const button = document.createElement('button');
@@ -124,12 +125,33 @@ function askOpponent(
         else finish(button.value);
       };
     }
+    const focusPrompt = (card: HTMLElement) => {
+      // Focusing a button first can scroll the entire explanation out of view.
+      if (card.scrollHeight > card.clientHeight) {
+        // A later button can overflow while the first is already visible and focused.
+        const firstChoice = buttons[0];
+        if (
+          firstChoice &&
+          document.activeElement === firstChoice &&
+          card.scrollTop === 0 &&
+          firstChoice.getBoundingClientRect().bottom <= card.getBoundingClientRect().bottom
+        ) {
+          return;
+        }
+        title.tabIndex = -1;
+        title.focus({ preventScroll: true });
+        card.scrollTop = 0;
+      } else if (card !== dialog) {
+        buttons[0]?.focus();
+      }
+    };
     if (dialog.showModal) {
       // Keep native Tab and Escape handling isolated from the result dialog underneath.
       dialog.onkeydown = onChoiceKeyDown;
       document.body.append(dialog);
       try {
         dialog.showModal();
+        focusPrompt(dialog);
         return;
       } catch {
         dialog.remove();
@@ -160,7 +182,8 @@ function askOpponent(
         cancel();
       } else if (
         event.key === 'Tab' &&
-        (document.activeElement === panel ||
+        (document.activeElement === title ||
+          document.activeElement === panel ||
           document.activeElement === (event.shiftKey ? first : last))
       ) {
         event.preventDefault();
@@ -168,7 +191,7 @@ function askOpponent(
       }
     };
     document.body.append(panel);
-    first?.focus();
+    focusPrompt(card);
   });
 }
 
