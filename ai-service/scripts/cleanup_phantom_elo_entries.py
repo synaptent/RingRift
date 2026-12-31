@@ -42,7 +42,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from app.config.cluster_config import get_cluster_nodes
 from app.coordination.config_key import parse_config_key_tuple
 from app.training.elo_match_layout import PLAYER_COLUMNS, get_participants, match_columns
-from app.utils.sqlite_utils import backup_sqlite
+from app.utils.sqlite_utils import backup_sqlite, open_readonly_sqlite
 from app.utils.torch_utils import safe_load_checkpoint
 
 logging.basicConfig(
@@ -355,8 +355,26 @@ def get_phantom_entries(
         clause = " AND r.board_type = ? AND r.num_players = ?"
         params = config
 
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
+    # Query 1: Participants with model_path but file doesn't exist
+    query1 = """
+        SELECT DISTINCT p.participant_id, p.model_path, p.ai_type,
+               r.board_type, r.num_players, r.rating, r.games_played
+        FROM participants p
+        LEFT JOIN elo_ratings r ON p.participant_id = r.participant_id
+        WHERE p.model_path IS NOT NULL AND p.model_path != ''
+    """
+    # Query 2: Elo ratings for non-existent participants (orphaned ratings)
+    query2 = """
+        SELECT DISTINCT r.participant_id, r.board_type, r.num_players,
+               r.rating, r.games_played
+        FROM elo_ratings r
+        LEFT JOIN participants p ON r.participant_id = p.participant_id
+        WHERE p.participant_id IS NULL
+    """
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        query1_rows = conn.execute(query1 + clause, params).fetchall()
+        query2_rows = conn.execute(query2 + clause, params).fetchall()
 
     phantoms = []
     recovered = []  # Models found on OWC that could be recovered
@@ -373,15 +391,7 @@ def get_phantom_entries(
     if owc_check:
         logger.info(f"Will check OWC backup at {OWC_CONFIG['host']}:{OWC_CONFIG['base_path']}")
 
-    # Query 1: Participants with model_path but file doesn't exist
-    query1 = """
-        SELECT DISTINCT p.participant_id, p.model_path, p.ai_type,
-               r.board_type, r.num_players, r.rating, r.games_played
-        FROM participants p
-        LEFT JOIN elo_ratings r ON p.participant_id = r.participant_id
-        WHERE p.model_path IS NOT NULL AND p.model_path != ''
-    """
-    for row in conn.execute(query1 + clause, params).fetchall():
+    for row in query1_rows:
         participant_id = row["participant_id"]
         if is_baseline(participant_id):
             continue
@@ -467,14 +477,7 @@ def get_phantom_entries(
     # These are entries in elo_ratings that either:
     # - Have no corresponding participants entry, OR
     # - Don't correspond to any actual model file
-    query2 = """
-        SELECT DISTINCT r.participant_id, r.board_type, r.num_players,
-               r.rating, r.games_played
-        FROM elo_ratings r
-        LEFT JOIN participants p ON r.participant_id = p.participant_id
-        WHERE p.participant_id IS NULL
-    """
-    for row in conn.execute(query2 + clause, params).fetchall():
+    for row in query2_rows:
         participant_id = row["participant_id"]
         if is_baseline(participant_id):
             continue
@@ -534,8 +537,6 @@ def get_phantom_entries(
             "ai_type": None,
             "source": "orphaned_elo_rating",
         })
-
-    conn.close()
 
     # Log summary
     if recovered:
