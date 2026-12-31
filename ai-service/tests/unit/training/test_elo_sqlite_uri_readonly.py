@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 
 from app.training import elo_merge, elo_rebuild
@@ -97,6 +99,52 @@ def test_copy_database_reads_readonly_source_without_special_chars(tmp_path: Pat
     finally:
         conn.close()
     assert rows == [("g1",)]
+
+
+def test_copy_database_recovers_delete_mode_hot_journal(tmp_path: Path) -> None:
+    src = tmp_path / "crash#1" / "hot_journal.db"
+    _make_elo_db(src, wal=False)
+
+    # Seed enough pages so an abrupt crash mid-UPDATE leaves a real hot -journal.
+    conn = sqlite3.connect(str(src))
+    try:
+        conn.execute("PRAGMA journal_mode=DELETE")
+        conn.executemany(
+            "INSERT INTO match_history VALUES (?, 'm1', 'm2', 'm1', 'hex8', 2, 1001.0)",
+            [(f"committed-{i:04d}-" + "a" * 2000,) for i in range(100)],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    crash_writer = (
+        "import os, sqlite3, sys\n"
+        "conn = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+        "conn.execute('PRAGMA cache_size=5')\n"
+        "conn.execute('PRAGMA cache_spill=1')\n"
+        "conn.execute('BEGIN EXCLUSIVE')\n"
+        "conn.execute(\"UPDATE match_history SET winner = 'uncommitted' WHERE game_id LIKE 'committed-%'\")\n"
+        "os._exit(0)\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", crash_writer, str(src)],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc.returncode == 0, proc.stderr
+    journal = src.with_name(src.name + "-journal")
+    assert journal.exists() and journal.stat().st_size > 0
+
+    dst = tmp_path / "recovered_copy.db"
+    elo_rebuild.copy_database(src, dst)
+
+    out = sqlite3.connect(str(dst))
+    try:
+        winners = {row[0] for row in out.execute("SELECT DISTINCT winner FROM match_history")}
+    finally:
+        out.close()
+    assert winners == {"m1"}
 
 
 def test_take_in_database_handles_special_uri_chars_in_received_path(tmp_path: Path) -> None:
