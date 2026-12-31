@@ -10,6 +10,7 @@ December 2025: Created as part of Phase 3 infrastructure improvements.
 
 from __future__ import annotations
 
+from contextlib import closing
 import logging
 import sqlite3
 import time
@@ -132,7 +133,7 @@ class DeliveryLedger:
         """Create database and tables if they don't exist."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS deliveries (
@@ -231,7 +232,7 @@ class DeliveryLedger:
             started_at=now,
         )
 
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.execute("""
                 INSERT INTO deliveries (
                     delivery_id, data_type, data_path, target_node, status,
@@ -268,7 +269,7 @@ class DeliveryLedger:
         """
         now = time.time()
 
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.execute("""
                 UPDATE deliveries
                 SET status = ?, updated_at = ?, completed_at = ?, checksum = COALESCE(NULLIF(?, ''), checksum)
@@ -291,7 +292,7 @@ class DeliveryLedger:
         """
         now = time.time()
 
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.execute("""
                 UPDATE deliveries
                 SET status = ?, updated_at = ?, verified_checksum = ?
@@ -316,7 +317,7 @@ class DeliveryLedger:
         """
         now = time.time()
 
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             if increment_retry:
                 conn.execute("""
                     UPDATE deliveries
@@ -342,7 +343,7 @@ class DeliveryLedger:
         """
         now = time.time()
 
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.execute("""
                 UPDATE deliveries
                 SET status = ?, updated_at = ?, started_at = ?
@@ -361,7 +362,7 @@ class DeliveryLedger:
         Returns:
             DeliveryRecord if found, None otherwise
         """
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             cursor = conn.execute("""
                 SELECT * FROM deliveries WHERE delivery_id = ?
             """, (delivery_id,))
@@ -384,7 +385,7 @@ class DeliveryLedger:
         """
         cutoff = time.time() - (max_age_hours * 3600)
 
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             cursor = conn.execute("""
                 SELECT * FROM deliveries
                 WHERE status NOT IN (?, ?) AND created_at > ?
@@ -403,7 +404,7 @@ class DeliveryLedger:
         """
         cutoff = time.time() - (max_age_hours * 3600)
 
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             cursor = conn.execute("""
                 SELECT * FROM deliveries
                 WHERE status = ? AND retry_count < max_retries AND created_at > ?
@@ -425,7 +426,7 @@ class DeliveryLedger:
         Returns:
             List of DeliveryRecords for the node
         """
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             cursor = conn.execute("""
                 SELECT * FROM deliveries
                 WHERE target_node = ?
@@ -443,7 +444,7 @@ class DeliveryLedger:
         Returns:
             Dictionary with delivery statistics for the node
         """
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             # Count by status
             cursor = conn.execute("""
                 SELECT status, COUNT(*) FROM deliveries
@@ -490,7 +491,7 @@ class DeliveryLedger:
         Returns:
             Dictionary with overall delivery statistics
         """
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             # Count by status
             cursor = conn.execute("""
                 SELECT status, COUNT(*) FROM deliveries GROUP BY status
@@ -531,7 +532,7 @@ class DeliveryLedger:
         """
         cutoff = time.time() - (max_age_days * 86400)
 
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             cursor = conn.execute("""
                 DELETE FROM deliveries
                 WHERE created_at < ? AND status IN (?, ?)
