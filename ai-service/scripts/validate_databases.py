@@ -17,6 +17,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sqlite3
 import sys
@@ -33,6 +34,8 @@ SCRIPT_DIR = Path(__file__).parent
 AI_SERVICE_DIR = SCRIPT_DIR.parent
 sys.path.insert(0, str(AI_SERVICE_DIR))
 
+from app.utils.sqlite_utils import open_readonly_sqlite
+
 # Unified game discovery
 try:
     from app.utils.game_discovery import GameDiscovery
@@ -48,50 +51,44 @@ def validate_db_basic(db_path: str) -> tuple[int | None, str]:
     Returns (game_count, status_message).
     """
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.cursor()
+        with contextlib.closing(open_readonly_sqlite(db_path)) as conn:
+            cursor = conn.cursor()
 
-        # Check if games table exists
-        cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='games'")
-        if not cursor.fetchone():
-            conn.close()
-            return None, "No games table"
+            # Check if games table exists
+            cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='games'")
+            if not cursor.fetchone():
+                return None, "No games table"
 
-        # Get game count
-        cursor.execute("SELECT COUNT(*) FROM games")
-        count = cursor.fetchone()[0]
+            # Get game count
+            cursor.execute("SELECT COUNT(*) FROM games")
+            count = cursor.fetchone()[0]
 
-        if count == 0:
-            conn.close()
-            return 0, "Empty"
+            if count == 0:
+                return 0, "Empty"
 
-        # Check for game_moves table (normalized schema)
-        cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='game_moves'")
-        has_moves_table = cursor.fetchone() is not None
+            # Check for game_moves table (normalized schema)
+            cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='game_moves'")
+            has_moves_table = cursor.fetchone() is not None
 
-        if has_moves_table:
-            # Check if we have moves for at least one game
-            cursor.execute("SELECT COUNT(*) FROM game_moves LIMIT 1")
-            moves_count = cursor.fetchone()[0]
-            if moves_count == 0:
-                conn.close()
-                return count, "No move data"
+            if has_moves_table:
+                # Check if we have moves for at least one game
+                cursor.execute("SELECT COUNT(*) FROM game_moves LIMIT 1")
+                moves_count = cursor.fetchone()[0]
+                if moves_count == 0:
+                    return count, "No move data"
 
-            # Try to parse a move_json
-            cursor.execute("SELECT move_json FROM game_moves LIMIT 1")
-            row = cursor.fetchone()
-            if row and row[0]:
-                try:
-                    json.loads(row[0])
-                except json.JSONDecodeError:
-                    conn.close()
-                    return count, "Corrupt move_json"
-        else:
-            conn.close()
-            return count, "Missing game_moves table"
+                # Try to parse a move_json
+                cursor.execute("SELECT move_json FROM game_moves LIMIT 1")
+                row = cursor.fetchone()
+                if row and row[0]:
+                    try:
+                        json.loads(row[0])
+                    except json.JSONDecodeError:
+                        return count, "Corrupt move_json"
+            else:
+                return count, "Missing game_moves table"
 
-        conn.close()
-        return count, "OK"
+            return count, "OK"
     except (sqlite3.Error, json.JSONDecodeError, OSError) as e:
         return None, f"Error: {str(e)[:50]}"
 
@@ -108,53 +105,49 @@ def validate_db_structure(db_path: str, sample_size: int = 3) -> tuple[int | Non
     """
     errors = []
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.cursor()
+        with contextlib.closing(open_readonly_sqlite(db_path)) as conn:
+            cursor = conn.cursor()
 
-        # Check if games table exists
-        cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='games'")
-        if not cursor.fetchone():
-            return None, None, ["No games table"]
+            # Check if games table exists
+            cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='games'")
+            if not cursor.fetchone():
+                return None, None, ["No games table"]
 
-        # Get game count
-        cursor.execute("SELECT COUNT(*) FROM games")
-        count = cursor.fetchone()[0]
+            # Get game count
+            cursor.execute("SELECT COUNT(*) FROM games")
+            count = cursor.fetchone()[0]
 
-        if count == 0:
-            conn.close()
-            return 0, 0, []
+            if count == 0:
+                return 0, 0, []
 
-        # Check for game_moves table (normalized schema)
-        cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='game_moves'")
-        has_moves_table = cursor.fetchone() is not None
+            # Check for game_moves table (normalized schema)
+            cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='game_moves'")
+            has_moves_table = cursor.fetchone() is not None
 
-        if not has_moves_table:
-            conn.close()
-            return count, None, ["Missing game_moves table"]
+            if not has_moves_table:
+                return count, None, ["Missing game_moves table"]
 
-        # Check total moves count
-        cursor.execute("SELECT COUNT(*) FROM game_moves")
-        moves_count = cursor.fetchone()[0]
+            # Check total moves count
+            cursor.execute("SELECT COUNT(*) FROM game_moves")
+            moves_count = cursor.fetchone()[0]
 
-        if moves_count == 0:
-            conn.close()
-            return count, 0, ["No moves recorded"]
+            if moves_count == 0:
+                return count, 0, ["No moves recorded"]
 
-        # Validate a sample of move JSON
-        cursor.execute(f"SELECT move_json FROM game_moves LIMIT {sample_size}")
-        for (move_json,) in cursor.fetchall():
-            if move_json:
-                try:
-                    move = json.loads(move_json)
-                    if not isinstance(move, dict):
-                        errors.append("Invalid move format (not a dict)")
-                    elif "type" not in move:
-                        errors.append("Move missing 'type' field")
-                except json.JSONDecodeError as e:
-                    errors.append(f"Corrupt move JSON: {e}")
+            # Validate a sample of move JSON
+            cursor.execute("SELECT move_json FROM game_moves LIMIT ?", (sample_size,))
+            for (move_json,) in cursor.fetchall():
+                if move_json:
+                    try:
+                        move = json.loads(move_json)
+                        if not isinstance(move, dict):
+                            errors.append("Invalid move format (not a dict)")
+                        elif "type" not in move:
+                            errors.append("Move missing 'type' field")
+                    except json.JSONDecodeError as e:
+                        errors.append(f"Corrupt move JSON: {e}")
 
-        conn.close()
-        return count, moves_count, errors
+            return count, moves_count, errors
 
     except (sqlite3.Error, json.JSONDecodeError, OSError) as e:
         return None, None, [str(e)]
