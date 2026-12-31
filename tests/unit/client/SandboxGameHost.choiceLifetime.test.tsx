@@ -1748,6 +1748,41 @@ describe('sandbox choice lifetime across game boundaries', () => {
     }
   });
 
+  it('drops the placement warning after picking a stack on the next practice turn', async () => {
+    const game = setup(2, true);
+    const tap = async (x: number, y: number) => {
+      await act(async () => {
+        fireEvent.click(getSquareCell(x, y));
+      });
+    };
+    await tap(1, 0);
+    await tap(1, 2);
+    await tap(6, 7);
+    await tap(6, 5);
+    const history = () => game.engine().getGameState().moveHistory;
+    const steps = history().length;
+    expect(game.engine().getGameState().currentPlayer).toBe(1);
+
+    // A marker cannot take a new placement but is a legal landing.
+    await tap(1, 0);
+    expect(screen.getByTestId('invalid-move-reason')).toHaveTextContent('cannot place');
+    await tap(1, 2);
+    expect(screen.getByTestId('turn-guide')).toHaveTextContent('Now move 1 or more spaces');
+    expect(game.engine().getValidLandingPositionsForCurrentPlayer({ x: 1, y: 2 })).toContainEqual({
+      x: 1,
+      y: 0,
+    });
+    expect(screen.queryByTestId('invalid-move-reason')).toBeNull();
+    expect(getSquareCell(1, 0)).not.toHaveClass('invalid-move-shake');
+    expect(history()).toHaveLength(steps);
+
+    await tap(1, 3);
+    expect(history().slice(steps, steps + 2)).toMatchObject([
+      { type: 'skip_placement' },
+      { type: 'move_stack', from: { x: 1, y: 2 }, to: { x: 1, y: 3 } },
+    ]);
+  });
+
   it('clears a missed landing only when the placed count actually changes', async () => {
     const game = setup(2, true);
     jest.useFakeTimers();

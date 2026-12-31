@@ -117,6 +117,18 @@ describe('BoardView: dragging a stack', () => {
     expect(onMiss).not.toHaveBeenCalled();
   });
 
+  it('uses the new landing targets when pickup and release arrive together', () => {
+    render(<Host />);
+    pointer('pointerdown', space(MINE), 0);
+    act(() => {
+      pointer('pointermove', window, 40);
+      under = space(LANDING);
+      pointer('pointerup', window, 80);
+    });
+    expect(presses).toEqual([MINE, LANDING]);
+    expect(onMiss).not.toHaveBeenCalled();
+  });
+
   it('does not press a picked stack again, which could place a ring', () => {
     render(<Host picked={MINE} />);
     drag(MINE, LANDING);

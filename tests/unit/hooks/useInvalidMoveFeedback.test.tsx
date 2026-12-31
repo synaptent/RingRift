@@ -328,6 +328,55 @@ describe('analyzeInvalidMove', () => {
     expect(reason).toBe('must_move_forced_stack');
   });
 
+  it.each(['square8', 'hex8'] as const)(
+    'ignores pass coordinates when explaining an invalid placement on %s',
+    (type) => {
+      const state = createMockGameState({
+        boardType: type,
+        board: { ...createMockBoard(), type },
+        currentPhase: 'ring_placement',
+      });
+      const origin = createPosition(0, 0);
+      const skip = { type: 'skip_placement', player: 1, to: origin };
+      const place = { type: 'place_ring', player: 1, to: origin };
+      expect(analyzeInvalidMove(state, origin, { validMoves: [skip] })).toBe(
+        'invalid_placement_position'
+      );
+      expect(
+        analyzeInvalidMove(state, origin, {
+          validMoves: [
+            { ...skip, type: 'no_placement_action' },
+            { ...place, player: 2 },
+            { type: 'place_ring', player: 1 },
+          ],
+        })
+      ).toBe('invalid_placement_position');
+
+      const cell = type === 'hex8' ? { ...origin, z: 0 } : origin;
+      expect(analyzeInvalidMove(state, cell, { validMoves: [skip, place] })).toBe('unknown');
+    }
+  );
+
+  it('counts only real jumps as chain targets, including axial Hex8 offers', () => {
+    const state = createMockGameState({
+      boardType: 'hex8',
+      board: { ...createMockBoard(), type: 'hex8' },
+      currentPhase: 'chain_capture',
+    });
+    const to = createPosition(0, 0);
+    const skip = { type: 'skip_capture', player: 1, to };
+    expect(analyzeInvalidMove(state, to, { validMoves: [skip] })).toBe(
+      'chain_capture_must_continue'
+    );
+    for (const type of ['overtaking_capture', 'continue_capture_segment']) {
+      const jump = { type, player: 1, to };
+      expect(analyzeInvalidMove(state, { ...to, z: 0 }, { validMoves: [jump] })).toBe('unknown');
+      expect(analyzeInvalidMove(state, to, { validMoves: [{ ...jump, player: 2 }] })).toBe(
+        'chain_capture_must_continue'
+      );
+    }
+  });
+
   it('returns stack_on_stack_not_allowed vs invalid_placement_position in ring_placement phase', () => {
     const posKey = positionToString(basePosition);
 
