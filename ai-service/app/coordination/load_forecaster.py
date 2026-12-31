@@ -204,11 +204,16 @@ class LoadForecaster:
     def _get_connection(self) -> sqlite3.Connection:
         """Get thread-local database connection."""
         if not hasattr(self._local, "conn") or self._local.conn is None:
-            self._local.conn = sqlite3.connect(str(self._db_path), timeout=30.0)
-            self._local.conn.row_factory = sqlite3.Row
-            self._local.conn.execute("PRAGMA journal_mode=WAL")
-            self._local.conn.execute("PRAGMA busy_timeout=10000")
-            self._local.conn.execute("PRAGMA synchronous=NORMAL")
+            conn = sqlite3.connect(str(self._db_path), timeout=30.0)
+            try:
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA busy_timeout=10000")
+                conn.execute("PRAGMA synchronous=NORMAL")
+            except BaseException:
+                conn.close()
+                raise
+            self._local.conn = conn
         return self._local.conn
 
     def _init_db(self) -> None:

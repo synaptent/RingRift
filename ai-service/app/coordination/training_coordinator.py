@@ -266,15 +266,20 @@ class TrainingCoordinator(TrainingProtocolMixin):
     def _get_connection(self) -> sqlite3.Connection:
         """Get thread-local database connection."""
         if not hasattr(self._local, "conn") or self._local.conn is None:
-            self._local.conn = sqlite3.connect(
+            conn = sqlite3.connect(
                 str(self._db_path),
                 timeout=float(SQLITE_TIMEOUT),
                 check_same_thread=False
             )
-            self._local.conn.row_factory = sqlite3.Row
-            self._local.conn.execute('PRAGMA journal_mode=WAL')
-            self._local.conn.execute(f'PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}')
-            self._local.conn.execute('PRAGMA synchronous=NORMAL')
+            try:
+                conn.row_factory = sqlite3.Row
+                conn.execute('PRAGMA journal_mode=WAL')
+                conn.execute(f'PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}')
+                conn.execute('PRAGMA synchronous=NORMAL')
+            except BaseException:
+                conn.close()
+                raise
+            self._local.conn = conn
         return self._local.conn
 
     def _init_db(self) -> None:
