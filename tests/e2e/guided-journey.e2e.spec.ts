@@ -19,6 +19,8 @@ function turn(moves: string[], round: number) {
 }
 
 test('a guest plays from home to a points loss and plays again', async ({ page }, info) => {
+  // All 28 turns include the normal board animations. Keep per-action timeouts and zero retries.
+  test.setTimeout(120_000);
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   // Only script the opponent's decisions. The real Level 2 opening is covered
@@ -54,7 +56,7 @@ test('a guest plays from home to a points loss and plays again', async ({ page }
     await expect(opponent).toContainText('Level 2');
     for (const panel of [you, opponent]) {
       await expect(panel).toContainText('24 rings to place');
-      await expect(panel).toContainText('0 of 48');
+      await expect(panel.getByText('0 of 48', { exact: true })).toBeVisible();
     }
   };
 
@@ -71,13 +73,14 @@ test('a guest plays from home to a points loss and plays again', async ({ page }
     await cell(to).tap();
 
     if (round === 5) {
-      await expect(guide).toContainText('Your last turn: 1 ring out × 5 stacks = 5 points.');
-      await expect(you).toContainText('5 of 48');
+      const gain = guide.getByText('Your last turn: 1 ring out × 5 stacks = 5 points.');
+      await expect(gain).toBeInViewport({ ratio: 1 });
+      await expect(you.getByText('5 of 48', { exact: true })).toBeVisible();
       await capture('first-guest-points');
     }
     if (round === 12) {
-      await expect(you).toContainText('40 of 48');
-      await expect(opponent).toContainText('42 of 48');
+      await expect(you.getByText('40 of 48', { exact: true })).toBeVisible();
+      await expect(opponent.getByText('42 of 48', { exact: true })).toBeVisible();
     }
   }
 
@@ -87,13 +90,17 @@ test('a guest plays from home to a points loss and plays again', async ({ page }
     'The computer scored 48 points. The first to 48 wins. Winning turn: 1 ring out × 6 stacks = 6 points.';
   await expect(result.getByText(reason)).toBeInViewport({ ratio: 1 });
   const scores = result.getByRole('table', { name: 'Final scores' });
-  await expect(scores.getByRole('cell', { name: '45', exact: true })).toBeVisible();
-  const winner = scores.getByRole('row', { name: /winner/ });
-  await expect(winner.getByRole('cell', { name: '48', exact: true })).toBeVisible();
+  // Points follow the player name, before territory, regardless of row order.
+  const rows = scores.locator('tbody tr');
+  const points = 'th[scope="row"] + td';
+  await expect(rows.filter({ hasNotText: '(winner)' }).locator(points)).toHaveText('45');
+  await expect(rows.filter({ hasText: '(winner)' }).locator(points)).toHaveText('48');
   expect(choices).toBe(28);
   await capture('points-finish');
 
-  await result.getByRole('button', { name: 'Play again' }).tap();
+  const again = result.getByRole('button', { name: 'Play again' });
+  await expect(again).toBeInViewport({ ratio: 1 });
+  await again.tap();
   await expect(result).toBeHidden();
   await opening();
   await expect(guide).not.toContainText('Winning turn');
