@@ -25,6 +25,7 @@ import os
 import subprocess
 import sys
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -35,6 +36,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 
 # Unified logging
+from app.utils.sqlite_utils import open_readonly_sqlite
 from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("distillation_daemon")
@@ -131,15 +133,13 @@ def find_best_database(board_type: str) -> Path:
         if db.exists():
             # Check if it has data for this board type
             try:
-                import sqlite3
-                conn = sqlite3.connect(str(db))
-                cursor = conn.cursor()
-                cursor.execute(
-                    "SELECT COUNT(*) FROM games WHERE board_type = ?",
-                    (board_type,)
-                )
-                count = cursor.fetchone()[0]
-                conn.close()
+                with closing(open_readonly_sqlite(db, recover_hot_journal=True)) as conn:
+                    cursor = conn.cursor()
+                    cursor.execute(
+                        "SELECT COUNT(*) FROM games WHERE board_type = ?",
+                        (board_type,)
+                    )
+                    count = cursor.fetchone()[0]
                 if count > 0:
                     logger.info(f"Using database {db.name} ({count} games for {board_type})")
                     return db
