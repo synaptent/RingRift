@@ -19,6 +19,34 @@ import { goToSandbox, assertNoErrors, startSharedDeviceGame } from './helpers/te
 test.describe('Sandbox touch-first flows (mobile)', () => {
   test.setTimeout(120_000);
 
+  test('keeps Start in reach when phone setup has layout containment', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await goToSandbox(page);
+    // Older browsers apply layout containment to inline-size query containers.
+    await page.addStyleTag({ content: 'fieldset [class~="@container"] { contain: layout; }' });
+    const start = page.getByRole('button', { name: 'Start game', exact: true });
+    await expect(start).toBeInViewport({ ratio: 1 });
+    await page.evaluate(() => window.scrollTo({ top: 200, behavior: 'instant' }));
+    await expect(start).toBeInViewport({ ratio: 1 });
+  });
+
+  test('keeps the start button and game summary readable at double text size', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await goToSandbox(page);
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+    const start = page.getByRole('button', { name: 'Start game', exact: true });
+    const summary = page.getByText(/^Small square, .*level /);
+    await start.scrollIntoViewIfNeeded();
+    await start.evaluate((button) =>
+      button.scrollIntoView({ block: 'center', behavior: 'instant' })
+    );
+    await expect(start).toBeInViewport({ ratio: 1 });
+    await expect(summary).toBeInViewport({ ratio: 1 });
+    expect(await summary.evaluate((text) => text.scrollWidth <= text.clientWidth)).toBe(true);
+  });
+
   test('tap to place and move in a local game', async ({ page }) => {
     // Navigate to sandbox pre-game setup (unauthenticated guest).
     await goToSandbox(page);

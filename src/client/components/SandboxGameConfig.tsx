@@ -170,7 +170,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
     .join(', ');
 
   return (
-    <div className="mx-auto max-w-5xl space-y-8 pb-28 sm:pb-6">
+    <div className="@container mx-auto max-w-5xl space-y-8 sm:pb-6">
       <h1 tabIndex={-1} className="text-4xl leading-none font-extrabold sm:text-5xl">
         Start a game
       </h1>
@@ -435,8 +435,8 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
         )}
       </div>
 
-      {/* On a phone the start button stays in reach while the choices scroll. */}
-      <div className="fixed inset-x-0 bottom-0 z-30 flex max-sm:mb-0 items-center gap-4 border-t border-line bg-ground px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] sm:static sm:border-0 sm:p-0">
+      {/* Keep Start in reach on phones unless enlarged text needs the full width for the summary. */}
+      <div className="sticky bottom-0 z-30 flex items-center gap-4 border-t border-line bg-ground px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] @min-[18rem]:max-sm:-mx-4 @max-[18rem]:static @max-[18rem]:flex-col @max-[18rem]:items-stretch @max-[18rem]:border-0 @max-[18rem]:px-0 sm:static sm:border-0 sm:p-0">
         <Button
           type="button"
           size="lg"
