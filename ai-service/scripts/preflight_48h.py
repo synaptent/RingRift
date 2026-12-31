@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -33,6 +34,7 @@ AI_SERVICE_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(AI_SERVICE_ROOT))
 
 from app.utils.paths import GAMES_DIR, MODELS_DIR, DATA_DIR
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 
 # =============================================================================
@@ -288,12 +290,11 @@ def check_recent_selfplay(max_age_hours: float = 2.0) -> CheckResult:
 
         for db_path in GAMES_DIR.glob("canonical_*.db"):
             try:
-                conn = sqlite3.connect(str(db_path))
-                cursor = conn.execute(
-                    "SELECT MAX(end_time) FROM games WHERE game_status='completed'"
-                )
-                row = cursor.fetchone()
-                conn.close()
+                with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+                    cursor = conn.execute(
+                        "SELECT MAX(end_time) FROM games WHERE game_status='completed'"
+                    )
+                    row = cursor.fetchone()
 
                 if row and row[0]:
                     game_time = row[0]
@@ -423,10 +424,9 @@ def check_elo_baseline() -> CheckResult:
                 message="Elo database does not exist",
             )
 
-        conn = sqlite3.connect(str(elo_db))
-        cursor = conn.execute("SELECT DISTINCT config_key FROM ratings")
-        configs_with_elo = {row[0] for row in cursor.fetchall()}
-        conn.close()
+        with closing(open_readonly_sqlite(elo_db, recover_hot_journal=True)) as conn:
+            cursor = conn.execute("SELECT DISTINCT config_key FROM ratings")
+            configs_with_elo = {row[0] for row in cursor.fetchall()}
 
         expected = {
             "hex8_2p", "hex8_3p", "hex8_4p",
@@ -555,10 +555,9 @@ def check_dlq_size(max_events: int = 100) -> CheckResult:
                 message="DLQ database does not exist (no events failed)",
             )
 
-        conn = sqlite3.connect(str(dlq_path))
-        cursor = conn.execute("SELECT COUNT(*) FROM events WHERE status='pending'")
-        count = cursor.fetchone()[0]
-        conn.close()
+        with closing(open_readonly_sqlite(dlq_path, recover_hot_journal=True)) as conn:
+            cursor = conn.execute("SELECT COUNT(*) FROM events WHERE status='pending'")
+            count = cursor.fetchone()[0]
 
         if count <= max_events:
             return CheckResult(
