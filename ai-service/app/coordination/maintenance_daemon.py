@@ -54,6 +54,7 @@ from app.config.coordination_defaults import WorkQueueCleanupDefaults
 # January 2026: Import HandlerBase for standardized daemon patterns
 from app.coordination.handler_base import HandlerBase
 from app.utils.file_names import is_pulled_copy
+from app.utils.sqlite_utils import has_sqlite_sidecar, open_readonly_sqlite
 
 
 @dataclass
@@ -497,6 +498,16 @@ class MaintenanceDaemon(HandlerBase):
                 # Get size before
                 size_before = db_path.stat().st_size
 
+                if size_before == 0:
+                    if has_sqlite_sidecar(db_path):
+                        logger.warning(
+                            f"[Maintenance] Skipping VACUUM for 0-byte {db_path.name} "
+                            "with SQLite sidecar"
+                        )
+                    else:
+                        logger.debug(f"[Maintenance] Skipping VACUUM for empty {db_path.name}")
+                    continue
+
                 # February 2026: Skip VACUUM on large databases to prevent OOM.
                 # VACUUM requires ~2x DB size in memory+disk I/O. An 11 GB VACUUM
                 # caused 34 GB of disk writes and kernel panics on the coordinator.
@@ -511,7 +522,7 @@ class MaintenanceDaemon(HandlerBase):
 
                 # December 2025: Run blocking VACUUM in thread pool to avoid blocking event loop
                 def _vacuum_sync(path: str) -> None:
-                    with sqlite3.connect(path) as conn:
+                    with contextlib.closing(sqlite3.connect(path)) as conn:
                         conn.execute("VACUUM")
 
                 await asyncio.to_thread(_vacuum_sync, str(db_path))
@@ -866,7 +877,13 @@ class MaintenanceDaemon(HandlerBase):
                 # December 30, 2025: Wrap blocking SQLite in asyncio.to_thread
                 def _count_games(path: str) -> int:
                     try:
-                        with sqlite3.connect(path, timeout=SQLITE_CONNECT_TIMEOUT) as conn:
+                        with contextlib.closing(
+                            open_readonly_sqlite(
+                                path,
+                                timeout=SQLITE_CONNECT_TIMEOUT,
+                                recover_hot_journal=True,
+                            )
+                        ) as conn:
                             cursor = conn.execute("SELECT COUNT(*) FROM games")
                             return cursor.fetchone()[0]
                     except (sqlite3.Error, OSError, IndexError):
