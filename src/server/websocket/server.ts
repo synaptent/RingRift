@@ -1279,7 +1279,10 @@ export class WebSocketServer {
           (p) => p.id === userId && p.type === 'human' && p.playerNumber === number
         ) ||
         !live ||
-        live.choice.id !== choiceId ||
+        // Line selection can expire into payment during the join. The same
+        // decider needs the current prompt to release the move lock. An
+        // observer can wait for the settled board if the prompt changed.
+        (watching && live.choice.id !== choiceId) ||
         live.choice.gameId !== gameId ||
         live.choice.playerNumber !== decider ||
         !canResume() ||
