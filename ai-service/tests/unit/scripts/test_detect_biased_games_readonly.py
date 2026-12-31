@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -107,3 +108,86 @@ def test_detect_biased_games_dry_run_is_readonly_and_apply_quarantines_exact_gam
     with pytest.raises(sqlite3.OperationalError):
         detect_biased_games.verify_database(str(empty_db))
     assert wal.exists() and wal.read_bytes() == b"pending-bias-wal"
+
+
+def test_main_dry_run_and_verify_continue_past_empty_db_and_exit_nonzero(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    empty_db = tmp_path / "a_empty.db"
+    empty_db.write_bytes(b"")
+    wal = tmp_path / "a_empty.db-wal"
+    wal.write_bytes(b"pending-main-wal")
+
+    good_db = tmp_path / "b_good.db"
+    conn = sqlite3.connect(good_db)
+    conn.execute(
+        """
+        CREATE TABLE games (
+            game_id TEXT,
+            engine_mode TEXT,
+            board_type TEXT,
+            num_players INTEGER,
+            game_status TEXT,
+            winner INTEGER
+        )
+        """
+    )
+    conn.executemany(
+        "INSERT INTO games VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            ("h1", "heuristic-only", "hex8", 2, "completed", 2),
+            ("h2", "heuristic-only", "hex8", 2, "completed", 2),
+            ("g1", "gumbel-mcts", "hex8", 2, "completed", 1),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(
+        detect_biased_games,
+        "find_game_databases",
+        lambda: [empty_db, good_db],
+    )
+
+    # Dry-run continues past a_empty.db to b_good.db, reports a_empty.db, and exits non-zero
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["detect_biased_games.py", "--quarantine", "--engine", "heuristic-only", "--dry-run"],
+    )
+    with pytest.raises(SystemExit) as exc_dry:
+        detect_biased_games.main()
+    assert exc_dry.value.code != 0
+    captured = capsys.readouterr()
+    assert str(empty_db) in captured.err
+    assert f"{good_db}: WOULD QUARANTINE 2 games" in captured.out
+    assert "Total: 2 games would be quarantined" in captured.out
+    assert wal.exists() and wal.read_bytes() == b"pending-main-wal"
+    assert detect_biased_games.verify_database(str(good_db)) == {
+        "error": "no excluded_from_training column"
+    }
+
+    # Apply on b_good.db so --verify has quarantined data to display
+    detect_biased_games.quarantine_by_engine(str(good_db), "heuristic-only", dry_run=False)
+
+    # --verify continues past a_empty.db to b_good.db, reports a_empty.db, and exits non-zero
+    monkeypatch.setattr(sys, "argv", ["detect_biased_games.py", "--verify"])
+    with pytest.raises(SystemExit) as exc_verify:
+        detect_biased_games.main()
+    assert exc_verify.value.code != 0
+    captured = capsys.readouterr()
+    assert str(empty_db) in captured.err
+    assert str(good_db) in captured.out
+    assert "heuristic-only: active=0 quarantined=2" in captured.out
+    assert "gumbel-mcts: active=1 quarantined=0" in captured.out
+    assert wal.exists() and wal.read_bytes() == b"pending-main-wal"
+
+    # Positive control: valid DB alone exits cleanly (no SystemExit)
+    monkeypatch.setattr(detect_biased_games, "find_game_databases", lambda: [good_db])
+    monkeypatch.setattr(sys, "argv", ["detect_biased_games.py", "--verify"])
+    detect_biased_games.main()
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "heuristic-only: active=0 quarantined=2" in captured.out

@@ -315,6 +315,8 @@ def main():
     print(f"Found {len(db_paths)} database(s)")
     print()
 
+    unreadable_dbs = 0
+
     if args.scan:
         print("=" * 80)
         print("SCANNING FOR BIASED ENGINE PERIODS")
@@ -384,11 +386,23 @@ def main():
 
         total_quarantined = 0
         for db_path in db_paths:
-            result = quarantine_by_engine(
-                str(db_path),
-                args.engine,
-                dry_run=not args.apply
-            )
+            if not args.apply:
+                try:
+                    result = quarantine_by_engine(
+                        str(db_path),
+                        args.engine,
+                        dry_run=True,
+                    )
+                except sqlite3.Error as e:
+                    print(f"ERROR: Could not read {db_path}: {e}", file=sys.stderr)
+                    unreadable_dbs += 1
+                    continue
+            else:
+                result = quarantine_by_engine(
+                    str(db_path),
+                    args.engine,
+                    dry_run=False,
+                )
             if 'error' in result:
                 continue
 
@@ -410,7 +424,12 @@ def main():
         print("=" * 80)
 
         for db_path in db_paths:
-            stats = verify_database(str(db_path))
+            try:
+                stats = verify_database(str(db_path))
+            except sqlite3.Error as e:
+                print(f"ERROR: Could not read {db_path}: {e}", file=sys.stderr)
+                unreadable_dbs += 1
+                continue
             if 'error' in stats:
                 continue
 
@@ -425,6 +444,9 @@ def main():
                     if data['active'] > 0 or data['quarantined'] > 0:
                         status = "⚠️" if engine in BIASED_ENGINES and data['active'] > 0 else "✓"
                         print(f"  {engine}: active={data['active']} quarantined={data['quarantined']} {status}")
+
+    if unreadable_dbs:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
