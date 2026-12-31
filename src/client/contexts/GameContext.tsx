@@ -83,7 +83,7 @@ type RematchRequestStatus = 'requesting' | 'unconfirmed' | null;
 
 interface ActiveRematch {
   offer: RematchRequestPayload;
-  reply: 'accept' | 'decline' | null;
+  reply: 'accept' | 'decline' | 'waiting' | null;
 }
 
 type DiscardReason = 'failed' | 'superseded';
@@ -560,6 +560,8 @@ export function GameProvider({
     rematchWait.current = null;
     setRematchRequestStatus(null);
   }, []);
+  // A transport loss clears the buttons, but the answer may still arrive on rejoin.
+  const rematchRequestId = useRef<string | undefined>(undefined);
   const retiredRematches = useRef(new Set<string>());
   const [rematchGameId, setRematchGameId] = useState<string | null>(null);
   const [rematchLastStatus, setRematchLastStatus] = useState<
@@ -604,6 +606,7 @@ export function GameProvider({
     updateRematch(null);
     finishRematchRequest();
     retiredRematches.current.clear();
+    rematchRequestId.current = undefined;
     setRematchGameId(null);
     setRematchLastStatus(null);
     setEvaluations([]);
@@ -798,7 +801,11 @@ export function GameProvider({
             disconnect();
           }
           if (err.event === 'rematch_request') finishRematchRequest();
-          if (err.event === 'rematch_respond' && activeRematch.current?.reply) {
+          if (
+            err.event === 'rematch_respond' &&
+            activeRematch.current?.reply &&
+            activeRematch.current.reply !== 'waiting'
+          ) {
             updateRematch({ offer: activeRematch.current.offer, reply: null });
           }
           if (err.event === 'ai_fallback_response') {
@@ -938,6 +945,7 @@ export function GameProvider({
           .map((m) => chatEntry(m.createdAt, m.username, m.message));
         if (fresh.length) setChatEntries((prev) => [...prev, ...fresh]);
       },
+      getRematchRequestId: () => rematchRequestId.current,
       onRematchRequested: (payload: RematchRequestPayload) => {
         if (
           !isCurrentGame(payload?.gameId) ||
@@ -963,8 +971,12 @@ export function GameProvider({
           requesterUsername:
             typeof payload.requesterUsername === 'string' ? payload.requesterUsername : '',
         };
-        // A reply is tied to the displayed object. Keep it across a duplicate
-        // broadcast, but require a fresh click after a correction or reconnect.
+        // Only a seat-specific confirmation can restore a vote after disconnect.
+        // An ordinary broadcast can arrive before or after that confirmation.
+        const confirmed =
+          live &&
+          (offer.alreadyAccepted === true ||
+            (prior?.id === offer.id && activeRematch.current?.reply === 'waiting'));
         if (
           prior &&
           prior.gameId === offer.gameId &&
@@ -972,12 +984,16 @@ export function GameProvider({
           prior.requesterId === offer.requesterId &&
           prior.requesterUsername === offer.requesterUsername &&
           prior.expiresAt === offer.expiresAt &&
-          live
+          live &&
+          (!confirmed || activeRematch.current?.reply === 'waiting')
         )
           return;
         // An expired offer may be repeated while its replacement is in flight.
-        if (live) finishRematchRequest();
-        updateRematch({ offer, reply: null });
+        if (live) {
+          rematchRequestId.current = offer.id;
+          finishRematchRequest();
+        }
+        updateRematch({ offer, reply: confirmed ? 'waiting' : null });
         // Another offer does not revoke the last accepted room. Multiplayer
         // seats may still be reviewing the result before opening it.
         setRematchLastStatus(null);
@@ -1000,6 +1016,7 @@ export function GameProvider({
         // An answer can beat the offer lookup on rejoin. Retire that ID even if
         // a different offer is on screen, without changing the visible decision.
         retiredRematches.current.add(requestId);
+        if (rematchRequestId.current === requestId) rematchRequestId.current = undefined;
         if (activeRematch.current !== null && activeRematch.current.offer.id !== requestId) return;
         // A late expiry or decline of the old offer does not confirm a new request.
         if (!activeRematch.current || nextGame !== undefined) finishRematchRequest();

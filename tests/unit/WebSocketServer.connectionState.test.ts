@@ -10,8 +10,12 @@ type AuthenticatedTestSocket = any;
 const mockGameFindUnique = jest.fn();
 
 const mockGetPendingRequest = jest.fn();
+const mockAcceptedGame = jest.fn();
 jest.mock('../../src/server/services/RematchService', () => ({
-  getRematchService: () => ({ getPendingRequest: mockGetPendingRequest }),
+  getRematchService: () => ({
+    getPendingRequest: mockGetPendingRequest,
+    getAcceptedGameId: mockAcceptedGame,
+  }),
 }));
 
 jest.mock('../../src/server/database/connection', () => ({
@@ -773,7 +777,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
   });
 
   describe('rematch recovery', () => {
-    const join = (status = 'completed') => {
+    const join = (status = 'completed', rematchRequestId?: string) => {
       mockGameFindUnique.mockResolvedValueOnce({
         id: gameId,
         status,
@@ -782,7 +786,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
         player2Id: 'other',
       });
       mockSession.getGameState().gameStatus = status;
-      return wsServer['handleJoinGame'](socket, gameId);
+      return wsServer['handleJoinGame'](socket, gameId, rematchRequestId);
     };
     const offer = () => ({
       id: 'offer',
@@ -795,6 +799,42 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
 
     beforeEach(() => {
       mockGetPendingRequest.mockReset();
+      mockAcceptedGame.mockReset();
+    });
+
+    it('only restores a missed acceptance to a player returning with the offer ID', async () => {
+      mockAcceptedGame.mockResolvedValue('next');
+      await join();
+      expect(mockAcceptedGame).not.toHaveBeenCalled();
+      await join('completed', 'offer');
+      expect(mockAcceptedGame).toHaveBeenCalledWith(gameId, 'offer', userId);
+      expect(socket.emit).toHaveBeenCalledWith('rematch_response', {
+        gameId,
+        requestId: 'offer',
+        status: 'accepted',
+        newGameId: 'next',
+      });
+      expect(socket.emit).not.toHaveBeenCalledWith('rematch_requested', expect.anything());
+    });
+
+    it('drops an acceptance if the returning player left during lookup', async () => {
+      mockAcceptedGame.mockImplementation(async () => {
+        socket.disconnected = true;
+        return 'next';
+      });
+      await join('completed', 'offer');
+      expect(mockAcceptedGame).toHaveBeenCalledTimes(1);
+      expect(socket.emit).not.toHaveBeenCalledWith('rematch_response', expect.anything());
+    });
+
+    it('keeps a newer invitation instead of following the old one', async () => {
+      mockGetPendingRequest.mockResolvedValueOnce(offer());
+      await join('completed', 'earlier');
+      expect(mockAcceptedGame).not.toHaveBeenCalled();
+      expect(socket.emit).toHaveBeenCalledWith(
+        'rematch_requested',
+        expect.objectContaining({ id: 'offer' })
+      );
     });
 
     it.each([
@@ -808,7 +848,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
         const broadcast = jest.fn();
         socket.to.mockReturnValue({ emit: broadcast });
         await join(status);
-        expect(mockGetPendingRequest).toHaveBeenCalledWith(gameId);
+        expect(mockGetPendingRequest).toHaveBeenCalledWith(gameId, userId);
         expect(socket.emit).toHaveBeenCalledWith('rematch_requested', {
           ...payload,
           expiresAt: payload.expiresAt.toISOString(),

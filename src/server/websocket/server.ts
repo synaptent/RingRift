@@ -4,6 +4,7 @@ import {
   chatPayload,
   observePreview,
   rematchPayload,
+  restoreRematch,
   socketPlayer,
 } from './roomEvents';
 import { subscribeToRoom } from './roomSubscription';
@@ -376,8 +377,8 @@ export class WebSocketServer {
       // Join game room
       socket.on('join_game', async (data: unknown) => {
         try {
-          const { gameId } = WebSocketPayloadSchemas.join_game.parse(data);
-          await this.handleJoinGame(socket, gameId);
+          const { gameId, rematchRequestId } = WebSocketPayloadSchemas.join_game.parse(data);
+          await this.handleJoinGame(socket, gameId, rematchRequestId);
         } catch (error) {
           if (error instanceof ZodError) {
             this.handleWebSocketValidationError(socket, 'join_game', error);
@@ -1363,7 +1364,11 @@ export class WebSocketServer {
     this.pendingReconnections.get(`${gameId}:${socket.userId}`)?.returning?.delete(socket);
   }
 
-  private async handleJoinGame(socket: AuthenticatedSocket, gameId: string) {
+  private async handleJoinGame(
+    socket: AuthenticatedSocket,
+    gameId: string,
+    rematchRequestId?: string
+  ) {
     // Socket.IO does not serialize event callbacks. Reserve before the first
     // await, including the preview lookup, and distinguish a leave/rejoin.
     const joins = (socket.joiningGames ??= new Map<string, symbol>());
@@ -1390,7 +1395,7 @@ export class WebSocketServer {
       // A canceled join may still hold a provisional adapter subscription.
       // Only an established membership predates this attempt.
       canRollBack = !this.gameRooms.get(gameId)?.has(socket.id);
-      await this.joinGameOnce(socket, gameId, current);
+      await this.joinGameOnce(socket, gameId, current, rematchRequestId);
     } catch (error) {
       // A preview can fail during either the prompt or the locked callback.
       // Never evict a prior subscription, another tab, or a later join.
@@ -1473,7 +1478,12 @@ export class WebSocketServer {
     return true;
   }
 
-  private async joinGameOnce(socket: AuthenticatedSocket, gameId: string, current: () => boolean) {
+  private async joinGameOnce(
+    socket: AuthenticatedSocket,
+    gameId: string,
+    current: () => boolean,
+    rematchRequestId?: string
+  ) {
     const originalRoom = socket.gameId;
     const resumed = await this.resumePendingChoice(socket, gameId, current);
     if (resumed === true) return;
@@ -1650,44 +1660,15 @@ export class WebSocketServer {
       if (cancelled()) return;
       const returningSeat = await this.sessionManager.withGameLock(gameId, finishJoin);
       if (!returningSeat || cancelled() || (resumed && resumed.sent.offer)) return;
-      await this.restoreRematch(
+      await restoreRematch(
         socket,
         gameId,
         returningSeat,
-        (id) => current() && (!resumed || resumed.sent.offer !== id)
+        rematchRequestId,
+        (id) => current() && !!inRoom() && (!resumed || resumed.sent.offer !== id)
       );
     } finally {
       if (resumed) resumed.stop();
-    }
-  }
-
-  private async restoreRematch(
-    socket: AuthenticatedSocket,
-    gameId: string,
-    returningSeat: string,
-    shouldSend: (id: string) => boolean
-  ) {
-    // A seat may have missed the original broadcast. Recover only the still-live
-    // offer, outside the game lock and without restarting its deadline.
-    try {
-      const request = await getRematchService().getPendingRequest(gameId);
-      if (
-        request?.gameId === gameId &&
-        shouldSend(request.id) &&
-        request.status === 'pending' &&
-        request.expiresAt.getTime() > Date.now() &&
-        socket.userId === returningSeat &&
-        socket.gameId === gameId &&
-        !socket.disconnected &&
-        this.gameRooms.get(gameId)?.has(socket.id)
-      ) {
-        socket.emit('rematch_requested', rematchPayload(request));
-      }
-    } catch (error) {
-      logger.warn('Failed to restore pending rematch on join', {
-        gameId,
-        error: error instanceof Error ? error.message : String(error),
-      });
     }
   }
 

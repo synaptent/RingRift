@@ -54,6 +54,8 @@ export interface GameEventHandlers {
   onChatMessagePersisted?: (payload: ChatMessagePersisted) => void;
   /** Optional handler for chat history received on join. */
   onChatHistory?: (payload: ChatHistoryPayload) => void;
+  /** Last validated offer still awaiting an outcome across a transport retry. */
+  getRematchRequestId?: () => string | undefined;
   /** Optional handler for incoming rematch requests. */
   onRematchRequested?: (payload: RematchRequestPayload) => void;
   /** Optional handler for rematch responses (accepted/declined/expired). */

@@ -417,6 +417,8 @@ export interface ChatHistoryPayload {
  * Payload for rematch request events.
  */
 export interface RematchRequestPayload {
+  /** Only on a direct restore to the player whose vote has been recorded. */
+  alreadyAccepted?: true;
   id: string;
   gameId: string;
   requesterId: string;

@@ -8,6 +8,7 @@
  * - Validation rules
  */
 
+import { restoreRematch } from '../../src/server/websocket/roomEvents';
 import { RematchService, getRematchService } from '../../src/server/services/RematchService';
 
 // Mock dependencies
@@ -361,7 +362,78 @@ describe('RematchService', () => {
     });
   });
 
+  describe('getAcceptedGameId', () => {
+    const accepted = { ...mockRequest, status: 'accepted', newGameId: 'next' };
+    const recover = () => service.getAcceptedGameId('game-1', 'request-1', 'user-1');
+
+    it.each(['waiting', 'active', 'paused'])(
+      'finds the %s rematch after the offer deadline',
+      async (status) => {
+        mockPrisma.rematchRequest.findUnique.mockResolvedValueOnce({
+          ...accepted,
+          expiresAt: new Date(0),
+        });
+        mockPrisma.game.findUnique.mockResolvedValueOnce({
+          ...mockGame,
+          id: 'next',
+          status,
+          player1Id: 'user-2',
+          player2Id: 'user-1',
+        });
+        await expect(recover()).resolves.toBe('next');
+        expect(mockPrisma.rematchRequest.findUnique).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { id: 'request-1' } })
+        );
+        expect(mockPrisma.game.findUnique).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { id: 'next' } })
+        );
+      }
+    );
+
+    it.each([
+      null,
+      mockRequest,
+      { ...accepted, gameId: 'other' },
+      { ...accepted, status: 'declined' },
+      { ...accepted, newGameId: 'game-1' },
+    ])('ignores an unrelated or unresolved offer %#', async (request) => {
+      mockPrisma.rematchRequest.findUnique.mockResolvedValueOnce(request);
+      await expect(recover()).resolves.toBeNull();
+      expect(mockPrisma.game.findUnique).not.toHaveBeenCalled();
+    });
+
+    it.each([null, mockGame, { ...mockGame, status: 'active', player1Id: 'other' }])(
+      'skips a missing, closed or unseated destination %#',
+      async (game) => {
+        mockPrisma.rematchRequest.findUnique.mockResolvedValueOnce(accepted);
+        mockPrisma.game.findUnique.mockResolvedValueOnce(game);
+        await expect(recover()).resolves.toBeNull();
+      }
+    );
+  });
+
   describe('getPendingRequest', () => {
+    it.each([3, 4])('restores only the returning voter’s acceptance in seat %i', async (seat) => {
+      const game = { ...mockGame, player2Id: null, player3Id: 'user-3', player4Id: 'user-4' };
+      mockPrisma.rematchRequest.findFirst.mockResolvedValue({
+        ...mockRequest,
+        game,
+        acceptedSeats: [seat],
+      });
+      for (const userId of ['user-1', 'user-3', 'user-4']) {
+        const emit = jest.fn();
+        await restoreRematch({ userId, emit } as never, game.id, userId, undefined, () => true);
+        expect(emit).toHaveBeenCalledWith('rematch_requested', {
+          id: mockRequest.id,
+          gameId: game.id,
+          requesterId: mockRequest.requesterId,
+          requesterUsername: mockRequest.requester.username,
+          expiresAt: mockRequest.expiresAt.toISOString(),
+          ...(userId === 'user-' + seat && { alreadyAccepted: true }),
+        });
+      }
+    });
+
     it('should return pending request if exists', async () => {
       mockPrisma.rematchRequest.findFirst.mockResolvedValue(mockRequest);
 

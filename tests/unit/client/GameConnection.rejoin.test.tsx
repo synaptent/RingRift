@@ -2108,6 +2108,81 @@ describe('rematches on a retained result', () => {
     expect(result.current.room.pendingRematchRequest?.id).toBe('challenge');
   });
 
+  it('retains the last valid invitation through a malformed answer and a delayed old offer', () => {
+    const { socket, result, join, loseAndReturn } = finishedRoom();
+    const original = offer();
+    const newer = { ...original, id: 'newer' };
+    act(() => {
+      socket.emit('rematch_requested', original);
+      socket.emit('rematch_requested', newer);
+      socket.emit('rematch_response', {
+        gameId,
+        requestId: newer.id,
+        status: 'accepted',
+        newGameId: 'invalid',
+      });
+    });
+    expect(result.current.room.pendingRematchRequest).toEqual(newer);
+    loseAndReturn();
+    expect(join).toHaveBeenLastCalledWith({ gameId, rematchRequestId: newer.id });
+    act(() => {
+      socket.emit('game_state', final);
+      socket.emit('rematch_requested', original);
+    });
+    loseAndReturn();
+    expect(join).toHaveBeenLastCalledWith({ gameId, rematchRequestId: newer.id });
+  });
+
+  it('restores a recorded vote without sending another answer or blocking a new invitation', () => {
+    const { socket, result, loseAndReturn, answered } = finishedRoom();
+    const original = offer();
+    act(() => {
+      socket.emit('rematch_requested', original);
+    });
+    act(() => result.current.room.acceptRematch(original.id));
+    loseAndReturn();
+    act(() => {
+      socket.emit('game_state', final);
+      socket.emit('rematch_requested', { ...original, alreadyAccepted: true });
+      socket.emit('rematch_requested', original);
+    });
+    act(() => {
+      result.current.room.acceptRematch(original.id);
+      result.current.room.declineRematch(original.id);
+    });
+    expect(answered).toHaveBeenCalledTimes(1);
+    act(() => {
+      socket.emit('rematch_requested', { ...original, id: 'next' });
+    });
+    act(() => result.current.room.declineRematch('next'));
+    expect(answered).toHaveBeenLastCalledWith({ requestId: 'next', accept: false });
+  });
+
+  it('asks about the missed answer on rejoin without voting again or following it twice', () => {
+    const { socket, result, join, loseAndReturn, answered } = finishedRoom();
+    const original = offer();
+    act(() => {
+      socket.emit('rematch_requested', original);
+    });
+    act(() => result.current.room.acceptRematch(original.id));
+    loseAndReturn();
+    expect(join).toHaveBeenLastCalledWith({ gameId, rematchRequestId: original.id });
+    const newGameId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    act(() => {
+      socket.emit('game_state', final);
+      socket.emit('rematch_response', {
+        gameId,
+        requestId: original.id,
+        status: 'accepted',
+        newGameId,
+      });
+    });
+    expect(result.current.room.rematchGameId).toBe(newGameId);
+    loseAndReturn();
+    expect(join).toHaveBeenLastCalledWith({ gameId });
+    expect(answered).toHaveBeenCalledTimes(1);
+  });
+
   it('retires an unconfirmed rematch on disconnect without replaying it after return', () => {
     const { socket, result, requested, loseAndReturn } = finishedRoom();
     act(() => result.current.room.requestRematch());
