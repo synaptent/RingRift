@@ -381,6 +381,20 @@ describe('LastStackDialog', () => {
     expect(onConfirm).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['Choose another move', 'Move anyway'])(
+    'requires a fresh key press to select %s after opening the warning from the board',
+    (choice) => {
+      show();
+      const button = screen.getByRole('button', { name: choice });
+      button.focus();
+
+      for (const key of ['Enter', ' ']) {
+        expect(fireEvent.keyDown(button, { key, repeat: true })).toBe(false);
+        expect(fireEvent.keyDown(button, { key })).toBe(true);
+      }
+    }
+  );
+
   it('claims no more than is true', () => {
     show({
       loss: { by: 'line', buried: false },

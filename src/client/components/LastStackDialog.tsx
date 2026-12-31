@@ -1,5 +1,6 @@
 import { useRef } from 'react';
 import type { GameState } from '../../shared/types/game';
+import { preventRepeatedChoice } from '../hooks/useChoiceRevision';
 import type { LastStackLoss } from '../utils/lastStack';
 import { Button } from './ui/Button';
 import { Dialog, type DialogProps } from './ui/Dialog';
@@ -32,6 +33,7 @@ export function LastStackDialog({
     <Dialog
       isOpen={!!loss}
       openingGuard={openingGuard}
+      onKeyDown={preventRepeatedChoice}
       onClose={onCancel}
       role="alertdialog"
       labelledBy="last-stack-title"
