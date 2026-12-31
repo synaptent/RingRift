@@ -625,28 +625,23 @@ class TestRunLoop:
 
     @pytest.mark.asyncio
     async def test_run_stops_when_not_running(self, reaper):
-        """Test that run loop exits when running is False."""
-        reaper.running = False
+        """Test that run loop exits cleanly after stop() sets running to False."""
+        reaper.check_interval = 0.01
 
-        # Run should exit immediately
-        with patch("app.coordination.job_reaper.check_p2p_leader_status") as mock_check:
-            mock_check.return_value = (True, "this-node")
+        async def _stop_after_check(**_kwargs):
+            reaper.stop()
+            return (True, "this-node")
 
-            # Start the run task
-            task = asyncio.create_task(reaper.run())
+        with (
+            patch("app.coordination.job_reaper.check_p2p_leader_status", side_effect=_stop_after_check) as mock_check,
+            patch.object(reaper, "_cleanup_expired_blacklists", new_callable=AsyncMock),
+            patch.object(reaper, "_reap_stuck_jobs", new_callable=AsyncMock),
+            patch.object(reaper, "_reassign_failed_work", new_callable=AsyncMock),
+        ):
+            await asyncio.wait_for(reaper.run(), timeout=10.0)
 
-            # Give it a moment
-            await asyncio.sleep(0.1)
-
-            # Since running=False was set before run(), it should exit quickly
-            reaper.running = False
-
-            # Clean up
-            try:
-                task.cancel()
-                await task
-            except asyncio.CancelledError:
-                pass
+        assert reaper.running is False
+        assert mock_check.call_count == 1
 
     @pytest.mark.asyncio
     async def test_run_skips_when_not_leader(self, reaper):
