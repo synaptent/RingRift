@@ -298,6 +298,21 @@ describe('sandbox undo', () => {
     expect(game.undoButton()).toBeDisabled();
   });
 
+  async function tapUndo(undo: HTMLElement, time: number) {
+    await act(async () => {
+      for (const type of ['pointerdown', 'click']) {
+        const event = new MouseEvent(type, {
+          bubbles: true,
+          detail: 1,
+          clientX: 193,
+          clientY: 94,
+        });
+        Object.defineProperty(event, 'timeStamp', { value: time });
+        fireEvent(undo, event);
+      }
+    });
+  }
+
   it('keeps a double tap on Undo within one player’s turn on a shared board', async () => {
     const game = await open('You and a friend');
     const stack = { x: 3, y: 2 };
@@ -308,33 +323,46 @@ describe('sandbox undo', () => {
     await game.press(stack);
     expect(game.engine().getGameState().board.stacks.get('3,2')?.rings).toEqual([2, 1]);
 
-    const tap = async (time: number) => {
-      const undo = game.undoButton();
-      await act(async () => {
-        for (const type of ['pointerdown', 'click']) {
-          const event = new MouseEvent(type, {
-            bubbles: true,
-            detail: 1,
-            clientX: 193,
-            clientY: 94,
-          });
-          Object.defineProperty(event, 'timeStamp', { value: time });
-          fireEvent(undo, event);
-        }
-      });
-    };
-    await tap(1000);
+    await tapUndo(game.undoButton(), 1000);
     expect(game.moves()).toEqual(opening);
-    await tap(1080);
+    await tapUndo(game.undoButton(), 1080);
     expect(game.moves()).toEqual(opening);
     expect(game.engine().getGameState().currentPlayer).toBe(2);
     expect(game.engine().getGameState().board.stacks.get('3,2')?.rings).toEqual([1]);
 
     // A fresh gesture can still take back both steps of the previous turn.
-    await tap(1500);
+    await tapUndo(game.undoButton(), 1500);
     expect(game.moves()).toEqual(['place_ring']);
-    await tap(1580);
+    await tapUndo(game.undoButton(), 1580);
     expect(game.moves()).toEqual([]);
+  });
+
+  it('keeps a double tap on Undo from also taking back the computer’s reply', async () => {
+    jest.spyOn(rng, 'generateGameSeed').mockReturnValue(1);
+    jest.useFakeTimers();
+    try {
+      const game = await open('You and the computer', 2);
+      await game.press({ x: 4, y: 0 });
+      await game.press({ x: 3, y: 0 });
+      for (let i = 0; i < 60 && game.engine().getGameState().currentPlayer !== 1; i++) {
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(100);
+        });
+      }
+      const answered = game.moves();
+      expect(game.engine().getGameState().moveHistory.at(-1)?.player).toBe(2);
+      await game.press({ x: 0, y: 0 });
+      expect(game.moves()).toEqual([...answered, 'place_ring']);
+
+      await tapUndo(game.undoButton(), 1000);
+      expect(game.moves()).toEqual(answered);
+      await tapUndo(game.undoButton(), 1080);
+      expect(game.moves()).toEqual(answered);
+      await tapUndo(game.undoButton(), 1500);
+      expect(game.moves()).toEqual(['place_ring']);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('takes back just the landing when Enter is held on Undo', async () => {
