@@ -15,10 +15,9 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch, PropertyMock
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
-
 
 # =============================================================================
 # Test Helpers
@@ -413,12 +412,20 @@ class TestSyncEphemeralMixin:
         # Method should run without error
         assert hasattr(mock_daemon, "_ephemeral_wal_path")
 
-    def test_append_to_wal(self, mock_daemon):
-        """Test _append_to_wal() adds entry to WAL."""
+    def test_append_to_wal(self, mock_daemon, tmp_path, monkeypatch):
+        """Test _append_to_wal() appends the JSON entry to the WAL file."""
+        import json
+
+        monkeypatch.chdir(tmp_path)
         mock_daemon._init_ephemeral_wal()
         game_entry = {"game_id": "test-123", "config_key": "hex8_2p"}
         mock_daemon._append_to_wal(game_entry)
-        # Should not raise
+
+        lines = [line for line in mock_daemon._wal_path.read_text().splitlines() if line.strip()]
+        assert len(lines) == 1
+        record = json.loads(lines[0])
+        assert record["game_id"] == "test-123"
+        assert record["config_key"] == "hex8_2p"
 
     def test_rewrite_wal(self, mock_daemon, tmp_path, monkeypatch):
         """Test _rewrite_wal() drops the games that were sent."""
@@ -432,23 +439,39 @@ class TestSyncEphemeralMixin:
 
     def test_init_pending_writes_file(self, mock_daemon):
         """Test _init_pending_writes_file() creates pending writes file."""
+        assert not mock_daemon._pending_writes_file.exists()
         mock_daemon._init_pending_writes_file()
-        # Method should run without error
+        assert mock_daemon._pending_writes_file.exists()
 
     def test_persist_failed_write(self, mock_daemon):
-        """Test _persist_failed_write() persists failed entry."""
+        """Test _persist_failed_write() writes the failed entry with retry metadata."""
+        import json
+
         mock_daemon._init_pending_writes_file()
         game_entry = {"game_id": "failed-123", "config_key": "hex8_2p"}
         mock_daemon._persist_failed_write(game_entry)
-        # Should not raise
+
+        lines = [line for line in mock_daemon._pending_writes_file.read_text().splitlines() if line.strip()]
+        assert len(lines) == 1
+        record = json.loads(lines[0])
+        assert record["game_id"] == "failed-123"
+        assert record["config_key"] == "hex8_2p"
+        assert record["retry_count"] == 0
 
     @pytest.mark.asyncio
-    async def test_push_pending_games(self, mock_daemon):
-        """Test _push_pending_games() processes pending games."""
-        mock_daemon._pending_games = [{"game_id": "test-1"}]
-        # Should not raise, even with no actual targets
-        with patch.object(mock_daemon, "_get_ephemeral_sync_targets", new_callable=AsyncMock, return_value=[]):
+    async def test_push_pending_games(self, mock_daemon, tmp_path):
+        """Test _push_pending_games() retains pending games for an existing DB when no targets exist."""
+        db_file = tmp_path / "games.db"
+        db_file.write_bytes(b"db")
+        pending_entry = {"game_id": "test-1", "db_path": str(db_file)}
+        mock_daemon._pending_games = [pending_entry]
+        with patch.object(
+            mock_daemon, "_get_ephemeral_sync_targets", new_callable=AsyncMock, return_value=[]
+        ) as mock_targets:
             await mock_daemon._push_pending_games(force=True)
+
+        mock_targets.assert_awaited_once()
+        assert mock_daemon._pending_games == [pending_entry]
 
     @pytest.mark.asyncio
     async def test_get_ephemeral_sync_targets_empty(self, mock_daemon):
@@ -521,48 +544,90 @@ class TestSyncEventMixin:
 
     @pytest.mark.asyncio
     async def test_on_data_stale(self, mock_daemon):
-        """Test _on_data_stale() handles stale data event."""
+        """Test _on_data_stale() records pending urgent sync and triggers sync."""
         event = MagicMock()
-        event.payload = {"config_key": "hex8_2p", "staleness_hours": 5.0}
+        event.payload = {"board_type": "hex8", "num_players": 2, "data_age_hours": 5.0}
 
-        # Should not raise
-        await mock_daemon._on_data_stale(event)
+        with (
+            patch.object(mock_daemon, "_trigger_urgent_sync", new_callable=AsyncMock) as mock_trigger,
+            patch(
+                "app.coordination.sync_event_mixin.fire_and_forget",
+                side_effect=lambda coro: coro.close(),
+            ) as mock_faf,
+        ):
+            await mock_daemon._on_data_stale(event)
+
+        assert mock_daemon._events_processed == 1
+        assert "hex8_2p" in mock_daemon._urgent_sync_pending
+        mock_trigger.assert_called_once_with("hex8_2p")
+        mock_faf.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_on_sync_triggered(self, mock_daemon):
-        """Test _on_sync_triggered() handles sync trigger event."""
+        """Test _on_sync_triggered() schedules urgent sync for config_key."""
         event = MagicMock()
         event.payload = {"config_key": "hex8_2p", "reason": "data_stale"}
 
-        # Should not raise
-        await mock_daemon._on_sync_triggered(event)
+        with (
+            patch.object(mock_daemon, "_trigger_urgent_sync", new_callable=AsyncMock) as mock_trigger,
+            patch(
+                "app.coordination.sync_event_mixin.fire_and_forget",
+                side_effect=lambda coro: coro.close(),
+            ) as mock_faf,
+        ):
+            await mock_daemon._on_sync_triggered(event)
+
+        assert mock_daemon._events_processed == 1
+        mock_trigger.assert_called_once_with("hex8_2p")
+        mock_faf.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_on_node_recovered(self, mock_daemon):
-        """Test _on_node_recovered() handles node recovery event."""
+        """Test _on_node_recovered() clears exclusion and resets failure count."""
+        mock_daemon._excluded_nodes = {"vast-recovered"}
+        mock_daemon._node_failure_counts = {"vast-recovered": 3}
         event = MagicMock()
         event.payload = {"node_id": "vast-recovered", "recovery_type": "restart"}
 
-        # Should not raise
         await mock_daemon._on_node_recovered(event)
+
+        assert mock_daemon._events_processed == 1
+        assert "vast-recovered" not in mock_daemon._excluded_nodes
+        assert mock_daemon._node_failure_counts["vast-recovered"] == 0
 
     @pytest.mark.asyncio
     async def test_on_training_started(self, mock_daemon):
-        """Test _on_training_started() handles training start event."""
+        """Test _on_training_started() triggers priority sync to training node."""
         event = MagicMock()
         event.payload = {"config_key": "hex8_2p", "node_id": "nebius-h100-1"}
 
-        # Should not raise
-        await mock_daemon._on_training_started(event)
+        with patch.object(mock_daemon, "_sync_to_peer", new_callable=AsyncMock, return_value=True) as mock_sync:
+            await mock_daemon._on_training_started(event)
+
+        assert mock_daemon._events_processed == 1
+        mock_sync.assert_awaited_once_with("nebius-h100-1")
 
     @pytest.mark.asyncio
     async def test_on_selfplay_complete(self, mock_daemon):
-        """Test _on_selfplay_complete() handles selfplay complete event."""
+        """Test _on_selfplay_complete() triggers urgent sync and neighbor push."""
         event = MagicMock()
-        event.payload = {"config_key": "hex8_2p", "games_generated": 100}
+        event.payload = {"config_key": "hex8_2p", "games_played": 100}
 
-        # Should not raise
-        await mock_daemon._on_selfplay_complete(event)
+        with (
+            patch.object(mock_daemon, "_trigger_urgent_sync", new_callable=AsyncMock) as mock_trigger,
+            patch.object(mock_daemon, "_push_to_neighbors", new_callable=AsyncMock) as mock_push,
+            patch(
+                "app.coordination.sync_event_mixin.fire_and_forget",
+                side_effect=lambda coro: coro.close(),
+            ) as mock_faf,
+        ):
+            await mock_daemon._on_selfplay_complete(event)
+
+        assert mock_daemon._events_processed == 1
+        assert "hex8_2p" in mock_daemon._urgent_sync_pending
+        mock_trigger.assert_called_once_with("hex8_2p")
+        mock_push.assert_called_once_with("hex8_2p", 100)
+        assert mock_faf.call_count == 2
 
 
 # =============================================================================
@@ -575,11 +640,11 @@ class TestSyncMixinIntegration:
 
     def test_mixin_inheritance_chain(self):
         """Test that all mixins properly inherit from SyncMixinBase."""
-        from app.coordination.sync_mixin_base import SyncMixinBase
-        from app.coordination.sync_push_mixin import SyncPushMixin
-        from app.coordination.sync_pull_mixin import SyncPullMixin
         from app.coordination.sync_ephemeral_mixin import SyncEphemeralMixin
         from app.coordination.sync_event_mixin import SyncEventMixin
+        from app.coordination.sync_mixin_base import SyncMixinBase
+        from app.coordination.sync_pull_mixin import SyncPullMixin
+        from app.coordination.sync_push_mixin import SyncPushMixin
 
         assert issubclass(SyncPushMixin, SyncMixinBase)
         assert issubclass(SyncPullMixin, SyncMixinBase)
@@ -596,9 +661,9 @@ class TestSyncMixinIntegration:
 
     def test_combined_daemon_has_all_methods(self):
         """Test a combined daemon has methods from all mixins."""
-        from app.coordination.sync_push_mixin import SyncPushMixin
-        from app.coordination.sync_pull_mixin import SyncPullMixin
         from app.coordination.sync_event_mixin import SyncEventMixin
+        from app.coordination.sync_pull_mixin import SyncPullMixin
+        from app.coordination.sync_push_mixin import SyncPushMixin
 
         class CombinedDaemon(SyncPushMixin, SyncPullMixin, SyncEventMixin):
             def __init__(self):
