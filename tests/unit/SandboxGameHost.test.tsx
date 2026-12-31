@@ -382,7 +382,12 @@ describe('SandboxGameHost', () => {
           finish = () => resolve('service');
         })
       );
-      await user.click(screen.getByRole('button', { name: 'Play again' }));
+      // These are two deliberate presses at different points on the screen.
+      await user.pointer({
+        target: screen.getByRole('button', { name: 'Play again' }),
+        coords: { clientX: 200, clientY: 450 },
+        keys: '[MouseLeft]',
+      });
       expect(screen.queryByRole('button', { name: 'See the result' })).toBeNull();
       await user.click(screen.getByRole('button', { name: 'Cancel check' }));
       await user.click(screen.getByRole('button', { name: 'See the result' }));
@@ -610,6 +615,40 @@ describe('SandboxGameHost', () => {
         expect(move).toHaveBeenCalledTimes(1);
       }
     );
+
+    it.each([
+      ['See the board', 'Play again'],
+      ['Change the game', 'Start the guided game'],
+    ])('does not start another game on a repeated %s tap', async (leave, start) => {
+      mockedUseAuth.mockReturnValue({ ...mockedUseAuth(), user: null });
+      const { refresh } = finishGame(['human', 'ai'], 1, 2, 'timeout');
+      const tap = async (button: HTMLElement, time: number) => {
+        await act(async () => {
+          for (const type of ['pointerdown', 'click']) {
+            const event = new MouseEvent(type, {
+              clientX: 230,
+              clientY: 445,
+              detail: 1,
+              bubbles: true,
+            });
+            fireEvent(button, Object.defineProperty(event, 'timeStamp', { value: time }));
+          }
+        });
+      };
+      await tap(screen.getByRole('button', { name: leave }), 1000);
+      if (leave === 'Change the game') {
+        expect(sandboxValue.resetSandboxEngine).toHaveBeenCalled();
+        sandboxValue.sandboxEngine = null;
+        sandboxValue.isConfigured = false;
+        refresh();
+      }
+
+      const launch = screen.getByRole('button', { name: start });
+      await tap(launch, 1120);
+      expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+      await tap(launch, 1600);
+      expect(sandboxValue.initLocalSandboxEngine).toHaveBeenCalledTimes(1);
+    });
 
     it.each(['result', 'board'])(
       'keeps a repeated Play again tap off the fresh board from the %s',

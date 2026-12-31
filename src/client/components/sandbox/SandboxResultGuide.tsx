@@ -56,7 +56,7 @@ export function SandboxResultGuide({
               See the result
             </Button>
           )}
-          <Button ref={rematchRef} disabled={launching} onClick={onRematch}>
+          <Button ref={rematchRef} data-rematch-choice="" disabled={launching} onClick={onRematch}>
             Play again
           </Button>
         </>
