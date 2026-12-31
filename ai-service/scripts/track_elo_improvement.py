@@ -8,15 +8,20 @@ Usage:
 import argparse
 import sqlite3
 import sys
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
+if str(AI_SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(AI_SERVICE_ROOT))
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 
 def get_db_connection(db_path: str) -> sqlite3.Connection:
-    """Get database connection with row factory."""
-    conn = sqlite3.connect(db_path)
+    """Get read-only database connection with row factory."""
+    conn = open_readonly_sqlite(db_path, recover_hot_journal=True)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -261,20 +266,17 @@ def main():
         print(f"Database not found: {db_path}")
         sys.exit(1)
 
-    conn = get_db_connection(str(db_path))
+    with closing(get_db_connection(str(db_path))) as conn:
+        if args.export:
+            export_to_csv(conn, args.export)
+            return
 
-    if args.export:
-        export_to_csv(conn, args.export)
-        return
-
-    show_summary_stats(conn)
-    show_current_standings(conn)
-    show_peak_elo_by_config(conn)
-    show_elo_progression(conn, args.hours)
-    show_model_improvement(conn)
-    show_training_impact(conn)
-
-    conn.close()
+        show_summary_stats(conn)
+        show_current_standings(conn)
+        show_peak_elo_by_config(conn)
+        show_elo_progression(conn, args.hours)
+        show_model_improvement(conn)
+        show_training_impact(conn)
 
 
 if __name__ == "__main__":

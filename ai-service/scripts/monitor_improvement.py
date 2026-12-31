@@ -21,6 +21,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -35,6 +36,7 @@ from app.config.thresholds import (
     PRODUCTION_ELO_THRESHOLD,
     PRODUCTION_MIN_GAMES,
 )
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 BASELINE_ELO = PRODUCTION_ELO_THRESHOLD  # Models above this are considered strong
 CULL_THRESHOLD = ARCHIVE_ELO_THRESHOLD  # Models below this with 30+ games get culled
@@ -78,63 +80,61 @@ def get_elo_stats() -> dict:
     if not ELO_DB_PATH.exists():
         return {}
 
-    conn = sqlite3.connect(ELO_DB_PATH)
-    cur = conn.cursor()
-
     stats = {}
+    with closing(open_readonly_sqlite(ELO_DB_PATH, recover_hot_journal=True)) as conn:
+        cur = conn.cursor()
 
-    # Total matches
-    cur.execute('SELECT COUNT(*) FROM match_history')
-    stats['total_matches'] = cur.fetchone()[0]
+        # Total matches
+        cur.execute('SELECT COUNT(*) FROM match_history')
+        stats['total_matches'] = cur.fetchone()[0]
 
-    # Active models
-    cur.execute('''
-        SELECT COUNT(*) FROM elo_ratings
-        WHERE participant_id LIKE 'ringrift_%' AND archived_at IS NULL
-    ''')
-    stats['active_models'] = cur.fetchone()[0]
+        # Active models
+        cur.execute('''
+            SELECT COUNT(*) FROM elo_ratings
+            WHERE participant_id LIKE 'ringrift_%' AND archived_at IS NULL
+        ''')
+        stats['active_models'] = cur.fetchone()[0]
 
-    # Archived models
-    cur.execute('SELECT COUNT(*) FROM elo_ratings WHERE archived_at IS NOT NULL')
-    stats['archived_models'] = cur.fetchone()[0]
+        # Archived models
+        cur.execute('SELECT COUNT(*) FROM elo_ratings WHERE archived_at IS NOT NULL')
+        stats['archived_models'] = cur.fetchone()[0]
 
-    # Strong models (above baseline with 30+ games)
-    cur.execute('''
-        SELECT participant_id, rating, games_played
-        FROM elo_ratings
-        WHERE participant_id LIKE 'ringrift_%'
-        AND archived_at IS NULL
-        AND games_played >= ?
-        AND rating >= ?
-        ORDER BY rating DESC
-    ''', (MIN_GAMES_SIGNIFICANT, BASELINE_ELO))
-    stats['strong_models'] = cur.fetchall()
+        # Strong models (above baseline with 30+ games)
+        cur.execute('''
+            SELECT participant_id, rating, games_played
+            FROM elo_ratings
+            WHERE participant_id LIKE 'ringrift_%'
+            AND archived_at IS NULL
+            AND games_played >= ?
+            AND rating >= ?
+            ORDER BY rating DESC
+        ''', (MIN_GAMES_SIGNIFICANT, BASELINE_ELO))
+        stats['strong_models'] = cur.fetchall()
 
-    # Top performer
-    cur.execute('''
-        SELECT participant_id, rating, games_played
-        FROM elo_ratings
-        WHERE participant_id LIKE 'ringrift_%'
-        AND archived_at IS NULL
-        AND games_played >= ?
-        ORDER BY rating DESC
-        LIMIT 1
-    ''', (MIN_GAMES_SIGNIFICANT,))
-    row = cur.fetchone()
-    if row:
-        stats['top_model'] = {'name': row[0], 'elo': row[1], 'games': row[2]}
+        # Top performer
+        cur.execute('''
+            SELECT participant_id, rating, games_played
+            FROM elo_ratings
+            WHERE participant_id LIKE 'ringrift_%'
+            AND archived_at IS NULL
+            AND games_played >= ?
+            ORDER BY rating DESC
+            LIMIT 1
+        ''', (MIN_GAMES_SIGNIFICANT,))
+        row = cur.fetchone()
+        if row:
+            stats['top_model'] = {'name': row[0], 'elo': row[1], 'games': row[2]}
 
-    # Cull candidates
-    cur.execute('''
-        SELECT COUNT(*) FROM elo_ratings
-        WHERE participant_id LIKE 'ringrift_%'
-        AND archived_at IS NULL
-        AND games_played >= ?
-        AND rating < ?
-    ''', (MIN_GAMES_SIGNIFICANT, CULL_THRESHOLD))
-    stats['cull_candidates'] = cur.fetchone()[0]
+        # Cull candidates
+        cur.execute('''
+            SELECT COUNT(*) FROM elo_ratings
+            WHERE participant_id LIKE 'ringrift_%'
+            AND archived_at IS NULL
+            AND games_played >= ?
+            AND rating < ?
+        ''', (MIN_GAMES_SIGNIFICANT, CULL_THRESHOLD))
+        stats['cull_candidates'] = cur.fetchone()[0]
 
-    conn.close()
     return stats
 
 
