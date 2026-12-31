@@ -38,8 +38,10 @@ export function LineRewardChoices({
   return (
     <div
       ref={choices}
+      tabIndex={-1}
+      aria-description="Choose a button. One marker can belong to several options."
       key={boardType + '-' + revision + '-' + waived}
-      className="grid w-full scroll-mb-2 gap-2"
+      className="grid w-full scroll-mb-2 gap-2 rounded-xl focus:outline-2 focus:outline-offset-2 focus:outline-current"
       role="group"
       aria-label="Ways to take this line"
     >

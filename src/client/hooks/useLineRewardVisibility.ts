@@ -1,5 +1,6 @@
 import { createContext, useContext, useLayoutEffect, useRef } from 'react';
 import type { LineRewardChoice, PlayerChoice } from '../../shared/types/game';
+import { registerLineMenu } from '../utils/lineRewardClick';
 
 // The countdown adds a row above the choices after the initial render.
 export const LineClockReady = createContext(true);
@@ -11,7 +12,7 @@ function isReadingElsewhere() {
   );
 }
 
-/** Show the timed alternatives without moving focus away from the board. */
+/** Scroll on a timer, but move focus only on an explicit request from the board. */
 export function useLineRewardVisibility(choice: LineRewardChoice) {
   const ready = useContext(LineClockReady);
   const shown = useRef<string | null>(null);
@@ -45,25 +46,49 @@ export function useLineRewardVisibility(choice: LineRewardChoice) {
   }, []);
 
   useLayoutEffect(() => {
-    const group = ref.current;
-    if (!ready || !offer || !group || shown.current === offer) return;
-    shown.current = offer;
-    if (isReadingElsewhere()) return;
+    const show = () => {
+      const group = ref.current;
+      if (!group || isReadingElsewhere()) return;
+      const bounds = group.getBoundingClientRect();
+      const height = window.innerHeight;
+      if (bounds.top >= 0 && bounds.bottom <= height) return;
 
-    const bounds = group.getBoundingClientRect();
-    const height = window.innerHeight;
-    if (bounds.top >= 0 && bounds.bottom <= height) return;
+      // Keep the clock and the start of a very long list together.
+      const target =
+        bounds.height > height ? (group.querySelectorAll('button')[1] ?? group) : group;
+      const page = document.scrollingElement;
+      const start = page?.scrollTop;
+      target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      if (page && start !== undefined && page.scrollTop !== start) {
+        const before = reveal.current?.after === start ? reveal.current.before : start;
+        reveal.current = { before, after: page.scrollTop };
+      }
+    };
 
-    // Keep the clock and the start of a very long list together.
-    const target = bounds.height > height ? (group.querySelectorAll('button')[1] ?? group) : group;
-    const page = document.scrollingElement;
-    const start = page?.scrollTop;
-    target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-    if (page && start !== undefined && page.scrollTop !== start) {
-      const before = reveal.current?.after === start ? reveal.current.before : start;
-      reveal.current = { before, after: page.scrollTop };
+    if (ready && offer && shown.current !== offer) {
+      shown.current = offer;
+      show();
     }
-  }, [offer, ready]);
+
+    let timer: number | undefined;
+    const unregister = registerLineMenu(choice, () => {
+      const group = ref.current;
+      if (!group || isReadingElsewhere()) return;
+      // Focus the group, never the first (potentially costly) action.
+      group.focus({ preventScroll: true });
+      // Keep a paid button from moving under the second tap during
+      // BoardView's 300 ms double-tap interval.
+      window.clearTimeout(timer);
+      const start = window.scrollY;
+      timer = window.setTimeout(() => {
+        if (document.activeElement === group && window.scrollY === start) show();
+      }, 300);
+    });
+    return () => {
+      window.clearTimeout(timer);
+      unregister();
+    };
+  }, [choice, offer, ready]);
 
   return ref;
 }
