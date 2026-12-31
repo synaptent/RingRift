@@ -152,8 +152,13 @@ export function BackendTurnGuide({
   autoResolved,
   thinkingAI,
 }: BackendTurnGuideProps) {
-  const help = useTurnHelp(viewModel, helpContext, false);
   const { board, currentPhase: phase, currentPlayer, moveHistory } = gameState;
+  // Retire the card on a confirmed step, even between jumps in the same chain.
+  // A clock refresh or a rejected move leaves the player reading the same lesson.
+  const lessonKey = isMyTurn
+    ? [gameState.id, currentPlayer, phase, moveHistory.length].join(':')
+    : gameState.id;
+  const help = useTurnHelp(viewModel, helpContext, false, lessonKey);
   const nameOf = (player: number) =>
     viewModel.players.find((p) => p.playerNumber === player)?.username ?? `Player ${player}`;
   const isPlaying = mySeat !== undefined;

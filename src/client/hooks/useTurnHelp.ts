@@ -54,7 +54,7 @@ export function useTurnHelp(
   viewModel: HUDViewModel | null,
   context: RulesUxHelpContext,
   isSandbox: boolean,
-  lessonOwner?: object | null
+  lessonOwner?: object | string | null
 ) {
   const { boardType, numPlayers: seats, aiDifficulty, rulesConcept, scenarioId } = context;
   const { currentTopic, isOpen, showTopic, hideTopic, focusRequest, openingGuard } =

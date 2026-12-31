@@ -723,17 +723,46 @@ describe('presses on the board while a jump is on its way to the server', () => 
     }
   });
 
-  it('plays a chain of jumps, one press for each board', () => {
-    const { game, sent, snapshot } = jumping();
-    press(landing);
-    press(landing);
+  function nextJump({ game, snapshot }: ReturnType<typeof jumping>, first = jumps[0]) {
     const next = { x: 5, y: 5 };
     game.board.stacks.clear();
     addStack(game.board, landing, 1, 3);
     addStack(game.board, { x: 3, y: 5 }, 2, 1);
-    snapshot({ currentPhase: 'chain_capture', moveHistory: [jumps[0]] }, [
+    snapshot({ currentPhase: 'chain_capture', moveHistory: [first] }, [
       jump(landing, { x: 3, y: 5 }, next, 'continue_capture_segment'),
     ]);
+    return next;
+  }
+
+  it.each(['capture', 'chain_capture'] as const)(
+    'clears the jump lesson only when the server advances from %s to the next landing',
+    (phase) => {
+      const page = jumping(phase);
+      fireEvent.click(screen.getByTestId('turn-guide-help'));
+      const lesson = screen.getByRole('dialog');
+      press(landing);
+      expect(lesson).toBeVisible();
+      refuse(page.socket, 'player_move');
+      page.snapshot();
+      expect(lesson).toBeVisible();
+      press(landing);
+      const first =
+        phase === 'capture' ? jumps[0] : jump(from, over, landing, 'continue_capture_segment');
+      nextJump(page, first);
+      expect(guide()).toHaveTextContent('Keep jumping');
+      expect(lesson).not.toBeInTheDocument();
+      expect(page.sent).toHaveBeenCalledTimes(2);
+      fireEvent.click(screen.getByTestId('turn-guide-help'));
+      expect(screen.getByRole('dialog', { name: 'Jumping again' })).toBeVisible();
+    }
+  );
+
+  it('plays a chain of jumps, one press for each board', () => {
+    const page = jumping();
+    const { sent } = page;
+    press(landing);
+    press(landing);
+    const next = nextJump(page);
     expect(guide()).toHaveTextContent('Keep jumping');
     press(next);
     press(next);
