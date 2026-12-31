@@ -152,6 +152,38 @@ describe('the turn after the computer', () => {
     expect(clock(1)).not.toBe(left);
   });
 
+  it('returns the next turn beside the pinned board when a press skips the reply', async () => {
+    const { guide, game } = await untilComputerMoved();
+    const surface = screen.getByTestId('board-view');
+    const board = surface.closest<HTMLElement>('.game-table-board');
+    const panel = screen.getByTestId('turn-guide').closest<HTMLElement>('.game-table-guide');
+    if (!board || !panel) throw new Error('Missing practice board or turn guide');
+    // Scrolling to read the computer's score leaves the board in place.
+    board.style.top = '24px';
+    jest.spyOn(board, 'getBoundingClientRect').mockReturnValue({
+      ...board.getBoundingClientRect(),
+      top: 24,
+      bottom: 216,
+    });
+    jest.spyOn(panel, 'getBoundingClientRect').mockReturnValue({
+      ...panel.getBoundingClientRect(),
+      top: -326,
+    });
+    const scroll = jest.spyOn(window, 'scrollBy').mockImplementation(() => {});
+    const media = window.matchMedia;
+    const moves = game().moveHistory.length;
+    try {
+      window.matchMedia = (query) => ({ ...media(query), matches: query.includes('landscape') });
+      fireEvent.pointerDown(surface);
+      expect(guide()).toContain('Your turn');
+      expect(game().moveHistory).toHaveLength(moves);
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(scroll).toHaveBeenCalledWith({ top: -350, behavior: 'instant' });
+    } finally {
+      window.matchMedia = media;
+    }
+  });
+
   it('begins at once when the computer declines a jump, as its move has been shown', async () => {
     const { wait, game, guide, clock, view, left, answer } = await untilTurnReturns(DECLINED_JUMP);
     expect(answer).toContain('move_stack');

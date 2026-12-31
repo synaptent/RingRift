@@ -2387,9 +2387,11 @@ export const SandboxGameHost: React.FC = () => {
     }
 
     if (watchLoading) return null;
-    // A press during playback skips ahead. Offer the jump or pass only
-    // when the landing marks and board input belong to the same position.
-    const beforeJump = playback.playing && (phase === 'capture' || phase === 'chain_capture');
+    const { playing } = playback;
+    const turn = { state: sandboxGameState, engine: sandboxEngine, nameOf, playing };
+    // Keep the local guide mounted so it can bring the next instruction
+    // back beside the board once the player can act.
+    const beforeJump = playing && (phase === 'capture' || phase === 'chain_capture');
     if (isPersonsTurn && (shownComputer || beforeJump)) {
       const title = shownComputer
         ? `${nameOf(shownComputer.playerNumber)} is moving`
@@ -2397,7 +2399,8 @@ export const SandboxGameHost: React.FC = () => {
       const text = shownComputer
         ? 'Your turn follows. Click the board to skip ahead.'
         : 'Press the board to skip ahead.';
-      return <TurnGuidePanel phase={phase} guide={{ title, text, topic: null }} />;
+      const motion = { ...turn, paused: false, showLastTurn: false, beginner: false };
+      return <SandboxTurnGuide {...motion} guide={{ title, text, topic: null }} />;
     }
 
     const helpOpen = showBoardControls || !!overlay;
@@ -2431,13 +2434,10 @@ export const SandboxGameHost: React.FC = () => {
     const { topic } = guide;
     return (
       <SandboxTurnGuide
-        state={sandboxGameState}
-        engine={sandboxEngine}
+        {...turn}
         placementTargets={placementTargets}
-        nameOf={nameOf}
         guide={guide}
         paused={isPaused && !stepping}
-        playing={playback.playing}
         showLastTurn={humanToAct && !selected}
         beginner={isBeginnerMode && isLocalPlayerTurn}
         warning={humanToAct ? invalidMoveMessage : null}
