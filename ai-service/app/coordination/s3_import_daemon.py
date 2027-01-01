@@ -263,6 +263,7 @@ class S3ImportDaemon(HandlerBase, ImportDaemonMixin):
                     except INSTALL_ERRORS as e:
                         logger.warning(f"[S3Import] Kept {local_path}: {e}")
                         self._import_stats.import_errors += 1
+                        self._imported_files.pop(s3_key, None)
                         return False
                 elif not await self._atomic_replace(staged, local_path):
                     self._import_stats.import_errors += 1
