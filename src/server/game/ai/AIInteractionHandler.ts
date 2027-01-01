@@ -95,11 +95,8 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
   /**
    * Core selection logic for all PlayerChoice variants.
    *
-   * For most choice types this is a pure, synchronous heuristic. For
-   * line_reward_option, we first attempt to delegate to the Python AI
-   * service via globalAIEngine.getLineRewardChoice (when an AI
-   * configuration exists), and fall back to the local heuristic when
-   * the service is unavailable or unconfigured.
+   * Each type names its request to the Python AI service and the local
+   * heuristic that decides when the service is unavailable or not used.
    *
    * Returns the selected option from the choice's options array, typed
    * according to the specific choice variant.
@@ -107,15 +104,35 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
   private async selectOption(choice: PlayerChoice): Promise<PlayerChoice['options'][number]> {
     switch (choice.type) {
       case 'line_order':
-        return this.selectLineOrderOption(choice);
+        return this.askServiceOrChoose(
+          choice,
+          (...args) => globalAIEngine.getLineOrderChoice(...args),
+          () => this.selectLineOrderOption(choice)
+        );
       case 'line_reward_option':
-        return this.selectLineRewardOption(choice);
+        return this.askServiceOrChoose(
+          choice,
+          (...args) => globalAIEngine.getLineRewardChoice(...args),
+          () => this.selectLineRewardOption(choice)
+        );
       case 'ring_elimination':
-        return this.selectRingEliminationOption(choice);
+        return this.askServiceOrChoose(
+          choice,
+          (...args) => globalAIEngine.getRingEliminationChoice(...args),
+          () => this.selectRingEliminationOption(choice)
+        );
       case 'region_order':
-        return this.selectRegionOrderOption(choice);
+        return this.askServiceOrChoose(
+          choice,
+          (...args) => globalAIEngine.getRegionOrderChoice(...args),
+          () => this.selectRegionOrderOption(choice)
+        );
       case 'capture_direction':
-        return this.selectCaptureDirectionOption(choice);
+        return this.askServiceOrChoose(
+          choice,
+          (...args) => globalAIEngine.getCaptureDirectionChoice(...args),
+          () => this.selectCaptureDirectionOption(choice)
+        );
       default: {
         // TypeScript exhaustiveness check: if this line is reached,
         // a new choice type was added without updating this switch.
@@ -133,24 +150,31 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
   }
 
   /**
-   * Line order heuristic: prefer the line with the greatest number of
-   * markers (longest line). A line_order choice with no options is a
-   * protocol violation and is treated as a hard error.
+   * Ask the AI service for an option when this player uses it. If there is no
+   * usable answer, or the player decides locally, apply the local heuristic.
    */
-  private async selectLineOrderOption(
-    choice: LineOrderChoice
-  ): Promise<LineOrderChoice['options'][number]> {
+  private async askServiceOrChoose<C extends PlayerChoice>(
+    choice: C,
+    askEngine: (
+      playerNumber: number,
+      gameState: null,
+      options: C['options'],
+      requestOptions: { token: CancellationToken } | undefined,
+      gameId: string
+    ) => Promise<C['options'][number]>,
+    chooseLocally: () => C['options'][number]
+  ): Promise<C['options'][number]> {
     const startedAt = Date.now();
     let outcome: AIChoiceOutcome = 'success';
 
     if (!choice.options.length) {
-      logger.error('AIInteractionHandler received line_order choice with no options', {
+      logger.error(`AIInteractionHandler received ${choice.type} choice with no options`, {
         choiceId: choice.id,
         choiceType: choice.type,
         playerNumber: choice.playerNumber,
       });
       this.recordChoiceMetrics(choice.type, 'error', startedAt);
-      throw new Error('PlayerChoice[line_order] must have at least one option');
+      throw new Error(`PlayerChoice[${choice.type}] must have at least one option`);
     }
 
     // First, attempt to delegate to the Python AI service via the
@@ -170,7 +194,7 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
           tokenSource.syncFromParent();
         }
 
-        const selected = await globalAIEngine.getLineOrderChoice(
+        const selected = await askEngine(
           choice.playerNumber,
           null,
           choice.options,
@@ -178,101 +202,16 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
           choice.gameId
         );
 
-        const matched = findMatchingOption(choice.options, selected);
+        // Defensive: ensure the returned option matches one of the original
+        // options (including freshly deserialized HTTP JSON clones).
+        const matched = findMatchingOption<C['options'][number]>(choice.options, selected);
         if (matched !== undefined) {
           this.recordChoiceMetrics(choice.type, outcome, startedAt);
           return matched;
         }
 
         logger.warn(
-          'AI service returned invalid option for line_order; falling back to local heuristic',
-          {
-            gameId: choice.gameId,
-            playerNumber: choice.playerNumber,
-            choiceId: choice.id,
-            choiceType: choice.type,
-            optionsCount: choice.options.length,
-            invalidOption: selected,
-          }
-        );
-        outcome = 'fallback';
-      } catch (error) {
-        if (this.sessionToken?.isCanceled) {
-          throw error;
-        }
-        const aiErrorType = getAIErrorType(error);
-        outcome = aiErrorType === 'timeout' ? 'timeout' : 'fallback';
-        logger.warn('AI service unavailable for line_order; falling back to local heuristic', {
-          gameId: choice.gameId,
-          playerNumber: choice.playerNumber,
-          choiceId: choice.id,
-          choiceType: choice.type,
-          error: error instanceof Error ? error.message : String(error),
-          aiErrorType,
-        });
-      }
-    }
-
-    let best = choice.options[0];
-
-    for (const opt of choice.options) {
-      if (opt.markerPositions.length > best.markerPositions.length) {
-        best = opt;
-      }
-    }
-
-    this.recordChoiceMetrics(choice.type, outcome, startedAt);
-    return best;
-  }
-
-  /**
-   * Line reward heuristic:
-   * - For now, prefer preserving rings by defaulting to Option 2
-   *   (minimum collapse, no elimination) when available.
-   * - If only one option is present, take it.
-   */
-  private async selectLineRewardOption(
-    choice: LineRewardChoice
-  ): Promise<LineRewardChoice['options'][number]> {
-    const startedAt = Date.now();
-    let outcome: AIChoiceOutcome = 'success';
-
-    if (!choice.options.length) {
-      logger.error('AIInteractionHandler received line_reward_option choice with no options', {
-        choiceId: choice.id,
-        choiceType: choice.type,
-        playerNumber: choice.playerNumber,
-      });
-      this.recordChoiceMetrics(choice.type, 'error', startedAt);
-      throw new Error('PlayerChoice[line_reward_option] must have at least one option');
-    }
-
-    // First, attempt to delegate to the Python AI service via the
-    // global AI engine when an AI configuration exists for this
-    // player and the AI is running in `service` mode. Any errors
-    // (including missing config or service failures) are swallowed
-    // and we fall back to the local heuristic below.
-    const config = globalAIEngine.getAIConfig(choice.playerNumber, choice.gameId);
-    const mode = config?.mode ?? 'service';
-
-    if (mode === 'service') {
-      try {
-        const selected = await globalAIEngine.getLineRewardChoice(
-          choice.playerNumber,
-          null,
-          choice.options,
-          choice.gameId
-        );
-
-        // Defensive: ensure the returned option is one of the original
-        // options before accepting it.
-        if (choice.options.includes(selected)) {
-          this.recordChoiceMetrics(choice.type, outcome, startedAt);
-          return selected;
-        }
-
-        logger.warn(
-          'AI service returned invalid option for line_reward_option; falling back to local heuristic',
+          `AI service returned invalid option for ${choice.type}; falling back to local heuristic`,
           {
             gameId: choice.gameId,
             playerNumber: choice.playerNumber,
@@ -292,29 +231,52 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
         // treated as a degraded AI mode for non-move decisions.
         const aiErrorType = getAIErrorType(error);
         outcome = aiErrorType === 'timeout' ? 'timeout' : 'fallback';
-        logger.warn(
-          'AI service unavailable for line_reward_option; falling back to local heuristic',
-          {
-            gameId: choice.gameId,
-            playerNumber: choice.playerNumber,
-            choiceId: choice.id,
-            choiceType: choice.type,
-            error: error instanceof Error ? error.message : String(error),
-            aiErrorType,
-          }
-        );
+        logger.warn(`AI service unavailable for ${choice.type}; falling back to local heuristic`, {
+          gameId: choice.gameId,
+          playerNumber: choice.playerNumber,
+          choiceId: choice.id,
+          choiceType: choice.type,
+          error: error instanceof Error ? error.message : String(error),
+          aiErrorType,
+        });
       }
     }
 
+    const selected = chooseLocally();
+    this.recordChoiceMetrics(choice.type, outcome, startedAt);
+    return selected;
+  }
+
+  /**
+   * Line order heuristic: prefer the line with the greatest number of
+   * markers (longest line). A line_order choice with no options is a
+   * protocol violation and is treated as a hard error.
+   */
+  private selectLineOrderOption(choice: LineOrderChoice): LineOrderChoice['options'][number] {
+    let best = choice.options[0];
+
+    for (const opt of choice.options) {
+      if (opt.markerPositions.length > best.markerPositions.length) {
+        best = opt;
+      }
+    }
+
+    return best;
+  }
+
+  /**
+   * Line reward heuristic:
+   * - For now, prefer preserving rings by defaulting to Option 2
+   *   (minimum collapse, no elimination) when available.
+   * - If only one option is present, take it.
+   */
+  private selectLineRewardOption(choice: LineRewardChoice): LineRewardChoice['options'][number] {
     const hasOption2 = choice.options.includes('option_2_min_collapse_no_elimination');
     if (hasOption2) {
-      this.recordChoiceMetrics(choice.type, outcome, startedAt);
       return 'option_2_min_collapse_no_elimination';
     }
 
-    const selected = choice.options[0];
-    this.recordChoiceMetrics(choice.type, outcome, startedAt);
-    return selected;
+    return choice.options[0];
   }
 
   /**
@@ -324,89 +286,9 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
    * - If tied, break ties by choosing the stack with the smallest
    *   totalHeight.
    */
-  private async selectRingEliminationOption(
+  private selectRingEliminationOption(
     choice: RingEliminationChoice
-  ): Promise<RingEliminationChoice['options'][number]> {
-    const startedAt = Date.now();
-    let outcome: AIChoiceOutcome = 'success';
-
-    if (!choice.options.length) {
-      logger.error('AIInteractionHandler received ring_elimination choice with no options', {
-        choiceId: choice.id,
-        choiceType: choice.type,
-        playerNumber: choice.playerNumber,
-      });
-      this.recordChoiceMetrics(choice.type, 'error', startedAt);
-      throw new Error('PlayerChoice[ring_elimination] must have at least one option');
-    }
-
-    // First, attempt to delegate to the Python AI service via the
-    // global AI engine when an AI configuration exists for this
-    // player and the AI is running in `service` mode. Any errors
-    // (including missing config or service failures) are swallowed
-    // and we fall back to the local heuristic below.
-    const config = globalAIEngine.getAIConfig(choice.playerNumber, choice.gameId);
-    const mode = config?.mode ?? 'service';
-
-    if (mode === 'service') {
-      try {
-        const tokenSource =
-          this.sessionToken != null ? createLinkedCancellationSource(this.sessionToken) : null;
-
-        if (tokenSource) {
-          tokenSource.syncFromParent();
-        }
-
-        const selected = await globalAIEngine.getRingEliminationChoice(
-          choice.playerNumber,
-          null,
-          choice.options,
-          tokenSource ? { token: tokenSource.token } : undefined,
-          choice.gameId
-        );
-
-        // Defensive: ensure the returned option matches one of the original
-        // options (including freshly deserialized HTTP JSON clones).
-        const matched = findMatchingOption(choice.options, selected);
-        if (matched !== undefined) {
-          this.recordChoiceMetrics(choice.type, outcome, startedAt);
-          return matched;
-        }
-
-        logger.warn(
-          'AI service returned invalid option for ring_elimination; falling back to local heuristic',
-          {
-            gameId: choice.gameId,
-            playerNumber: choice.playerNumber,
-            choiceId: choice.id,
-            choiceType: choice.type,
-            optionsCount: choice.options.length,
-            invalidOption: selected,
-          }
-        );
-        outcome = 'fallback';
-      } catch (error) {
-        if (this.sessionToken?.isCanceled) {
-          throw error;
-        }
-        // Service is unavailable or misconfigured for this player. Log a
-        // structured warning and fall back to the local heuristic.
-        const aiErrorType = getAIErrorType(error);
-        outcome = aiErrorType === 'timeout' ? 'timeout' : 'fallback';
-        logger.warn(
-          'AI service unavailable for ring_elimination; falling back to local heuristic',
-          {
-            gameId: choice.gameId,
-            playerNumber: choice.playerNumber,
-            choiceId: choice.id,
-            choiceType: choice.type,
-            error: error instanceof Error ? error.message : String(error),
-            aiErrorType,
-          }
-        );
-      }
-    }
-
+  ): RingEliminationChoice['options'][number] {
     let best = choice.options[0];
 
     for (const opt of choice.options) {
@@ -417,7 +299,6 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
       }
     }
 
-    this.recordChoiceMetrics(choice.type, outcome, startedAt);
     return best;
   }
 
@@ -429,90 +310,8 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
    * - When a canonical skip option is present (regionId === 'skip' or
    *   size <= 0) and no concrete regions remain, fall back to that
    *   skip option so the AI can explicitly decline further processing.
-   * - When available, delegate to the Python AI service via
-   *   globalAIEngine.getRegionOrderChoice, falling back to this local
-   *   heuristic on error or missing configuration.
    */
-  private async selectRegionOrderOption(
-    choice: RegionOrderChoice
-  ): Promise<RegionOrderChoice['options'][number]> {
-    const startedAt = Date.now();
-    let outcome: AIChoiceOutcome = 'success';
-
-    if (!choice.options.length) {
-      logger.error('AIInteractionHandler received region_order choice with no options', {
-        choiceId: choice.id,
-        choiceType: choice.type,
-        playerNumber: choice.playerNumber,
-      });
-      this.recordChoiceMetrics(choice.type, 'error', startedAt);
-      throw new Error('PlayerChoice[region_order] must have at least one option');
-    }
-
-    // First, attempt to delegate to the Python AI service via the
-    // global AI engine when an AI configuration exists for this
-    // player and the AI is running in `service` mode. Any errors
-    // (including missing config or service failures) are swallowed
-    // and we fall back to the local heuristic below.
-    const config = globalAIEngine.getAIConfig(choice.playerNumber, choice.gameId);
-    const mode = config?.mode ?? 'service';
-
-    if (mode === 'service') {
-      try {
-        const tokenSource =
-          this.sessionToken != null ? createLinkedCancellationSource(this.sessionToken) : null;
-
-        if (tokenSource) {
-          tokenSource.syncFromParent();
-        }
-
-        const selected = await globalAIEngine.getRegionOrderChoice(
-          choice.playerNumber,
-          null,
-          choice.options,
-          tokenSource ? { token: tokenSource.token } : undefined,
-          choice.gameId
-        );
-
-        // Defensive: ensure the returned option matches one of the original
-        // options (including freshly deserialized HTTP JSON clones).
-        const matched = findMatchingOption(choice.options, selected);
-        if (matched !== undefined) {
-          this.recordChoiceMetrics(choice.type, outcome, startedAt);
-          return matched;
-        }
-
-        logger.warn(
-          'AI service returned invalid option for region_order; falling back to local heuristic',
-          {
-            gameId: choice.gameId,
-            playerNumber: choice.playerNumber,
-            choiceId: choice.id,
-            choiceType: choice.type,
-            optionsCount: choice.options.length,
-            invalidOption: selected,
-          }
-        );
-        outcome = 'fallback';
-      } catch (error) {
-        if (this.sessionToken?.isCanceled) {
-          throw error;
-        }
-        // Service is unavailable or misconfigured for this player. Log a
-        // structured warning and fall back to the local heuristic.
-        const aiErrorType = getAIErrorType(error);
-        outcome = aiErrorType === 'timeout' ? 'timeout' : 'fallback';
-        logger.warn('AI service unavailable for region_order; falling back to local heuristic', {
-          gameId: choice.gameId,
-          playerNumber: choice.playerNumber,
-          choiceId: choice.id,
-          choiceType: choice.type,
-          error: error instanceof Error ? error.message : String(error),
-          aiErrorType,
-        });
-      }
-    }
-
+  private selectRegionOrderOption(choice: RegionOrderChoice): RegionOrderChoice['options'][number] {
     // Partition options into concrete regions vs skip/meta options. In both
     // backend and sandbox flows, skip_territory_processing is represented as
     // a RegionOrderChoice option with regionId === 'skip' and size <= 0.
@@ -522,9 +321,7 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
     // If for some reason only skip-like options are present (no concrete
     // regions), prefer skipping further processing rather than throwing.
     if (regionOptions.length === 0 && skipOptions.length > 0) {
-      const selectedSkip = skipOptions[0];
-      this.recordChoiceMetrics(choice.type, outcome, startedAt);
-      return selectedSkip;
+      return skipOptions[0];
     }
 
     const candidates = regionOptions.length > 0 ? regionOptions : choice.options;
@@ -537,7 +334,6 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
       }
     }
 
-    this.recordChoiceMetrics(choice.type, outcome, startedAt);
     return best;
   }
 
@@ -549,90 +345,12 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
    *   centre of the board (using a simple Manhattan distance in
    *   coordinate space) as a proxy for central control.
    */
-  private async selectCaptureDirectionOption(
+  private selectCaptureDirectionOption(
     choice: CaptureDirectionChoice
-  ): Promise<CaptureDirectionChoice['options'][number]> {
-    const startedAt = Date.now();
-    let outcome: AIChoiceOutcome = 'success';
-
-    if (!choice.options.length) {
-      logger.error('AIInteractionHandler received capture_direction choice with no options', {
-        choiceId: choice.id,
-        choiceType: choice.type,
-        playerNumber: choice.playerNumber,
-      });
-      this.recordChoiceMetrics(choice.type, 'error', startedAt);
-      throw new Error('PlayerChoice[capture_direction] must have at least one option');
-    }
-
-    // First, attempt to delegate to the Python AI service via the
-    // global AI engine when an AI configuration exists for this
-    // player and the AI is running in `service` mode. Any errors
-    // (including missing config or service failures) are swallowed
-    // and we fall back to the local heuristic below.
-    const config = globalAIEngine.getAIConfig(choice.playerNumber, choice.gameId);
-    const mode = config?.mode ?? 'service';
-
-    if (mode === 'service') {
-      try {
-        const tokenSource =
-          this.sessionToken != null ? createLinkedCancellationSource(this.sessionToken) : null;
-
-        if (tokenSource) {
-          tokenSource.syncFromParent();
-        }
-
-        const selected = await globalAIEngine.getCaptureDirectionChoice(
-          choice.playerNumber,
-          null,
-          choice.options,
-          tokenSource ? { token: tokenSource.token } : undefined,
-          choice.gameId
-        );
-
-        const matched = findMatchingOption(choice.options, selected);
-        if (matched !== undefined) {
-          this.recordChoiceMetrics(choice.type, outcome, startedAt);
-          return matched;
-        }
-
-        logger.warn(
-          'AI service returned invalid option for capture_direction; falling back to local heuristic',
-          {
-            gameId: choice.gameId,
-            playerNumber: choice.playerNumber,
-            choiceId: choice.id,
-            choiceType: choice.type,
-            optionsCount: choice.options.length,
-            invalidOption: selected,
-          }
-        );
-        outcome = 'fallback';
-      } catch (error) {
-        if (this.sessionToken?.isCanceled) {
-          throw error;
-        }
-        const aiErrorType = getAIErrorType(error);
-        outcome = aiErrorType === 'timeout' ? 'timeout' : 'fallback';
-        logger.warn(
-          'AI service unavailable for capture_direction; falling back to local heuristic',
-          {
-            gameId: choice.gameId,
-            playerNumber: choice.playerNumber,
-            choiceId: choice.id,
-            choiceType: choice.type,
-            error: error instanceof Error ? error.message : String(error),
-            aiErrorType,
-          }
-        );
-      }
-    }
-
+  ): CaptureDirectionChoice['options'][number] {
     // If only one option, no need to compute distances.
     if (choice.options.length === 1) {
-      const selected = choice.options[0];
-      this.recordChoiceMetrics(choice.type, outcome, startedAt);
-      return selected;
+      return choice.options[0];
     }
 
     const centre = this.estimateBoardCentre(choice.options[0].landingPosition);
@@ -654,7 +372,6 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
       }
     }
 
-    this.recordChoiceMetrics(choice.type, outcome, startedAt);
     return best;
   }
 

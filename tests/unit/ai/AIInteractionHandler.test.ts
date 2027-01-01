@@ -607,6 +607,7 @@ describe('AIInteractionHandler', () => {
       choice.playerNumber,
       null,
       choice.options,
+      undefined,
       choice.gameId
     );
     // Service choice should override the local "prefer option 2" heuristic
