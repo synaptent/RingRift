@@ -110,7 +110,7 @@ function reviewTurnScore(review: GameReview, step: number) {
   )
     return null;
   const before = review.stateAt(step - 1);
-  return before?.moveHistory ? turnGain(before, after, move.player) : null;
+  return before?.moveHistory ? turnGain(before, after, move.player)?.text : null;
 }
 
 /** Give one legal example, not a ranking or a prediction of the outcome. */
