@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shutil
 import sqlite3
 import tempfile
 import time
@@ -263,3 +264,68 @@ def backup_sqlite(source: Path, destination: Path) -> Path:
                 continue
             return candidate
         raise FileExistsError(f"No free backup name for {destination}")
+
+
+SNAPSHOT_FREE_SPACE_MARGIN_BYTES = 64 * 1024 * 1024
+
+
+def has_nonempty_sqlite_journal(db_path: Path) -> bool:
+    """Return True if *db_path* is a .db file with a non-empty -wal or -journal sidecar."""
+    if db_path.suffix.lower() != ".db":
+        return False
+    for suffix in ("-wal", "-journal"):
+        try:
+            if db_path.with_name(f"{db_path.name}{suffix}").stat().st_size > 0:
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def sqlite_effective_mtime(db_path: Path) -> float:
+    """Return the newest mtime across *db_path* and any non-empty -wal/-journal sidecars."""
+    effective = db_path.stat().st_mtime
+    if db_path.suffix.lower() != ".db":
+        return effective
+    for suffix in ("-wal", "-journal"):
+        try:
+            st = db_path.with_name(f"{db_path.name}{suffix}").stat()
+            if st.st_size > 0 and st.st_mtime > effective:
+                effective = st.st_mtime
+        except OSError:
+            pass
+    return effective
+
+
+def write_sqlite_snapshot_file(
+    source: Path,
+    destination: Path,
+    *,
+    free_space_margin_bytes: int = SNAPSHOT_FREE_SPACE_MARGIN_BYTES,
+) -> int:
+    """Materialize a standalone, WAL-complete, integrity-checked SQLite snapshot at *destination*.
+
+    Checks available space on *destination*'s filesystem before writing so large
+    databases cannot exhaust `/tmp` (often RAM-backed tmpfs on Linux).
+    Returns the snapshot byte size.
+    """
+    required_bytes = source.stat().st_size + free_space_margin_bytes
+    for suffix in ("-wal", "-journal"):
+        try:
+            required_bytes += source.with_name(f"{source.name}{suffix}").stat().st_size
+        except OSError:
+            pass
+    free_bytes = shutil.disk_usage(destination.parent).free
+    if free_bytes < required_bytes:
+        raise OSError(
+            f"Insufficient space in {destination.parent} for snapshot of {source.name}: "
+            f"{free_bytes} bytes free, need at least {required_bytes}"
+        )
+
+    destination.touch(mode=0o600)
+    with (
+        contextlib.closing(open_readonly_sqlite(source, recover_hot_journal=True)) as src_conn,
+        contextlib.closing(sqlite3.connect(str(destination))) as dst_conn,
+    ):
+        write_sqlite_snapshot(src_conn, dst_conn)
+    return destination.stat().st_size
