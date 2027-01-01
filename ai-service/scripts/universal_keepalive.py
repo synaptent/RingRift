@@ -42,10 +42,11 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import IntEnum
@@ -56,7 +57,43 @@ AI_SERVICE_ROOT = Path(__file__).resolve().parent.parent
 if str(AI_SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(AI_SERVICE_ROOT))
 
-from app.utils.file_utils import atomic_write
+try:
+    from app.utils.file_utils import atomic_write
+except ImportError:
+
+    @contextmanager
+    def atomic_write(
+        path: str | Path,
+        mode: str = "w",
+        encoding: str | None = "utf-8",
+        **kwargs: Any,
+    ):
+        """Fallback atomic writer using a sibling temporary file and os.replace."""
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        open_kwargs = dict(kwargs)
+        if "b" not in mode and encoding is not None:
+            open_kwargs["encoding"] = encoding
+        tmp_name: str | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode=mode,
+                dir=str(target.parent),
+                prefix=f".{target.name}.",
+                suffix=".tmp",
+                delete=False,
+                **open_kwargs,
+            ) as handle:
+                tmp_name = handle.name
+                yield handle
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_name, target)
+        except BaseException:
+            if tmp_name is not None:
+                with suppress(OSError):
+                    os.unlink(tmp_name)
+            raise
 
 # Configure logging
 logging.basicConfig(

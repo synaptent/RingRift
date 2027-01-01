@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import builtins
+import importlib.util
 import json
 import os
 import subprocess
@@ -170,6 +171,59 @@ def test_universal_keepalive_cli_help_without_pythonpath() -> None:
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
+
+
+def test_universal_keepalive_standalone_fallback_atomic_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_import = builtins.__import__
+
+    def block_app_import(name: str, *args, **kwargs):
+        if name == "app" or name.startswith("app."):
+            raise ImportError("simulated standalone environment without app package")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", block_app_import)
+    spec = importlib.util.spec_from_file_location(
+        "universal_keepalive_standalone_atomic",
+        Path(universal_keepalive.__file__),
+    )
+    assert spec is not None and spec.loader is not None
+    standalone_mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = standalone_mod
+    try:
+        spec.loader.exec_module(standalone_mod)
+    finally:
+        sys.modules.pop(spec.name, None)
+
+    monkeypatch.undo()
+    state_dir = tmp_path / "standalone_state"
+    state_dir.mkdir()
+    state_path = state_dir / "escalation.json"
+    orig_state = {"p2p_down": {"attempts": 1}}
+    state_path.write_text(json.dumps(orig_state), encoding="utf-8")
+
+    # Mid-write failure using fallback atomic_write preserves existing JSON and removes temp file
+    with (
+        pytest.raises(OSError, match="simulated disk full"),
+        standalone_mod.atomic_write(state_path, encoding="utf-8") as handle,
+    ):
+        handle.write('{"partial": ')
+        handle.flush()
+        raise OSError("simulated disk full")
+    assert json.loads(state_path.read_text(encoding="utf-8")) == orig_state
+    assert list(state_dir.glob("*.tmp")) == []
+
+    # Positive fallback write updates file via os.replace and leaves no temp file
+    mgr = standalone_mod.EscalationManager("host-1", state_file=state_path)
+    mgr.states["p2p_down"] = standalone_mod.EscalationState(
+        issue_type="p2p_down",
+        first_failure_time=123.0,
+    )
+    mgr._save_state()
+    saved = json.loads(state_path.read_text(encoding="utf-8"))
+    assert saved["p2p_down"]["first_failure_time"] == 123.0
+    assert list(state_dir.glob("*.tmp")) == []
 
 
 def test_idle_gpu_alert_save_state_is_atomic(
