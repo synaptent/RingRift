@@ -619,8 +619,8 @@ def check_and_repair_databases(
     return results
 
 
-def get_database_stats(db_path: Path) -> dict[str, Any] | None:
-    """Get statistics about a database file.
+def get_database_stats(db_path: str | Path) -> dict[str, Any] | None:
+    """Get statistics about a database file without creating or mutating it.
 
     Args:
         db_path: Path to the SQLite database
@@ -628,9 +628,11 @@ def get_database_stats(db_path: Path) -> dict[str, Any] | None:
     Returns:
         Dict with stats or None if database cannot be read
     """
+    db_path = Path(db_path)
     try:
-        conn = sqlite3.connect(str(db_path), timeout=5.0)
-        try:
+        with contextlib.closing(
+            open_readonly_sqlite(db_path, timeout=5.0, allow_empty=True)
+        ) as conn:
             cursor = conn.cursor()
 
             stats = {
@@ -669,8 +671,6 @@ def get_database_stats(db_path: Path) -> dict[str, Any] | None:
                     stats["tables"][table] = -1  # Error reading table
 
             return stats
-        finally:
-            conn.close()
 
     except (sqlite3.Error, OSError):
         return None

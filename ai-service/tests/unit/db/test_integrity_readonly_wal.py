@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
-from app.db.integrity import check_database_integrity
+from app.db.integrity import check_database_integrity, get_database_stats
 from scripts import check_database_integrity as script_checker
 
 
@@ -170,3 +170,42 @@ def test_app_check_database_integrity_recovers_hot_journal_as_healthy(
     with closing(sqlite3.connect(db_path)) as conn:
         first_payload = conn.execute("SELECT payload FROM items WHERE id = 1").fetchone()[0]
     assert first_payload.startswith("committed-0-")
+
+
+def test_get_database_stats_missing_file_returns_none_without_creating_file(
+    tmp_path: Path,
+) -> None:
+    """Missing paths must return None and must not leave a 0-byte file on disk."""
+    missing = tmp_path / "missing_stats.db"
+
+    stats = get_database_stats(missing)
+
+    assert stats is None
+    assert not missing.exists(), "get_database_stats created a phantom empty file"
+
+
+def test_get_database_stats_preserves_pending_wal_beside_empty_db(tmp_path: Path) -> None:
+    """A 0-byte DB beside a pending -wal sidecar must return None without deleting -wal."""
+    empty_db = tmp_path / "empty_stats.db"
+    empty_db.write_bytes(b"")
+    wal_file = Path(f"{empty_db}-wal")
+    wal_bytes = b"uncheckpointed-wal-frames"
+    wal_file.write_bytes(wal_bytes)
+
+    stats = get_database_stats(empty_db)
+
+    assert stats is None
+    assert wal_file.exists(), "get_database_stats deleted pending -wal sidecar"
+    assert wal_file.read_bytes() == wal_bytes
+
+
+def test_get_database_stats_accepts_str_path_and_reads_closed_wal_db(tmp_path: Path) -> None:
+    """String paths (as documented in app/db/README.md) and closed WAL DBs must work."""
+    db_path = _make_closed_wal_replay_db(tmp_path / "closed_wal_stats.db")
+
+    stats = get_database_stats(str(db_path))
+
+    assert stats is not None
+    assert stats["path"] == str(db_path)
+    assert stats["tables"]["games"] == 1
+    assert stats["tables"]["game_moves"] == 1

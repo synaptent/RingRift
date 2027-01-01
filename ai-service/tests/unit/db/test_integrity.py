@@ -377,15 +377,13 @@ class TestGetDatabaseStats:
         assert stats is None
 
     def test_returns_none_for_nonexistent(self, tmp_path):
-        """Test that None is returned for nonexistent file."""
+        """Test that None is returned for nonexistent file without creating one."""
         db_path = tmp_path / "nonexistent.db"
 
         stats = get_database_stats(db_path)
 
-        # sqlite3.connect creates the file, but tables query will work
-        # This is valid behavior - empty DB has no tables
-        if stats is not None:
-            assert stats["tables"] == {}
+        assert stats is None
+        assert not db_path.exists()
 
     def test_size_mb_calculated(self, tmp_path):
         """Test that size_mb is calculated correctly."""
@@ -492,16 +490,13 @@ class TestGetDatabaseStatsConnectionHandling:
 
         assert get_database_stats(db_path) is None
 
-    def test_nonexistent_path_pinned(self, tmp_path):
+    def test_nonexistent_path_returns_none_without_creating_file(self, tmp_path):
         db_path = tmp_path / "missing.db"
 
         stats = get_database_stats(db_path)
 
-        # NOTE: sqlite3.connect creates an empty file for a missing path, and
-        # get_database_stats leaves that new empty file behind.
-        assert db_path.exists()
-        assert db_path.stat().st_size == 0
-        assert stats == {"path": str(db_path), "size_mb": 0.0, "tables": {}}
+        assert stats is None
+        assert not db_path.exists()
 
     def test_unreadable_table_marked_minus_one(self, tmp_path):
         db_path = tmp_path / "bad_table.db"
@@ -531,12 +526,15 @@ class TestGetDatabaseStatsConnectionHandling:
             def cursor(self):
                 return _Cursor(self._conn.cursor())
 
+            def execute(self, *args, **kwargs):
+                return self._conn.execute(*args, **kwargs)
+
             def close(self):
                 self._conn.close()
 
         with patch(
-            "app.db.integrity.sqlite3.connect",
-            side_effect=lambda *a, **k: _Conn(real_connect(*a, **k)),
+            "app.db.integrity.open_readonly_sqlite",
+            side_effect=lambda p, **k: _Conn(real_connect(str(p))),
         ):
             stats = get_database_stats(db_path)
 
@@ -545,7 +543,7 @@ class TestGetDatabaseStatsConnectionHandling:
 
     def test_connect_failure_returns_none(self, tmp_path):
         with patch(
-            "app.db.integrity.sqlite3.connect",
+            "app.db.integrity.open_readonly_sqlite",
             side_effect=sqlite3.OperationalError("cannot open"),
         ):
             assert get_database_stats(tmp_path / "x.db") is None
@@ -555,7 +553,7 @@ class TestGetDatabaseStatsConnectionHandling:
         self._make_db(db_path)
         spy = MagicMock(wraps=sqlite3.connect(str(db_path)))
 
-        with patch("app.db.integrity.sqlite3.connect", return_value=spy):
+        with patch("app.db.integrity.open_readonly_sqlite", return_value=spy):
             stats = get_database_stats(db_path)
 
         assert stats is not None
