@@ -157,6 +157,7 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     alsoKnownAs: 'region disconnected',
     tips: [
       'An area is sealed off when the edge of the board, territory and markers of one colour close it in, and at least one player with rings on the board has no stack inside.',
+      'With three or four players, on every board except the large hexagon, only one player may have stacks inside. In a classic game it can be more.',
       'When you claim it, all its spaces become yours and every ring inside leaves the game. Those rings count as rings you took out.',
       'You pay with one of your stacks outside the area: all the rings of your colour on top of it leave the game too. You need a second stack out there too, so that one is left after paying. In a sudden death or classic game one is enough.',
       'The markers can be any one player’s. Those that touch the area side-on become your territory too. You may also leave an area unclaimed.',
@@ -168,7 +169,7 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     tips: [
       'If you still have stacks, you have to give up the rings of your colour on top of one of them, unless you claim an area this turn. You choose the stack.',
       'If you have no stacks, you may still be able to slide one of your markers.',
-      'If only one player can place, move or jump for three full rounds in a row, that player wins at the start of their next turn.',
+      'If only one player can place, move or jump for three full rounds in a row, that player wins at the start of their next turn. With three or four players it goes by who really does.',
     ],
   },
   forced_elimination: {
@@ -207,7 +208,7 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     alsoKnownAs: 'territory control victory',
     tips: [
       'Each player’s panel shows the target. With two players it is just over half the board: 33 spaces on the small square board and 31 on the small hex board.',
-      'With three or four players the target is lower, but you still need more than everyone else put together.',
+      'With three or four players the target is lower, and it is enough whatever the others hold. In a classic game you also need more than everyone else put together.',
       'Nobody can take territory back from you.',
     ],
   },
@@ -215,9 +216,10 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     ...card('victory_stalemate'),
     alsoKnownAs: 'last player standing stalemate',
     tips: [
-      'What counts is whether you can place, move or jump, not whether you do.',
+      'With two players, what counts is whether you can place, move or jump, not whether you do.',
+      'With three or four players you have to do it. Placing one ring and losing it on a marker does not count, unless you also take a line or claim an area.',
       'Giving up rings because you are stuck does not count, and neither does sliding a marker with no stacks left.',
-      'If nobody can do anything at all, the game ends. The most territory wins, then the most rings out, not points, then the most markers, then the tied player who last completed a turn action. Rings nobody has placed yet count as rings out for their owner.',
+      'If nobody can do anything at all, the game ends. With three or four players it also ends after a full round in which nobody really placed, moved or jumped. The most territory wins, then the most rings out, not points, then the most markers, then the tied player who last completed a turn action. Rings nobody has placed yet count as rings out for their owner.',
     ],
   },
 };

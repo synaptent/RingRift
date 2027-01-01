@@ -5,8 +5,11 @@
  * Distance and what may be jumped go by the stack as it stood. The ring left is a stack of its own
  * for the player of its colour. If that puts another player's ring on top, the moving stack is
  * theirs and the turn's jumps end. See docs/rules/STANDARD_RULES.md.
+ *
+ * With joined edges a stack could go round for ever, so there a ring just left cannot be jumped
+ * again in the same turn. `board.leftRings` lists those spaces until the jumps of the turn end.
  */
-import type { GameState, Move, RingStack, RulesOptions } from '../types/game';
+import type { BoardState, GameState, Move, RingStack, RulesOptions } from '../types/game';
 import { calculateCapHeight } from './core';
 import { storedKey } from './positionKeys';
 
@@ -18,9 +21,9 @@ const STEPS: ReadonlySet<Move['type']> = new Set([
   'continue_capture_segment',
 ]);
 
-/** Not with joined edges: there a stack could go round for ever. */
+/** Not where territory also joins over corners: no target is decided for that. */
 export const mayLeaveRings = (state: { rulesOptions?: RulesOptions | undefined }): boolean =>
-  state.rulesOptions?.leaveRing === 'either' && !state.rulesOptions.boardEdges;
+  state.rulesOptions?.leaveRing === 'either' && !state.rulesOptions.territoryJoins;
 
 /** What a stack can leave instead of a marker. With rings of one colour both ends are the same. */
 export function ringsToLeave({ rings }: Pick<RingStack, 'rings'>): LeftRing[] {
@@ -66,6 +69,19 @@ export function splitForStep(state: StepState, stack: RingStack, step: Step) {
   if (step.leaves == null) return undefined;
   if (!stepLeavesLegally(state, step)) throw new Error('This stack cannot leave that ring');
   return splitStack(stack, step.leaves);
+}
+
+/** Puts the ring that stays on the board. */
+export function keepRing(board: BoardState, key: string, stays: RingStack): void {
+  board.stacks.set(key, stays);
+  if (board.edges) board.leftRings = [...(board.leftRings ?? []), key];
+}
+
+/** Once the jumps of a turn are over, its rings are like all others. */
+export function afterJumps(state: GameState): GameState {
+  if (!state.board.leftRings) return state;
+  const { leftRings: _, ...board } = state.board;
+  return { ...state, board };
 }
 
 /** Splits a stack that sets off into the ring that stays and the stack that goes on. */

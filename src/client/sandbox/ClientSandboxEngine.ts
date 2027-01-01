@@ -87,6 +87,7 @@ import {
   type PlaceRingAction,
   // LPS tracking helpers
   createLpsTrackingState,
+  lpsProgress,
   updateLpsTracking,
   evaluateLpsVictory,
   buildLpsVictoryResult,
@@ -120,12 +121,7 @@ import {
   restoreOpening,
   matchesSavedPosition,
 } from './sandboxHistoryManager';
-import {
-  getLpsTrackingStateForUI,
-  getSerializedState,
-  reopenFinishedGame,
-  startReopenedTurn,
-} from './sandboxStateManager';
+import { getSerializedState, reopenFinishedGame, startReopenedTurn } from './sandboxStateManager';
 import { humanSeat, type RecordedPlayback } from './recordedPlayback';
 // Shared action-availability predicates (canonical implementations)
 import {
@@ -1003,7 +999,7 @@ export class ClientSandboxEngine {
     consecutiveExclusivePlayer: number | null;
     exclusivePlayerForCompletedRound: number | null;
   } {
-    return getLpsTrackingStateForUI(this._lpsState, this.gameState.realMoves);
+    return lpsProgress(this._lpsState, this.gameState.realMoves);
   }
 
   /**
@@ -1741,8 +1737,8 @@ export class ClientSandboxEngine {
   }
 
   /** The moves to choose from when several ways lead to a space (joined edges). */
-  public getWaysTo(from: Position | undefined, to: Position): Move[] {
-    return waysTo(this.gameState, from, to, (player) => this.getValidMoves(player));
+  public getWaysTo(from: Position | undefined, to: Position, leaves?: Move['leaves']): Move[] {
+    return waysTo(this.gameState, from, to, (player) => this.getValidMoves(player), leaves);
   }
 
   /**

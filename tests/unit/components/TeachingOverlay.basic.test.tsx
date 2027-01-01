@@ -74,15 +74,12 @@ describe('TeachingOverlay basic rendering', () => {
     expect(lesson).not.toHaveTextContent('top or bottom ring');
   });
 
-  it('returns to marker-only help when a saved position has joined edges', () => {
+  it('explains leaving a ring on joined sides, but not with joined corners', () => {
     const card = { topic: 'stack_movement' as const, isOpen: true, onClose: jest.fn() };
-    const { rerender } = render(
-      <TeachingOverlay {...card} rulesOptions={{ leaveRing: 'either' }} />
-    );
+    const sides = { leaveRing: 'either', boardEdges: 'joined' } as const;
+    const { rerender } = render(<TeachingOverlay {...card} rulesOptions={sides} />);
     expect(screen.getByRole('dialog')).toHaveTextContent('top or bottom ring');
-    rerender(
-      <TeachingOverlay {...card} rulesOptions={{ leaveRing: 'either', boardEdges: 'joined' }} />
-    );
+    rerender(<TeachingOverlay {...card} rulesOptions={{ ...sides, territoryJoins: 'corners' }} />);
     expect(screen.getByRole('dialog')).toHaveTextContent('You leave a marker behind.');
     expect(screen.getByRole('dialog')).not.toHaveTextContent('top or bottom ring');
   });

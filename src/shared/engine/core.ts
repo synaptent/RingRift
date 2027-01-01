@@ -878,6 +878,7 @@ export function legacyFingerprintGameState(state: GameState): string {
   }
 
   if (state.board.edges) meta += `:edges-${state.board.territoryJoins ?? 'sides'}`;
+  if (state.board.leftRings) meta += `:left-${[...state.board.leftRings].sort().join(',')}`;
 
   return [
     meta,

@@ -6,6 +6,7 @@ import { getClientEnv } from '../utils/clientEnv';
 import {
   canJoinEdges,
   canLeaveRings,
+  claimsNeedOneOwner,
   rulesForNewGame,
   type RulesChoice,
 } from '../../shared/engine/standardRules';
@@ -29,14 +30,21 @@ export function rulesName(
 ): string | null {
   const id = rulesId(choice);
   const rules = rulesForNewGame(boardType, numPlayers, choice);
+  // With two players, joined sides have both of these rules and other games have neither.
+  const joinedSides = !!rules.boardEdges && !rules.territoryJoins;
+  const unusual = (key: 'realMoves' | 'leaveRing', on: string, off: string) =>
+    !!rules[key] === joinedSides ? null : joinedSides ? off : on;
   const names = [
     id === 'classic' ? 'classic rules' : null,
     id === 'sudden-death' ? 'sudden death' : null,
     id !== 'classic' && choice.edges && canJoinEdges(boardType, numPlayers) ? 'joined edges' : null,
-    rules.landTarget ? 'new land target' : null,
-    rules.claimStacks ? 'stricter claims' : null,
-    id !== 'classic' && choice.realMoves ? 'real moves only' : null,
-    rules.leaveRing ? 'stacks may leave a ring' : null,
+    id === 'classic' || !!rules.claimStacks === claimsNeedOneOwner(boardType, numPlayers)
+      ? null
+      : rules.claimStacks
+        ? 'stricter claims'
+        : 'looser claims',
+    numPlayers === 2 && unusual('realMoves', 'real moves only', 'a lost ring is a real move'),
+    unusual('leaveRing', 'stacks may leave a ring', 'stacks leave only markers'),
   ].filter(Boolean);
   return names.length ? names.join(', ') : null;
 }
@@ -99,13 +107,9 @@ export function RulesPicker({
   const joinable = !online && canJoinEdges(boardType, numPlayers);
   const edges = joinable ? value.edges : undefined;
   const trials = [
-    ...(numPlayers > 2
-      ? ([
-          ['landTarget', 'Land target: enough spaces win alone'],
-          ['claimStacks', 'Claims: stacks of one player at most'],
-        ] as const)
-      : []),
-    ['realMoves', 'A lost single ring is no real move'],
+    numPlayers > 2
+      ? (['claimStacks', 'Claims: stacks of one player at most'] as const)
+      : (['realMoves', 'A lost single ring is no real move'] as const),
     ...(canLeaveRings(boardType, numPlayers, edges)
       ? ([['leaveRing', 'A stack may leave a ring behind']] as const)
       : []),
@@ -130,7 +134,6 @@ export function RulesPicker({
               ? { classic: true }
               : {
                   edges,
-                  landTarget: value.landTarget,
                   claimStacks: value.claimStacks,
                   realMoves: value.realMoves,
                   leaveRing: value.leaveRing,
@@ -162,8 +165,15 @@ export function RulesPicker({
             <label key={key} className="flex min-h-11 cursor-pointer items-center gap-3">
               <input
                 type="checkbox"
-                checked={!!value[key]}
-                onChange={(e) => onChange({ ...value, [key]: e.target.checked || undefined })}
+                checked={!!rules[key]}
+                onChange={(e) => {
+                  const { checked } = e.target;
+                  const usual = !!rulesForNewGame(boardType, numPlayers, {
+                    ...value,
+                    [key]: undefined,
+                  })[key];
+                  onChange({ ...value, [key]: checked === usual ? undefined : checked });
+                }}
                 className="h-5 w-5 shrink-0"
               />
               {name}
@@ -179,13 +189,6 @@ export function RulesPicker({
             {rules.pointsTarget} points win.
           </li>
         )}
-        {!!rules.landTarget !== !!rules.claimStacks &&
-          rules.pointsTarget !== rulesForNewGame(boardType, numPlayers).pointsTarget && (
-            <li>
-              This number of points was tested only with the new land target and the claim rule
-              together.
-            </li>
-          )}
         {rules.territoryClaim && (
           <li>You may claim territory only if you still control a stack after paying.</li>
         )}
@@ -226,6 +229,9 @@ export function RulesPicker({
               If your stack then has another player&apos;s ring on top, it is theirs, and you cannot
               jump on.
             </li>
+            {rules.boardEdges && (
+              <li>A ring you have just left cannot be jumped again in the same turn.</li>
+            )}
             <li>
               To choose, press your stack again before you press where it goes. If that adds a ring,
               hold down on the stack instead. Or hold Shift for the top ring, Option or Alt for the
