@@ -288,13 +288,13 @@ class TransferVerifier(SingletonMixin):
 
         # Store in database
         conn = self._get_connection()
-        conn.execute("""
-            INSERT OR REPLACE INTO batch_checksums
-            (batch_id, checksum, record_count, byte_count, first_record_id, last_record_id, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-        """, (batch.batch_id, batch.checksum, batch.record_count, batch.byte_count,
-              batch.first_record_id, batch.last_record_id, batch.created_at))
-        conn.commit()
+        with conn:
+            conn.execute("""
+                INSERT OR REPLACE INTO batch_checksums
+                (batch_id, checksum, record_count, byte_count, first_record_id, last_record_id, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (batch.batch_id, batch.checksum, batch.record_count, batch.byte_count,
+                  batch.first_record_id, batch.last_record_id, batch.created_at))
 
         return batch
 
@@ -345,12 +345,12 @@ class TransferVerifier(SingletonMixin):
     ) -> int:
         """Record start of a transfer."""
         conn = self._get_connection()
-        cursor = conn.execute("""
-            INSERT INTO transfer_records
-            (source_path, dest_path, source_checksum, transfer_time)
-            VALUES (?, ?, ?, ?)
-        """, (source_path, dest_path, source_checksum, time.time()))
-        conn.commit()
+        with conn:
+            cursor = conn.execute("""
+                INSERT INTO transfer_records
+                (source_path, dest_path, source_checksum, transfer_time)
+                VALUES (?, ?, ?, ?)
+            """, (source_path, dest_path, source_checksum, time.time()))
         return cursor.lastrowid
 
     def verify_transfer(
@@ -380,12 +380,12 @@ class TransferVerifier(SingletonMixin):
 
         file_size = dest_path.stat().st_size if dest_path.exists() else 0
 
-        conn.execute("""
-            UPDATE transfer_records
-            SET dest_checksum = ?, file_size = ?, verified = ?, verification_time = ?, error_message = ?
-            WHERE transfer_id = ?
-        """, (dest_checksum, file_size, 1 if verified else 0, time.time(), error_message, transfer_id))
-        conn.commit()
+        with conn:
+            conn.execute("""
+                UPDATE transfer_records
+                SET dest_checksum = ?, file_size = ?, verified = ?, verification_time = ?, error_message = ?
+                WHERE transfer_id = ?
+            """, (dest_checksum, file_size, 1 if verified else 0, time.time(), error_message, transfer_id))
 
         if not verified:
             logger.warning(f"[TransferVerifier] Transfer {transfer_id} failed verification: {error_message}")
@@ -429,20 +429,20 @@ class TransferVerifier(SingletonMixin):
 
         # Record in database
         conn = self._get_connection()
-        conn.execute("""
-            INSERT INTO quarantine_records
-            (original_path, quarantine_path, reason, quarantined_at, file_size, checksum, metadata)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-        """, (
-            str(file_path),
-            str(quarantine_path),
-            reason,
-            time.time(),
-            file_size,
-            checksum,
-            json.dumps(metadata or {}),
-        ))
-        conn.commit()
+        with conn:
+            conn.execute("""
+                INSERT INTO quarantine_records
+                (original_path, quarantine_path, reason, quarantined_at, file_size, checksum, metadata)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (
+                str(file_path),
+                str(quarantine_path),
+                reason,
+                time.time(),
+                file_size,
+                checksum,
+                json.dumps(metadata or {}),
+            ))
 
         logger.warning(f"[TransferVerifier] Quarantined {file_path} -> {quarantine_path}: {reason}")
 

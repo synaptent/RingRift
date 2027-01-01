@@ -53,6 +53,7 @@ From the ``ai-service`` root::
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import sqlite3
 import sys
@@ -235,44 +236,44 @@ class DistillationDataset(IterableDataset):
             # Skipping replay checks never opts into legacy inline recordings.
             MoveDataValidator.require_normalized_moves(db_path)
             try:
-                db = GameReplayDB(db_path)
-                left_out: Counter[str] = Counter()
-                with db._get_conn() as conn:
-                    marked = marked_games(conn)
-                for game_meta, initial_state, moves in db.iterate_games(
-                    board_type=self.config.board_type, require_moves=True
-                ):
-                    if positions_yielded >= self.max_positions:
-                        break
-
-                    game_id = game_meta.get("game_id")
-                    total_moves = game_meta.get("total_moves", 0)
-
-                    # Skip short games
-                    if total_moves < self.config.min_game_length:
-                        continue
-
-                    if not self.allow_unchecked_games and game_id not in marked:
-                        with db._get_conn() as conn:  # Replays a game once, also over several epochs
-                            problem = game_problem(conn, game_id)
-                        if problem is not None:
-                            left_out[problem] += 1
-                            continue
-
-                    # Sample positions from this game
-                    for sample in self._sample_from_game(
-                        db, game_id, initial_state, moves, total_moves
+                with contextlib.closing(GameReplayDB(db_path)) as db:
+                    left_out: Counter[str] = Counter()
+                    with db._get_conn() as conn:
+                        marked = marked_games(conn)
+                    for game_meta, initial_state, moves in db.iterate_games(
+                        board_type=self.config.board_type, require_moves=True
                     ):
                         if positions_yielded >= self.max_positions:
                             break
-                        yield sample
-                        positions_yielded += 1
-                        if positions_yielded % 100 == 0:
-                            logger.info(f"Sampled {positions_yielded} positions")
-                if left_out:
-                    logger.warning("%s: left out games that fail the replay check: %s", db_path, dict(left_out))
-                if db.unreadable_games:
-                    logger.warning("%s: left out %d games whose moves can't be read", db_path, len(db.unreadable_games))
+
+                        game_id = game_meta.get("game_id")
+                        total_moves = game_meta.get("total_moves", 0)
+
+                        # Skip short games
+                        if total_moves < self.config.min_game_length:
+                            continue
+
+                        if not self.allow_unchecked_games and game_id not in marked:
+                            with db._get_conn() as conn:  # Replays a game once, also over several epochs
+                                problem = game_problem(conn, game_id)
+                            if problem is not None:
+                                left_out[problem] += 1
+                                continue
+
+                        # Sample positions from this game
+                        for sample in self._sample_from_game(
+                            db, game_id, initial_state, moves, total_moves
+                        ):
+                            if positions_yielded >= self.max_positions:
+                                break
+                            yield sample
+                            positions_yielded += 1
+                            if positions_yielded % 100 == 0:
+                                logger.info(f"Sampled {positions_yielded} positions")
+                    if left_out:
+                        logger.warning("%s: left out games that fail the replay check: %s", db_path, dict(left_out))
+                    if db.unreadable_games:
+                        logger.warning("%s: left out %d games whose moves can't be read", db_path, len(db.unreadable_games))
 
             except Exception as e:
                 logger.error(f"Error processing {db_path}: {e}")

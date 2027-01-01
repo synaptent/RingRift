@@ -92,14 +92,16 @@ class TestIpDiscoveryLoop:
 
     @pytest.mark.asyncio
     async def test_run_once_empty_nodes(self):
-        """Test _run_once with no nodes."""
+        """Test _run_once with no nodes skips IP updates."""
+        update_ip = AsyncMock()
         loop = IpDiscoveryLoop(
             get_nodes=lambda: {},
-            update_node_ip=AsyncMock(),
+            update_node_ip=update_ip,
         )
 
-        # Should not raise
         await loop._run_once()
+
+        update_ip.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_run_once_with_nodes(self):
@@ -217,13 +219,17 @@ class TestTailscaleRecoveryLoop:
 
     @pytest.mark.asyncio
     async def test_run_once_empty_status(self):
-        """Test _run_once with no status."""
+        """Test _run_once with empty status runs no SSH recovery commands."""
+        run_ssh = AsyncMock()
         loop = TailscaleRecoveryLoop(
             get_tailscale_status=lambda: {},
-            run_ssh_command=AsyncMock(),
+            run_ssh_command=run_ssh,
         )
 
         await loop._run_once()
+
+        run_ssh.assert_not_awaited()
+        assert loop._recoveries_count == 0
 
     @pytest.mark.asyncio
     async def test_run_once_healthy_nodes(self):

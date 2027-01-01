@@ -23,6 +23,7 @@
 
 import { SwapOffer } from '../components/SwapOffer';
 import { scoreEnding } from '../utils/scoreEnding';
+import { restoredBoardChoice } from '../sandbox/sandboxDecisionMapping';
 import { scenarioPositionError } from '../sandbox/scenarioValidation';
 import { prepareRecordedPlayback } from '../sandbox/recordedPlayback';
 import { RecordingError } from '../../shared/replay/recordedActions';
@@ -791,8 +792,7 @@ export const SandboxGameHost: React.FC = () => {
   }
 
   const handleResetScenario = useCallback(() => {
-    const scenario = originalScenarioRef.current;
-    if (scenario) handleLoadScenario(scenario);
+    if (originalScenarioRef.current) handleLoadScenario(originalScenarioRef.current);
   }, [handleLoadScenario, originalScenarioRef]);
 
   const onlyComputers = !!sandboxGameState?.players.every((p) => p.type === 'ai');
@@ -1715,11 +1715,7 @@ export const SandboxGameHost: React.FC = () => {
       return;
     }
 
-    // RR-FIX-2026-01-11: When a ring_elimination pending choice is active,
-    // force update targets from the choice options. This handles the case where
-    // territory claim targets are set, then the player claims a territory, and
-    // a ring_elimination choice is returned but the old targets remain.
-    // RR-FIX-2026-01-12: Only process each pending choice once to prevent infinite re-render.
+    // A live payment replaces the claim targets. Update once per request.
     if (sandboxPendingChoice?.type === 'ring_elimination') {
       // Skip if we've already processed this pending choice
       if (lastProcessedPendingChoiceIdRef.current === sandboxPendingChoice.id) {
@@ -1736,11 +1732,7 @@ export const SandboxGameHost: React.FC = () => {
         return;
       }
     } else if (sandboxPendingChoice?.type === 'region_order') {
-      // RR-FIX-2026-01-18: When a region_order pending choice is active,
-      // force update targets from the choice options. This handles the case where
-      // a player has multiple territories to process - after processing the first one,
-      // a new region_order choice is returned but the old targets remain.
-      // Skip if we've already processed this pending choice
+      // A second region prompt can supersede the first on the same turn.
       if (lastProcessedPendingChoiceIdRef.current === sandboxPendingChoice.id) {
         return;
       }
@@ -1892,9 +1884,14 @@ export const SandboxGameHost: React.FC = () => {
     return rawTimeout >= 0 ? rawTimeout : 0;
   }, [activePendingChoice]);
 
+  const displayedChoice =
+    activePendingChoice ??
+    (sandboxGameState && isPersonsTurn && !reviewing && displayGameState === sandboxGameState
+      ? restoredBoardChoice(sandboxGameState, eliminationMoves, territoryOptionMoves)
+      : null);
   const baseDecisionHighlights =
-    sandboxGameState && activePendingChoice
-      ? deriveBoardDecisionHighlights(sandboxGameState, activePendingChoice)
+    sandboxGameState && displayedChoice
+      ? deriveBoardDecisionHighlights(sandboxGameState, displayedChoice)
       : undefined;
 
   // Merge transient line highlights into the decision highlight model so
@@ -2137,8 +2134,7 @@ export const SandboxGameHost: React.FC = () => {
     sandboxCurrentPlayer?.type === 'human' &&
     sandboxGameState?.gameStatus === 'active' &&
     !reviewing;
-  // A save restores the line and its legal moves, but no caller is waiting for
-  // an answer. Keep live prompts in charge and offer each legal segment by name.
+  // A save has no waiting caller. Use the legal moves for both the guide and its buttons.
   const lineMoves =
     humanToAct &&
     !activePendingChoice &&
@@ -2159,13 +2155,8 @@ export const SandboxGameHost: React.FC = () => {
     };
   }, [sandboxEngine]);
   const takeLine = async (move: Move) => {
-    if (
-      !sandboxEngine ||
-      lineOwner.current !== sandboxEngine ||
-      takingLine.current === sandboxEngine ||
-      sandboxChoiceResolverRef.current
-    )
-      return;
+    if (!sandboxEngine || lineOwner.current !== sandboxEngine) return;
+    if (takingLine.current === sandboxEngine || sandboxChoiceResolverRef.current) return;
     const current = sandboxEngine.getGameState();
     if (
       current.currentPhase !== 'line_processing' ||
@@ -2178,6 +2169,8 @@ export const SandboxGameHost: React.FC = () => {
     try {
       await sandboxEngine.applyCanonicalMove(move);
       if (lineOwner.current !== sandboxEngine) return;
+      // Free ranges and automatic payments have no stack picker to reveal the board.
+      revealLocalBoard(table.ref);
       clearSandboxSelection();
       setSandboxStateVersion((v) => v + 1);
       maybeRunSandboxAiIfNeeded();
@@ -2405,8 +2398,9 @@ export const SandboxGameHost: React.FC = () => {
         name: nameOf(currentPlayer),
         kind: !isPersonsTurn ? 'computer' : humanSeat === undefined ? 'local' : 'you',
       },
-      choice: activePendingChoice,
+      choice: displayedChoice,
       linePaymentWaived,
+      restoredLineMoves: lineMoves,
       canPlace: allValidMoves.some((move) => move.type === 'place_ring'),
       canMoveNow: phase !== 'ring_placement' || allValidMoves.some((m) => m.type !== 'place_ring'),
       ...describePicked(sandboxGameState, nameOf, {
@@ -2421,8 +2415,8 @@ export const SandboxGameHost: React.FC = () => {
       mustSlide: allValidMoves.some((move) => move.type === 'recovery_slide'),
       ...describeJumps(sandboxGameState, allValidMoves, activePendingChoice),
       optionalStep,
-      claimReason: whyClaimable(sandboxGameState.board, areasOnOffer(activePendingChoice), nameOf),
-      lastStackClaims: describeClaimCost(sandboxGameState, areasOnOffer(activePendingChoice)),
+      claimReason: whyClaimable(sandboxGameState.board, areasOnOffer(displayedChoice), nameOf),
+      lastStackClaims: describeClaimCost(sandboxGameState, areasOnOffer(displayedChoice)),
       claimAfterSlide: didCurrentTurnIncludeRecoverySlide(sandboxGameState, currentPlayer),
     });
     const { topic } = guide;
@@ -2626,6 +2620,7 @@ export const SandboxGameHost: React.FC = () => {
             className="min-h-11! shrink-0 whitespace-nowrap max-sm:px-2.5"
             disabled={!!launchStage}
             ref={setup.boardReset}
+            data-game-start=""
             onClick={handleResetScenario}
           >
             Reset

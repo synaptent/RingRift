@@ -8,6 +8,8 @@ Comprehensive tests for distributed locking infrastructure including:
 """
 
 import os
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -244,6 +246,128 @@ class TestDistributedLockExpiry:
             # Cleanup
             with patch.object(lock1, "_file_fd", None):
                 lock1.release()
+
+
+def test_raft_check_does_not_load_the_p2p_orchestrator():
+    """Without a loaded orchestrator there is no Raft lock, and nothing to import."""
+    code = (
+        "import sys\n"
+        "from app.coordination import distributed_lock\n"
+        "assert not distributed_lock._check_raft_available()\n"
+        "assert 'scripts.p2p_orchestrator' not in sys.modules\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+
+
+class TestFileLockHasOneHolder:
+    """The lock file is removed on release, which must never give a lock two holders."""
+
+    @pytest.fixture(autouse=True)
+    def own_lock_dir(self, tmp_path):
+        with patch("app.coordination.distributed_lock.LOCK_DIR", tmp_path):
+            yield
+
+    @staticmethod
+    def _lock(**kwargs) -> DistributedLock:
+        return DistributedLock("one_holder", use_redis=False, use_raft=False, **kwargs)
+
+    def test_lock_taken_while_the_last_holder_releases(self):
+        first, second, third = self._lock(), self._lock(), self._lock()
+        assert first.acquire(blocking=False)
+        real_close, attempts = os.close, []
+
+        def close_then_second_acquires(fd):
+            real_close(fd)
+            if not attempts:
+                attempts.append("started")
+                attempts.append(second.acquire(blocking=False))
+
+        with patch("app.coordination.distributed_lock.os.close", close_then_second_acquires):
+            first.release()
+
+        assert attempts == ["started", True]
+        assert not third.acquire(blocking=False)
+        second.release()
+        assert third.acquire(blocking=False)
+        third.release()
+
+    def test_lock_file_removed_between_open_and_lock(self):
+        first, second, third = self._lock(), self._lock(), self._lock()
+        assert first.acquire(blocking=False)
+        real_open, opened = os.open, []
+
+        def open_then_first_releases(*args):
+            fd = real_open(*args)
+            opened.append(fd)
+            if len(opened) == 1:
+                first.release()
+            return fd
+
+        with patch("app.coordination.distributed_lock.os.open", open_then_first_releases):
+            assert second.acquire(blocking=False)
+
+        assert not third.acquire(blocking=False)
+        second.release()
+
+    def test_late_release_after_a_takeover_keeps_the_new_lock(self):
+        expired, second, third = self._lock(lock_timeout=-1), self._lock(), self._lock()
+        assert expired.acquire(blocking=False)
+        assert second.acquire(blocking=False)  # Takes over the expired lock
+
+        expired.release()
+
+        assert not third.acquire(blocking=False)
+        second.release()
+
+    @staticmethod
+    def _acquire_after_check(checking: DistributedLock, other: DistributedLock):
+        """Let ``other`` try the lock right after ``checking`` recognised the lock file."""
+        real_check, attempts = checking._is_lock_file, []
+
+        def check(fd):
+            result = real_check(fd)
+            if not attempts:
+                attempts.append(other.acquire(blocking=False))
+            return result
+
+        return patch.object(checking, "_is_lock_file", check), attempts
+
+    def test_two_takeovers_of_one_expired_lock(self):
+        expired, second, third = self._lock(lock_timeout=-1), self._lock(), self._lock()
+        assert expired.acquire(blocking=False)
+
+        interrupted, attempts = self._acquire_after_check(second, third)
+        with interrupted:
+            second_holds = second.acquire(blocking=False)
+
+        assert [second_holds, *attempts].count(True) == 1
+        assert not self._lock().acquire(blocking=False)
+        second.release()
+        third.release()
+        expired.release()
+
+    def test_takeover_while_the_expired_holder_releases(self):
+        expired, second = self._lock(lock_timeout=-1), self._lock()
+        assert expired.acquire(blocking=False)
+
+        interrupted, attempts = self._acquire_after_check(expired, second)
+        with interrupted:
+            expired.release()
+
+        assert len(attempts) == 1
+        assert attempts[0] or second.acquire(blocking=False)
+        assert not self._lock().acquire(blocking=False)
+        second.release()
+
+    def test_lock_file_that_cannot_be_opened(self):
+        with patch("app.coordination.distributed_lock.os.open", side_effect=PermissionError):
+            assert not self._lock().acquire(blocking=False)
+
+    def test_release_leaves_no_file(self, tmp_path):
+        lock = self._lock()
+        assert lock.acquire(blocking=False)
+        lock.release()
+        assert [path.name for path in tmp_path.iterdir()] == [".removal-guard"]
 
 
 class TestConvenienceFunctions:

@@ -299,12 +299,14 @@ class TestRunCycle:
 
     @pytest.mark.asyncio
     async def test_run_cycle_handles_exception(self, watchdog):
-        """Test run cycle handles exceptions gracefully."""
+        """Test run cycle handles exceptions gracefully without incrementing checks."""
         with patch.object(
             watchdog, "_get_cluster_metrics", side_effect=Exception("Test error")
-        ):
-            # Should not raise
+        ) as mock_metrics:
             await watchdog._run_cycle()
+
+        mock_metrics.assert_awaited_once()
+        assert watchdog._stats_checks == 0
 
 
 # ============================================================================
@@ -507,13 +509,18 @@ class TestEventEmission:
 
     @pytest.mark.asyncio
     async def test_emit_event_handles_import_error(self, watchdog):
-        """Test event emission handles import errors gracefully."""
+        """Test event emission handles unavailable event helper gracefully."""
         with patch(
             "app.coordination.cluster_utilization_watchdog.safe_emit_event",
             return_value=False,
-        ):
-            # Should not raise
-            await watchdog._emit_underutilization_event(UtilizationLevel.WARNING, 200.0)
+        ) as mock_emit:
+            result = await watchdog._emit_underutilization_event(
+                UtilizationLevel.WARNING, 200.0
+            )
+
+        assert result is None
+        mock_emit.assert_called_once()
+        assert mock_emit.call_args.args[0] == "cluster_underutilized"
 
 
 # ============================================================================

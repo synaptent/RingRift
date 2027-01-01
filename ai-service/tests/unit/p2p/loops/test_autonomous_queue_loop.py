@@ -814,21 +814,21 @@ class TestEventEmission:
     """Tests for event emission."""
 
     def test_emit_activation_event_handles_import_error(self) -> None:
-        """Test activation event handles import errors gracefully."""
+        """Test activation event catches ImportError when event helper is unavailable."""
         orchestrator = create_mock_orchestrator()
         loop = AutonomousQueuePopulationLoop(orchestrator)
 
-        # Should not raise even if imports fail
-        loop._emit_activation_event("test_reason")
+        with patch.dict("sys.modules", {"app.coordination.event_emission_helpers": None}):
+            assert loop._emit_activation_event("test_reason") is None
 
     def test_emit_deactivation_event_handles_import_error(self) -> None:
-        """Test deactivation event handles import errors gracefully."""
+        """Test deactivation event catches ImportError when event helper is unavailable."""
         orchestrator = create_mock_orchestrator()
         loop = AutonomousQueuePopulationLoop(orchestrator)
         loop._state.activation_time = time.time()
 
-        # Should not raise even if imports fail
-        loop._emit_deactivation_event("test_reason")
+        with patch.dict("sys.modules", {"app.coordination.event_emission_helpers": None}):
+            assert loop._emit_deactivation_event("test_reason") is None
 
 
 # =============================================================================

@@ -181,13 +181,17 @@ class TestVastManager:
         manager = VastManager()
 
         with patch.object(manager, "stop_instance", new_callable=AsyncMock) as stop:
-            with patch.object(manager, "start_instance", new_callable=AsyncMock) as start:
+            with (
+                patch.object(manager, "start_instance", new_callable=AsyncMock) as start,
+                patch("app.providers.vast_manager.asyncio.sleep", new_callable=AsyncMock) as sleep,
+            ):
                 stop.return_value = True
                 start.return_value = True
 
                 result = await manager.reboot_instance("12345")
 
                 assert result is True
+                sleep.assert_awaited_once_with(5)
                 stop.assert_called_once_with("12345")
                 start.assert_called_once_with("12345")
 

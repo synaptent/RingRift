@@ -31,6 +31,7 @@ import type { RulesResult } from '../game/RulesBackendFacade';
 import { config } from '../config';
 import {
   WebSocketPayloadSchemas,
+  rematchIdForAttempt,
   PlayerMovePayload,
   ChatMessagePayload,
 } from '../../shared/validation/websocketSchemas';
@@ -912,24 +913,23 @@ export class WebSocketServer {
 
       // Handle rematch requests
       socket.on('rematch_request', async (data: unknown) => {
+        let requestId: string | undefined;
+        const rejectRequest = (code: WebSocketErrorCode, message: string) =>
+          this.emitError(socket, code, message, 'rematch_request', requestId);
         try {
           const { gameId, attemptId } = WebSocketPayloadSchemas.rematch_request.parse(data);
 
           if (!socket.userId) {
-            this.emitError(socket, 'ACCESS_DENIED', 'User not authenticated', 'rematch_request');
+            rejectRequest('ACCESS_DENIED', 'User not authenticated');
             return;
           }
 
+          if (attemptId) requestId = rematchIdForAttempt(socket.userId, attemptId);
           const service = getRematchService();
           const result = await service.createRematchRequest(gameId, socket.userId, attemptId);
 
           if (!result.success || !result.request) {
-            this.emitError(
-              socket,
-              'INVALID_PAYLOAD',
-              result.error || 'Failed to create rematch request',
-              'rematch_request'
-            );
+            rejectRequest('INVALID_PAYLOAD', result.error || 'Failed to create rematch request');
             return;
           }
 
@@ -942,7 +942,7 @@ export class WebSocketServer {
             requesterId: socket.userId,
           });
         } catch (error) {
-          if (error instanceof ZodError) {
+          if (!requestId && error instanceof ZodError) {
             this.handleWebSocketValidationError(socket, 'rematch_request', error);
             return;
           }
@@ -952,12 +952,7 @@ export class WebSocketServer {
             userId: socket.userId,
             error: error instanceof Error ? error.message : String(error),
           });
-          this.emitError(
-            socket,
-            'INTERNAL_ERROR',
-            'Failed to process rematch request',
-            'rematch_request'
-          );
+          rejectRequest('INTERNAL_ERROR', 'Failed to process rematch request');
         }
       });
 
