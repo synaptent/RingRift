@@ -169,8 +169,11 @@ class TestUpdateThreshold:
             update_threshold("disk", "warning", original)
 
     def test_update_nonexistent_category(self):
-        """Should not raise for nonexistent category."""
-        update_threshold("nonexistent", "key", 100)  # Should not raise
+        """Should be a no-op for nonexistent category without registering it."""
+        result = update_threshold("nonexistent", "key", 100)
+
+        assert result is None
+        assert get_threshold("nonexistent", "key") is None
 
 
 class TestHealthStatus:
