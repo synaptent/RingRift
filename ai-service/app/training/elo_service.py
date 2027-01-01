@@ -187,16 +187,24 @@ class EloService(EloReportingMixin):
             try:
                 conn.execute("SELECT 1")
             except Exception:  # noqa: BLE001
-                # Connection is stale/closed — recreate
+                # Connection is stale/closed — close handle before recreating
+                with contextlib.suppress(Exception):
+                    conn.close()
                 conn = None
                 self._local.connection = None
         if conn is None:
-            self._local.connection = sqlite3.connect(
+            new_conn = sqlite3.connect(
                 str(self.db_path),
                 timeout=30.0,
                 check_same_thread=False
             )
-            self._local.connection.row_factory = sqlite3.Row
+            try:
+                new_conn.row_factory = sqlite3.Row
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    new_conn.close()
+                raise
+            self._local.connection = new_conn
         return self._local.connection
 
     @contextmanager

@@ -40,6 +40,7 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import math
@@ -247,6 +248,8 @@ class EvaluationStatusTracker:
             try:
                 conn.execute("SELECT 1")
             except Exception:
+                with contextlib.suppress(Exception):
+                    conn.close()
                 conn = None
                 self._local.conn = None
         if conn is None:
