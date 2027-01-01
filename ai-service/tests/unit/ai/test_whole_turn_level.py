@@ -418,6 +418,8 @@ def test_a_bot_program_plays_the_rules_of_the_game(core, monkeypatch, programs, 
     state.rules_options |= options
     for _ in range(4):
         ai = bot_program.bot_player(bot, state.current_player, AIConfig(difficulty=5, think_time=60_000, rng_seed=3), state)
+        # Half a second on the clock for its search is enough to see the rules; the long wait is for a slow computer.
+        ai.command = lambda seed, full=ai.command: [*full(seed)[:-1], "0.5"]
         me = state.current_player
         while state.current_player == me and state.game_status == GameStatus.ACTIVE:
             moves = _moves_for(state)
