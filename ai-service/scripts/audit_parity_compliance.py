@@ -152,7 +152,9 @@ def main():
     print(f"  Space to reclaim: {total_non_compliant_size:.1f}MB")
 
     if args.output:
-        with open(args.output, "w") as f:
+        from app.utils.file_utils import atomic_write
+
+        with atomic_write(args.output) as f:
             json.dump(
                 {
                     "summary": {

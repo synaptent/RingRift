@@ -222,9 +222,12 @@ def main(argv: list[str]) -> int:
     }
 
     if args.output:
+        from app.utils.file_utils import atomic_write
+
         out_path = Path(args.output).expanduser().resolve()
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(aggregate, indent=2, sort_keys=True), encoding="utf-8")
+        with atomic_write(out_path, encoding="utf-8") as f:
+            json.dump(aggregate, f, indent=2, sort_keys=True)
 
     hard_fail = False
     for r in results:
