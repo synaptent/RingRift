@@ -92,9 +92,7 @@ test('choosing a line brings the board back for automatic payment and a free cho
   await expect(end).toHaveAccessibleName(/Stack height 2, cap 2, player 1/);
 });
 
-test('turning upright keeps the whole-line price and both free choices in view', async ({
-  page,
-}) => {
+async function openLandscapeMenu(page: Page) {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.addInitScript(() => localStorage.setItem('ringrift:look', 'lattice'));
   await loadFiveMarkers(page);
@@ -112,6 +110,30 @@ test('turning upright keeps the whole-line price and both free choices in view',
   await expect(buttons).toHaveCount(3);
   await menu.evaluate((el) => el.scrollIntoView({ block: 'start', behavior: 'instant' }));
   await expect(buttons.first()).toBeInViewport();
+  return { board, menu, buttons };
+}
+
+test('the line choices fit after a late resize in portrait', async ({ page }) => {
+  const { menu } = await openLandscapeMenu(page);
+  // Keep the menu taller than the screen through the rotation frames,
+  // as when the labels have yet to wrap to the new column width.
+  await menu.evaluate((el) => {
+    el.style.minHeight = 'calc(100vh + 44px)';
+  });
+  await page.setViewportSize({ width: 320, height: 480 });
+  await menu.evaluate(async (el) => {
+    for (let i = 0; i < 4; i++) {
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    }
+    el.style.removeProperty('min-height');
+  });
+  await expect(menu).toBeInViewport({ ratio: 1 });
+});
+
+test('turning upright keeps the whole-line price and both free choices in view', async ({
+  page,
+}) => {
+  const { board, menu, buttons } = await openLandscapeMenu(page);
   await page.setViewportSize({ width: 320, height: 480 });
   // Check all three before clicking. A locator click can scroll a hidden price into view.
   // Scrolling rounds to device pixels, even with fractional line heights.
