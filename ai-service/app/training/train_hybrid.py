@@ -24,6 +24,7 @@ from torch.utils.data import Dataset, DataLoader
 
 from app.ai.feature_versions import refuse_if_version_gets_lost
 from app.training.checked_games import add_option, refuse_unchecked_files
+from app.utils.file_utils import atomic_write
 from app.utils.numpy_utils import safe_load_npz
 
 logging.basicConfig(level=logging.INFO)
@@ -275,18 +276,19 @@ def main():
         if val_acc > best_val_acc:
             best_val_acc = val_acc
             epochs_without_improvement = 0
-            torch.save({
-                "model_state_dict": model.state_dict(),
-                "epoch": epoch,
-                "val_acc": val_acc,
-                "action_space_size": action_space_size,
-                "board_type": args.board_type,
-                "board_size": board_size,
-                "hidden_channels": args.hidden_channels,
-                "cnn_blocks": args.cnn_blocks,
-                "gnn_layers": args.gnn_layers,
-                "dropout": args.dropout,
-            }, output_dir / "hybrid_policy_best.pt")
+            with atomic_write(output_dir / "hybrid_policy_best.pt", mode="wb") as handle:
+                torch.save({
+                    "model_state_dict": model.state_dict(),
+                    "epoch": epoch,
+                    "val_acc": val_acc,
+                    "action_space_size": action_space_size,
+                    "board_type": args.board_type,
+                    "board_size": board_size,
+                    "hidden_channels": args.hidden_channels,
+                    "cnn_blocks": args.cnn_blocks,
+                    "gnn_layers": args.gnn_layers,
+                    "dropout": args.dropout,
+                }, handle)
             logger.info(f"  -> New best model saved (val_acc={val_acc:.4f})")
         else:
             epochs_without_improvement += 1
@@ -297,17 +299,18 @@ def main():
     logger.info(f"Training complete. Best val_acc: {best_val_acc:.4f}")
 
     # Save final model
-    torch.save({
-        "model_state_dict": model.state_dict(),
-        "epoch": args.epochs,
-        "val_acc": val_acc,
-        "action_space_size": action_space_size,
-        "board_type": args.board_type,
-        "board_size": board_size,
-        "hidden_channels": args.hidden_channels,
-        "cnn_blocks": args.cnn_blocks,
-        "gnn_layers": args.gnn_layers,
-    }, output_dir / "hybrid_policy_final.pt")
+    with atomic_write(output_dir / "hybrid_policy_final.pt", mode="wb") as handle:
+        torch.save({
+            "model_state_dict": model.state_dict(),
+            "epoch": args.epochs,
+            "val_acc": val_acc,
+            "action_space_size": action_space_size,
+            "board_type": args.board_type,
+            "board_size": board_size,
+            "hidden_channels": args.hidden_channels,
+            "cnn_blocks": args.cnn_blocks,
+            "gnn_layers": args.gnn_layers,
+        }, handle)
 
 
 if __name__ == "__main__":
