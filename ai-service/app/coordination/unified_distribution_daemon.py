@@ -40,6 +40,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -1580,13 +1581,15 @@ class UnifiedDistributionDaemon(DistributionDeliveryMixin, HandlerBase):
             symlink_name = f"ringrift_best_{config_key}.pth"
             symlink_path = models_dir / symlink_name
 
+            tmp_link = models_dir / f".{symlink_name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
             try:
-                if symlink_path.exists() or symlink_path.is_symlink():
-                    symlink_path.unlink()
-                symlink_path.symlink_to(path.name)
+                tmp_link.symlink_to(path.name)
+                os.replace(tmp_link, symlink_path)
                 created += 1
             except OSError as e:
                 logger.debug(f"Failed to create symlink {symlink_name}: {e}")
+            finally:
+                tmp_link.unlink(missing_ok=True)
 
         if created > 0:
             logger.info(f"Created {created} model symlinks")
