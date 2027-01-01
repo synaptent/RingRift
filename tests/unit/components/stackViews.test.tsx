@@ -5,7 +5,9 @@ import {
   StackArt,
   TargetArt,
 } from '../../../src/client/components/board/pieces';
+import { BoardView } from '../../../src/client/components/BoardView';
 import { LOOKS, ThemeProvider, type StackView } from '../../../src/client/contexts/ThemeContext';
+import { addStack, createTestBoard } from '../../utils/fixtures';
 
 const RINGS = [1, 2, 2];
 const every = LOOKS.flatMap((look) => [[look, '3d'] as const, [look, 'above'] as const]);
@@ -29,6 +31,22 @@ describe('the two ways to show stacks and markers', () => {
     expect(svg.innerHTML).toContain('var(--color-p1');
     expect(svg.innerHTML).toContain('var(--color-p2');
     expect(svg.innerHTML).not.toMatch(/NaN|undefined/);
+  });
+
+  it.each(LOOKS)('%s: the number of a tall stack in the top row stays on the board', (look) => {
+    const board = createTestBoard('hex8');
+    addStack(board, { x: -4, y: 0, z: 4 }, 1, 12);
+    addStack(board, { x: 0, y: 0, z: 0 }, 1, 12);
+    const svg = draw(look, '3d', <BoardView boardType="hex8" board={board} />);
+    const topOfNumber = (x: number, y: number) => {
+      const space = `button[data-x="${x}"][data-y="${y}"]`;
+      const badge = svg.querySelector(`${space} [data-piece="stack"] text`)?.previousElementSibling;
+      return Number(badge?.getAttribute('cy')) - Number(badge?.getAttribute('r'));
+    };
+    // The picture ends 78 units above the middle of a space in the top row.
+    expect(topOfNumber(-4, 0)).toBeGreaterThanOrEqual(-78);
+    // Elsewhere a stack of the same height keeps its full size.
+    expect(topOfNumber(0, 0)).toBeLessThan(-90);
   });
 
   it.each(LOOKS)('%s: piles the rings up in 3D, the lowest drawn first', (look) => {
