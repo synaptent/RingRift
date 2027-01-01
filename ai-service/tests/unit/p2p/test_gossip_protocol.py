@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+
 from app.config.coordination_defaults import GossipDefaults
 
 
@@ -512,13 +513,16 @@ class TestProcessGossipResponse:
         assert protocol.node_id not in protocol._gossip_peer_states
 
     def test_handles_empty_response(self):
-        """Test that empty response is handled gracefully."""
+        """Test that empty or None response leaves gossip state unchanged."""
         protocol = TestableGossipProtocol()
+        protocol._gossip_peer_states["existing"] = {"node_id": "existing", "version": 1}
 
         protocol._process_gossip_response({})
         protocol._process_gossip_response(None)
 
-        # Should not raise
+        assert protocol._gossip_peer_states == {"existing": {"node_id": "existing", "version": 1}}
+        assert protocol._gossip_learned_endpoints == {}
+        assert protocol._gossip_peer_manifests == {}
 
     def test_processes_known_states(self):
         """Test that known states are processed."""
@@ -875,24 +879,32 @@ class TestGossipStateTopeers:
 
     @pytest.mark.asyncio
     async def test_rate_limited(self):
-        """Test that gossip is rate limited to every 30 seconds."""
+        """Test that gossip returns early before updating timestamp or interval when rate limited."""
         protocol = TestableGossipProtocol()
-        protocol._last_gossip_time = time.time()
+        initial_time = time.time()
+        protocol._last_gossip_time = initial_time
 
-        # Should return early due to rate limiting
-        await protocol._gossip_state_to_peers()
+        with patch.object(protocol, "_update_adaptive_gossip_interval") as mock_update, \
+             patch.object(protocol, "_build_local_gossip_state") as mock_build:
+            await protocol._gossip_state_to_peers()
 
-        # No gossip should have happened
-        # (we'd need to mock more to verify this, but no exception means success)
+        assert protocol._last_gossip_time == initial_time
+        mock_update.assert_not_called()
+        mock_build.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_skips_when_no_peers(self):
-        """Test that gossip is skipped when no peers."""
+        """Test that gossip updates timestamp and skips network sends when no alive peers exist."""
         protocol = TestableGossipProtocol()
         protocol._last_gossip_time = 0  # Allow gossip
 
-        # Should complete without error
-        await protocol._gossip_state_to_peers()
+        with patch.object(protocol, "_build_local_gossip_state", wraps=protocol._build_local_gossip_state) as mock_build, \
+             patch("scripts.p2p.network.get_client_session") as mock_session:
+            await protocol._gossip_state_to_peers()
+
+        assert protocol._last_gossip_time > 0
+        mock_build.assert_called_once()
+        mock_session.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_calls_cleanup(self):
@@ -919,24 +931,32 @@ class TestAntiEntropyRepair:
 
     @pytest.mark.asyncio
     async def test_rate_limited(self):
-        """Test that anti-entropy is rate limited to every 5 minutes."""
+        """Test that anti-entropy returns early without building or sending when rate limited."""
         protocol = TestableGossipProtocol()
-        protocol._last_anti_entropy_repair = time.time()
+        initial_time = time.time()
+        protocol._last_anti_entropy_repair = initial_time
 
-        # Should return early due to rate limiting
-        await protocol._gossip_anti_entropy_repair()
+        with patch.object(protocol, "_build_anti_entropy_state_async", new_callable=AsyncMock) as mock_build, \
+             patch.object(protocol, "_send_anti_entropy_request", new_callable=AsyncMock) as mock_send:
+            await protocol._gossip_anti_entropy_repair()
 
-        # Success if no exception
+        assert protocol._last_anti_entropy_repair == initial_time
+        mock_build.assert_not_awaited()
+        mock_send.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_skips_when_no_peers(self):
-        """Test that anti-entropy is skipped when no peers."""
+        """Test that anti-entropy records attempt time and skips state exchange with no peers."""
         protocol = TestableGossipProtocol()
         protocol._last_anti_entropy_repair = 0  # Allow
 
-        await protocol._gossip_anti_entropy_repair()
+        with patch.object(protocol, "_build_anti_entropy_state_async", new_callable=AsyncMock) as mock_build, \
+             patch.object(protocol, "_send_anti_entropy_request", new_callable=AsyncMock) as mock_send:
+            await protocol._gossip_anti_entropy_repair()
 
-        # Success if no exception
+        assert protocol._last_anti_entropy_repair > 0
+        mock_build.assert_not_awaited()
+        mock_send.assert_not_awaited()
 
 
 class TestGossipCompression:
@@ -945,8 +965,6 @@ class TestGossipCompression:
     @pytest.mark.asyncio
     async def test_compresses_payload(self):
         """Test that gossip payload is compressed with gzip."""
-        protocol = TestableGossipProtocol()
-
         # Create a large payload
         payload = {"data": "x" * 1000}
         json_bytes = json.dumps(payload).encode("utf-8")

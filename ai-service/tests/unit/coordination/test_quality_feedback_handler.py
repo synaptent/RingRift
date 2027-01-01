@@ -300,19 +300,39 @@ class TestAssessSelfplayQuality:
 class TestTriggerQualityCheck:
     """Tests for _trigger_quality_check."""
 
-    def test_high_priority_for_anomalies(self, handler):
-        """Test that trigger_quality_check runs without error for anomalies.
+    def test_high_priority_for_anomalies(self, handler, monkeypatch):
+        """Test that anomaly reasons request a high-priority quality check."""
+        emitter = AsyncMock()
+        monkeypatch.setattr(
+            "app.coordination.event_router.emit_quality_check_requested",
+            emitter,
+        )
 
-        The actual emit_quality_check_requested is imported inside the method,
-        so we just verify the method doesn't raise for high-priority reasons.
-        """
-        # Should not raise even if emit_quality_check_requested is unavailable
         handler._trigger_quality_check("hex8_2p", "training_loss_anomaly")
 
-    def test_normal_priority_for_regular_checks(self, handler):
-        """Test that regular checks use normal priority."""
-        # Should not raise
+        emitter.assert_awaited_once_with(
+            config_key="hex8_2p",
+            reason="training_loss_anomaly",
+            source="QualityFeedbackHandler",
+            priority="high",
+        )
+
+    def test_normal_priority_for_regular_checks(self, handler, monkeypatch):
+        """Test that regular checks request a normal-priority quality check."""
+        emitter = AsyncMock()
+        monkeypatch.setattr(
+            "app.coordination.event_router.emit_quality_check_requested",
+            emitter,
+        )
+
         handler._trigger_quality_check("square8_2p", "scheduled_check")
+
+        emitter.assert_awaited_once_with(
+            config_key="square8_2p",
+            reason="scheduled_check",
+            source="QualityFeedbackHandler",
+            priority="normal",
+        )
 
     def test_falls_back_to_asyncio_run_when_no_loop(self, handler, monkeypatch):
         """If no event loop is running, the quality-check emitter should still run."""
@@ -348,18 +368,53 @@ class TestTriggerQualityCheck:
 class TestEmitExplorationAdjustment:
     """Tests for _emit_exploration_adjustment."""
 
-    def test_low_quality_increases_exploration(self, handler):
-        """Test low quality increases exploration parameters."""
-        # This method emits events, so we verify it doesn't raise
+    def test_low_quality_increases_exploration(self, handler, monkeypatch):
+        """Test low quality with declining trend increases difficulty, budget, and temp boost."""
+        mock_publish_sync = MagicMock()
+        monkeypatch.setattr(
+            "app.coordination.event_router.publish_sync",
+            mock_publish_sync,
+        )
+
         handler._emit_exploration_adjustment("hex8_2p", 0.3, "declining")
 
-    def test_high_quality_reduces_budget(self, handler):
-        """Test high quality can reduce budget."""
+        mock_publish_sync.assert_called_once()
+        payload = mock_publish_sync.call_args.args[1]
+        assert payload["config_key"] == "hex8_2p"
+        assert payload["position_difficulty"] == "hard"
+        assert payload["mcts_budget_multiplier"] == 1.5
+        assert payload["exploration_temp_boost"] == pytest.approx(1.3 * 1.2)
+        assert mock_publish_sync.call_args.kwargs["source"] == "QualityFeedbackHandler"
+
+    def test_high_quality_reduces_budget(self, handler, monkeypatch):
+        """Test high quality reduces MCTS budget multiplier to 0.8."""
+        mock_publish_sync = MagicMock()
+        monkeypatch.setattr(
+            "app.coordination.event_router.publish_sync",
+            mock_publish_sync,
+        )
+
         handler._emit_exploration_adjustment("hex8_2p", 0.95, "improving")
 
-    def test_normal_quality_baseline(self, handler):
-        """Test normal quality uses baseline parameters."""
+        mock_publish_sync.assert_called_once()
+        payload = mock_publish_sync.call_args.args[1]
+        assert payload["config_key"] == "hex8_2p"
+        assert payload["position_difficulty"] == "normal"
+        assert payload["mcts_budget_multiplier"] == 0.8
+        assert payload["exploration_temp_boost"] == 1.0
+        assert mock_publish_sync.call_args.kwargs["source"] == "QualityFeedbackHandler"
+
+    def test_normal_quality_baseline(self, handler, monkeypatch):
+        """Test normal stable quality matches baseline and skips event emission."""
+        mock_publish_sync = MagicMock()
+        monkeypatch.setattr(
+            "app.coordination.event_router.publish_sync",
+            mock_publish_sync,
+        )
+
         handler._emit_exploration_adjustment("hex8_2p", 0.75, "stable")
+
+        mock_publish_sync.assert_not_called()
 
     def test_uses_publish_sync_for_nonbaseline_adjustments(self, handler, monkeypatch):
         """Exploration adjustments should publish synchronously from sync code."""
