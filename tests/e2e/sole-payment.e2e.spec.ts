@@ -130,6 +130,31 @@ test('turning upright keeps the whole-line price and both free choices in view',
   await expect(board.getByRole('button', { name: /Remove 1 ring from this stack/ })).toHaveCount(2);
 });
 
+test('a phone shows the long line question without hiding the markers', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.addInitScript(() => localStorage.setItem('ringrift:look', 'lattice'));
+  await loadFiveMarkers(page);
+  await page.setViewportSize({ width: 320, height: 480 });
+  await page.addStyleTag({ content: 'html { font-size: 200% !important }' });
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  const board = page.getByTestId('board-view');
+  const cell = (x: number, y: number) => board.locator(`button[data-x="${x}"][data-y="${y}"]`);
+  await expect(cell(5, 1)).toHaveAccessibleName(/Stack height 2/);
+  await cell(5, 1).click();
+  await expect(cell(5, 3)).toHaveClass(/valid-move-cell/);
+  await cell(5, 3).click();
+  const guide = page.getByTestId('turn-guide');
+  const menu = page.getByRole('group', { name: 'Ways to take this line' });
+  await expect(menu.getByRole('button')).toHaveCount(3);
+  await expect(guide.getByRole('heading')).toBeInViewport({ ratio: 1 });
+  await expect(guide.getByRole('heading')).toHaveText('Take all or part?');
+  await expect(board).toBeInViewport({ ratio: 0.99 });
+  await expect(cell(3, 1)).toHaveAccessibleName(/Show line choices/);
+  await cell(3, 1).click();
+  await expect(menu).toBeFocused();
+  await expect(menu).toBeInViewport({ ratio: 0.99 });
+});
+
 test('a shared marker reveals both free ranges together at double text size', async ({ page }) => {
   await loadFiveMarkers(page);
   await page.setViewportSize({ width: 320, height: 568 });

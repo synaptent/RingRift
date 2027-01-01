@@ -96,6 +96,7 @@
   /* The clock already sits above the heading when space is tight.
      Keep the first instruction at least as large as the body text. */
   @container local-guide (width < 16rem) {
+    .game-table-guide:has([data-line-reward]) h2,
     .game-table-guide :is([data-phase='ring_placement'], [data-phase='movement']) h2 {
       font-size: clamp(1rem, 10cqi, 1.6rem);
       line-height: 1;

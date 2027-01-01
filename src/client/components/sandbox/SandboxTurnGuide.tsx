@@ -72,12 +72,12 @@ const SIDE_BY_SIDE = '(35rem <= width < 64rem) and (orientation: landscape)';
 
 // A player can keep tapping the pinned board after scrolling past
 // the next instruction or the next player's name and clock.
-function revealInstruction(panel: HTMLElement | null, declined: boolean) {
+function revealInstruction(panel: HTMLElement | null, makeRoom: boolean) {
   const guide = panel?.closest<HTMLElement>('.game-table-guide');
   const board = guide?.closest('.game-table')?.querySelector<HTMLElement>('.game-table-board');
   if (!panel || !guide || !board) return;
   const top = guide.getBoundingClientRect().top;
-  if (top >= 0 && !declined) return;
+  if (top >= 0 && !makeRoom) return;
   if (document.querySelector('[aria-modal="true"], dialog[open]')) return;
   if (document.activeElement !== document.body && !board.contains(document.activeElement)) return;
 
@@ -155,6 +155,27 @@ function useLocalGuide(
       revealInstruction(panel.current, declined);
     }
   }, [engine, helpOpen, history, human, jump, moves, phase, playing, seat, title]);
+
+  // Keep the markers playable and show the decision below them. Don't
+  // move a new cell under a repeat tap or interrupt a player who scrolled.
+  useLayoutEffect(() => {
+    const prompt = panel.current;
+    if (
+      !engine ||
+      !human ||
+      helpOpen ||
+      phase !== 'line_processing' ||
+      !prompt?.querySelector('[data-line-reward]')
+    )
+      return;
+    const start = window.scrollY;
+    const timer = window.setTimeout(() => {
+      if (window.scrollY === start && prompt.querySelector('[data-line-reward]')) {
+        revealInstruction(prompt, true);
+      }
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [engine, human, helpOpen, phase, title]);
 
   // Turning upright can keep a long reply or hint in view but lose the
   // board beside it, including a marked area or a choice of payment stacks.
