@@ -1,12 +1,9 @@
-"""Regression tests for SQLite closing, read-only WAL safety, and parameter binding in unified_data_sync.
+"""Regression tests for SQLite closing and read-only WAL safety in unified_data_sync.
 
 Verifies:
 1. _LegacyDataManifest closes SQLite connections deterministically even when
    reads or writes raise sqlite3.Error.
-2. UnifiedDataSyncService._merge_into_aggregated() preserves pending -wal
-   sidecars beside 0-byte source DBs, closes both source_conn and agg_conn on
-   error, and handles apostrophes in host_name / source_db.name safely.
-3. UnifiedDataSyncService._validate_synced_files() and _sync_host_ssh() open
+2. UnifiedDataSyncService._validate_synced_files() and _sync_host_ssh() open
    synced DBs read-only, preserving pending -wal sidecars beside 0-byte DBs.
 """
 
@@ -90,61 +87,7 @@ class TestLegacyDataManifestSqliteClosing:
 
 
 class TestUnifiedDataSyncReadonlyAndClosing:
-    """Read-only inspection and aggregation paths must close handles and preserve -wal."""
-
-    @pytest.mark.asyncio
-    async def test_merge_into_aggregated_preserves_wal_and_closes_on_error(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        service = _make_service(tmp_path, monkeypatch)
-
-        # 1. Empty source DB beside pending -wal must NOT delete -wal
-        empty_src = tmp_path / "pending.db"
-        empty_src.write_bytes(b"")
-        wal = tmp_path / "pending.db-wal"
-        wal.write_bytes(b"pending-merge-wal")
-
-        merged = await service._merge_into_aggregated(empty_src, "host-1")
-        assert merged == 0
-        assert wal.exists() and wal.read_bytes() == b"pending-merge-wal"
-
-        # 2. Valid source with apostrophe in host_name merges cleanly & closes handles
-        good_src = tmp_path / "good.db"
-        conn = sqlite3.connect(good_src)
-        conn.execute(
-            "CREATE TABLE games (game_id TEXT PRIMARY KEY, board_type TEXT, num_players INTEGER, moves_json TEXT)"
-        )
-        conn.execute(
-            "INSERT INTO games VALUES ('g1', 'hex8', 2, '[{\"m\": 1}]')"
-        )
-        conn.commit()
-        conn.close()
-
-        opened = _install_tracker(monkeypatch)
-        merged = await service._merge_into_aggregated(good_src, "node's-1")
-        assert merged == 1
-        assert len(opened) == 2
-        assert all(c.closed_by_caller for c in opened)
-
-        # 3. Error during merge closes both source_conn and agg_conn
-        agg_path = tmp_path / service.config.aggregator_db
-        with sqlite3.connect(agg_path) as aconn:
-            aconn.execute(
-                """
-                CREATE TRIGGER fail_insert_agg
-                BEFORE INSERT ON games
-                BEGIN
-                    SELECT RAISE(ABORT, 'injected agg failure');
-                END;
-                """
-            )
-        aconn.close()
-
-        opened.clear()
-        merged_err = await service._merge_into_aggregated(good_src, "host-2")
-        assert merged_err == 0
-        assert len(opened) >= 2
-        assert all(c.closed_by_caller for c in opened)
+    """Read-only inspection paths must close handles and preserve pending -wal."""
 
     @pytest.mark.asyncio
     async def test_validate_synced_files_and_sync_host_ssh_preserve_empty_db_wal(

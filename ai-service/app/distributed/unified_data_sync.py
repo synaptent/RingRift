@@ -1035,107 +1035,115 @@ class UnifiedDataSyncService:
             return 0
 
         try:
-            # Open source database read-only so empty DBs beside pending -wal are preserved
-            with closing(open_readonly_sqlite(source_db, recover_hot_journal=True)) as source_conn:
-                source_cursor = source_conn.cursor()
+            # Open source database
+            source_conn = sqlite3.connect(source_db)
+            source_cursor = source_conn.cursor()
 
-                # Check if source has games table
-                source_cursor.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name='games'"
+            # Check if source has games table
+            source_cursor.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='games'"
+            )
+            if not source_cursor.fetchone():
+                source_conn.close()
+                return 0
+
+            # Check if source has game_moves table (canonical schema)
+            source_cursor.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='game_moves'"
+            )
+            has_game_moves_table = source_cursor.fetchone() is not None
+
+            # Get game count before
+            agg_conn = sqlite3.connect(aggregated_path)
+            agg_cursor = agg_conn.cursor()
+
+            # Ensure aggregated DB has the games table
+            agg_cursor.execute("""
+                CREATE TABLE IF NOT EXISTS games (
+                    game_id TEXT PRIMARY KEY,
+                    board_type TEXT,
+                    num_players INTEGER,
+                    moves_json TEXT,
+                    winner INTEGER,
+                    final_scores TEXT,
+                    timestamp REAL,
+                    source_host TEXT,
+                    source_db TEXT
                 )
-                if not source_cursor.fetchone():
-                    return 0
+            """)
+            agg_cursor.execute("CREATE INDEX IF NOT EXISTS idx_games_board ON games(board_type, num_players)")
 
-                # Check if source has game_moves table (canonical schema)
-                source_cursor.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name='game_moves'"
+            count_before = agg_cursor.execute("SELECT COUNT(*) FROM games").fetchone()[0]
+
+            # Attach source database
+            agg_cursor.execute(f"ATTACH DATABASE ? AS source", (str(source_db),))
+
+            # Get columns from source
+            source_cursor.execute("PRAGMA table_info(games)")
+            source_columns = {row[1] for row in source_cursor.fetchall()}
+
+            # Build insert statement with available columns
+            common_cols = ["game_id", "board_type", "num_players", "moves_json", "winner", "final_scores", "timestamp"]
+            available_cols = [c for c in common_cols if c in source_columns]
+
+            if "game_id" not in available_cols:
+                source_conn.close()
+                agg_conn.close()
+                return 0
+
+            # Add source metadata
+            select_cols = ", ".join(f"source.games.{c}" for c in available_cols)
+            insert_cols = ", ".join(available_cols) + ", source_host, source_db"
+            placeholders = f"{select_cols}, '{host_name}', '{source_db.name}'"
+
+            # CRITICAL: Only insert games that have move data
+            # This prevents orphan games (metadata without moves) from polluting the database
+            if has_game_moves_table:
+                # Source uses canonical schema with separate game_moves table
+                # Only copy games that have sufficient moves in game_moves table
+                agg_cursor.execute(f"""
+                    INSERT OR IGNORE INTO games ({insert_cols})
+                    SELECT {placeholders}
+                    FROM source.games g
+                    INNER JOIN (
+                        SELECT game_id, COUNT(*) as move_count
+                        FROM source.game_moves
+                        GROUP BY game_id
+                        HAVING move_count >= {MIN_MOVES_REQUIRED}
+                    ) gm ON g.game_id = gm.game_id
+                """)
+            elif "moves_json" in source_columns:
+                # Source uses embedded moves_json column
+                # Only copy games with non-empty moves_json
+                agg_cursor.execute(f"""
+                    INSERT OR IGNORE INTO games ({insert_cols})
+                    SELECT {placeholders}
+                    FROM source.games
+                    WHERE moves_json IS NOT NULL AND moves_json != '' AND moves_json != '[]'
+                """)
+            else:
+                # Source has no move data at all - skip this database
+                logger.warning(
+                    f"Skipping {source_db.name} from {host_name}: "
+                    f"no game_moves table or moves_json column (metadata-only database)"
                 )
-                has_game_moves_table = source_cursor.fetchone() is not None
+                agg_cursor.execute("DETACH DATABASE source")
+                source_conn.close()
+                agg_conn.close()
+                return 0
 
-                # Get columns from source
-                source_cursor.execute("PRAGMA table_info(games)")
-                source_columns = {row[1] for row in source_cursor.fetchall()}
+            agg_conn.commit()
+            mark_undamaged(aggregated_path)
 
-                common_cols = ["game_id", "board_type", "num_players", "moves_json", "winner", "final_scores", "timestamp"]
-                available_cols = [c for c in common_cols if c in source_columns]
-                if "game_id" not in available_cols:
-                    return 0
+            # Get count after
+            count_after = agg_cursor.execute("SELECT COUNT(*) FROM games").fetchone()[0]
 
-                with closing(sqlite3.connect(aggregated_path)) as agg_conn:
-                    agg_cursor = agg_conn.cursor()
+            agg_cursor.execute("DETACH DATABASE source")
+            source_conn.close()
+            agg_conn.close()
 
-                    # Ensure aggregated DB has the games table
-                    agg_cursor.execute("""
-                        CREATE TABLE IF NOT EXISTS games (
-                            game_id TEXT PRIMARY KEY,
-                            board_type TEXT,
-                            num_players INTEGER,
-                            moves_json TEXT,
-                            winner INTEGER,
-                            final_scores TEXT,
-                            timestamp REAL,
-                            source_host TEXT,
-                            source_db TEXT
-                        )
-                    """)
-                    agg_cursor.execute("CREATE INDEX IF NOT EXISTS idx_games_board ON games(board_type, num_players)")
-
-                    count_before = agg_cursor.execute("SELECT COUNT(*) FROM games").fetchone()[0]
-
-                    # Attach source database
-                    agg_cursor.execute("ATTACH DATABASE ? AS source", (str(source_db),))
-
-                    insert_cols = ", ".join(available_cols) + ", source_host, source_db"
-                    select_cols = ", ".join(f"source.games.{c}" for c in available_cols)
-                    g_select_cols = ", ".join(f"g.{c}" for c in available_cols)
-
-                    # CRITICAL: Only insert games that have move data
-                    # This prevents orphan games (metadata without moves) from polluting the database
-                    if has_game_moves_table:
-                        # Source uses canonical schema with separate game_moves table
-                        # Only copy games that have sufficient moves in game_moves table
-                        agg_cursor.execute(
-                            f"""
-                            INSERT OR IGNORE INTO games ({insert_cols})
-                            SELECT {g_select_cols}, ?, ?
-                            FROM source.games g
-                            INNER JOIN (
-                                SELECT game_id, COUNT(*) as move_count
-                                FROM source.game_moves
-                                GROUP BY game_id
-                                HAVING move_count >= ?
-                            ) gm ON g.game_id = gm.game_id
-                            """,
-                            (host_name, source_db.name, MIN_MOVES_REQUIRED),
-                        )
-                    elif "moves_json" in source_columns:
-                        # Source uses embedded moves_json column
-                        # Only copy games with non-empty moves_json
-                        agg_cursor.execute(
-                            f"""
-                            INSERT OR IGNORE INTO games ({insert_cols})
-                            SELECT {select_cols}, ?, ?
-                            FROM source.games
-                            WHERE moves_json IS NOT NULL AND moves_json != '' AND moves_json != '[]'
-                            """,
-                            (host_name, source_db.name),
-                        )
-                    else:
-                        # Source has no move data at all - skip this database
-                        logger.warning(
-                            f"Skipping {source_db.name} from {host_name}: "
-                            f"no game_moves table or moves_json column (metadata-only database)"
-                        )
-                        agg_cursor.execute("DETACH DATABASE source")
-                        return 0
-
-                    agg_conn.commit()
-                    mark_undamaged(aggregated_path)
-
-                    # Get count after
-                    count_after = agg_cursor.execute("SELECT COUNT(*) FROM games").fetchone()[0]
-                    agg_cursor.execute("DETACH DATABASE source")
-                    return count_after - count_before
+            new_games = count_after - count_before
+            return new_games
 
         except Exception as e:
             logger.warning(f"Failed to merge {source_db.name} from {host_name}: {e}")
