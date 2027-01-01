@@ -26,6 +26,7 @@ from app.config.coordination_defaults import (
     build_ssh_options_list as centralized_build_ssh_options_list,
     get_ssh_connect_timeout,
 )
+from app.utils.async_utils import communicate_or_kill
 from app.utils.remote_database import raise_if_refused
 
 logger = logging.getLogger(__name__)
@@ -174,10 +175,7 @@ class RsyncCommand:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout_bytes, stderr_bytes = await asyncio.wait_for(
-            proc.communicate(),
-            timeout=self.timeout,
-        )
+        stdout_bytes, stderr_bytes = await communicate_or_kill(proc, timeout=self.timeout)
         return (
             proc.returncode or 0,
             stdout_bytes.decode() if stdout_bytes else "",

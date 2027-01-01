@@ -34,6 +34,7 @@ from app.config.env import env
 from app.coordination.contracts import HealthCheckResult
 from app.coordination.handler_base import HandlerBase
 from app.distributed.data_events import DataEventType
+from app.utils.async_utils import communicate_or_kill
 
 logger = logging.getLogger(__name__)
 
@@ -356,12 +357,10 @@ class ConfigSyncDaemon(HandlerBase):
                 cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,  # a timeout then ends rsync, not only the shell
             )
 
-            stdout, stderr = await asyncio.wait_for(
-                proc.communicate(),
-                timeout=self._sync_timeout,
-            )
+            stdout, stderr = await communicate_or_kill(proc, timeout=self._sync_timeout)
 
             if proc.returncode != 0:
                 logger.error(
@@ -513,12 +512,10 @@ class ConfigSyncDaemon(HandlerBase):
                 cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,  # a timeout then ends rsync, not only the shell
             )
 
-            stdout, stderr = await asyncio.wait_for(
-                proc.communicate(),
-                timeout=self._sync_timeout,
-            )
+            stdout, stderr = await communicate_or_kill(proc, timeout=self._sync_timeout)
 
             if proc.returncode != 0:
                 logger.error(

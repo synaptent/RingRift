@@ -164,6 +164,7 @@ class DistributionConfig:
 
 
 from app.coordination.distribution_delivery_mixin import DistributionDeliveryMixin
+from app.utils.async_utils import communicate_or_kill
 
 class UnifiedDistributionDaemon(DistributionDeliveryMixin, HandlerBase):
     """Daemon that distributes models and NPZ files to cluster nodes.
@@ -1467,10 +1468,7 @@ class UnifiedDistributionDaemon(DistributionDeliveryMixin, HandlerBase):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, _ = await asyncio.wait_for(
-                process.communicate(),
-                timeout=self.config.checksum_timeout_seconds,
-            )
+            stdout, _ = await communicate_or_kill(process, timeout=self.config.checksum_timeout_seconds)
 
             if process.returncode == 0:
                 remote_checksum = stdout.decode().strip()
