@@ -501,8 +501,12 @@ class EloSyncLoop(BaseLoop):
         The coordinator generates elo_progress.db via EloProgressTracker.
         """
         import os
+        import sqlite3
+        import stat
         import tempfile
+        from contextlib import closing, suppress
         from pathlib import Path
+        from app.utils.sqlite_utils import SQLITE_SIDECAR_SUFFIXES
 
         # Only non-coordinator nodes need to pull
         is_coordinator = os.environ.get("RINGRIFT_IS_COORDINATOR", "").lower() == "true"
@@ -516,6 +520,35 @@ class EloSyncLoop(BaseLoop):
             logger.debug(f"[{self.name}] No coordinator URL available for elo_progress sync")
             return
 
+        def _install_verified_sqlite(local_path: Path, payload: bytes) -> None:
+            if len(payload) < 100 or payload[:16] != b"SQLite format 3\x00":
+                raise sqlite3.DatabaseError("Downloaded elo_progress.db is not a valid SQLite file")
+            local_path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(
+                dir=local_path.parent, prefix=f".{local_path.name}."
+            ) as tmp_dir:
+                staged = Path(tmp_dir) / local_path.name
+                with open(staged, "wb") as tmp:
+                    tmp.write(payload)
+                    tmp.flush()
+                    os.fsync(tmp.fileno())
+                with closing(
+                    sqlite3.connect(f"{staged.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
+                ) as conn:
+                    check = conn.execute("PRAGMA quick_check").fetchall()
+                if check != [("ok",)]:
+                    raise sqlite3.DatabaseError(f"elo_progress.db quick_check failed: {check}")
+                existing_mode: int | None = None
+                with suppress(OSError):
+                    existing_mode = stat.S_IMODE(local_path.stat().st_mode)
+                if existing_mode is not None:
+                    with suppress(OSError):
+                        os.chmod(staged, existing_mode)
+                os.replace(staged, local_path)
+            for suffix in SQLITE_SIDECAR_SUFFIXES:
+                with suppress(OSError):
+                    local_path.with_name(f"{local_path.name}{suffix}").unlink(missing_ok=True)
+
         try:
             import aiohttp
 
@@ -525,17 +558,8 @@ class EloSyncLoop(BaseLoop):
                     if resp.status == 200:
                         content = await resp.read()
                         if content:
-                            # Atomic write to prevent corruption
                             local_path = Path("data/elo_progress.db")
-                            local_path.parent.mkdir(parents=True, exist_ok=True)
-
-                            with tempfile.NamedTemporaryFile(
-                                dir=local_path.parent, delete=False, suffix=".db"
-                            ) as tmp:
-                                tmp.write(content)
-                                tmp_path = Path(tmp.name)
-
-                            tmp_path.rename(local_path)
+                            await asyncio.to_thread(_install_verified_sqlite, local_path, content)
                             logger.info(
                                 f"[{self.name}] Synced elo_progress.db ({len(content)} bytes) "
                                 f"from coordinator"
