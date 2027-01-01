@@ -40,6 +40,7 @@ from typing import Optional
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.ai.heuristic_weights import BASE_V1_BALANCED_WEIGHTS
+from app.utils.file_utils import atomic_write
 
 HeuristicWeights = dict[str, float]
 
@@ -375,7 +376,7 @@ def main():
         print(f"\nMerged {len(files)} files for {num_players}-player games")
 
     # Write output
-    with open(args.output, "w", encoding="utf-8") as f:
+    with atomic_write(args.output, mode="w", encoding="utf-8") as f:
         json.dump(output_data, f, indent=2)
 
     print(f"\nOutput written to: {args.output}")

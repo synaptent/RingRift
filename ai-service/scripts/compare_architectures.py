@@ -40,6 +40,8 @@ from typing import Any
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from app.utils.file_utils import atomic_write
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -537,7 +539,7 @@ def save_report(report: ComparisonReport, path: str) -> None:
     output_path = Path(path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    with open(output_path, "w") as f:
+    with atomic_write(output_path, mode="w", encoding="utf-8") as f:
         json.dump(report.to_dict(), f, indent=2)
 
     logger.info(f"Report saved to {path}")
