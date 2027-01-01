@@ -508,9 +508,8 @@ class TestDataConsolidationDaemon:
         initial_history_len = len(daemon._stats_history)
         await daemon._process_pending_consolidations()
 
-        # Config should be removed but no new stats added (skipped)
-        # Actually it stays in pending because cooldown check is inside
-        # the processing loop
+        # No new consolidation stats should be recorded while under cooldown
+        assert len(daemon._stats_history) == initial_history_len
 
 
 class TestSingletonPattern:
