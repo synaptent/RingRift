@@ -430,7 +430,9 @@ class UnifiedNodeHealthDaemon(HandlerBase):
 
             # Write if updated
             if updated:
-                with open(config_path, "w") as f:
+                from app.utils.file_utils import atomic_write
+
+                with atomic_write(config_path) as f:
                     yaml.dump(config, f, default_flow_style=False)
                 logger.info("[Daemon] Updated hosts config")
 

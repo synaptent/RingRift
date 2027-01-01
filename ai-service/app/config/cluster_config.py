@@ -1357,8 +1357,10 @@ def add_or_update_node(
             data["hosts"][node_name] = node_config
             logger.info(f"Added new node to config: {node_name}")
 
-        # Write back to file
-        with open(config_path, "w") as f:
+        # Write back to file atomically
+        from app.utils.file_utils import atomic_write
+
+        with atomic_write(config_path) as f:
             yaml.safe_dump(data, f, default_flow_style=False, sort_keys=False)
 
         # Clear cache to reload updated config
@@ -1438,8 +1440,10 @@ def remove_node(
         del data["hosts"][node_name]
         logger.info(f"Removed node from config: {node_name}")
 
-        # Write back to file
-        with open(config_path, "w") as f:
+        # Write back to file atomically
+        from app.utils.file_utils import atomic_write
+
+        with atomic_write(config_path) as f:
             yaml.safe_dump(data, f, default_flow_style=False, sort_keys=False)
 
         # Clear cache to reload updated config
