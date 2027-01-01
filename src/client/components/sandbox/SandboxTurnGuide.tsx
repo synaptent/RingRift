@@ -69,6 +69,7 @@ function takeoverMove(state: GameState, engine: NonNullable<Props['engine']>) {
 }
 
 const SIDE_BY_SIDE = '(35rem <= width < 64rem) and (orientation: landscape)';
+const READER_INPUT = ['wheel', 'touchmove', 'keydown', 'mousedown'] as const;
 
 // A player can keep tapping the pinned board after scrolling past
 // the next instruction or the next player's name and clock.
@@ -219,24 +220,10 @@ function useLocalGuide(
           // The labels can still span an extra row after both frames.
           // Recheck the same offer once it fits, unless the reader moved.
           if (typeof ResizeObserver === 'undefined') return;
-          let scroll = window.scrollY;
-          let documentTop = top + scroll;
           resize = new ResizeObserver((_, observer) => {
-            // The browser may anchor the board while the heading also wraps.
-            // A reader scrolling leaves the menu in the same place on the page.
-            const bounds = menu.getBoundingClientRect();
-            const y = window.scrollY;
-            const nextTop = bounds.top + y;
-            const readerMoved = Math.abs(y - scroll) > 1 && Math.abs(nextTop - documentTop) <= 1;
-            if (!menu.isConnected || readerMoved) {
-              observer.disconnect();
-            } else if (bounds.height <= window.innerHeight) {
-              observer.disconnect();
-              restore();
-            } else {
-              scroll = y;
-              documentTop = nextTop;
-            }
+            if (menu.getBoundingClientRect().height > window.innerHeight) return;
+            observer.disconnect();
+            if (menu.isConnected) restore();
           });
           resize.observe(menu);
           // The board can finish resizing before the labels wrap.
@@ -270,9 +257,14 @@ function useLocalGuide(
         frame = requestAnimationFrame(restore);
       });
     };
+    // The browser also scrolls by itself while labels wrap, so the scroll
+    // position cannot tell who moved. Only the reader's own input can.
+    const readerMoved = () => resize?.disconnect();
     layout.addEventListener('change', rotate);
+    READER_INPUT.forEach((type) => window.addEventListener(type, readerMoved, { passive: true }));
     return () => {
       layout.removeEventListener('change', rotate);
+      READER_INPUT.forEach((type) => window.removeEventListener(type, readerMoved));
       visibility?.disconnect();
       resize?.disconnect();
       if (frame !== undefined) cancelAnimationFrame(frame);
