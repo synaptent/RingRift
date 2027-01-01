@@ -34,6 +34,7 @@ from app.training.config import TrainConfig
 from app.training.env import get_theoretical_max_moves
 from app.training.generate_data import generate_dataset
 from app.training.train import train_from_file
+from app.utils.file_utils import atomic_write
 from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("descent_vs_mcts")
@@ -85,7 +86,7 @@ def run_experiment(
 
     # Save config
     config_path = run_dir / "config.json"
-    with open(config_path, "w") as f:
+    with atomic_write(config_path, mode="w", encoding="utf-8") as f:
         json.dump(results["config"], f, indent=2)
 
     # =========================================================================
@@ -288,7 +289,7 @@ def run_experiment(
     # Save final results
     # =========================================================================
     results_path = run_dir / "results.json"
-    with open(results_path, "w") as f:
+    with atomic_write(results_path, mode="w", encoding="utf-8") as f:
         json.dump(results, f, indent=2)
 
     # Print summary
