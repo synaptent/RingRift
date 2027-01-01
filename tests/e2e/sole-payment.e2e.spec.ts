@@ -99,6 +99,10 @@ async function playFiveMarkerLine(page: Page, crossing = false) {
   const board = page.getByTestId('board-view');
   const cell = (x: number, y: number) => board.locator(`button[data-x="${x}"][data-y="${y}"]`);
   await expect(cell(5, 1)).toHaveAccessibleName(/Stack height 2/);
+  // At large text the load message covers this stack and takes the click.
+  // It stays for as long as the pointer rests on it.
+  await page.mouse.move(1, page.viewportSize()!.height - 1);
+  await expect(page.getByText('Loaded scenario: Five in a row')).toHaveCount(0);
   await cell(5, 1).click();
   const landing = cell(crossing ? 7 : 5, 3);
   await expect(landing).toHaveClass(/valid-move-cell/);
