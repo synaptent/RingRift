@@ -404,10 +404,9 @@ class InitializationManager:
         import socket
         try:
             # Connect to a public DNS to determine local IP
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.connect(("8.8.8.8", 80))
-            ip = s.getsockname()[0]
-            s.close()
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("8.8.8.8", 80))
+                ip = s.getsockname()[0]
             return ip
         except Exception:
             return "127.0.0.1"

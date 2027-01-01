@@ -432,10 +432,9 @@ class AdvertiseValidationMixin(P2PMixinBase):
             # netifaces not available, try socket approach
             try:
                 # Get primary outbound IPv4
-                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                s.connect(("8.8.8.8", 80))
-                local_ip = s.getsockname()[0]
-                s.close()
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                    s.connect(("8.8.8.8", 80))
+                    local_ip = s.getsockname()[0]
                 if local_ip and local_ip != "127.0.0.1":
                     ips.add(local_ip)
             except Exception:
