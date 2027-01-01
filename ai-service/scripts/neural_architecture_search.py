@@ -55,6 +55,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import numpy as np
 
+from app.utils.file_utils import atomic_write
+
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 
 logging.basicConfig(
@@ -658,7 +660,7 @@ def save_nas_state(state: NASState, output_dir: Path):
     output_dir.mkdir(parents=True, exist_ok=True)
 
     state_file = output_dir / "nas_state.json"
-    with open(state_file, "w") as f:
+    with atomic_write(state_file, "w", encoding="utf-8") as f:
         json.dump({
             "run_id": state.run_id,
             "strategy": state.strategy,
@@ -677,7 +679,7 @@ def save_nas_state(state: NASState, output_dir: Path):
     # Save best architecture separately for easy access
     if state.best_architecture:
         best_file = output_dir / "best_architecture.json"
-        with open(best_file, "w") as f:
+        with atomic_write(best_file, "w", encoding="utf-8") as f:
             json.dump({
                 "performance": state.best_performance,
                 "params": state.best_architecture,

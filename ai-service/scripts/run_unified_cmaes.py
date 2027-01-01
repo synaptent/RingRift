@@ -123,6 +123,7 @@ from app.ai.heuristic_weights import (
     HEURISTIC_V1_DEFENSIVE,
     HeuristicWeights,
 )
+from app.utils.file_utils import atomic_write
 
 # Persona profiles mapping
 PERSONA_WEIGHTS = {
@@ -245,7 +246,7 @@ def save_weights_to_file(weights: HeuristicWeights, path: str, metadata: dict = 
         "timestamp": datetime.now().isoformat(),
         **(metadata or {}),
     }
-    with open(path, "w") as f:
+    with atomic_write(path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
 
 
@@ -566,7 +567,7 @@ def run_evotorch_cmaes(config: "CMAESConfig") -> tuple[HeuristicWeights, float]:
                 "elapsed_seconds": elapsed,
                 "evaluations": evals,
             }
-            with open(output_dir / f"checkpoint_gen{gen+1:03d}.json", "w") as f:
+            with atomic_write(output_dir / f"checkpoint_gen{gen+1:03d}.json", "w", encoding="utf-8") as f:
                 json.dump(checkpoint, f, indent=2)
 
     # Final results
@@ -586,7 +587,7 @@ def run_evotorch_cmaes(config: "CMAESConfig") -> tuple[HeuristicWeights, float]:
         "baseline_weights": config.baseline_weights,
     }
 
-    with open(output_dir / "final_results.json", "w") as f:
+    with atomic_write(output_dir / "final_results.json", "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2)
 
     logger.info("=" * 70)
@@ -670,7 +671,7 @@ def run_pycma_cmaes(config: "CMAESConfig") -> tuple[HeuristicWeights, float]:
                 "best_weights": best_weights,
                 "elapsed_seconds": elapsed,
             }
-            with open(output_dir / f"checkpoint_gen{generation:03d}.json", "w") as f:
+            with atomic_write(output_dir / f"checkpoint_gen{generation:03d}.json", "w", encoding="utf-8") as f:
                 json.dump(checkpoint, f, indent=2)
 
     elapsed = time.time() - start_time
@@ -684,7 +685,7 @@ def run_pycma_cmaes(config: "CMAESConfig") -> tuple[HeuristicWeights, float]:
         "total_evaluations": eval_count,
     }
 
-    with open(output_dir / "final_results.json", "w") as f:
+    with atomic_write(output_dir / "final_results.json", "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2)
 
     logger.info(f"Optimization complete in {elapsed:.1f}s")
@@ -784,7 +785,7 @@ def run_iterative_cmaes(config: "CMAESConfig") -> tuple[HeuristicWeights, float]
         "final_baseline": current_baseline,
     }
 
-    with open(output_dir / "iterative_results.json", "w") as f:
+    with atomic_write(output_dir / "iterative_results.json", "w", encoding="utf-8") as f:
         json.dump(final_results, f, indent=2)
 
     return global_best_weights, global_best_fitness
@@ -980,7 +981,7 @@ def run_distributed_cmaes(config: "CMAESConfig") -> tuple[HeuristicWeights, floa
                     "best_weights": best_weights,
                     "elapsed_seconds": elapsed,
                 }
-                with open(output_dir / f"checkpoint_gen{generation:03d}.json", "w") as f:
+                with atomic_write(output_dir / f"checkpoint_gen{generation:03d}.json", "w", encoding="utf-8") as f:
                     json.dump(checkpoint, f, indent=2)
 
         elapsed = time.time() - start_time
@@ -994,7 +995,7 @@ def run_distributed_cmaes(config: "CMAESConfig") -> tuple[HeuristicWeights, floa
             "total_games": coordinator.total_games,
         }
 
-        with open(output_dir / "final_results.json", "w") as f:
+        with atomic_write(output_dir / "final_results.json", "w", encoding="utf-8") as f:
             json.dump(results, f, indent=2)
 
         logger.info(f"Distributed optimization complete in {elapsed:.1f}s")
@@ -1131,7 +1132,7 @@ def run_evotorch_distributed(
                 "best_weights": problem.best_weights,
                 "elapsed_seconds": elapsed,
             }
-            with open(output_dir / f"checkpoint_gen{gen+1:03d}.json", "w") as f:
+            with atomic_write(output_dir / f"checkpoint_gen{gen+1:03d}.json", "w", encoding="utf-8") as f:
                 json.dump(checkpoint, f, indent=2)
 
     elapsed = time.time() - start_time
@@ -1146,7 +1147,7 @@ def run_evotorch_distributed(
         "total_games": coordinator.total_games,
     }
 
-    with open(output_dir / "final_results.json", "w") as f:
+    with atomic_write(output_dir / "final_results.json", "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2)
 
     logger.info(f"Distributed optimization complete in {elapsed:.1f}s")
