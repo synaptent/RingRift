@@ -257,9 +257,11 @@ class TransactionIsolation(SingletonMixin):
             if transaction_id is None:
                 raise RuntimeError("Database INSERT failed to return lastrowid")
 
-            # Create WAL file for this transaction
+            # Create WAL file atomically for this transaction
+            from app.utils.file_utils import atomic_write
+
             wal_path = self.wal_dir / f"txn_{transaction_id}.wal"
-            with open(wal_path, "w") as f:
+            with atomic_write(wal_path) as f:
                 json.dump({
                     "transaction_id": transaction_id,
                     "source_host": source_host,
@@ -715,10 +717,12 @@ class TransactionIsolation(SingletonMixin):
         wal_path = self.wal_dir / f"txn_{transaction_id}.wal"
 
         if wal_path.exists():
+            from app.utils.file_utils import atomic_write
+
             with open(wal_path) as f:
                 wal_data = json.load(f)
             wal_data["operations"].append(operation)
-            with open(wal_path, "w") as f:
+            with atomic_write(wal_path) as f:
                 json.dump(wal_data, f)
 
     def cleanup_old_transactions(self, max_age_days: int = 7) -> int:

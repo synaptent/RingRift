@@ -183,9 +183,11 @@
   }
 
   /* The clock already sits above the heading when space is tight.
-     Keep the first instruction at least as large as the body text. */
+     Use at least body size for each move and follow-up jump. */
   @container local-guide (width < 16rem) {
-    .game-table-guide :is([data-phase='ring_placement'], [data-phase='movement']) h2 {
+    .game-table-guide
+      :is([data-phase='ring_placement'], [data-phase='movement'], [data-phase='chain_capture'])
+      h2 {
       font-size: clamp(1rem, 10cqi, 1.6rem);
       line-height: 1;
     }
@@ -243,6 +245,46 @@
     .game-table:has([data-turn-clock]) .game-table-guide [data-phase='capture'] h2,
     .game-table:has([data-turn-clock]) .game-table-guide h2:has(+ fieldset[aria-live='off']) {
       padding-top: calc(1rem + 4px);
+    }
+  }
+
+  /* Let a jump offer and the next player's instruction wrap under
+     the clock. Scrolling can put another cell under the same finger. */
+  @media (height < 32rem) {
+    @container local-table (width <= 11rem) {
+      /* The next player's instruction is measured before paint. Even
+         a reduced-motion transition can leave the jump size in place. */
+      .game-table-guide h2 {
+        transition-property: none;
+      }
+
+      .game-table-guide [data-phase='capture'] [role='status'] {
+        row-gap: 2px;
+      }
+
+      [data-local-game]
+        .game-table:has([data-phase='capture'], [data-phase='ring_placement'])
+        [data-turn-clock] {
+        font-size: 0.875rem;
+      }
+
+      .game-table:has(.player-panel [role='timer'])
+        .game-table-guide
+        :is([data-phase='capture'], [data-phase='ring_placement'])
+        h2:first-child {
+        /* Balancing the lines can strand the player number on the next line. */
+        text-wrap: pretty;
+        padding-top: 0;
+        margin-inline-end: 0;
+        font-size: 0.875rem;
+
+        &::before {
+          content: '';
+          float: right;
+          width: 3rem;
+          height: 1em;
+        }
+      }
     }
   }
 

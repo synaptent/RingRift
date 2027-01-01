@@ -232,7 +232,7 @@ def test_a_checkpoint_from_before_errors_were_counted_loads(monkeypatch, tmp_pat
     assert _errors(report) == (0, [0])
 
 
-def test_a_matchup_that_is_played_again_after_a_resume_starts_without_errors(monkeypatch, tmp_path, database):
+def test_a_crashed_game_that_succeeds_after_a_resume_is_no_error(monkeypatch, tmp_path, database):
     _crash(monkeypatch, "choosing a move", attempts=range(1, RETRIES + 1))
     checkpoint = tmp_path / "checkpoint.json"
     interrupted = _runner(tmp_path, checkpoint_path=str(checkpoint))
@@ -274,8 +274,12 @@ def test_games_missing_after_a_timeout_are_no_errors(monkeypatch, tmp_path):
     assert _errors(report) == (1, [1])
 
 
-def test_the_combined_report_of_several_computers_adds_up_the_errors(monkeypatch, tmp_path):
-    shards = {"D1_vs_D2": {"errors": {"D1_vs_D2": 2}}, "D1_vs_D3": {"errors": {"D1_vs_D3": 1}}, "D2_vs_D3": {}}
+def test_the_combined_result_of_several_computers_has_all_errors_and_seeds(monkeypatch, tmp_path):
+    shards = {
+        "D1_vs_D2": {"errors": {"D1_vs_D2": 2}, "matchup_seeds": {"D1_vs_D2": 7}},
+        "D1_vs_D3": {"errors": {"D1_vs_D3": 1}, "matchup_seeds": {"D1_vs_D3": 8}},
+        "D2_vs_D3": {},
+    }
 
     class Computer:
         def __init__(self, _host):
@@ -294,7 +298,7 @@ def test_the_combined_report_of_several_computers_adds_up_the_errors(monkeypatch
                     "games_per_matchup": 2,
                     "tiers": matchup.split("_vs_"),
                     "completed_matchups": [matchup.split("_vs_")],
-                    **shards[matchup],  # The last one is from before errors were counted
+                    **shards[matchup],  # The last one is from before errors and seeds were saved
                 }, f)
             return SimpleNamespace(returncode=0, stderr="")
 
@@ -308,3 +312,4 @@ def test_the_combined_report_of_several_computers_adds_up_the_errors(monkeypatch
     assert _errors(json.loads((tmp_path / "report_test.json").read_text())) == (3, [2, 1, 0])
     combined = tournament.TournamentState.from_dict(json.loads((tmp_path / "tournament_test.json").read_text()))
     assert combined.errors == {"D1_vs_D2": 2, "D1_vs_D3": 1}
+    assert combined.matchup_seeds == {"D1_vs_D2": 7, "D1_vs_D3": 8}

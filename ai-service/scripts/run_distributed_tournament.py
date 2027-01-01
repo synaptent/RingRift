@@ -25,7 +25,7 @@ Usage:
     # Quick validation run
     python scripts/run_distributed_tournament.py --games-per-matchup 10 --tiers D1,D2,D3
 
-    # Resume from previous run
+    # Play the games of a previous run that have no result yet
     python scripts/run_distributed_tournament.py --resume results/tournament_20251211.json
 """
 
@@ -40,7 +40,7 @@ import time
 import uuid
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FuturesTimeoutError
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -99,6 +99,7 @@ from app.game_engine import GameEngine
 from app.models import AIConfig, AIType, BoardType, GameStatus
 from app.training.initial_state import create_initial_state
 from app.training.significance import wilson_score_interval
+from app.utils.file_utils import atomic_write
 from scripts.lib.logging_config import setup_script_logging
 from scripts.lib.resilience import exponential_backoff_delay
 
@@ -231,6 +232,7 @@ class TournamentState:
     tier_stats: dict[str, TierStats] = field(default_factory=dict)
     completed_matchups: list[tuple[str, str]] = field(default_factory=list)
     errors: dict[str, int] = field(default_factory=dict)  # Games that crashed in every attempt, by matchup
+    matchup_seeds: dict[str, int] = field(default_factory=dict)  # Seed of the first game, by matchup
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -246,6 +248,7 @@ class TournamentState:
             "tier_stats": {k: v.to_dict() for k, v in self.tier_stats.items()},
             "completed_matchups": self.completed_matchups,
             "errors": dict(self.errors),
+            "matchup_seeds": dict(self.matchup_seeds),
         }
 
     @classmethod
@@ -261,6 +264,7 @@ class TournamentState:
             nn_model_id=data.get("nn_model_id"),
             completed_matchups=[tuple(m) for m in data.get("completed_matchups", [])],
             errors=dict(data.get("errors", {})),
+            matchup_seeds=dict(data.get("matchup_seeds", {})),
         )
         state.matches = [
             MatchResult(**m) for m in data.get("matches", [])
@@ -825,7 +829,7 @@ class DistributedTournament:
         matchup_timeout: int = DEFAULT_MATCHUP_TIMEOUT,
         tournament_timeout: int = DEFAULT_TOURNAMENT_TIMEOUT,
     ):
-        self.tiers = sorted(tiers, key=lambda t: int(t[1:]))
+        self.tiers = sorted(set(tiers), key=lambda t: int(t[1:]))
         self.game_retries = game_retries
         self.matchup_timeout = matchup_timeout
         self.tournament_timeout = tournament_timeout
@@ -854,6 +858,9 @@ class DistributedTournament:
         self.record_training_data = False
         self.training_output_path: Path | None = None
         self.training_records: list[dict[str, Any]] = []
+        self._resumed = False
+        self._failed_exports = 0
+        self._results_lock = threading.RLock()  # For the state, its checkpoint and the training export
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
         if resume_file and os.path.exists(resume_file):
@@ -864,6 +871,8 @@ class DistributedTournament:
             self.think_time_scale = self.state.think_time_scale
             if self.checkpoint_path is None:
                 self.checkpoint_path = Path(resume_file)
+            self._resumed = True
+            self._use_schedule_of_checkpoint()
         else:
             self.state = TournamentState(
                 tournament_id=tournament_id or str(uuid.uuid4())[:8],
@@ -883,26 +892,90 @@ class DistributedTournament:
             for tier_b in self.tiers[i+1:]:
                 self.all_matchups.append((tier_a, tier_b))
 
+        if self._resumed:
+            self._clean_up_resumed_results()
+
+    def _use_schedule_of_checkpoint(self) -> None:
+        """The options have defaults, so they can't tell whether another schedule is wanted."""
+        tiers = sorted(set(self.state.tiers), key=_tier_to_difficulty)
+        board_type = BoardType(self.state.board_type)
+        for name, saved, requested in (
+            ("tiers", tiers, self.tiers),
+            ("games per matchup", self.state.games_per_matchup, self.games_per_matchup),
+            ("board", board_type.value, self.board_type.value),
+        ):
+            if saved != requested:
+                logger.warning(f"Using the {name} of the checkpoint, {saved}, and not {requested}")
+        self.tiers, self.games_per_matchup, self.board_type = tiers, self.state.games_per_matchup, board_type
+
+    def _clean_up_resumed_results(self) -> None:
+        """Older checkpoints can hold a game twice, or results without a game number."""
+        finished: dict[tuple[str, str], set[int]] = {}
+        kept: list[MatchResult] = []
+        repeated: list[str] = []
+        unnumbered = 0
+        for match in self.state.matches:
+            numbers = finished.setdefault((match.tier_a, match.tier_b), set())
+            if match.game_index is None:
+                unnumbered += 1
+                # A matchup plays its games in order, so this is the first one without a result
+                match.game_index = next((n for n in range(self.games_per_matchup) if n not in numbers), None)
+            if match.game_index is None or match.game_index in numbers:
+                repeated.append(match.game_id)
+                continue
+            numbers.add(match.game_index)
+            kept.append(match)
+            if match.seed is not None:
+                self.state.matchup_seeds.setdefault(
+                    _matchup_key(match.tier_a, match.tier_b), match.seed - match.game_index)
+        if unnumbered:
+            logger.warning(f"{unnumbered} results have no game number and count in the order they were saved")
+        if repeated:
+            logger.warning(
+                f"The checkpoint holds {len(repeated)} results of games that already have one. "
+                f"Only the first result of a game counts. Left out: {', '.join(repeated)}"
+            )
+
+        self.state.matches = kept
+        self.state.tier_stats = {
+            tier: replace(
+                self.state.tier_stats.get(tier, TierStats(tier=tier)), wins=0, losses=0, draws=0, games_played=0)
+            for tier in self.tiers
+        }
+        for match in kept:
+            self._count_result(match)
+        for tier_a, tier_b in self.all_matchups:
+            matchup = _matchup_key(tier_a, tier_b)
+            if matchup in self.state.errors:
+                self.state.errors[matchup] = min(
+                    self.state.errors[matchup], len(self._games_without_result(tier_a, tier_b)))
+
+    def _results_of(self, tier_a: str, tier_b: str) -> list[MatchResult]:
+        return [m for m in self.state.matches if (m.tier_a, m.tier_b) == (tier_a, tier_b)]
+
+    def _games_without_result(self, tier_a: str, tier_b: str) -> list[int]:
+        finished = {m.game_index for m in self._results_of(tier_a, tier_b)}
+        return [n for n in range(self.games_per_matchup) if n not in finished]
+
     def _get_pending_matchups(self) -> list[tuple[str, str]]:
-        completed = set(self.state.completed_matchups)
-        return [m for m in self.all_matchups if m not in completed]
+        return [m for m in self.all_matchups if self._games_without_result(*m)]
 
     def _save_checkpoint(self) -> None:
+        logger.info(f"Saved checkpoint: {self._write_checkpoint()}")
+
+    def _write_checkpoint(self) -> Path:
         path = (
             self.checkpoint_path
             if self.checkpoint_path is not None
             else self.output_dir / f"tournament_{self.state.tournament_id}.json"
         )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "w") as f:
+        # A link to a checkpoint stays a link
+        with self._results_lock, atomic_write(path.resolve()) as f:
             json.dump(self.state.to_dict(), f, indent=2)
-        logger.info(f"Saved checkpoint: {path}")
+        return path
 
-    def _export_training_data(self) -> None:
-        """Export collected training records to JSONL file."""
-        if not self.training_records:
-            return
-
+    def _export_training_record(self, record: dict[str, Any]) -> None:
+        """Add a game to the JSONL file at once: after an interruption it isn't played again."""
         if self.training_output_path is not None:
             output_path = self.training_output_path
         else:
@@ -912,40 +985,57 @@ class DistributedTournament:
             output_path = training_dir / f"tier_tournament_{self.state.tournament_id}.jsonl"
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(output_path, "w") as f:
-            for record in self.training_records:
-                f.write(json.dumps(record, cls=GameRecordEncoder) + "\n")
+        # Only a new tournament replaces the file of an earlier one
+        with open(output_path, "ab+" if self._resumed or self.training_records else "wb+") as f:
+            if f.seek(0, os.SEEK_END):
+                f.seek(-1, os.SEEK_END)
+                if f.read(1) != b"\n":  # An interrupted run can leave half a line
+                    f.write(b"\n")
+            f.write(json.dumps(record, cls=GameRecordEncoder).encode() + b"\n")
+        self.training_records.append(record)
 
-        logger.info(
-            f"Exported {len(self.training_records)} training records to {output_path}"
-        )
-
-    def _update_stats(self, result: MatchResult) -> None:
+    def _count_result(self, result: MatchResult, games: int = 1) -> None:
         tier_a = result.tier_a
         tier_b = result.tier_b
 
         stats_a = self.state.tier_stats[tier_a]
         stats_b = self.state.tier_stats[tier_b]
 
-        stats_a.games_played += 1
-        stats_b.games_played += 1
+        stats_a.games_played += games
+        stats_b.games_played += games
 
         if result.winner == 1:
-            stats_a.wins += 1
-            stats_b.losses += 1
+            stats_a.wins += games
+            stats_b.losses += games
         elif result.winner == 2:
-            stats_a.losses += 1
-            stats_b.wins += 1
+            stats_a.losses += games
+            stats_b.wins += games
         else:
-            stats_a.draws += 1
-            stats_b.draws += 1
+            stats_a.draws += games
+            stats_b.draws += games
 
-        self.state.matches.append(result)
+    def _add_result(self, result: MatchResult, *, crashed_before: bool) -> None:
+        with self._results_lock:
+            self._count_result(result)
+            self.state.matches.append(result)
+            matchup = _matchup_key(result.tier_a, result.tier_b)
+            if crashed_before:
+                self.state.errors[matchup] -= 1
+            # Saved first, so that a game can't be rated or exported again after an interruption
+            try:
+                self._write_checkpoint()
+            except BaseException:
+                # A later save may not store it: a resume would take it for rated
+                self.state.matches.pop()
+                self._count_result(result, games=-1)
+                if crashed_before:
+                    self.state.errors[matchup] += 1
+                raise
 
         # Persist to unified Elo database
         persist_match_to_unified_elo(
-            tier_a=tier_a,
-            tier_b=tier_b,
+            tier_a=result.tier_a,
+            tier_b=result.tier_b,
             winner=result.winner,
             board_type=self.state.board_type,
             num_players=self.num_players,
@@ -954,22 +1044,32 @@ class DistributedTournament:
             duration_sec=result.duration_sec,
         )
 
+        if self.record_training_data and result.game_record is not None:
+            with self._results_lock:
+                try:
+                    self._export_training_record(result.game_record)
+                except Exception as e:  # noqa: BLE001
+                    self._failed_exports += 1
+                    logger.error(f"Game {result.game_id} is missing from the training file: {e}")
+
     def run_matchup(
         self,
         tier_a: str,
         tier_b: str,
         worker_name: str = "local",
     ) -> list[MatchResult]:
-        results = []
-        base_seed = hash(
-            (tier_a, tier_b, self.state.base_seed, self.board_type.value)
-        ) & 0xFFFFFFFF
-
-        # A resumed tournament plays an unfinished matchup again from its first game
+        """Play the games without a result and return all results of the matchup."""
+        results = self._results_of(tier_a, tier_b)
+        games = self._games_without_result(tier_a, tier_b)
         matchup = _matchup_key(tier_a, tier_b)
-        self.state.errors.pop(matchup, None)
+        # Games are played in order, so the ones that crashed are the first without a result
+        crashed_before = set(games[:self.state.errors.get(matchup, 0)])
+        with self._results_lock:
+            # The hash differs in every process, so a resumed matchup needs the saved seed
+            base_seed = self.state.matchup_seeds.setdefault(
+                matchup, hash((tier_a, tier_b, self.state.base_seed, self.board_type.value)) & 0xFFFFFFFF)
 
-        for game_idx in range(self.games_per_matchup):
+        for game_idx in games:
             if game_idx % 2 == 0:
                 actual_a, actual_b = tier_a, tier_b
             else:
@@ -1009,7 +1109,10 @@ class DistributedTournament:
                         time.sleep(delay)
                     else:
                         logger.error(f"Game {game_idx} failed after {self.game_retries} attempts: {e}")
-                        self.state.errors[matchup] = self.state.errors.get(matchup, 0) + 1
+                        if game_idx not in crashed_before:
+                            with self._results_lock:
+                                self.state.errors[matchup] = self.state.errors.get(matchup, 0) + 1
+                                self._write_checkpoint()
                         if self.fail_fast:
                             raise
 
@@ -1034,11 +1137,7 @@ class DistributedTournament:
                 )
 
             results.append(result)
-            self._update_stats(result)
-
-            # Collect training records if enabled
-            if self.record_training_data and result.game_record is not None:
-                self.training_records.append(result.game_record)
+            self._add_result(result, crashed_before=game_idx in crashed_before)
 
             if (game_idx + 1) % 10 == 0:
                 logger.info(
@@ -1055,7 +1154,7 @@ class DistributedTournament:
         logger.info(f"  Tiers: {', '.join(self.tiers)}")
         logger.info(f"  Games per matchup: {self.games_per_matchup}")
         logger.info(f"  Pending matchups: {total_matchups}")
-        logger.info(f"  Total games: {total_matchups * self.games_per_matchup}")
+        logger.info(f"  Games to play: {sum(len(self._games_without_result(*m)) for m in pending)}")
 
         start_time = time.time()
 
@@ -1122,7 +1221,8 @@ class DistributedTournament:
 
                         try:
                             results = future.result(timeout=5)
-                            self.state.completed_matchups.append((tier_a, tier_b))
+                            if (tier_a, tier_b) not in self.state.completed_matchups:
+                                self.state.completed_matchups.append((tier_a, tier_b))
                             completed += 1
 
                             wins_a = sum(1 for r in results if r.winner == 1)
@@ -1133,9 +1233,6 @@ class DistributedTournament:
                                 f"{tier_a} vs {tier_b} = {wins_a}-{wins_b}-{draws}, "
                                 f"{self.state.errors.get(_matchup_key(tier_a, tier_b), 0)} errors"
                             )
-
-                            if completed % 5 == 0:
-                                self._save_checkpoint()
 
                         except Exception as e:
                             logger.error(f"Matchup {tier_a} vs {tier_b} failed: {e}")
@@ -1164,9 +1261,8 @@ class DistributedTournament:
 
         self._save_checkpoint()
 
-        # Export training data if enabled
-        if self.record_training_data and self.training_records:
-            self._export_training_data()
+        if self.training_records:
+            logger.info(f"Exported {len(self.training_records)} training records")
 
         report = self.generate_report(duration)
 
@@ -1179,6 +1275,11 @@ class DistributedTournament:
             json.dump(report, f, indent=2)
         logger.info(f"Report saved: {report_path}")
 
+        if self._failed_exports:
+            raise RuntimeError(
+                f"{self._failed_exports} games are missing from the training file. "
+                "Their results are saved and rated, so a resume doesn't add them"
+            )
         return report
 
     def generate_report(self, duration: float) -> dict[str, Any]:
@@ -1453,7 +1554,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--resume",
         type=str,
-        help="Resume from previous tournament checkpoint",
+        help=(
+            "Play the games of this checkpoint that have no result yet, including games that crashed. "
+            "Tiers, board and games per matchup come from the checkpoint."
+        ),
     )
     parser.add_argument(
         "--quick",
@@ -1730,12 +1834,6 @@ def main() -> None:
     if args.require_neural_net:
         os.environ["RINGRIFT_REQUIRE_NEURAL_NET"] = "1"
         fail_fast = True
-        _preflight_neural_checkpoints(
-            tiers,
-            board_type,
-            nn_model_id=nn_model_id,
-            think_time_scale=args.think_time_scale,
-        )
 
     tournament = DistributedTournament(
         tiers=tiers,
@@ -1762,6 +1860,14 @@ def main() -> None:
         matchup_timeout=args.matchup_timeout,
         tournament_timeout=args.tournament_timeout,
     )
+    board_type = tournament.board_type  # A resumed tournament keeps its own
+    if args.require_neural_net:
+        _preflight_neural_checkpoints(
+            tournament.tiers,
+            board_type,
+            nn_model_id=tournament.nn_model_id,
+            think_time_scale=tournament.think_time_scale,
+        )
 
     # Configure training data export if requested
     if args.record_training_data:

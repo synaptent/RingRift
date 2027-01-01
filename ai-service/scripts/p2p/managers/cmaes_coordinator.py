@@ -687,7 +687,10 @@ print(wins / total)
                 "weights": weights,
                 "updated_at": time.time(),
             }
-            config_path.write_text(json.dumps(existing, indent=2))
+            from app.utils.file_utils import atomic_write
+
+            with atomic_write(config_path) as f:
+                json.dump(existing, f, indent=2)
             logger.info(f"Updated heuristic_weights.json with {config_key} weights")
 
             # Track config for weight-aware selfplay scheduling
@@ -723,7 +726,9 @@ print(wins / total)
             )
             weights_file.parent.mkdir(parents=True, exist_ok=True)
 
-            with open(weights_file, "w") as f:
+            from app.utils.file_utils import atomic_write
+
+            with atomic_write(weights_file) as f:
                 json.dump(
                     {
                         "weights": weights,

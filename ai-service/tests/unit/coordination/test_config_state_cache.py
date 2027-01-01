@@ -3,7 +3,6 @@
 December 30, 2025: Unit tests for the extracted ConfigStateCache class.
 """
 
-import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -104,13 +103,13 @@ class TestConfigStateCache:
         result = cache.get_quality("hex8_2p")
         assert result is None
 
-    def test_get_quality_expired(self):
+    def test_get_quality_expired(self, manual_clock):
         """Test expired entry returns None."""
         cache = ConfigStateCache(ttl_seconds=1.0)
         cache.set_quality("hex8_2p", 0.85)
 
         # Wait for expiration
-        time.sleep(1.1)
+        manual_clock.advance(1.1)
 
         result = cache.get_quality("hex8_2p")
         assert result is None
@@ -275,23 +274,23 @@ class TestConfigStateCache:
         keys = cache.get_cached_keys()
         assert set(keys) == {"hex8_2p", "square8_2p"}
 
-    def test_get_cached_keys_excludes_expired(self):
+    def test_get_cached_keys_excludes_expired(self, manual_clock):
         """Test get_cached_keys excludes expired entries."""
         cache = ConfigStateCache(ttl_seconds=1.0)
         cache.set_quality("hex8_2p", 0.85)
 
-        time.sleep(1.1)
+        manual_clock.advance(1.1)
         cache.set_quality("square8_2p", 0.75)
 
         keys = cache.get_cached_keys()
         assert keys == ["square8_2p"]
 
-    def test_prune_expired(self):
+    def test_prune_expired(self, manual_clock):
         """Test pruning expired entries."""
         cache = ConfigStateCache(ttl_seconds=1.0)
         cache.set_quality("hex8_2p", 0.85)
 
-        time.sleep(1.1)
+        manual_clock.advance(1.1)
         cache.set_quality("square8_2p", 0.75)
 
         pruned = cache.prune_expired()

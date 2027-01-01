@@ -690,8 +690,7 @@ else:
         # Ensure local DB exists
         self.local_db_path.parent.mkdir(parents=True, exist_ok=True)
 
-        conn = sqlite3.connect(str(self.local_db_path), timeout=30)
-        try:
+        with closing(sqlite3.connect(str(self.local_db_path), timeout=30)) as conn, conn:
             cur = conn.cursor()
 
             # Create tables if needed
@@ -824,11 +823,6 @@ else:
                 )
                 if cur.rowcount and cur.rowcount > 0:
                     new_participants_count += 1
-
-            conn.commit()
-
-        finally:
-            conn.close()
 
         return SyncResult(
             remote_host=remote_host,
