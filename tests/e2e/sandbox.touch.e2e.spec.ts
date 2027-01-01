@@ -706,11 +706,17 @@ test.describe('Keeping the opening cell under a finger', () => {
     await expect(heading).toBeInViewport({ ratio: 1 });
     expect(await board.boundingBox()).toEqual(start);
 
-    // On slightly wider phones the help button used to occupy a row by itself.
-    await page.setViewportSize({ width: 360, height: 520 });
-    await expect(board).toBeInViewport({ ratio: 1 });
-    await expect(page.getByTestId('player-clock-1')).toBeInViewport({ ratio: 1 });
-    await expect(heading).toBeInViewport({ ratio: 1 });
+    // A third toolbar row can hide the clock and the entire instruction.
+    // Include both sizes of the phone's toolbar labels.
+    for (const [width, height] of [
+      [360, 520],
+      [412, 610],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await expect(board).toBeInViewport({ ratio: 1 });
+      await expect(page.getByTestId('player-clock-1')).toBeInViewport({ ratio: 1 });
+      await expect(heading).toBeInViewport({ ratio: 1 });
+    }
     await button('Undo').tap();
     await expect(heading).toContainText('Your turn: place a ring');
     await expect(heading).toBeInViewport({ ratio: 1 });

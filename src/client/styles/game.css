@@ -65,7 +65,7 @@
   }
 }
 
-@media (width < 25rem) {
+@media (width < 35rem) {
   /* At large text sizes let Undo share the board name's row. This
      leaves room for Change setup on one line and keeps 44px buttons. */
   .game-top-bar:has(~ [data-local-game]):not(:has([aria-modal='true'])) {
@@ -73,11 +73,16 @@
     container: local-bar / inline-size;
     min-height: 56px;
     column-gap: 4px;
-    padding-inline: 4px;
+    /* Preserve the normal gutters when the title has room. */
+    padding-inline: 12px;
     justify-content: end;
+
+    @media (width < 25rem) {
+      padding-inline: 4px;
+    }
   }
 
-  @container local-bar (width < 16rem) {
+  @container local-bar (width < 17rem) {
     .game-top-bar > div:last-child {
       display: contents;
     }
@@ -101,7 +106,7 @@
 
   /* Tighten spacing only when enlarged text leaves too little room.
      Keep the usual 10px row gap and clock height at normal size. */
-  @container local-table (width <= 16rem) {
+  @container local-table (width <= 17.5rem) {
     .game-table {
       --guide-y: 4px;
     }
@@ -120,7 +125,7 @@
 
   /* On wider phones, tighten only the local game's enlarged guide. */
   @media (width >= 22rem) {
-    @container local-table (width <= 16rem) {
+    @container local-table (width <= 17.5rem) {
       html[data-look]:not([data-look='tabletop'])
         .game-table:has([data-turn-clock])
         .game-table-guide {
@@ -141,7 +146,8 @@
       :is([data-phase='ring_placement'], [data-phase='movement'])
       h2:first-child {
       margin-inline-end: 0;
-      padding-top: calc(1rem + 4px);
+      /* Leave headroom when the heading grows taller than the clock. */
+      padding-top: calc(max(1rem, 1em) + 4px);
     }
   }
 }
