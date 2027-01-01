@@ -859,6 +859,7 @@ class DistributedTournament:
         self.training_output_path: Path | None = None
         self.training_records: list[dict[str, Any]] = []
         self._resumed = False
+        self._failed_exports = 0
         self._results_lock = threading.RLock()  # For the state, its checkpoint and the training export
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -985,40 +986,51 @@ class DistributedTournament:
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
         # Only a new tournament replaces the file of an earlier one
-        with open(output_path, "a" if self._resumed or self.training_records else "w") as f:
-            f.write(json.dumps(record, cls=GameRecordEncoder) + "\n")
+        with open(output_path, "ab+" if self._resumed or self.training_records else "wb+") as f:
+            if f.seek(0, os.SEEK_END):
+                f.seek(-1, os.SEEK_END)
+                if f.read(1) != b"\n":  # An interrupted run can leave half a line
+                    f.write(b"\n")
+            f.write(json.dumps(record, cls=GameRecordEncoder).encode() + b"\n")
         self.training_records.append(record)
 
-    def _count_result(self, result: MatchResult) -> None:
+    def _count_result(self, result: MatchResult, games: int = 1) -> None:
         tier_a = result.tier_a
         tier_b = result.tier_b
 
         stats_a = self.state.tier_stats[tier_a]
         stats_b = self.state.tier_stats[tier_b]
 
-        stats_a.games_played += 1
-        stats_b.games_played += 1
+        stats_a.games_played += games
+        stats_b.games_played += games
 
         if result.winner == 1:
-            stats_a.wins += 1
-            stats_b.losses += 1
+            stats_a.wins += games
+            stats_b.losses += games
         elif result.winner == 2:
-            stats_a.losses += 1
-            stats_b.wins += 1
+            stats_a.losses += games
+            stats_b.wins += games
         else:
-            stats_a.draws += 1
-            stats_b.draws += 1
+            stats_a.draws += games
+            stats_b.draws += games
 
     def _add_result(self, result: MatchResult, *, crashed_before: bool) -> None:
         with self._results_lock:
             self._count_result(result)
             self.state.matches.append(result)
+            matchup = _matchup_key(result.tier_a, result.tier_b)
             if crashed_before:
-                self.state.errors[_matchup_key(result.tier_a, result.tier_b)] -= 1
-            # Saved first, so that a game can't be exported or rated again after an interruption
-            self._write_checkpoint()
-            if self.record_training_data and result.game_record is not None:
-                self._export_training_record(result.game_record)
+                self.state.errors[matchup] -= 1
+            # Saved first, so that a game can't be rated or exported again after an interruption
+            try:
+                self._write_checkpoint()
+            except BaseException:
+                # A later save may not store it: a resume would take it for rated
+                self.state.matches.pop()
+                self._count_result(result, games=-1)
+                if crashed_before:
+                    self.state.errors[matchup] += 1
+                raise
 
         # Persist to unified Elo database
         persist_match_to_unified_elo(
@@ -1031,6 +1043,14 @@ class DistributedTournament:
             game_length=result.game_length,
             duration_sec=result.duration_sec,
         )
+
+        if self.record_training_data and result.game_record is not None:
+            with self._results_lock:
+                try:
+                    self._export_training_record(result.game_record)
+                except Exception as e:  # noqa: BLE001
+                    self._failed_exports += 1
+                    logger.error(f"Game {result.game_id} is missing from the training file: {e}")
 
     def run_matchup(
         self,
@@ -1255,6 +1275,11 @@ class DistributedTournament:
             json.dump(report, f, indent=2)
         logger.info(f"Report saved: {report_path}")
 
+        if self._failed_exports:
+            raise RuntimeError(
+                f"{self._failed_exports} games are missing from the training file. "
+                "Their results are saved and rated, so a resume doesn't add them"
+            )
         return report
 
     def generate_report(self, duration: float) -> dict[str, Any]:

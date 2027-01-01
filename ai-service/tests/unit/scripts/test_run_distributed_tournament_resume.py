@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import random
 import threading
@@ -26,6 +27,7 @@ class Games:
     def __init__(self):
         self.played = []  # Every attempt that ended with a result or a crash
         self.rated = []
+        self.seeds = {}
         self.crashing = set()
         self.killed_at = None
 
@@ -35,6 +37,7 @@ class Games:
             raise Killed
         assert first == game[game_index % 2], "The seats change with every game number"
         self.played.append(game)
+        self.seeds.setdefault(game, set()).add(seed)
         if game in self.crashing:
             raise RuntimeError("made up")
         game_id = f"{'-'.join(map(str, game))}#{len(self.played)}"
@@ -48,6 +51,9 @@ def games(monkeypatch):
     monkeypatch.setattr(tournament, "run_single_game", games.play)
     monkeypatch.setattr(tournament, "persist_match_to_unified_elo", lambda **result: games.rated.append(result))
     monkeypatch.setattr(tournament, "get_safe_max_workers", lambda workers: (workers, None))
+    # Python's hash of a text differs from process to process
+    different = itertools.count(1)
+    monkeypatch.setattr(tournament, "hash", lambda _value: 1000 * next(different), raising=False)
     return games
 
 
@@ -97,15 +103,13 @@ def test_only_games_without_a_result_are_played(games, tmp_path, saved_at_the_en
         "D1": GAMES, "D2": GAMES}
 
 
-def test_the_seeds_of_a_matchup_stay_the_same_in_another_process(games, tmp_path, monkeypatch):
-    """Python's hash of a text differs from process to process."""
+def test_the_seeds_of_a_matchup_stay_the_same_in_another_process(games, tmp_path):
     games.killed_at = ("D1", "D2", 3)
     first = _runner(tmp_path)
     with pytest.raises(Killed):
         first.run_matchup("D1", "D2")
     first._save_checkpoint()
     games.killed_at = None
-    monkeypatch.setattr(tournament, "hash", lambda _value: 12345, raising=False)
 
     _runner(tmp_path, resume=True).run()
 
@@ -144,6 +148,85 @@ def test_a_matchup_in_which_every_game_crashed_is_played_again(games, tmp_path):
 
     assert report["summary"]["total_games"] == len(games.rated) == GAMES
     assert report["summary"]["errors"] == 0
+    assert all(len(seeds) == 1 for seeds in games.seeds.values())
+
+
+def test_a_game_is_saved_then_rated_then_exported(games, tmp_path, monkeypatch):
+    """Whatever ends the run in between, a resume neither rates nor exports the game a second time."""
+    at_rating = []
+    monkeypatch.setattr(
+        tournament, "persist_match_to_unified_elo",
+        lambda **_result: at_rating.append((len(_saved(tmp_path)["matches"]), len(_exported(tmp_path)))))
+
+    _runner(tmp_path).run()
+
+    assert at_rating == [(number + 1, number) for number in range(GAMES)]
+
+
+def test_games_are_rated_although_their_export_fails(games, tmp_path):
+    (tmp_path / "training.jsonl").mkdir()
+
+    with pytest.raises(RuntimeError, match=f"{3 * GAMES} games are missing from the training file"):
+        _runner(tmp_path, ("D1", "D2", "D3")).run()
+
+    assert len(_saved(tmp_path)["matches"]) == len(games.rated) == 3 * GAMES
+    assert len(list(tmp_path.glob("report_*.json"))) == 1
+    (tmp_path / "training.jsonl").rmdir()
+    _runner(tmp_path, ("D1", "D2", "D3"), resume=True).run()
+    assert len(games.rated) == 3 * GAMES
+
+
+@pytest.mark.parametrize("failing", range(1, 9))
+def test_a_result_that_could_not_be_saved_does_not_count(games, tmp_path, monkeypatch, failing):
+    """The game is played again by a resume, so it may not be rated or saved with a later game."""
+    tiers = ("D1", "D2", "D3")
+    games.crashing = {("D1", "D2", 0), ("D1", "D3", 2), *(("D2", "D3", number) for number in range(GAMES))}
+    _runner(tmp_path, tiers, max_workers=2).run()
+    games.crashing = set()
+    attempts = itertools.count(1)
+    save = tournament.atomic_write
+
+    def save_or_fail(path):
+        if next(attempts) == failing:
+            raise OSError("No space left on device")
+        return save(path)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(tournament, "atomic_write", save_or_fail)
+        with contextlib.suppress(OSError):  # The last save of a run isn't part of a matchup
+            _runner(tmp_path, tiers, max_workers=2, resume=True).run()
+
+    saved = _saved(tmp_path)
+    assert len(saved["matches"]) == len(games.rated) == len(_exported(tmp_path))
+    assert sum(stats["games_played"] for stats in saved["tier_stats"].values()) == 2 * len(saved["matches"])
+    assert sum(saved["errors"].values()) == 3 * GAMES - len(saved["matches"])
+    report = _runner(tmp_path, tiers, resume=True).run()
+    assert report["summary"]["total_games"] == len(games.rated) == len(set(_exported(tmp_path))) == 3 * GAMES
+    assert report["summary"]["errors"] == 0
+
+
+def test_half_a_line_in_the_training_file_spoils_no_other_game(games, tmp_path):
+    games.crashing = {("D1", "D2", 1)}
+    _runner(tmp_path).run()
+    games.crashing = set()
+    lines = (tmp_path / "training.jsonl").read_text()
+    (tmp_path / "training.jsonl").write_text(lines + '{"game_id": "ha')
+
+    _runner(tmp_path, resume=True).run()
+
+    first, half, last = (tmp_path / "training.jsonl").read_text().rpartition('{"game_id": "ha\n')
+    assert first == lines
+    assert half
+    assert json.loads(last)["game_id"].startswith("D1-D2-1")
+
+
+def test_only_a_new_tournament_replaces_the_training_file(games, tmp_path):
+    _runner(tmp_path).run()
+    first = _exported(tmp_path)
+    _runner(tmp_path).run()
+
+    assert len(_exported(tmp_path)) == GAMES
+    assert not set(first) & set(_exported(tmp_path))
 
 
 @pytest.mark.parametrize("seed", range(20))
@@ -166,6 +249,7 @@ def test_any_number_of_crashes_and_interruptions_counts_right(games, tmp_path, s
     games.crashing, games.killed_at = set(), None
     report = _runner(tmp_path, resume=True).run()
     assert report["summary"]["total_games"] == len(games.rated) == GAMES
+    assert all(len(seeds) == 1 for seeds in games.seeds.values())
     assert len(_exported(tmp_path)) == len(set(_exported(tmp_path))) == GAMES
     assert report["summary"]["errors"] == 0
 
@@ -280,7 +364,8 @@ def _old_checkpoint(tmp_path, numbers, **changes):
     runner = _runner(tmp_path)
     for position, number in enumerate(numbers):
         runner.state.matches.append(tournament.MatchResult(
-            "D1", "D2", 1 if position % 2 else 2, 10, 0.1, "worker", f"old-{position}", "", 100 + position, number))
+            "D1", "D2", 1 if position % 2 else 2, 10, 0.1, "worker", f"old-{position}", "",
+            seed=100 + (number or 0), game_index=number))
     data = runner.state.to_dict() | changes
     (tmp_path / "checkpoint.json").write_text(json.dumps(data))
 
@@ -296,6 +381,14 @@ def test_the_first_result_counts_if_a_checkpoint_holds_a_game_twice(games, tmp_p
     assert [m["game_id"] for m in _saved(tmp_path)["matches"]][:4] == ["old-0", "old-1", "old-2", "old-6"]
     assert _saved(tmp_path)["tier_stats"]["D1"]["games_played"] == GAMES
     assert "old-3, old-4, old-5" in caplog.text
+
+
+def test_missing_seeds_come_from_any_saved_result(games, tmp_path):
+    _old_checkpoint(tmp_path, [3, 5])
+
+    _runner(tmp_path, resume=True).run()
+
+    assert games.seeds == {("D1", "D2", number): {100 + number} for number in (0, 1, 2, 4)}
 
 
 def test_there_are_no_more_errors_than_games_without_a_result(games, tmp_path):
