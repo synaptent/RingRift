@@ -45,6 +45,7 @@ from app.config.s3_switch import s3_enabled
 from app.coordination.backup_databases import DatabaseBackups
 from app.coordination.handler_base import HandlerBase
 from app.coordination.protocols import HealthCheckResult, CoordinatorStatus
+from app.utils.async_utils import communicate_or_kill
 
 logger = logging.getLogger(__name__)
 
@@ -73,8 +74,9 @@ class ExternalDriveSyncConfig:
     # Bandwidth limits (KB/s per node)
     bandwidth_limit_kbps: int = 50000  # 50 MB/s default
 
-    # Rsync options
+    # Rsync & S3 sync timeouts
     rsync_timeout: int = 600  # 10 min timeout per node
+    s3_sync_timeout: int = 21600  # 6 h timeout for full S3 model/training tree sync
     # Feb 2026: 5 → 1 to prevent OOM from parallel rsync processes
     max_concurrent_syncs: int = int(os.getenv("RINGRIFT_DRIVE_SYNC_MAX_CONCURRENT", "1"))
 
@@ -415,7 +417,9 @@ class ExternalDriveSyncDaemon(HandlerBase):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await proc.communicate()
+            stdout, stderr = await communicate_or_kill(
+                proc, timeout=self.config.s3_sync_timeout
+            )
 
             if proc.returncode == 0:
                 self._sync_stats["npz_synced"] += 1
@@ -428,7 +432,7 @@ class ExternalDriveSyncDaemon(HandlerBase):
                     f"{stderr.decode()[:200]}"
                 )
 
-        except Exception as e:
+        except (asyncio.TimeoutError, OSError) as e:
             self._sync_stats["sync_errors"] += 1
             logger.error(f"[ExternalDriveSync] Error syncing NPZ from S3: {e}")
 
@@ -457,7 +461,9 @@ class ExternalDriveSyncDaemon(HandlerBase):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await proc.communicate()
+            stdout, stderr = await communicate_or_kill(
+                proc, timeout=self.config.s3_sync_timeout
+            )
 
             if proc.returncode == 0:
                 self._sync_stats["models_synced"] += 1
@@ -470,7 +476,7 @@ class ExternalDriveSyncDaemon(HandlerBase):
                     f"{stderr.decode()[:200]}"
                 )
 
-        except Exception as e:
+        except (asyncio.TimeoutError, OSError) as e:
             self._sync_stats["sync_errors"] += 1
             logger.error(f"[ExternalDriveSync] Error syncing models from S3: {e}")
 
