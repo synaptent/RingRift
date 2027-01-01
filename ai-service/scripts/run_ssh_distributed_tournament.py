@@ -848,12 +848,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     # Aggregate checkpoints into one report.
     combined_matches = []
     combined_errors: Counter[str] = Counter()
+    combined_seeds: dict[str, int] = {}
     completed_matchups: list[Matchup] = []
     for path in sorted(shard_paths):
         with open(path, encoding="utf-8") as f:
             state = TournamentState.from_dict(json.load(f))
         combined_matches.extend(state.matches)
         combined_errors.update(state.errors)
+        combined_seeds.update(state.matchup_seeds)
         if len(state.tiers) == 2:
             completed_matchups.append((state.tiers[0], state.tiers[1]))
 
@@ -882,6 +884,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     tournament.state.matches = combined_matches
     tournament.state.errors = dict(combined_errors)
+    tournament.state.matchup_seeds = combined_seeds
     tournament.state.completed_matchups = completed_matchups
     tournament._save_checkpoint()
 
