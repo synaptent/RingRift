@@ -417,22 +417,36 @@ class TestP2PRecoveryDaemonAsync:
 
     @pytest.mark.asyncio
     async def test_emit_restart_event(self, daemon):
-        """Test restart event emission doesn't crash."""
+        """Test restart event emission forwards failure and restart counts."""
         daemon._consecutive_failures = 3
         daemon._total_restarts = 2
 
-        # Just verify the method runs without error
-        # Event emission may fail if infrastructure isn't available
-        await daemon._emit_restart_event()
+        with patch("app.coordination.p2p_recovery_daemon.safe_emit_event") as mock_emit:
+            await daemon._emit_restart_event()
+
+        mock_emit.assert_called_once()
+        event_name, payload = mock_emit.call_args.args
+        assert event_name == "p2p_restart_triggered"
+        assert payload["consecutive_failures"] == 3
+        assert payload["total_restarts"] == 2
+        assert payload["source"] == "P2PRecoveryDaemon"
+        assert mock_emit.call_args.kwargs["context"] == "P2PRecovery"
 
     @pytest.mark.asyncio
     async def test_emit_recovery_event(self, daemon):
-        """Test recovery event emission doesn't crash."""
+        """Test recovery event emission forwards peer and leader status."""
         status = {"alive_peers": 5, "leader_id": "node-1"}
 
-        # Just verify the method runs without error
-        # Event emission may fail if infrastructure isn't available
-        await daemon._emit_recovery_event(status)
+        with patch("app.coordination.p2p_recovery_daemon.safe_emit_event") as mock_emit:
+            await daemon._emit_recovery_event(status)
+
+        mock_emit.assert_called_once()
+        event_name, payload = mock_emit.call_args.args
+        assert event_name == "p2p_health_recovered"
+        assert payload["alive_peers"] == 5
+        assert payload["leader_id"] == "node-1"
+        assert payload["source"] == "P2PRecoveryDaemon"
+        assert mock_emit.call_args.kwargs["context"] == "P2PRecovery"
 
     @pytest.mark.asyncio
     async def test_recovery_event_after_unhealthy(self, daemon):
@@ -699,7 +713,7 @@ class TestNetworkIsolationDetection:
 
     @pytest.mark.asyncio
     async def test_emit_isolation_event_doesnt_crash(self, daemon):
-        """Test isolation event emission doesn't crash."""
+        """Test isolation event emission forwards peer metrics."""
         details = {
             "p2p_peers": 4,
             "tailscale_peers": 20,
@@ -707,8 +721,17 @@ class TestNetworkIsolationDetection:
             "is_isolated": True,
         }
 
-        # Should not raise even if event infrastructure not available
-        await daemon._emit_isolation_event(details)
+        with patch("app.coordination.p2p_recovery_daemon.safe_emit_event") as mock_emit:
+            await daemon._emit_isolation_event(details)
+
+        mock_emit.assert_called_once()
+        event_name, payload = mock_emit.call_args.args
+        assert event_name == "network_isolation_detected"
+        assert payload["p2p_peers"] == 4
+        assert payload["tailscale_peers"] == 20
+        assert payload["peer_ratio"] == 0.2
+        assert payload["source"] == "P2PRecoveryDaemon"
+        assert mock_emit.call_args.kwargs["context"] == "P2PRecovery"
 
     def test_health_check_includes_isolation_info(self, daemon):
         """Test health check includes isolation details when isolation detected."""
