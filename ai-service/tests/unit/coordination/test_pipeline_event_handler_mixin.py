@@ -441,10 +441,14 @@ class TestRepairEvents:
             "source_node": "vast-12345",
         })
 
-        with patch("app.coordination.pipeline_event_handler_mixin.safe_emit_event"):
+        with patch(
+            "app.coordination.pipeline_event_handler_mixin.safe_emit_event"
+        ) as mock_emit:
             await handler._on_repair_completed(event)
 
-        # Should not raise and should log
+        mock_emit.assert_called_once()
+        assert mock_emit.call_args.args[0] == "sync_triggered"
+        assert mock_emit.call_args.args[1]["reason"] == "post_repair"
 
     @pytest.mark.asyncio
     async def test_on_repair_failed(self, handler, mock_event):

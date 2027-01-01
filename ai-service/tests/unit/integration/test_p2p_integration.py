@@ -180,8 +180,11 @@ class TestP2PAPIClient:
         config = P2PIntegrationConfig()
         client = P2PAPIClient(config)
         client._session = None
-        # Should not raise even without session
-        await client.close()
+
+        result = await client.close()
+
+        assert result is None
+        assert client._session is None
 
     @pytest.mark.asyncio
     async def test_get_session_no_aiohttp(self):

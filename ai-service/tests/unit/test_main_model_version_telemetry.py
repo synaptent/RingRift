@@ -158,5 +158,8 @@ class TestAIMovesByModelVersionCounter:
     def test_none_model_version_is_accepted(self):
         """The 'none' label is used for non-neural AI moves."""
         from app.metrics_base import AI_MOVES_BY_MODEL_VERSION
+
         sample = AI_MOVES_BY_MODEL_VERSION.labels("none", "heuristic", "2")
-        sample.inc()  # must not raise
+        before = sample._value.get()
+        sample.inc()
+        assert sample._value.get() == before + 1.0

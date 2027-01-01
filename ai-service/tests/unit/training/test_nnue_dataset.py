@@ -724,12 +724,15 @@ class TestEnsureTrainingColumns:
     def test_no_op_if_column_exists(self, temp_db):
         """Test no-op if column already exists."""
         conn = sqlite3.connect(temp_db)
+        try:
+            _ensure_training_columns(conn)
+            _ensure_training_columns(conn)  # Second call should be idempotent
 
-        # Should not raise
-        _ensure_training_columns(conn)
-        _ensure_training_columns(conn)  # Second call should also work
-
-        conn.close()
+            cursor = conn.execute("PRAGMA table_info(games)")
+            columns = [row[1] for row in cursor.fetchall()]
+            assert "excluded_from_training" in columns
+        finally:
+            conn.close()
 
 
 # =============================================================================

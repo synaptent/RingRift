@@ -159,18 +159,30 @@ class TestWirePromotionToCacheInvalidation:
         assert callable(wire_promotion_to_cache_invalidation)
 
     def test_returns_invalidator_or_none(self):
+        import app.ai.cache_invalidation as ci
         from app.ai.cache_invalidation import (
-            wire_promotion_to_cache_invalidation,
             ModelPromotionCacheInvalidator,
+            wire_promotion_to_cache_invalidation,
         )
-        # May return None if event bus not available
+
+        prev_invalidator = ci._cache_invalidator
+        ci._cache_invalidator = None
         try:
-            result = wire_promotion_to_cache_invalidation()
-            if result is not None:
-                assert isinstance(result, ModelPromotionCacheInvalidator)
-        except Exception:
-            # Event bus may not be configured in test environment
-            pass
+            with patch.object(
+                ModelPromotionCacheInvalidator,
+                "subscribe_to_promotion_events",
+                return_value=True,
+            ) as mock_sub:
+                result = wire_promotion_to_cache_invalidation(
+                    invalidation_cooldown_seconds=2.5,
+                    clear_gpu_memory=False,
+                )
+            assert isinstance(result, ModelPromotionCacheInvalidator)
+            assert result.invalidation_cooldown_seconds == 2.5
+            assert result.clear_gpu_memory is False
+            mock_sub.assert_called_once()
+        finally:
+            ci._cache_invalidator = prev_invalidator
 
 
 class TestModuleExports:

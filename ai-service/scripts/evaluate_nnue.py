@@ -39,6 +39,7 @@ from app.ai.minimax_ai import MinimaxAI
 from app.models import AIConfig, BoardType, GameStatus
 from app.rules.default_engine import DefaultRulesEngine
 from app.training.initial_state import create_initial_state
+from app.utils.file_utils import atomic_write
 
 
 @dataclass
@@ -397,7 +398,7 @@ def main(argv: list[str] | None = None) -> int:
                 for r in results
             ],
         }
-        with open(args.output, "w") as f:
+        with atomic_write(args.output, mode="w", encoding="utf-8") as f:
             json.dump(output_data, f, indent=2)
         print(f"\nResults saved to {args.output}")
 

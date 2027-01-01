@@ -53,7 +53,7 @@ That script owns the end-to-end self-improvement cycle on a single worker:
 
 The minimal loop is the training engine used for the current reported results. It is also the path wrapped by [`scripts/run_proven_experiment.sh`](/scripts/run_proven_experiment.sh).
 
-For supported live canaries, the operator entrypoint is [`ai-service/scripts/deploy_minimal_loops.sh`](/ai-service/scripts/deploy_minimal_loops.sh). That rollout path preflights `tests/unit/scripts/test_minimal_alphazero_loop.py` locally before it restarts trainer nodes unless an operator explicitly bypasses the guard. During a run, treat `<work-dir>/progress.json` as the live stage-status file and `<work-dir>/metrics.jsonl` as the durable iteration log.
+No training fleet is running now, see the [fleet runbook](/docs/operations/TRAINING_FLEET_RUNBOOK.md). With a fleet, the operator entrypoint for live canaries is [`ai-service/scripts/deploy_minimal_loops.sh`](/ai-service/scripts/deploy_minimal_loops.sh). That rollout path preflights `tests/unit/scripts/test_minimal_alphazero_loop.py` locally before it restarts trainer nodes unless an operator explicitly bypasses the guard. During a run, treat `<work-dir>/progress.json` as the live stage-status file and `<work-dir>/metrics.jsonl` as the durable iteration log.
 
 The minimal loop also owns several training-contract checks that are part of
 the supported architecture, not optional diagnostics:

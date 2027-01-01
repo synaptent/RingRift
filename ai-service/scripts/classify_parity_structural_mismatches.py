@@ -34,12 +34,18 @@ from __future__ import annotations
 import argparse
 import json
 import sqlite3
+import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+AI_SERVICE_ROOT = Path(__file__).resolve().parent.parent
+if str(AI_SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(AI_SERVICE_ROOT))
+
 from app.db.game_replay import GameReplayDB
 from app.rules.serialization import serialize_game_state
+from app.utils.file_utils import atomic_write
 from scripts.check_ts_python_replay_parity import _dump_ts_states_for_ks
 from scripts.diff_state_bundle import structural_diff
 
@@ -122,7 +128,8 @@ def classify_structural_mismatches(
         "entries": [asdict(r) for r in results],
         "per_game_structural": {f"{db}::{gid}": structural for (db, gid), structural in per_game.items()},
     }
-    output_path.write_text(json.dumps(output, indent=2))
+    with atomic_write(output_path, encoding="utf-8") as f:
+        json.dump(output, f, indent=2)
 
 
 def main() -> None:

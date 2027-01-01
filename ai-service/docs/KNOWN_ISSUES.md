@@ -69,25 +69,17 @@ result = robust_push("file.npz", "host", 22, "/path/file.npz", TransferConfig())
 
 ---
 
-### Lambda Labs Nodes (Dec 2025)
+### Lambda Labs Nodes (no longer available)
 
 **History:**
 
 - December 2025: Account terminated, all nodes offline
-- December 28, 2025: Account restored, new GH200 instances being provisioned
+- December 28, 2025: Account restored, setup of six GH200 nodes (96GB each) started:
+  lambda-gh200-1 through lambda-gh200-5 and lambda-gh200-training
 
-**Current Status:** ACTIVE - 6 GH200 nodes being set up
-
-**Nodes Configured:**
-
-- lambda-gh200-1 through lambda-gh200-5 (96GB each)
-- lambda-gh200-training (96GB)
-
-**Setup Required:**
-
-- Tailscale registration pending
-- RingRift repository needs deployment
-- See `config/distributed_hosts.yaml` for configuration
+**Status on January 1, 2027:** The GH200 computers are no longer available, and no other fleet has
+replaced them. There is nothing to set up. See the
+[fleet runbook](../../docs/operations/TRAINING_FLEET_RUNBOOK.md).
 
 ---
 

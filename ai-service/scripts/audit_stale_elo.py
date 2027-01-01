@@ -427,7 +427,9 @@ def main():
     )
 
     if args.output_json:
-        with open(args.output_json, "w") as f:
+        from app.utils.file_utils import atomic_write
+
+        with atomic_write(args.output_json) as f:
             json.dump(asdict(report), f, indent=2)
         logger.info(f"Report written to {args.output_json}")
 

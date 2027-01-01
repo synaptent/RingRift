@@ -59,7 +59,7 @@ The supported research path is the minimal loop:
 - [`ai-service/scripts/minimal_alphazero_loop.py`](/ai-service/scripts/minimal_alphazero_loop.py)
 - [`ai-service/scripts/deploy_minimal_loops.sh`](/ai-service/scripts/deploy_minimal_loops.sh)
 
-For supported trainer canaries:
+No training fleet is running now, so only training on one machine is possible. See the [fleet runbook](/docs/operations/TRAINING_FLEET_RUNBOOK.md). With a fleet, trainer canaries are deployed with:
 
 ```bash
 cd ai-service
@@ -72,7 +72,7 @@ That deploy path preflights the minimal-loop test slice locally before it restar
 Useful status and validation commands:
 
 ```bash
-npm run training:status -- --ssh
+npm run training:status -- --ssh # needs a fleet
 npm run training:dashboard
 npm run training:validate-db -- <path-to-db>
 npm run training:provenance -- <path-to-db>

@@ -24,6 +24,7 @@ SCRIPT_DIR = Path(__file__).parent
 AI_SERVICE_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(AI_SERVICE_ROOT))
 
+from app.utils.file_utils import atomic_write
 from scripts.lib.alerts import get_slack_webhook, send_simple_alert
 from scripts.lib.elo_queries import (
     DEFAULT_DB,
@@ -65,8 +66,8 @@ def load_state() -> dict:
 
 def save_state(state: dict):
     """Save alert state."""
-    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    STATE_FILE.write_text(json.dumps(state, indent=2, default=str))
+    with atomic_write(STATE_FILE, encoding="utf-8") as f:
+        json.dump(state, f, indent=2, default=str)
 
 
 def check_production_promotions(db_path: Path, state: dict) -> list[str]:

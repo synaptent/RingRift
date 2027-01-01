@@ -30,6 +30,7 @@ from app.training.tier_eval_config import (
 from app.training.tier_eval_runner import (
     run_tier_evaluation,
 )
+from app.utils.file_utils import atomic_write
 
 
 def parse_args() -> argparse.Namespace:
@@ -153,11 +154,8 @@ def main() -> int:
 
     if args.output_json:
         output_path = os.path.abspath(args.output_json)
-        output_dir = os.path.dirname(output_path)
-        if output_dir:
-            os.makedirs(output_dir, exist_ok=True)
         data = result.to_dict()
-        with open(output_path, "w", encoding="utf-8") as f:
+        with atomic_write(output_path, mode="w", encoding="utf-8") as f:
             json.dump(data, f, indent=2, sort_keys=True)
         print(f"\nJSON summary written to: {output_path}")
 

@@ -18,6 +18,7 @@ export function turnAction({ step, decline, table, clear }: TurnAction) {
       <Button
         variant="outline"
         onClick={(event) => void decline(event)}
+        data-optional-step={step}
         data-testid={`sandbox-skip-${step}-button`}
       >
         {DECLINE_LABEL[step]}

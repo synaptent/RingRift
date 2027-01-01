@@ -43,6 +43,7 @@ from typing import Any, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.coordination.backup_databases import DatabaseBackups
+from app.utils.file_utils import atomic_write
 from app.utils.sqlite_utils import open_readonly_sqlite
 from scripts.lib.logging_config import setup_script_logging
 
@@ -287,7 +288,7 @@ class VastaiTerminationGuard:
                 ],
                 "total_games": self._count_local_games(),
             }
-            with open(manifest_path, "w") as f:
+            with atomic_write(manifest_path, "w", encoding="utf-8") as f:
                 json.dump(manifest_data, f, indent=2)
             logger.info(f"Wrote pre-sync manifest: {len(db_files)} files, {manifest_data['total_games']} games")
             return manifest_path

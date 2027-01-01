@@ -42,6 +42,7 @@ import contextlib
 
 from app.config.ladder_config import get_effective_ladder_config, list_ladder_tiers
 from app.models import AIType, BoardType
+from app.utils.file_utils import atomic_write
 
 
 def _now_tag() -> str:
@@ -138,7 +139,8 @@ def _write_meta_if_missing(
         "published_at": datetime.now(timezone.utc).isoformat(),
         "note": "bootstrap placeholder checkpoint (demo training)",
     }
-    meta_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    with atomic_write(meta_path, encoding="utf-8") as f:
+        f.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
 
 
 def _ensure_mps_copy(*, cpu_path: Path, mps_path: Path) -> None:

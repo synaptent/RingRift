@@ -683,8 +683,11 @@ class WorkQueueHandlersMixin(BaseP2PHandler):
         if the async task was lost due to P2P restart.
         """
         import json
+        from app.utils.file_utils import atomic_write
+
         marker_path = marker_dir / cls._training_marker_name(config_key, payload["work_id"])
-        marker_path.write_text(json.dumps(payload))
+        with atomic_write(marker_path) as f:
+            json.dump(payload, f)
         return marker_path
 
     @classmethod

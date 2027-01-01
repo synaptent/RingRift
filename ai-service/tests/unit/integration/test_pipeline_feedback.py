@@ -558,10 +558,12 @@ class TestPipelineFeedbackController:
 
     @pytest.mark.asyncio
     async def test_on_stage_complete_unknown_stage(self):
-        """Test on_stage_complete with unknown stage."""
+        """Test on_stage_complete with unknown stage leaves analyzers untouched."""
         controller = PipelineFeedbackController()
-        await controller.on_stage_complete("unknown_stage", {})
-        # Should not raise
+        result = await controller.on_stage_complete("unknown_stage", {})
+
+        assert result is None
+        assert controller.eval_analyzer.win_rates == {}
 
     @pytest.mark.asyncio
     async def test_on_evaluation_complete(self):

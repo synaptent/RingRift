@@ -33,6 +33,7 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.optim.swa_utils import SWALR, AveragedModel
 
 from ..models import BoardType, Position
+from ..utils.file_utils import atomic_write
 from ..utils.sqlite_utils import open_readonly_sqlite
 from ..rules.legacy.move_type_aliases import convert_legacy_move_type
 from .nnue_move_indices import (
@@ -44,12 +45,7 @@ if TYPE_CHECKING:
     from torch.utils.data import DataLoader
 
     from ..models import GameState, Move
-from .nnue import (
-    ClippedReLU,
-    RingRiftNNUE,
-    get_board_size,
-    get_feature_dim,
-)
+from .nnue import ClippedReLU, RingRiftNNUE, get_board_size, get_feature_dim
 
 try:  # pragma: no cover
     from ..training.selfplay_config import normalize_engine_mode
@@ -884,8 +880,7 @@ class NNUEPolicyTrainer:
 
     def save_learning_curves(self, path: str) -> None:
         """Save learning curves to JSON file."""
-        import json
-        with open(path, "w") as f:
+        with atomic_write(path, encoding="utf-8") as f:
             json.dump(self.history, f, indent=2)
 
     def plot_learning_curves(self, path: str) -> None:

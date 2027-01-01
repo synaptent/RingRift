@@ -115,8 +115,9 @@ class TestEnsureDiskSpace:
 
     def test_succeeds_with_reasonable_threshold(self, tmp_path: Path) -> None:
         """Test succeeds when sufficient space exists."""
-        # Should not raise
-        ensure_disk_space(tmp_path, min_bytes=1)
+        result = ensure_disk_space(tmp_path, min_bytes=1)
+
+        assert result is None
 
     def test_raises_disk_space_error_when_insufficient(self, tmp_path: Path) -> None:
         """Test raises DiskSpaceError when threshold not met."""

@@ -39,6 +39,7 @@ PROJECT_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from app.config.training_autostart import may_autostart_training
+from app.utils.file_utils import atomic_write
 from scripts.lib.logging_config import (
     get_logger,
     get_metrics_logger,
@@ -466,7 +467,7 @@ def run_periodic_harvest(
 
     # Save result
     result_file = config.harvest_dir / f"result_{result.timestamp}.json"
-    with open(result_file, "w") as f:
+    with atomic_write(result_file, mode="w", encoding="utf-8") as f:
         json.dump(result.to_dict(), f, indent=2)
 
     logger.info(f"Periodic harvest complete. Result saved to {result_file}")

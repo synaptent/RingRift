@@ -105,6 +105,7 @@ from app.training.env import (
 )
 from app.training.selfplay_config import SelfplayConfig, create_argument_parser
 from app.training.unified_model_store import _parse_config_from_name
+from app.utils.file_utils import atomic_write
 
 # ---------------------------------------------------------------------------
 # Model Pool for Diverse Selfplay
@@ -374,7 +375,7 @@ class Telemetry:
         }
 
         try:
-            with open(self.output_path, "w") as f:
+            with atomic_write(self.output_path, "w", encoding="utf-8") as f:
                 json.dump(metrics, f, indent=2)
         except (OSError, TypeError) as e:
             logger.warning(f"Failed to write telemetry: {e}")
@@ -741,7 +742,7 @@ def save_checkpoint(
     }
 
     try:
-        with open(config.checkpoint_path, "w") as f:
+        with atomic_write(config.checkpoint_path, "w", encoding="utf-8") as f:
             json.dump(checkpoint, f)
         logger.info(f"Checkpoint saved: {games_completed} games completed")
     except (OSError, TypeError) as e:
@@ -1082,7 +1083,7 @@ def main():
 
     # Write final stats
     stats_path = f"/tmp/worker_{worker_id}_stats.json"
-    with open(stats_path, "w") as f:
+    with atomic_write(stats_path, "w", encoding="utf-8") as f:
         json.dump(asdict(stats), f, indent=2)
     print(f"Stats written to: {stats_path}")
 

@@ -44,6 +44,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+PROJECT_ROOT = SCRIPT_DIR.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from app.utils.file_utils import atomic_write
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
@@ -59,8 +66,6 @@ except ImportError:
     get_node_bandwidth_kbs = None
 
 # Configuration
-SCRIPT_DIR = Path(__file__).parent
-PROJECT_ROOT = SCRIPT_DIR.parent
 DATA_DIR = PROJECT_ROOT / "data" / "gumbel_selfplay"
 MODELS_DIR = PROJECT_ROOT / "models" / "nnue"
 PIPELINE_STATE_FILE = PROJECT_ROOT / "data" / "pipeline_state.json"
@@ -109,8 +114,7 @@ class PipelineState:
     node_statuses: dict[str, dict] = field(default_factory=dict)
 
     def save(self, path: Path = PIPELINE_STATE_FILE):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, 'w') as f:
+        with atomic_write(path, encoding="utf-8") as f:
             json.dump(asdict(self), f, indent=2)
 
     @classmethod

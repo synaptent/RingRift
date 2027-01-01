@@ -52,6 +52,12 @@ export function useRematchPress(start: () => void, playing: boolean) {
     const down = (event: globalThis.PointerEvent) => {
       const action = button(event);
       blocked = action && repeats(tablePress ?? last.current, event) ? action : null;
+      if (blocked) {
+        // Keep the first timestamp through the whole burst. Play again
+        // sits inside the board guard, which would also clear it on press.
+        event.stopPropagation();
+        return;
+      }
       tablePress = null;
       // Let the board's own guard handle taps after dismissing a choice.
       if (!playing || action) last.current = null;
@@ -129,8 +135,10 @@ export function usePressGuard(playing = true) {
   function onPointerDownCapture(event: PointerEvent) {
     touched.current = null;
     repeated.current = playing && repeats(last.current, event);
-    last.current = null;
+    // Ignoring a second tap must not let a third undo the other seat's
+    // move or confirm a resignation. Keep the original press time.
     if (repeated.current) event.stopPropagation();
+    else last.current = null;
   }
   function onTouchStartCapture(event: TouchEvent) {
     touched.current = pressTarget(event.target);

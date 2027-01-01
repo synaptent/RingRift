@@ -347,12 +347,12 @@ def update_elo_database(
         logger.info(f"{'Would remove' if dry_run else 'Removing'} {len(to_remove)} ELO database entries...")
 
         if not dry_run:
-            for model_id in to_remove:
-                cursor.execute("DELETE FROM elo_ratings WHERE participant_id = ?", (model_id,))
-                cursor.execute("DELETE FROM match_history WHERE model_a_id = ? OR model_b_id = ?",
-                              (model_id, model_id))
-                cursor.execute("DELETE FROM rating_history WHERE participant_id = ?", (model_id,))
-            conn.commit()
+            with conn:
+                for model_id in to_remove:
+                    cursor.execute("DELETE FROM elo_ratings WHERE participant_id = ?", (model_id,))
+                    cursor.execute("DELETE FROM match_history WHERE model_a_id = ? OR model_b_id = ?",
+                                  (model_id, model_id))
+                    cursor.execute("DELETE FROM rating_history WHERE participant_id = ?", (model_id,))
 
         return len(to_remove)
 

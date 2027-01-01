@@ -3,7 +3,6 @@
 Tests SafeguardConfig, SpawnRateTracker, ResourceMonitor, and Safeguards.
 """
 
-import time
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 
@@ -62,7 +61,7 @@ class TestSpawnRateTracker:
         rate = tracker.get_rate()
         assert rate == 2
 
-    def test_spawn_rate_window(self):
+    def test_spawn_rate_window(self, manual_clock):
         """Test that spawn rate is calculated within window."""
         config = SafeguardConfig(spawn_window_seconds=1.0)
         tracker = SpawnRateTracker(config)
@@ -74,7 +73,7 @@ class TestSpawnRateTracker:
         assert tracker.get_rate() == 2
 
         # Wait for window to expire
-        time.sleep(1.1)
+        manual_clock.advance(1.1)
 
         # Should be zero after window expires
         assert tracker.get_rate() == 0

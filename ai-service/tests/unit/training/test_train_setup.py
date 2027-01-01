@@ -226,12 +226,19 @@ class TestSetupGracefulShutdown:
         assert handler is None
 
     def test_calls_callback_on_main_process(self):
-        """Test handler setup on main process."""
-        # This test just verifies the function runs without error
-        # Actual handler functionality depends on imports
-        setup_graceful_shutdown(
-            checkpoint_callback=lambda: None,
-            distributed=False,
-        )
-        # May be None if GracefulShutdownHandler not available
-        # That's OK - we're testing the function runs
+        """Test handler setup wires checkpoint_callback on main process."""
+        callback = MagicMock()
+        mock_handler_cls = MagicMock()
+
+        with patch(
+            "app.training.train_setup._try_import_shutdown_handler",
+            return_value=mock_handler_cls,
+        ):
+            handler = setup_graceful_shutdown(
+                checkpoint_callback=callback,
+                distributed=False,
+            )
+
+        assert handler is mock_handler_cls.return_value
+        mock_handler_cls.assert_called_once_with()
+        handler.setup.assert_called_once_with(callback)

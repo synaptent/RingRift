@@ -51,6 +51,7 @@ import { TurnGuidePanel } from '../components/game/TurnGuidePanel';
 import { namePlayers, spokenName } from '../components/game/playerNames';
 import {
   describeJumps,
+  describePlacement,
   describeClaimCost,
   areasOnOffer,
   describePicked,
@@ -646,7 +647,6 @@ export const SandboxGameHost: React.FC = () => {
     setSandboxStateVersion((v) => v + 1);
   }, []);
 
-  // Scenarios hook - manages replay, history, and scenario state
   const position = sandboxEngine && resetPositions.get(sandboxEngine);
   const {
     lastLoadedScenario,
@@ -762,7 +762,7 @@ export const SandboxGameHost: React.FC = () => {
           await engine.takeEmptySteps();
           handleStateVersionChange();
         }
-        toast.success(`Loaded scenario: ${scenario.name}`);
+        toast.success(`Loaded scenario: ${scenario.name}`, { className: 'scenario-loaded' });
       } catch (err) {
         if (archiveSignal?.aborted) return undefined;
         const message = err instanceof RecordingError ? err.message : 'Failed to load scenario';
@@ -2246,7 +2246,7 @@ export const SandboxGameHost: React.FC = () => {
     }
   };
 
-  const canSwapColours =
+  const canSwap =
     humanToAct &&
     sandboxGameState.players.length === 2 &&
     sandboxGameState.rulesOptions?.swapRuleEnabled === true &&
@@ -2296,6 +2296,7 @@ export const SandboxGameHost: React.FC = () => {
   };
 
   const practice = !isInReplayMode && lastLoadedScenario?.onboarding ? lastLoadedScenario : null;
+  const notes = { practice, name: lastLoadedScenario?.name, state: sandboxGameState };
   const { overlay, showTopic, situation, situationButton } = useTurnHelp(
     reviewing ? null : sandboxHudVM,
     {
@@ -2401,8 +2402,7 @@ export const SandboxGameHost: React.FC = () => {
       choice: displayedChoice,
       linePaymentWaived,
       restoredLineMoves: lineMoves,
-      canPlace: allValidMoves.some((move) => move.type === 'place_ring'),
-      canMoveNow: phase !== 'ring_placement' || allValidMoves.some((m) => m.type !== 'place_ring'),
+      ...describePlacement(sandboxGameState, allValidMoves),
       ...describePicked(sandboxGameState, nameOf, {
         selected,
         validTargets,
@@ -2424,6 +2424,7 @@ export const SandboxGameHost: React.FC = () => {
       <SandboxTurnGuide
         {...turn}
         placementTargets={placementTargets}
+        swapOffer={canSwap && <SwapOffer onSwap={swapColours} covered={helpOpen || playing} />}
         guide={guide}
         paused={isPaused && !stepping}
         showLastTurn={humanToAct && !selected}
@@ -2469,7 +2470,6 @@ export const SandboxGameHost: React.FC = () => {
             onSelect={answerLineReward}
           />
         )}
-        {canSwapColours && <SwapOffer onSwap={swapColours} covered={helpOpen} />}
         {onlyComputers && (
           <WatchControls
             paused={isPaused}
@@ -2782,7 +2782,7 @@ export const SandboxGameHost: React.FC = () => {
             tools={
               <>
                 {byScores && opponentNotice}
-                <PracticeNotes practice={practice} state={sandboxGameState} />
+                {!isInReplayMode && <PracticeNotes {...notes} />}
                 <SandboxGameTools
                   gameState={sandboxGameState}
                   config={config}
@@ -2866,8 +2866,8 @@ export const SandboxGameHost: React.FC = () => {
       />
 
       <LastStackDialog {...boardDialogs.lastStack} />
-
       <MoveChoiceDialog
+        {...boardDialogs.moveChoice}
         boardType={boardTypeValue}
         choices={sandboxRecoveryChoices}
         onChoose={resolveSandboxRecoveryChoice}

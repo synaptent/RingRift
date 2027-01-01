@@ -91,9 +91,13 @@ class TestLogContext:
 
     def test_works_with_regular_logger(self):
         logger = logging.getLogger("test_regular")
-        # Should not raise
+        entered = False
+
         with LogContext(logger, key="value"):
-            pass
+            entered = True
+
+        assert entered is True
+        assert not hasattr(logger, "_prefix")
 
 
 class TestLogDuration:

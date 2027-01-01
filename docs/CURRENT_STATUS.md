@@ -3,6 +3,7 @@
 Historical snapshot date: April 10, 2026.
 
 This file is preserved as an owner-facing operational memo from that date. It is not the live status entrypoint.
+The training computers listed below are no longer available, see the [fleet runbook](/docs/operations/TRAINING_FLEET_RUNBOOK.md).
 
 For the current supported public claims and April 13 research state, use:
 

@@ -518,22 +518,34 @@ class TestErrorHandling:
         """Test that one failed event doesn't break subsequent ones."""
         mock_mixin._running = True
 
-        # Process multiple events with proper format (board_type + num_players)
+        class FailOnceDict(dict):
+            def __init__(self):
+                super().__init__()
+                self._failed = False
+
+            def __setitem__(self, key, value):
+                if not self._failed:
+                    self._failed = True
+                    raise RuntimeError("Transient error on first event")
+                super().__setitem__(key, value)
+
+        mock_mixin._urgent_sync_pending = FailOnceDict()
+
         configs = [
             {"board_type": "hex8", "num_players": 2},
             {"board_type": "square8", "num_players": 2},
             {"board_type": "hex8", "num_players": 4},
         ]
         for config in configs:
-            try:
-                event = MagicMock()
-                event.payload = config
-                await mock_mixin._on_data_stale(event)
-            except Exception:
-                pass
+            event = MagicMock()
+            event.payload = config
+            await mock_mixin._on_data_stale(event)
 
-        # Should have processed all events
-        assert mock_mixin._events_processed >= 1
+        assert mock_mixin._errors_count == 1
+        assert "Transient error" in mock_mixin._last_error
+        assert "square8_2p" in mock_mixin._urgent_sync_pending
+        assert "hex8_4p" in mock_mixin._urgent_sync_pending
+        assert mock_mixin._events_processed >= 2
 
 
 # ============================================

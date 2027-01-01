@@ -409,12 +409,14 @@ class TestUnifiedDistributedTrainer:
         from app.training.distributed_unified import UnifiedDistributedTrainer
 
         trainer = UnifiedDistributedTrainer(mock_model, trainer_config)
-        # Should not raise
         with patch("app.training.distributed_unified._get_torch_distributed") as mock_dist:
             mock_dist_module = MagicMock()
             mock_dist_module.is_initialized.return_value = False
             mock_dist.return_value = (MagicMock(), mock_dist_module, None)
-            trainer.cleanup()
+            result = trainer.cleanup()
+
+        assert result is None
+        mock_dist_module.destroy_process_group.assert_not_called()
 
 
 class TestCreateDistributedTrainer:

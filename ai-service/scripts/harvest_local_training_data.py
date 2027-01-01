@@ -50,6 +50,8 @@ SCRIPT_DIR = Path(__file__).parent
 PROJECT_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from app.utils.file_utils import atomic_write
+
 from scripts.lib.data_quality import (
     GameQuality,
     GameQualityScorer,
@@ -312,7 +314,7 @@ def harvest_local_data(
         "timestamp": datetime.now().isoformat(),
     }
 
-    with open(stats_file, "w") as f:
+    with atomic_write(stats_file, mode="w", encoding="utf-8") as f:
         json.dump(stats_data, f, indent=2)
 
     logger.info(f"Saved stats to {stats_file}")

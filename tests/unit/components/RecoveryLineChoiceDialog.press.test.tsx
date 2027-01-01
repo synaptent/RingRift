@@ -1,3 +1,6 @@
+import { useState } from 'react';
+import { useBoardDialogs } from '../../../src/client/hooks/useLastStackWarning';
+import { usePressGuard } from '../../../src/client/hooks/useRematchPress';
 import userEvent from '@testing-library/user-event';
 import { act, render, renderHook, screen, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
@@ -83,4 +86,81 @@ it('refreshes payment controls without stealing focus from a covering dialog', (
   expect(close).toHaveFocus();
   rerender(show(payments.slice()));
   expect(close).toHaveFocus();
+});
+
+describe('repeated taps across the payment dialog', () => {
+  function tap(target: Element, time: number) {
+    for (const type of ['pointerdown', 'click']) {
+      const event = new MouseEvent(type, { bubbles: true, detail: 1, clientX: 64, clientY: 413 });
+      Object.defineProperty(event, 'timeStamp', { value: time });
+      fireEvent(target, event);
+    }
+  }
+
+  function table() {
+    const choose = jest.fn();
+    const skip = jest.fn();
+    function Turn() {
+      const [open, setOpen] = useState(false);
+      const press = usePressGuard();
+      const dialogs = useBoardDialogs(press, {
+        state: null,
+        canAct: true,
+        pendingChoice: null,
+        from: undefined,
+        landings: [],
+        validMoves: payments,
+        play: jest.fn(),
+      });
+      return (
+        <>
+          <main {...dialogs.tableGuard}>
+            <button onClick={() => setOpen(true)}>Landing</button>
+            <button onClick={skip}>{"Don't slide"}</button>
+          </main>
+          <RecoveryLineChoiceDialog
+            {...dialogs.moveChoice}
+            boardType="square8"
+            choices={open ? payments : []}
+            onChoose={(move) => {
+              choose(move);
+              setOpen(false);
+            }}
+          />
+        </>
+      );
+    }
+    render(<Turn />);
+    tap(screen.getByText('Landing'), 1000);
+    return { choose, skip };
+  }
+
+  it('starts at the question and requires a fresh press before spending a ring', () => {
+    const { choose } = table();
+    const pay = screen.getAllByRole('button', { name: /Pay one buried ring/ })[0];
+    tap(pay, 1090);
+    expect(choose).not.toHaveBeenCalled();
+    expect(screen.getByRole('heading', { name: 'How do you want to pay?' })).toHaveFocus();
+    tap(pay, 1500);
+    expect(choose.mock.calls).toEqual([[payments[0]]]);
+  });
+
+  it.each(['back', 'backdrop', 'pay'] as const)(
+    'keeps a second tap on %s off the exposed turn',
+    (action) => {
+      const { choose, skip } = table();
+      const controls = {
+        back: screen.getByText('Back to the board'),
+        backdrop: screen.getByTestId('recovery-choice-overlay'),
+        pay: screen.getAllByRole('button', { name: /Pay one buried ring/ })[1],
+      };
+      tap(controls[action], 1500);
+      expect(choose.mock.calls).toEqual([[action === 'pay' ? payments[1] : null]]);
+      const decline = screen.getByText("Don't slide");
+      tap(decline, 1560);
+      expect(skip).not.toHaveBeenCalled();
+      tap(decline, 1940);
+      expect(skip).toHaveBeenCalledTimes(1);
+    }
+  );
 });

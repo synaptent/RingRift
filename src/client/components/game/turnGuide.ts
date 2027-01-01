@@ -10,6 +10,7 @@ import {
   type Position,
   type RingEliminationChoice,
 } from '../../../shared/types/game';
+import { playerControlsAnyStack } from '../../../shared/engine/playerStateHelpers';
 import { storedKey } from '../../../shared/engine/positionKeys';
 import { isDeparture } from '../../../shared/engine/departures';
 import { groupLineDecisionOptions } from '../../../shared/engine/lineDecisionChoices';
@@ -270,10 +271,10 @@ function forChoice(
       };
     case 'line_reward_option':
       return {
-        title: 'You made an extra-long line',
+        title: 'Take all or part?',
         text: linePaymentWaived
-          ? 'You control no stacks. Take all or part of the line for free.'
-          : 'Take all of it as territory and give up a ring, or take part of it for free.',
+          ? 'You made an extra-long line. You control no stacks, so you can take all or part for free.'
+          : 'You made an extra-long line. Give up a ring to take it all as territory, or take part for free.',
         topic: 'line_bonus',
       };
     case 'ring_elimination':
@@ -304,6 +305,16 @@ function forChoice(
         topic: 'capturing',
       };
   }
+}
+
+export function describePlacement(state: GameState, moves: readonly Pick<Move, 'type'>[]) {
+  return {
+    canPlace: moves.some((move) => move.type === 'place_ring'),
+    // Recovery also allows a skip with every ring buried (R110).
+    canMoveNow:
+      moves.some((move) => move.type === 'skip_placement') &&
+      playerControlsAnyStack(state.board, state.currentPlayer),
+  };
 }
 
 /** The one thing the player should do next, in plain words. */

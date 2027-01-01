@@ -348,7 +348,8 @@ class TestNodeAvailabilityDaemonGracePeriod:
         assert "node-001" in daemon._pending_terminations
 
     def test_grace_period_passed(
-        self, mock_checkers: dict, mock_config_updater: Any
+        self, mock_checkers: dict, mock_config_updater: Any,
+        manual_clock: Any,
     ) -> None:
         """Test that node past grace period returns True."""
         config = NodeAvailabilityConfig(grace_period_seconds=0.1)  # 100ms
@@ -358,7 +359,7 @@ class TestNodeAvailabilityDaemonGracePeriod:
         daemon._check_grace_period("node-001")
 
         # Wait for grace period to pass
-        time.sleep(0.15)
+        manual_clock.advance(0.15)
 
         result = daemon._check_grace_period("node-001")
 

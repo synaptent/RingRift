@@ -49,6 +49,7 @@ from app.training.tier_promotion_registry import (
     save_config_registry,
     update_config_registry_for_run,
 )
+from app.utils.file_utils import atomic_write
 
 logging.basicConfig(
     level=logging.INFO,
@@ -463,7 +464,7 @@ def main(argv: list[str] | None = None) -> int:
                 "created_at": datetime.now(timezone.utc).isoformat(),
             }
             report_path = os.path.join(run_dir, ORCHESTRATOR_REPORT_FILENAME)
-            with open(report_path, "w", encoding="utf-8") as f:
+            with atomic_write(report_path, encoding="utf-8") as f:
                 json.dump(report, f, indent=2, sort_keys=True)
 
             return 1
@@ -521,7 +522,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # Write report
     report_path = os.path.join(run_dir, ORCHESTRATOR_REPORT_FILENAME)
-    with open(report_path, "w", encoding="utf-8") as f:
+    with atomic_write(report_path, encoding="utf-8") as f:
         json.dump(report, f, indent=2, sort_keys=True)
 
     logger.info(f"Orchestrator report written to {report_path}")

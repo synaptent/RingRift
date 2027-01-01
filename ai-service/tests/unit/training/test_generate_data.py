@@ -169,9 +169,15 @@ class TestDataQualityTracker:
         assert summary["low_uniqueness_pct"] == pytest.approx(33.33, rel=0.01)
 
     def test_log_summary_no_games(self, caplog):
-        """Test log_summary handles zero games gracefully."""
+        """Test log_summary handles zero games without emitting warnings."""
+        import logging
+
         tracker = DataQualityTracker()
-        tracker.log_summary()  # Should not raise
+        with caplog.at_level(logging.WARNING):
+            tracker.log_summary()
+
+        assert tracker.get_summary()["total_games"] == 0
+        assert "DATA_QUALITY_WARNING" not in caplog.text
 
     def test_log_summary_warns_high_low_uniqueness(self, caplog):
         """Test log_summary warns when >10% games have low uniqueness."""

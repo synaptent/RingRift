@@ -130,7 +130,7 @@ it('allows closing the new lesson right away at another spot or by keyboard', ()
 });
 
 it.each(['dialog-overlay', 'cancel-button', 'confirm-button'])(
-  'keeps a second tap on Resign from activating %s',
+  'keeps rapid taps on Resign from activating %s',
   (target) => {
     const resign = jest.fn();
     render(<ResignButton onResign={resign} />);
@@ -139,8 +139,11 @@ it.each(['dialog-overlay', 'cancel-button', 'confirm-button'])(
     tap(exposed, 1080);
     expect(resign).not.toHaveBeenCalled();
     expect(exposed.isConnected).toBe(true);
+    tap(exposed, 1220);
+    expect(resign).not.toHaveBeenCalled();
+    expect(exposed.isConnected).toBe(true);
 
-    tap(exposed, 1420);
+    tap(exposed, 1300);
     expect(resign).toHaveBeenCalledTimes(target === 'confirm-button' ? 1 : 0);
     expect(screen.queryByRole('alertdialog')).toBeNull();
   }
@@ -208,16 +211,18 @@ it.each(['Keep playing', 'backdrop'])('does not place a ring by tapping %s twice
 it('does not divert Enter to Play again after a repeated tap on See the board', async () => {
   const start = jest.fn();
   function Result() {
-    const { playAgain } = useRematchPress(start, false);
+    const { playAgain, guard } = useRematchPress(start, false);
     const [open, setOpen] = useState(true);
     return open ? (
       <button key="board" data-rematch-choice="" onClick={() => setOpen(false)}>
         See the board
       </button>
     ) : (
-      <button key="play" data-rematch-choice="" onClick={playAgain}>
-        Play again
-      </button>
+      <main data-local-game="" {...guard}>
+        <button data-rematch-choice="" onClick={playAgain}>
+          Play again
+        </button>
+      </main>
     );
   }
 
@@ -230,9 +235,13 @@ it('does not divert Enter to Play again after a repeated tap on See the board', 
     const play = screen.getByText('Play again');
     await user.click(play);
     expect(start).not.toHaveBeenCalled();
+    clock.mockReturnValue(1299);
+    await user.click(play);
+    expect(start).not.toHaveBeenCalled();
+    expect(play).not.toHaveFocus();
     await user.keyboard('{Enter}');
     expect(start).not.toHaveBeenCalled();
-    clock.mockReturnValue(1500);
+    clock.mockReturnValue(1300);
     await user.click(play);
     expect(play).toHaveFocus();
     expect(start).toHaveBeenCalledTimes(1);

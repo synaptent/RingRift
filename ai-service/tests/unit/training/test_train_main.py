@@ -294,8 +294,9 @@ class TestTrainingCompatibilityValidation:
 
         config = TrainConfig()
 
-        # Should not raise
-        _validate_training_compatibility(model, dataset, config)
+        result = _validate_training_compatibility(model, dataset, config)
+
+        assert result is None
 
 
 # =============================================================================

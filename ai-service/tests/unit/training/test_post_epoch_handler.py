@@ -660,12 +660,15 @@ class TestLogTrainingStats:
     """Test training stats logging."""
 
     def test_not_main_process(self, mock_context, sample_metrics):
-        """Test no logging when not main process."""
+        """Test no logging or epoch_record mutation when not main process."""
         handler = PostEpochHandler()
         mock_context.is_main_process = False
         epoch_record = {}
-        # Should not raise
-        handler._log_training_stats(mock_context, sample_metrics, epoch_record)
+
+        result = handler._log_training_stats(mock_context, sample_metrics, epoch_record)
+
+        assert result is None
+        assert epoch_record == {}
 
     def test_training_facade_stats(self, mock_context, sample_metrics):
         """Test training facade stats are logged."""

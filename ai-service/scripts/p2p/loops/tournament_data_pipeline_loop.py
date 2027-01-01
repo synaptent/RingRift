@@ -204,8 +204,9 @@ class TournamentDataPipelineLoop(BaseLoop):
             tracking_path = Path(self.config.exported_tracking_file)
             tracking_path.parent.mkdir(parents=True, exist_ok=True)
             import json
+            from app.utils.file_utils import atomic_write
 
-            with open(tracking_path, "w") as f:
+            with atomic_write(tracking_path) as f:
                 json.dump(self._exported_databases, f, indent=2)
         except Exception as e:
             logger.warning(f"[{self.name}] Failed to save export tracking: {e}")

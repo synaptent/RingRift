@@ -828,4 +828,11 @@ class TestBootstrapWithPipelineConfig:
                 register_with_registry=False,
             )
 
+            mock_init.assert_called_once()
+            call_kwargs = mock_init.call_args.kwargs
+            assert call_kwargs.get("auto_trigger") is True
+            assert call_kwargs.get("training_epochs") == 50
+            assert call_kwargs.get("training_batch_size") == 256
+            assert call_kwargs.get("training_model_version") == "v3"
+
         reset_bootstrap_state()

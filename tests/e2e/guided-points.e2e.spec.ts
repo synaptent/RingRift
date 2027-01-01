@@ -32,12 +32,31 @@ async function openPosition(page: Page, state: ReturnType<typeof createTestGameS
   await page.getByRole('button', { name: /My Scenarios/ }).tap();
 }
 
-async function rotateFromHint(page: Page) {
+async function rotateFromHint(page: Page, areaOffer = false) {
   const board = page.getByTestId('board-view');
+  const guide = page.getByTestId('turn-guide');
+  const help = page.getByTestId('turn-guide-help');
+  const scrollToHelp = () =>
+    help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+
+  // The stacks stay pinned beside the hint. Tapping Close should bring
+  // back what to do with them, including the choice to leave the area.
+  await page.setViewportSize({ width: 568, height: 320 });
+  await scrollToHelp();
+  await help.tap();
+  const close = page.getByRole('dialog').getByRole('button', { name: 'Close' });
+  await close.tap();
+  await expect(close).toBeHidden();
+  await expect(guide.getByRole('heading')).toBeInViewport({ ratio: 1 });
+  if (areaOffer) {
+    await expect(guide.getByRole('button', { name: 'Leave it for now' })).toBeInViewport({
+      ratio: 1,
+    });
+  }
+  await expect(board).toBeInViewport({ ratio: 1 });
+
   await page.setViewportSize({ width: 667, height: 375 });
-  await page
-    .getByTestId('turn-guide-help')
-    .evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+  await scrollToHelp();
   await expect(board).toBeInViewport({ ratio: 1 });
   const width = await board.evaluate((el) => el.getBoundingClientRect().width);
   await page.setViewportSize({ width: 375, height: 667 });
@@ -70,6 +89,7 @@ for (const [boardType, goal] of [
     });
     // Moving leaves the marker that completes a line or seals a corner.
     const line = goal === 'line';
+    if (line) await page.setViewportSize({ width: 320, height: 480 });
     const lineStart = square ? point(4, 1) : point(1, -1);
     const cornerStart = square ? point(6, 0) : point(4, -3);
     const from = line ? lineStart : cornerStart;
@@ -105,7 +125,16 @@ for (const [boardType, goal] of [
     });
     await expect(choices).toHaveCount(line ? 2 : 1);
 
-    await rotateFromHint(page);
+    if (line) {
+      // Inspect before rotating or tapping a stack can scroll the prompt into view.
+      const heading = page
+        .getByTestId('turn-guide')
+        .getByRole('heading', { name: 'Pay for your line' });
+      await expect(heading).toBeInViewport({ ratio: 1 });
+      await expect(board).toBeInViewport({ ratio: 0.99 });
+    }
+
+    await rotateFromHint(page, !line);
     await expect(choices).toHaveCount(line ? 2 : 1);
     const help = page.getByTestId('turn-guide-help');
     await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
@@ -226,6 +255,52 @@ test('a guest can see how the computer passed 48 points and start over', async (
   await page.setViewportSize({ width: 640, height: 320 });
   await expectScore();
   await expect(result.getByRole('button', { name: 'Review game' })).toBeInViewport({ ratio: 1 });
+  // At standard text size the replay board and the whole last step fit together.
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '100%';
+  });
+  await page.setViewportSize({ width: 568, height: 320 });
+  await result.getByRole('button', { name: 'Review game' }).tap();
+  const review = page.getByRole('dialog', { name: 'Game review', exact: true });
+  const forward = review.getByRole('button', { name: 'Step forward', exact: true });
+  // The landing, no line and no territory are separate recorded actions.
+  for (let i = 0; i < 3; i++) await forward.tap();
+  const step = review.getByTestId('review-step');
+  await expect(step).toContainText(explanation);
+  await expect(step).toBeInViewport({ ratio: 1 });
+  await expect(review.getByTestId('board-view')).toBeInViewport({ ratio: 1 });
+  // At double text the board still fits. The explanation needs a scroll.
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '200%';
+  });
+  await review.getByRole('button', { name: 'Jump to start' }).tap();
+  for (let i = 0; i < 3; i++) await forward.tap();
+  await expect(review.getByTestId('board-view')).toBeInViewport({ ratio: 1 });
+  await expect(step).toBeInViewport();
+  await expect(step).toContainText(explanation);
+
+  // With large text, tapping Play can require scrolling the whole board away.
+  await page.setViewportSize({ width: 320, height: 480 });
+  await review.getByRole('button', { name: 'Jump to start' }).tap();
+  await expect(step).toContainText('before the first move');
+  // A second tap at the same spot should still pause after Play reveals the board.
+  await review.getByRole('button', { name: '0.5x', exact: true }).tap();
+  const play = review.getByRole('button', { name: 'Play', exact: true });
+  const center = await play.evaluate((button) => {
+    button.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const { x, y, width, height } = button.getBoundingClientRect();
+    return { x: x + width / 2, y: y + height / 2 };
+  });
+  await page.touchscreen.tap(center.x, center.y);
+  await expect(review.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+  await page.touchscreen.tap(center.x, center.y);
+  await expect(play).toBeVisible();
+  await expect(step).toContainText('before the first move');
+  await review.getByRole('button', { name: '5x', exact: true }).tap();
+  await review.getByRole('button', { name: 'Play', exact: true }).tap();
+  await expect(step).toContainText(explanation);
+  await expect(review.getByTestId('board-view')).toBeInViewport({ ratio: 1 });
+  await review.getByRole('button', { name: 'Back to result' }).tap();
   await page.setViewportSize({ width: 320, height: 480 });
   await result.getByRole('button', { name: 'See the board' }).tap();
   const guide = page.getByTestId('turn-guide');

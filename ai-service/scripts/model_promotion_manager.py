@@ -44,6 +44,8 @@ AI_SERVICE_ROOT = SCRIPT_DIR.parent
 PROJECT_ROOT = AI_SERVICE_ROOT.parent
 sys.path.insert(0, str(AI_SERVICE_ROOT))
 
+from app.utils.file_utils import atomic_write
+
 # Import model lineage tracking
 try:
     from scripts.model_lineage import register_model, update_performance
@@ -1217,7 +1219,7 @@ def update_sandbox_config(promoted_models: list[PromotedModel]) -> bool:
 
     try:
         SANDBOX_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        with open(SANDBOX_CONFIG_PATH, "w") as f:
+        with atomic_write(SANDBOX_CONFIG_PATH, mode="w", encoding="utf-8") as f:
             json.dump(config, f, indent=2)
         print(f"[model_promotion] Updated sandbox config: {SANDBOX_CONFIG_PATH}")
         return True

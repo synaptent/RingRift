@@ -574,7 +574,9 @@ class ReanalysisDaemon(HandlerBase):
                 "saved_at": time.time(),
             }
 
-            with open(self.config.state_path, "w") as f:
+            from app.utils.file_utils import atomic_write
+
+            with atomic_write(self.config.state_path) as f:
                 json.dump(data, f, indent=2)
 
         except OSError as e:

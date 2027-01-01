@@ -24,6 +24,7 @@ AI_SERVICE_ROOT = Path(__file__).parent.parent
 if str(AI_SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(AI_SERVICE_ROOT))
 
+from app.utils.file_utils import atomic_write
 from app.utils.sqlite_utils import open_readonly_sqlite
 MODELS_DIR = AI_SERVICE_ROOT / "models"
 ELO_DB = AI_SERVICE_ROOT / "data" / "unified_elo.db"
@@ -141,7 +142,7 @@ def prune_models(models: list[tuple[Path, dict]], backup: bool = True) -> int:
                 existing_log = json.load(f)
 
         existing_log.extend(log_entries)
-        with open(PRUNE_LOG, "w") as f:
+        with atomic_write(PRUNE_LOG, "w", encoding="utf-8") as f:
             json.dump(existing_log, f, indent=2)
 
     return pruned

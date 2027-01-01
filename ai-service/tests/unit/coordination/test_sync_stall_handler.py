@@ -100,7 +100,7 @@ class TestStallRecording:
         expected_penalty = time.time() + 300.0
         assert abs(penalty_until - expected_penalty) < 1.0  # Within 1 second
 
-    def test_record_stall_updates_existing_penalty(self):
+    def test_record_stall_updates_existing_penalty(self, manual_clock):
         """Should update penalty for already-penalized source."""
         handler = SyncStallHandler(stall_penalty_seconds=300.0)
 
@@ -108,7 +108,7 @@ class TestStallRecording:
         handler.record_stall("node-5", "sync-123")
         first_penalty = handler._stalled_sources["node-5"]
 
-        time.sleep(0.1)
+        manual_clock.advance(0.1)
 
         # Second stall - should update penalty
         handler.record_stall("node-5", "sync-456")
@@ -231,13 +231,13 @@ class TestAlternativeSourceSelection:
         )
         assert alt is None
 
-    def test_get_alternative_source_expired_penalty(self):
+    def test_get_alternative_source_expired_penalty(self, manual_clock):
         """Should include sources with expired penalties."""
         handler = SyncStallHandler(stall_penalty_seconds=0.1)
         handler.record_stall("node-1", "sync-123")
 
         # Wait for penalty to expire
-        time.sleep(0.2)
+        manual_clock.advance(0.2)
 
         all_sources = ["node-1", "node-2"]
         alt = handler.get_alternative_source(exclude=None, all_sources=all_sources)
@@ -347,13 +347,13 @@ class TestStatisticsTracking:
         remaining = stats["penalty_details"]["node-5"]
         assert "299." in remaining or "300." in remaining
 
-    def test_get_stats_excludes_expired_penalties(self):
+    def test_get_stats_excludes_expired_penalties(self, manual_clock):
         """Should not include expired penalties in stats."""
         handler = SyncStallHandler(stall_penalty_seconds=0.1)
         handler.record_stall("node-5", "sync-123")
 
         # Wait for penalty to expire
-        time.sleep(0.2)
+        manual_clock.advance(0.2)
 
         stats = handler.get_stats()
         assert stats["active_penalties"] == 0
@@ -401,7 +401,7 @@ class TestSourceAvailability:
 
         assert not handler.is_source_available("node-5")
 
-    def test_is_source_available_after_penalty_expires(self):
+    def test_is_source_available_after_penalty_expires(self, manual_clock):
         """Should return True after penalty expires."""
         handler = SyncStallHandler(stall_penalty_seconds=0.1)
         handler.record_stall("node-5", "sync-123")
@@ -410,7 +410,7 @@ class TestSourceAvailability:
         assert not handler.is_source_available("node-5")
 
         # Wait for penalty to expire
-        time.sleep(0.2)
+        manual_clock.advance(0.2)
 
         # Now available
         assert handler.is_source_available("node-5")
@@ -428,14 +428,14 @@ class TestSourceAvailability:
 class TestPenaltyCleaning:
     """Test penalty expiry and cleanup."""
 
-    def test_clear_penalties_removes_expired(self):
+    def test_clear_penalties_removes_expired(self, manual_clock):
         """Should remove expired penalties."""
         handler = SyncStallHandler(stall_penalty_seconds=0.1)
         handler.record_stall("node-5", "sync-123")
         handler.record_stall("node-6", "sync-456")
 
         # Wait for penalties to expire
-        time.sleep(0.2)
+        manual_clock.advance(0.2)
 
         cleared = handler.clear_penalties()
         assert cleared == 2
@@ -451,17 +451,17 @@ class TestPenaltyCleaning:
         assert cleared == 0
         assert len(handler._stalled_sources) == 2
 
-    def test_clear_penalties_mixed_expiry(self):
+    def test_clear_penalties_mixed_expiry(self, manual_clock):
         """Should clear only expired penalties, keep active ones."""
         handler = SyncStallHandler(stall_penalty_seconds=0.2)
         handler.record_stall("node-5", "sync-123")
 
-        time.sleep(0.1)
+        manual_clock.advance(0.1)
 
         handler.record_stall("node-6", "sync-456")
 
         # Wait for first penalty to expire but not second
-        time.sleep(0.15)
+        manual_clock.advance(0.15)
 
         cleared = handler.clear_penalties()
         assert cleared == 1
@@ -738,7 +738,7 @@ class TestIntegrationScenarios:
         handler.record_failed_recovery("sync-789", "No alternatives available")
         assert handler._failed_recoveries == 1
 
-    def test_penalty_expiry_restores_availability(self):
+    def test_penalty_expiry_restores_availability(self, manual_clock):
         """Should restore source availability after penalty expires."""
         handler = SyncStallHandler(stall_penalty_seconds=0.2)
         all_sources = ["node-1", "node-2"]
@@ -753,7 +753,7 @@ class TestIntegrationScenarios:
         assert alt1 == "node-2"
 
         # Wait for penalty to expire
-        time.sleep(0.3)
+        manual_clock.advance(0.3)
 
         # Now node-1 should be available again
         alt2 = handler.get_alternative_source(

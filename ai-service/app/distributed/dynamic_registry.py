@@ -235,7 +235,9 @@ class DynamicHostRegistry:
                     }
                 }
 
-            with open(self._state_file, "w") as f:
+            from app.utils.file_utils import atomic_write
+
+            with atomic_write(self._state_file) as f:
                 json.dump(data, f, indent=2)
         except (OSError, json.JSONDecodeError, TypeError) as e:
             logger.warning(f"Failed to save registry state: {e}")
@@ -788,6 +790,7 @@ class DynamicHostRegistry:
             import yaml
 
             from app.distributed.hosts import CONFIG_FILE_PATH, get_ai_service_dir
+            from app.utils.file_utils import atomic_write
 
             config_path = get_ai_service_dir() / CONFIG_FILE_PATH
             if not config_path.exists():
@@ -795,9 +798,9 @@ class DynamicHostRegistry:
 
             # Create backup
             backup_path = config_path.with_suffix(".yaml.bak")
-            with open(config_path) as f:
+            with open(config_path, encoding="utf-8") as f:
                 original_content = f.read()
-            with open(backup_path, "w") as f:
+            with atomic_write(backup_path, encoding="utf-8") as f:
                 f.write(original_content)
 
             # Load and update
@@ -821,7 +824,7 @@ class DynamicHostRegistry:
                 # Add timestamp comment
                 config["# Last updated by dynamic_registry"] = datetime.now().isoformat()
 
-                with open(config_path, "w") as f:
+                with atomic_write(config_path, encoding="utf-8") as f:
                     yaml.dump(config, f, default_flow_style=False, sort_keys=False)
 
                 logger.info("Updated YAML config with dynamic addresses")

@@ -185,31 +185,27 @@ class ModelCullingController:
 
     def _ensure_archive_columns(self) -> None:
         """Ensure elo_ratings has archive tracking columns."""
-        conn = self._get_db_connection()
         try:
-            # Check existing columns
-            cursor = conn.execute("PRAGMA table_info(elo_ratings)")
-            columns = {row[1] for row in cursor.fetchall()}
+            with closing(self._get_db_connection()) as conn, conn:
+                # Check existing columns
+                cursor = conn.execute("PRAGMA table_info(elo_ratings)")
+                columns = {row[1] for row in cursor.fetchall()}
 
-            # Add archived_at if missing
-            if "archived_at" not in columns:
-                conn.execute("""
-                    ALTER TABLE elo_ratings ADD COLUMN archived_at REAL
-                """)
+                # Add archived_at if missing
+                if "archived_at" not in columns:
+                    conn.execute("""
+                        ALTER TABLE elo_ratings ADD COLUMN archived_at REAL
+                    """)
 
-            # Add archive_reason if missing
-            if "archive_reason" not in columns:
-                conn.execute("""
-                    ALTER TABLE elo_ratings ADD COLUMN archive_reason TEXT
-                """)
-
-            conn.commit()
+                # Add archive_reason if missing
+                if "archive_reason" not in columns:
+                    conn.execute("""
+                        ALTER TABLE elo_ratings ADD COLUMN archive_reason TEXT
+                    """)
         except sqlite3.OperationalError as e:
             # Column might already exist in some edge cases
             if "duplicate column" not in str(e).lower():
                 raise
-        finally:
-            conn.close()
 
     def get_models_for_config(self, config_key: str) -> list[ModelInfo]:
         """Get all models for a config, sorted by Elo descending.
@@ -512,8 +508,7 @@ class ModelCullingController:
         """Mark model as archived in database."""
         board_type, num_players = _parse_config_key(config_key)
 
-        conn = self._get_db_connection()
-        try:
+        with closing(self._get_db_connection()) as conn, conn:
             # Determine column name
             cursor = conn.execute("PRAGMA table_info(elo_ratings)")
             columns = {row[1] for row in cursor.fetchall()}
@@ -530,9 +525,6 @@ class ModelCullingController:
                 board_type,
                 num_players,
             ))
-            conn.commit()
-        finally:
-            conn.close()
 
     def get_protected_model_set(self, config_key: str) -> set[str]:
         """Get the set of model IDs (composite and bare) protected from archival.
