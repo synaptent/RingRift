@@ -350,8 +350,11 @@ def _configure_dynamo_for_dynamic_shapes() -> None:
         pass
 
 
-# Configure dynamo once at module load
-_configure_dynamo_for_dynamic_shapes()
+# Configure dynamo once at module load: its settings belong to the current context,
+# and a model is often compiled in one thread and run in another. Loading it takes
+# time, so a torch without CUDA, for which compile_model never compiles, skips it.
+if torch.backends.cuda.is_built():
+    _configure_dynamo_for_dynamic_shapes()
 
 
 def compile_model(
