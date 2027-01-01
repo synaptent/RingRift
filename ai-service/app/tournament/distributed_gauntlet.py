@@ -333,8 +333,7 @@ class DistributedNNGauntlet:
         Returns:
             Number of stale runs cleaned up
         """
-        conn = self._get_db_connection()
-        try:
+        with closing(self._get_db_connection()) as conn, conn:
             cutoff_time = time.time() - self.config.stale_run_timeout
 
             if config_key:
@@ -367,14 +366,10 @@ class DistributedNNGauntlet:
                     WHERE run_id = ?
                 """, (time.time(), run_id))
 
-            conn.commit()
+        if stale_runs:
+            logger.info(f"[Gauntlet] Cleaned up {len(stale_runs)} stale runs")
 
-            if stale_runs:
-                logger.info(f"[Gauntlet] Cleaned up {len(stale_runs)} stale runs")
-
-            return len(stale_runs)
-        finally:
-            conn.close()
+        return len(stale_runs)
 
     def get_unrated_models(self, config_key: str) -> list[str]:
         """Get models that haven't been rated via gauntlet for this config.
@@ -506,8 +501,7 @@ class DistributedNNGauntlet:
         now = time.time()
         registered_count = 0
 
-        conn = self._get_db_connection()
-        try:
+        with closing(self._get_db_connection()) as conn, conn:
             cursor = conn.execute("PRAGMA table_info(elo_ratings)")
             columns = {row[1] for row in cursor.fetchall()}
             if not columns:
@@ -527,11 +521,8 @@ class DistributedNNGauntlet:
                 except sqlite3.Error as e:
                     logger.warning(f"[Gauntlet] Failed to register {model_id}: {e}")
 
-            conn.commit()
-            if registered_count > 0:
-                logger.info(f"[Gauntlet] Registered {registered_count} new models for {config_key}")
-        finally:
-            conn.close()
+        if registered_count > 0:
+            logger.info(f"[Gauntlet] Registered {registered_count} new models for {config_key}")
 
         return registered_count
 
@@ -719,15 +710,11 @@ class DistributedNNGauntlet:
         )
 
         # Record run start
-        conn = self._get_db_connection()
-        try:
+        with closing(self._get_db_connection()) as conn, conn:
             conn.execute("""
                 INSERT INTO gauntlet_runs (run_id, config_key, started_at, status)
                 VALUES (?, ?, ?, ?)
             """, (run_id, config_key, self._current_run.started_at, "running"))
-            conn.commit()
-        finally:
-            conn.close()
 
         logger.info(f"[Gauntlet] Starting run {run_id} for {config_key}")
 
@@ -947,8 +934,7 @@ class DistributedNNGauntlet:
             self._current_run.model_results = model_stats
 
         # Record to database
-        conn = self._get_db_connection()
-        try:
+        with closing(self._get_db_connection()) as conn, conn:
             for model_id, baseline_results in model_stats.items():
                 for baseline_id, stats in baseline_results.items():
                     conn.execute("""
@@ -963,9 +949,6 @@ class DistributedNNGauntlet:
                         stats["losses"],
                         stats["draws"],
                     ))
-            conn.commit()
-        finally:
-            conn.close()
 
     # ============================================
     # Distributed Execution via P2P Cluster
@@ -1010,15 +993,11 @@ class DistributedNNGauntlet:
         )
 
         # Record run start
-        conn = self._get_db_connection()
-        try:
+        with closing(self._get_db_connection()) as conn, conn:
             conn.execute("""
                 INSERT INTO gauntlet_runs (run_id, config_key, started_at, status)
                 VALUES (?, ?, ?, ?)
             """, (run_id, config_key, self._current_run.started_at, "running"))
-            conn.commit()
-        finally:
-            conn.close()
 
         logger.info(f"[Gauntlet] Starting distributed run {run_id} for {config_key}")
 
@@ -1089,16 +1068,12 @@ class DistributedNNGauntlet:
             models_evaluated: Number of models evaluated
             total_games: Total games played
         """
-        conn = self._get_db_connection()
-        try:
+        with closing(self._get_db_connection()) as conn, conn:
             conn.execute("""
                 UPDATE gauntlet_runs
                 SET completed_at = ?, status = ?, models_evaluated = ?, total_games = ?
                 WHERE run_id = ?
             """, (time.time(), status, models_evaluated, total_games, run_id))
-            conn.commit()
-        finally:
-            conn.close()
 
     async def _discover_workers(self, p2p_url: str) -> list[dict[str, Any]]:
         """Discover available gauntlet workers from P2P cluster.
@@ -1453,126 +1428,123 @@ class DistributedNNGauntlet:
 
         from app.config.thresholds import get_pinned_baseline_rating
 
-        conn = self._get_db_connection()
         try:
-            cursor = conn.execute("PRAGMA table_info(elo_ratings)")
-            columns = {row[1] for row in cursor.fetchall()}
-            if not columns:
-                return
-            id_col = "model_id" if "model_id" in columns else "participant_id"
+            with closing(self._get_db_connection()) as conn, conn:
+                cursor = conn.execute("PRAGMA table_info(elo_ratings)")
+                columns = {row[1] for row in cursor.fetchall()}
+                if not columns:
+                    return
+                id_col = "model_id" if "model_id" in columns else "participant_id"
 
-            # Get current ratings for all models
-            cursor = conn.execute(f"""
-                SELECT {id_col}, rating, games_played
-                FROM elo_ratings
-                WHERE board_type = ? AND num_players = ?
-            """, (board_type, num_players))
+                # Get current ratings for all models
+                cursor = conn.execute(f"""
+                    SELECT {id_col}, rating, games_played
+                    FROM elo_ratings
+                    WHERE board_type = ? AND num_players = ?
+                """, (board_type, num_players))
 
-            DEFAULT_RATING = 1500.0
-            ratings: dict[str, float] = {}
-            games_played: dict[str, int] = {}
-            for row in cursor.fetchall():
-                pid = row[0]
-                ratings[pid] = float(row[1]) if _is_finite_number(row[1]) else DEFAULT_RATING
-                games_played[pid] = max(0, int(row[2])) if _is_finite_number(row[2]) else 0
+                DEFAULT_RATING = 1500.0
+                ratings: dict[str, float] = {}
+                games_played: dict[str, int] = {}
+                for row in cursor.fetchall():
+                    pid = row[0]
+                    ratings[pid] = float(row[1]) if _is_finite_number(row[1]) else DEFAULT_RATING
+                    games_played[pid] = max(0, int(row[2])) if _is_finite_number(row[2]) else 0
 
-            # Ensure pinned random_ai defaults to canonical pinned Elo (400.0), not 1500.0
-            pinned_random = get_pinned_baseline_rating("random_ai")
-            ratings.setdefault("random_ai", pinned_random if pinned_random is not None else 400.0)
+                # Ensure pinned random_ai defaults to canonical pinned Elo (400.0), not 1500.0
+                pinned_random = get_pinned_baseline_rating("random_ai")
+                ratings.setdefault("random_ai", pinned_random if pinned_random is not None else 400.0)
 
-            # Calculate Elo changes and accurate per-model game/W/L/D counts
-            elo_changes: dict[str, float] = {}
-            game_counts: dict[str, int] = {}
-            win_counts: dict[str, int] = {}
-            loss_counts: dict[str, int] = {}
-            draw_counts: dict[str, int] = {}
+                # Calculate Elo changes and accurate per-model game/W/L/D counts
+                elo_changes: dict[str, float] = {}
+                game_counts: dict[str, int] = {}
+                win_counts: dict[str, int] = {}
+                loss_counts: dict[str, int] = {}
+                draw_counts: dict[str, int] = {}
 
-            for result in results:
-                if not result.model_won and not result.baseline_won and not result.draw:
-                    continue
-                model_id = result.model_id
-                baseline_id = result.baseline_id
+                for result in results:
+                    if not result.model_won and not result.baseline_won and not result.draw:
+                        continue
+                    model_id = result.model_id
+                    baseline_id = result.baseline_id
 
-                model_rating = ratings.get(model_id, DEFAULT_RATING)
-                pinned_baseline = get_pinned_baseline_rating(baseline_id)
-                if pinned_baseline is not None:
-                    baseline_rating = pinned_baseline
-                else:
-                    baseline_rating = ratings.get(baseline_id, DEFAULT_RATING)
+                    model_rating = ratings.get(model_id, DEFAULT_RATING)
+                    pinned_baseline = get_pinned_baseline_rating(baseline_id)
+                    if pinned_baseline is not None:
+                        baseline_rating = pinned_baseline
+                    else:
+                        baseline_rating = ratings.get(baseline_id, DEFAULT_RATING)
 
-                expected = _expected_score_safe(model_rating, baseline_rating)
+                    expected = _expected_score_safe(model_rating, baseline_rating)
 
-                # Actual score (did model finish ahead of baseline?)
-                if result.model_won:
-                    actual = 1.0
-                    win_counts[model_id] = win_counts.get(model_id, 0) + 1
-                elif result.baseline_won and not result.draw:
-                    actual = 0.0
-                    loss_counts[model_id] = loss_counts.get(model_id, 0) + 1
-                elif result.draw:
-                    actual = 0.5
-                    draw_counts[model_id] = draw_counts.get(model_id, 0) + 1
-                else:
-                    continue
+                    # Actual score (did model finish ahead of baseline?)
+                    if result.model_won:
+                        actual = 1.0
+                        win_counts[model_id] = win_counts.get(model_id, 0) + 1
+                    elif result.baseline_won and not result.draw:
+                        actual = 0.0
+                        loss_counts[model_id] = loss_counts.get(model_id, 0) + 1
+                    elif result.draw:
+                        actual = 0.5
+                        draw_counts[model_id] = draw_counts.get(model_id, 0) + 1
+                    else:
+                        continue
 
-                # Elo change (adaptive K based on games played)
-                model_games = games_played.get(model_id, 0)
-                baseline_games = games_played.get(baseline_id, 0)
-                K = get_adaptive_k(model_games, baseline_games)
-                delta = K * (actual - expected)
+                    # Elo change (adaptive K based on games played)
+                    model_games = games_played.get(model_id, 0)
+                    baseline_games = games_played.get(baseline_id, 0)
+                    K = get_adaptive_k(model_games, baseline_games)
+                    delta = K * (actual - expected)
 
-                elo_changes[model_id] = elo_changes.get(model_id, 0.0) + delta
-                game_counts[model_id] = game_counts.get(model_id, 0) + 1
+                    elo_changes[model_id] = elo_changes.get(model_id, 0.0) + delta
+                    game_counts[model_id] = game_counts.get(model_id, 0) + 1
 
-            has_peak = "peak_rating" in columns
-            has_wld = {"wins", "losses", "draws"}.issubset(columns)
-            has_last_update = "last_update" in columns
-            now = time.time()
+                has_peak = "peak_rating" in columns
+                has_wld = {"wins", "losses", "draws"}.issubset(columns)
+                has_last_update = "last_update" in columns
+                now = time.time()
 
-            # Update database (skip pinned baselines — their ratings are fixed)
-            for model_id, delta in elo_changes.items():
-                pinned = get_pinned_baseline_rating(model_id)
-                if pinned is not None:
-                    continue  # Never update pinned baseline ratings
-                new_rating = ratings.get(model_id, DEFAULT_RATING) + delta
-                if not math.isfinite(new_rating):
-                    continue
-                new_games = games_played.get(model_id, 0) + game_counts.get(model_id, 0)
+                # Update database (skip pinned baselines — their ratings are fixed)
+                for model_id, delta in elo_changes.items():
+                    pinned = get_pinned_baseline_rating(model_id)
+                    if pinned is not None:
+                        continue  # Never update pinned baseline ratings
+                    new_rating = ratings.get(model_id, DEFAULT_RATING) + delta
+                    if not math.isfinite(new_rating):
+                        continue
+                    new_games = games_played.get(model_id, 0) + game_counts.get(model_id, 0)
 
-                set_clauses = ["rating = ?", "games_played = ?"]
-                params: list[Any] = [new_rating, new_games]
-                if has_wld:
-                    set_clauses.extend([
-                        "wins = COALESCE(wins, 0) + ?",
-                        "losses = COALESCE(losses, 0) + ?",
-                        "draws = COALESCE(draws, 0) + ?",
-                    ])
-                    params.extend([
-                        win_counts.get(model_id, 0),
-                        loss_counts.get(model_id, 0),
-                        draw_counts.get(model_id, 0),
-                    ])
-                if has_peak:
-                    set_clauses.append("peak_rating = MAX(COALESCE(peak_rating, ?), ?)")
-                    params.extend([new_rating, new_rating])
-                if has_last_update:
-                    set_clauses.append("last_update = ?")
-                    params.append(now)
+                    set_clauses = ["rating = ?", "games_played = ?"]
+                    params: list[Any] = [new_rating, new_games]
+                    if has_wld:
+                        set_clauses.extend([
+                            "wins = COALESCE(wins, 0) + ?",
+                            "losses = COALESCE(losses, 0) + ?",
+                            "draws = COALESCE(draws, 0) + ?",
+                        ])
+                        params.extend([
+                            win_counts.get(model_id, 0),
+                            loss_counts.get(model_id, 0),
+                            draw_counts.get(model_id, 0),
+                        ])
+                    if has_peak:
+                        set_clauses.append("peak_rating = MAX(COALESCE(peak_rating, ?), ?)")
+                        params.extend([new_rating, new_rating])
+                    if has_last_update:
+                        set_clauses.append("last_update = ?")
+                        params.append(now)
 
-                params.extend([model_id, board_type, num_players])
-                conn.execute(
-                    f"UPDATE elo_ratings SET {', '.join(set_clauses)} "
-                    f"WHERE {id_col} = ? AND board_type = ? AND num_players = ?",
-                    params,
-                )
+                    params.extend([model_id, board_type, num_players])
+                    conn.execute(
+                        f"UPDATE elo_ratings SET {', '.join(set_clauses)} "
+                        f"WHERE {id_col} = ? AND board_type = ? AND num_players = ?",
+                        params,
+                    )
 
-            conn.commit()
             logger.info(f"[Gauntlet] Updated Elo for {len(elo_changes)} models")
 
         except (sqlite3.Error, ValueError, TypeError, OverflowError) as e:
             logger.error(f"[Gauntlet] Failed to update Elo: {e}")
-        finally:
-            conn.close()
 
 
 def get_gauntlet(
