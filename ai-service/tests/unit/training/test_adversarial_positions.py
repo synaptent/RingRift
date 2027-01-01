@@ -251,15 +251,13 @@ class TestAdversarialGeneratorImport:
         assert AdversarialGenerator is not None
 
     def test_generator_instantiation(self):
-        """Test AdversarialGenerator can be instantiated."""
-        from app.training.adversarial_positions import AdversarialGenerator
+        """Test AdversarialGenerator can be instantiated with default arguments."""
+        from app.training.adversarial_positions import AdversarialConfig, AdversarialGenerator
 
-        try:
-            generator = AdversarialGenerator()
-            assert generator is not None
-        except TypeError:
-            # May require model_path argument
-            pass
+        generator = AdversarialGenerator()
+        assert generator.model_paths == []
+        assert generator.device == "cpu"
+        assert isinstance(generator.config, AdversarialConfig)
 
 
 class TestStrategyCategories:

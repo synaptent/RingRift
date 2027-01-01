@@ -692,16 +692,16 @@ class TestEventWiring:
 
     def test_wire_training_events_no_event_bus(self, temp_db_path):
         """Should handle missing event bus gracefully."""
+        import sys
+
         with patch.object(TrainingCoordinator, '_get_db_path', return_value=temp_db_path):
             with patch.object(TrainingCoordinator, '_get_node_ip', return_value="127.0.0.1"):
                 from app.coordination.training_coordinator import wire_training_events
 
-                # Should not raise even if data_events not available
-                try:
+                with patch.dict(sys.modules, {"app.coordination.event_router": None}):
                     coordinator = wire_training_events()
-                    assert coordinator is not None
-                except (ImportError, AttributeError):
-                    pass  # Expected if data_events/DataEventType not available
+
+                assert isinstance(coordinator, TrainingCoordinator)
 
     def test_wire_training_events_uses_router_helper(self, temp_db_path):
         """Should wire training events through the unified helper."""
@@ -1331,31 +1331,28 @@ class TestEdgeCases:
         assert not result
 
     def test_empty_board_type(self, coordinator):
-        """Empty board type should be handled."""
+        """Empty board type returns a tracked job ID without crashing."""
         with patch("app.coordination.training_coordinator.DistributedLock") as mock_lock:
             mock_lock_instance = MagicMock()
             mock_lock_instance.acquire.return_value = True
             mock_lock.return_value = mock_lock_instance
 
-            # Empty board type might raise or return None
-            try:
-                job = coordinator.start_training("", 2)
-                # If it doesn't raise, job should be None or empty
-            except (ValueError, sqlite3.IntegrityError):
-                pass  # Expected
+            job = coordinator.start_training("", 2)
+            assert isinstance(job, str) and "_2p_" in job
+            active = coordinator.get_job("", 2)
+            assert active is not None and active.job_id == job
 
     def test_invalid_num_players(self, coordinator):
-        """Invalid player count should be handled."""
+        """Negative player count returns a tracked job ID without crashing."""
         with patch("app.coordination.training_coordinator.DistributedLock") as mock_lock:
             mock_lock_instance = MagicMock()
             mock_lock_instance.acquire.return_value = True
             mock_lock.return_value = mock_lock_instance
 
-            # Negative players
-            try:
-                job = coordinator.start_training("square8", -1)
-            except (ValueError, sqlite3.IntegrityError):
-                pass
+            job = coordinator.start_training("square8", -1)
+            assert isinstance(job, str) and "square8_-1p_" in job
+            active = coordinator.get_job("square8", -1)
+            assert active is not None and active.job_id == job
 
     def test_get_active_jobs_empty(self, coordinator):
         """get_active_jobs with no jobs should return empty list."""

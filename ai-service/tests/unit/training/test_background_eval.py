@@ -278,15 +278,15 @@ class TestBackgroundEvaluatorImport:
 
     def test_evaluator_instantiation(self):
         """Test BackgroundEvaluator basic instantiation."""
-        from app.training.background_eval import BackgroundEvaluator
+        from app.training.background_eval import BackgroundEvaluator, EvalConfig
 
-        # May require model or config
-        try:
-            evaluator = BackgroundEvaluator()
-            assert evaluator is not None
-        except TypeError:
-            # May require constructor arguments
-            pass
+        def _getter():
+            return {"state_dict": {}}
+
+        evaluator = BackgroundEvaluator(model_getter=_getter)
+        assert evaluator.model_getter is _getter
+        assert isinstance(evaluator.config, EvalConfig)
+        assert evaluator.use_real_games is False
 
 
 class TestThresholdIntegration:

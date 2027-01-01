@@ -520,13 +520,14 @@ class TestModuleExports:
         assert callable(run_daemon)
 
     def test_get_daemon_function_exists(self):
-        """Test get_daemon() singleton accessor exists."""
-        try:
-            from app.coordination.unified_node_health_daemon import get_daemon
-            assert callable(get_daemon)
-        except ImportError:
-            # May not have singleton pattern - that's OK
-            pass
+        """Test unified node health daemon singleton accessors exist."""
+        from app.coordination.unified_node_health_daemon import (
+            get_unified_node_health_daemon,
+            reset_unified_node_health_daemon,
+        )
+
+        assert callable(get_unified_node_health_daemon)
+        assert callable(reset_unified_node_health_daemon)
 
 
 class TestGracefulShutdown:
