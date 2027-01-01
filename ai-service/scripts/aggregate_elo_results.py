@@ -19,7 +19,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-AI_SERVICE_ROOT = Path(__file__).parent.parent
+AI_SERVICE_ROOT = Path(__file__).resolve().parent.parent
+if str(AI_SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(AI_SERVICE_ROOT))
+
+from app.utils.file_utils import atomic_write
+
 RESULTS_DIR = AI_SERVICE_ROOT / "data" / "cluster_elo_results"
 AGGREGATED_FILE = AI_SERVICE_ROOT / "data" / "aggregated_gauntlet_results.json"
 
@@ -139,7 +144,7 @@ def collect_all_results() -> list[dict[str, Any]]:
                     print(f"  ✓ {host}: {len(data.get('results', []))} models")
                     # Save individual result
                     safe_host = host.replace(".", "_").replace("-", "_")
-                    with open(RESULTS_DIR / f"{safe_host}.json", "w") as f:
+                    with atomic_write(RESULTS_DIR / f"{safe_host}.json", encoding="utf-8") as f:
                         json.dump(data, f, indent=2)
                 else:
                     print(f"  ✗ {host}: no results")
@@ -232,7 +237,7 @@ def save_aggregated(models: dict[str, ModelResult]):
         ]
     }
 
-    with open(AGGREGATED_FILE, "w") as f:
+    with atomic_write(AGGREGATED_FILE, encoding="utf-8") as f:
         json.dump(data, f, indent=2)
 
     print(f"\nAggregated results saved to {AGGREGATED_FILE}")
