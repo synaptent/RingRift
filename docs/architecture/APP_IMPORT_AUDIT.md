@@ -9,7 +9,7 @@ under `ai-service/app/`. Nine moved to [historical source](../../ai-service/arch
 with their relative paths preserved; four unreferenced standalone copies were later
 removed, leaving five files under `ai-service/archive/retired_app/`. The
 [surface contract](../../ai-service/tests/contracts/test_app_surface_area.py)
-now caps the remaining set at eight. The snapshot still records the starting point.
+now caps the remaining set at nine. The snapshot still records the starting point.
 
 ### Archived
 
@@ -42,6 +42,10 @@ verification confirmed zero active callers.
 - `training/board_hyperparams.py`, `training/npz_atomic_writer.py`,
   `training/npz_model_validation.py` and `training/train_data_validation.py`:
   retained under the [supported training boundary](../data/ai_surface_manifest.json).
+
+- `training/unified_curriculum_service.py`: no user, no test. It was not in the first
+  review because `app/training/__init__.py` imported it and then dropped its names.
+  That import is gone since January 1, 2027. Whether to archive it is still open.
 
 ### Reproducing the review
 
