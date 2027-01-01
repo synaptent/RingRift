@@ -108,7 +108,8 @@ def test_served_opponent_takes_a_points_win(use_core, monkeypatch, board, target
     monkeypatch.delenv("RINGRIFT_TURN_GUARD", raising=False)
     monkeypatch.setattr(main, "ai_instances", {})
     state = create_initial_state(board, 2, rules="standard")
-    state.rules_options = rules_for_new_game(board, 2)
+    # The compiled search knows the starter rules, where stacks leave only markers.
+    state.rules_options = rules_for_new_game(board, 2, leave_ring=False)
     state.id = f"points-finish-{board.value}-{level}"
 
     assert state.rules_options["pointsTarget"] == target
