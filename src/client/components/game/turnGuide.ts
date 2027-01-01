@@ -82,6 +82,8 @@ export interface TurnGuideInput {
   isSending?: boolean | undefined;
   /** The player holds no stack and can only slide a marker. */
   mustSlide: boolean;
+  /** What a slide from the selected marker would cost. */
+  slideCost?: 'ring' | 'strike' | 'lineChoice';
   /** One of the offered jump landings would cost the top ring. */
   jumpOnMarker?: boolean;
   /** The stack in the middle of a chain of jumps, and what it can jump next. */
@@ -138,6 +140,24 @@ export function describeChain(moves: readonly Move[], board: BoardState): TurnGu
 
 function hasMarker(board: Pick<BoardState, 'type' | 'markers'>, to: Position) {
   return board.markers.has(storedKey(board.markers, to, board.type));
+}
+
+/** A single legal slide can go through without a payment dialog. Warn before the tap. */
+export function describeRecovery(
+  moves: readonly Move[],
+  selected: Position | undefined
+): Pick<TurnGuideInput, 'mustSlide' | 'slideCost'> {
+  const mustSlide = moves.some((move) => move.type === 'recovery_slide');
+  if (!mustSlide || !selected) return { mustSlide };
+  const slides = moves.filter(
+    (move) => move.type === 'recovery_slide' && move.from && positionsEqual(move.from, selected)
+  );
+  if (!slides.length) return { mustSlide };
+  if (slides.some((move) => move.recoveryOption === 2))
+    return { mustSlide, slideCost: 'lineChoice' };
+  if (slides.some((move) => move.recoveryMode === 'stack_strike'))
+    return { mustSlide, slideCost: 'strike' };
+  return { mustSlide, slideCost: 'ring' };
 }
 
 /** A jump can be offered before the player selects anything. Use the actual landing choices. */
@@ -417,19 +437,28 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
   }
 
   if (mustSlide) {
-    return picked
-      ? {
-          title: 'Slide one space',
-          text: marks
-            ? 'Press a marked space next to your marker.'
-            : 'Choose a space next to your marker.',
-          topic: 'recovery_action',
-        }
-      : {
-          title: opening(actor, 'slide a marker'),
-          text: 'You have no stacks left, but you can still slide one of your markers.',
-          topic: 'recovery_action',
-        };
+    if (!picked && !input.slideCost) {
+      return {
+        title: opening(actor, 'slide a marker'),
+        text: 'You have no stacks left, but you can still slide one of your markers.',
+        topic: 'recovery_action',
+      };
+    }
+    return {
+      title:
+        input.slideCost === 'ring' || input.slideCost === 'strike'
+          ? 'Slide costs 1 ring'
+          : 'Slide one space',
+      text: sentences(
+        marks ? 'Press a marked space next to your marker.' : 'Choose a space next to your marker.',
+        input.slideCost === 'lineChoice'
+          ? 'Take part of a longer line for free or pay one buried ring for a whole line.'
+          : input.slideCost && 'A slide costs one buried ring.',
+        input.slideCost === 'strike' &&
+          'Landing on a stack also removes your marker and its top ring.'
+      ),
+      topic: 'recovery_action',
+    };
   }
 
   if (picked) {

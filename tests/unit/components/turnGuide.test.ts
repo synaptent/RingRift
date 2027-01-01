@@ -1,6 +1,7 @@
 import {
   areasOnOffer,
   describeChain,
+  describeRecovery,
   describeJumps,
   describePlacement,
   recoverySkip,
@@ -287,6 +288,47 @@ describe('getTurnGuide', () => {
     const guide = getTurnGuide({ ...base, phase: 'movement', canPlace: false, mustSlide: true });
     expect(guide.title).toBe('Your turn: slide a marker');
     expect(guide.topic).toBe('recovery_action');
+  });
+});
+
+describe('the price of sliding a marker', () => {
+  const from = { x: 3, y: 3 };
+  const other = { x: 1, y: 2 };
+  const slide: Move = {
+    ...createTestMove(1, { from, to: { x: 4, y: 3 } }),
+    type: 'recovery_slide',
+    recoveryMode: 'fallback',
+    extractionStacks: ['4,4'],
+  };
+  const price = (moves: Move[], selected: Position | undefined, showValidTargets = true) =>
+    getTurnGuide({
+      ...base,
+      phase: 'movement',
+      canPlace: false,
+      showValidTargets,
+      ...describeRecovery(moves, selected),
+    });
+
+  it('only warns about strikes available from the chosen marker', () => {
+    const moves: Move[] = [slide, { ...slide, from: other, recoveryMode: 'stack_strike' }];
+    const empty = price(moves, { ...from });
+    expect(empty.title).toBe('Slide costs 1 ring');
+    expect(empty.text).toContain('A slide costs one buried ring.');
+    expect(empty.text).not.toContain('top ring');
+    const strike = price(moves, other, false);
+    expect(strike.text).toMatch(/one buried ring.*your marker.*top ring/);
+    expect(strike.text).not.toContain('marked space');
+    expect(price(moves, undefined).title).toBe('Your turn: slide a marker');
+  });
+
+  it('only offers a free part when that marker has an overlength line option', () => {
+    const paid: Move = { ...slide, recoveryMode: 'line', recoveryOption: 1 };
+    const free: Move = { ...paid, recoveryOption: 2, extractionStacks: [] };
+    const moves = [paid, free, { ...paid, from: other }];
+    expect(price(moves, from).title).toBe('Slide one space');
+    expect(price(moves, from).text).toMatch(/part of a longer line for free.*one buried ring/);
+    expect(price(moves, other).text).toContain('A slide costs one buried ring.');
+    expect(price(moves, other).text).not.toContain('free');
   });
 });
 

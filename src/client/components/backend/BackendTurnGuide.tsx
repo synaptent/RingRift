@@ -25,6 +25,7 @@ import { LineRewardChoices } from '../game/LineRewardChoices';
 import {
   DECLINE_LABEL,
   areasOnOffer,
+  describeRecovery,
   describeJumps,
   describePlacement,
   describeClaimCost,
@@ -310,7 +311,7 @@ export function BackendTurnGuide({
             move.type === 'place_ring' && positionToString(move.to) === positionToString(selected)
         ),
       isSending: isSendingMove,
-      mustSlide: validMoves.some((move) => move.type === 'recovery_slide'),
+      ...describeRecovery(validMoves, selected),
       ...describeJumps(gameState, validMoves, choice),
       ...(mustPay && { owesRingsFor: PAYMENT_REASON[phase] ?? 'line' }),
       optionalStep,

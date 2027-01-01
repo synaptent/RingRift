@@ -50,6 +50,7 @@ import { GameTopBar } from '../components/game/GameTopBar';
 import { TurnGuidePanel } from '../components/game/TurnGuidePanel';
 import { namePlayers, spokenName } from '../components/game/playerNames';
 import {
+  describeRecovery,
   describeJumps,
   describePlacement,
   describeClaimCost,
@@ -2376,8 +2377,7 @@ export const SandboxGameHost: React.FC = () => {
     const { playing } = playback;
     const helpOpen = showBoardControls || !!overlay;
     const turn = { state: sandboxGameState, engine: sandboxEngine, nameOf, playing, helpOpen };
-    // Keep the local guide mounted so it can bring the next instruction
-    // back beside the board once the player can act.
+    // Keep the guide mounted to restore the next instruction beside the board.
     const beforeJump = playing && (phase === 'capture' || phase === 'chain_capture');
     if (isPersonsTurn && (shownComputer || beforeJump)) {
       const title = shownComputer
@@ -2410,7 +2410,7 @@ export const SandboxGameHost: React.FC = () => {
         ringToLeave: ringToLeave.shown,
       }),
       showValidTargets: overlays.showValidTargets,
-      mustSlide: allValidMoves.some((move) => move.type === 'recovery_slide'),
+      ...describeRecovery(allValidMoves, selected),
       ...describeJumps(sandboxGameState, allValidMoves, activePendingChoice),
       optionalStep,
       claimReason: whyClaimable(sandboxGameState.board, areasOnOffer(displayedChoice), nameOf),
