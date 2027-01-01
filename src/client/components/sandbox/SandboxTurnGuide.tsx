@@ -162,7 +162,8 @@ function useLocalGuide(
   const choosing =
     !!engine &&
     human &&
-    !playing &&
+    // Line choices already accept input while the landing finishes.
+    (!playing || phase === 'line_processing') &&
     !helpOpen &&
     (jump ||
       scoring ||
@@ -181,14 +182,30 @@ function useLocalGuide(
       // Leave the reader at a focused control or further down at the scores.
       if (!guide || guide.getBoundingClientRect().bottom <= 0) return;
       const table = guide.closest<HTMLElement>('.game-table');
-      // A choice made in the guide itself (such as a line reward) should stay in view.
+      const focus = document.activeElement;
+      const readingBoard = focus === document.body || focus?.closest('.game-table-board');
       if (
         scoring &&
         !table?.querySelector('.decision-pulse-territory, .decision-pulse-elimination')
-      )
+      ) {
+        // A shared marker can have several answers in the guide. Keep the
+        // price and free ranges together when they fit on the upright screen.
+        const menu = guide.querySelector<HTMLElement>('[data-line-reward]');
+        if (
+          !menu ||
+          (!readingBoard && focus !== menu) ||
+          document.querySelector('[aria-modal="true"], dialog[open]')
+        )
+          return;
+        const { top, bottom, height } = menu.getBoundingClientRect();
+        const room = window.innerHeight;
+        if (top < room && bottom > 0 && height <= room && (top < 0 || bottom > room)) {
+          // Leave a little room on either side for late layout shifts.
+          window.scrollBy({ top: (top + bottom - room) / 2, behavior: 'instant' });
+        }
         return;
-      const focus = document.activeElement;
-      if (focus === document.body || focus?.closest('.game-table-board')) {
+      }
+      if (readingBoard) {
         revealLocalBoard({ current: table });
       } else if (
         guide.contains(focus) &&

@@ -50,7 +50,7 @@ test('a saved line debt takes one ring, not the entire cap', async ({ page }, in
   expect(errors).toEqual([]);
 });
 
-test('a shared marker reveals both free ranges together at double text size', async ({ page }) => {
+async function loadFiveMarkers(page: Page) {
   const state = createTestGameState({ currentPlayer: 1, currentPhase: 'movement' });
   for (const x of [1, 2, 3, 4]) addMarker(state.board, { x, y: 1 }, 1);
   addStack(state.board, { x: 5, y: 1 }, 1, 2);
@@ -59,6 +59,48 @@ test('a shared marker reveals both free ranges together at double text size', as
   state.players[0].ringsInHand -= 5;
   state.players[1].ringsInHand -= 2;
   await loadPosition(page, state);
+}
+
+test('turning upright keeps the whole-line price and both free choices in view', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.addInitScript(() => localStorage.setItem('ringrift:look', 'lattice'));
+  await loadFiveMarkers(page);
+  await page.setViewportSize({ width: 667, height: 375 });
+  await page.addStyleTag({ content: 'html { font-size: 200% !important }' });
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  const board = page.getByTestId('board-view');
+  const cell = (x: number, y: number) => board.locator(`button[data-x="${x}"][data-y="${y}"]`);
+  await expect(cell(5, 1)).toHaveAccessibleName(/Stack height 2/);
+  await cell(5, 1).click();
+  await expect(cell(5, 3)).toHaveClass(/valid-move-cell/);
+  await cell(5, 3).click();
+  const menu = page.getByRole('group', { name: 'Ways to take this line' });
+  const buttons = menu.getByRole('button');
+  await expect(buttons).toHaveCount(3);
+  await menu.evaluate((el) => el.scrollIntoView({ block: 'start', behavior: 'instant' }));
+  await expect(buttons.first()).toBeInViewport();
+  await page.setViewportSize({ width: 320, height: 480 });
+  // Check all three before clicking. A locator click can scroll a hidden price into view.
+  // Scrolling rounds to device pixels, even with fractional line heights.
+  await expect
+    .poll(() =>
+      menu.evaluate((el) => {
+        const { left, top, right, bottom } = el.getBoundingClientRect();
+        return Math.max(-left, -top, right - window.innerWidth, bottom - window.innerHeight);
+      })
+    )
+    .toBeLessThanOrEqual(1);
+  await expect(buttons.first()).toHaveAccessibleName('Take all 5 spaces for a ring');
+  await expect(buttons.nth(1)).toHaveAccessibleName('Take 4 spaces for free (b7–e7)');
+  await expect(buttons.last()).toHaveAccessibleName('Take 4 spaces for free (c7–f7)');
+  await buttons.first().click();
+  await expect(board.getByRole('button', { name: /Remove 1 ring from this stack/ })).toHaveCount(2);
+});
+
+test('a shared marker reveals both free ranges together at double text size', async ({ page }) => {
+  await loadFiveMarkers(page);
   await page.setViewportSize({ width: 320, height: 568 });
   await page.addStyleTag({ content: 'html { font-size: 200% !important }' });
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
