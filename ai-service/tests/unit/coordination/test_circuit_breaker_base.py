@@ -340,7 +340,7 @@ class TestCircuitBreakerBaseCore:
 class TestCircuitBreakerHalfOpen:
     """Tests for half-open state transitions."""
 
-    def test_transition_to_half_open_after_timeout(self) -> None:
+    def test_transition_to_half_open_after_timeout(self, manual_clock) -> None:
         """Test circuit transitions to half-open after recovery timeout.
 
         Note: The transition is triggered by can_execute(), not get_state().
@@ -359,14 +359,14 @@ class TestCircuitBreakerHalfOpen:
         assert cb.get_state("test") == CircuitState.OPEN
 
         # Wait for recovery timeout (0.1s * 1^1 = 0.1s)
-        time.sleep(0.15)
+        manual_clock.advance(0.15)
 
         # can_execute() triggers the transition to half-open
         # and returns True for the first half-open call
         assert cb.can_execute("test") is True
         assert cb.get_state("test") == CircuitState.HALF_OPEN
 
-    def test_can_execute_in_half_open_limited(self) -> None:
+    def test_can_execute_in_half_open_limited(self, manual_clock) -> None:
         """Test that half-open allows limited calls."""
         config = CircuitConfig(
             failure_threshold=3,
@@ -380,7 +380,7 @@ class TestCircuitBreakerHalfOpen:
         # Open and wait for half-open
         for _ in range(3):
             cb.record_failure("test")
-        time.sleep(0.1)
+        manual_clock.advance(0.1)
 
         # First two calls should succeed (triggers transition and counts)
         assert cb.can_execute("test") is True
@@ -388,7 +388,7 @@ class TestCircuitBreakerHalfOpen:
         # Third call should fail (max_calls=2)
         assert cb.can_execute("test") is False
 
-    def test_success_in_half_open_closes_circuit(self) -> None:
+    def test_success_in_half_open_closes_circuit(self, manual_clock) -> None:
         """Test success in half-open closes the circuit."""
         config = CircuitConfig(
             failure_threshold=3,
@@ -401,7 +401,7 @@ class TestCircuitBreakerHalfOpen:
         # Open and wait for half-open
         for _ in range(3):
             cb.record_failure("test")
-        time.sleep(0.1)
+        manual_clock.advance(0.1)
 
         # Trigger transition to half-open via can_execute
         assert cb.can_execute("test") is True
@@ -411,7 +411,7 @@ class TestCircuitBreakerHalfOpen:
         cb.record_success("test")
         assert cb.get_state("test") == CircuitState.CLOSED
 
-    def test_failure_in_half_open_reopens_circuit(self) -> None:
+    def test_failure_in_half_open_reopens_circuit(self, manual_clock) -> None:
         """Test failure in half-open re-opens the circuit."""
         config = CircuitConfig(
             failure_threshold=3,
@@ -424,7 +424,7 @@ class TestCircuitBreakerHalfOpen:
         # Open and wait for half-open
         for _ in range(3):
             cb.record_failure("test")
-        time.sleep(0.1)
+        manual_clock.advance(0.1)
 
         # Trigger transition to half-open via can_execute
         assert cb.can_execute("test") is True
@@ -695,7 +695,7 @@ class TestCircuitBreakerCallback:
 
         callback.assert_called_once_with("test", CircuitState.CLOSED, CircuitState.OPEN)
 
-    def test_callback_called_on_close(self) -> None:
+    def test_callback_called_on_close(self, manual_clock) -> None:
         """Test callback is called when circuit closes."""
         callback = MagicMock()
         config = CircuitConfig(
@@ -712,7 +712,7 @@ class TestCircuitBreakerCallback:
         callback.reset_mock()
 
         # Wait for half-open transition
-        time.sleep(0.1)
+        manual_clock.advance(0.1)
 
         # Trigger transition to HALF_OPEN via can_execute
         assert cb.can_execute("test") is True

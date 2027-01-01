@@ -132,7 +132,7 @@ class TestCircuitBreaker:
         assert cb.state == CircuitBreakerState.OPEN
         assert cb.can_execute() is False
 
-    def test_success_resets_in_half_open(self, tmp_path):
+    def test_success_resets_in_half_open(self, tmp_path, manual_clock):
         """Test successful execution in half-open resets to closed."""
         from app.coordination.data_pipeline_orchestrator import (
             CircuitBreaker,
@@ -141,7 +141,7 @@ class TestCircuitBreaker:
 
         cb = CircuitBreaker(
             failure_threshold=2,
-            recovery_timeout=0.1,  # Fast reset for test
+            recovery_timeout=0.1,
             db_path=tmp_path / "circuit_breaker.db",
         )
 
@@ -150,24 +150,18 @@ class TestCircuitBreaker:
         cb.record_failure("stage1", "Error 2")
         assert cb.state == CircuitBreakerState.OPEN
 
-        # Wait for reset timeout
-        deadline = time.time() + 0.5
-        became_half_open = False
-        while time.time() < deadline:
-            if cb.can_execute():
-                became_half_open = True
-                break
-            time.sleep(0.02)
+        assert cb.can_execute() is False
 
         # Recovery is checked on can_execute(), not on raw state reads.
-        assert became_half_open is True
+        manual_clock.advance(1.0)  # Past 0.1 s, doubled for the first opening, plus jitter
+        assert cb.can_execute() is True
         assert cb.state == CircuitBreakerState.HALF_OPEN
 
         # Record success
         cb.record_success("stage1")
         assert cb.state == CircuitBreakerState.CLOSED
 
-    def test_failure_in_half_open_reopens(self, tmp_path):
+    def test_failure_in_half_open_reopens(self, tmp_path, manual_clock):
         """Test failure in half-open immediately reopens circuit."""
         from app.coordination.data_pipeline_orchestrator import (
             CircuitBreaker,
@@ -184,16 +178,10 @@ class TestCircuitBreaker:
         cb.record_failure("stage1", "Error 1")
         assert cb.state == CircuitBreakerState.OPEN
 
-        # Wait for half-open
-        deadline = time.time() + 0.5
-        became_half_open = False
-        while time.time() < deadline:
-            if cb.can_execute():
-                became_half_open = True
-                break
-            time.sleep(0.02)
+        assert cb.can_execute() is False
 
-        assert became_half_open is True
+        manual_clock.advance(1.0)  # Past 0.1 s, doubled for the first opening, plus jitter
+        assert cb.can_execute() is True
         assert cb.state == CircuitBreakerState.HALF_OPEN
 
         # Fail in half-open
