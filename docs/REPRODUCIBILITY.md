@@ -70,6 +70,9 @@ known quarantine status (`null`).
 
 ### hex8_2p fv3 reference (current frontier: 1500 → 2583.9 estimated promotion-ladder Elo, 19 promotions)
 
+The network named in `--model` no longer exists, so this exact command cannot be
+run again. It is kept as a record of the settings.
+
 ```bash
 cd ai-service
 export PYTHONPATH=.

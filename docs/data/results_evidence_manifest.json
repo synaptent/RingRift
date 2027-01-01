@@ -1,8 +1,8 @@
 {
-  "as_of": "2026-12-17",
+  "as_of": "2027-01-01",
   "training_as_of": "2026-05-12",
   "replay_check": {
-    "date": "2026-12-17",
+    "date": "2027-01-01",
     "test": "tests/unit/verifySearchPair.test.ts",
     "format": "legacy-v1",
     "scope": "Empty-board historical fixtures, reversed seats. Replay agreement only.",
@@ -20,6 +20,10 @@
     "docs/data/training_runs/2026-05-12/gh200-14_fv3_iter47_frontier/model_sha256.txt",
     "docs/data/training_runs/2026-05-12/gh200-14_fv3_iter47_frontier/iter047_final.json",
     "docs/assets/results/square8_2p_progression.svg",
+    "docs/data/training_status.json",
+    "docs/data/training_runs/2026-04-28/sq8_3p_gh200-12.metrics.jsonl",
+    "docs/data/training_runs/2026-05-12/gh200-14_fv3_iter47_frontier/metrics.jsonl",
+    "docs/data/training_runs/2026-05-11/gh200-10_seed_d_iter36_replication/metrics.jsonl",
     "docs/data/training_runs/2026-05-11/gh200-14_fv3_iter42_frontier/iter042_final.json",
     "docs/data/training_runs/2026-05-11/gh200-14_fv3_iter42_frontier/model_sha256.txt",
     "docs/data/training_runs/2026-05-11/gh200-10_seed_d_iter36_replication/iter036_final.json",
@@ -36,7 +40,7 @@
       "claim_id": "hex8_2p_headline_2583_9",
       "statement": "hex8_2p improved from 1500.0 to a 2583.9 estimated promotion-ladder Elo v5-heavy + fv3 frontier with 19 promotions on the gh200-14 reference lane.",
       "primary_source": "docs/data/results_snapshot.json",
-      "evidence_source": "docs/data/training_runs/2026-05-12/gh200-14_fv3_iter47_frontier/iter047_final.json plus model SHA sidecar; checkpoint artifact remains gitignored and recoverable from gh200-14:data/minimal_loop_hex8_2p_v5_heavy_fv3/models/best.pth.",
+      "evidence_source": "docs/data/training_runs/2026-05-12/gh200-14_fv3_iter47_frontier/iter047_final.json and metrics.jsonl in the same folder, plus the model SHA sidecar. The network itself no longer exists, so its strength cannot be tested again.",
       "fields": {
         "config": "hex8_2p",
         "start_elo": 1500.0,
@@ -67,6 +71,7 @@
       "statement": "square8_2p improved from 1500.0 to 1782.0 Elo with 5 promotions in the checked-in snapshot.",
       "primary_source": "docs/data/results_snapshot.json",
       "evidence_source": "Operator-verified gh200-9 data/minimal_loop_square8_2p/metrics.jsonl and s3://ringrift-models-20251214/archive/gh200-9/metrics.jsonl.",
+      "source_status": "Source no longer available, not checked again.",
       "fields": {
         "config": "square8_2p",
         "start_elo": 1500.0,
@@ -79,7 +84,7 @@
       "claim_id": "square8_3p_headline_1534_9",
       "statement": "square8_3p improved from 1500.0 to 1534.9 Elo with 1 promotion in the checked-in snapshot.",
       "primary_source": "docs/data/results_snapshot.json",
-      "evidence_source": "Historical trainer metrics summarized in docs/RESULTS.md; multiplayer Elo caveat applies for pre-dfb3d20c1 estimates.",
+      "evidence_source": "docs/data/training_runs/2026-04-28/sq8_3p_gh200-12.metrics.jsonl, iteration 6; multiplayer Elo caveat applies for pre-dfb3d20c1 estimates. The later record in docs/data/training_status.json ends at 1717.6 with 6 promotions after iteration 42.",
       "fields": {
         "config": "square8_3p",
         "start_elo": 1500.0,
@@ -92,6 +97,7 @@
       "claim_id": "square8_2p_iter34_promote",
       "statement": "square8_2p iteration 34 promoted at 62.0% over 50 games to an estimated 1697.3 Elo.",
       "primary_source": "docs/data/results_snapshot.json",
+      "source_status": "Source no longer available, not checked again.",
       "fields": {
         "config": "square8_2p",
         "iteration": 34,
@@ -107,6 +113,7 @@
       "statement": "square8_2p iteration 35 promoted at 62.0% over 50 games to an estimated 1782.0 Elo.",
       "primary_source": "docs/data/results_snapshot.json",
       "evidence_source": "Operator-verified gh200-9 data/minimal_loop_square8_2p/metrics.jsonl and s3://ringrift-models-20251214/archive/gh200-9/metrics.jsonl.",
+      "source_status": "Source no longer available, not checked again.",
       "fields": {
         "config": "square8_2p",
         "iteration": 35,
@@ -181,6 +188,7 @@
       "claim_id": "hex8_2p_iter36_plateau",
       "statement": "hex8_2p v3 iteration 36 rejected at 50.0% over 400 staged eval games, supporting the plateau interpretation.",
       "primary_source": "docs/data/results_snapshot.json",
+      "evidence_source": "docs/data/training_status.json, entry hex8_2p.",
       "fields": {
         "config": "hex8_2p",
         "iteration": 36,
@@ -195,6 +203,8 @@
       "claim_id": "multiplayer_recent_rejects",
       "statement": "hex8_3p iteration 1 rejected at 35.0%, and square8_3p iteration 21 rejected at 30.0%.",
       "primary_source": "docs/data/results_snapshot.json",
+      "evidence_source": "square8_3p: docs/data/training_runs/2026-04-28/sq8_3p_gh200-12.metrics.jsonl, iteration 21.",
+      "source_status": "hex8_3p: source no longer available, not checked again.",
       "fields": {
         "hex8_3p": {
           "iteration": 1,
@@ -237,13 +247,7 @@
       "documented_in": "docs/REPRODUCIBILITY.md"
     }
   ],
-  "operator_reported_not_yet_checked_in": [
-    {
-      "claim_id": "hex8_2p_v4_runtime",
-      "statement": "Operator reported the hex8_2p v4 architecture experiment is live.",
-      "publication_policy": "Keep this marked as an active experiment until the first completed result has durable evidence."
-    }
-  ],
+  "operator_reported_not_yet_checked_in": [],
   "maintenance_policy": [
     "Update docs/data/results_snapshot.json before changing headline result numbers in README.md or docs/RESULTS.md.",
     "Update this evidence manifest whenever a public result moves from operator-reported to repo-verifiable or external-artifact-backed.",

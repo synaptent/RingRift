@@ -8,7 +8,7 @@ cannot establish the strength of a current playable level.
 All of them were measured with the [classic rules](rules/STANDARD_RULES.md), not with the points of new games since
 December 2026.
 
-## Replay check on December 17, 2026
+## Replay check on January 1, 2027
 
 The [paired replay test](../tests/unit/verifySearchPair.test.ts) reproduced
 all 466 recorded continuation states across four games from an empty board.
@@ -19,17 +19,29 @@ The snapshot date covers this check. The training date remains separate.
 
 For claim provenance, see
 [`docs/data/results_evidence_manifest.json`](/docs/data/results_evidence_manifest.json).
-It separates checked-in claims from historical external artifacts and newer
-operator-reported results that are not yet published here.
+It separates checked-in claims from historical external artifacts.
+
+## What can still be checked
+
+The training computers and their archive are no longer available.
+
+- `hex8_2p`, `2583.9`: the recorded win rates are checked in, and the rating
+  recalculated from them matches. The network no longer exists, so its strength
+  cannot be tested again.
+- `square8_2p`, `1782.0`: source no longer available, not checked again.
+- `hex8_3p`, `35%` reject: source no longer available, not checked again.
+- `square8_3p`, `1534.9`: the headline keeps the first promotion. The
+  [later record](data/training_status.json) ends at `1717.6` with `6` promotions.
+  Its ratings up to iteration `25` used the old formula described below.
 
 ## Headline Results
 
 | Config       | Start Elo | Best Reported Elo | Promotions | Status                                                                                                  |
 | ------------ | --------: | ----------------: | ---------: | ------------------------------------------------------------------------------------------------------- |
 | `hex8_2p`    |    `1500` |          `2583.9` |       `19` | May frontier; v5-heavy + fv3 `gh200-14` reference lane promoted at `66.0%` over `50` games in iter `47` |
-| `square8_2p` |    `1500` |          `1782.0` |        `5` | Strongest recent mover; iterations `34` and `35` both promoted at `62%`                                 |
-| `square8_3p` |    `1500` |          `1534.9` |        `1` | Multiplayer still weak; iteration `21` rejected at `30%`                                                |
-| `hex8_3p`    |    `1500` |          `1500.0` |        `0` | First completed hex multiplayer eval rejected at `35%`                                                  |
+| `square8_2p` |    `1500` |          `1782.0` |        `5` | Iterations `34` and `35` both promoted at `62%`; source no longer available, not checked again          |
+| `square8_3p` |    `1500` |          `1534.9` |        `1` | First promotion; a later record ends at `1717.6` with `6` promotions                                    |
+| `hex8_3p`    |    `1500` |          `1500.0` |        `0` | First completed hex multiplayer eval rejected at `35%`; source no longer available, not checked again   |
 | `square8_4p` |    `1500` |          `1500.0` |        `0` | No proven improvement above baseline                                                                    |
 
 > Multiplayer Elo caveat: pre-`dfb3d20c1` `3p/4p` `estimated_elo` values were
@@ -76,10 +88,10 @@ Current fv3 frontier evidence:
 
 The checked-in evidence for this promotion is
 [`docs/data/training_runs/2026-05-12/gh200-14_fv3_iter47_frontier/iter047_final.json`](/docs/data/training_runs/2026-05-12/gh200-14_fv3_iter47_frontier/iter047_final.json).
-The promoted checkpoint is still gitignored as a binary artifact, but its hash is
-recorded in
+The network itself no longer exists, so its strength cannot be tested again. Its
+hash is recorded in
 [`ai-service/models/canonical_hex8_2p_v5_heavy_fv3.pth.sha256`](/ai-service/models/canonical_hex8_2p_v5_heavy_fv3.pth.sha256)
-and matches the live `gh200-14` `best.pth`.
+and matched `best.pth` on `gh200-14` when this evidence was copied.
 
 Promotion progression from the archived gh200-8 `metrics.jsonl`:
 
@@ -97,7 +109,7 @@ The April 15 v3-family line remains useful historical context: it proved the ori
 
 ### `hex8_2p` v4 Experiment
 
-The active v4 run is an experiment, not a completed result.
+This run is no longer active. It was an experiment and did not produce a headline result. How it ended is not recorded here.
 
 | Field            | Value                                                                                     |
 | ---------------- | ----------------------------------------------------------------------------------------- |
@@ -107,40 +119,40 @@ The active v4 run is an experiment, not a completed result.
 | Hardware         | `gh200-8`                                                                                 |
 | Start date       | April 15, 2026                                                                            |
 
-First completed v4 iterations (source: `gh200-8` node `metrics.jsonl`, not yet mirrored to S3):
+First completed v4 iterations (source: `gh200-8` node `metrics.jsonl`, never checked in):
 
 | Iteration | Win Rate |  Eval Games | Result  | Estimated Elo |
 | --------- | -------: | ----------: | ------- | ------------: |
 | `7`       |  `55.0%` | `200` games | promote |      `1534.9` |
 | `8`       |  `43.0%` | `100` games | reject  |      `1534.9` |
 
-Interpretation: the training-probe fix committed at `beafb4a07` unstuck the v4 pipeline (previously all iterations failed at the architecture-version-mismatch probe). v4 now completes iterations and has produced one promotion, but it is starting from a `1500` baseline — nowhere near catching the supported fv3 `2583.9` result. It will take many more promotions for v4 to be considered a frontier candidate.
+Interpretation: the training-probe fix committed at `beafb4a07` unstuck the v4 pipeline (previously all iterations failed at the architecture-version-mismatch probe). v4 then completed iterations and produced one promotion, but it started from a `1500` baseline and stayed far below the fv3 `2583.9` result.
 
-Until a completed v4 iteration crosses the newer `2583.9` frontier, it remains diagnostic rather than a headline strength claim.
+These numbers are diagnostic, not a headline strength claim.
 
 ### `hex8_2p` v5-heavy Experiment
 
 A second architecture experiment was launched April 17 on `gh200-11`.
 
-| Field            | Value                                                                                                                                                 |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Hypothesis       | A v5-heavy architecture (FiLM-conditioned heuristic features + optional GNN + spatial policy heads) can succeed where v4 attention does not           |
-| Baseline         | Same as v4: `1979.8` Elo from supported v3/v2-family checkpoint                                                                                       |
-| Success criteria | Promote above `1979.8` within the experiment window; the fv3 reference lane has now done this with a `2583.9` frontier                                |
-| Hardware         | `gh200-11`                                                                                                                                            |
-| Start date       | April 17, 2026                                                                                                                                        |
-| Status           | Launched; first iteration self-play in progress, no completed iteration yet. Compatibility validation between 40ch bootstrap and export/train pending |
+| Field            | Value                                                                                                                                       |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Hypothesis       | A v5-heavy architecture (FiLM-conditioned heuristic features + optional GNN + spatial policy heads) can succeed where v4 attention does not |
+| Baseline         | Same as v4: `1979.8` Elo from supported v3/v2-family checkpoint                                                                             |
+| Success criteria | Promote above `1979.8` within the experiment window; the fv3 reference lane has now done this with a `2583.9` frontier                      |
+| Hardware         | `gh200-11`                                                                                                                                  |
+| Start date       | April 17, 2026                                                                                                                              |
+| Status           | Launched on April 17; completed v5-heavy iterations are in the replication study below                                                      |
 
 Prerequisites landed immediately before launch:
 
 - `6aff2c65c feat(training): export v5 heuristic features from selfplay jsonl`
 - `1848182b9 fix(training): align v5-heavy bootstrap schema`
 
-Until the first v5-heavy iteration completes the full self-play → export → train → eval cycle, this is _launched_ rather than _working_. We hold the claim language until we see a completed iteration in `metrics.jsonl`.
+This section records the launch only. The replication study below has the results.
 
 ### `hex8_2p` v5-heavy + fv3 Replication Study (April 24–May 12)
 
-A 4-seed architectural replication of the v5-heavy line with feature-version 3, plus a `gh200-14` reference seed. The frontier checkpoint for the reference seed is preserved as `ai-service/models/canonical_hex8_2p_v5_heavy_fv3.pth` (sidecar + `canonical_hex8_2p_v5_heavy_fv3.provenance.json` checked in; `.pth` artifact gitignored, recoverable from `gh200-14:data/minimal_loop_hex8_2p_v5_heavy_fv3/models/best.pth`).
+A 4-seed architectural replication of the v5-heavy line with feature-version 3, plus a `gh200-14` reference seed. The frontier network of the reference seed, `canonical_hex8_2p_v5_heavy_fv3.pth`, no longer exists. Its hash and `canonical_hex8_2p_v5_heavy_fv3.provenance.json` are checked in under `ai-service/models/`.
 
 | Field                     | Value                                                                                                                                                                         |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -176,32 +188,39 @@ Important context:
 
 - iteration `29` onward came after the minimal loop gained true fixed-LR support end to end
 - iterations `34` and `35` are back-to-back `62%` promotions, moving the public square8_2p line from `1601.8` to `1782.0`
-- The square8_2p headline came from the gh200-9 `data/minimal_loop_square8_2p/metrics.jsonl` node log and its former archive copy.
+- The square8_2p headline came from the gh200-9 `data/minimal_loop_square8_2p/metrics.jsonl` node log and its former archive copy. Neither is available any more, so these numbers were not checked again.
 - `square8_2p` is now the clearest proof that the cleaned-up minimal-loop stack works on more than one supported 2-player configuration
 
 ### `hex8_3p`
 
 - Best reported Elo: `1500.0`
 - Promotions: `0`
-- First completed result: iteration `1` rejected at `35%` over `400` staged eval games
+- First completed result: iteration `1` rejected at `35%` over `400` staged eval games. Source no longer available, not checked again.
 
 This result matters because it proves the hex multiplayer path can at least complete the full minimal-loop cycle under the current harness. It does not count as evidence of improvement. The correct interpretation is: first clean result achieved, but no strength gain demonstrated yet.
 
 ### `square8_3p`
 
-- Best reported Elo: `1534.9`
+- Published Elo: `1534.9`
 - Promotions: `1`
 - Best promotion came at iteration `6` with a `55%` win rate
 
-This should be treated cautiously. Multiplayer evaluation was corrected later to rotate one candidate seat per game fairly, but the corrected seat-fair results remain weak: iteration `19` rejected at `20%`, iteration `21` rejected at `30%`, and the current tail is still below a persuasive threshold.
+This should be treated cautiously. Multiplayer evaluation was corrected later to rotate one candidate seat per game fairly, but the corrected seat-fair results remain weak: iteration `19` rejected at `20%`, iteration `21` rejected at `30%`, and the later promotions are narrow.
 
 The published `1534.9` Elo figure predates commit `dfb3d20c1` and is preserved
 as the contemporaneous trainer estimate, not a retroactively corrected
 multiplayer Elo number.
 
-As of April 17, 2026, the node is on iteration `26` self-play after a restart that deployed A1 per-seat WR tracking (commit `98736c566`). Future completed evaluations will surface a `seat_wr` map in the quality-gate output and compare per-seat wins against the same iteration's selfplay seat distribution rather than a uniform-seat assumption. Two hypotheses are still live: (1) the candidate is genuinely weak, or (2) evaluation seat assignment is structurally biased despite the rotation fix. We will not decide between them until corrected post-fix multiplayer data accumulates.
+The [checked-in history](data/training_runs/2026-04-28/sq8_3p_gh200-12.metrics.jsonl)
+goes on to iteration `42` and ends at `1717.6` with `6` promotions. Its ratings up
+to iteration `25` used the old formula. Recalculated with the current formula, the
+first promotion counts for about `155` points and the five later ones for about
+`62` together. Those five won between `34.25%` and `36%` over `400` games each, where
+equal strength gives `33.3%`.
 
-The result is still not strong enough to claim robust multiplayer progress. What it does show is that the multiplayer path is no longer blocked by the earlier evaluator bug; it now has one promotion under the corrected threshold and seat-fair regime, but it still needs another clean promotion before it should be treated as persuasive evidence.
+On April 17, 2026, the node was on iteration `26` self-play after a restart that deployed A1 per-seat WR tracking (commit `98736c566`). Evaluations completed after that surface a `seat_wr` map in the quality-gate output and compare per-seat wins against the same iteration's selfplay seat distribution rather than a uniform-seat assumption. Two explanations remained open: (1) the candidate is genuinely weak, or (2) evaluation seat assignment is structurally biased despite the rotation fix.
+
+The result is still not strong enough to claim robust multiplayer progress. What it does show is that the multiplayer path is no longer blocked by the earlier evaluator bug; the later promotions are too narrow to be persuasive evidence.
 
 ### `square8_4p`
 
@@ -213,20 +232,22 @@ This configuration has not demonstrated improvement above baseline. It remains s
 
 ## April 15 Methodology And Operations State
 
-The most important fact about the April 15 state is that the training claim now depends more on preserving uninterrupted runtime than on adding more orchestration. The minimal loop has already demonstrated the core research result. The new value is selective:
+The most important fact about the April 15 state is that the training claim now depends more on preserving uninterrupted runtime than on adding more orchestration. The minimal loop has already demonstrated the core research result. The plan at that time was to:
 
 - keep the `2583.9` fv3 `hex8_2p` frontier as the flagship evidence while retaining the `1979.8` v3-family checkpoint as historical context
-- keep pushing `square8_2p`, which just promoted to `1782.0`
+- keep pushing `square8_2p`, which had just promoted to `1782.0`
 - use fresh architecture work on `hex8_2p` while treating the fv3 reference lane as the current frontier
 - keep collecting multiplayer data without overclaiming weak evaluations
 
 The April role-based runtime was organized as a fleet:
 
-- `5` trainers: `gh200-8` (launching a `hex8_2p` `v4` architecture experiment), `gh200-9` (`square8_2p`), `gh200-10` (`hex8_3p`), `gh200-12` (`square8_3p`), and `gh200-14` (now the `hex8_2p` fv3 reference lane)
+- `5` trainers: `gh200-8` (a `hex8_2p` `v4` architecture experiment), `gh200-9` (`square8_2p`), `gh200-10` (`hex8_3p`), `gh200-12` (`square8_3p`), and `gh200-14` (later the `hex8_2p` fv3 reference lane)
 - `2` selfplay workers: `gh200-11` feeding `hex8_2p`, and `gh200-13` feeding `square8_2p`
 - `1` dedicated evaluator: `vultr-a100-20gb`
 
-The reason for this role split is operational, not cosmetic: trainers must spend GPU time on uninterrupted minimal-loop training, while selfplay workers produce supplemental policy data without spawning extra GPU work on trainer nodes.
+The GH200 computers are no longer available, and no other fleet has replaced them.
+
+The reason for this role split was operational, not cosmetic: trainers must spend GPU time on uninterrupted minimal-loop training, while selfplay workers produce supplemental policy data without spawning extra GPU work on trainer nodes.
 
 ## What Had To Be Fixed Before These Results Were Trustworthy
 
@@ -316,7 +337,7 @@ Current limitations:
 
 - `hex8_2p` has a real flagship result, but the proof is still concentrated in one small-board 2-player configuration
 - `square8_2p` is much stronger at `1782.0`, but it still needs more promotions before the second-board story feels fully mature
-- `square8_3p` has only one multiplayer promotion and still looks weak under the corrected evaluator
+- `square8_3p` is published with one promotion; the later ones are narrow, so it still looks weak under the corrected evaluator
 - `hex8_3p` can complete the cycle, but its first result was still a clear reject
 - `square8_4p` remains at baseline
 - larger boards and other 3-4 player configs remain much slower and less mature
@@ -375,7 +396,7 @@ That evidence is real, but it is still narrow. The strongest supported claim is:
 
 - `hex8_2p` improved from `1500` to `2583.9` estimated promotion-ladder Elo
 - `square8_2p` improved from `1500` to `1782.0`
-- the corrected minimal-loop stack, fixed-LR baseline, staged evaluator, and role-based fleet are sufficient to keep pushing that line of evidence forward
+- the corrected minimal-loop stack, fixed-LR baseline, staged evaluator, and role-based fleet were sufficient to produce that evidence
 
 The next challenge is not proving that the loop can ever improve. It is:
 
