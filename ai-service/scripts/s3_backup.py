@@ -38,7 +38,6 @@ sys.path.insert(0, str(AI_SERVICE_ROOT))
 from app.config.s3_switch import S3_SWITCH, s3_enabled
 from app.utils.file_utils import atomic_write
 from app.utils.sqlite_utils import (
-    SQLITE_SIDECAR_SUFFIXES,
     has_nonempty_sqlite_journal,
     open_readonly_sqlite,
     sqlite_effective_mtime,
@@ -379,30 +378,6 @@ def create_backup_manifest(dry_run: bool = False) -> None:
     print(f"\n  Manifest created: {manifest}")
 
 
-def _stale_s3_sidecar_excludes(s3_prefix: str, remote_objects: dict[str, dict]) -> list[str]:
-    """Return relative paths of old S3 SQLite sidecars older than their .db object."""
-    prefix_norm = s3_prefix.strip("/")
-    prefix_with_slash = f"{prefix_norm}/" if prefix_norm else ""
-    excludes: list[str] = []
-    for key, obj in remote_objects.items():
-        matched_suffix = next((s for s in SQLITE_SIDECAR_SUFFIXES if key.endswith(s)), None)
-        if matched_suffix is None:
-            continue
-        base_key = key[: -len(matched_suffix)]
-        if not base_key.endswith(".db"):
-            continue
-        base_obj = remote_objects.get(base_key)
-        if base_obj is None:
-            continue
-        base_ts = _parse_s3_timestamp(base_obj.get("LastModified"))
-        sidecar_ts = _parse_s3_timestamp(obj.get("LastModified"))
-        if base_ts is not None and sidecar_ts is not None and base_ts > sidecar_ts:
-            rel = key[len(prefix_with_slash) :] if key.startswith(prefix_with_slash) else key
-            excludes.append(rel)
-    excludes.sort()
-    return excludes
-
-
 def _prune_mismatched_restored_sidecars(local_path: Path) -> None:
     """Remove locally restored -wal/-shm sidecars beside standalone DELETE-mode DB copies."""
     if not local_path.exists():
@@ -421,18 +396,13 @@ def restore_from_s3(
     local_path: Path,
     dry_run: bool = False
 ) -> tuple[int, str]:
-    """Restore files from S3 to local, leaving out stale SQLite sidecars."""
+    """Restore files from S3 to local, pruning -wal/-shm beside standalone DELETE-mode DBs."""
     prefix_norm = s3_prefix.strip("/")
-    remote_objects = list_s3_objects(f"{prefix_norm}/" if prefix_norm else "")
-    stale_excludes = _stale_s3_sidecar_excludes(prefix_norm, remote_objects)
-
     cmd = [
         "aws", "s3", "sync",
         f"s3://{S3_BUCKET}/{prefix_norm}/",
         str(local_path),
     ]
-    for rel_sidecar in stale_excludes:
-        cmd.extend(["--exclude", rel_sidecar])
 
     if dry_run:
         cmd.append("--dryrun")

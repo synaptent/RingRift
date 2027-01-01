@@ -256,71 +256,61 @@ def test_backup_databases_skips_unchanged_and_follows_linked_subfolders(
     assert uploaded_keys[0].endswith("/data/games/owc_link/linked.db")
 
 
-def test_restore_from_s3_leaves_out_stale_sidecars_without_deleting_backup(
+def test_restore_from_s3_prunes_delete_mode_sidecars_and_keeps_older_wal_mode_pair(
     tmp_path: Path,
 ) -> None:
+    """--restore prunes -wal/-shm beside DELETE-mode snapshots, but keeps a WAL-mode pair
+    even when its -wal has an older timestamp (normal when small -wal finished uploading first).
+    """
+    import os
+
     restore_dir = tmp_path / "restored"
-    remote_objects = {
-        "data/games/canonical.db": {
-            "Key": "data/games/canonical.db",
-            "Size": 8192,
-            "LastModified": "2027-01-01T12:00:00+00:00",
-        },
-        "data/games/canonical.db-wal": {
-            "Key": "data/games/canonical.db-wal",
-            "Size": 4096,
-            "LastModified": "2026-12-31T12:00:00+00:00",
-        },
-        "data/games/canonical.db-shm": {
-            "Key": "data/games/canonical.db-shm",
-            "Size": 32768,
-            "LastModified": "2026-12-31T12:00:00+00:00",
-        },
-        "data/games/legacy_wal.db": {
-            "Key": "data/games/legacy_wal.db",
-            "Size": 4096,
-            "LastModified": "2026-12-01T00:00:00+00:00",
-        },
-        "data/games/legacy_wal.db-wal": {
-            "Key": "data/games/legacy_wal.db-wal",
-            "Size": 4096,
-            "LastModified": "2026-12-01T00:00:05+00:00",
-        },
-    }
     captured_cmds: list[list[str]] = []
+
+    # Prepare a genuine WAL-mode DB + matching uncheckpointed -wal pair in a staging dir
+    source_stage = tmp_path / "s3_stage"
+    legacy_src = source_stage / "legacy_wal.db"
+    writer = _make_wal_db(legacy_src, [("old", "p1")], [("wal_row", "p2")])
+    legacy_db_bytes = legacy_src.read_bytes()
+    legacy_wal_bytes = legacy_src.with_name("legacy_wal.db-wal").read_bytes()
+    writer.close()
 
     def fake_run(cmd: list[str], dry_run: bool = False) -> tuple[bool, str]:
         captured_cmds.append(cmd)
         restore_dir.mkdir(parents=True, exist_ok=True)
-        # Simulate standalone DELETE-mode DB with a stale -wal that somehow arrived
+        # 1. Standalone DELETE-mode DB with stale leftover -wal and -shm from an older backup
         standalone = restore_dir / "canonical.db"
         with closing(sqlite3.connect(standalone)) as conn:
             conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY)")
             conn.execute("INSERT INTO games VALUES ('fresh')")
             conn.commit()
         (restore_dir / "canonical.db-wal").write_bytes(b"stale-wal-bytes")
-        # Simulate legacy WAL-mode DB + matching WAL sidecar that should be kept
-        legacy = restore_dir / "legacy_wal.db"
-        w = _make_wal_db(legacy, [("old", "p1")], [("wal_row", "p2")])
-        w.close()
-        (restore_dir / "legacy_wal.db-wal").write_bytes(b"legacy-matching-wal")
+        (restore_dir / "canonical.db-shm").write_bytes(b"stale-shm-bytes")
+
+        # 2. Older WAL-mode backup whose small -wal arrived a few seconds before the larger .db
+        legacy_dst = restore_dir / "legacy_wal.db"
+        legacy_wal_dst = restore_dir / "legacy_wal.db-wal"
+        legacy_dst.write_bytes(legacy_db_bytes)
+        legacy_wal_dst.write_bytes(legacy_wal_bytes)
+        now = legacy_dst.stat().st_mtime
+        os.utime(legacy_wal_dst, (now - 5, now - 5))
         return True, "download: s3://b/data/games/canonical.db to canonical.db\n"
 
-    with (
-        patch.object(s3_backup, "list_s3_objects", return_value=remote_objects),
-        patch.object(s3_backup, "run_command", side_effect=fake_run),
-    ):
+    with patch.object(s3_backup, "run_command", side_effect=fake_run):
         downloaded, _ = s3_backup.restore_from_s3("data/games", restore_dir)
 
     assert downloaded == 1
     assert len(captured_cmds) == 1
     cmd = captured_cmds[0]
     assert "--delete" not in cmd
-    # Older sidecars beside newer canonical.db must be excluded; matching legacy_wal.db-wal must NOT
-    assert "--exclude" in cmd
-    assert "canonical.db-wal" in cmd
-    assert "canonical.db-shm" in cmd
-    assert "legacy_wal.db-wal" not in cmd
-    # Post-restore local prune removes mismatched -wal beside DELETE-mode canonical.db, keeps legacy
+    assert "--exclude" not in cmd
+
+    # DELETE-mode standalone copy drops mismatched -wal and -shm locally
     assert not (restore_dir / "canonical.db-wal").exists()
+    assert not (restore_dir / "canonical.db-shm").exists()
+
+    # WAL-mode copy keeps its slightly older -wal and still reads all WAL games
     assert (restore_dir / "legacy_wal.db-wal").exists()
+    with closing(sqlite3.connect(restore_dir / "legacy_wal.db")) as conn:
+        ids = {row[0] for row in conn.execute("SELECT game_id FROM games").fetchall()}
+    assert ids == {"old", "wal_row"}
