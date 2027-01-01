@@ -105,30 +105,22 @@ class TestModelCompilation:
         # Should return original model when disabled
         assert result is simple_model
 
-    def test_compile_model_configures_dynamo_first(self, simple_model, monkeypatch):
-        """Varying batch sizes need these settings before a model is compiled."""
-        import torch._dynamo as dynamo
-
-        names = ("cache_size_limit", "automatic_dynamic_shapes", "suppress_errors")
-        for name, other in zip(names, (8, False, False), strict=True):
-            monkeypatch.setattr(dynamo.config, name, other)
-        seen = []
-
-        def compile_(model, **options):
-            seen.append([getattr(dynamo.config, name) for name in names])
-            return nn.Sequential(model)
-
-        monkeypatch.setattr(torch, "compile", compile_)
-        monkeypatch.delenv("RINGRIFT_DISABLE_TORCH_COMPILE", raising=False)
-        compiled = compile_model(simple_model, device=torch.device("cuda"))
-        assert compiled[0] is simple_model
-        assert seen == [[64, True, True]]
-
-    def test_import_does_not_load_the_compiler(self):
-        """Loading it takes seconds, and only models on CUDA are ever compiled."""
-        code = "import sys, app.ai.gpu_batch; sys.exit('torch._dynamo' in sys.modules)"
+    def test_only_a_torch_with_cuda_loads_the_compiler_at_import(self):
+        """With CUDA its settings must be in place before any thread starts."""
+        code = """
+import importlib, sys
+import torch
+import app.ai.gpu_batch as gpu_batch
+assert ('torch._dynamo' in sys.modules) == torch.backends.cuda.is_built()
+torch.backends.cuda.is_built = lambda: True
+importlib.reload(gpu_batch)
+config = sys.modules['torch._dynamo'].config
+assert config.cache_size_limit == 64
+assert config.automatic_dynamic_shapes is True
+assert config.suppress_errors is True
+"""
         root = Path(__file__).resolve().parents[3]
-        assert subprocess.run([sys.executable, "-c", code], cwd=root, timeout=120).returncode == 0
+        subprocess.run([sys.executable, "-c", code], cwd=root, timeout=120, check=True)
 
     def test_warmup_compiled_model(self, simple_model):
         """Test model warmup switches to eval mode and runs num_warmup no-grad passes."""
