@@ -167,11 +167,13 @@ test.describe('Reading the result on a short phone', () => {
         contentType: 'image/png',
       });
 
-      // The modal itself can scroll at double text. Check the actual text
-      // under the fixed toast, before a tap could wait for it to disappear.
-      for (const line of [title, reason]) {
-        await line.scrollIntoViewIfNeeded();
-        const clear = await line.evaluate((el) => {
+      // Check both scrollable halves as opened. Scrolling to each line or
+      // tapping a button first can hide clipping behind the action rows.
+      const actions = ['Play again', 'Review game', 'See the board', 'Change the game'];
+      const buttons = actions.map((name) => result.getByRole('button', { name, exact: true }));
+      for (const target of [title, reason, ...buttons]) {
+        await expect(target).toBeInViewport({ ratio: 1 });
+        const clear = await target.evaluate((el) => {
           const range = document.createRange();
           range.selectNodeContents(el);
           const rects = Array.from(range.getClientRects());
@@ -182,7 +184,7 @@ test.describe('Reading the result on a short phone', () => {
             )
           );
         });
-        expect(clear).toBe(true);
+        expect(clear, `Obstructed result: ${await target.textContent()}`).toBe(true);
       }
       await expect(notice).toHaveText('Game saved on this device');
     });
