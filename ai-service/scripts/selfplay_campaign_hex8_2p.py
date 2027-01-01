@@ -33,18 +33,12 @@ import logging
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-# Setup logging
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(levelname)s - %(message)s",
-    handlers=[
-        logging.StreamHandler(),
-        logging.FileHandler(f"logs/selfplay_hex8_2p_{datetime.now():%Y%m%d_%H%M%S}.log"),
-    ],
-)
+from app.utils.sqlite_utils import open_readonly_sqlite
+
 logger = logging.getLogger(__name__)
 
 # Paths
@@ -73,11 +67,9 @@ def get_game_count(db_path: Path) -> int:
         return 0
 
     try:
-        conn = sqlite3.connect(str(db_path))
-        cursor = conn.execute("SELECT COUNT(*) FROM games")
-        count = cursor.fetchone()[0]
-        conn.close()
-        return count
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+            cursor = conn.execute("SELECT COUNT(*) FROM games")
+            return cursor.fetchone()[0]
     except Exception as e:
         logger.warning(f"Could not read {db_path}: {e}")
         return 0
@@ -281,8 +273,18 @@ def main():
     )
     args = parser.parse_args()
 
-    # Ensure logs directory exists
-    (AI_SERVICE_ROOT / "logs").mkdir(exist_ok=True)
+    # Ensure logs directory exists before attaching file handler
+    logs_dir = AI_SERVICE_ROOT / "logs"
+    logs_dir.mkdir(exist_ok=True)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s - %(levelname)s - %(message)s",
+        handlers=[
+            logging.StreamHandler(),
+            logging.FileHandler(logs_dir / f"selfplay_hex8_2p_{datetime.now():%Y%m%d_%H%M%S}.log"),
+        ],
+        force=True,
+    )
 
     # Status only
     if args.status:

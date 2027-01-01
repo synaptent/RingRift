@@ -146,43 +146,47 @@ def get_db_connection() -> sqlite3.Connection:
     """Get connection to experiments database."""
     EXPERIMENTS_DB.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(EXPERIMENTS_DB)
-    conn.row_factory = sqlite3.Row
+    try:
+        conn.row_factory = sqlite3.Row
 
-    conn.executescript("""
-        CREATE TABLE IF NOT EXISTS experiments (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            board_type TEXT NOT NULL,
-            num_players INTEGER NOT NULL,
-            param_name TEXT NOT NULL,
-            baseline_value TEXT NOT NULL,
-            variant_value TEXT NOT NULL,
-            status TEXT DEFAULT 'pending',
-            baseline_model_path TEXT,
-            variant_model_path TEXT,
-            ab_test_id TEXT,
-            winner TEXT,
-            confidence REAL DEFAULT 0,
-            games_played INTEGER DEFAULT 0,
-            created_at TEXT NOT NULL,
-            completed_at TEXT,
-            notes TEXT DEFAULT ''
-        );
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS experiments (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                board_type TEXT NOT NULL,
+                num_players INTEGER NOT NULL,
+                param_name TEXT NOT NULL,
+                baseline_value TEXT NOT NULL,
+                variant_value TEXT NOT NULL,
+                status TEXT DEFAULT 'pending',
+                baseline_model_path TEXT,
+                variant_model_path TEXT,
+                ab_test_id TEXT,
+                winner TEXT,
+                confidence REAL DEFAULT 0,
+                games_played INTEGER DEFAULT 0,
+                created_at TEXT NOT NULL,
+                completed_at TEXT,
+                notes TEXT DEFAULT ''
+            );
 
-        CREATE INDEX IF NOT EXISTS idx_exp_status ON experiments(status);
-        CREATE INDEX IF NOT EXISTS idx_exp_config ON experiments(board_type, num_players, param_name);
+            CREATE INDEX IF NOT EXISTS idx_exp_status ON experiments(status);
+            CREATE INDEX IF NOT EXISTS idx_exp_config ON experiments(board_type, num_players, param_name);
 
-        CREATE TABLE IF NOT EXISTS experiment_results (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            experiment_id TEXT NOT NULL,
-            metric TEXT NOT NULL,
-            baseline_value REAL,
-            variant_value REAL,
-            recorded_at TEXT NOT NULL,
-            FOREIGN KEY (experiment_id) REFERENCES experiments(id)
-        );
-    """)
-    conn.commit()
+            CREATE TABLE IF NOT EXISTS experiment_results (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                experiment_id TEXT NOT NULL,
+                metric TEXT NOT NULL,
+                baseline_value REAL,
+                variant_value REAL,
+                recorded_at TEXT NOT NULL,
+                FOREIGN KEY (experiment_id) REFERENCES experiments(id)
+            );
+        """)
+        conn.commit()
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 
