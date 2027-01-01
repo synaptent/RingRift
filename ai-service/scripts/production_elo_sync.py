@@ -27,14 +27,17 @@ Databases Synced:
 
 import asyncio
 import os
+import sqlite3
 import sys
 import tempfile
+from contextlib import closing, suppress
 from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.config.cluster_auth import cluster_auth_headers  # noqa: E402
+from app.utils.sqlite_utils import SQLITE_SIDECAR_SUFFIXES  # noqa: E402
 
 # Default coordinator URL (mac-studio Tailscale IP)
 DEFAULT_COORDINATOR_URL = "http://100.107.168.125:8770"
@@ -57,22 +60,41 @@ def get_timeout() -> int:
 
 
 def atomic_write(path: Path, content: bytes) -> None:
-    """Atomically write content to a file using temp file + rename pattern.
+    """Atomically write verified content to a file using temp-dir staging + os.replace.
 
-    This prevents corruption if the write is interrupted.
-    Sets file permissions to 644 for readability by web server.
+    For SQLite ``.db`` targets, verifies the SQLite header and ``PRAGMA quick_check``
+    before replacing the live file, then removes stale SQLite sidecars so old WAL
+    frames cannot replay over the newly synced database.
+    Sets file permissions to 644 for readability by the web server.
     """
+    is_sqlite = path.suffix.lower() == ".db"
+    if is_sqlite and (len(content) < 100 or content[:16] != b"SQLite format 3\x00"):
+        raise sqlite3.DatabaseError(f"Downloaded {path.name} is not a valid SQLite database")
+
     path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=f".{path.name}.") as tmp_dir:
+        staged = Path(tmp_dir) / path.name
+        with open(staged, "wb") as tmp:
+            tmp.write(content)
+            tmp.flush()
+            os.fsync(tmp.fileno())
 
-    with tempfile.NamedTemporaryFile(
-        dir=path.parent, delete=False, suffix=".db"
-    ) as tmp:
-        tmp.write(content)
-        tmp_path = Path(tmp.name)
+        if is_sqlite:
+            with closing(
+                sqlite3.connect(f"{staged.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
+            ) as conn:
+                check = conn.execute("PRAGMA quick_check").fetchall()
+            if check != [("ok",)]:
+                raise sqlite3.DatabaseError(f"{path.name} quick_check failed: {check}")
 
-    # Set readable permissions before rename (tempfile creates 600 by default)
-    tmp_path.chmod(0o644)
-    tmp_path.rename(path)
+        # Set readable permissions before replace so web server can read it
+        staged.chmod(0o644)
+        os.replace(staged, path)
+
+    if is_sqlite:
+        for suffix in SQLITE_SIDECAR_SUFFIXES:
+            with suppress(OSError):
+                path.with_name(f"{path.name}{suffix}").unlink(missing_ok=True)
 
 
 async def pull_database(

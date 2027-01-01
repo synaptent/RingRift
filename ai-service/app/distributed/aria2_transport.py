@@ -44,6 +44,7 @@ from app.utils.checksum_utils import (
     compute_file_checksum,
     verify_file_checksum,
 )
+from app.utils.sqlite_utils import SQLITE_SIDECAR_SUFFIXES
 
 # Import torrent generator and cluster manifest for P2P sync
 try:
@@ -87,6 +88,15 @@ def _is_safe_filename(name: str) -> bool:
     if any(ch in name for ch in ("/", "\\", "\x00", "\r", "\n", "\t")):
         return False
     return name not in (".", "..") and not name.startswith("-")
+
+
+def _cleanup_sqlite_sidecars(path: Path) -> None:
+    """Remove stale SQLite WAL/SHM/journal sidecars after replacing a .db file."""
+    if path.suffix.lower() != ".db":
+        return
+    for suffix in SQLITE_SIDECAR_SUFFIXES:
+        with suppress(OSError):
+            path.with_name(f"{path.name}{suffix}").unlink(missing_ok=True)
 
 
 def is_safe_relative_path(path_str: str) -> bool:
@@ -645,7 +655,9 @@ class Aria2Transport:
                 safe_sources, Path(temporary), target_name, expected_checksum, expected_size
             )
             if success:
-                Path(temporary, target_name).replace(output_dir / target_name)
+                target = output_dir / target_name
+                Path(temporary, target_name).replace(target)
+                _cleanup_sqlite_sidecars(target)
             return success, size, error
 
     async def _fetch_file(
@@ -1206,6 +1218,7 @@ class Aria2Transport:
                 else:
                     size = copy.stat().st_size
                     copy.replace(target)
+                    _cleanup_sqlite_sidecars(target)
                     files_synced += 1
                     bytes_transferred += size
 
@@ -1684,6 +1697,8 @@ class Aria2Transport:
                     output_path.unlink(missing_ok=True)
                     return False, 0, "Checksum mismatch"
 
+                if not resume:
+                    _cleanup_sqlite_sidecars(output_path)
                 return True, final_size, ""
             else:
                 error = _decode_stderr(stderr)
