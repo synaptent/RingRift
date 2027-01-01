@@ -49,6 +49,7 @@ from app.ai.heuristic_weights import (
 )
 from app.models import BoardType
 from app.training.significance import wilson_score_interval
+from app.utils.file_utils import atomic_write
 
 
 @dataclass
@@ -301,7 +302,7 @@ def promote_weights(
 
     # Write output
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-    with open(output_path, "w", encoding="utf-8") as f:
+    with atomic_write(output_path, encoding="utf-8") as f:
         json.dump(data, f, indent=2)
 
     print(f"\nPromoted {profile_id} to {output_path}")
@@ -479,7 +480,7 @@ def main():
             "results": [r.to_dict() for r in results],
         }
         os.makedirs(os.path.dirname(os.path.abspath(args.report)), exist_ok=True)
-        with open(args.report, "w", encoding="utf-8") as f:
+        with atomic_write(args.report, encoding="utf-8") as f:
             json.dump(report, f, indent=2)
         print(f"\nReport saved to: {args.report}")
 

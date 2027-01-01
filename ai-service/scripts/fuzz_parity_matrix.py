@@ -37,7 +37,9 @@ AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 if str(AI_SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(AI_SERVICE_ROOT))
 
+from app.utils.file_utils import atomic_write
 from app.utils.sqlite_utils import open_readonly_sqlite
+
 SLOW_GAME_SECONDS = 120.0
 
 # The recording quality gate drops games over 500 moves (most square19/hexagonal
@@ -443,8 +445,9 @@ def run_matrix(
         "total_errors": sum(len(c["errors"]) for c in cells),
         "cells": cells,
     }
-    (out_dir / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True))
-    with open(out_dir / "mismatches.jsonl", "w") as f:
+    with atomic_write(out_dir / "summary.json", encoding="utf-8") as f:
+        json.dump(summary, f, indent=2, sort_keys=True)
+    with atomic_write(out_dir / "mismatches.jsonl", encoding="utf-8") as f:
         for m in all_mm:
             f.write(json.dumps(m, sort_keys=True) + "\n")
     return summary
