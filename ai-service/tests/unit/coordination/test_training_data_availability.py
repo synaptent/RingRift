@@ -271,10 +271,9 @@ class TestCheckClusterAvailability:
     async def test_returns_false_on_no_aiohttp(self):
         """Should return False when aiohttp not available."""
         with patch.dict("sys.modules", {"aiohttp": None}):
-            # Force ImportError by reloading
             result = await check_cluster_availability()
-            # Can't easily force ImportError on already imported module
-            # so we'll test the connection failure case instead
+
+        assert result is False
 
     async def test_returns_false_on_connection_error(self):
         """Should return False on connection error."""
@@ -442,13 +441,12 @@ class TestDataAvailabilityCheckerAsync:
         config = DataAvailabilityConfig(local_only_mode=False)
         checker = DataAvailabilityChecker(config)
 
-        # The module imports inside the function, so we mock at the import point
         with patch.dict(
             "sys.modules", {"app.coordination.training_freshness": None}
         ):
-            # This won't actually trigger ImportError due to how Python caching works
-            # Let's test the fallback behavior instead
-            pass
+            result = await checker.ensure_fresh_data("hex8", 2)
+
+        assert result is False
 
 
 class TestIntegration:

@@ -72,22 +72,27 @@ class TestStageTracking:
     @pytest.mark.asyncio
     async def test_unknown_event_type_ignored(self, monitor: PipelineCompletenessMonitor):
         """Unknown event types should be silently ignored."""
+        before = {k: dict(v) for k, v in monitor._stage_timestamps.items()}
         event = MagicMock()
         event.event_type = "unknown_event"
         event.payload = {"config_key": "hex8_2p"}
 
-        # Should not raise
         await monitor._on_stage_complete(event)
+
+        assert monitor._stage_timestamps == before
 
     @pytest.mark.asyncio
     async def test_unknown_config_key_ignored(self, monitor: PipelineCompletenessMonitor):
-        """Events with unknown config should still be recorded."""
+        """Events without a config key should be ignored without mutating timestamps."""
+        before = {k: dict(v) for k, v in monitor._stage_timestamps.items()}
         event = MagicMock()
         event.event_type = "selfplay_complete"
         event.payload = {}
 
-        # Should not raise; config_key will be "unknown" and ignored
         await monitor._on_stage_complete(event)
+
+        assert "unknown" not in monitor._stage_timestamps
+        assert monitor._stage_timestamps == before
 
     @pytest.mark.asyncio
     async def test_new_config_added_dynamically(self, monitor: PipelineCompletenessMonitor):

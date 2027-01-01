@@ -585,11 +585,16 @@ class TestTrainingWatchdogRunCycle:
 
     @pytest.mark.asyncio
     async def test_run_cycle_no_stale(self, daemon):
-        """_run_cycle should do nothing when no stale processes."""
+        """_run_cycle should leave empty process table and kill count untouched when no stale processes."""
         daemon._ensure_db_initialized()
 
-        # Should not raise
-        await daemon._run_cycle()
+        with patch.object(daemon, "_handle_stale_process", new_callable=AsyncMock) as mock_handle:
+            await daemon._run_cycle()
+
+        mock_handle.assert_not_awaited()
+        with sqlite3.connect(str(daemon._db_path)) as conn:
+            count = conn.execute("SELECT COUNT(*) FROM training_processes").fetchone()[0]
+        assert count == 0
 
     @pytest.mark.asyncio
     async def test_run_cycle_handles_stale(self, daemon):
@@ -800,13 +805,25 @@ class TestSendTrainingHeartbeat:
 
     def test_send_heartbeat_fallback_on_error(self):
         """send_training_heartbeat should fallback to direct daemon call on error."""
+        mock_daemon = MagicMock()
+        mock_daemon._running = True
+
         # Simulate safe_emit_event returning False (failure)
-        with patch(
-            "app.coordination.training_watchdog_daemon.safe_emit_event",
-            return_value=False,
+        with (
+            patch(
+                "app.coordination.training_watchdog_daemon.safe_emit_event",
+                return_value=False,
+            ) as mock_emit,
+            patch.object(
+                TrainingWatchdogDaemon,
+                "get_instance",
+                return_value=mock_daemon,
+            ),
         ):
-            # Should not raise, just silently fall back to direct daemon call
             send_training_heartbeat("hex8_2p", pid=12345)
+
+        mock_emit.assert_called_once()
+        mock_daemon.heartbeat.assert_called_once_with("hex8_2p", 12345)
 
 
 # =============================================================================
