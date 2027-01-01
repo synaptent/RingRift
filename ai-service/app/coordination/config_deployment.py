@@ -516,6 +516,57 @@ class AtomicConfigDeployer:
             import socket
             return socket.gethostname()
 
+    @staticmethod
+    def _atomic_copy_file(src: Path, dst: Path) -> None:
+        """Copy src to dst atomically via sibling temp file + fsync + os.replace."""
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(dst.parent),
+            prefix=f".{dst.name}.",
+            suffix=".tmp",
+        )
+        tmp_path = Path(tmp_name)
+        try:
+            with open(src, "rb") as fsrc, os.fdopen(fd, "wb") as fdst:
+                shutil.copyfileobj(fsrc, fdst)
+                fdst.flush()
+                os.fsync(fdst.fileno())
+            shutil.copystat(src, tmp_path)
+            os.replace(tmp_path, dst)
+        except BaseException:  # noqa: BLE001 - clean up temp file before re-raising
+            tmp_path.unlink(missing_ok=True)
+            raise
+
+    @staticmethod
+    def _backup_sort_key(path: Path) -> tuple[int, int, int]:
+        """Sort key ordering backups by numeric (timestamp, sequence, mtime_ns)."""
+        stem = path.stem  # distributed_hosts.<ts>[_<seq>]
+        suffix = stem.removeprefix("distributed_hosts.")
+        ts_val = 0
+        seq_val = 0
+        if "_" in suffix:
+            ts_part, seq_part = suffix.split("_", 1)
+            if ts_part.isdigit() and seq_part.isdigit():
+                ts_val, seq_val = int(ts_part), int(seq_part)
+        elif suffix.isdigit():
+            ts_val = int(suffix)
+        try:
+            mtime_ns = path.stat().st_mtime_ns
+        except OSError:
+            mtime_ns = 0
+        return (ts_val, seq_val, mtime_ns)
+
+    def _allocate_backup_path(self) -> Path:
+        """Allocate a collision-safe backup path even within the same second."""
+        self._backup_dir.mkdir(parents=True, exist_ok=True)
+        ts = int(time.time())
+        candidate = self._backup_dir / f"distributed_hosts.{ts}.yaml"
+        seq = 1
+        while candidate.exists():
+            candidate = self._backup_dir / f"distributed_hosts.{ts}_{seq}.yaml"
+            seq += 1
+        return candidate
+
     def apply_config_atomic(self, content: str, path: Path) -> tuple[bool, str]:
         """Apply config to local filesystem atomically.
 
@@ -527,17 +578,29 @@ class AtomicConfigDeployer:
             Tuple of (success, hash) or (False, error)
         """
         try:
-            # Create backup
-            backup_path = self._backup_dir / f"distributed_hosts.{int(time.time())}.yaml"
+            path.parent.mkdir(parents=True, exist_ok=True)
+
+            # Create collision-safe atomic backup
             if path.exists():
-                shutil.copy2(path, backup_path)
+                backup_path = self._allocate_backup_path()
+                self._atomic_copy_file(path, backup_path)
 
-            # Write to temp file
-            temp_path = path.with_suffix(".tmp")
-            temp_path.write_text(content)
-
-            # Atomic rename
-            temp_path.rename(path)
+            # Write to unique sibling temp file, fsync, and atomically replace
+            fd, tmp_name = tempfile.mkstemp(
+                dir=str(path.parent),
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+            )
+            temp_path = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(content)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(temp_path, path)
+            except BaseException:  # noqa: BLE001 - clean up temp file before re-raising
+                temp_path.unlink(missing_ok=True)
+                raise
 
             # Compute hash
             content_hash = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -550,19 +613,26 @@ class AtomicConfigDeployer:
             return False, str(e)
 
     def rollback_local(self) -> bool:
-        """Rollback local config to most recent backup.
+        """Rollback local config to most recent backup atomically.
 
         Returns:
             True if rollback successful
         """
         try:
-            backups = sorted(self._backup_dir.glob("distributed_hosts.*.yaml"))
+            if not self._backup_dir.exists():
+                logger.warning("[ConfigDeploy] No backups available for rollback")
+                return False
+
+            backups = sorted(
+                self._backup_dir.glob("distributed_hosts.*.yaml"),
+                key=self._backup_sort_key,
+            )
             if not backups:
                 logger.warning("[ConfigDeploy] No backups available for rollback")
                 return False
 
             latest_backup = backups[-1]
-            shutil.copy2(latest_backup, self._config_path)
+            self._atomic_copy_file(latest_backup, self._config_path)
             logger.info(f"[ConfigDeploy] Rolled back to {latest_backup.name}")
             return True
 
