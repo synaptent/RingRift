@@ -154,6 +154,56 @@ class TestTransactionIsolationAcidIntegrity:
         assert backup_dir.exists()
         assert any(p.read_bytes() == b"original-data" for p in backup_dir.iterdir() if p.is_file())
 
+    def test_cleanup_old_transactions_keeps_failed_rows_while_backup_dir_exists(
+        self, isolation: TransactionIsolation, tmp_path: Path
+    ) -> None:
+        """cleanup_old_transactions must keep FAILED rows and operations while txn_<id> backups still exist."""
+        target = tmp_path / "canonical.db"
+        target.write_bytes(b"original-data")
+        committed_target = tmp_path / "committed.db"
+        committed_target.write_bytes(b"committed-before")
+
+        failed_txn = isolation.begin_transaction("src", "dst", "games")
+        isolation.add_operation(failed_txn, "update", str(target))
+        target.write_bytes(b"broken")
+        with patch.object(txn_mod, "atomic_copy", side_effect=OSError("restore failed")):
+            assert isolation.rollback(failed_txn) is False
+
+        committed_txn = isolation.begin_transaction("src", "dst", "games")
+        op_id = isolation.add_operation(committed_txn, "update", str(committed_target))
+        committed_target.write_bytes(b"committed-after")
+        isolation.complete_operation(committed_txn, op_id)
+        assert isolation.prepare_commit(committed_txn) is True
+        assert isolation.commit(committed_txn) is True
+
+        # Age both transactions past the 7-day cutoff
+        old_ts = "2020-01-01T00:00:00"
+        conn = isolation._get_conn()
+        with conn:
+            conn.execute("UPDATE transactions SET created_at = ?", (old_ts,))
+
+        removed = isolation.cleanup_old_transactions(max_age_days=7)
+        assert removed == 1  # committed_txn removed; failed_txn kept
+
+        failed_row = conn.execute(
+            "SELECT state FROM transactions WHERE transaction_id = ?", (failed_txn,)
+        ).fetchone()
+        failed_ops = conn.execute(
+            "SELECT backup_path, dest_path FROM operations WHERE transaction_id = ?",
+            (failed_txn,),
+        ).fetchall()
+        assert failed_row is not None and failed_row["state"] == TransactionState.FAILED.value
+        assert len(failed_ops) == 1
+        assert failed_ops[0]["dest_path"] == str(target)
+
+        # Once manual recovery removes txn_<id> backups, cleanup can prune the old FAILED row
+        shutil.rmtree(isolation.backup_dir / f"txn_{failed_txn}")
+        removed_after = isolation.cleanup_old_transactions(max_age_days=7)
+        assert removed_after == 1
+        assert conn.execute(
+            "SELECT 1 FROM transactions WHERE transaction_id = ?", (failed_txn,)
+        ).fetchone() is None
+
 
 class TestAutoPromotionAtomicIntegrity:
     """Tests for atomic backup, permission preservation, and BaseException temp cleanup in AutoPromotionEngine."""

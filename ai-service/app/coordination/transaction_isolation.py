@@ -773,27 +773,9 @@ class TransactionIsolation(SingletonMixin):
         cutoff_iso = datetime.fromtimestamp(cutoff).isoformat()
 
         with conn:
-            # Delete old operations first
-            conn.execute(
+            candidate_rows = conn.execute(
                 """
-                DELETE FROM operations
-                WHERE transaction_id IN (
-                    SELECT transaction_id FROM transactions
-                    WHERE state IN (?, ?, ?) AND created_at < ?
-                )
-                """,
-                (
-                    TransactionState.COMMITTED.value,
-                    TransactionState.ROLLED_BACK.value,
-                    TransactionState.FAILED.value,
-                    cutoff_iso,
-                )
-            )
-
-            # Delete old transactions
-            cursor = conn.execute(
-                """
-                DELETE FROM transactions
+                SELECT transaction_id, state FROM transactions
                 WHERE state IN (?, ?, ?) AND created_at < ?
                 """,
                 (
@@ -801,7 +783,28 @@ class TransactionIsolation(SingletonMixin):
                     TransactionState.ROLLED_BACK.value,
                     TransactionState.FAILED.value,
                     cutoff_iso,
-                )
+                ),
+            ).fetchall()
+
+            # Keep FAILED transaction and operation rows while their txn_<id> backup
+            # folder exists on disk so manual recovery still knows each backup's target.
+            deletable_ids = [
+                row["transaction_id"]
+                for row in candidate_rows
+                if row["state"] != TransactionState.FAILED.value
+                or not (self.backup_dir / f"txn_{row['transaction_id']}").exists()
+            ]
+            if not deletable_ids:
+                return 0
+
+            placeholders = ",".join("?" for _ in deletable_ids)
+            conn.execute(
+                f"DELETE FROM operations WHERE transaction_id IN ({placeholders})",
+                deletable_ids,
+            )
+            cursor = conn.execute(
+                f"DELETE FROM transactions WHERE transaction_id IN ({placeholders})",
+                deletable_ids,
             )
 
         count = cursor.rowcount
