@@ -220,20 +220,22 @@ function useLocalGuide(
           // Recheck the same offer once it fits, unless the reader moved.
           if (typeof ResizeObserver === 'undefined') return;
           let scroll = window.scrollY;
-          let menuTop = top;
+          let documentTop = top + scroll;
           resize = new ResizeObserver((_, observer) => {
-            // Scroll anchoring can change scrollY as the board above shrinks
-            // while leaving the menu at the same pixel in the viewport.
+            // The browser may anchor the board while the heading also wraps.
+            // A reader scrolling leaves the menu in the same place on the page.
             const bounds = menu.getBoundingClientRect();
-            const moved = window.scrollY !== scroll && Math.abs(bounds.top - menuTop) > 1;
-            if (!menu.isConnected || moved) {
+            const y = window.scrollY;
+            const nextTop = bounds.top + y;
+            const readerMoved = Math.abs(y - scroll) > 1 && Math.abs(nextTop - documentTop) <= 1;
+            if (!menu.isConnected || readerMoved) {
               observer.disconnect();
             } else if (bounds.height <= window.innerHeight) {
               observer.disconnect();
               restore();
             } else {
-              scroll = window.scrollY;
-              menuTop = bounds.top;
+              scroll = y;
+              documentTop = nextTop;
             }
           });
           resize.observe(menu);

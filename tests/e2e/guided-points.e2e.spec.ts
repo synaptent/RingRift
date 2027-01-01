@@ -70,6 +70,7 @@ for (const [boardType, goal] of [
     });
     // Moving leaves the marker that completes a line or seals a corner.
     const line = goal === 'line';
+    if (line) await page.setViewportSize({ width: 320, height: 480 });
     const lineStart = square ? point(4, 1) : point(1, -1);
     const cornerStart = square ? point(6, 0) : point(4, -3);
     const from = line ? lineStart : cornerStart;
@@ -104,6 +105,15 @@ for (const [boardType, goal] of [
       name: line ? /Remove 1 ring from this stack/ : /Territory region option/,
     });
     await expect(choices).toHaveCount(line ? 2 : 1);
+
+    if (line) {
+      // Inspect before rotating or tapping a stack can scroll the prompt into view.
+      const heading = page
+        .getByTestId('turn-guide')
+        .getByRole('heading', { name: 'Pay for your line' });
+      await expect(heading).toBeInViewport({ ratio: 1 });
+      await expect(board).toBeInViewport({ ratio: 0.99 });
+    }
 
     await rotateFromHint(page);
     await expect(choices).toHaveCount(line ? 2 : 1);
