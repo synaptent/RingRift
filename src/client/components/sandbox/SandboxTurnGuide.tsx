@@ -4,6 +4,7 @@ import { storedKey } from '../../../shared/engine/positionKeys';
 import { positionsEqual, type GameState, type Position } from '../../../shared/types/game';
 import type { ClientSandboxEngine } from '../../sandbox/ClientSandboxEngine';
 import { TurnGuidePanel, type TurnGuidePanelProps } from '../game/TurnGuidePanel';
+import { revealLocalBoard } from '../../hooks/useLineRewardVisibility';
 import { describeLastTurn } from '../game/turnGuide';
 import { lastTurnScore } from './lastTurnScore';
 
@@ -67,6 +68,8 @@ function takeoverMove(state: GameState, engine: NonNullable<Props['engine']>) {
   return stack?.controllingPlayer === you ? move : null;
 }
 
+const SIDE_BY_SIDE = '(35rem <= width < 64rem) and (orientation: landscape)';
+
 // A player can keep tapping the pinned board after scrolling past
 // the next instruction or the next player's name and clock.
 function revealInstruction(panel: HTMLElement | null, declined: boolean) {
@@ -97,7 +100,7 @@ function revealInstruction(panel: HTMLElement | null, declined: boolean) {
 
   // Only the side-by-side phone layout starts the guide next to the board.
   // A board already sliding past the end of its sticky area would jump.
-  if (!window.matchMedia('(35rem <= width < 64rem) and (orientation: landscape)').matches) return;
+  if (!window.matchMedia(SIDE_BY_SIDE).matches) return;
   const bounds = board.getBoundingClientRect();
   const pinned = parseFloat(getComputedStyle(board).top);
   if (Math.abs(bounds.top - pinned) < 1 && bounds.bottom <= window.innerHeight) {
@@ -125,12 +128,12 @@ function useLocalGuide(
   const history = state.moveHistory;
   const moves = history.length;
   const human = state.players.some((p) => p.playerNumber === seat && p.type === 'human');
+  const jump = phase === 'capture' || phase === 'chain_capture';
 
   useLayoutEffect(() => {
     const before = previous.current;
     // Wait until the player can see the instruction and choose a landing.
     // During a jump animation the guide only explains how to skip ahead.
-    const jump = phase === 'capture' || phase === 'chain_capture';
     if ((helpOpen || (jump && playing)) && human && before?.engine === engine) return;
 
     // Declining a jump can end the computer's turn without another animation.
@@ -151,7 +154,59 @@ function useLocalGuide(
       const declined = handoff && before.human && history[before.moves]?.type === 'skip_capture';
       revealInstruction(panel.current, declined);
     }
-  }, [engine, helpOpen, history, human, moves, phase, playing, seat, title]);
+  }, [engine, helpOpen, history, human, jump, moves, phase, playing, seat, title]);
+
+  // Turning upright can keep a long reply or hint in view but lose the
+  // board beside it. This includes a jump, even one the player can skip.
+  const choosing =
+    !!engine &&
+    human &&
+    !playing &&
+    !helpOpen &&
+    (jump ||
+      phase === 'ring_placement' ||
+      (phase === 'movement' && history[moves - 1]?.type === 'place_ring'));
+  useLayoutEffect(() => {
+    if (!choosing) return;
+    const layout = window.matchMedia(SIDE_BY_SIDE);
+    const restore = () => {
+      if (
+        layout.matches ||
+        !window.matchMedia('(width < 35rem) and (orientation: portrait)').matches
+      )
+        return;
+      const guide = panel.current?.closest('.game-table-guide');
+      // Leave the reader at a focused control or further down at the scores.
+      if (!guide || guide.getBoundingClientRect().bottom <= 0) return;
+      const focus = document.activeElement;
+      if (focus === document.body || focus?.closest('.game-table-board')) {
+        revealLocalBoard({ current: guide.closest<HTMLElement>('.game-table') });
+      } else if (
+        guide.contains(focus) &&
+        focus?.matches('fieldset button[aria-pressed="true"]') &&
+        !document.querySelector('[aria-modal="true"], dialog[open]')
+      ) {
+        // A tapped count keeps focus. Put it at the bottom so the board
+        // fits above it without leaving the chosen count off screen.
+        focus.scrollIntoView({ block: 'end', inline: 'nearest', behavior: 'instant' });
+      }
+    };
+    // The first frame can still use the landscape board height. Let
+    // portrait layout and browser scroll anchoring finish before aligning.
+    let frame: number | undefined;
+    const rotate = () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      if (layout.matches) return;
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(restore);
+      });
+    };
+    layout.addEventListener('change', rotate);
+    return () => {
+      layout.removeEventListener('change', rotate);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
+  }, [choosing]);
   return panel;
 }
 
