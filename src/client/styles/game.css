@@ -103,9 +103,7 @@
   }
 
   /* At double text size the clock gets a line of its own. */
-  [data-local-game]
-    .game-table:has(:is([data-phase='capture'], [data-board-action]))
-    [data-turn-clock],
+  [data-local-game] .game-table:has([data-phase='capture']) [data-turn-clock],
   [data-local-game] .game-table:has(h2 + fieldset[aria-live='off']) [data-turn-clock] {
     line-height: 1;
   }
@@ -114,14 +112,14 @@
      could hide the top rows of legal landings. Keep the label and
      buttons together. The accessible name remains "Rings to place". */
   @container local-guide (width < 16rem) {
-    .game-table-guide :is([data-phase='capture'], [data-board-action]) [role='status'],
+    .game-table-guide [data-phase='capture'] [role='status'],
     .game-table-guide [role='status']:has(> h2 + fieldset[aria-live='off']) {
       row-gap: 4px;
     }
 
-    /* Keep the choice to clear a selection or decline a jump on one
-       line in Lattice at double text size. */
-    .game-table-guide [data-board-action] h2 + div button {
+    /* At double text size the choice to decline a jump can fall below
+       the screen or wrap onto a second line in Lattice. */
+    .game-table-guide [data-phase='capture'] h2 + div button {
       padding-inline: 4px;
       min-height: 44px;
       line-height: 1;
@@ -153,18 +151,9 @@
   }
 
   @container local-guide (width < 10rem) {
-    .game-table:has([data-turn-clock])
-      .game-table-guide
-      :is([data-phase='capture'], [data-board-action])
-      h2,
+    .game-table:has([data-turn-clock]) .game-table-guide [data-phase='capture'] h2,
     .game-table:has([data-turn-clock]) .game-table-guide h2:has(+ fieldset[aria-live='off']) {
       padding-top: calc(1rem + 4px);
-    }
-
-    /* In Lattice the fifteen monospace characters in “Clear selection”
-       need room for the border as well. Keep the full label and 44px target. */
-    .game-table-guide [data-board-action]:not([data-phase='capture']) h2 + div button {
-      font-size: clamp(0.8rem, 10cqi, 1rem);
     }
   }
 
