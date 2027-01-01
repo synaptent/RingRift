@@ -455,7 +455,7 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
           ? 'Take part of a longer line for free or pay one buried ring for a whole line.'
           : input.slideCost && 'A slide costs one buried ring.',
         input.slideCost === 'strike' &&
-          'Landing on a stack also removes your marker and its top ring.'
+          'Landing on a stack also uses up your marker and removes the top ring of that stack.'
       ),
       topic: 'recovery_action',
     };
