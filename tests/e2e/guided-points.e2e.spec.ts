@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { CUSTOM_SCENARIOS_STORAGE_KEY } from '../../src/client/sandbox/scenarioTypes';
 import { serializeGameState } from '../../src/shared/engine/contracts/serialization';
 import { rulesForNewGame } from '../../src/shared/engine/standardRules';
@@ -7,6 +7,83 @@ import { goToSandbox, openGameTools } from './helpers/test-utils';
 
 test.describe.configure({ retries: 0 });
 test.use({ hasTouch: true, viewport: { width: 375, height: 667 } });
+
+async function openPosition(page: Page, state: ReturnType<typeof createTestGameState>) {
+  const saved = {
+    id: 'guided-position',
+    name: 'Practice a scoring move',
+    createdAt: new Date().toISOString(),
+    description: 'Play a move to score points.',
+    boardType: state.boardType,
+    playerCount: 2,
+    source: 'custom',
+    category: 'movement',
+    tags: [],
+    state: serializeGameState(state),
+  };
+  const preset = state.boardType === 'hex8' ? 'learn-basics-hex8' : 'learn-basics';
+  await goToSandbox(page, `/sandbox?preset=${preset}`);
+  await page.evaluate(
+    ([key, value]) => localStorage.setItem(key, value),
+    [CUSTOM_SCENARIOS_STORAGE_KEY, JSON.stringify([saved])]
+  );
+  await openGameTools(page);
+  await page.getByRole('button', { name: 'Load a position' }).tap();
+  await page.getByRole('button', { name: /My Scenarios/ }).tap();
+}
+
+for (const boardType of ['square8', 'hex8'] as const) {
+  test(`${boardType}: closing line help brings both payment stacks back into view`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const square = boardType === 'square8';
+    const point = (x: number, y: number) => (square ? { x, y } : { x, y, z: -x - y });
+    const state = createTestGameState({
+      boardType,
+      currentPhase: 'movement',
+      currentPlayer: 1,
+      rulesOptions: rulesForNewGame(boardType, 2),
+      turnPoints: { points: [0, 0], ringsAtTurnStart: 0 },
+      totalRingsInPlay: 48,
+    });
+    // Moving leaves a fourth marker. The player must pay from one of two stacks.
+    const from = square ? point(4, 1) : point(1, -1);
+    const to = point(from.x, from.y + 2);
+    for (let i = 1; i <= 3; i++) addMarker(state.board, point(from.x - i, from.y), 1);
+    addStack(state.board, from, 1, 2);
+    addStack(state.board, square ? point(7, 0) : point(-3, 0), 1, 3);
+    addStack(state.board, square ? point(0, 0) : point(3, -3), 2, 2);
+    state.players[0].ringsInHand = 19;
+    state.players[1].ringsInHand = 22;
+
+    await openPosition(page, state);
+    await page.getByRole('button', { name: 'Load', exact: true }).tap();
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+    const board = page.getByTestId('board-view');
+    const cell = ({ x, y }: { x: number; y: number }) =>
+      board.locator(`button[data-x="${x}"][data-y="${y}"]`);
+    await expect(cell(from)).toHaveAccessibleName(/Stack height 2/);
+    await cell(from).tap();
+    await expect(cell(to)).toHaveClass(/valid-move-cell/);
+    await cell(to).tap();
+    const stacks = board.getByRole('button', { name: /Remove 1 ring from this stack/ });
+    await expect(stacks).toHaveCount(2);
+
+    const help = page.getByTestId('turn-guide-help');
+    await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await expect(board).not.toBeInViewport({ ratio: 1 });
+    await help.tap();
+    const close = page.getByRole('dialog').getByRole('button', { name: 'Close' });
+    await close.tap();
+    await expect(close).toBeHidden();
+    // Inspect the board before a locator tap can scroll it into view.
+    await expect(board).toBeInViewport({ ratio: 1 });
+    await expect(stacks).toHaveCount(2);
+  });
+}
 
 test('a guest can see how the computer passed 48 points and start over', async ({ page }, info) => {
   const errors: string[] = [];
@@ -28,29 +105,10 @@ test('a guest can see how the computer passed 48 points and start over', async (
   addMarker(state.board, to, 2);
   state.players[0].ringsInHand = 22;
   state.players[1].ringsInHand = 20;
-  const saved = {
-    id: 'winning-turn',
-    name: 'One point to go',
-    createdAt: new Date().toISOString(),
-    description: 'The computer can land on its own marker.',
-    boardType: state.boardType,
-    playerCount: 2,
-    source: 'custom',
-    category: 'movement',
-    tags: [],
-    state: serializeGameState(state),
-  };
-  await goToSandbox(page, '/sandbox?preset=learn-basics');
-  await page.evaluate(
-    ([key, value]) => localStorage.setItem(key, value),
-    [CUSTOM_SCENARIOS_STORAGE_KEY, JSON.stringify([saved])]
-  );
+  await openPosition(page, state);
   await page.route('**/sandbox/ai/move', (route) =>
     route.fulfill({ json: { move: { type: 'move_stack', player: 2, from, to } } })
   );
-  await openGameTools(page);
-  await page.getByRole('button', { name: 'Load a position' }).tap();
-  await page.getByRole('button', { name: /My Scenarios/ }).tap();
   const [request] = await Promise.all([
     page.waitForRequest('**/sandbox/ai/move'),
     page.getByRole('button', { name: 'Load', exact: true }).tap(),
