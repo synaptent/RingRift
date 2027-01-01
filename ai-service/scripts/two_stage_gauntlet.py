@@ -46,6 +46,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import socket
@@ -606,8 +607,7 @@ def run_two_stage_gauntlet(
     if db_path:
         try:
             from app.db.game_replay import GameReplayDB
-            db = GameReplayDB(db_path)
-            with db._get_conn() as conn:
+            with contextlib.closing(GameReplayDB(db_path)) as db, db._get_conn() as conn:
                 count = conn.execute("SELECT COUNT(*) FROM games").fetchone()[0]
                 print(f"\nRecorded {count} winning games to database")
         except (ImportError, sqlite3.Error, AttributeError, TypeError):
