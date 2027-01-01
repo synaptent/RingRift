@@ -52,6 +52,9 @@ enum Type {
 
 enum ElimContext { CTX_LINE = 1, CTX_TERRITORY = 2, CTX_RECOVERY = 3 };
 enum RecoveryMode { REC_LINE = 1, REC_FALLBACK = 2, REC_STRIKE = 3 };
+// rules/leave_ring.py: when a stack may leave its top or bottom ring instead of a marker, and what it leaves.
+enum LeaveRing { MARKERS_ONLY, WHEN_JUMPING, ALWAYS };
+enum Leaves { A_MARKER, TOP_RING, BOTTOM_RING };
 
 inline int popc(u64 x) { return __builtin_popcountll(x); }
 inline int low(u64 x) { return __builtin_ctzll(x); }
@@ -63,7 +66,7 @@ extern "C" {
 
 // Mirrored by ctypes.Structure classes in app/ai/fast_turn_search.py.
 struct RtMove {
-  u8 type, player, from, to, target, count, mode, option;
+  u8 type, player, from, to, target, count, mode, option;  // mode of a move or jump: what stays behind (Leaves)
   u64 cells;     // line cells or region cells
   u64 collapse;  // cells a line or recovery choice collapses
 };
@@ -98,6 +101,8 @@ struct RtState {
   RtLps lps[2];  // in the order of the engine's dict
   // rulesOptions.realMoves and its count: seats as bits, a player or 0, turns, and what the open turn is (TurnKind).
   int32_t real_moves, real_idle, real_solo, real_solo_turns, real_turn;
+  int32_t leave_ring, left_safe;  // rulesOptions.leaveRing (LeaveRing) and leftRings 'safe'
+  u64 left;                       // board.leftRings: cells of rings left in the open turn that cannot be jumped
 };
 
 // One end-of-turn position of rt_turns; its moves are line[at .. at + length).
@@ -206,6 +211,8 @@ struct Config {
   int points_target;  // rulesOptions.scoring 'multiplier'; 0 without it
   bool keep_stack;    // rulesOptions.territoryClaim 'keep-a-stack'
   bool real_moves;    // rulesOptions.realMoves 'played'
+  int leave_ring;     // LeaveRing
+  bool left_safe;     // a ring just left cannot be jumped again in the same turn
 };
 
 // Insertion-ordered set of cells: the key order of a Python dict.
@@ -220,7 +227,7 @@ struct State {
   u64 rings[64];
   u8 height[64];
   Order sorder, morder;
-  u64 ctrl[2], mark[2], coll[2], pending_region;
+  u64 ctrl[2], mark[2], coll[2], pending_region, left;
   int16_t hand[2], elim[2], terr[2];
   int16_t ring_start;
   int32_t points[2];
@@ -331,7 +338,7 @@ bool can_act(const Geometry& G, const State& s, int c, int h, int cap) {
     while (i < r.n && !(blocked & bit(r.cell[i]))) if (++i >= h) return true;
     if (i >= r.n || (coll & bit(r.cell[i]))) continue;
     int t = r.cell[i];
-    if (cap < cap_of(s.rings[t], s.height[t])) continue;
+    if (cap < cap_of(s.rings[t], s.height[t]) || (s.left & bit(t))) continue;
     for (int j = i + 1; j < r.n && !(blocked & bit(r.cell[j])); j++) if (j + 1 >= h) return true;
   }
   return false;
@@ -350,8 +357,21 @@ inline RtMove make(int type, int p) {
   return m;
 }
 
+// leave_ring.with_rings_to_leave: a step with a marker, then with each ring that may stay instead.
+void list_step(const Config& C, const State& s, RtMove m, Moves& out) {
+  out.push_back(m);
+  int h = s.height[m.from];
+  if (h < 2 || C.leave_ring < (m.type == MOVE_STACK ? ALWAYS : WHEN_JUMPING)) return;
+  m.mode = TOP_RING;
+  out.push_back(m);
+  if (cap_of(s.rings[m.from], h) == h) return;  // one colour: both ends are the same
+  m.mode = BOTTOM_RING;
+  out.push_back(m);
+}
+
 // capture_chain.enumerate_capture_moves_py. With out == nullptr only reports existence.
-bool captures_from(const Geometry& G, const State& s, int p, int c, int type, Moves* out) {
+bool captures_from(const Config& C, const State& s, int p, int c, int type, Moves* out) {
+  const Geometry& G = *C.g;
   if (!(s.ctrl[p] & bit(c))) return false;
   u64 coll = s.collapsed(), blocked = s.stacks() | coll;
   int h = s.height[c], cap = cap_of(s.rings[c], h);
@@ -362,13 +382,13 @@ bool captures_from(const Geometry& G, const State& s, int p, int c, int type, Mo
     while (i < r.n && !(blocked & bit(r.cell[i]))) i++;
     if (i >= r.n || (coll & bit(r.cell[i]))) continue;
     int t = r.cell[i];
-    if (cap < cap_of(s.rings[t], s.height[t])) continue;
+    if (cap < cap_of(s.rings[t], s.height[t]) || (s.left & bit(t))) continue;
     for (int j = i + 1; j < r.n && !(blocked & bit(r.cell[j])); j++) {
       if (j + 1 < h) continue;
       if (!out) return true;
       RtMove m = make(type, p);
       m.from = (u8)c; m.target = (u8)t; m.to = r.cell[j];
-      out->push_back(m);
+      list_step(C, s, m, *out);
       any = true;
     }
   }
@@ -855,7 +875,7 @@ void end_turn(const Config& C, State& s) {
 
 inline bool changed_board(const State& s) { return s.streak_player == s.cur + 1 && s.streak_change; }
 
-inline void enter_line_phase(State& s) { s.chain = NONE; s.must = NONE; s.phase = LINE; }
+inline void enter_line_phase(State& s) { s.chain = NONE; s.must = NONE; s.left = 0; s.phase = LINE; }
 
 // phase_machine._on_line_processing_complete
 void lines_done(const Config& C, State& s) {
@@ -977,7 +997,7 @@ bool generate(const Config& C, const State& s, Moves& out) {
       u64 blocked = s.blocked();
       for (int pass = 0; pass < 2; pass++) for (int c = s.sorder.next[64]; c != 64; c = s.sorder.next[c]) {
         if (!(s.ctrl[p] & bit(c)) || (s.must != NONE && s.must != c)) continue;
-        if (pass) { captures_from(G, s, p, c, OVERTAKING, &out); continue; }
+        if (pass) { captures_from(C, s, p, c, OVERTAKING, &out); continue; }
         int h = s.height[c];
         for (int d = 0; d < G.dirs; d++) {
           const Ray& r = G.ray[c][d];
@@ -985,7 +1005,7 @@ bool generate(const Config& C, const State& s, Moves& out) {
             if (i + 1 < h) continue;
             RtMove m = make(MOVE_STACK, p);
             m.from = (u8)c; m.to = r.cell[i];
-            out.push_back(m);
+            list_step(C, s, m, out);
           }
         }
       }
@@ -995,12 +1015,12 @@ bool generate(const Config& C, const State& s, Moves& out) {
     }
     case CAPTURE:
       if (s.last_to == NONE) return false;
-      captures_from(G, s, p, s.last_to, OVERTAKING, &out);
+      captures_from(C, s, p, s.last_to, OVERTAKING, &out);
       out.push_back(make(SKIP_CAPTURE, p));
       return true;
     case CHAIN:
       if (s.chain == NONE) return false;
-      captures_from(G, s, p, s.chain, CONTINUE_CAPTURE, &out);
+      captures_from(C, s, p, s.chain, CONTINUE_CAPTURE, &out);
       return true;
     case LINE:
       line_phase_moves(G, s, p, &out);
@@ -1041,6 +1061,17 @@ void land(State& s, int c, u64 rings, int h, int p) {
   if (marker) remove_marker(s, c);
   set_stack(s, c, rings, h);
   if (marker) eliminate_top(s, c, p);
+}
+
+// GameEngine._leave_behind: a marker of player p on the cell c that a stack just left, or one of its
+// rings, which then is no longer part of it. `r`, `h`: the stack that goes on.
+void leave_behind(const Config& C, State& s, int c, int leaves, int p, u64& r, int& h) {
+  if (leaves == A_MARKER) { put_marker(s, c, p); return; }
+  h--;
+  u64 ring = leaves == TOP_RING ? r >> h & 1 : r & 1;
+  r = leaves == TOP_RING ? r & (bit(h) - 1) : r >> 1;
+  set_stack(s, c, ring, 1);
+  if (C.left_safe) s.left |= bit(c);
 }
 
 bool is_turn_action(int t) {  // victory_type.STALEMATE_TURN_ACTIONS
@@ -1164,7 +1195,7 @@ bool apply(const Config& C, const State& before, const RtMove& m, State& s) {
       u64 r = s.rings[m.from];
       int h = s.height[m.from];
       set_stack(s, m.from, 0, 0);
-      put_marker(s, m.from, p);
+      leave_behind(C, s, m.from, m.mode, p, r, h);
       walk_markers(s, G.between[m.from][m.to], p);
       land(s, m.to, r, h, p);
       break;
@@ -1174,7 +1205,7 @@ bool apply(const Config& C, const State& before, const RtMove& m, State& s) {
       int h = s.height[m.from], th = s.height[m.target];
       if (h + 1 > MAX_HEIGHT) return false;
       set_stack(s, m.from, 0, 0);
-      put_marker(s, m.from, p);
+      leave_behind(C, s, m.from, m.mode, p, r, h);
       walk_markers(s, G.between[m.from][m.target], p);
       walk_markers(s, G.between[m.target][m.to], p);
       u64 ring = (u64)top_of(tr, th);
@@ -1234,11 +1265,11 @@ bool apply(const Config& C, const State& before, const RtMove& m, State& s) {
     case PLACE_RING: case SKIP_PLACEMENT: case NO_PLACEMENT: s.phase = MOVEMENT; break;
     case MOVE_STACK:
       s.chain = NONE;
-      if (captures_from(G, s, p, m.to, OVERTAKING, nullptr)) s.phase = CAPTURE;
+      if (captures_from(C, s, p, m.to, OVERTAKING, nullptr)) s.phase = CAPTURE;
       else enter_line_phase(s);
       break;
     case OVERTAKING: case CONTINUE_CAPTURE:
-      if (captures_from(G, s, p, m.to, CONTINUE_CAPTURE, nullptr)) s.phase = CHAIN;
+      if (captures_from(C, s, p, m.to, CONTINUE_CAPTURE, nullptr)) s.phase = CHAIN;
       else enter_line_phase(s);
       break;
     case NO_MOVEMENT: case SKIP_CAPTURE: case RECOVERY_SLIDE: case SKIP_RECOVERY: enter_line_phase(s); break;
@@ -1491,6 +1522,7 @@ u64 position_key(const State& s) {
     add(v);
   }
   for (int i = 0; i < s.n_rows; i++) for (int k = 0; k < 6; k++) add((u64)(uint8_t)s.rows[i][k] + 7);
+  if (s.left) add(s.left);
   if (s.real_idle || s.real_solo || s.real_turn)
     add((u64)s.real_idle | (u64)s.real_solo << 8 | (u64)s.real_turn << 16 | (u64)(uint32_t)s.real_solo_turns << 32);
   return h;
@@ -2386,6 +2418,9 @@ bool load(const RtState& in, Config& C, State& s) {
   C.points_target = in.points_target;
   C.keep_stack = in.keep_stack != 0;
   C.real_moves = in.real_moves != 0;
+  if (in.leave_ring < MARKERS_ONLY || in.leave_ring > ALWAYS) return false;
+  C.leave_ring = in.leave_ring;
+  C.left_safe = in.left_safe != 0;
   if (C.explicit_v2 && (C.lps_required < 1 || 2 * C.lps_required + 1 > MAX_ROWS - 1)) return false;
   std::memset(&s, 0, sizeof s);
   s.sorder.clear();
@@ -2454,6 +2489,8 @@ bool load(const RtState& in, Config& C, State& s) {
   s.real_solo = (u8)in.real_solo;
   s.real_solo_turns = in.real_solo_turns;
   s.real_turn = (u8)in.real_turn;
+  if (in.left & ~s.stacks()) return false;
+  s.left = in.left;
   return true;
 }
 
@@ -2492,6 +2529,7 @@ void save(const RtState& like, const State& s, RtState& out) {
   std::memset(r.rows, 0, sizeof r.rows);
   for (int i = 0; i < s.n_rows; i++) for (int k = 0; k < 6; k++) r.rows[i][k] = s.rows[i][k];
   r.real_idle = s.real_idle; r.real_solo = s.real_solo; r.real_solo_turns = s.real_solo_turns; r.real_turn = s.real_turn;
+  r.left = s.left;
   out = r;
 }
 

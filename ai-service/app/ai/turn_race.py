@@ -249,7 +249,7 @@ def position(s: fts.RtState) -> tuple:
         s.phase, s.player, s.completed, s.winner, s.must_move, s.chain_at, s.pending_line, s.last_actor,
         s.last_to if s.phase == fts.PHASES.index(fts.GamePhase.CAPTURE) else -1,
         (s.streak_recovery, s.streak_change) if s.streak_player == s.player else (0, 0),
-        s.pending_region if paying else 0, paying, s.lps_first, s.lps_player, s.lps_count,
+        s.left, s.pending_region if paying else 0, paying, s.lps_first, s.lps_player, s.lps_count,
         tuple((c.seat, c.player, c.spent, c.rounds, tuple(tuple(c.turns[k]) for k in range(c.n)))
               for c in s.lps[:s.n_lps]),
         tuple(tuple(row) for row in s.rows[:s.n_rows]),

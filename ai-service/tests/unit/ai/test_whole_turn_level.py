@@ -40,6 +40,7 @@ from app.models import (
     RingStack,
     TurnPoints,
 )
+from app.rules.standard_rules import rules_for_new_game
 from app.training.initial_state import create_initial_state
 
 BOARDS = (BoardType.SQUARE8, BoardType.HEX8)
@@ -220,11 +221,14 @@ def programs(tmp_path_factory):
 
 
 @pytest.mark.parametrize("bot", bot_program.BOTS)
-@pytest.mark.parametrize("board, target", [(BoardType.SQUARE8, 48), (BoardType.HEX8, 60)])
+@pytest.mark.parametrize("board, target", [(BoardType.SQUARE8, 48), (BoardType.HEX8, 60), (BoardType.SQUARE8, 72), (BoardType.HEX8, 96)])
 def test_a_level_can_be_a_bot_program(service, core, monkeypatch, programs, bot, board, target):
     monkeypatch.setattr(bot_program, "_BOTS", programs)
     service.changes |= {"whole_turn_bot": bot, "whole_turn_ms": 30000}
     state = with_points(start(board), target)
+    if target in (72, 96):
+        state.rules_options = rules_for_new_game(board, 2)
+        assert state.rules_options["pointsTarget"] == target and state.rules_options["leaveRing"]
     while state.current_player == 1:
         reply = service(state)
         assert (reply["ai_type"], reply["use_neural_net"], reply["model_id"]) == ("whole_turn", False, None)
@@ -251,6 +255,33 @@ def test_a_bot_program_ends_a_game_counted_by_real_moves_as_the_rules_do(program
         text = line[:-1] + str(solo_turns) + "\n"
         answer = subprocess.run(program, input=text, capture_output=True, text=True, cwd=programs, check=True).stdout
         assert (answer == "OVER\n") is over
+
+
+@pytest.mark.parametrize("bot", bot_program.BOTS)
+@pytest.mark.parametrize("board", BOARDS)
+def test_a_bot_programs_turns_in_a_standard_game_are_turns_of_the_rules(core, monkeypatch, programs, bot, board):
+    """Stacks leave rings behind here, which the programs must do exactly as the rules."""
+    monkeypatch.setattr(bot_program, "_BOTS", programs)
+    settings = bot_program._TREE_SETTINGS
+    if bot == "tree":
+        monkeypatch.setitem(settings, bot, settings["tree_8"])  # the same program with fewer trial games
+    state, left, turns = create_initial_state(board, 2, rules="standard"), set(), 0
+    state.id = "standard"
+    config = AIConfig(difficulty=5, think_time=60_000, rng_seed=7)
+    ais = {p: bot_program.bot_player(bot, p, config, state) for p in (1, 2)}
+    if bot == "styles":  # without the look two turns ahead, which takes seconds a turn
+        for ai in ais.values():
+            full = ai.command
+            ai.command = lambda seed, full=full: [*full(seed)[:4], "3", *full(seed)[5:]]
+    while state.game_status == GameStatus.ACTIVE and turns < 14:
+        ai, moves = ais[state.current_player], _moves_for(state)
+        thoughts = len(ai.thoughts)
+        move = ai.covered_move(state) if len(moves) > 1 else moves[0]
+        assert move is not None, bot_program.position_line(state)
+        turns += len(ai.thoughts) - thoughts
+        left.add(move.leaves)
+        state = GameEngine.apply_move(state, move)
+    assert left - {None}, "no ring was left behind"
 
 
 def put_on_the_board(state, player, board, points):
